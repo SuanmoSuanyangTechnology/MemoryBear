@@ -6,8 +6,8 @@ every derived memory artifact (graph reassignment, RAG migration, reflection
 dispatch), the alias graph sync, the assembled domain display projection and
 the long-term memory read pipeline. The management-plane callbacks (merge,
 domain profile, info update) run sync; the runtime-plane callbacks (memory
-read, agent ingestion, the workspace active-config lookup) run async, so this
-client carries one sync and one async transport. Every failure is raised so
+read, workflow and agent ingestion, the workspace active-config lookup) run
+async, so this client carries one sync and one async transport. Every failure is raised so
 the caller decides the posture (the merge and info-update paths fail closed,
 the projection read degrades to empty, the memory read fails the tool call
 visibly).
@@ -25,6 +25,7 @@ from ...config import AppServiceSettings
 MERGE_PATH = "/internal/v1/memory/merge"
 READ_APP_SERVICE_PATH = "/internal/v1/memory/read/app-service"
 INGEST_AGENT_PATH = "/internal/v1/memory/ingest-agent"
+INGEST_WORKFLOW_PATH = "/internal/v1/memory/ingest-workflow"
 WORKSPACE_ACTIVE_CONFIG_PATH = "/internal/v1/memory_config/workspace_active_config"
 DOMAIN_PROFILE_PATH = "/internal/v1/end-user/domain-profile"
 INFO_UPDATE_PATH = "/internal/v1/end-user/info-update"
@@ -154,6 +155,35 @@ class MemoryProfileClient:
 
         return await self._apost(
             READ_APP_SERVICE_PATH,
+            payload,
+            self._internal_headers(
+                workspace_id=workspace_id,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                trace_id=trace_id,
+            ),
+        )
+
+    async def ingest_workflow(
+        self,
+        *,
+        payload: dict[str, Any],
+        workspace_id: UUID,
+        tenant_id: UUID,
+        actor_id: UUID,
+        trace_id: str,
+    ) -> dict[str, Any]:
+        """Run one workflow node's ingestion; returns the raw envelope.
+
+        ``payload`` is the host ingest body (``messages`` / ``conversation_id``
+        / ``end_user_id`` / ``config_id`` plus storage and language fields);
+        memory-profile owns the write locks and the derived artifacts.
+        Business failures keep the legacy envelope (HTTP 200 + non-zero
+        ``code``); only transport and malformed responses raise here.
+        """
+
+        return await self._apost(
+            INGEST_WORKFLOW_PATH,
             payload,
             self._internal_headers(
                 workspace_id=workspace_id,
@@ -378,6 +408,7 @@ __all__ = [
     "DOMAIN_PROFILE_PATH",
     "INFO_UPDATE_PATH",
     "INGEST_AGENT_PATH",
+    "INGEST_WORKFLOW_PATH",
     "MERGE_PATH",
     "READ_APP_SERVICE_PATH",
     "WORKSPACE_ACTIVE_CONFIG_PATH",

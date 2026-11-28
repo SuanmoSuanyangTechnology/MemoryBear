@@ -395,24 +395,6 @@ class AppServiceSettings(BaseSettings):
         default="", validation_alias="MCP_TEST_ALLOWED_CIDRS"
     )
 
-    # Monolith upstream channel (coexistence period): cross-domain writes and
-    # memory/context-engine operations are forwarded to the monolith's
-    # internal callback endpoints over the internal network, authenticated
-    # with a dedicated shared secret (no platform credential involved). Unset
-    # or unreachable upstreams fail the forward closed.
-    application_service_upstream_base_url: str | None = Field(
-        default=None,
-        validation_alias="APPLICATION_SERVICE_UPSTREAM_BASE_URL",
-    )
-    application_service_callback_secret: SecretStr = Field(
-        default=SecretStr(""),
-        validation_alias="APPLICATION_SERVICE_CALLBACK_SECRET",
-    )
-    application_service_upstream_timeout_seconds: float = Field(
-        default=30.0,
-        gt=0,
-        validation_alias="APPLICATION_SERVICE_UPSTREAM_TIMEOUT_SECONDS",
-    )
     # East-west write face of memory-profile (end-user merge). The merge owns
     # the memory write locks and every derived memory artifact, so it must run
     # there; same env names and defaults as the monolith's outbound client. An
