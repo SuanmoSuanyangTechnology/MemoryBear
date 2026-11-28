@@ -2733,6 +2733,7 @@ class AppService:
             usage_examples: list[str] | None = None,
             setup_steps: str | None = None,
             categories: list[str] | None = None,
+            enforce_metadata: bool = True,
     ) -> AppRelease:
         """Publish an app (creates an immutable snapshot).
 
@@ -2743,6 +2744,10 @@ class AppService:
             release_notes: Release notes
             name: Title
             icon: Icon
+            enforce_metadata: When False (SSO buffering period only) the
+                icon/usage_examples/setup_steps presence checks are skipped;
+                the upper bounds still apply. Remove the parameter once the
+                metadata becomes mandatory in v0.5.9.
 
         Returns:
             AppRelease: The release object
@@ -2758,22 +2763,31 @@ class AppService:
         # Check app ownership
         self._validate_workspace_access(app, workspace_id)
 
-        # 图标与前端保持一致，都是必填：服务层再挡一次，避免内部调用绕过 schema。
+        # The icon is mandatory from the front-end's perspective: enforce it again
+        # in the service layer so internal callers cannot bypass the schema check.
+        # `enforce_metadata=False` is for the SSO open API only: icon /
+        # usage_examples / setup_steps stay advisory through the 4-week buffering
+        # window and become mandatory in v0.5.9 (drop the SSO-side False argument
+        # then; this function needs no further change).
         icon = (icon or "").strip()
-        if not icon:
+        if enforce_metadata and not icon:
             raise BusinessException("发布必须选择自定义图标", BizCode.INVALID_PARAMETER)
 
         # 按应用类型校验并归一化发布元数据，避免开放 API 绕过前端规则。
         workflow_types = (AppType.WORKFLOW, AppType.PURE_WORKFLOW)
         if app.type in workflow_types:
             setup_steps = (setup_steps or "").strip()
-            if not setup_steps:
+            if enforce_metadata and not setup_steps:
                 raise BusinessException("工作流发布必须填写设置步骤", BizCode.INVALID_PARAMETER)
             if len(setup_steps) > app_schema.SETUP_STEPS_MAX_CHARS:
                 raise BusinessException(
                     f"设置步骤最多 {app_schema.SETUP_STEPS_MAX_CHARS} 字",
                     BizCode.INVALID_PARAMETER,
                 )
+            # During the buffering window an omitted value is stored as NULL
+            # rather than an empty string, matching the pre-mandatory snapshot
+            # shape.
+            setup_steps = setup_steps or None
             usage_examples = []
         else:
             usage_examples = [
@@ -2781,10 +2795,14 @@ class AppService:
                 for item in (usage_examples or [])
                 if isinstance(item, str) and item.strip()
             ]
-            if not (
-                app_schema.USAGE_EXAMPLES_MIN_ITEMS
-                <= len(usage_examples)
-                <= app_schema.USAGE_EXAMPLES_MAX_ITEMS
+            if len(usage_examples) > app_schema.USAGE_EXAMPLES_MAX_ITEMS:
+                raise BusinessException(
+                    f"使用示例最多 {app_schema.USAGE_EXAMPLES_MAX_ITEMS} 条",
+                    BizCode.INVALID_PARAMETER,
+                )
+            if (
+                enforce_metadata
+                and len(usage_examples) < app_schema.USAGE_EXAMPLES_MIN_ITEMS
             ):
                 raise BusinessException(
                     "Agent 或集群发布必须填写 "

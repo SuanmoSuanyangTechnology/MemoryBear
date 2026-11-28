@@ -299,7 +299,7 @@ PeriodicTask(
 - `JOBS_HEALTHCHECK_TIMEOUT_SECONDS` 只约束探针请求（默认 3s），不影响任务的正常超时与重试。
 - **企业版服务（可选）**：企业版表（本体场景名等）由闭源 `memory-enterprise` 服务持有，
   包含表定义与迁移；本服务只通过 HTTP 读取，不接触企业 schema。
-  `MEMORY_ENTERPRISE_BASE_URL` 指向该服务（例：`http://memory-enterprise:8083`），
+  `MEMORY_ENTERPRISE_BASE_URL` 指向该服务（例：`http://memory-enterprise:8080`），
   `MEMORY_ENTERPRISE_TIMEOUT_SECONDS` 默认 3s。调用携带共享 token
   `MEMORY_INTERNAL_TOKEN`（`X-Internal-Token`），租户通过 `X-Tenant-Id` 传递；
   服务端只返回该租户可见的场景（自有场景 + 系统默认场景）；租户为空的 workspace
