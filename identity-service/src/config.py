@@ -150,7 +150,7 @@ class Settings:
     # 登记重算任务；接口不写 workspace，非 2xx 时由调用方回滚列。
     # 登记接口只做库内操作（解析模型名、落 job 行、派发、缓存失效），30s 足够。
     MEMORY_PROFILE_BASE_URL: str = os.getenv(
-        "MEMORY_PROFILE_BASE_URL", "http://127.0.0.1:8082"
+        "MEMORY_PROFILE_BASE_URL", "http://127.0.0.1:8080"
     )
     MEMORY_PROFILE_CONNECT_TIMEOUT_SECONDS: float = float(
         os.getenv("MEMORY_PROFILE_CONNECT_TIMEOUT_SECONDS", "5")
