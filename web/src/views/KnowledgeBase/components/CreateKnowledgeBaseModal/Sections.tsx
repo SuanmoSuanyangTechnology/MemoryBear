@@ -571,7 +571,7 @@ const AdvancedSection = ({
   const { t } = useTranslation();
   const form = Form.useFormInstance<CreateKbFormValues>();
   const useGraphrag = Form.useWatch(pc('graph.enabled'), form) || false;
-  const qaEnabled = Form.useWatch('qa_enabled', form) || false;
+  // const qaEnabled = Form.useWatch('qa_enabled', form) || false;
 
   return (
     <section aria-label={t('knowledgeBase.createModal.advancedSettings')} hidden={!active}>
@@ -668,7 +668,7 @@ const AdvancedSection = ({
         )}
       </div>
 
-      <div className="rb:border-b rb:border-[#ebeef2] rb:py-4.5 rb:first-of-type:pt-0 rb:last:border-b-0 rb:last:pb-0">
+      {/* <div className="rb:border-b rb:border-[#ebeef2] rb:py-4.5 rb:first-of-type:pt-0 rb:last:border-b-0 rb:last:pb-0">
         <SwitchFormItem
           name="qa_enabled"
           title={t('knowledgeBase.createModal.qaGeneration')}
@@ -694,7 +694,7 @@ const AdvancedSection = ({
             </Form.Item>
           </div>
         )}
-      </div>
+      </div> */}
     </section>
   );
 };

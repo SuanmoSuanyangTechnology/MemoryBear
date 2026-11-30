@@ -262,6 +262,7 @@ export interface CreateFolderModalRef {
     folder?: FolderFormData | null,
     type?: string,
     parentPath?: string[],
+    parentLocked?: boolean,
   ) => void;
 }
 
