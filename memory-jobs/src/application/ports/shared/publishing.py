@@ -47,38 +47,6 @@ class UnitPublisher(Protocol):
         dispatch_index: int,
     ) -> None: ...
 
-    def publish_reflection_layer2(
-        self,
-        *,
-        end_user_id: str,
-        config_id: str,
-        workspace_id: str,
-        iteration_period: int,
-        priority: Priority,
-        dispatch_index: int,
-        from_retry: bool = False,
-    ) -> None: ...
-
-    def publish_community_clustering(
-        self,
-        *,
-        end_user_id: str,
-        new_entity_ids: list[str],
-        config_id: str | None,
-        language: str,
-    ) -> None: ...
-
-    def publish_reflection_dedup(
-        self,
-        *,
-        end_user_id: str,
-        config_id: str,
-        workspace_id: str,
-        priority: Priority,
-        dispatch_index: int,
-        from_retry: bool = False,
-    ) -> None: ...
-
     def publish_metadata_migration(
         self,
         *,
