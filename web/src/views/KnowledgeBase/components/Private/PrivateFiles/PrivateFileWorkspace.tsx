@@ -37,6 +37,7 @@ import type {
 import type { V1KnowledgeListItem } from '@/views/KnowledgeBase/typesV1'
 import DirectoryToggle from '../DirectoryToggle';
 import RelatedWikiDrawer, { type RelatedWikiDrawerRef } from './RelatedWikiDrawer';
+import CreateFolderModal from '../../CreateFolderModal';
 import UploadFileModalV1, { type UploadFileModalV1Ref } from '../../UploadFileModalV1';
 import type { V1DocumentListQuery, V1DocumentsItem } from '../../../typesDocumentV1'
 
@@ -82,6 +83,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   directoryCollapsed,
   onToggleDirectory,
   onRefreshKnowledgeBase,
+  onRefreshDirectory,
   onOpenWikiPage,
 }, ref) => {
   const { t } = useTranslation();
@@ -100,6 +102,8 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   const [isSyncing, setIsSyncing] = useState(false);
   const apiUrl = getDocumentListV1Url(knowledgeBaseId);
   const tableQuery = useMemo(() => ({ ...query, include_wiki_count: true }), [query]);
+  // Whether the knowledge base index strategy generates Wiki pages; gates the Wiki column.
+  const hasWikiIndex = knowledgeBase.index_strategy === 'wiki' || knowledgeBase.index_strategy === 'rag_wiki';
 
   const refreshTable = useCallback(() => tableRef.current?.loadData(), []);
 
@@ -267,7 +271,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
         );
       },
     },
-    { title: t('knowledgeBase.dataSize'), dataIndex: 'file_size', key: 'file_size', render: (file_size) => formatFileSize(file_size) },
+    { title: t('knowledgeBase.fileSize'), dataIndex: 'file_size', key: 'file_size', render: (file_size) => formatFileSize(file_size) },
     {
       title: t('knowledgeBase.uploadTime'),
       dataIndex: 'created_at',
@@ -279,6 +283,14 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       key: 'wiki',
       width: 120,
       render: (_, record) => {
+        // When the index strategy does not include Wiki, the column is fixed to "disabled".
+        if (!hasWikiIndex) {
+          return (
+            <span className="rb:text-gray-500">
+              {t('knowledgeBase.documentWiki.disabled')}
+            </span>
+          );
+        }
         // Match the prototype: only "Organized · N" is a clickable link; other states are plain gray text
         const count = record.wiki_count ?? 0;
         if (count > 0) {
@@ -368,7 +380,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
         kb_id: knowledgeBase.id,
         parent_id: folder.parent_id ?? knowledgeBase.id,
         parent_name: folderPath.find((item) => item.id === folder.parent_id)?.name,
-      }, undefined, folderPath.map((item) => item.name)),
+      }, undefined, folderPath.map((item) => item.name), true),
     },
   ];
 
@@ -432,9 +444,10 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       />
       <UploadFileModalV1
         ref={uploadFileModalRef}
-        refresh={handleRefreshTable}
+        refresh={refreshTable}
         onRequestFiles={() => openFilePicker('append')}
       />
+      <CreateFolderModal ref={createFolderModalRef} refreshTable={onRefreshDirectory} />
     </>
   );
 });

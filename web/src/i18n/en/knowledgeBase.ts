@@ -438,6 +438,7 @@ export const knowledgeBase = {
       defaultSettings: 'Use system default parameters and rules',
       customSettings: 'Custom data processing rules',
       fileName: 'File Name',
+      fileSize: 'File Size',
       fileList: 'File List',
       blockPreview: 'Block Preview',
       processingDocuments: 'Processing documents, please wait...',
@@ -729,6 +730,7 @@ export const knowledgeBase = {
       no: 'No',
       wikiColumn: 'Wiki',
       documentWiki: {
+        disabled: 'Disabled',
         ready: 'Organized · {{count}}',
         pending: 'Not organized',
         processing: 'Organizing',

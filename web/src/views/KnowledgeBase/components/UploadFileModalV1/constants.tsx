@@ -2,7 +2,7 @@ import {
   FileSearchOutlined,
   FileTextOutlined,
   PictureOutlined,
-  SlidersOutlined,
+  // SlidersOutlined,
 } from '@ant-design/icons';
 
 import type { KnowledgeBaseDocumentData } from '@/views/KnowledgeBase/types';
@@ -38,13 +38,13 @@ export const configSections: ConfigSection[] = [
     detailKey: 'knowledgeBase.uploadModal.multimodalDetailDesc',
     icon: <PictureOutlined />,
   },
-  {
-    key: 'advanced',
-    labelKey: 'knowledgeBase.createModal.advancedSettings',
-    descKey: 'knowledgeBase.uploadModal.advancedDesc',
-    detailKey: 'knowledgeBase.uploadModal.advancedDetailDesc',
-    icon: <SlidersOutlined />,
-  },
+  // {
+  //   key: 'advanced',
+  //   labelKey: 'knowledgeBase.createModal.advancedSettings',
+  //   descKey: 'knowledgeBase.uploadModal.advancedDesc',
+  //   detailKey: 'knowledgeBase.uploadModal.advancedDetailDesc',
+  //   icon: <SlidersOutlined />,
+  // },
 ];
 
 const configSectionKeys = configSections.map((section) => section.key);

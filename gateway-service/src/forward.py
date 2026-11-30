@@ -312,6 +312,9 @@ class Forwarder:
                     target=route.service, method=request.method).inc()
                 # 重试间隔 200ms 抖动：避免多个连接同时重试造成惊群
                 await asyncio.sleep(random.uniform(0.15, 0.25))
+                # Count after the backoff: a request cancelled while waiting never sends the retry.
+                gateway_forward_retries_total.labels(
+                    target=route.service, method=request.method).inc()
                 continue
             except httpx.HTTPError:
                 gateway_upstream_errors_total.labels(
@@ -323,14 +326,16 @@ class Forwarder:
                     target=route.service, method=request.method).inc()
                 # 重试间隔 200ms 抖动：避免多个连接同时重试造成惊群
                 await asyncio.sleep(random.uniform(0.15, 0.25))
+                gateway_forward_retries_total.labels(
+                    target=route.service, method=request.method).inc()
                 continue
             if upstream.status_code in (502, 503, 504) and retriable and attempt == 0:
                 # 5xx 时响应体尚未生成/无意义：关连接重发（流式下载同样受益——
                 # 下载 503 重试一次无害）
-                gateway_forward_retries_total.labels(
-                    target=route.service, method=request.method).inc()
                 await upstream.aclose()
                 await asyncio.sleep(random.uniform(0.15, 0.25))
+                gateway_forward_retries_total.labels(
+                    target=route.service, method=request.method).inc()
                 continue
             # 建连成功即计数；流中途失败不 record_failure（熔断只约束新连接，
             # 已建立流的中断不代表上游整体不健康）

@@ -27,6 +27,7 @@ const CreateFolderModal = forwardRef<CreateFolderModalRef,CreateFolderModalRefPr
   const [directoryValue, setDirectoryValue] = useState<string[]>([]);
   const [parentName, setParentName] = useState('');
   const [parentPath, setParentPath] = useState<string[]>([]);
+  const [parentLocked, setParentLocked] = useState(false);
   const loadDirectories = async (selectedOptions: DirectoryOption[]) => {
     const target = selectedOptions[selectedOptions.length - 1];
     if (!target || target.children) return;
@@ -57,14 +58,16 @@ const CreateFolderModal = forwardRef<CreateFolderModalRef,CreateFolderModalRefPr
     setDirectoryOpen(false);
     setParentName('');
     setParentPath([]);
+    setParentLocked(false);
     form.resetFields();
     setLoading(false)
     setVisible(false);
   };
 
-  const handleOpen = (folder?: FolderFormData | null, _type?: string, initialParentPath?: string[]) => {
+  const handleOpen = (folder?: FolderFormData | null, _type?: string, initialParentPath?: string[], parentLocked = false) => {
     form.resetFields();
     setDirectoryOpen(false);
+    setParentLocked(parentLocked);
     setParentName(folder?.parent_name || (folder?.parent_id === folder?.kb_id
       ? t('knowledgeBase.allFiles')
       : folder?.parent_id || ''));
@@ -165,6 +168,7 @@ const CreateFolderModal = forwardRef<CreateFolderModalRef,CreateFolderModalRefPr
               onOpenChange={setDirectoryOpen}
               options={directoryOptions}
               value={directoryValue}
+              disabled={parentLocked}
               changeOnSelect
               allowClear={false}
               loadData={loadDirectories}
