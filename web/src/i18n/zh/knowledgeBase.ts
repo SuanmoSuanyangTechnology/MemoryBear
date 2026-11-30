@@ -437,6 +437,7 @@ export const knowledgeBase = {
       defaultSettings: '使用系统默认的参数和规则',
       customSettings: '自定义设置数据处理规则',
       fileName: '文件名称',
+      fileSize: '文件大小',
       fileList: '文件列表',
       blockPreview: '分块预览',
       processingDocuments: '正在处理文档，请稍候...',
@@ -728,6 +729,7 @@ export const knowledgeBase = {
       no: '否',
       wikiColumn: 'Wiki',
       documentWiki: {
+        disabled: '未启用',
         ready: '已整理 · {{count}}',
         pending: '未整理',
         processing: '整理中',

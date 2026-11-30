@@ -57,7 +57,7 @@ const getFileIconTypeByMime = (mimeType?: string): keyof typeof FILE_ICON_CLASSE
   if (type.includes('csv')) return 'csv';
   if (type.includes('html')) return 'html';
   if (type.includes('json')) return 'json';
-  if (type.includes('ppt')) return 'ppt';
+  if (type.includes('ppt') || type === 'application/vnd.openxmlformats-officedocument.presentationml.presentation') return 'ppt';
   if (type.includes('markdown')) return 'markdown';
   if (type.includes('text') && !type.includes('document')) return 'text';
   if (type.includes('doc') || type.includes('word') || type.includes('wordprocessingml.document')) return 'word';

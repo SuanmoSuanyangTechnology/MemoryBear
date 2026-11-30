@@ -21,6 +21,7 @@ import {
   uploadAndParseDocument,
 } from '@/api/knowledgeBaseDocument';
 import { knowledgesChunkPolicy } from '@/api/knowledgeBase';
+import { getKnowledgeBaseDetailV1, getKnowledgeConfigurationOptions } from '@/api/knowledgeBaseV1';
 import { useUploadProgress, type UploadTask, type UploadTaskStatus } from '@/store/uploadProgress';
 import { getFileIconClassByMimeType } from '@/utils/fileIcon';
 import type { KnowledgeBaseDocumentData, KnowledgeBaseFormData } from '@/views/KnowledgeBase/types';
@@ -28,6 +29,7 @@ import type {
   DocumentProcessingWrite,
   ProcessingDispatchResult,
 } from '@/views/KnowledgeBase/typesDocumentV1';
+import type { V1ConfigurationOptions, V1KnowledgeListItem } from '@/views/KnowledgeBase/typesV1';
 import useCreateModalModels from './useCreateModalModels';
 import { fieldSectionMap } from '../CreateKnowledgeBaseModal/constants';
 import {
@@ -258,6 +260,8 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
   const finishUploadTask = (id: string, status: UploadTaskStatus) => {
     finishTask(id, status);
     renderUploadNotification();
+    // Refresh the document list as soon as each file finishes uploading.
+    refresh?.();
   };
 
   const handleClose = () => {
@@ -285,9 +289,34 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
       .catch(() => setIsParentChildMode(null));
   };
 
+  /** Merge the knowledge base detail's processing config into the upload form; multimodal models fall back to space defaults when disabled. */
+  const applyKnowledgeBaseDefaults = (knowledgeBase: V1KnowledgeListItem, options: V1ConfigurationOptions | null) => {
+    const pc = knowledgeBase.processing_configuration;
+    // The KB detail's defaults (parsing/image/chunking/qa) + multimodal group are isomorphic with a document's processing_configuration.
+    const processing = {
+      parsing: pc?.defaults?.parsing,
+      image: pc?.defaults?.image,
+      chunking: pc?.defaults?.chunking,
+      qa: pc?.defaults?.qa,
+      multimodal: pc?.multimodal,
+    } as unknown as DocumentProcessingWrite;
+    const values = processingConfigurationToFormValues(processing);
+
+    // When the knowledge base has multimodal disabled, default the multimodal models to the
+    // space-level defaults so enabling multimodal during upload still has sensible model values.
+    if (!pc?.multimodal?.enabled) {
+      const workspaceModels = options?.workspace_models;
+      values.image2text_id = workspaceModels?.vision_model_id ?? null;
+      values.audio2text_id = workspaceModels?.audio_model_id ?? null;
+      values.video2text_id = workspaceModels?.video_model_id ?? null;
+    }
+
+    form.setFieldsValue(values);
+  };
+
   // Called after the parent selects files: show the files and open the parsing config modal.
   const handleOpen = (files: File[], knowledgeBaseId: string, parentId?: string, kbName?: string) => {
-    rechunkRequestIdRef.current += 1;
+    const requestId = ++rechunkRequestIdRef.current;
     contextRef.current = { knowledgeBaseId, parentId, kbName: kbName ?? '' };
     rechunkDocumentRef.current = null;
     setIsRechunkMode(false);
@@ -296,7 +325,19 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
     resetParsingForm();
     setVisible(true);
     getTypeList();
-    fetchChunkPolicy(knowledgeBaseId, true);
+    fetchChunkPolicy(knowledgeBaseId);
+
+    // Backfill config defaults from the knowledge base detail (and space multimodal model defaults).
+    void Promise.all([
+      getKnowledgeBaseDetailV1(knowledgeBaseId),
+      getKnowledgeConfigurationOptions(),
+    ])
+      .then(([knowledgeBase, options]) => {
+        if (requestId === rechunkRequestIdRef.current) {
+          applyKnowledgeBaseDefaults(knowledgeBase, options);
+        }
+      })
+      .catch(() => undefined);
   };
 
   // Rechunking: first backfill from the list config, then override with the detail API's processing config.
@@ -435,8 +476,11 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
           });
       })
       .then(() => {
-        refresh?.();
-        if (isRechunkMode) handleClose();
+        // Uploads already refresh per-file in finishUploadTask; only rechunking still needs a one-time refresh here.
+        if (isRechunkMode) {
+          refresh?.();
+          handleClose();
+        }
       })
       .catch((error: { errorFields?: { name: (string | number)[] }[] }) => {
         const first = error?.errorFields?.[0];
