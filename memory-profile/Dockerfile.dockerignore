@@ -20,6 +20,9 @@ packages/scripts/
 !packages/redbear-model/
 !packages/redbear-model/pyproject.toml
 !packages/redbear-model/src/**
+!packages/memorybear-grpc/
+!packages/memorybear-grpc/pyproject.toml
+!packages/memorybear-grpc/src/**
 !packages/error-core/
 !packages/error-core/pyproject.toml
 !packages/error-core/src/**

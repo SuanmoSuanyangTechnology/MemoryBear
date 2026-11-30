@@ -26,6 +26,8 @@ dependencies = [
     # Generation talks to the model service through the shared invoke seam; the
     # runtime extra carries httpx / json-repair / langchain-core it needs.
     "redbear-model[runtime]",
+    # gRPC invoke transport (MODEL_SERVICE_PROTOCOL=grpc); HTTP stays the default.
+    "memorybear-grpc",
     "redis==6.4.0",
     "sqlalchemy==2.1.6",
     # Task names, the owned queue and the task->queue table shared with the
@@ -38,6 +40,7 @@ dependencies = [
 
 [tool.uv.sources]
 auth-sdk = { path = "../packages/auth-sdk" }
+memorybear-grpc = { path = "../packages/memorybear-grpc" }
 redbear-model = { path = "../packages/redbear-model" }
 task-bridge-sdk = { path = "../packages/task-bridge-sdk" }
 memory-storage-schema = { path = "../packages/memory-storage-schema" }

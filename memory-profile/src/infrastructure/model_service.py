@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+import weakref
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -23,7 +25,9 @@ from uuid import UUID
 import httpx
 import json_repair
 from langchain_core.messages import AIMessage
+from memorybear_grpc.client import ChannelPool
 from redbear_model.contracts import ModelType
+from redbear_model.runtime.grpc_remote import GrpcAsyncInvokeTransport
 from redbear_model.runtime.remote import (
     AsyncInvokeTransport,
     InvokeRequest,
@@ -119,13 +123,23 @@ class ProfileChatModel(RemoteRedBearChatModel):
 
 
 class ModelServiceManager:
-    """Lazily own the invoke HTTP pool and build chat models over it."""
+    """Lazily own the invoke transport (HTTP pool or gRPC channels) and build models."""
 
     def __init__(self, settings: ProfileSettings) -> None:
         self._settings = settings
         self._client: httpx.AsyncClient | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._lock = asyncio.Lock()
+        # grpc.aio channels are bound to the loop that created them, so pools
+        # are keyed by loop (same lifecycle as mem-knowledge's ModelInvokeRuntime).
+        self._grpc_pools: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, ChannelPool
+        ] = weakref.WeakKeyDictionary()
+        self._grpc_pool_lock = threading.Lock()
+
+    @property
+    def _grpc_enabled(self) -> bool:
+        return self._settings.model_service_protocol == "grpc"
 
     async def client(self) -> httpx.AsyncClient:
         current_loop = asyncio.get_running_loop()
@@ -153,16 +167,55 @@ class ModelServiceManager:
                 self._loop = current_loop
             return self._client
 
-    def _transport(self, client: httpx.AsyncClient) -> AsyncInvokeTransport:
+    def _grpc_pool_for(self, loop: asyncio.AbstractEventLoop) -> ChannelPool:
+        """One pool per event loop: grpc.aio channels are bound to their loop."""
+
+        pool = self._grpc_pools.get(loop)
+        if pool is not None:
+            return pool
+        with self._grpc_pool_lock:
+            pool = self._grpc_pools.get(loop)
+            if pool is None:
+                pool = ChannelPool(
+                    max_message_bytes=self._settings.grpc_max_message_bytes,
+                    keepalive_time_ms=self._settings.grpc_keepalive_time_ms,
+                    keepalive_timeout_ms=self._settings.grpc_keepalive_timeout_ms,
+                )
+                self._grpc_pools[loop] = pool
+        return pool
+
+    def _prune_closed_loops(self) -> None:
+        """Drop pools of closed loops: their channels are unusable and can't be closed."""
+
+        # WeakKeyDictionary iteration walks the live mapping, so it shares the
+        # creation lock: another thread inserting a pool mid-iteration would
+        # raise "dictionary changed size during iteration".
+        with self._grpc_pool_lock:
+            for loop in [item for item in self._grpc_pools if item.is_closed()]:
+                self._grpc_pools.pop(loop, None)
+
+    async def _transport(self) -> AsyncInvokeTransport:
+        timeouts = InvokeTimeouts(
+            connect_s=self._settings.model_service_connect_timeout_seconds,
+            idle_s=self._settings.model_service_idle_timeout_seconds,
+            write_s=self._settings.model_service_write_timeout_seconds,
+            pool_s=self._settings.model_service_pool_timeout_seconds,
+        )
+        if self._grpc_enabled:
+            self._prune_closed_loops()
+            return GrpcAsyncInvokeTransport(
+                self._grpc_pool_for(asyncio.get_running_loop()),
+                target_name=self._settings.model_service_grpc_target,
+                timeouts=timeouts,
+                call_budget_s=(
+                    self._settings.model_service_invoke_grpc_call_budget_seconds
+                ),
+                margin_s=self._settings.model_service_invoke_grpc_margin_seconds,
+            )
         return AsyncInvokeTransport(
-            client,
+            await self.client(),
             base_url=self._settings.model_service_base_url.rstrip("/"),
-            timeouts=InvokeTimeouts(
-                connect_s=self._settings.model_service_connect_timeout_seconds,
-                idle_s=self._settings.model_service_idle_timeout_seconds,
-                write_s=self._settings.model_service_write_timeout_seconds,
-                pool_s=self._settings.model_service_pool_timeout_seconds,
-            ),
+            timeouts=timeouts,
         )
 
     @staticmethod
@@ -185,7 +238,7 @@ class ModelServiceManager:
 
         return ProfileChatModel(
             config_id,
-            transport=self._transport(await self.client()),
+            transport=await self._transport(),
             target=self._target(tenant_id),
         )
 
@@ -206,7 +259,7 @@ class ModelServiceManager:
             params={"input": list(texts)},
             stream=False,
         )
-        data = await self._transport(await self.client()).call(
+        data = await (await self._transport()).call(
             request, self._target(tenant_id)
         )
         return [[float(value) for value in vector] for vector in data["vectors"]]
@@ -233,7 +286,7 @@ class ModelServiceManager:
             params=params,
             stream=False,
         )
-        data = await self._transport(await self.client()).call(
+        data = await (await self._transport()).call(
             request, self._target(tenant_id)
         )
         return [
@@ -294,7 +347,17 @@ class ModelServiceManager:
 
     async def aclose(self) -> None:
         client = self._client
+        with self._grpc_pool_lock:
+            pools = list(self._grpc_pools.values())
+            self._grpc_pools = weakref.WeakKeyDictionary()
         self._client = None
         self._loop = None
         if client is not None:
             await client.aclose()
+        for pool in pools:
+            try:
+                await pool.aclose()
+            except Exception as exc:  # noqa: BLE001 - cross-loop shutdown only logs
+                logger.warning(
+                    "model_service grpc pool close failed error=%s", type(exc).__name__
+                )
