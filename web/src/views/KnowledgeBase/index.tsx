@@ -51,6 +51,8 @@ const KnowledgeBaseManagement: FC = () => {
   const kbModalRef = useRef<CreateKnowledgeBaseModalRef>(null);
   const copyModalRef = useRef<CopyModalRef>(null);
   const pageScrollListRef = useRef<PageScrollListRef>(null);
+  // Folder id chain (root → parent) to auto-expand after creating a folder.
+  const pendingExpandPathRef = useRef<string[]>([]);
 
   const fetchTree = useCallback(() => {
     getKnowledgeBaseFolderTreeV1()
@@ -158,8 +160,24 @@ const KnowledgeBaseManagement: FC = () => {
   }, [selectedFolderPath, updateBreadcrumbs]);
 
   const handleAddFolder = (folder: V1FolderTreeNode) => {
+    // The "+" button only appears on level 0/1 nodes, whose full path can be derived from parent_id.
+    pendingExpandPathRef.current = folder.parent_id
+      ? [folder.parent_id, folder.id]
+      : [folder.id];
     folderModalRef.current?.handleOpen(folder.id);
   };
+
+  const handleNewFolder = () => {
+    pendingExpandPathRef.current = selectedFolder
+      ? selectedFolderPath.map((folder) => folder.id)
+      : [];
+    folderModalRef.current?.handleOpen(selectedFolder?.id);
+  };
+
+  const handleFolderCreated = useCallback(() => {
+    setAutoExpandPath(pendingExpandPathRef.current);
+    pendingExpandPathRef.current = [];
+  }, []);
 
   const handleEditFolder = (folder: V1FolderTreeNode) => {
     folderModalRef.current?.handleEdit(folder);
@@ -246,7 +264,7 @@ const KnowledgeBaseManagement: FC = () => {
           sharedMode={sharedMode}
           onSelectAll={handleSelectAll}
           onSelectFolder={handleSelectFolder}
-          onNewFolder={() => folderModalRef.current?.handleOpen(selectedFolder?.id)}
+          onNewFolder={handleNewFolder}
           onSharedSpaces={handleSharedSpaces}
           onAddFolder={handleAddFolder}
           onEditFolder={handleEditFolder}
@@ -301,7 +319,7 @@ const KnowledgeBaseManagement: FC = () => {
         </Flex>
       </Flex>
 
-      <CreateFolderV1Modal ref={folderModalRef} refresh={refresh} />
+      <CreateFolderV1Modal ref={folderModalRef} refresh={refresh} onCreated={handleFolderCreated} />
       <CreateKnowledgeBaseModal ref={kbModalRef} refreshTable={refresh} />
       <CopyModal ref={copyModalRef} refresh={refresh} />
     </Flex>
