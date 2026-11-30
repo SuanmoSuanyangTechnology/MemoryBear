@@ -116,7 +116,6 @@ class ProfileChatModel(RemoteRedBearChatModel):
         except Exception:
             logger.warning(
                 "call_structured: with_structured_output failed; falling back to repaired JSON",
-                exc_info=True,
             )
         response = await self.ainvoke(input)
         return response | StructResponse(schema)
