@@ -82,7 +82,6 @@ class SyncChatModel(RemoteRedBearChatModel):
         except Exception:
             logger.warning(
                 "call_structured: with_structured_output failed; falling back to repaired JSON",
-                exc_info=True,
             )
         response = self.invoke(input)
         return response | StructResponse(schema)
