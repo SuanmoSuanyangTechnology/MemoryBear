@@ -132,6 +132,9 @@ class ModelServiceManager:
         self._lock = asyncio.Lock()
         # grpc.aio channels are bound to the loop that created them, so pools
         # are keyed by loop (same lifecycle as mem-knowledge's ModelInvokeRuntime).
+        # A pooled channel keeps a strong reference to its loop
+        # (grpc.aio.Channel._loop), so a non-empty pool pins its key; only an
+        # empty pool can expire, and it owns no resources.
         self._grpc_pools: weakref.WeakKeyDictionary[
             asyncio.AbstractEventLoop, ChannelPool
         ] = weakref.WeakKeyDictionary()
@@ -174,6 +177,9 @@ class ModelServiceManager:
         if pool is not None:
             return pool
         with self._grpc_pool_lock:
+            # Prune only on the (cold) creation path: a live loop reuses its
+            # pool above, so the hot request path never walks the registry.
+            self._prune_closed_loops_locked()
             pool = self._grpc_pools.get(loop)
             if pool is None:
                 pool = ChannelPool(
@@ -187,12 +193,20 @@ class ModelServiceManager:
     def _prune_closed_loops(self) -> None:
         """Drop pools of closed loops: their channels are unusable and can't be closed."""
 
-        # WeakKeyDictionary iteration walks the live mapping, so it shares the
-        # creation lock: another thread inserting a pool mid-iteration would
-        # raise "dictionary changed size during iteration".
         with self._grpc_pool_lock:
-            for loop in [item for item in self._grpc_pools if item.is_closed()]:
-                self._grpc_pools.pop(loop, None)
+            self._prune_closed_loops_locked()
+
+    def _prune_closed_loops_locked(self) -> None:
+        """Caller holds ``_grpc_pool_lock``; removes closed loops without closing."""
+
+        for loop in [item for item in self._grpc_pools if item.is_closed()]:
+            self._grpc_pools.pop(loop, None)
+            # The pool's channels belong to that loop and cannot be awaited from
+            # another one; dropping them here is the only safe option.
+            logger.warning(
+                "model_service grpc pool dropped for a closed event loop; "
+                "its channels cannot be closed from another loop"
+            )
 
     async def _transport(self) -> AsyncInvokeTransport:
         timeouts = InvokeTimeouts(
@@ -202,7 +216,6 @@ class ModelServiceManager:
             pool_s=self._settings.model_service_pool_timeout_seconds,
         )
         if self._grpc_enabled:
-            self._prune_closed_loops()
             return GrpcAsyncInvokeTransport(
                 self._grpc_pool_for(asyncio.get_running_loop()),
                 target_name=self._settings.model_service_grpc_target,
@@ -347,17 +360,31 @@ class ModelServiceManager:
 
     async def aclose(self) -> None:
         client = self._client
+        current_loop = asyncio.get_running_loop()
         with self._grpc_pool_lock:
-            pools = list(self._grpc_pools.values())
+            pools = list(self._grpc_pools.items())
             self._grpc_pools = weakref.WeakKeyDictionary()
         self._client = None
         self._loop = None
         if client is not None:
             await client.aclose()
-        for pool in pools:
+        for loop, pool in pools:
+            # grpc.aio channels are bound to the loop that created them; awaiting
+            # their close from another loop raises or hangs. Skip (loudly) instead
+            # of swallowing the failure, and leave same-loop pools to close here.
+            if loop.is_closed():
+                logger.warning(
+                    "model_service grpc pool close skipped: owning event loop is closed"
+                )
+                continue
+            if loop is not current_loop:
+                logger.warning(
+                    "model_service grpc pool close skipped: owned by another running loop"
+                )
+                continue
             try:
                 await pool.aclose()
-            except Exception as exc:  # noqa: BLE001 - cross-loop shutdown only logs
+            except Exception as exc:  # noqa: BLE001 - shutdown only logs
                 logger.warning(
                     "model_service grpc pool close failed error=%s", type(exc).__name__
                 )

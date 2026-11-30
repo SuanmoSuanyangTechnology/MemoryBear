@@ -177,7 +177,18 @@ class ModelServiceManager:
                     if per_call_budget is None
                     else per_call_budget
                 ),
-                margin_s=self._settings.model_service_invoke_grpc_margin_seconds,
+                # A per-call budget may be as small as the configured margin
+                # (interest fallback); cap the reserve at half the budget so a
+                # caller-bound upstream deadline can never collapse the RPC
+                # deadline to ~0.
+                margin_s=(
+                    self._settings.model_service_invoke_grpc_margin_seconds
+                    if per_call_budget is None
+                    else min(
+                        self._settings.model_service_invoke_grpc_margin_seconds,
+                        max(0.001, per_call_budget / 2.0),
+                    )
+                ),
             )
         return SyncInvokeTransport(
             self.client(),

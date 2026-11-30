@@ -74,6 +74,10 @@ dependencies = [
 
 [tool.uv.sources]
 auth-sdk = { path = "../packages/auth-sdk" }
+# Explicit direct source: error-core is a direct dependency, and the editable
+# form matches redbear-model's own declaration (a non-editable override makes
+# uv report conflicting URLs for the same path package).
+error-core = { path = "../packages/error-core", editable = true }
 memory-contracts = { path = "../packages/memory-contracts" }
 memorybear-grpc = { path = "../packages/memorybear-grpc" }
 mem-storage-core = { path = "../packages/storage-core" }
