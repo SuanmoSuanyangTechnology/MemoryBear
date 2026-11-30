@@ -56,6 +56,11 @@ export const usePrivateKnowledgeBasePage = () => {
     try {
       const detail = await getKnowledgeBaseDetailV1(id);
       setKnowledgeBase(detail);
+      setKnowledgeBaseFolderPath((detail.folder_path ?? []).map((folder) => ({
+        id: folder.id,
+        name: folder.name,
+        type: 'folder' as const,
+      })));
       return detail;
     } finally {
       setLoading(false);
