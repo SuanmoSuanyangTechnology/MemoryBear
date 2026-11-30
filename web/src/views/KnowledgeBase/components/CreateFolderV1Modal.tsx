@@ -16,6 +16,8 @@ export interface CreateFolderV1ModalRef {
 
 interface CreateFolderV1ModalProps {
   refresh?: () => void;
+  /** Called after a folder is created (not on edit); used to auto-expand its parent in the tree. */
+  onCreated?: () => void;
 }
 
 interface FolderFormValues {
@@ -24,7 +26,7 @@ interface FolderFormValues {
 }
 
 const CreateFolderV1Modal = forwardRef<CreateFolderV1ModalRef, CreateFolderV1ModalProps>(
-  ({ refresh }, ref) => {
+  ({ refresh, onCreated }, ref) => {
     const { t } = useTranslation();
     const [form] = Form.useForm<FolderFormValues>();
     const [open, setOpen] = useState(false);
@@ -60,6 +62,7 @@ const CreateFolderV1Modal = forwardRef<CreateFolderV1ModalRef, CreateFolderV1Mod
           });
         request
           .then(() => {
+            if (!editingId) onCreated?.();
             refresh?.();
             setOpen(false);
           })
@@ -79,14 +82,14 @@ const CreateFolderV1Modal = forwardRef<CreateFolderV1ModalRef, CreateFolderV1Mod
         <Form form={form} layout="vertical">
           <Form.Item
             name="name"
-            label={t('knowledgeBase.name')}
-            rules={[{ required: true, message: t('knowledgeBase.nameRequired') }]}
+            label={t('knowledgeBase.createForm.name')}
+            rules={[{ required: true, message: t('knowledgeBase.createForm.nameRequired') }]}
           >
-            <Input maxLength={50} placeholder={t('knowledgeBase.name')} />
+            <Input maxLength={50} placeholder={t('knowledgeBase.createForm.name')} />
           </Form.Item>
           {!editingId && (
-            <Form.Item name="description" label={t('knowledgeBase.description')}>
-              <Input.TextArea maxLength={500} rows={3} placeholder={t('knowledgeBase.description')} />
+            <Form.Item name="description" label={t('knowledgeBase.createForm.description')}>
+              <Input.TextArea maxLength={500} rows={3} placeholder={t('knowledgeBase.createForm.description')} />
             </Form.Item>
           )}
         </Form>

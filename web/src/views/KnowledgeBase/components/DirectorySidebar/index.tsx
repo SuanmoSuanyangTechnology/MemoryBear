@@ -114,12 +114,15 @@ const DirectorySidebar = ({
   const [treeData, setTreeData] = useState<FolderDataNode[]>(() => buildNodes(folders));
   const [expandedKeys, setExpandedKeys] = useState<React.Key[]>([]);
   const [autoExpandInProgress, setAutoExpandInProgress] = useState(false);
+  const [treeVersion, setTreeVersion] = useState(0);
   const autoExpandRequestRef = useRef<string | null>(null);
 
   // Rebuild the tree when the root-level directories change (refresh / create / delete).
   useEffect(() => {
     setTreeData(buildNodes(folders));
-    setExpandedKeys([]);
+    // Remount the Tree (clearing antd's internal per-node loaded state) so that previously
+    // expanded folders reload their children instead of staying empty after create/delete.
+    setTreeVersion((version) => version + 1);
     // Allow the pending auto-expand request to be retried against the rebuilt tree.
     autoExpandRequestRef.current = null;
   }, [folders]);
@@ -127,7 +130,6 @@ const DirectorySidebar = ({
   // Lazy loading: request direct children when expanding a directory.
   const handleLoadData = async (node: EventDataNode<FolderDataNode>) => {
     const dataNode = node as FolderDataNode;
-    console.log('handleLoadData', node)
     if (dataNode.children !== undefined) return;
     try {
       const res = await getKnowledgeBaseFolderTreeV1({ parent_id: dataNode.key });
@@ -157,8 +159,9 @@ const DirectorySidebar = ({
       let workingTree = treeData;
 
       try {
-        // Progressively lazy-load and expand every ancestor (the target folder itself is only selected).
-        for (let i = 0; i < autoExpandPath.length - 1; i += 1) {
+        // Progressively lazy-load and expand every node in the path, including the target,
+        // so a freshly created child folder is revealed under its parent.
+        for (let i = 0; i < autoExpandPath.length; i += 1) {
           const nodeKey = autoExpandPath[i];
           keysToExpand.push(nodeKey);
           const node = findNodeWithPath(workingTree, nodeKey)?.node;
@@ -212,8 +215,7 @@ const DirectorySidebar = ({
   };
 
   const handleExpand: TreeProps['onExpand'] = (keys) => {
-    console.log('handleExpand', keys)
-    setExpandedKeys(keys)
+    setExpandedKeys(keys);
   };
 
   const trimmedKeyword = keyword.trim().toLowerCase();
@@ -310,6 +312,7 @@ const DirectorySidebar = ({
         </Flex>
         {treeData.length > 0 && (
           <Tree
+            key={treeVersion}
             className="directory-tree"
             blockNode
             showIcon={false}
