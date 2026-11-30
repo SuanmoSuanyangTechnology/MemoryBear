@@ -308,6 +308,8 @@ class Forwarder:
                 if not retriable or attempt == 1:
                     circuit.record_failure()
                     return JSONResponse(status_code=504, content={"detail": "upstream timeout"})
+                gateway_forward_retries_total.labels(
+                    target=route.service, method=request.method).inc()
                 # 重试间隔 200ms 抖动：避免多个连接同时重试造成惊群
                 await asyncio.sleep(random.uniform(0.15, 0.25))
                 continue
@@ -317,6 +319,8 @@ class Forwarder:
                 if not retriable or attempt == 1:
                     circuit.record_failure()
                     return JSONResponse(status_code=502, content={"detail": "upstream unavailable"})
+                gateway_forward_retries_total.labels(
+                    target=route.service, method=request.method).inc()
                 # 重试间隔 200ms 抖动：避免多个连接同时重试造成惊群
                 await asyncio.sleep(random.uniform(0.15, 0.25))
                 continue
@@ -405,14 +409,14 @@ class Forwarder:
             gateway_upstream_errors_total.labels(
                 target=route.service, error_type="timeout").inc()
             self._circuit_for(route.service).record_failure()
-            await upstream.aclose()
             return JSONResponse(status_code=504, content={"detail": "upstream timeout"})
         except httpx.HTTPError:
             gateway_upstream_errors_total.labels(
                 target=route.service, error_type="connect").inc()
             self._circuit_for(route.service).record_failure()
-            await upstream.aclose()
             return JSONResponse(status_code=502, content={"detail": "upstream unavailable"})
+        finally:
+            await upstream.aclose()
         return Response(
             content=content,
             status_code=upstream.status_code,
