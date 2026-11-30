@@ -11,7 +11,7 @@ import RbModal from '@/components/RbModal';
 
 export interface CreateFolderV1ModalRef {
   handleOpen: (parentId?: string) => void;
-  handleEdit: (folder: V1FolderTreeNode) => void;
+  handleEdit: (folder: V1FolderTreeNode, description?: string | null) => void;
 }
 
 interface CreateFolderV1ModalProps {
@@ -41,10 +41,10 @@ const CreateFolderV1Modal = forwardRef<CreateFolderV1ModalRef, CreateFolderV1Mod
         form.resetFields();
         setOpen(true);
       },
-      handleEdit: (folder: V1FolderTreeNode) => {
+      handleEdit: (folder: V1FolderTreeNode, description?: string | null) => {
         setEditingId(folder.id);
         setParentId(undefined);
-        form.setFieldsValue({ name: folder.name });
+        form.setFieldsValue({ name: folder.name, description: description ?? '' });
         setOpen(true);
       },
     }));
@@ -53,7 +53,10 @@ const CreateFolderV1Modal = forwardRef<CreateFolderV1ModalRef, CreateFolderV1Mod
       form.validateFields().then((values) => {
         setLoading(true);
         const request = editingId
-          ? patchKnowledgeBaseV1(editingId, { name: values.name })
+          ? patchKnowledgeBaseV1(editingId, {
+            name: values.name,
+            description: values.description ?? null,
+          })
           : createKnowledgeBaseV1({
             name: values.name,
             type: 'Folder',
@@ -87,11 +90,9 @@ const CreateFolderV1Modal = forwardRef<CreateFolderV1ModalRef, CreateFolderV1Mod
           >
             <Input maxLength={50} placeholder={t('knowledgeBase.createForm.name')} />
           </Form.Item>
-          {!editingId && (
-            <Form.Item name="description" label={t('knowledgeBase.createForm.description')}>
-              <Input.TextArea maxLength={500} rows={3} placeholder={t('knowledgeBase.createForm.description')} />
-            </Form.Item>
-          )}
+          <Form.Item name="description" label={t('knowledgeBase.createForm.description')}>
+            <Input.TextArea maxLength={500} rows={3} placeholder={t('knowledgeBase.createForm.description')} />
+          </Form.Item>
         </Form>
       </RbModal>
     );
