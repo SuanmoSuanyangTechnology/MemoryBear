@@ -17,8 +17,8 @@ from src.middleware.identity import require_memory_context
 from src.modules.emotion_analytics.handler import EmotionAnalyticsHandler
 from src.modules.emotion_analytics.schemas import (
     EmotionHealthRequest,
-    EmotionSyncRequest,
     EmotionSuggestionsRequest,
+    EmotionSyncRequest,
     EmotionTagsRequest,
     EmotionWordcloudRequest,
     GenerateSuggestionsRequest,
@@ -125,7 +125,12 @@ async def sync(request: Request, context: Context, body: EmotionSyncRequest):
     try:
         count = await service.backfill.backfill(user.id, body.start_time, body.end_time)
     except Exception as exc:
-        logger.exception("情绪同步失败 user=%s window=[%s, %s)", user.id, body.start_time, body.end_time)
+        logger.exception(
+            "情绪同步失败 user=%s window=[%s, %s)",
+            user.id,
+            body.start_time,
+            body.end_time,
+        )
         raise ProfileError(BizCode.INTERNAL_ERROR, "情绪明细同步失败", status_code=500) from exc
     return ApiResponse(data={
         "end_user_id": user.id,

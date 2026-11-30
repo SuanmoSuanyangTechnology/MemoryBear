@@ -31,7 +31,6 @@ from task_bridge.metadata_migration import metadata_write_column, new_metadata
 
 from src.common.timing import utcnow_naive
 from src.config import ProfileSettings
-from src.domain.metadata_merge import merge_user_meta_data
 from src.infrastructure.api_tasks import dispatch_layer2_reflection
 from src.infrastructure.memory_write_lock import (
     acquire_memory_write_locks,
@@ -42,6 +41,7 @@ from src.models.references.end_user_model import EndUser
 from src.models.references.memory_generation_model import EndUserInfo
 from src.models.references.workspace_model import Workspace
 from src.repositories.end_user_merge import EndUserMergeRepository
+from src.services.metadata_merge import merge_user_meta_data
 
 logger = logging.getLogger(__name__)
 

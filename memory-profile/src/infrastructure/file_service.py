@@ -163,7 +163,11 @@ class FileServiceClient:
                 "File service returned an invalid response", status_code=502
             ) from exc
 
-        data = payload.get("data") if isinstance(payload, dict) and payload.get("code") == 0 else None
+        data = (
+            payload.get("data")
+            if isinstance(payload, dict) and payload.get("code") == 0
+            else None
+        )
         url = data.get("url") if isinstance(data, dict) else None
         if not isinstance(url, str) or not url.strip():
             raise FileServiceError("File service returned an invalid URL", status_code=502)
