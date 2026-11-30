@@ -13,7 +13,7 @@ from contextlib import contextmanager
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from src.application.ports.uow import Repositories
+from src.application.ports.shared.uow import Repositories
 from src.infrastructure.persistence.postgres.conversation_detail_repository import (
     SqlAlchemyConversationDetailRepository,
 )

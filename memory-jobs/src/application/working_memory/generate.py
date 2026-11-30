@@ -1,9 +1,9 @@
 """Generate conversation details with short UoW read/write scopes."""
 
-from src.application.ports.llm import ChatModelFactory
-from src.application.ports.prompts import PromptCatalog
+from src.application.ports.shared.chat_model_factory import ChatModelFactory
+from src.application.ports.shared.prompts import PromptCatalog
+from src.application.ports.shared.uow import UnitOfWork
 from src.application.ports.task_cache import TaskCache
-from src.application.ports.uow import UnitOfWork
 from src.application.shared.generation import model_for_context, structured_data
 from src.application.working_memory.dto import (
     ConversationDetailResult,
