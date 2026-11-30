@@ -47,17 +47,13 @@ jobs:
 
           body = os.environ.get("PR_BODY", "") or ""
           match = re.search(
-              r"## Summary by Sourcery\s*\n(.*?)(?=\n## |\Z)",
+              r"^## Summary by Sourcery[ \t]*\r?\n(.*?)(?=^##[ \t]|\Z)",
               body,
-              re.DOTALL
+              re.DOTALL | re.MULTILINE
           )
 
-          if match:
-              summary = match.group(1).strip()
-              found = "true"
-          else:
-              summary = ""
-              found = "false"
+          summary = match.group(1).strip() if match else ""
+          found = "true" if summary else "false"
 
           with open("sourcery_summary.txt", "w", encoding="utf-8") as f:
               f.write(summary)
@@ -71,45 +67,79 @@ jobs:
 
       # 4️⃣ Fallback: 获取 commits + 通义千问总结
       - name: Get Commits
+        id: commits
+        continue-on-error: true
         if: steps.check.outputs.ok == 'true' && steps.sourcery.outputs.found == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMITS_URL: ${{ github.event.pull_request.commits_url }}
         run: |
-          curl -s \
-            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
-            ${{ github.event.pull_request.commits_url }} \
-            | jq -r '.[].commit.message' | head -n 20 > commits.txt
+          set -o pipefail
+          curl --fail --silent --show-error --max-time 10 \
+            -H "Authorization: Bearer $GH_TOKEN" "$COMMITS_URL" \
+            | jq -r '.[0:20][] | .commit.message | split("\n")[0]' > commits.txt
 
       - name: AI Summary (Qwen Fallback)
-        if: steps.check.outputs.ok == 'true' && steps.sourcery.outputs.found == 'false'
+        if: steps.check.outputs.ok == 'true' && steps.sourcery.outputs.found == 'false' && steps.commits.outcome == 'success'
         id: qwen
+        continue-on-error: true
         env:
           DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
         run: |
           python3 << 'PYEOF'
-          import json, os, urllib.request
+          import json, os, re, urllib.error, urllib.request, uuid
 
-          with open("commits.txt", "r") as f:
-              commits = f.read().strip()
+          with open("commits.txt", encoding="utf-8") as f:
+              commits = f.read(8000).strip()
+          if not commits:
+              raise SystemExit("::warning::Qwen summary skipped: no commit subjects")
+          api_key = os.environ.get("DASHSCOPE_API_KEY")
+          if not api_key:
+              raise SystemExit("::warning::Qwen summary skipped: DASHSCOPE_API_KEY is missing")
 
           prompt = "请用中文总结以下代码提交，输出3-5条要点，面向测试人员。直接输出编号列表，不要输出标题或前言：\n" + commits
-          payload = {"model": "qwen3.6-flash", "input": {"prompt": prompt}}
+          payload = {
+              "model": "qwen3.6-flash",
+              "messages": [{"role": "user", "content": prompt}],
+              "enable_thinking": False,
+              "max_tokens": 400,
+          }
           data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
           req = urllib.request.Request(
-              "https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation",
+              "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
               data=data,
               headers={
-                  "Authorization": "Bearer " + os.environ["DASHSCOPE_API_KEY"],
+                  "Authorization": "Bearer " + api_key,
                   "Content-Type": "application/json"
               }
           )
-          resp = urllib.request.urlopen(req)
-          result = json.loads(resp.read().decode())
-          summary = result.get("output", {}).get("text", "AI 摘要生成失败")
+          def safe_tag(value):
+              return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", value) else "unknown"
 
-          with open(os.environ["GITHUB_OUTPUT"], "a") as gh:
-              gh.write("summary<<EOF\n")
-              gh.write(summary + "\n")
-              gh.write("EOF\n")
+          try:
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  result = json.load(resp)
+              summary = result["choices"][0]["message"]["content"].strip()
+          except urllib.error.HTTPError as exc:
+              try:
+                  error = json.loads(exc.read(8192))
+                  code = error.get("code") or (error.get("error") or {}).get("code")
+                  request_id = error.get("request_id") or exc.headers.get("x-request-id")
+              except (ValueError, AttributeError):
+                  code = request_id = None
+              raise SystemExit(
+                  f"::warning::Qwen summary HTTP {exc.code}; "
+                  f"code={safe_tag(code)}; request_id={safe_tag(request_id)}"
+              ) from None
+          except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+              raise SystemExit(f"::warning::Qwen summary failed: {type(exc).__name__}") from None
+          if not summary:
+              raise SystemExit("::warning::Qwen returned an empty summary")
+
+          delimiter = uuid.uuid4().hex
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as gh:
+              gh.write(f"summary<<{delimiter}\n{summary}\n{delimiter}\n")
           PYEOF
 
       # 5️⃣ 企业微信通知（Markdown）
@@ -130,12 +160,14 @@ jobs:
           python3 << 'PYEOF'
           import json, os, urllib.request
 
-          if os.environ.get("SOURCERY_FOUND") == "true":
-              label = "Summary by Sourcery"
-              summary = os.environ.get("SOURCERY_SUMMARY", "")
+          sourcery = os.environ.get("SOURCERY_SUMMARY", "").strip()
+          qwen = os.environ.get("QWEN_SUMMARY", "").strip()
+          if sourcery and os.environ.get("SOURCERY_FOUND") == "true":
+              label, summary = "Summary by Sourcery", sourcery
+          elif qwen:
+              label, summary = "AI变更摘要", qwen
           else:
-              label = "AI变更摘要"
-              summary = os.environ.get("QWEN_SUMMARY", "AI 摘要生成失败")
+              label, summary = "变更摘要", "自动摘要暂不可用，请查看下方 PR 详情。"
 
           pr_number = os.environ.get("PR_NUMBER", "")
           short_sha = os.environ.get("MERGE_SHA", "")[:7]
@@ -159,6 +191,9 @@ jobs:
             data=data,
             headers={"Content-Type": "application/json"}
           )
-          resp = urllib.request.urlopen(req)
-          print(resp.read().decode())
+          with urllib.request.urlopen(req, timeout=15) as resp:
+              result = json.load(resp)
+          if result.get("errcode") != 0:
+              code = result.get("errcode")
+              raise SystemExit(f"Release notification rejected (errcode={code if isinstance(code, int) else 'unknown'})")
           PYEOF
