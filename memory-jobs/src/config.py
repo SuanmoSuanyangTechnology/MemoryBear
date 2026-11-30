@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Literal
 from urllib.parse import quote_plus, urlparse, urlsplit, urlunsplit
 
-from pydantic import AliasChoices, ConfigDict, Field, SecretStr, field_validator
+from pydantic import AliasChoices, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings
 from sqlalchemy.engine import make_url
 from task_bridge.mem_router import MAX_PRIORITY, QueueName
@@ -248,6 +248,35 @@ class JobsSettings(BaseSettings):
     model_service_max_keepalive_connections: int = Field(
         20, validation_alias="MODEL_SERVICE_MAX_KEEPALIVE_CONNECTIONS"
     )
+    #: East-west invoke protocol: ``http`` keeps the SSE/JSON invoke contract,
+    #: ``grpc`` uses ModelInvokeService with the same frame semantics. Both
+    #: services share these names (see MODEL_SERVICE_PROTOCOL in mem-knowledge).
+    model_service_protocol: Literal["http", "grpc"] = Field(
+        "http", validation_alias="MODEL_SERVICE_PROTOCOL"
+    )
+    model_service_grpc_target: str = Field(
+        "dns:///model-service:9090", validation_alias="MODEL_SERVICE_GRPC_TARGET"
+    )
+    #: RPC deadline for one non-stream call (llm/embedding/rerank); streaming
+    #: keeps the idle budget instead. Must stay above the margin.
+    model_service_invoke_grpc_call_budget_seconds: float = Field(
+        180.0,
+        gt=0,
+        validation_alias="MODEL_SERVICE_INVOKE_GRPC_CALL_BUDGET_SECONDS",
+    )
+    #: Response-trip/orchestration reserve kept off the RPC deadline.
+    model_service_invoke_grpc_margin_seconds: float = Field(
+        5.0, gt=0, validation_alias="MODEL_SERVICE_INVOKE_GRPC_MARGIN_SECONDS"
+    )
+    grpc_max_message_bytes: int = Field(
+        67108864, gt=0, validation_alias="GRPC_MAX_MESSAGE_BYTES"
+    )
+    grpc_keepalive_time_ms: int = Field(
+        30000, gt=0, validation_alias="GRPC_KEEPALIVE_TIME_MS"
+    )
+    grpc_keepalive_timeout_ms: int = Field(
+        10000, gt=0, validation_alias="GRPC_KEEPALIVE_TIMEOUT_MS"
+    )
 
     # ------------------------------------------------------ dispatch admission
     #: Periodic sweep of the dispatch-admission layer: expire attempts whose
@@ -424,6 +453,26 @@ class JobsSettings(BaseSettings):
         if parsed.query or parsed.fragment:
             raise ValueError("MODEL_SERVICE_BASE_URL must not contain query or fragment")
         return value
+
+    @model_validator(mode="after")
+    def validate_model_service_grpc(self) -> JobsSettings:
+        """gRPC invoke needs a target and a margin that cannot starve the call."""
+
+        if self.model_service_protocol != "grpc":
+            return self
+        if not self.model_service_grpc_target.strip():
+            raise ValueError(
+                "MODEL_SERVICE_GRPC_TARGET must be set when MODEL_SERVICE_PROTOCOL=grpc"
+            )
+        if (
+            self.model_service_invoke_grpc_margin_seconds
+            >= self.model_service_invoke_grpc_call_budget_seconds
+        ):
+            raise ValueError(
+                "MODEL_SERVICE_INVOKE_GRPC_MARGIN_SECONDS must be smaller than "
+                "MODEL_SERVICE_INVOKE_GRPC_CALL_BUDGET_SECONDS"
+            )
+        return self
 
     @property
     def sync_database_url(self) -> str:

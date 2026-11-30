@@ -56,6 +56,8 @@ dependencies = [
     "pydantic-settings==2.16.3",
     "python-dotenv==1.2.4",
     "redbear-model[runtime]",
+    # gRPC invoke transport (MODEL_SERVICE_PROTOCOL=grpc); HTTP stays the default.
+    "memorybear-grpc",
     "redis==8.1.0",
     "sqlalchemy[asyncio]==2.1.5",
     # Explicit transitive security pin; keep it in step with the FastAPI pin
@@ -72,8 +74,12 @@ dependencies = [
 
 [tool.uv.sources]
 auth-sdk = { path = "../packages/auth-sdk" }
-error-core = { path = "../packages/error-core" }
+# Explicit direct source: error-core is a direct dependency, and the editable
+# form matches redbear-model's own declaration (a non-editable override makes
+# uv report conflicting URLs for the same path package).
+error-core = { path = "../packages/error-core", editable = true }
 memory-contracts = { path = "../packages/memory-contracts" }
+memorybear-grpc = { path = "../packages/memorybear-grpc" }
 mem-storage-core = { path = "../packages/storage-core" }
 memory-storage-schema = { path = "../packages/memory-storage-schema" }
 redbear-model = { path = "../packages/redbear-model" }
