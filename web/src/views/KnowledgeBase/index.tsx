@@ -180,7 +180,9 @@ const KnowledgeBaseManagement: FC = () => {
   }, []);
 
   const handleEditFolder = (folder: V1FolderTreeNode) => {
-    folderModalRef.current?.handleEdit(folder);
+    getKnowledgeBaseDetailV1(folder.id).then((detail) => {
+      folderModalRef.current?.handleEdit(folder, detail.description);
+    });
   };
 
   const handleDeleteFolder = (folder: V1FolderTreeNode) => {
