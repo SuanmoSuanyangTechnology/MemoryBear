@@ -66,6 +66,7 @@ from starlette.responses import JSONResponse
 from .anonymous import (
     is_home_page_version,
     is_license_status,
+    is_package_plans_public,
     is_storage_public_read,
     is_storage_share_upload,
     is_workflow_webhook,
@@ -269,6 +270,13 @@ class GatewayMiddleware(BaseHTTPMiddleware):
         # of login state). Unconditional and identity-namespace-stripped, same
         # mechanics as the license status read.
         if is_home_page_version(request.url.path, request.method):
+            self._anonymous_headers(request)
+            return await call_next(request)
+        # Package-plan list: the login/signup page renders pricing before any
+        # credential exists (the monolith route had no auth dependency either).
+        # Unconditional and identity-namespace-stripped, same mechanics as the
+        # license status read.
+        if is_package_plans_public(request.url.path, request.method):
             self._anonymous_headers(request)
             return await call_next(request)
         # File-service public reads (permanent/public/signed URL/status/info):
