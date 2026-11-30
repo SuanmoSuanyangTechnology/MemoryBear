@@ -3,7 +3,7 @@
  * The directory tree is lazily loaded per level: expanding a folder fetches its direct children.
  * Contains: directory title, folder search, all knowledge bases entry, create folder, shared space, directory tree.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, Flex, Tree } from 'antd';
 import type { DataNode, EventDataNode, TreeProps } from 'antd/es/tree';
 import {
@@ -27,12 +27,14 @@ interface DirectorySidebarProps {
   selectedFolderId?: string;
   sharedMode: boolean;
   onSelectAll: () => void;
-  onSelectFolder: (folder: V1FolderTreeNode) => void;
+  onSelectFolder: (folder: V1FolderTreeNode, path: V1FolderTreeNode[]) => void;
   onNewFolder: () => void;
   onSharedSpaces: () => void;
   onAddFolder: (folder: V1FolderTreeNode) => void;
   onEditFolder: (folder: V1FolderTreeNode) => void;
   onDeleteFolder: (folder: V1FolderTreeNode) => void;
+  /** Folder id chain from root to the target folder; triggers progressive lazy-load + expand + select. */
+  autoExpandPath?: string[];
 }
 
 interface FolderDataNode extends DataNode {
@@ -52,6 +54,30 @@ const buildNodes = (folders: V1FolderTreeNode[], level = 0): FolderDataNode[] =>
     isLeaf: folder.children ? folder.children.length === 0 : !folder.has_children,
     children: folder.children ? buildNodes(folder.children, level + 1) : undefined,
   }));
+
+/** Find the folder path from the root to the node with the given key (feeds the breadcrumb). */
+const findPathToNode = (nodes: FolderDataNode[], key: string): V1FolderTreeNode[] => {
+  for (const node of nodes) {
+    if (node.key === key) return [node.folder];
+    if (node.children?.length) {
+      const childPath = findPathToNode(node.children, key);
+      if (childPath.length) return [node.folder, ...childPath];
+    }
+  }
+  return [];
+};
+
+/** Find the folder node by key in the lazily-built tree. */
+const findNodeInTreeData = (nodes: FolderDataNode[], key: string): FolderDataNode | null => {
+  for (const node of nodes) {
+    if (node.key === key) return node;
+    if (node.children?.length) {
+      const found = findNodeInTreeData(node.children, key);
+      if (found) return found;
+    }
+  }
+  return null;
+};
 
 /** Recursively update the children of the given node. */
 const updateTreeData = (
@@ -90,11 +116,14 @@ const DirectorySidebar = ({
   onAddFolder,
   onEditFolder,
   onDeleteFolder,
+  autoExpandPath,
 }: DirectorySidebarProps) => {
   const { t } = useTranslation();
   const [keyword, setKeyword] = useState('');
   const [treeData, setTreeData] = useState<FolderDataNode[]>(() => buildNodes(folders));
   const [expandedKeys, setExpandedKeys] = useState<React.Key[]>([]);
+  const [autoExpandInProgress, setAutoExpandInProgress] = useState(false);
+  const autoExpandRequestRef = useRef<string | null>(null);
 
   // Rebuild the tree when the root-level directories change (refresh / create / delete).
   useEffect(() => {
@@ -117,6 +146,57 @@ const DirectorySidebar = ({
     }
   };
 
+  // Auto expand to the specified folder path (fed by breadcrumb navigation from detail pages).
+  useEffect(() => {
+    if (!autoExpandPath || autoExpandPath.length === 0) {
+      autoExpandRequestRef.current = null;
+      return;
+    }
+    const requestKey = JSON.stringify(autoExpandPath);
+    if (autoExpandInProgress || treeData.length === 0 || autoExpandRequestRef.current === requestKey) {
+      return;
+    }
+
+    const expandToPath = async () => {
+      autoExpandRequestRef.current = requestKey;
+      setAutoExpandInProgress(true);
+      const keysToExpand: React.Key[] = [];
+      let workingTree = treeData;
+
+      try {
+        // Progressively lazy-load and expand every ancestor (the target folder itself is only selected).
+        for (let i = 0; i < autoExpandPath.length - 1; i += 1) {
+          const nodeKey = autoExpandPath[i];
+          keysToExpand.push(nodeKey);
+          const node = findNodeInTreeData(workingTree, nodeKey);
+          if (node && node.children === undefined) {
+            try {
+              const res = await getKnowledgeBaseFolderTreeV1({ parent_id: nodeKey });
+              const children = buildNodes(res.folders ?? [], node.level + 1);
+              workingTree = updateTreeData(workingTree, nodeKey, children);
+              setTreeData(workingTree);
+            } catch {
+              break;
+            }
+          }
+        }
+
+        setExpandedKeys(keysToExpand);
+
+        const targetKey = autoExpandPath[autoExpandPath.length - 1];
+        const targetNode = findNodeInTreeData(workingTree, targetKey);
+        if (targetNode) {
+          onSelectFolder(targetNode.folder, findPathToNode(workingTree, targetKey));
+        }
+      } finally {
+        setTimeout(() => setAutoExpandInProgress(false), 300);
+      }
+    };
+
+    const timer = setTimeout(expandToPath, 300);
+    return () => clearTimeout(timer);
+  }, [autoExpandPath, treeData, autoExpandInProgress, onSelectFolder]);
+
   // Search: a non-empty keyword uses the backend search (returns a recursively pruned tree); clearing it restores root-level lazy loading.
   const handleSearch = (value: string) => {
     const trimmed = value.trim();
@@ -130,8 +210,10 @@ const DirectorySidebar = ({
   };
 
   const handleSelect: TreeProps['onSelect'] = (_keys, info) => {
-    const folder = (info.node as unknown as FolderDataNode).folder;
-    if (folder) onSelectFolder(folder);
+    const dataNode = info.node as unknown as FolderDataNode;
+    if (dataNode.folder) {
+      onSelectFolder(dataNode.folder, findPathToNode(treeData, dataNode.key));
+    }
   };
 
   const handleExpand: TreeProps['onExpand'] = (keys) => {
