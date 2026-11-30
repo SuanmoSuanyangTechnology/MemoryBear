@@ -108,11 +108,12 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
     const loadedBytes = tasks.reduce((sum, task) => sum + task.loaded, 0);
     const overallPercent = totalBytes > 0 ? Math.min(100, Math.round((loadedBytes / totalBytes) * 100)) : 0;
 
+    const kbNames = Array.from(new Set(tasks.map((task) => task.kbName)));
     const groups = new Map<string, UploadTask[]>();
     tasks.forEach((task) => {
-      const group = groups.get(task.kbName) ?? [];
+      const group = groups.get(task.batchId) ?? [];
       group.push(task);
-      groups.set(task.kbName, group);
+      groups.set(task.batchId, group);
     });
 
     notificationApi.open({
@@ -154,7 +155,7 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
             <div className="rb:text-xs rb:text-gray-500">
               {groups.size === 1
                 ? t('knowledgeBase.uploadModal.uploadingTo', { name: tasks[0]?.kbName ?? '' })
-                : t('knowledgeBase.uploadModal.uploadingToCount', { count: groups.size })}
+                : t('knowledgeBase.uploadModal.uploadingToCount', { count: kbNames.length })}
             </div>
           </Flex>
         </Flex>
@@ -205,13 +206,13 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
                 </span>
               </Flex>
             </RbAlert>
-            {Array.from(groups.entries()).map(([kbName, groupTasks]) => (
-              <Flex vertical gap={8} key={kbName}>
+            {Array.from(groups.entries()).map(([batchId, groupTasks]) => (
+              <Flex vertical gap={8} key={batchId}>
+                <span className="rb:text-xs rb:text-gray-600 rb:mb-1!">
+                  {t('knowledgeBase.uploadModal.uploadingTo', { name: groupTasks[0]?.kbName ?? '' })}
+                </span>
                 {groupTasks.map((task) => (
                   <Flex vertical gap={4} key={task.id}>
-                    {groups.size > 1 &&
-                      <span className="rb:text-xs rb:text-gray-600 rb:mb-1!">{t('knowledgeBase.uploadModal.uploadingTo', { name: kbName })}</span>
-                    }
                     <Flex justify="space-between" gap={8} className="rb:py-1 rb:text-xs">
                       <Flex align="center" gap={8} className="rb:min-w-0">
                         <div
