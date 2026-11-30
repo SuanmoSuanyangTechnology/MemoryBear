@@ -55,25 +55,16 @@ const buildNodes = (folders: V1FolderTreeNode[], level = 0): FolderDataNode[] =>
     children: folder.children ? buildNodes(folder.children, level + 1) : undefined,
   }));
 
-/** Find the folder path from the root to the node with the given key (feeds the breadcrumb). */
-const findPathToNode = (nodes: FolderDataNode[], key: string): V1FolderTreeNode[] => {
+/** Find a node and its path (root → node) in the lazily-built tree; also feeds the breadcrumb. */
+const findNodeWithPath = (
+  nodes: FolderDataNode[],
+  key: string,
+): { node: FolderDataNode; path: V1FolderTreeNode[] } | null => {
   for (const node of nodes) {
-    if (node.key === key) return [node.folder];
+    if (node.key === key) return { node, path: [node.folder] };
     if (node.children?.length) {
-      const childPath = findPathToNode(node.children, key);
-      if (childPath.length) return [node.folder, ...childPath];
-    }
-  }
-  return [];
-};
-
-/** Find the folder node by key in the lazily-built tree. */
-const findNodeInTreeData = (nodes: FolderDataNode[], key: string): FolderDataNode | null => {
-  for (const node of nodes) {
-    if (node.key === key) return node;
-    if (node.children?.length) {
-      const found = findNodeInTreeData(node.children, key);
-      if (found) return found;
+      const child = findNodeWithPath(node.children, key);
+      if (child) return { node: child.node, path: [node.folder, ...child.path] };
     }
   }
   return null;
@@ -129,6 +120,8 @@ const DirectorySidebar = ({
   useEffect(() => {
     setTreeData(buildNodes(folders));
     setExpandedKeys([]);
+    // Allow the pending auto-expand request to be retried against the rebuilt tree.
+    autoExpandRequestRef.current = null;
   }, [folders]);
 
   // Lazy loading: request direct children when expanding a directory.
@@ -168,14 +161,15 @@ const DirectorySidebar = ({
         for (let i = 0; i < autoExpandPath.length - 1; i += 1) {
           const nodeKey = autoExpandPath[i];
           keysToExpand.push(nodeKey);
-          const node = findNodeInTreeData(workingTree, nodeKey);
+          const node = findNodeWithPath(workingTree, nodeKey)?.node;
           if (node && node.children === undefined) {
             try {
               const res = await getKnowledgeBaseFolderTreeV1({ parent_id: nodeKey });
               const children = buildNodes(res.folders ?? [], node.level + 1);
               workingTree = updateTreeData(workingTree, nodeKey, children);
               setTreeData(workingTree);
-            } catch {
+            } catch (error) {
+              console.error('[DirectorySidebar] auto-expand failed to load children of', nodeKey, error);
               break;
             }
           }
@@ -184,9 +178,9 @@ const DirectorySidebar = ({
         setExpandedKeys(keysToExpand);
 
         const targetKey = autoExpandPath[autoExpandPath.length - 1];
-        const targetNode = findNodeInTreeData(workingTree, targetKey);
-        if (targetNode) {
-          onSelectFolder(targetNode.folder, findPathToNode(workingTree, targetKey));
+        const target = findNodeWithPath(workingTree, targetKey);
+        if (target) {
+          onSelectFolder(target.node.folder, target.path);
         }
       } finally {
         setTimeout(() => setAutoExpandInProgress(false), 300);
@@ -211,8 +205,9 @@ const DirectorySidebar = ({
 
   const handleSelect: TreeProps['onSelect'] = (_keys, info) => {
     const dataNode = info.node as unknown as FolderDataNode;
-    if (dataNode.folder) {
-      onSelectFolder(dataNode.folder, findPathToNode(treeData, dataNode.key));
+    const found = dataNode.folder ? findNodeWithPath(treeData, dataNode.key) : null;
+    if (found) {
+      onSelectFolder(found.node.folder, found.path);
     }
   };
 
