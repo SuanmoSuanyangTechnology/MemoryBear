@@ -182,12 +182,11 @@ const CreateKnowledgeBaseModal = forwardRef<
   const [configurationOptions, setConfigurationOptions] = useState<V1ConfigurationOptions | null>(null);
   const [customModels, setCustomModels] = useState<Record<string, Model[]>>({});
 
-  // Prefetch config options on mount as the initial defaults for processing_configuration (replacing hardcoded defaults and the space model API).
+  // Prefetch workspace custom models on open (used by the model selectors).
+  // getKnowledgeConfigurationOptions is intentionally fetched only in handleOpen, which needs the
+  // result synchronously to backfill the form; fetching it here too would issue a duplicate request.
   useEffect(() => {
     if (!visible) return;
-    getKnowledgeConfigurationOptions()
-      .then((data) => setConfigurationOptions(data))
-      .catch(() => undefined);
     getCustomWorkspaceModels()
       .then((res) => setCustomModels((res || {}) as Record<string, Model[]>))
       .catch(() => setCustomModels({}));

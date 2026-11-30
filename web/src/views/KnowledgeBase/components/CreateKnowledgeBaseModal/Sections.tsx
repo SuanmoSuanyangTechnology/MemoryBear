@@ -222,7 +222,7 @@ const BasicSection = ({ active, editing }: SectionProps & { editing?: boolean })
                 labelCol={{span: 24}}
                 rules={[{ required: true, message: t('knowledgeBase.createModal.yuqueUserIdRequired') }]}
               >
-                <Input placeholder={t('knowledgeBase.createModal.yuqueUserIdPlaceholder')} />
+                <Input autoComplete="off" placeholder={t('knowledgeBase.createModal.yuqueUserIdPlaceholder')} />
               </Form.Item>
 
               <Form.Item
@@ -233,7 +233,7 @@ const BasicSection = ({ active, editing }: SectionProps & { editing?: boolean })
                 labelCol={{span: 24}}
                 rules={[{ required: true, message: t('knowledgeBase.createModal.yuqueTokenRequired') }]}
               >
-                <Input.Password placeholder={t('knowledgeBase.createModal.yuqueTokenPlaceholder')} />
+                <Input.Password autoComplete="new-password" placeholder={t('knowledgeBase.createModal.yuqueTokenPlaceholder')} />
               </Form.Item>
             </>
           )}
@@ -248,7 +248,7 @@ const BasicSection = ({ active, editing }: SectionProps & { editing?: boolean })
                 labelCol={{span: 24}}
                 rules={[{ required: true, message: t('knowledgeBase.createModal.feishuAppIdRequired') }]}
               >
-                <Input placeholder={t('knowledgeBase.createModal.feishuAppIdPlaceholder')} />
+                <Input autoComplete="off" placeholder={t('knowledgeBase.createModal.feishuAppIdPlaceholder')} />
               </Form.Item>
 
               <Form.Item
@@ -259,7 +259,7 @@ const BasicSection = ({ active, editing }: SectionProps & { editing?: boolean })
                 labelCol={{span: 24}}
                 rules={[{ required: true, message: t('knowledgeBase.createModal.feishuAppSecretRequired') }]}
               >
-                <Input.Password placeholder={t('knowledgeBase.createModal.feishuAppSecretPlaceholder')} />
+                <Input.Password autoComplete="new-password" placeholder={t('knowledgeBase.createModal.feishuAppSecretPlaceholder')} />
               </Form.Item>
 
               <Form.Item
@@ -270,7 +270,7 @@ const BasicSection = ({ active, editing }: SectionProps & { editing?: boolean })
                 labelCol={{span: 24}}
                 rules={[{ required: true, message: t('knowledgeBase.createModal.folderTokenRequired') }]}
               >
-                <Input placeholder={t('knowledgeBase.createModal.folderTokenPlaceholder')} />
+                <Input autoComplete="off" placeholder={t('knowledgeBase.createModal.folderTokenPlaceholder')} />
               </Form.Item>
             </>
           )}

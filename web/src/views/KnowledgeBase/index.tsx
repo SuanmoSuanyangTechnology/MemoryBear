@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
 import { App, Button, Flex } from 'antd';
 import type { MenuProps } from 'antd';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 
@@ -19,6 +19,7 @@ import {
 } from '@/api/knowledgeBaseV1';
 import SearchInput from '@/components/SearchInput';
 import PageScrollList, { type PageScrollListRef } from '@/components/PageScrollList';
+import { useBreadcrumbManager, type BreadcrumbItem } from '@/hooks/useBreadcrumbManager';
 import type {
   V1FolderTreeNode,
   V1KnowledgeListItem,
@@ -34,10 +35,13 @@ import KbV1Card from './components/KbV1Card';
 const KnowledgeBaseManagement: FC = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const location = useLocation();
   const { modal, message: messageApi } = App.useApp();
 
   const [tree, setTree] = useState<V1FolderTreeNode[]>([]);
   const [selectedFolder, setSelectedFolder] = useState<V1FolderTreeNode | null>(null);
+  const [selectedFolderPath, setSelectedFolderPath] = useState<V1FolderTreeNode[]>([]);
+  const [autoExpandPath, setAutoExpandPath] = useState<string[]>([]);
   const [sharedMode, setSharedMode] = useState(false);
   const [keyword, setKeyword] = useState<string | undefined>();
   const [total, setTotal] = useState(0);
@@ -47,6 +51,8 @@ const KnowledgeBaseManagement: FC = () => {
   const kbModalRef = useRef<CreateKnowledgeBaseModalRef>(null);
   const copyModalRef = useRef<CopyModalRef>(null);
   const pageScrollListRef = useRef<PageScrollListRef>(null);
+  // Folder id chain (root → parent) to auto-expand after creating a folder.
+  const pendingExpandPathRef = useRef<string[]>([]);
 
   const fetchTree = useCallback(() => {
     getKnowledgeBaseFolderTreeV1()
@@ -76,27 +82,107 @@ const KnowledgeBaseManagement: FC = () => {
     setKeyword(value?.trim() || undefined);
   };
 
-  const handleSelectAll = () => {
+  const handleSelectAll = useCallback(() => {
     setSelectedFolder(null);
+    setSelectedFolderPath([]);
     setSharedMode(false);
-  };
+  }, []);
 
-  const handleSelectFolder = (folder: V1FolderTreeNode) => {
+  const handleSelectFolder = useCallback((folder: V1FolderTreeNode, path: V1FolderTreeNode[]) => {
     setSelectedFolder(folder);
+    setSelectedFolderPath(path);
     setSharedMode(false);
-  };
+  }, []);
 
   const handleSharedSpaces = () => {
     setSharedMode(true);
     setSelectedFolder(null);
+    setSelectedFolderPath([]);
   };
 
+  const handleBreadcrumbFolderClick = useCallback((folderId: string) => {
+    const index = selectedFolderPath.findIndex((folder) => folder.id === folderId);
+    if (index < 0) return;
+    setSelectedFolder(selectedFolderPath[index]);
+    setSelectedFolderPath(selectedFolderPath.slice(0, index + 1));
+    setSharedMode(false);
+  }, [selectedFolderPath]);
+
+  // Consume breadcrumb navigation state pushed from detail pages (non /knowledge-base pages):
+  // auto-expand the directory tree to the target folder and select it.
+  useEffect(() => {
+    const state = location.state as {
+      navigateToFolder?: string;
+      folderPath?: BreadcrumbItem[];
+      resetToRoot?: boolean;
+    } | null;
+
+    if (!state || Object.keys(state).length === 0) return;
+
+    if (state.resetToRoot) {
+      handleSelectAll();
+      setAutoExpandPath([]);
+    } else if (state.navigateToFolder && state.folderPath?.length) {
+      // Populate the breadcrumb / list immediately from folderPath; the sidebar will
+      // overwrite these with real nodes once it finishes expanding.
+      const path = state.folderPath.map((item): V1FolderTreeNode => ({
+        id: item.id,
+        name: item.name,
+        parent_id: null,
+        knowledge_count: 0,
+        has_children: false,
+      }));
+      setSelectedFolderPath(path);
+      setSelectedFolder(path[path.length - 1] ?? null);
+      setSharedMode(false);
+      setAutoExpandPath(state.folderPath.map((item) => item.id));
+    }
+
+    // Clear the consumed state to avoid re-triggering on re-render.
+    navigate(location.pathname, { replace: true, state: {} });
+  }, [location.state, location.pathname, navigate, handleSelectAll]);
+
+  const { updateBreadcrumbs } = useBreadcrumbManager({
+    breadcrumbType: 'list',
+    onKnowledgeBaseMenuClick: handleSelectAll,
+    onKnowledgeBaseFolderClick: handleBreadcrumbFolderClick,
+  });
+
+  useEffect(() => {
+    updateBreadcrumbs({
+      knowledgeBaseFolderPath: selectedFolderPath.map((folder) => ({
+        id: folder.id,
+        name: folder.name,
+        type: 'folder' as const,
+      })),
+      documentFolderPath: [],
+    });
+  }, [selectedFolderPath, updateBreadcrumbs]);
+
   const handleAddFolder = (folder: V1FolderTreeNode) => {
+    // The "+" button only appears on level 0/1 nodes, whose full path can be derived from parent_id.
+    pendingExpandPathRef.current = folder.parent_id
+      ? [folder.parent_id, folder.id]
+      : [folder.id];
     folderModalRef.current?.handleOpen(folder.id);
   };
 
+  const handleNewFolder = () => {
+    pendingExpandPathRef.current = selectedFolder
+      ? selectedFolderPath.map((folder) => folder.id)
+      : [];
+    folderModalRef.current?.handleOpen(selectedFolder?.id);
+  };
+
+  const handleFolderCreated = useCallback(() => {
+    setAutoExpandPath(pendingExpandPathRef.current);
+    pendingExpandPathRef.current = [];
+  }, []);
+
   const handleEditFolder = (folder: V1FolderTreeNode) => {
-    folderModalRef.current?.handleEdit(folder);
+    getKnowledgeBaseDetailV1(folder.id).then((detail) => {
+      folderModalRef.current?.handleEdit(folder, detail.description);
+    });
   };
 
   const handleDeleteFolder = (folder: V1FolderTreeNode) => {
@@ -106,7 +192,10 @@ const KnowledgeBaseManagement: FC = () => {
       onOk: () => deleteKnowledgeBase(folder.id).then((res) => {
         if (res) {
           messageApi.success(t('common.deleteSuccess'));
-          if (selectedFolder?.id === folder.id) setSelectedFolder(null);
+          if (selectedFolder?.id === folder.id) {
+            setSelectedFolder(null);
+            setSelectedFolderPath([]);
+          }
           refresh();
         }
       }),
@@ -177,11 +266,12 @@ const KnowledgeBaseManagement: FC = () => {
           sharedMode={sharedMode}
           onSelectAll={handleSelectAll}
           onSelectFolder={handleSelectFolder}
-          onNewFolder={() => folderModalRef.current?.handleOpen(selectedFolder?.id)}
+          onNewFolder={handleNewFolder}
           onSharedSpaces={handleSharedSpaces}
           onAddFolder={handleAddFolder}
           onEditFolder={handleEditFolder}
           onDeleteFolder={handleDeleteFolder}
+          autoExpandPath={autoExpandPath}
         />
 
         <Flex vertical gap={8} className="rb:flex-1! rb:min-w-0! rb:min-h-0! rb:overflow-hidden!">
@@ -231,7 +321,7 @@ const KnowledgeBaseManagement: FC = () => {
         </Flex>
       </Flex>
 
-      <CreateFolderV1Modal ref={folderModalRef} refresh={refresh} />
+      <CreateFolderV1Modal ref={folderModalRef} refresh={refresh} onCreated={handleFolderCreated} />
       <CreateKnowledgeBaseModal ref={kbModalRef} refreshTable={refresh} />
       <CopyModal ref={copyModalRef} refresh={refresh} />
     </Flex>
