@@ -13,7 +13,7 @@ from typing import Any, Protocol
 from celery import current_app
 from task_bridge.mem_router import TaskName, TaskPriority
 
-from src.application.ports.publishing import Priority
+from src.application.ports.shared.publishing import Priority
 from src.infrastructure.stagger import stagger_delay
 
 #: The application's semantic levels mapped onto the shared broker contract.

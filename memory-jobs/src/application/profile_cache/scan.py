@@ -11,9 +11,9 @@ from collections.abc import Sequence
 from datetime import datetime
 
 from src.application.dto import ScanReport
-from src.application.ports.lock import InflightLock
-from src.application.ports.publishing import Priority, UnitPublisher
-from src.application.ports.uow import Repositories, UnitOfWork
+from src.application.ports.shared.lock import InflightLock
+from src.application.ports.shared.publishing import Priority, UnitPublisher
+from src.application.ports.shared.uow import Repositories, UnitOfWork
 from src.application.scanning import (
     SKIP_INFLIGHT_REASON,
     ScanDecision,

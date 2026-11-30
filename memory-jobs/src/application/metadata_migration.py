@@ -18,15 +18,15 @@ from task_bridge.metadata_migration import (
 )
 
 from src.application.dto import MetadataMigrationResult, MetadataMigrationScanReport
-from src.application.ports.llm import ChatModelFactory
-from src.application.ports.lock import (
+from src.application.ports.shared.chat_model_factory import ChatModelFactory
+from src.application.ports.shared.lock import (
     InflightLock,
     MetadataMigrationCircuitBreaker,
     MetadataMigrationLock,
 )
-from src.application.ports.prompts import PromptCatalog
-from src.application.ports.publishing import UnitPublisher
-from src.application.ports.uow import UnitOfWork
+from src.application.ports.shared.prompts import PromptCatalog
+from src.application.ports.shared.publishing import UnitPublisher
+from src.application.ports.shared.uow import UnitOfWork
 from src.domain.model_config.services import ModelResolutionService
 from src.domain.profile.read_models import MetadataMigrationCursor
 from src.domain.shared.errors import ModelConfigurationError, WorkspaceNotEligible

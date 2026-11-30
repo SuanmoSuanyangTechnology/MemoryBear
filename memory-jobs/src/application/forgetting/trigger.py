@@ -6,10 +6,10 @@ from datetime import UTC, datetime
 from src.application.forgetting.dto import ForgettingResult, TriggerForgettingCommand
 from src.application.forgetting.ports import ForgettingSource
 from src.application.forgetting.schemas import FusionSummary
-from src.application.ports.llm import ChatModelFactory
-from src.application.ports.prompts import PromptCatalog
+from src.application.ports.shared.chat_model_factory import ChatModelFactory
+from src.application.ports.shared.prompts import PromptCatalog
+from src.application.ports.shared.uow import UnitOfWork
 from src.application.ports.task_cache import TaskCache
-from src.application.ports.uow import UnitOfWork
 from src.application.shared.generation import model_for_context, structured_data
 from src.domain.forgetting.policies import unique_pairs
 

@@ -10,9 +10,9 @@ from __future__ import annotations
 import logging
 
 from src.application.dto import PrewarmReport
-from src.application.ports.cache import InterestCache
-from src.application.ports.publishing import Priority, UnitPublisher
-from src.application.ports.uow import UnitOfWork
+from src.application.ports.interest.cache import InterestCache
+from src.application.ports.shared.publishing import Priority, UnitPublisher
+from src.application.ports.shared.uow import UnitOfWork
 from src.domain.shared.ids import EndUserId, WorkspaceId
 
 logger = logging.getLogger(__name__)
