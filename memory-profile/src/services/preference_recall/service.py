@@ -554,6 +554,11 @@ class PreferenceRecallService:
     async def recall_resolved(
         self, end_user_id: str, config: ReadConfig, request: PreferenceRecallRequest
     ) -> PreferenceRecallResult:
+        """Recall preferences for a user resolved in the authorized workspace.
+
+        Callers must obtain config through authorized_config and resolve
+        end_user_id within that same workspace.
+        """
         if config.llm_model_id is None:
             raise RuntimeError("workspace LLM configuration not found")
         model = await self.runtime.model_service.chat_model(config.llm_model_id, config.tenant_id)

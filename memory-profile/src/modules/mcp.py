@@ -9,10 +9,11 @@ from fastapi import Request
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_http_request
 from sqlalchemy import or_, select
+from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.responses import JSONResponse
 from starlette.routing import Mount
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Lifespan, Receive, Scope, Send
 
 from src.common.errors import BizCode, ProfileError
 from src.core.adapters.read.config import build_config_port
@@ -88,6 +89,10 @@ class TargetMiddleware:
         self.runtime = runtime
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
         request = Request(scope)
         try:
             request.state.mcp_target = await resolve_target(request, self.runtime)
@@ -101,7 +106,12 @@ class TargetMiddleware:
         await self.app(scope, receive, send)
 
 
-def create_memory_mcp(runtime: ProfileRuntime):
+def create_memory_mcp(runtime: ProfileRuntime) -> tuple[Mount, Lifespan[Starlette]]:
+    """Build the MCP mount and its matching transport lifespan.
+
+    Register the mount and enter the returned lifespan in the parent app's
+    lifespan to run FastMCP's session task group.
+    """
     server = FastMCP("记忆服务")
 
     @server.tool()
