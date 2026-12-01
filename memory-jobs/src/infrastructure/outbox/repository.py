@@ -315,7 +315,12 @@ class PostgresOutboxStore:
         the same node id and must still be projected.
         """
 
-        if claim.queue_tip <= 0:
+        # The claim guarantees no earlier *visible* pending sibling, so when the
+        # queue tip is this row's own sequence there is nothing to collapse:
+        # the only row at or below the tip is the one being acknowledged, and it
+        # is already ``processing``. Skip the UPDATE instead of paying a
+        # round-trip that is guaranteed to match zero rows.
+        if claim.queue_tip <= claim.sequence:
             return 0
         scope = [
             events.c.label == claim.label,
