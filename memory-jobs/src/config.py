@@ -325,8 +325,10 @@ class JobsSettings(BaseSettings):
         60, ge=1, validation_alias="JOBS_FLUSH_CONVERSATION_INTERVAL_SECONDS"
     )
     #: A backlog sweep is superseded by the next one, so it may be dropped.
+    #: Must stay >= 1: ``expires=0`` would drop every beat message immediately
+    #: and silently disable the sweep.
     flush_conversation_expires_seconds: int = Field(
-        120, ge=0, validation_alias="JOBS_FLUSH_CONVERSATION_EXPIRES_SECONDS"
+        120, ge=1, validation_alias="JOBS_FLUSH_CONVERSATION_EXPIRES_SECONDS"
     )
     #: Community free-plan write QPS, applied when memory-enterprise is absent
     #: or returns no subscription. Keeps the API's ``default_free_plan`` value.

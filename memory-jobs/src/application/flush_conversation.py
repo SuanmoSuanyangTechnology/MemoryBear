@@ -238,8 +238,9 @@ class FlushConversationsUseCase:
             # later still gets flushed. The same applies to a missing workspace
             # config below; both are reported as "abandoned" instead of
             # pretending the conversation was processed.
-            logger.warning(
-                "flush sweep: conversation has no end user conversation=%s",
+            logger.info(
+                "flush sweep: conversation has no end user; leaving it armed "
+                "conversation=%s",
                 conversation_id,
             )
             return _FlushOutcome(abandoned=True)
@@ -254,8 +255,9 @@ class FlushConversationsUseCase:
 
         config_id = self._store.workspace_config_id(state.workspace_id)
         if not config_id:
-            logger.warning(
-                "flush sweep: no workspace memory config conversation=%s workspace=%s",
+            logger.info(
+                "flush sweep: no workspace memory config; leaving it armed "
+                "conversation=%s workspace=%s",
                 conversation_id,
                 state.workspace_id,
             )
