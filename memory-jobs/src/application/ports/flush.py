@@ -86,6 +86,15 @@ class FlushStore(Protocol):
         """The tenant the end user's workspace belongs to (API resolver)."""
 
 
+class GraphWriteRejected(Exception):
+    """The admission gate refused the unit (queue full or per-user QPS).
+
+    A rejection is an expected outcome under load, not a failure: the caller
+    stops the conversation and leaves it armed so the next sweep retries the
+    groups that were not reached yet.
+    """
+
+
 class GraphWriteSubmitter(Protocol):
     """Admit one graph-write unit and return its producer-facing tracker id."""
 
@@ -111,6 +120,7 @@ __all__ = [
     "ConversationFlushState",
     "ConversationSweepState",
     "FlushStore",
+    "GraphWriteRejected",
     "GraphWriteSubmitter",
     "WriteQps",
 ]

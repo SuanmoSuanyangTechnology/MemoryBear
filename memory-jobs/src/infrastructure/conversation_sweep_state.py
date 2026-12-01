@@ -2,12 +2,13 @@
 
 Both keys are owned by the API historically and are still written by the API's
 ingest paths and by memory-profile's write faces, so this adapter reproduces the
-exact key names and TTLs:
+exact key names:
 
 * ``pending_conversations`` — the set an ingest arms when a conversation has
   rows the sliding window has not dispatched yet;
-* ``conv_active:<conversation_id>`` — a short TTL marker that tells the sweeper
-  the conversation is still in use.
+* ``conv_active:<conversation_id>`` — the marker that tells the sweeper the
+  conversation is still in use. Its TTL is written by the ingest paths; this
+  adapter only reads it.
 
 A read failure is reported as ``None`` from :meth:`pending_candidates` so the
 sweeper can fall back to its database scan, exactly like the API's task.
@@ -23,7 +24,6 @@ from redis import Redis
 logger = logging.getLogger(__name__)
 
 CONV_ACTIVE_KEY_PREFIX = "conv_active:"
-CONV_ACTIVE_TTL_SECONDS = 300
 PENDING_CONVERSATIONS_SET_KEY = "pending_conversations"
 
 
@@ -83,7 +83,6 @@ class RedisConversationSweepState:
 
 __all__ = [
     "CONV_ACTIVE_KEY_PREFIX",
-    "CONV_ACTIVE_TTL_SECONDS",
     "PENDING_CONVERSATIONS_SET_KEY",
     "RedisConversationSweepState",
 ]

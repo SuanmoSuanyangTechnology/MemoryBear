@@ -6,15 +6,17 @@ tenant's plan (``quota_manager``) and applied it to
 unthrottled. The fallback write sweep now publishes that same task through the
 dispatch admission, so it must carry the same limit.
 
-Resolution mirrors the API:
+Resolution mirrors the API's ``quota_manager``:
 
 * the enterprise service owns subscriptions and resource packs; a tenant with
-  an active subscription gets its plan snapshot, otherwise the community free
-  plan applies;
+  an active subscription and a usable plan snapshot gets that snapshot, and
+  anything else (no subscription, or an empty/missing snapshot) uses the
+  community free plan, exactly like ``_get_quota_breakdown``;
 * resource-pack grants are added on top of the base;
-* no tenant, no memory-enterprise in the deployment, or a failed lookup all
-  degrade to the API's fallback: ``0`` (unlimited) for a failed lookup, and the
-  free-plan value when the service is simply not part of the deployment.
+* a failed lookup degrades to ``0`` (unlimited), which is what the API's own
+  resolver did when its quota read raised. The service being absent from the
+  deployment is different: it means no subscriptions exist, so the free plan
+  applies.
 """
 
 from __future__ import annotations
@@ -32,14 +34,33 @@ logger = logging.getLogger(__name__)
 WRITE_QPS_LIMIT_KEY = "pre_user_memory_write_qps_limit"
 
 
+def _as_number(value: Any) -> float | None:
+    """Read a quota value as a number; JSON may carry it as a numeric string."""
+
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
 def _merge_overlay(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
     """Add every numeric resource-pack grant onto the base quota (API rule)."""
 
     merged = dict(base)
     for key, value in overlay.items():
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        grant = _as_number(value)
+        if grant is None:
             continue
-        merged[key] = (merged.get(key) or 0) + value
+        current = _as_number(merged.get(key))
+        # API ``_merge_quota_overlay`` treats a missing value as zero; a value
+        # of an unexpected type is the same thing here, never a TypeError.
+        merged[key] = (current if current is not None else 0.0) + grant
     return merged
 
 
@@ -79,20 +100,23 @@ class WriteQpsResolver:
             )
             return 0.0
 
-        base: dict[str, Any] = (
-            dict(data.get("plan_quota") or {})
-            if data.get("has_subscription")
-            else {WRITE_QPS_LIMIT_KEY: self.free_plan_qps}
-        )
+        plan_quota = data.get("plan_quota")
+        if (
+            data.get("has_subscription")
+            and isinstance(plan_quota, dict)
+            and plan_quota
+        ):
+            base: dict[str, Any] = dict(plan_quota)
+        else:
+            # API parity: no subscription, or an active one without a usable
+            # snapshot, falls back to the community free plan.
+            base = {WRITE_QPS_LIMIT_KEY: self.free_plan_qps}
         overlay = data.get("resource_pack_quota")
         merged = _merge_overlay(
             base, overlay if isinstance(overlay, dict) else {}
         )
-        value: Any = merged.get(WRITE_QPS_LIMIT_KEY)
-        try:
-            return max(0.0, float(value)) if value is not None else 0.0
-        except (TypeError, ValueError):
-            return 0.0
+        value = _as_number(merged.get(WRITE_QPS_LIMIT_KEY))
+        return max(0.0, value) if value is not None else 0.0
 
 
 __all__ = ["WRITE_QPS_LIMIT_KEY", "WriteQpsResolver"]

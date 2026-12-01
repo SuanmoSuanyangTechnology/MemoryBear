@@ -40,6 +40,7 @@ from typing import Any
 from src.application.ports.flush import (
     ConversationSweepState,
     FlushStore,
+    GraphWriteRejected,
     GraphWriteSubmitter,
     WriteQps,
 )
@@ -72,8 +73,25 @@ class FlushSweepReport:
     skipped_active: int = 0
     skipped_no_release: int = 0
     skipped_non_user: int = 0
+    #: Conversations that cannot make progress (no end user, no workspace
+    #: config) and stay armed for a later sweep. Kept apart from ``conversations``
+    #: so a permanently unroutable row is visible instead of counted as done.
+    abandoned: int = 0
+    #: Conversations stopped by an admission rejection (queue full or QPS).
+    #: The pending marker stays, so the next sweep retries the unreached groups.
+    rejected: int = 0
     failed: int = 0
     elapsed_seconds: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class _FlushOutcome:
+    """One conversation's result, including why it stopped early."""
+
+    dispatched: int = 0
+    skipped_non_user: int = 0
+    abandoned: bool = False
+    rejected: bool = False
 
 
 class FlushConversationsUseCase:
@@ -115,6 +133,8 @@ class FlushConversationsUseCase:
         dispatched = 0
         skipped_active = 0
         skipped_non_user = 0
+        abandoned = 0
+        rejected = 0
         failed = 0
         for conversation_id in candidates:
             try:
@@ -131,7 +151,7 @@ class FlushConversationsUseCase:
                 skipped_active += 1
                 continue
             try:
-                flushed, skipped = self._flush_conversation(conversation_id)
+                outcome = self._flush_conversation(conversation_id)
             except Exception:  # noqa: BLE001 - the next sweep re-enumerates
                 failed += 1
                 logger.error(
@@ -140,9 +160,14 @@ class FlushConversationsUseCase:
                     exc_info=True,
                 )
             else:
-                conversations += 1
-                dispatched += flushed
-                skipped_non_user += skipped
+                dispatched += outcome.dispatched
+                skipped_non_user += outcome.skipped_non_user
+                if outcome.abandoned:
+                    abandoned += 1
+                elif outcome.rejected:
+                    rejected += 1
+                else:
+                    conversations += 1
 
         report = FlushSweepReport(
             candidates=len(candidates),
@@ -151,19 +176,23 @@ class FlushConversationsUseCase:
             skipped_active=skipped_active,
             skipped_no_release=skipped_no_release,
             skipped_non_user=skipped_non_user,
+            abandoned=abandoned,
+            rejected=rejected,
             failed=failed,
             elapsed_seconds=time.monotonic() - started,
         )
         logger.info(
             "flush sweep completed candidates=%s conversations=%s dispatched=%s "
-            "skipped_active=%s skipped_no_release=%s skipped_non_user=%s failed=%s "
-            "elapsed=%.3fs",
+            "skipped_active=%s skipped_no_release=%s skipped_non_user=%s "
+            "abandoned=%s rejected=%s failed=%s elapsed=%.3fs",
             report.candidates,
             report.conversations,
             report.dispatched,
             report.skipped_active,
             report.skipped_no_release,
             report.skipped_non_user,
+            report.abandoned,
+            report.rejected,
             report.failed,
             report.elapsed_seconds,
             extra={"event": "flush_sweep_completed"},
@@ -185,8 +214,8 @@ class FlushConversationsUseCase:
 
     # ── one conversation ─────────────────────────────────────────────────
 
-    def _flush_conversation(self, conversation_id: str) -> tuple[int, int]:
-        """Flush one conversation; return ``(dispatched, skipped_non_user)``."""
+    def _flush_conversation(self, conversation_id: str) -> _FlushOutcome:
+        """Flush one conversation and report why it may have stopped early."""
 
         state = self._store.conversation(conversation_id)
         if state is None:
@@ -195,13 +224,17 @@ class FlushConversationsUseCase:
                 "flush sweep: conversation is gone; pending marker cleared conversation=%s",
                 conversation_id,
             )
-            return 0, 0
+            return _FlushOutcome()
         if not state.end_user_id:
+            # API parity: the marker stays armed so a row whose user appears
+            # later still gets flushed. The same applies to a missing workspace
+            # config below; both are reported as "abandoned" instead of
+            # pretending the conversation was processed.
             logger.warning(
                 "flush sweep: conversation has no end user conversation=%s",
                 conversation_id,
             )
-            return 0, 0
+            return _FlushOutcome(abandoned=True)
 
         pending = self._store.pending_messages(conversation_id, state.write_cursor or 0)
         if not pending:
@@ -209,7 +242,7 @@ class FlushConversationsUseCase:
             logger.info(
                 "flush sweep: nothing pending conversation=%s", conversation_id
             )
-            return 0, 0
+            return _FlushOutcome()
 
         config_id = self._store.workspace_config_id(state.workspace_id)
         if not config_id:
@@ -218,13 +251,14 @@ class FlushConversationsUseCase:
                 conversation_id,
                 state.workspace_id,
             )
-            return 0, 0
+            return _FlushOutcome(abandoned=True)
 
         tenant_id = self._store.end_user_tenant_id(state.end_user_id)
 
         dispatched = 0
         skipped_non_user = 0
         qps: float | None = None
+        rejected = False
         for target_seq, group in _by_seq(pending):
             if not any(
                 row["role"] == "user" and row["should_memorize"] for row in group
@@ -238,26 +272,47 @@ class FlushConversationsUseCase:
                 # Resolved once per conversation, and only when it has work:
                 # the quota source may be a remote call.
                 qps = self._qps.write_qps(tenant_id)
-            dispatched += self._dispatch_seq_group(
-                conversation_id=conversation_id,
-                target_seq=target_seq,
-                end_user_id=state.end_user_id,
-                config_id=config_id,
-                workspace_id=state.workspace_id,
-                qps=qps,
-            )
+            try:
+                dispatched += self._dispatch_seq_group(
+                    conversation_id=conversation_id,
+                    target_seq=target_seq,
+                    end_user_id=state.end_user_id,
+                    config_id=config_id,
+                    workspace_id=state.workspace_id,
+                    qps=qps,
+                )
+            except GraphWriteRejected as exc:
+                # Expected under load. Stop this conversation and leave the
+                # marker armed; the next sweep retries the groups this run did
+                # not reach. The rejected group's cursor was claimed before the
+                # publish, so that seq is not retried (API parity).
+                rejected = True
+                logger.warning(
+                    "flush sweep: admission rejected; conversation left armed "
+                    "conversation=%s seq=%s reason=%s",
+                    conversation_id,
+                    target_seq,
+                    exc,
+                )
+                break
 
-        self._safe_unmark(conversation_id)
+        if not rejected:
+            self._safe_unmark(conversation_id)
         logger.info(
             "flush sweep: conversation dispatched=%s total_pending=%s "
-            "skipped_non_user=%s conversation=%s",
+            "skipped_non_user=%s rejected=%s conversation=%s",
             dispatched,
             len(pending),
             skipped_non_user,
+            rejected,
             conversation_id,
             extra={"event": "flush_conversation_completed"},
         )
-        return dispatched, skipped_non_user
+        return _FlushOutcome(
+            dispatched=dispatched,
+            skipped_non_user=skipped_non_user,
+            rejected=rejected,
+        )
 
     def _dispatch_seq_group(
         self,
@@ -276,7 +331,11 @@ class FlushConversationsUseCase:
             return 0
 
         # Claim first: the cursor is what keeps a concurrent sweep or a late
-        # ingest from dispatching this group twice.
+        # ingest from dispatching this group twice. This is the API's order and
+        # it has a known loss window: if the publish is rejected or the process
+        # dies after this claim, this seq is not retried (the remaining groups
+        # are, because the pending marker stays armed). Re-ordering would admit
+        # the same group from two sweeps, which is worse than the lost seq.
         if not self._store.advance_write_cursor(conversation_id, target_seq):
             logger.info(
                 "flush sweep: cursor already claimed conversation=%s seq=%s",

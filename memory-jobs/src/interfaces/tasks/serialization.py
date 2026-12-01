@@ -175,8 +175,10 @@ def _flush_sweep(report: FlushSweepReport) -> dict[str, Any]:
         "skipped_active": report.skipped_active,
         "skipped_no_release": report.skipped_no_release,
         "skipped_non_user": report.skipped_non_user,
+        "abandoned": report.abandoned,
+        "rejected": report.rejected,
         "failed": report.failed,
-        "elapsed_seconds": report.elapsed_seconds,
+        "elapsed_seconds": round(float(report.elapsed_seconds), 3),
     }
 
 

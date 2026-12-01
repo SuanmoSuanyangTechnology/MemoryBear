@@ -24,6 +24,7 @@ from typing import Any
 
 from task_bridge import mem_admission
 
+from src.application.ports.flush import GraphWriteRejected
 from src.infrastructure.admission.celery_dispatcher import CeleryJobDispatcher
 
 logger = logging.getLogger(__name__)
@@ -62,7 +63,13 @@ class ApiWriteAdmitter:
             qps=qps,
             queue=queue,
         )
-        outcome = mem_admission.admit(self._client_provider(), request)
+        try:
+            outcome = mem_admission.admit(self._client_provider(), request)
+        except mem_admission.AdmissionRejected as exc:
+            # A full backlog or the tenant's write QPS is an expected gate, not
+            # a transport failure: the application decides to stop the
+            # conversation and retry the unreached groups on the next sweep.
+            raise GraphWriteRejected(str(exc)) from exc
         if outcome is mem_admission.AdmissionOutcome.ADMITTED_READY:
             # The unit was idle and this admission armed it; one wake per
             # arming (the contract guarantees only one producer sees READY).
