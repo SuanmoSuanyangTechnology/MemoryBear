@@ -51,7 +51,9 @@ _FORWARD_HEADERS = (
     "accept", "accept-language", "content-type", "content-length", "range",
     "idempotency-key",
 )
-# 回包剥除的逐跳/长度头：由转发层按块重建（与 Task 3 原逻辑一致）
+# Hop-by-hop/length headers stripped from responses: streaming rebuilds the
+# framing itself. Attachment downloads re-add the upstream content-length (raw
+# byte pass-through keeps the declaration valid).
 _DROP_HEADERS = ("content-length", "transfer-encoding", "connection")
 # 流式内容类型：命中即逐块透传。KB 现状流式响应即下载/导出
 # （file.py/knowledge.py StreamingResponse：application/octet-stream、zip、csv），
@@ -390,12 +392,19 @@ class Forwarder:
                 await release_stream()
                 await upstream.aclose()
         # Response headers keep the buffered branch's full pass-through
-        # semantics: copy upstream headers, drop hop-by-hop ones (content-length
-        # is rebuilt by chunked transfer). Cache-Control is never rewritten (the
-        # origin owns end-to-end caching); X-Accel-Buffering is forced to no as
-        # a hop-local instruction to the entry nginx.
+        # semantics: copy upstream headers, drop hop-by-hop ones. Attachment
+        # downloads keep the upstream content-length: aiter_raw forwards the
+        # exact bytes, and CL-sensitive consumers (model media fetch,
+        # downloaders) require it; other streams stay chunked. Cache-Control is
+        # never rewritten (the origin owns end-to-end caching);
+        # X-Accel-Buffering is forced to no as a hop-local instruction to the
+        # entry nginx.
         passthrough = {k.lower(): v for k, v in upstream.headers.items()
                        if k.lower() not in _DROP_HEADERS}
+        content_length = upstream.headers.get("content-length")
+        content_disposition = upstream.headers.get("content-disposition", "")
+        if content_length and "attachment" in content_disposition.lower():
+            passthrough["content-length"] = content_length
         passthrough["x-accel-buffering"] = "no"
         return StreamingResponse(body_iter(), status_code=upstream.status_code,
                                  headers=passthrough)

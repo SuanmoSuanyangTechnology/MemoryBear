@@ -99,10 +99,17 @@ async def _stream_remote_file(
         async for chunk in stream:
             yield chunk
 
+    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"}
+    # Declare the object length so CL-sensitive consumers (model media fetch,
+    # downloaders) can use the URL. Legacy rows may store 0: keep chunked
+    # then, a wrong length would truncate the download.
+    if file_metadata.file_size:
+        headers["Content-Length"] = str(file_metadata.file_size)
+
     return StreamingResponse(
         _body(),
         media_type=content_type,
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"},
+        headers=headers,
     )
 
 
