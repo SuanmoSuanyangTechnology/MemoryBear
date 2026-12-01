@@ -60,7 +60,15 @@ class FlushStore(Protocol):
     def pending_messages(
         self, conversation_id: str, write_cursor: int
     ) -> list[dict[str, Any]]:
-        """``{message_seq, role, should_memorize}`` rows past the cursor."""
+        """``{message_seq, role, should_memorize}`` rows past the cursor.
+
+        Rows MUST come back ordered by ``message_seq`` ascending, with rows
+        that share a seq adjacent (the reference store breaks ties by
+        ``created_at`` then ``id``). The sweep groups adjacent rows with
+        ``itertools.groupby``: a collided seq split into two runs would become
+        two groups, and the second claim would see the cursor already past it
+        and silently drop those rows.
+        """
 
     def seq_group(
         self, conversation_id: str, message_seq: int
