@@ -407,7 +407,7 @@ const DocumentDetails: FC = () => {
         </Flex>
         {/* Document preview */}
         {fileUrl && (
-          <div className='rb:flex-1 rb:border rb:border-[#DFE4ED] rb:bg-white rb:rounded-xl rb:px-4 rb:pt-4 rb:overflow-hidden'>
+          <div className='rb:flex-1 rb:border rb:border-gray-400 rb:bg-white rb:rounded-xl rb:px-4 rb:pt-4 rb:overflow-hidden'>
             <h3 className="rb:text-sm rb:font-medium rb:mb-3">
               {t('knowledgeBase.documentPreview')}
             </h3>
@@ -504,6 +504,7 @@ const DocumentDetails: FC = () => {
       <InsertModal 
         ref={insertModalRef}
         isParentChildMode={isParentChildMode}
+        parserMode={parserMode}
         onInsert={handleInsertContent}
         onSuccess={handleBack}
       />
