@@ -280,8 +280,20 @@ class FlushConversationsUseCase:
                 continue
             if qps is None:
                 # Resolved once per conversation, and only when it has work:
-                # the quota source may be a remote call.
-                qps = self._qps.write_qps(tenant_id)
+                # the quota source may be a remote call. The API's
+                # ``_resolve_qps`` catches a resolver failure the same way and
+                # admits unthrottled; a quota read must never fail the write.
+                try:
+                    qps = self._qps.write_qps(tenant_id)
+                except Exception:  # noqa: BLE001 - API resolver fallback
+                    logger.warning(
+                        "flush sweep: quota resolution failed; admitting "
+                        "unthrottled conversation=%s tenant=%s",
+                        conversation_id,
+                        tenant_id,
+                        exc_info=True,
+                    )
+                    qps = 0.0
             try:
                 dispatched += self._dispatch_seq_group(
                     conversation_id=conversation_id,
@@ -363,6 +375,7 @@ class FlushConversationsUseCase:
             )
 
             dispatched = 0
+            delivered: set[str] = set()
             first_user_row = True
             for row_index, row in enumerate(group):
                 if row["role"] != "user" or not row["should_memorize"]:
@@ -403,20 +416,29 @@ class FlushConversationsUseCase:
                     priority=self._priority,
                     qps=qps,
                 )
+                delivered.add(str(payload["memory_message_id"]))
                 dispatched += 1
         except GraphWriteRejected:
             # Expected gate: the caller stops the conversation and keeps the
             # marker armed for the next sweep.
+            logger.warning(
+                "flush sweep: group partially dispatched; replay the undelivered "
+                "rows manually conversation=%s seq=%s undelivered=%s",
+                conversation_id,
+                target_seq,
+                _undelivered_ids(group, delivered),
+            )
             raise
         except Exception:
             # The cursor was already claimed, so a later sweep will not reach
             # this seq. Log it explicitly: this is the API's own loss window,
-            # surfaced so an operator can replay the message manually.
+            # surfaced so an operator can replay the messages manually.
             logger.error(
                 "flush sweep: cursor claimed but dispatch failed; seq will not "
-                "be retried conversation=%s seq=%s",
+                "be retried conversation=%s seq=%s undelivered=%s",
                 conversation_id,
                 target_seq,
+                _undelivered_ids(group, delivered),
                 exc_info=True,
             )
             raise
@@ -453,6 +475,20 @@ def _by_seq(
 
     for seq, group in groupby(rows, key=lambda row: int(row["message_seq"])):
         yield int(seq), list(group)
+
+
+def _undelivered_ids(
+    group: list[dict[str, Any]], delivered: set[str]
+) -> list[str]:
+    """Memory-message ids of the group's user rows that were not admitted."""
+
+    return [
+        str(row["memory_message_id"])
+        for row in group
+        if row["role"] == "user"
+        and row["should_memorize"]
+        and str(row["memory_message_id"]) not in delivered
+    ]
 
 
 __all__ = [

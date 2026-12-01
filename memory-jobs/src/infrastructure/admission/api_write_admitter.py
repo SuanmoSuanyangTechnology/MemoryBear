@@ -76,7 +76,7 @@ class ApiWriteAdmitter:
             # with the rejection semantics so the sweep backs off instead of
             # counting the conversation as failed.
             raise GraphWriteRejected(f"admission store unavailable: {exc}") from exc
-        if outcome is mem_admission.AdmissionOutcome.ADMITTED_READY:
+        if outcome == mem_admission.AdmissionOutcome.ADMITTED_READY:
             # The unit was idle and this admission armed it; one wake per
             # arming (the contract guarantees only one producer sees READY).
             try:
