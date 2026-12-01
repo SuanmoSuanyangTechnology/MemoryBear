@@ -228,7 +228,7 @@ export const knowledgeBase = {
         indexingStrategyRequired: 'Please select at least one indexing strategy',
         wikiExtractPrompt: 'Wiki Extraction Prompt',
         wikiExtractPromptDesc: 'Guides the model to extract Wiki pages, summaries and related information.',
-        leaveEmptyForDefault: 'Leave empty to use the default prompt',
+        leaveEmptyForDefault: '例如：产品、版本、组织、负责人等关键概念',
         modelsConfigDesc: 'Inherits the workspace model configuration by default, or choose separately for this knowledge base.',
         // Document parsing
         parsingConfigDesc: 'Configure how PDF and image content is parsed.',
