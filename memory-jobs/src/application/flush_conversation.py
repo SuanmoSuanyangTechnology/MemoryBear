@@ -225,13 +225,12 @@ class FlushConversationsUseCase:
             )
             return _FlushOutcome()
         if not state.end_user_id:
-            # The marker stays armed so a row whose user appears later still
-            # gets flushed. Re-arming explicitly matters when this candidate
-            # came from the database fallback rather than the Redis set.
-            self._activity.mark_pending(conversation_id)
+            # Not transiently blocked: a fallback-discovered candidate is not
+            # re-armed (it would keep the pending set non-empty forever and
+            # starve the fallback scan). A set-armed conversation already keeps
+            # its marker, so a user that appears later is still retried.
             logger.info(
-                "flush sweep: conversation has no end user; leaving it armed "
-                "conversation=%s",
+                "flush sweep: conversation has no end user conversation=%s",
                 conversation_id,
             )
             return _FlushOutcome(abandoned=True)
@@ -246,12 +245,10 @@ class FlushConversationsUseCase:
 
         config_id = self._store.workspace_config_id(state.workspace_id)
         if not config_id:
-            # Same as above: re-arm explicitly so a fallback-discovered
-            # conversation is retried once the workspace has a config.
-            self._activity.mark_pending(conversation_id)
+            # Same policy as above: leave an already-armed marker alone, do not
+            # add a fallback-only candidate to the set.
             logger.info(
-                "flush sweep: no workspace memory config; leaving it armed "
-                "conversation=%s workspace=%s",
+                "flush sweep: no workspace memory config conversation=%s workspace=%s",
                 conversation_id,
                 state.workspace_id,
             )
@@ -388,10 +385,25 @@ class FlushConversationsUseCase:
             window_after = self._store.context_after(
                 conversation_id, target_seq, WINDOW_SIZE
             )
+        except Exception:
+            # Nothing was published yet: the claim can be released safely.
+            released = self._release_claim(
+                conversation_id, target_seq, previous_cursor, set()
+            )
+            logger.error(
+                "flush sweep: context build failed; retryable=%s conversation=%s "
+                "seq=%s",
+                released,
+                conversation_id,
+                target_seq,
+                exc_info=True,
+            )
+            raise
 
-            dispatched = 0
-            delivered: set[str] = set()
-            first_user_row = True
+        dispatched = 0
+        delivered: set[str] = set()
+        first_user_row = True
+        try:
             for row_index, row in enumerate(group):
                 if row["role"] != "user" or not row["should_memorize"]:
                     continue
@@ -457,13 +469,12 @@ class FlushConversationsUseCase:
             )
             raise
         except Exception:
-            released = self._release_claim(
-                conversation_id, target_seq, previous_cursor, delivered
-            )
+            # A submit failure is ambiguous: the broker may have accepted the
+            # message before the reply was lost, so keep the claim. Only a
+            # definitive rejection (or a context failure above) may release it.
             logger.error(
-                "flush sweep: dispatch failed; retryable=%s conversation=%s "
+                "flush sweep: dispatch failed; retryable=False conversation=%s "
                 "seq=%s undelivered=%s",
-                released,
                 conversation_id,
                 target_seq,
                 _undelivered_ids(group, delivered),

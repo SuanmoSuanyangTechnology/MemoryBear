@@ -375,6 +375,14 @@ class ConversationFlushRepository:
 
         end_user_uuid = _parse_uuid(end_user_id)
         if end_user_uuid is None:
+            # ``conversations.user_id`` is a string column; the API treats it
+            # as the end-user UUID. A non-UUID value cannot be matched, so the
+            # write continues with the API resolver's unlimited fallback.
+            logger.warning(
+                "flush sweep: end_user_id is not a UUID; QPS stays unlimited "
+                "end_user=%s",
+                end_user_id,
+            )
             return None
         statement = (
             sa.select(Workspace.tenant_id)
