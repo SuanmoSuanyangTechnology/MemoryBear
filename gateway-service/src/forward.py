@@ -19,10 +19,11 @@ buffered.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import random
 import re
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from functools import cache
 from typing import Literal, Protocol
 
@@ -196,6 +197,38 @@ class StaticTargetResolver:
         return None
 
 
+class _GuardedStream:
+    """Async iterator that always runs stream shutdown.
+
+    ``aclose()`` on a never-started async generator does not execute its body,
+    so a plain generator's ``finally`` would leak both the StreamGate slot and
+    the upstream ``httpx.Response`` when closed before the first read.
+    """
+
+    def __init__(
+        self,
+        generator: AsyncIterator[bytes],
+        shutdown: Callable[[], Awaitable[None]],
+    ) -> None:
+        self._generator = generator
+        self._shutdown = shutdown
+
+    def __aiter__(self) -> _GuardedStream:
+        return self
+
+    async def __anext__(self) -> bytes:
+        try:
+            return await self._generator.__anext__()
+        except BaseException:
+            await self._shutdown()
+            raise
+
+    async def aclose(self) -> None:
+        with contextlib.suppress(BaseException):
+            await self._generator.aclose()
+        await self._shutdown()
+
+
 class Forwarder:
     def __init__(self, client: httpx.AsyncClient,
                  circuit_factory: Callable[[], CircuitBreaker] | None = None,
@@ -221,6 +254,10 @@ class Forwarder:
     def _active_streams(self) -> int:
         """Active streaming responses; the gate is shared with the gRPC path."""
         return self._gate.active
+
+    async def aclose(self) -> None:
+        """Close the underlying HTTP connection pool on gateway shutdown."""
+        await self._client.aclose()
 
     def _circuit_for(self, service: str) -> CircuitBreaker:
         circuit = self._circuits.get(service)
@@ -308,8 +345,6 @@ class Forwarder:
                 if not retriable or attempt == 1:
                     circuit.record_failure()
                     return JSONResponse(status_code=504, content={"detail": "upstream timeout"})
-                gateway_forward_retries_total.labels(
-                    target=route.service, method=request.method).inc()
                 # 重试间隔 200ms 抖动：避免多个连接同时重试造成惊群
                 await asyncio.sleep(random.uniform(0.15, 0.25))
                 # Count after the backoff: a request cancelled while waiting never sends the retry.
@@ -322,8 +357,6 @@ class Forwarder:
                 if not retriable or attempt == 1:
                     circuit.record_failure()
                     return JSONResponse(status_code=502, content={"detail": "upstream unavailable"})
-                gateway_forward_retries_total.labels(
-                    target=route.service, method=request.method).inc()
                 # 重试间隔 200ms 抖动：避免多个连接同时重试造成惊群
                 await asyncio.sleep(random.uniform(0.15, 0.25))
                 gateway_forward_retries_total.labels(
@@ -356,16 +389,19 @@ class Forwarder:
             # generator is cancelled; a rejection is not a failure.
             await upstream.aclose()
             return JSONResponse(status_code=503, content={"detail": "too many streams"})
-        released = False
+        closed = False
 
-        async def release_stream() -> None:
+        async def shutdown() -> None:
             # The slot is held for the whole stream, not just until the response
             # object is built, otherwise the limit and gauge read zero while
             # streams are still running.
-            nonlocal released
-            if not released:
-                released = True
-                await self._gate.release()
+            nonlocal closed
+            if not closed:
+                closed = True
+                try:
+                    await self._gate.release()
+                finally:
+                    await upstream.aclose()
 
         async def body_iter():
             try:
@@ -391,8 +427,7 @@ class Forwarder:
             finally:
                 # Client disconnect/idle timeout cancels this generator ->
                 # finally closes the upstream (bidirectional cancellation).
-                await release_stream()
-                await upstream.aclose()
+                await shutdown()
         # Response headers keep the buffered branch's full pass-through
         # semantics: copy upstream headers, drop hop-by-hop ones (content-length
         # is rebuilt by chunked transfer). Cache-Control is never rewritten (the
@@ -401,7 +436,8 @@ class Forwarder:
         passthrough = {k.lower(): v for k, v in upstream.headers.items()
                        if k.lower() not in _DROP_HEADERS}
         passthrough["x-accel-buffering"] = "no"
-        return StreamingResponse(body_iter(), status_code=upstream.status_code,
+        return StreamingResponse(_GuardedStream(body_iter(), shutdown),
+                                 status_code=upstream.status_code,
                                  headers=passthrough)
 
     async def _buffered_response(self, route: TargetRoute,

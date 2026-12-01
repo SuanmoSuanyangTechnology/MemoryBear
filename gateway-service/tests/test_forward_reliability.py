@@ -204,3 +204,72 @@ async def test_503_retry_increments_retry_metric_and_closes_first_response(monke
         assert _retry_count(service, "GET") == before + 1
     finally:
         await client.aclose()
+
+
+class _FakeStreamingResponse(_FakeUpstreamResponse):
+    def __init__(self, chunks: list[bytes]) -> None:
+        super().__init__(
+            status_code=200,
+            headers={"content-type": "text/event-stream"},
+        )
+        self._chunks = chunks
+        self.close_count = 0
+
+    async def aiter_raw(self):
+        for chunk in self._chunks:
+            yield chunk
+
+    async def aclose(self) -> None:
+        self.closed = True
+        self.close_count += 1
+
+
+@pytest.mark.asyncio
+async def test_stream_response_releases_slot_and_upstream_when_closed_before_first_read() -> None:
+    """Closing a StreamingResponse before first __anext__ must not leak StreamGate or upstream."""
+    upstream = _FakeStreamingResponse([b"data: one\n\n", b"data: two\n\n"])
+    client = httpx.AsyncClient()
+    try:
+        forwarder = Forwarder(client, streaming_max_connections=1)
+        resp = await forwarder._stream_response(
+            _make_request("GET"), _route("kb-stream"), upstream, "http://mem-knowledge:8080/x"  # type: ignore[arg-type]
+        )
+        assert forwarder._active_streams == 1
+
+        # Close the body iterator without ever calling __anext__ (simulates early disconnect).
+        await resp.body_iterator.aclose()  # type: ignore[union-attr]
+
+        assert forwarder._active_streams == 0
+        assert upstream.closed is True
+        assert upstream.close_count == 1
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_stream_response_normal_consumption_releases_slot_and_closes_upstream_once() -> None:
+    """Normal full stream consumption yields all chunks and cleans up exactly once."""
+    upstream = _FakeStreamingResponse([b"chunk-1", b"chunk-2"])
+    client = httpx.AsyncClient()
+    try:
+        forwarder = Forwarder(client, streaming_max_connections=1)
+        resp = await forwarder._stream_response(
+            _make_request("GET"), _route("kb-stream-ok"), upstream, "http://mem-knowledge:8080/x"  # type: ignore[arg-type]
+        )
+        received = [chunk async for chunk in resp.body_iterator]
+        assert received == [b"chunk-1", b"chunk-2"]
+        assert forwarder._active_streams == 0
+        assert upstream.closed is True
+        assert upstream.close_count == 1
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_forwarder_aclose_closes_underlying_http_client() -> None:
+    """Forwarder.aclose() must close its owned httpx.AsyncClient."""
+    client = httpx.AsyncClient()
+    forwarder = Forwarder(client)
+    assert client.is_closed is False
+    await forwarder.aclose()
+    assert client.is_closed is True
