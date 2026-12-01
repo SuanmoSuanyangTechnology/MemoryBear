@@ -423,6 +423,9 @@ class FlushConversationsUseCase:
                     "end_user_id": end_user_id,
                     "target_message": payload,
                     "context_before": [*window_before, *group[:row_index]],
+                    # API parity: only earlier rows of a collided group join
+                    # context_before; rows after the target (same seq) are not
+                    # appended, exactly like the API's dispatch_single_message.
                     "context_after": list(window_after),
                     "config_id": config_id,
                     "workspace_id": workspace_id,
