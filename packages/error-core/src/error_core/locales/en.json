@@ -158,7 +158,7 @@
     "KB_RESOURCE_REFERENCE_INVALID": "A resource reference in the knowledge base is incomplete, so this operation was not completed. Refresh the page and try again.",
     "KB_FILE_CONTENT_INVALID": "The file content cannot be used. Check whether it is empty or damaged.",
     "KB_FILE_FORMAT_UNSUPPORTED": "This file format is not supported. Use a different file and try again.",
-    "KB_DOCUMENT_CHUNK_MODE_LOCKED": "This document already has chunks, so its chunking mode cannot be changed. Keep the current mode or create a new document to use another mode.",
+    "KB_DOCUMENT_CHUNK_MODE_LOCKED": "The selected chunking method is incompatible with this knowledge base. Choose a supported method.",
     "KB_PARENT_CHILD_MODE_DISABLED": "Parent-child chunking is not enabled for this document. Enable it in the document chunking settings and try again.",
     "KB_EXPORT_EMPTY": "There is no content to export in the selected range. Adjust the range or add content first.",
     "KB_FILE_CONTENT_NOT_READY": "The file has not finished uploading or its content is missing. Upload the file again and retry.",
