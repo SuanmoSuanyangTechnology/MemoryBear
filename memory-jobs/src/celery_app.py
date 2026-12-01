@@ -113,6 +113,10 @@ celery_app.conf.update(
             queue_arguments={"x-max-priority": settings.task_queue_max_priority},
         ),
         Queue(
+            QueueName.MEMORY_SWEEP.value,
+            queue_arguments={"x-max-priority": settings.task_queue_max_priority},
+        ),
+        Queue(
             QueueName.METADATA_MIGRATION.value,
             queue_arguments={"x-max-priority": settings.task_queue_max_priority},
         ),

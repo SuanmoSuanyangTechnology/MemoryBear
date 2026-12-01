@@ -313,6 +313,29 @@ class JobsSettings(BaseSettings):
         60, ge=1, validation_alias="JOBS_ADMISSION_HEARTBEAT_TTL_SECONDS"
     )
 
+    # ------------------------------------------------------ flush conversation
+    #: Fallback write sweep taken over from the API's ``flush-conversation``
+    #: beat entry. Each run enumerates conversations whose sliding window never
+    #: filled and admits their pending graph writes through the dispatch
+    #: admission; the admitted units still run on the API's write worker.
+    flush_conversation_enabled: bool = Field(
+        True, validation_alias="JOBS_FLUSH_CONVERSATION_ENABLED"
+    )
+    flush_conversation_interval_seconds: int = Field(
+        60, ge=1, validation_alias="JOBS_FLUSH_CONVERSATION_INTERVAL_SECONDS"
+    )
+    #: A backlog sweep is superseded by the next one, so it may be dropped.
+    #: Must stay >= 1: ``expires=0`` would drop every beat message immediately
+    #: and silently disable the sweep.
+    flush_conversation_expires_seconds: int = Field(
+        120, ge=1, validation_alias="JOBS_FLUSH_CONVERSATION_EXPIRES_SECONDS"
+    )
+    #: Community free-plan write QPS, applied when memory-enterprise is absent
+    #: or returns no subscription. Keeps the API's ``default_free_plan`` value.
+    quota_pre_user_memory_write_qps_limit: int = Field(
+        50, ge=0, validation_alias="QUOTA_PRE_USER_MEMORY_WRITE_QPS_LIMIT"
+    )
+
     # --------------------------------------------------------- storage outbox
     #: Take over the API's storage-outbox projection loop (the ``scan-outbox-
     #: projection`` and ``cleanup-outbox`` beat entries). The consumer side runs

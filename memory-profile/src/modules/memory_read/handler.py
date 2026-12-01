@@ -66,7 +66,7 @@ _SSE_HEADERS = {
 HEARTBEAT_EVENT = "heartbeat"
 
 
-def _principal(context: MemoryPrincipal) -> ReadPrincipal:
+def read_principal(context: MemoryPrincipal) -> ReadPrincipal:
     return ReadPrincipal(
         workspace_id=context.workspace_id,
         tenant_id=context.tenant_id,
@@ -159,7 +159,7 @@ class MemoryReadHandler:
     ) -> ApiResponse[dict[str, Any]]:
         """Run the ``/read/sync`` use case and encode the legacy V1 payload."""
 
-        principal = _principal(context)
+        principal = read_principal(context)
         try:
             command = SyncReadCommand(
                 message=body.message,
@@ -217,7 +217,7 @@ class MemoryReadHandler:
         forwarded verbatim.
         """
 
-        principal = _principal(context)
+        principal = read_principal(context)
         try:
             command = SyncReadCommand(
                 message=body.message,
@@ -279,7 +279,7 @@ class MemoryReadHandler:
                     end_user_ids=(body.end_user_id,),
                     enable_rerank=body.enable_rerank,
                 ),
-                _principal(context),
+                read_principal(context),
                 language="zh",
                 overrides=ReadContextOverrides(
                     config_id=body.config_id,
@@ -331,7 +331,7 @@ class MemoryReadHandler:
         """
 
         language = body.language or get_request_language(request)
-        principal = _principal(context)
+        principal = read_principal(context)
 
         try:
             command = SyncReadCommand(
@@ -413,7 +413,7 @@ class MemoryReadHandler:
         the connection stays alive without a spurious data event.
         """
 
-        principal = _principal(context)
+        principal = read_principal(context)
         try:
             command = StreamReadCommand(
                 message=body.message,
