@@ -105,7 +105,17 @@ class GraphWriteRejected(Exception):
     expected outcome under load, not a failure: the caller stops the
     conversation and leaves it armed so the next sweep retries the groups that
     were not reached.
+
+    ``definitive`` is ``False`` when the admission layer cannot tell whether the
+    message was queued (for example a Redis command timeout, where the script
+    may have executed before the reply was lost). The caller must not roll back
+    a cursor claim for such a result: retrying could dispatch the same group
+    twice.
     """
+
+    def __init__(self, message: str, *, definitive: bool = True) -> None:
+        super().__init__(message)
+        self.definitive = definitive
 
 
 class GraphWriteSubmitter(Protocol):

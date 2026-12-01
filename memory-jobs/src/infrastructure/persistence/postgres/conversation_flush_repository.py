@@ -219,12 +219,14 @@ class ConversationFlushRepository:
                 Conversation.write_cursor == message_seq,
             )
             .values(write_cursor=previous_cursor)
+            # Same reason as the claim: RETURNING, not rowcount, says whether
+            # the conditional update matched.
+            .returning(Conversation.id)
             .execution_options(synchronize_session=False)
         )
         with self._sessions() as session:
             try:
-                result = session.execute(statement)
-                released = bool(result.rowcount and result.rowcount > 0)
+                released = session.execute(statement).first() is not None
                 session.commit()
             except BaseException:
                 session.rollback()
@@ -347,9 +349,13 @@ class ConversationFlushRepository:
                 EndUser.id == end_user_uuid,
                 EndUser.is_active.is_(True),
             )
+            # The ids are primary keys, so this is at most one row in a healthy
+            # schema; limit anyway so a data anomaly degrades to one tenant
+            # instead of failing the whole conversation.
+            .limit(1)
         )
         with self._sessions() as session:
-            value = session.execute(statement).scalar_one_or_none()
+            value = session.execute(statement).scalars().first()
         return str(value) if value is not None else None
 
 

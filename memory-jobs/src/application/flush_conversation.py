@@ -437,17 +437,24 @@ class FlushConversationsUseCase:
                 )
                 delivered.add(str(payload["memory_message_id"]))
                 dispatched += 1
-        except GraphWriteRejected:
+        except GraphWriteRejected as exc:
             # Expected gate: the caller stops the conversation and keeps the
-            # marker armed for the next sweep. Release the claim when no row
-            # was admitted, so the group is retried instead of lost.
+            # marker armed for the next sweep. Release the claim only when the
+            # result is definitive (the gate refused it) and no row was
+            # admitted; an ambiguous transport result may have queued the group
+            # and must keep the claim to avoid a double dispatch.
             released = self._release_claim(
-                conversation_id, target_seq, previous_cursor, delivered
+                conversation_id,
+                target_seq,
+                previous_cursor,
+                delivered,
+                definitive=exc.definitive,
             )
             logger.warning(
-                "flush sweep: admission rejected; retryable=%s conversation=%s "
-                "seq=%s undelivered=%s",
+                "flush sweep: admission rejected; retryable=%s definitive=%s "
+                "conversation=%s seq=%s undelivered=%s",
                 released,
+                exc.definitive,
                 conversation_id,
                 target_seq,
                 _undelivered_ids(group, delivered),
@@ -475,14 +482,17 @@ class FlushConversationsUseCase:
         target_seq: int,
         previous_cursor: int,
         delivered: set[str],
+        *,
+        definitive: bool = True,
     ) -> bool:
         """Undo the cursor claim when the group admitted nothing.
 
         A partial group keeps its claim: moving the cursor back would dispatch
-        the rows that already went out a second time.
+        the rows that already went out a second time. An ambiguous admission
+        result also keeps it: the message may already be queued.
         """
 
-        if delivered:
+        if delivered or not definitive:
             return False
         try:
             return self._store.release_write_cursor(

@@ -74,8 +74,12 @@ class ApiWriteAdmitter:
         except RedisError as exc:
             # The coordination store being unreachable is temporary; group it
             # with the rejection semantics so the sweep backs off instead of
-            # counting the conversation as failed.
-            raise GraphWriteRejected(f"admission store unavailable: {exc}") from exc
+            # counting the conversation as failed. The result is not
+            # definitive: a command timeout may mean the script ran and the
+            # reply was lost, so the caller must not roll the cursor back.
+            raise GraphWriteRejected(
+                f"admission store unavailable: {exc}", definitive=False
+            ) from exc
         if outcome == mem_admission.AdmissionOutcome.ADMITTED_READY:
             # The unit was idle and this admission armed it; one wake per
             # arming (the contract guarantees only one producer sees READY).
