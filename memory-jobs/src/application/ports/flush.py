@@ -70,6 +70,17 @@ class FlushStore(Protocol):
     def advance_write_cursor(self, conversation_id: str, message_seq: int) -> bool:
         """Claim the seq monotonically; ``False`` means someone else claimed it."""
 
+    def release_write_cursor(
+        self, conversation_id: str, message_seq: int, previous_cursor: int
+    ) -> bool:
+        """Undo a claim that admitted nothing.
+
+        Conditional on the cursor still being exactly at ``message_seq``: if
+        another sweep advanced past it, the release does nothing and the caller
+        keeps the original claim (never moves the cursor backwards over work
+        that may already have been dispatched).
+        """
+
     def context_before(
         self, conversation_id: str, target_seq: int, window_size: int
     ) -> list[dict[str, Any]]: ...

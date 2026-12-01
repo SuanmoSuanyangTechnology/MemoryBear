@@ -202,6 +202,11 @@ class FlushConversationsUseCase:
             return armed
         if armed is None:
             logger.warning("flush sweep: pending set unreadable; scanning the database")
+        # Fallback only: the set is the normal path. This is a full group-by
+        # over ``memory_messages``, exactly like the API's fallback, and a
+        # successful run does not re-arm the conversations it found — the scan
+        # repeats every sweep until an ingest arms one (or the set is usable
+        # again). A paginated/incremental scan would be a separate change.
         candidates = self._store.candidate_conversation_ids()
         logger.info("flush sweep: %s candidates from the database scan", len(candidates))
         return candidates
@@ -258,6 +263,7 @@ class FlushConversationsUseCase:
         skipped_non_user = 0
         qps: float | None = None
         rejected = False
+        previous_cursor = state.write_cursor or 0
         for target_seq, group in _by_seq(pending):
             if not any(
                 row["role"] == "user" and row["should_memorize"] for row in group
@@ -265,6 +271,7 @@ class FlushConversationsUseCase:
                 # Nothing to dispatch (an assistant-only group): the cursor
                 # still advances so the sweep moves past it.
                 self._store.advance_write_cursor(conversation_id, target_seq)
+                previous_cursor = target_seq
                 skipped_non_user += len(group)
                 continue
             if qps is None:
@@ -295,6 +302,7 @@ class FlushConversationsUseCase:
                 dispatched += self._dispatch_seq_group(
                     conversation_id=conversation_id,
                     target_seq=target_seq,
+                    previous_cursor=previous_cursor,
                     end_user_id=state.end_user_id,
                     config_id=config_id,
                     workspace_id=state.workspace_id,
@@ -303,9 +311,9 @@ class FlushConversationsUseCase:
             except GraphWriteRejected as exc:
                 # Expected under load. Stop this conversation and leave the
                 # marker armed; the next sweep retries the groups this run did
-                # not reach. The rejected group's cursor was claimed before the
-                # publish, so that seq is not retried (API parity). Re-arming
-                # explicitly covers candidates found by the database fallback.
+                # not reach. When nothing was admitted for this group, its claim
+                # was released above, so the group is retried too; a partially
+                # admitted group keeps the claim and logs its undelivered rows.
                 rejected = True
                 self._activity.mark_pending(conversation_id)
                 logger.warning(
@@ -316,6 +324,7 @@ class FlushConversationsUseCase:
                     exc,
                 )
                 break
+            previous_cursor = target_seq
 
         if not rejected:
             self._safe_unmark(conversation_id)
@@ -340,6 +349,7 @@ class FlushConversationsUseCase:
         *,
         conversation_id: str,
         target_seq: int,
+        previous_cursor: int,
         end_user_id: str,
         config_id: str,
         workspace_id: str,
@@ -362,11 +372,11 @@ class FlushConversationsUseCase:
             return 0
 
         # Claim first: the cursor is what keeps a concurrent sweep or a late
-        # ingest from dispatching this group twice. This is the API's order and
-        # it has a known loss window: if the publish is rejected or the process
-        # dies after this claim, this seq is not retried (the remaining groups
-        # are, because the pending marker stays armed). Re-ordering would admit
-        # the same group from two sweeps, which is worse than the lost seq.
+        # ingest from dispatching this group twice. Re-ordering would admit the
+        # same group from two sweeps, which is worse than a retry. The loss
+        # window is narrowed below: a failure before the first row is admitted
+        # releases the claim; only a partially admitted group (or a process
+        # crash) keeps it.
         if not self._store.advance_write_cursor(conversation_id, target_seq):
             logger.info(
                 "flush sweep: cursor already claimed conversation=%s seq=%s",
@@ -429,22 +439,28 @@ class FlushConversationsUseCase:
                 dispatched += 1
         except GraphWriteRejected:
             # Expected gate: the caller stops the conversation and keeps the
-            # marker armed for the next sweep.
+            # marker armed for the next sweep. Release the claim when no row
+            # was admitted, so the group is retried instead of lost.
+            released = self._release_claim(
+                conversation_id, target_seq, previous_cursor, delivered
+            )
             logger.warning(
-                "flush sweep: group partially dispatched; replay the undelivered "
-                "rows manually conversation=%s seq=%s undelivered=%s",
+                "flush sweep: admission rejected; retryable=%s conversation=%s "
+                "seq=%s undelivered=%s",
+                released,
                 conversation_id,
                 target_seq,
                 _undelivered_ids(group, delivered),
             )
             raise
         except Exception:
-            # The cursor was already claimed, so a later sweep will not reach
-            # this seq. Log it explicitly: this is the API's own loss window,
-            # surfaced so an operator can replay the messages manually.
+            released = self._release_claim(
+                conversation_id, target_seq, previous_cursor, delivered
+            )
             logger.error(
-                "flush sweep: cursor claimed but dispatch failed; seq will not "
-                "be retried conversation=%s seq=%s undelivered=%s",
+                "flush sweep: dispatch failed; retryable=%s conversation=%s "
+                "seq=%s undelivered=%s",
+                released,
                 conversation_id,
                 target_seq,
                 _undelivered_ids(group, delivered),
@@ -452,6 +468,34 @@ class FlushConversationsUseCase:
             )
             raise
         return dispatched
+
+    def _release_claim(
+        self,
+        conversation_id: str,
+        target_seq: int,
+        previous_cursor: int,
+        delivered: set[str],
+    ) -> bool:
+        """Undo the cursor claim when the group admitted nothing.
+
+        A partial group keeps its claim: moving the cursor back would dispatch
+        the rows that already went out a second time.
+        """
+
+        if delivered:
+            return False
+        try:
+            return self._store.release_write_cursor(
+                conversation_id, target_seq, previous_cursor
+            )
+        except Exception:  # noqa: BLE001 - the recorded claim stays; log and move on
+            logger.error(
+                "flush sweep: failed to release the cursor claim conversation=%s seq=%s",
+                conversation_id,
+                target_seq,
+                exc_info=True,
+            )
+            return False
 
     # ── pending marker ───────────────────────────────────────────────────
 

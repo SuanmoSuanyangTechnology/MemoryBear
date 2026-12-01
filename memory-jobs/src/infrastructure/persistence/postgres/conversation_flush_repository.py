@@ -204,6 +204,33 @@ class ConversationFlushRepository:
                 raise
         return claimed
 
+    def release_write_cursor(
+        self, conversation_id: str, message_seq: int, previous_cursor: int
+    ) -> bool:
+        """Undo a claim when nothing was admitted for that seq."""
+
+        conversation_uuid = _parse_uuid(conversation_id)
+        if conversation_uuid is None:
+            return False
+        statement = (
+            sa.update(Conversation)
+            .where(
+                Conversation.id == conversation_uuid,
+                Conversation.write_cursor == message_seq,
+            )
+            .values(write_cursor=previous_cursor)
+            .execution_options(synchronize_session=False)
+        )
+        with self._sessions() as session:
+            try:
+                result = session.execute(statement)
+                released = bool(result.rowcount and result.rowcount > 0)
+                session.commit()
+            except BaseException:
+                session.rollback()
+                raise
+        return released
+
     def cursor_complete(self, conversation_id: str) -> bool:
         conversation_uuid = _parse_uuid(conversation_id)
         if conversation_uuid is None:
