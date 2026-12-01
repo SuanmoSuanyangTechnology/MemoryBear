@@ -111,6 +111,7 @@ export default function UserMemory() {
         ref={scrollListRef}
         url={userMemoryListUrl}
         query={{
+          is_privacy_mode: false,
           keyword,
           label: activeTab === 'all' ? undefined : activeTab
         }}

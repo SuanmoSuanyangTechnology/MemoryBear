@@ -30,4 +30,5 @@ export interface Data {
 export interface Query {
   keyword?: string;
   label?: 'long' | 'short';
+  is_privacy_mode?: boolean;
 }
