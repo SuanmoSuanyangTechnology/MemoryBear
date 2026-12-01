@@ -19,6 +19,7 @@ end user share a single serialization unit.
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -61,7 +62,7 @@ class ApiWriteAdmitter:
             params=dict(params),
             priority=int(priority),
             max_queue_len=self._max_queue_len,
-            qps=qps,
+            qps=_finite_qps(qps),
             queue=queue,
         )
         try:
@@ -107,6 +108,32 @@ class ApiWriteAdmitter:
                     exc_info=True,
                 )
         return request.msg_id
+
+
+def _finite_qps(value: float) -> float:
+    """Clamp an unusable rate to the contract's "unlimited" value.
+
+    ``mem_admission`` serializes the rate with ``str(float(qps))`` and hands it
+    to the Lua gate, where ``nan``/``inf`` would silently disable the window.
+    Callers resolve the rate themselves (the quota resolver already filters
+    non-finite values); this is a last-resort guard at the admission entry.
+    """
+
+    try:
+        rate = float(value)
+    except (TypeError, ValueError):
+        logger.warning(
+            "admission qps %r is not numeric; treating it as unlimited", value
+        )
+        return 0.0
+    if not math.isfinite(rate) or rate < 0:
+        logger.warning(
+            "admission qps %r is not a finite non-negative rate; "
+            "treating it as unlimited",
+            value,
+        )
+        return 0.0
+    return rate
 
 
 __all__ = ["ApiWriteAdmitter"]

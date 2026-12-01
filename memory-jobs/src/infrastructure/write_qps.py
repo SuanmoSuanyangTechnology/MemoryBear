@@ -85,6 +85,17 @@ class WriteQpsResolver:
     ) -> None:
         self._settings = settings
         self._enterprise = enterprise
+        if int(settings.quota_pre_user_memory_write_qps_limit) == 0:
+            # ``0`` means unlimited in the admission gate, exactly like the
+            # API's scheduler. An operator who configures 0 expecting "no
+            # writes" would get the opposite; surface the interpretation once
+            # per process instead of silently opening the gate.
+            logger.warning(
+                "write qps: the free-plan limit is 0, which the admission "
+                "treats as unlimited (the API's scheduler does the same); "
+                "set QUOTA_PRE_USER_MEMORY_WRITE_QPS_LIMIT above 0 to throttle "
+                "tenants without a subscription"
+            )
 
     @property
     def free_plan_qps(self) -> float:
