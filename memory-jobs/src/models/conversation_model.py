@@ -9,10 +9,21 @@ from src.models.base import Base
 class Conversation(Base):
     __tablename__ = "conversations"
     id = Column(UUID(as_uuid=True), primary_key=True)
+    app_id = Column(UUID(as_uuid=True), nullable=True)
     workspace_id = Column(UUID(as_uuid=True), nullable=False)
     user_id = Column(String, nullable=True)
     is_active = Column(Boolean, nullable=False)
+    #: The seq this conversation's fallback write sweep has dispatched through.
+    write_cursor = Column(Integer, nullable=False, default=0)
     updated_at = Column(DateTime, nullable=True)
+
+
+class App(Base):
+    """The ``apps`` row the fallback sweep joins to skip unpublished drafts."""
+
+    __tablename__ = "apps"
+    id = Column(UUID(as_uuid=True), primary_key=True)
+    current_release_id = Column(UUID(as_uuid=True), nullable=True)
 
 
 class ConversationDetail(Base):

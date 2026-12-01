@@ -62,6 +62,10 @@ class TaskName(StrEnum):
     WRITE_RAG = "memory_jobs.write.rag"
     #: A2 S7a: 1 message -> 1 :Dialogue node (clean + embedding + MERGE).
     WRITE_FAST = "memory_jobs.write.fast"
+    #: Fallback write sweep taken over from the API's
+    #: ``app.tasks.flush_conversation``: find conversations whose sliding window
+    #: never filled and admit the pending graph writes.
+    FLUSH_CONVERSATION = "memory_jobs.write.flush_conversation"
     #: Incrementally assign newly extracted entities to communities.
     COMMUNITY_CLUSTER_INCREMENTAL = "memory_jobs.community.cluster_incremental"
 
@@ -125,6 +129,10 @@ class QueueName(StrEnum):
     #: Dispatch-admission queue. Its units only wake a unit or finish an
     #: attempt, so they must not queue behind the work they are admitting.
     MEMORY_ADMISSION = "memory_admission_tasks"
+    #: Lightweight sweep queue. Periodic entries here only enumerate state and
+    #: dispatch other units (the fallback write sweep), so a small dedicated
+    #: worker keeps them from waiting behind LLM-bound memory work.
+    MEMORY_SWEEP = "memory_sweep_tasks"
 
 
 #: Highest priority number the queues are declared with (AMQP
@@ -178,12 +186,21 @@ _PROJECTION_TASKS = frozenset(
     }
 )
 
+#: Dispatch-only sweeps that run on their own queue, apart from the work queue.
+_SWEEP_TASKS = frozenset(
+    {
+        TaskName.FLUSH_CONVERSATION.value,
+    }
+)
+
 
 def _queue_for(task: TaskName) -> str:
     if task.value in _ADMISSION_TASKS:
         return QueueName.MEMORY_ADMISSION.value
     if task.value in _PROJECTION_TASKS:
         return QueueName.MEMORY_PROJECTION.value
+    if task.value in _SWEEP_TASKS:
+        return QueueName.MEMORY_SWEEP.value
     return QueueName.MEMORY_JOBS.value
 
 

@@ -1,0 +1,73 @@
+"""Admit a unit whose work task belongs to another service.
+
+The fallback write sweep publishes the API's own
+``app.core.memory.agent.write_message`` task: the pipeline still runs on the
+API's worker, only the admission moved here. Two details matter:
+
+* the request names its queue. The admission dispatcher otherwise routes by
+  the shared ``TASK_ROUTES`` table, which does not know the API's task, and a
+  message carrying a queue is published without the extra
+  ``_admission_msg_id`` kwarg (the API's fixed task signature would reject it);
+* the completion of such a unit is finalized from the Celery result backend by
+  the recovery sweep, because the API task cannot publish a completion advance.
+
+The unit key is ``task_name:user_id``, the same one memory-profile's write
+faces use, so a flush-originated write and a profile-originated write for one
+end user share a single serialization unit.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from task_bridge import mem_admission
+
+from src.infrastructure.admission.celery_dispatcher import CeleryJobDispatcher
+
+logger = logging.getLogger(__name__)
+
+
+class ApiWriteAdmitter:
+    """Admit one foreign work task through the shared dispatch admission."""
+
+    def __init__(
+        self,
+        *,
+        client_provider: Callable[[], Any],
+        dispatcher: CeleryJobDispatcher,
+        max_queue_len: int = mem_admission.DEFAULT_MAX_QUEUE_LEN,
+    ) -> None:
+        self._client_provider = client_provider
+        self._dispatcher = dispatcher
+        self._max_queue_len = max_queue_len
+
+    def submit(
+        self,
+        task_name: str,
+        *,
+        user_id: str,
+        params: Mapping[str, Any],
+        queue: str,
+        priority: int,
+        qps: float = 0.0,
+    ) -> str:
+        request = mem_admission.AdmissionRequest(
+            task_name=task_name,
+            user_id=user_id,
+            params=dict(params),
+            priority=int(priority),
+            max_queue_len=self._max_queue_len,
+            qps=qps,
+            queue=queue,
+        )
+        outcome = mem_admission.admit(self._client_provider(), request)
+        if outcome is mem_admission.AdmissionOutcome.ADMITTED_READY:
+            # The unit was idle and this admission armed it; one wake per
+            # arming (the contract guarantees only one producer sees READY).
+            self._dispatcher.wake(request.unit_key)
+        return request.msg_id
+
+
+__all__ = ["ApiWriteAdmitter"]

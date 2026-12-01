@@ -30,6 +30,7 @@ from src.application.dto import (
     ScanReport,
 )
 from src.application.emotion.dto import EmotionSuggestionsResult
+from src.application.flush_conversation import FlushSweepReport
 from src.application.forgetting.dto import ForgettingResult
 from src.application.interest.generate import InterestDistributionResult
 from src.application.jobs.health_ping import HealthReport
@@ -165,6 +166,20 @@ def _outbox_cleanup(report: CleanupReport) -> dict[str, Any]:
     }
 
 
+def _flush_sweep(report: FlushSweepReport) -> dict[str, Any]:
+    return {
+        "status": "SUCCESS",
+        "candidates": report.candidates,
+        "conversations": report.conversations,
+        "dispatched": report.dispatched,
+        "skipped_active": report.skipped_active,
+        "skipped_no_release": report.skipped_no_release,
+        "skipped_non_user": report.skipped_non_user,
+        "failed": report.failed,
+        "elapsed_seconds": report.elapsed_seconds,
+    }
+
+
 _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
     RAGProfileResult: lambda result: {"data": result.data},
     EmotionSuggestionsResult: lambda result: {"data": result.data},
@@ -182,6 +197,7 @@ _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
     RecoverReport: _admission_recover,
     ProjectionReport: _outbox_projection,
     CleanupReport: _outbox_cleanup,
+    FlushSweepReport: _flush_sweep,
     **extension_serializers(load_extensions()),
 }
 

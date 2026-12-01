@@ -26,6 +26,6 @@ __all__ = [
     "WorkspaceDefaultModelPreset",
 ]
 
-from src.models.conversation_model import Conversation, ConversationDetail, Message
+from src.models.conversation_model import App, Conversation, ConversationDetail, Message
 
-__all__ += ["Conversation", "ConversationDetail", "Message"]
+__all__ += ["App", "Conversation", "ConversationDetail", "Message"]

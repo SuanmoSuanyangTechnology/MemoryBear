@@ -1,0 +1,116 @@
+"""Ports for the fallback write sweep (the API's ``flush_conversation``).
+
+The sweep is a producer, not an executor: it reads the host's conversation and
+message tables, claims the conversation cursor, and admits one graph-write unit
+per pending user message through the dispatch admission. The admitted unit keeps
+the API's own task name and queue, so the API worker runs the same pipeline it
+ran before; only the scheduling moved here.
+
+Every collaborator is behind a protocol so the ported policy is testable without
+a database or a broker.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationFlushState:
+    """The columns one flush decision needs from ``conversations``."""
+
+    write_cursor: int
+    end_user_id: str
+    workspace_id: str
+
+
+class ConversationSweepState(Protocol):
+    """Redis markers shared with the API's ingest and flush paths."""
+
+    def pending_candidates(self) -> list[str] | None:
+        """Conversation ids armed by an ingest; ``None`` means the read failed.
+
+        The caller falls back to the database scan on ``None`` and on an empty
+        result, exactly like the API's sweeper.
+        """
+
+    def is_active(self, conversation_id: str) -> bool:
+        """Whether the conversation is still inside its activity window."""
+
+    def unmark_pending(self, conversation_id: str) -> None: ...
+
+    def mark_pending(self, conversation_id: str) -> None: ...
+
+
+class FlushStore(Protocol):
+    """Read/write access to the host's conversation and message tables."""
+
+    def conversation(self, conversation_id: str) -> ConversationFlushState | None: ...
+
+    def candidate_conversation_ids(self) -> list[str]:
+        """Conversations whose max seq is ahead of their write cursor."""
+
+    def released_conversation_ids(
+        self, conversation_ids: Sequence[str]
+    ) -> list[str]:
+        """The subset whose app has a published release (API filter)."""
+
+    def pending_messages(
+        self, conversation_id: str, write_cursor: int
+    ) -> list[dict[str, Any]]:
+        """``{message_seq, role, should_memorize}`` rows past the cursor."""
+
+    def seq_group(
+        self, conversation_id: str, message_seq: int
+    ) -> list[dict[str, Any]]:
+        """All rows sharing one seq, oldest first (dirty history may collide)."""
+
+    def advance_write_cursor(self, conversation_id: str, message_seq: int) -> bool:
+        """Claim the seq monotonically; ``False`` means someone else claimed it."""
+
+    def context_before(
+        self, conversation_id: str, target_seq: int, window_size: int
+    ) -> list[dict[str, Any]]: ...
+
+    def context_after(
+        self, conversation_id: str, target_seq: int, window_size: int
+    ) -> list[dict[str, Any]]: ...
+
+    def cursor_complete(self, conversation_id: str) -> bool: ...
+
+    def workspace_config_id(self, workspace_id: str) -> str | None: ...
+
+    def end_user_tenant_id(self, end_user_id: str) -> str | None:
+        """The tenant the end user's workspace belongs to (API resolver)."""
+
+
+class GraphWriteSubmitter(Protocol):
+    """Admit one graph-write unit and return its producer-facing tracker id."""
+
+    def submit(
+        self,
+        task_name: str,
+        *,
+        user_id: str,
+        params: Mapping[str, Any],
+        queue: str,
+        priority: int,
+        qps: float = 0.0,
+    ) -> str: ...
+
+
+class WriteQps(Protocol):
+    """The tenant's write QPS; ``0`` means unlimited (API fallback)."""
+
+    def write_qps(self, tenant_id: str | None) -> float: ...
+
+
+__all__ = [
+    "ConversationFlushState",
+    "ConversationSweepState",
+    "FlushStore",
+    "GraphWriteSubmitter",
+    "WriteQps",
+]

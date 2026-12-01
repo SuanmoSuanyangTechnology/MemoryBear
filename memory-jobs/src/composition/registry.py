@@ -23,6 +23,7 @@ from typing import Any
 
 from src.composition.admission import build_admission_wiring
 from src.composition.emotion import build_emotion_wiring
+from src.composition.flush import build_flush_wiring
 from src.composition.forgetting import build_forgetting_wiring
 from src.composition.interest import build_interest_wiring
 from src.composition.metadata_migration import build_metadata_migration_wiring
@@ -54,6 +55,7 @@ MODULES: tuple[DomainModule, ...] = (
     DomainModule(name="interest", build=build_interest_wiring),
     DomainModule(name="admission", build=build_admission_wiring),
     DomainModule(name="outbox", build=build_outbox_wiring),
+    DomainModule(name="flush", build=build_flush_wiring),
 )
 
 

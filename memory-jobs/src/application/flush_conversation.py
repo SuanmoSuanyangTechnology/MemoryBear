@@ -1,0 +1,379 @@
+"""Fallback write sweep, ported from the API's ``flush_conversation``.
+
+The API ran this as its ``app.tasks.flush_conversation`` beat task every minute.
+That task found the conversations whose sliding window never filled (agent and
+workflow only — API/MCP rows have no conversation), built the same three-message
+window the sliding-window path uses, and pushed the graph write. This module is
+the same policy, with one change: the publish goes through the dispatch
+admission instead of the API's scheduler, and still names the API's
+``app.core.memory.agent.write_message`` task on ``memory_tasks`` so the same
+worker executes the same pipeline.
+
+The behaviour is kept verbatim, because the cursor is the only thing that keeps
+two sweep runs from dispatching a message twice:
+
+* candidates come from the ``pending_conversations`` set, falling back to a
+  database scan when the set is missing or unreadable;
+* a conversation whose ``conv_active:`` marker still exists is skipped;
+* a group whose seq has no ``user + should_memorize`` row only advances the
+  cursor, so an assistant-only tail cannot pin the conversation forever;
+* a target group claims the cursor *before* publishing, and the whole group is
+  dispatched (a collided seq gets a row suffix so each row becomes its own
+  dialogue node);
+* the pending marker is removed only after the cursor is verified complete
+  (delete-then-verify, with a re-arm on a concurrent ingest).
+
+A lost run is harmless: nothing is unmarked until the end, and the next sweep
+re-enumerates the same conversations.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from itertools import groupby
+from typing import Any
+
+from src.application.ports.flush import (
+    ConversationSweepState,
+    FlushStore,
+    GraphWriteSubmitter,
+    WriteQps,
+)
+
+logger = logging.getLogger(__name__)
+
+#: The worker the admitted unit keeps running on. Both values belong to the API:
+#: the task is registered in ``api/app/tasks.py`` and routed in
+#: ``api/app/celery_app.py``. They never change here alone.
+API_WRITE_TASK = "app.core.memory.agent.write_message"
+API_WRITE_QUEUE = "memory_tasks"
+
+#: The flush path always records the API's historical source for these writes.
+SOURCE_AGENT = "agent"
+
+#: Same sliding window the API's dispatcher uses.
+WINDOW_SIZE = 3
+
+#: The flush path never forwarded a language and the API defaulted to ``zh``.
+DEFAULT_LANGUAGE = "zh"
+
+
+@dataclass(frozen=True, slots=True)
+class FlushSweepReport:
+    """What one sweep did; operational counters only."""
+
+    candidates: int = 0
+    conversations: int = 0
+    dispatched: int = 0
+    skipped_active: int = 0
+    skipped_no_release: int = 0
+    skipped_non_user: int = 0
+    failed: int = 0
+    elapsed_seconds: float = 0.0
+
+
+class FlushConversationsUseCase:
+    """Enumerate idle conversations and admit every pending graph write."""
+
+    def __init__(
+        self,
+        *,
+        store: FlushStore,
+        activity: ConversationSweepState,
+        submitter: GraphWriteSubmitter,
+        qps: WriteQps,
+        priority: int,
+    ) -> None:
+        self._store = store
+        self._activity = activity
+        self._submitter = submitter
+        self._qps = qps
+        #: Broker priority of the admitted work unit (the application does not
+        #: know the transport's numbering; the composition root supplies it).
+        self._priority = int(priority)
+
+    def execute(self) -> FlushSweepReport:
+        started = time.monotonic()
+        candidates = self._candidates()
+        skipped_no_release = 0
+        if candidates:
+            try:
+                released = self._store.released_conversation_ids(candidates)
+                skipped_no_release = len(candidates) - len(released)
+                candidates = released
+            except Exception:  # noqa: BLE001 - the API kept the unfiltered list
+                logger.warning(
+                    "flush sweep: released-app filter failed; using every candidate",
+                    exc_info=True,
+                )
+
+        conversations = 0
+        dispatched = 0
+        skipped_active = 0
+        skipped_non_user = 0
+        failed = 0
+        for conversation_id in candidates:
+            try:
+                active = self._activity.is_active(conversation_id)
+            except Exception:  # noqa: BLE001 - a marker miss must not stop the sweep
+                logger.warning(
+                    "flush sweep: activity check failed conversation=%s",
+                    conversation_id,
+                    exc_info=True,
+                )
+                skipped_active += 1
+                continue
+            if active:
+                skipped_active += 1
+                continue
+            try:
+                flushed, skipped = self._flush_conversation(conversation_id)
+            except Exception:  # noqa: BLE001 - the next sweep re-enumerates
+                failed += 1
+                logger.error(
+                    "flush sweep: conversation failed conversation=%s",
+                    conversation_id,
+                    exc_info=True,
+                )
+            else:
+                conversations += 1
+                dispatched += flushed
+                skipped_non_user += skipped
+
+        report = FlushSweepReport(
+            candidates=len(candidates),
+            conversations=conversations,
+            dispatched=dispatched,
+            skipped_active=skipped_active,
+            skipped_no_release=skipped_no_release,
+            skipped_non_user=skipped_non_user,
+            failed=failed,
+            elapsed_seconds=time.monotonic() - started,
+        )
+        logger.info(
+            "flush sweep completed candidates=%s conversations=%s dispatched=%s "
+            "skipped_active=%s skipped_no_release=%s skipped_non_user=%s failed=%s "
+            "elapsed=%.3fs",
+            report.candidates,
+            report.conversations,
+            report.dispatched,
+            report.skipped_active,
+            report.skipped_no_release,
+            report.skipped_non_user,
+            report.failed,
+            report.elapsed_seconds,
+            extra={"event": "flush_sweep_completed"},
+        )
+        return report
+
+    # ── candidates ───────────────────────────────────────────────────────
+
+    def _candidates(self) -> list[str]:
+        armed = self._activity.pending_candidates()
+        if armed:
+            logger.info("flush sweep: %s armed conversations", len(armed))
+            return armed
+        if armed is None:
+            logger.warning("flush sweep: pending set unreadable; scanning the database")
+        candidates = self._store.candidate_conversation_ids()
+        logger.info("flush sweep: %s candidates from the database scan", len(candidates))
+        return candidates
+
+    # ── one conversation ─────────────────────────────────────────────────
+
+    def _flush_conversation(self, conversation_id: str) -> tuple[int, int]:
+        """Flush one conversation; return ``(dispatched, skipped_non_user)``."""
+
+        state = self._store.conversation(conversation_id)
+        if state is None:
+            self._activity.unmark_pending(conversation_id)
+            logger.warning(
+                "flush sweep: conversation is gone; pending marker cleared conversation=%s",
+                conversation_id,
+            )
+            return 0, 0
+        if not state.end_user_id:
+            logger.warning(
+                "flush sweep: conversation has no end user conversation=%s",
+                conversation_id,
+            )
+            return 0, 0
+
+        pending = self._store.pending_messages(conversation_id, state.write_cursor or 0)
+        if not pending:
+            self._safe_unmark(conversation_id)
+            logger.info(
+                "flush sweep: nothing pending conversation=%s", conversation_id
+            )
+            return 0, 0
+
+        config_id = self._store.workspace_config_id(state.workspace_id)
+        if not config_id:
+            logger.warning(
+                "flush sweep: no workspace memory config conversation=%s workspace=%s",
+                conversation_id,
+                state.workspace_id,
+            )
+            return 0, 0
+
+        tenant_id = self._store.end_user_tenant_id(state.end_user_id)
+
+        dispatched = 0
+        skipped_non_user = 0
+        qps: float | None = None
+        for target_seq, group in _by_seq(pending):
+            if not any(
+                row["role"] == "user" and row["should_memorize"] for row in group
+            ):
+                # Nothing to dispatch (an assistant-only group): the cursor
+                # still advances so the sweep moves past it.
+                self._store.advance_write_cursor(conversation_id, target_seq)
+                skipped_non_user += len(group)
+                continue
+            if qps is None:
+                # Resolved once per conversation, and only when it has work:
+                # the quota source may be a remote call.
+                qps = self._qps.write_qps(tenant_id)
+            dispatched += self._dispatch_seq_group(
+                conversation_id=conversation_id,
+                target_seq=target_seq,
+                end_user_id=state.end_user_id,
+                config_id=config_id,
+                workspace_id=state.workspace_id,
+                qps=qps,
+            )
+
+        self._safe_unmark(conversation_id)
+        logger.info(
+            "flush sweep: conversation dispatched=%s total_pending=%s "
+            "skipped_non_user=%s conversation=%s",
+            dispatched,
+            len(pending),
+            skipped_non_user,
+            conversation_id,
+            extra={"event": "flush_conversation_completed"},
+        )
+        return dispatched, skipped_non_user
+
+    def _dispatch_seq_group(
+        self,
+        *,
+        conversation_id: str,
+        target_seq: int,
+        end_user_id: str,
+        config_id: str,
+        workspace_id: str,
+        qps: float,
+    ) -> int:
+        group = self._store.seq_group(conversation_id, target_seq)
+        if not group:
+            return 0
+        if not any(row["role"] == "user" and row["should_memorize"] for row in group):
+            return 0
+
+        # Claim first: the cursor is what keeps a concurrent sweep or a late
+        # ingest from dispatching this group twice.
+        if not self._store.advance_write_cursor(conversation_id, target_seq):
+            logger.info(
+                "flush sweep: cursor already claimed conversation=%s seq=%s",
+                conversation_id,
+                target_seq,
+            )
+            return 0
+
+        window_before = self._store.context_before(
+            conversation_id, target_seq, WINDOW_SIZE
+        )
+        window_after = self._store.context_after(
+            conversation_id, target_seq, WINDOW_SIZE
+        )
+
+        dispatched = 0
+        first_user_row = True
+        for row_index, row in enumerate(group):
+            if row["role"] != "user" or not row["should_memorize"]:
+                continue
+
+            payload = dict(row)
+            if first_user_row:
+                first_user_row = False
+            else:
+                # Collided seq: give every extra user row its own dialogue node
+                # instead of letting the canonical id overwrite the first one.
+                payload["_dialogue_suffix"] = (
+                    "m" + str(payload["memory_message_id"]).replace("-", "")[:16]
+                )
+
+            params: dict[str, Any] = {
+                "end_user_id": end_user_id,
+                "target_message": payload,
+                "context_before": [*window_before, *group[:row_index]],
+                "context_after": list(window_after),
+                "config_id": config_id,
+                "workspace_id": workspace_id,
+                "conversation_id": conversation_id,
+                "message_seq": target_seq,
+                "language": DEFAULT_LANGUAGE,
+                "dispatch_at": datetime.now(UTC).isoformat(),
+                "skip_cursor_advance": False,
+                # The API's ``push_write_task`` let the row's own source win
+                # over the caller's default, so a workflow row stays workflow.
+                "source": str(payload.get("source") or SOURCE_AGENT),
+            }
+            self._submitter.submit(
+                API_WRITE_TASK,
+                user_id=end_user_id,
+                params=params,
+                queue=API_WRITE_QUEUE,
+                priority=self._priority,
+                qps=qps,
+            )
+            dispatched += 1
+        return dispatched
+
+    # ── pending marker ───────────────────────────────────────────────────
+
+    def _safe_unmark(self, conversation_id: str) -> None:
+        """Drop the marker, then re-arm it if a concurrent ingest landed."""
+
+        self._activity.unmark_pending(conversation_id)
+        try:
+            complete = self._store.cursor_complete(conversation_id)
+        except Exception:  # noqa: BLE001 - never drop work on a failed verify
+            logger.warning(
+                "flush sweep: cursor verify failed; re-arming conversation=%s",
+                conversation_id,
+                exc_info=True,
+            )
+            self._activity.mark_pending(conversation_id)
+            return
+        if not complete:
+            self._activity.mark_pending(conversation_id)
+            logger.info(
+                "flush sweep: concurrent ingest detected; marker re-armed conversation=%s",
+                conversation_id,
+            )
+
+
+def _by_seq(
+    rows: list[dict[str, Any]],
+) -> Iterator[tuple[int, list[dict[str, Any]]]]:
+    """Group seq-ordered rows by ``message_seq`` (dirty history may collide)."""
+
+    for seq, group in groupby(rows, key=lambda row: int(row["message_seq"])):
+        yield int(seq), list(group)
+
+
+__all__ = [
+    "API_WRITE_QUEUE",
+    "API_WRITE_TASK",
+    "DEFAULT_LANGUAGE",
+    "FlushConversationsUseCase",
+    "FlushSweepReport",
+    "SOURCE_AGENT",
+    "WINDOW_SIZE",
+]
