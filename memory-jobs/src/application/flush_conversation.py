@@ -263,7 +263,6 @@ class FlushConversationsUseCase:
         skipped_non_user = 0
         qps: float | None = None
         rejected = False
-        previous_cursor = state.write_cursor or 0
         for target_seq, group in _by_seq(pending):
             if not any(
                 row["role"] == "user" and row["should_memorize"] for row in group
@@ -271,7 +270,6 @@ class FlushConversationsUseCase:
                 # Nothing to dispatch (an assistant-only group): the cursor
                 # still advances so the sweep moves past it.
                 self._store.advance_write_cursor(conversation_id, target_seq)
-                previous_cursor = target_seq
                 skipped_non_user += len(group)
                 continue
             if qps is None:
@@ -302,7 +300,6 @@ class FlushConversationsUseCase:
                 dispatched += self._dispatch_seq_group(
                     conversation_id=conversation_id,
                     target_seq=target_seq,
-                    previous_cursor=previous_cursor,
                     end_user_id=state.end_user_id,
                     config_id=config_id,
                     workspace_id=state.workspace_id,
@@ -324,7 +321,6 @@ class FlushConversationsUseCase:
                     exc,
                 )
                 break
-            previous_cursor = target_seq
 
         if not rejected:
             self._safe_unmark(conversation_id)
@@ -349,7 +345,6 @@ class FlushConversationsUseCase:
         *,
         conversation_id: str,
         target_seq: int,
-        previous_cursor: int,
         end_user_id: str,
         config_id: str,
         workspace_id: str,
@@ -373,13 +368,14 @@ class FlushConversationsUseCase:
 
         # Claim first: the cursor is what keeps a concurrent sweep or a late
         # ingest from dispatching this group twice. Re-ordering would admit the
-        # same group from two sweeps, which is worse than a retry. The loss
-        # window is narrowed below: a failure before the first row is admitted
-        # releases the claim; only a partially admitted group (or a process
-        # crash) keeps it.
-        if not self._store.advance_write_cursor(conversation_id, target_seq):
+        # same group from two sweeps, which is worse than a retry. The claim
+        # returns the exact cursor it replaced (read under the same row lock),
+        # so a failure before the first row is admitted can safely release it;
+        # only a partially admitted group (or a process crash) keeps the loss.
+        previous_cursor = self._store.claim_write_cursor(conversation_id, target_seq)
+        if previous_cursor is None:
             logger.info(
-                "flush sweep: cursor already claimed conversation=%s seq=%s",
+                "flush sweep: cursor already at or beyond seq conversation=%s seq=%s",
                 conversation_id,
                 target_seq,
             )

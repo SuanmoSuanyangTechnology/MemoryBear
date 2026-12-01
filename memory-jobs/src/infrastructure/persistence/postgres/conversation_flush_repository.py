@@ -204,6 +204,38 @@ class ConversationFlushRepository:
                 raise
         return claimed
 
+    def claim_write_cursor(
+        self, conversation_id: str, message_seq: int
+    ) -> int | None:
+        """Claim one seq and return the exact cursor it replaced."""
+
+        conversation_uuid = _parse_uuid(conversation_id)
+        if conversation_uuid is None:
+            return None
+        with self._sessions() as session:
+            try:
+                # Row lock: the value read here is the value the conditional
+                # update sees, so the caller can safely release to it later.
+                previous = session.execute(
+                    sa.select(Conversation.write_cursor)
+                    .where(Conversation.id == conversation_uuid)
+                    .with_for_update()
+                ).scalar_one_or_none()
+                if previous is None or int(previous) >= message_seq:
+                    session.commit()
+                    return None
+                session.execute(
+                    sa.update(Conversation)
+                    .where(Conversation.id == conversation_uuid)
+                    .values(write_cursor=message_seq)
+                    .execution_options(synchronize_session=False)
+                )
+                session.commit()
+            except BaseException:
+                session.rollback()
+                raise
+        return int(previous)
+
     def release_write_cursor(
         self, conversation_id: str, message_seq: int, previous_cursor: int
     ) -> bool:
@@ -236,7 +268,9 @@ class ConversationFlushRepository:
     def cursor_complete(self, conversation_id: str) -> bool:
         conversation_uuid = _parse_uuid(conversation_id)
         if conversation_uuid is None:
-            return True
+            # Unknown, not "complete": the caller re-arms the marker instead of
+            # dropping an id it could not verify.
+            return False
         with self._sessions() as session:
             max_seq = session.execute(
                 sa.select(sa.func.max(MEMORY_MESSAGES.c.message_seq)).where(

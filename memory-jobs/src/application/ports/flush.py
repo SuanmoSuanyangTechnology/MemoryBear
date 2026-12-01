@@ -68,7 +68,19 @@ class FlushStore(Protocol):
         """All rows sharing one seq, oldest first (dirty history may collide)."""
 
     def advance_write_cursor(self, conversation_id: str, message_seq: int) -> bool:
-        """Claim the seq monotonically; ``False`` means someone else claimed it."""
+        """Advance the cursor monotonically; ``False`` means it was not behind."""
+
+    def claim_write_cursor(
+        self, conversation_id: str, message_seq: int
+    ) -> int | None:
+        """Claim one seq and return the cursor it replaced.
+
+        ``None`` means the cursor was already at or past ``message_seq`` (or the
+        conversation is gone), so there is nothing to claim. The returned value
+        is the exact pre-claim cursor, read under the same row lock as the
+        update, which makes a later :meth:`release_write_cursor` safe even when
+        another sweep is working on the same conversation.
+        """
 
     def release_write_cursor(
         self, conversation_id: str, message_seq: int, previous_cursor: int
