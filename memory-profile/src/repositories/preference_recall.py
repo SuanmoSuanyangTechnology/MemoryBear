@@ -42,6 +42,7 @@ def _search_header() -> dict[str, Any]:
 def _search_body(
     *,
     end_user_id: str,
+    domain: str,
     subject: str,
     situation_key: str,
 ) -> dict[str, Any]:
@@ -53,7 +54,7 @@ def _search_body(
             "bool": {
                 "filter": [
                     {"term": {"end_user_id": end_user_id}},
-                    {"term": {"domain": "coding"}},
+                    {"term": {"domain": domain}},
                     {"term": {"subject": subject}},
                     {"term": {"situation_key": situation_key}},
                     {"term": {"status": "active"}},
@@ -107,6 +108,7 @@ class PreferenceRecallStorage:
         self,
         *,
         end_user_id: str,
+        domain: str,
         targets: Sequence[PreferenceRecallTarget],
     ) -> list[PreferenceRecallCandidate]:
         if not targets:
@@ -121,6 +123,7 @@ class PreferenceRecallStorage:
                     _search_header(),
                     _search_body(
                         end_user_id=end_user_id,
+                        domain=domain,
                         subject=target.subject,
                         situation_key=target.situation_key,
                     ),
@@ -133,6 +136,7 @@ class PreferenceRecallStorage:
                         _search_header(),
                         _search_body(
                             end_user_id=end_user_id,
+                            domain=domain,
                             subject=target.subject,
                             situation_key="global",
                         ),
@@ -177,8 +181,10 @@ class PreferenceRecallStorage:
                 )
         return candidates
 
-    async def query_all(self, *, end_user_id: str) -> tuple[list[FullPreferenceCandidate], int]:
-        """Read the complete active Coding preference PIT snapshot from Elasticsearch."""
+    async def query_all(
+        self, *, end_user_id: str, domain: str
+    ) -> tuple[list[FullPreferenceCandidate], int]:
+        """Read the active preference PIT snapshot for the requested domain."""
         raw_client = await self.elasticsearch.client()
         opened = await raw_client.open_point_in_time(
             index=get_index_name(MemoryNodeType.PREFERENCE), keep_alive=PIT_KEEP_ALIVE
@@ -200,7 +206,7 @@ class PreferenceRecallStorage:
                         "bool": {
                             "filter": [
                                 {"term": {"end_user_id": end_user_id}},
-                                {"term": {"domain": "coding"}},
+                                {"term": {"domain": domain}},
                                 {"term": {"status": "active"}},
                             ]
                         }
