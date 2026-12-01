@@ -291,11 +291,14 @@ class FlushConversationsUseCase:
                 except Exception:  # noqa: BLE001 - API resolver fallback
                     logger.warning(
                         "flush sweep: quota resolution failed; admitting "
-                        "unthrottled conversation=%s tenant=%s",
+                        "unthrottled for this conversation conversation=%s tenant=%s",
                         conversation_id,
                         tenant_id,
                         exc_info=True,
                     )
+                    # Cached for this conversation (and only this run) so a
+                    # failing quota source is not called once per seq group;
+                    # the next sweep resolves it again.
                     qps = 0.0
             try:
                 dispatched += self._dispatch_seq_group(
