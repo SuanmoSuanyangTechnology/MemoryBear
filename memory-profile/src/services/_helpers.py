@@ -139,20 +139,12 @@ async def count_profiles_cards(
                 continue
 
     names_by_tenant: dict[UUID, dict[str, str]] = {}
-    if getattr(memory_enterprise, "enabled", False):
+    if memory_enterprise is not None and memory_enterprise.enabled:
         targets = [(tid, list(dict.fromkeys(ids))) for tid, ids in scene_ids_by_tenant.items() if ids]
         if targets:
             async def _lookup(tid: UUID, ids: list[str]) -> tuple[UUID, dict[str, str]]:
-                try:
-                    raw = await memory_enterprise.own_scene_names(tenant_id=tid, scene_ids=ids)  # type: ignore[union-attr]
-                    return tid, _sanitize_scene_names(raw)
-                except Exception:
-                    logger.warning(
-                        "enterprise own_scene_names lookup failed; degrading to empty: tenant_id=%s",
-                        tid,
-                        exc_info=True,
-                    )
-                    return tid, {}
+                raw = await memory_enterprise.own_scene_names(tenant_id=tid, scene_ids=ids)
+                return tid, _sanitize_scene_names(raw)
 
             resolved = await asyncio.gather(*(_lookup(tid, ids) for tid, ids in targets))
             names_by_tenant = dict(resolved)
