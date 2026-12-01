@@ -41,7 +41,7 @@ MEMORY_MESSAGES = sa.Table(
     # S4c-13p: pruning write-back targets (API model types).
     sa.Column("pruned_content", sa.Text),
     sa.Column("topic_entity_hint", sa.String(512)),
-    sa.Column("created_at", sa.DateTime, nullable=False),
+    sa.Column("created_at", sa.DateTime, nullable=True),
 )
 
 #: The advisory-lock text the API uses to serialise seq allocation per grouping.

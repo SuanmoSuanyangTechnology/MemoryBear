@@ -158,7 +158,14 @@ class ConversationFlushRepository:
                 MEMORY_MESSAGES.c.conversation_id == conversation_uuid,
                 MEMORY_MESSAGES.c.message_seq > write_cursor,
             )
-            .order_by(MEMORY_MESSAGES.c.message_seq.asc())
+            # Same tie-break as ``seq_group``: the sweep groups adjacent rows by
+            # seq, so a dirty history that collides on one seq must come back
+            # in one contiguous run.
+            .order_by(
+                MEMORY_MESSAGES.c.message_seq.asc(),
+                MEMORY_MESSAGES.c.created_at.asc(),
+                MEMORY_MESSAGES.c.id.asc(),
+            )
         )
         with self._sessions() as session:
             rows = session.execute(statement).all()

@@ -130,21 +130,31 @@ uv run python -m src.healthcheck
 
 ## 队列
 
-`memory_jobs_tasks` 是本服务唯一的队列：所有任务都路由到这里，只有 memory-jobs
-worker 消费它，因此 API 的 worker 不会收到自己没注册的 task 名。memory-profile
-的投递端也指向这个队列。
+本服务拥有多个队列，按职责分开部署，避免周期扫描或协调单元排在它们服务的任务后面：
+
+| 队列 | 用途 | 建议池 |
+|------|------|--------|
+| `memory_jobs_tasks` | 默认工作队列（生成 / 工作空间派发 / 周期扫描） | threads |
+| `memory_admission_tasks` | 调度准入：唤醒单元、发布工作单元、收尾 attempt | threads（高并发） |
+| `memory_projection_tasks` | storage-outbox 投影 / 清理 | threads（小并发） |
+| `memory_sweep_tasks` | 只派发不执行的周期任务（当前为兜底写入 `memory_jobs.write.flush_conversation`） | threads（小并发） |
+| `metadata_migration_tasks` | 元数据迁移执行 | threads |
+| `prompt_workbench_tasks` | 企业版 prompt-workbench 执行 | threads（独立池） |
 
 任务名、队列名与 `task name -> queue` 表不在这里硬编码，而是来自共享契约
 `task-bridge-sdk[mem-router]` 的 `task_bridge.mem_router`（`TaskName` /
 `QueueName` / `TASK_ROUTES`）：memory-jobs 用它注册任务和渲染 `task_routes`，
 memory-profile 用同一份表投递，改一边不改另一边会在测试里直接失败。
 
+**部署要求**：每个队列都需要自己的 worker，通过 `--queues=<queue>` 指定（同一镜像可
+启动多个 Deployment）。带 `x-max-priority` 的队列必须由消费它的 worker 声明；新增队列
+而没有任何 worker 消费时，被路由到它的消息只会在 broker 里堆积。
+
 下表其余队列名与 `api/app/celery_app.py` 保持一致，仅作为 API 的队列名镜像保留
 （仅在本文记录），本服务不再向它们投递：
 
 | 队列 | 用途 | 建议池 |
 |------|------|--------|
-| `memory_jobs_tasks` | **本服务全部任务**（生成 / 工作空间派发 / 周期扫描） | threads |
 | `memory_tasks` | 常规记忆读写（IO 密集） | threads |
 | `memory_fast_tasks` | 快速写入，独立避免阻塞 | threads |
 | `memory_heavy_tasks` | 生成类（LLM 等待）/ 重任务 | threads（等待）或 prefork（CPU 密集） |
@@ -155,8 +165,8 @@ memory-profile 用同一份表投递，改一边不改另一边会在测试里�
 | `reflection_tasks` | 反思执行 | prefork |
 | `workflow_trigger_tasks` | 工作流触发 | prefork |
 
-同一镜像可启动多个 Deployment，每个只消费一个队列（见 `deploy/k8s/worker.yaml` 的
-`args`）。默认队列由 `JOBS_TASK_DEFAULT_QUEUE` 控制，默认值取自共享契约里的
+同一镜像可启动多个 worker，每个只消费一个队列（通过 `--queues` 指定）。默认队列由
+`JOBS_TASK_DEFAULT_QUEUE` 控制，默认值取自共享契约里的
 `QueueName.MEMORY_JOBS`。
 
 ## 任务优先级

@@ -25,6 +25,8 @@ import logging
 from typing import Any
 from uuid import UUID
 
+import httpx
+
 from src.config import JobsSettings
 from src.infrastructure.memory_enterprise import MemoryEnterpriseManager
 
@@ -91,7 +93,9 @@ class WriteQpsResolver:
             return 0.0
         try:
             data = self._enterprise.memory_limits(tenant)
-        except Exception:  # noqa: BLE001 - the API's resolver fell back to 0
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+            # Transport and payload failures fall back to the API's resolver
+            # behaviour (unlimited); programming errors keep their traceback.
             logger.warning(
                 "write qps: memory-enterprise quota unavailable; admitting unthrottled "
                 "tenant=%s",
