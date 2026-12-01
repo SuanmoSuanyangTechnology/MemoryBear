@@ -38,10 +38,21 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Cache uv's wheel cache so syncs reuse downloaded wheels and sdist
+      # builds instead of rebuilding owlready2/datrie on every run.
+      - name: Setup uv
+        if: steps.filter.outputs.skip == 'false'
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.7.12"
+          enable-cache: true
+          cache-dependency-glob: api/requirements-openapi.txt
+          github-token: ${{ github.token }}
+
       - name: Install dependencies
         if: steps.filter.outputs.skip == 'false'
         run: |
-          pip install uv==0.7.12 packaging==25.0
+          pip install packaging==25.0
           cd api
           python scripts/check_openapi_dependencies.py
           uv venv .venv-openapi
