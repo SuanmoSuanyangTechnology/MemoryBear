@@ -86,6 +86,7 @@ const toFormValues = (record: V1KnowledgeListItem, base: V1ProcessingConfigurati
     source: record.source ?? 'space',
     embedding_id: record.embedding_id,
     llm_id: record.llm_id,
+    reranker_id: record.reranker_id,
     processing_configuration: pc,
   };
 };
@@ -218,6 +219,7 @@ const CreateKnowledgeBaseModal = forwardRef<
     form.setFieldsValue({
       embedding_id: workspaceModels?.embedding_id ?? null,
       llm_id: workspaceModels?.llm_id ?? null,
+      reranker_id: workspaceModels?.reranker_id ?? null,
       processing_configuration: {
         ...pc,
         multimodal: {
@@ -309,6 +311,7 @@ const CreateKnowledgeBaseModal = forwardRef<
         description: values.description?.trim() || null,
         embedding_id: values.embedding_id ?? null,
         llm_id: values.llm_id ?? null,
+        reranker_id: values.reranker_id ?? null,
         processing_configuration: processingConfiguration,
       })
       : createKnowledgeBaseV1({
@@ -321,6 +324,7 @@ const CreateKnowledgeBaseModal = forwardRef<
         description: values.description?.trim() || null,
         embedding_id: values.embedding_id ?? null,
         llm_id: values.llm_id ?? null,
+        reranker_id: values.reranker_id ?? null,
       });
 
     request

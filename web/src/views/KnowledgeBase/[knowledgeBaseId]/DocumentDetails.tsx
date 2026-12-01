@@ -51,8 +51,7 @@ const DocumentDetails: FC = () => {
     }
   }, [searchParams]);
   const { 
-    documentId, 
-    parentId: locationParentId,
+    documentId,
     breadcrumbPath 
   } = ({
     documentId: searchParams.get('documentId') ?? undefined,
@@ -364,23 +363,6 @@ const DocumentDetails: FC = () => {
     }
   };
 
-  const handleAdjustmentParameter = () =>{
-    if (!knowledgeBaseId || !document) return;
-    const targetFileId = document.id;
-    // Prioritize parentId from location, then document.parent_id, finally knowledgeBaseId
-    const parentId = locationParentId ?? document.parent_id ?? document.kb_id ?? knowledgeBaseId;
-    
-    navigate(`/knowledge-base/${knowledgeBaseId}/create-dataset`, {
-      state: {
-        source: 'local',
-        knowledgeBaseId,
-        parentId,
-        documentFolderPath: breadcrumbPath?.documentFolderPath,
-        startStep: 'parameterSettings',
-        fileId: targetFileId,
-      },
-    });
-  }
   const handleDownload = () => {
     if (!document) return;
     downloadFile(document.file_id || '', document.file_name, document.parser_id === 'qa')
@@ -447,7 +429,6 @@ const DocumentDetails: FC = () => {
               debounceDelay={300}
               defaultValue={keywords}
             />
-            <Button type='primary' onClick={handleAdjustmentParameter}>{t('knowledgeBase.adjustmentParameter')}</Button>
             <Button type="primary" onClick={() => handleInsert()}>{t('knowledgeBase.insert')}</Button>
           </Flex>
         </Flex>
