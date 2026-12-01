@@ -14,6 +14,13 @@ API's worker, only the admission moved here. Two details matter:
 The unit key is ``task_name:user_id``, the same one memory-profile's write
 faces use, so a flush-originated write and a profile-originated write for one
 end user share a single serialization unit.
+
+Completion of such a unit is finalized from the Celery result backend by the
+recovery sweep, so the API worker's result backend must be the same Redis
+instance/DB as this service's ``CELERY_RESULT_BACKEND``: the API stores the
+result (``task_ignore_result=False``) under ``celery-task-meta-<task_id>``.
+Without that shared backend the attempt is only released by the recovery
+timeout, and the unit's next message waits that long.
 """
 
 from __future__ import annotations
