@@ -71,6 +71,19 @@ class ApiWriteAdmitter:
             # a transport failure: the application decides to stop the
             # conversation and retry the unreached groups on the next sweep.
             raise GraphWriteRejected(str(exc)) from exc
+        except (TypeError, ValueError) as exc:
+            # The Lua script returns an integer by contract; a non-numeric
+            # result means the request was not admitted as built. Treat it as a
+            # definitive failure so the claim can be released, and log it as a
+            # contract bug.
+            logger.error(
+                "admission returned an unusable result; request not queued "
+                "task=%s user=%s",
+                task_name,
+                user_id,
+                exc_info=True,
+            )
+            raise GraphWriteRejected(f"admission request invalid: {exc}") from exc
         except RedisError as exc:
             # The coordination store being unreachable is temporary; group it
             # with the rejection semantics so the sweep backs off instead of

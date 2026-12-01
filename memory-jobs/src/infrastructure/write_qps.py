@@ -62,6 +62,13 @@ def _merge_overlay(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, A
     for key, value in overlay.items():
         grant = _as_number(value)
         if grant is None:
+            # A malformed grant is a contract drift, not "no grant": log it so
+            # an unexpectedly low QPS is diagnosable.
+            logger.warning(
+                "write qps: ignoring non-numeric resource-pack grant key=%s value=%r",
+                key,
+                value,
+            )
             continue
         current = _as_number(merged.get(key))
         # API ``_merge_quota_overlay`` treats a missing value as zero; a value
