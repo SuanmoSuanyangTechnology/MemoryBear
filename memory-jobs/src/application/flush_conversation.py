@@ -71,7 +71,6 @@ class FlushSweepReport:
     conversations: int = 0
     dispatched: int = 0
     skipped_active: int = 0
-    skipped_no_release: int = 0
     skipped_non_user: int = 0
     #: Activity-marker checks that raised; kept apart from ``skipped_active`` so
     #: a Redis outage is visible instead of looking like busy conversations.
@@ -120,17 +119,6 @@ class FlushConversationsUseCase:
     def execute(self) -> FlushSweepReport:
         started = time.monotonic()
         candidates = self._candidates()
-        skipped_no_release = 0
-        if candidates:
-            try:
-                released = self._store.released_conversation_ids(candidates)
-                skipped_no_release = len(candidates) - len(released)
-                candidates = released
-            except Exception:  # noqa: BLE001 - the API kept the unfiltered list
-                logger.warning(
-                    "flush sweep: released-app filter failed; using every candidate",
-                    exc_info=True,
-                )
 
         conversations = 0
         dispatched = 0
@@ -180,7 +168,6 @@ class FlushConversationsUseCase:
             conversations=conversations,
             dispatched=dispatched,
             skipped_active=skipped_active,
-            skipped_no_release=skipped_no_release,
             skipped_non_user=skipped_non_user,
             check_failed=check_failed,
             abandoned=abandoned,
@@ -190,13 +177,12 @@ class FlushConversationsUseCase:
         )
         logger.info(
             "flush sweep completed candidates=%s conversations=%s dispatched=%s "
-            "skipped_active=%s skipped_no_release=%s skipped_non_user=%s "
+            "skipped_active=%s skipped_non_user=%s "
             "check_failed=%s abandoned=%s rejected=%s failed=%s elapsed=%.3fs",
             report.candidates,
             report.conversations,
             report.dispatched,
             report.skipped_active,
-            report.skipped_no_release,
             report.skipped_non_user,
             report.check_failed,
             report.abandoned,

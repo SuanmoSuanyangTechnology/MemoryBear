@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Sequence
 from typing import Any
 
 import sqlalchemy as sa
@@ -27,7 +26,7 @@ from src.domain.shared.clock import to_iso_z
 from src.infrastructure.persistence.postgres.memory_message_model import (
     MEMORY_MESSAGES,
 )
-from src.models import App, Conversation, EndUser, Workspace
+from src.models import Conversation, EndUser, Workspace
 
 logger = logging.getLogger(__name__)
 
@@ -115,31 +114,6 @@ class ConversationFlushRepository:
             sa.select(Conversation.id)
             .join(max_seq, Conversation.id == max_seq.c.conversation_id)
             .where(max_seq.c.max_seq > Conversation.write_cursor)
-        )
-        with self._sessions() as session:
-            rows = session.execute(statement).scalars().all()
-        return [str(row) for row in rows]
-
-    def released_conversation_ids(
-        self, conversation_ids: Sequence[str]
-    ) -> list[str]:
-        """Keep only conversations whose app has a published release."""
-
-        parsed = [
-            parsed_id
-            for conversation_id in conversation_ids
-            if (parsed_id := _parse_uuid(conversation_id)) is not None
-        ]
-        if not parsed:
-            return []
-        statement = (
-            sa.select(Conversation.id)
-            .join(App, App.id == Conversation.app_id)
-            .where(
-                Conversation.id.in_(parsed),
-                App.current_release_id.isnot(None),
-            )
-            .distinct()
         )
         with self._sessions() as session:
             rows = session.execute(statement).scalars().all()

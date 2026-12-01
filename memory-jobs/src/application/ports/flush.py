@@ -12,7 +12,7 @@ a database or a broker.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -56,11 +56,6 @@ class FlushStore(Protocol):
 
     def candidate_conversation_ids(self) -> list[str]:
         """Conversations whose max seq is ahead of their write cursor."""
-
-    def released_conversation_ids(
-        self, conversation_ids: Sequence[str]
-    ) -> list[str]:
-        """The subset whose app has a published release (API filter)."""
 
     def pending_messages(
         self, conversation_id: str, write_cursor: int
