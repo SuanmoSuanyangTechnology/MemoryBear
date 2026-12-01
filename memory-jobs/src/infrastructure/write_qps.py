@@ -22,6 +22,7 @@ Resolution mirrors the API's ``quota_manager``:
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any
 from uuid import UUID
 
@@ -37,18 +38,21 @@ WRITE_QPS_LIMIT_KEY = "pre_user_memory_write_qps_limit"
 
 
 def _as_number(value: Any) -> float | None:
-    """Read a quota value as a number; JSON may carry it as a numeric string."""
+    """Read a quota value as a finite number; JSON may carry it as a string."""
 
     if isinstance(value, bool):
         return None
+    number: float | None = None
     if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, str):
+        number = float(value)
+    elif isinstance(value, str):
         try:
-            return float(value.strip())
+            number = float(value.strip())
         except ValueError:
             return None
-    return None
+    # ``nan``/``inf`` would survive into the admission Lua script and silently
+    # disable or break the gate; treat them as "no value".
+    return number if number is not None and math.isfinite(number) else None
 
 
 def _merge_overlay(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:

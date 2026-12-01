@@ -273,7 +273,7 @@ class FlushConversationsUseCase:
                 # ``_resolve_qps`` catches a resolver failure the same way and
                 # admits unthrottled; a quota read must never fail the write.
                 try:
-                    qps = self._qps.write_qps(tenant_id)
+                    resolved = self._qps.write_qps(tenant_id)
                 except Exception:  # noqa: BLE001 - API resolver fallback
                     logger.warning(
                         "flush sweep: quota resolution failed; admitting "
@@ -286,6 +286,11 @@ class FlushConversationsUseCase:
                     # failing quota source is not called once per seq group;
                     # the next sweep resolves it again.
                     qps = 0.0
+                else:
+                    # The port promises a float; treat a contract violation as
+                    # "unlimited" rather than handing None to the admission
+                    # serializer.
+                    qps = resolved if resolved is not None else 0.0
             try:
                 dispatched += self._dispatch_seq_group(
                     conversation_id=conversation_id,
