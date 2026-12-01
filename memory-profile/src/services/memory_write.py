@@ -1,6 +1,6 @@
-"""The three memory-write entry points, with the API's behaviour.
+"""The memory-write entry points, with the API's behaviour.
 
-``POST /memory/write`` (the API-key face) and the two application-service
+``POST /memory/write``, the MCP write tool, and the two application-service
 callbacks (``ingest-workflow`` / ``ingest-agent``) used to run inside the
 monolith. This service owns the HTTP side now; the pipelines themselves stay
 with the API's workers, so every entry point reproduces the API's own
@@ -33,6 +33,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
+from task_bridge.mem_admission import AdmissionRejected
 
 from src.common.datetime_utils import ensure_dialog_at, parse_iso_to_utc_naive
 from src.common.errors import BizCode, ProfileError
@@ -58,7 +59,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_STORAGE_TYPE = "neo4j"
 
-#: The three `memory_messages.source` values this service writes.
+#: The `memory_messages.source` values used for standalone and conversation writes.
+SOURCE_MCP = "mcp"
 SOURCE_AGENT = "agent"
 SOURCE_SERVICE_API = "service_api"
 SOURCE_WORKFLOW = "workflow"
@@ -162,8 +164,12 @@ def _rag_memory_id(end_user_id: str, id_time: str, role: str, content: str) -> s
     )
 
 
+class RagWriteRateLimited(Exception):
+    """MCP reports a refused RAG write as a skipped message."""
+
+
 class MemoryWriteService:
-    """Serve the three write faces on top of the API's own task contract."""
+    """Serve the write faces on top of the API's own task contract."""
 
     def __init__(self, runtime: ProfileRuntime) -> None:
         # Deferred imports keep the port wiring substitutable in tests, the
@@ -257,7 +263,7 @@ class MemoryWriteService:
                     msg=_MSG_RAG_DONE, data=dict(identity_data) if identity_data else {}
                 )
 
-            task_ids = await self._dispatch_api_service(
+            task_ids = await self._dispatch_standalone_graph(
                 messages=messages,
                 end_user_id=effective_end_user_id,
                 config_id=str(config_id) if config_id else "",
@@ -265,6 +271,7 @@ class MemoryWriteService:
                 tenant_id=tenant_id,
                 language=language,
                 storage_type=storage_type,
+                source=SOURCE_SERVICE_API,
             )
         except ValueError as exc:
             # Empty messages / bad role: a caller problem, never 10001, or the
@@ -430,7 +437,46 @@ class MemoryWriteService:
 
     # ── dispatch: API-style immediate fan-out ────────────────────────────
 
-    async def _dispatch_api_service(
+    async def write_mcp(
+        self,
+        *,
+        message: str,
+        end_user_id: str,
+        config_id: str,
+        workspace_id: uuid.UUID,
+        tenant_id: uuid.UUID,
+        language: str,
+    ) -> str:
+        messages = [
+            {"role": "user", "content": message, "dialog_at": datetime.now(UTC).isoformat()}
+        ]
+        storage_type = (
+            await self._configs.workspace_storage_type(workspace_id) or DEFAULT_STORAGE_TYPE
+        )
+        if _is_rag_storage(storage_type):
+            try:
+                ids = await self._dispatch_rag(
+                    messages=messages,
+                    end_user_id=end_user_id,
+                    config_id=config_id,
+                    source=SOURCE_MCP,
+                )
+            except AdmissionRejected as exc:
+                raise RagWriteRateLimited from exc
+        else:
+            ids = await self._dispatch_standalone_graph(
+                messages=messages,
+                end_user_id=end_user_id,
+                config_id=config_id,
+                workspace_id=str(workspace_id),
+                tenant_id=tenant_id,
+                language=language,
+                storage_type=storage_type,
+                source=SOURCE_MCP,
+            )
+        return ids[0] if ids else ""
+
+    async def _dispatch_standalone_graph(
         self,
         *,
         messages: Sequence[Mapping[str, Any]],
@@ -440,6 +486,7 @@ class MemoryWriteService:
         tenant_id: uuid.UUID,
         language: str,
         storage_type: str,
+        source: str,
     ) -> list[str]:
         """Write the batch, then dispatch one graph task per user message.
 
@@ -455,7 +502,7 @@ class MemoryWriteService:
                 conversation_id=None,
                 messages=messages,
                 end_user_id=end_user_id,
-                source=SOURCE_SERVICE_API,
+                source=source,
             )
             await session.commit()
         if not written:
@@ -490,7 +537,7 @@ class MemoryWriteService:
                     conversation_id="",
                     language=language,
                     skip_cursor_advance=True,
-                    source=SOURCE_SERVICE_API,
+                    source=source,
                 )
             )
             # Fast write stays isolated: a failure here never removes the graph
@@ -506,7 +553,7 @@ class MemoryWriteService:
                 workspace_id=workspace_id,
                 conversation_id="",
                 language=language,
-                source=SOURCE_SERVICE_API,
+                source=source,
             )
         return task_ids
 

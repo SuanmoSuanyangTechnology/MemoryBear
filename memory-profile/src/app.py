@@ -26,6 +26,7 @@ from src.middleware.metrics import HttpMetricsMiddleware
 from src.middleware.request_logging import RequestLoggingMiddleware
 from src.middleware.trace import TraceIdMiddleware
 from src.modules import router as modules_router
+from src.modules.mcp import create_memory_mcp
 from src.runtime import ProfileRuntime
 from src.storage.bootstrap import ensure_storage_indexes
 
@@ -72,8 +73,10 @@ def create_app(
         load_gateway_auth(auth_config) if resolved_settings.memory_auth_mode == "gateway" else None
     )
 
+    mcp_route, mcp_lifespan = create_memory_mcp(process_runtime)
+
     @asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # A failed refresh start degrades hot reload only; channel-1 auth keeps
         # the rules loaded so far, so startup must not be blocked by it.
         if gateway_auth is not None and hasattr(gateway_auth, "start"):
@@ -86,7 +89,8 @@ def create_app(
             # boot. Never fatal — an unreachable cluster must not block serving.
             await ensure_storage_indexes(process_runtime)
         try:
-            yield
+            async with mcp_lifespan(app):
+                yield
         finally:
             # Stop the subscription task before the redis pool closes.
             if gateway_auth is not None and hasattr(gateway_auth, "aclose"):
@@ -129,6 +133,7 @@ def create_app(
     if resolved_settings.access_log_enabled:
         application.add_middleware(RequestLoggingMiddleware)
 
+    application.router.routes.append(mcp_route)
     application.include_router(modules_router)
     # Public (API-key reachable) endpoints are an external contract: compare
     # their request parameters with the committed snapshot once, at startup.
