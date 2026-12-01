@@ -76,7 +76,11 @@ class RedisConversationSweepState:
                 PENDING_CONVERSATIONS_SET_KEY, conversation_id
             )
         except Exception:  # noqa: BLE001 - the next database scan still covers it
-            logger.warning(
+            # A failed re-arm drops the conversation from the set until the next
+            # ingest arms it again, and the database fallback only runs while
+            # the set is empty. Error level (not warning) so the event is
+            # alertable: a missed flush is otherwise invisible.
+            logger.error(
                 "flush sweep: pending marker re-arm failed conversation=%s",
                 conversation_id,
                 exc_info=True,
