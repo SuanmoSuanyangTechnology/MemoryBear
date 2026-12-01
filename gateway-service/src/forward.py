@@ -49,7 +49,7 @@ logger = logging.getLogger(__name__)
 # Idempotency-Key 是契约要求的幂等键（外部目录安装等写接口），非凭据，必须透传。
 _FORWARD_HEADERS = (
     "accept", "accept-language", "content-type", "content-length", "range",
-    "idempotency-key",
+    "idempotency-key", "mcp-protocol-version",
 )
 # 回包剥除的逐跳/长度头：由转发层按块重建（与 Task 3 原逻辑一致）
 _DROP_HEADERS = ("content-length", "transfer-encoding", "connection")

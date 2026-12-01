@@ -157,6 +157,7 @@
     {"path_prefix": "/v1/memory/emotion-reply", "service": "memory-profile", "base_url": "http://mem-profile:8080", "aud": "memory-profile", "required_scopes": ["memory"]},
     {"path_prefix": "/v1/memory/explicit-memory/semantics", "service": "memory-profile", "base_url": "http://mem-profile:8080", "aud": "memory-profile", "required_scopes": ["memory"]},
     {"path_prefix": "/v1/memory/implicit-memory", "service": "memory-profile", "base_url": "http://mem-profile:8080", "aud": "memory-profile", "required_scopes": ["memory"], "api_key_paths": ["GET /v1/memory/implicit-memory"]},
+    {"path_prefix": "/v1/mcp/memory", "service": "memory-profile", "base_url": "http://mem-profile:8080", "aud": "memory-profile", "required_scopes": ["memory"], "api_key_paths": ["POST /v1/mcp/memory", "GET /v1/mcp/memory", "DELETE /v1/mcp/memory"]},
     {"path_prefix": "/v1/memory/read/internal", "service": "memory-profile", "base_url": "http://mem-profile:8080", "aud": "memory-profile", "required_scopes": ["memory"]},
     {"path_prefix": "/v1/memory/read/sync", "service": "memory-profile", "base_url": "http://mem-profile:8080", "aud": "memory-profile", "required_scopes": ["memory"]},
     {"path_prefix": "/v1/memory/preference/recall", "service": "memory-profile", "base_url": "http://mem-profile:8080", "aud": "memory-profile", "required_scopes": ["memory"]},
