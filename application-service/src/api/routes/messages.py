@@ -305,7 +305,7 @@ def switch_message_version_with_branch(
 
     result = ConversationService(db).switch_message_version(message_id, version, workspace_id)
     branch = WorkflowService(db)._build_branch_view(
-        result["message_id"], user_id=str(principal.actor_id)
+        result["message_id"], user_id=str(principal.actor_id), workspace_id=workspace_id
     )
     return success(data=branch, msg="消息版本切换成功")
 
