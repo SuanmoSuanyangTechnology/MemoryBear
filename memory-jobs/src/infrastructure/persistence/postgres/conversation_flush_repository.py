@@ -215,11 +215,16 @@ class ConversationFlushRepository:
                 Conversation.write_cursor < message_seq,
             )
             .values(write_cursor=message_seq)
+            # RETURNING is the claim result: it does not depend on ORM session
+            # synchronisation strategies (or on rowcount) to say whether the
+            # cursor moved.
+            .returning(Conversation.id)
+            .execution_options(synchronize_session=False)
         )
         with self._sessions() as session:
-            result = session.execute(statement)
+            claimed = session.execute(statement).first() is not None
             session.commit()
-        return bool(result.rowcount and result.rowcount > 0)
+        return claimed
 
     def cursor_complete(self, conversation_id: str) -> bool:
         conversation_uuid = _parse_uuid(conversation_id)

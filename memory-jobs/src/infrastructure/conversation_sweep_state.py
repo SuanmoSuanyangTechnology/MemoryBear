@@ -48,6 +48,9 @@ class RedisConversationSweepState:
         return [str(member) for member in members]
 
     def is_active(self, conversation_id: str) -> bool:
+        # Deliberately not swallowed: the sweep needs to tell "the marker
+        # exists" from "the marker could not be read" and reports the latter
+        # as ``check_failed``.
         return bool(
             self._client_provider().exists(
                 f"{CONV_ACTIVE_KEY_PREFIX}{conversation_id}"

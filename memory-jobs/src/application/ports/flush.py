@@ -37,7 +37,12 @@ class ConversationSweepState(Protocol):
         """
 
     def is_active(self, conversation_id: str) -> bool:
-        """Whether the conversation is still inside its activity window."""
+        """Whether the conversation is still inside its activity window.
+
+        A failed marker read raises: the sweep treats that as "cannot decide",
+        skips the conversation, and counts it separately from a real "active"
+        so a Redis outage does not look like load.
+        """
 
     def unmark_pending(self, conversation_id: str) -> None: ...
 

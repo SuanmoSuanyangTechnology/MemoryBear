@@ -105,8 +105,12 @@ class WriteQpsResolver:
             return 0.0
 
         plan_quota = data.get("plan_quota")
+        # The endpoint's contract is a JSON boolean. Anything else (a string
+        # ``"false"``, a numeric flag) is treated as "no active subscription",
+        # which falls back to the free plan rather than trusting a plan
+        # snapshot the service did not assert.
         if (
-            data.get("has_subscription")
+            data.get("has_subscription") is True
             and isinstance(plan_quota, dict)
             and plan_quota
         ):
