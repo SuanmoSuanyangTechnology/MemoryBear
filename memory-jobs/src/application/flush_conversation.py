@@ -234,10 +234,10 @@ class FlushConversationsUseCase:
             )
             return _FlushOutcome()
         if not state.end_user_id:
-            # API parity: the marker stays armed so a row whose user appears
-            # later still gets flushed. The same applies to a missing workspace
-            # config below; both are reported as "abandoned" instead of
-            # pretending the conversation was processed.
+            # The marker stays armed so a row whose user appears later still
+            # gets flushed. Re-arming explicitly matters when this candidate
+            # came from the database fallback rather than the Redis set.
+            self._activity.mark_pending(conversation_id)
             logger.info(
                 "flush sweep: conversation has no end user; leaving it armed "
                 "conversation=%s",
@@ -255,6 +255,9 @@ class FlushConversationsUseCase:
 
         config_id = self._store.workspace_config_id(state.workspace_id)
         if not config_id:
+            # Same as above: re-arm explicitly so a fallback-discovered
+            # conversation is retried once the workspace has a config.
+            self._activity.mark_pending(conversation_id)
             logger.info(
                 "flush sweep: no workspace memory config; leaving it armed "
                 "conversation=%s workspace=%s",
@@ -307,8 +310,10 @@ class FlushConversationsUseCase:
                 # Expected under load. Stop this conversation and leave the
                 # marker armed; the next sweep retries the groups this run did
                 # not reach. The rejected group's cursor was claimed before the
-                # publish, so that seq is not retried (API parity).
+                # publish, so that seq is not retried (API parity). Re-arming
+                # explicitly covers candidates found by the database fallback.
                 rejected = True
+                self._activity.mark_pending(conversation_id)
                 logger.warning(
                     "flush sweep: admission rejected; conversation left armed "
                     "conversation=%s seq=%s reason=%s",
