@@ -22,6 +22,7 @@ from src.application.jobs import (
     DispatchAdmissionJob,
     DoMetadataMigrationJob,
     FanOutWorkspaceJob,
+    FlushConversationJob,
     GenerateInterestDistributionJob,
     GenerateProfileCacheJob,
     OutboxCleanupJob,
@@ -143,6 +144,11 @@ JOBS: tuple[JobRegistration, ...] = (
         name=TaskName.OUTBOX_CLEANUP.value,
         spec=OutboxCleanupJob.spec,
         build=lambda: OutboxCleanupJob(_container().outbox.cleanup()),
+    ),
+    JobRegistration(
+        name=TaskName.FLUSH_CONVERSATION.value,
+        spec=FlushConversationJob.spec,
+        build=lambda: FlushConversationJob(_container().flush.flush_conversation()),
     ),
 )
 

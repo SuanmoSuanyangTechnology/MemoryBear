@@ -106,6 +106,21 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             queue=QueueName.MEMORY_ADMISSION.value,
             priority=TaskPriority.BACKGROUND,
         ),
+        # Fallback write sweep, taken over from the API's ``flush-conversation``
+        # beat entry. It only enumerates conversations whose write cursor is
+        # behind and admits their graph writes through the dispatch admission;
+        # the admitted units keep running on the API's worker, so this entry
+        # gets its own light queue instead of the LLM-bound work queue.
+        PeriodicTask(
+            key="flush-conversation",
+            task=TaskName.FLUSH_CONVERSATION.value,
+            schedule=settings.flush_conversation_interval_seconds,
+            enabled=settings.flush_conversation_enabled,
+            # The next run re-enumerates everything; a backlog entry is stale.
+            expires=settings.flush_conversation_expires_seconds,
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
         # Storage-outbox projection, taken over from the API's
         # ``scan-outbox-projection`` beat entry. The PostgreSQL lease keeps
         # the two services from projecting the same row twice.

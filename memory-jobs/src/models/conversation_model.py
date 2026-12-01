@@ -12,6 +12,9 @@ class Conversation(Base):
     workspace_id = Column(UUID(as_uuid=True), nullable=False)
     user_id = Column(String, nullable=True)
     is_active = Column(Boolean, nullable=False)
+    #: The seq this conversation's fallback write sweep has dispatched through.
+    #: ``server_default`` matches the API model (the DDL is the API's).
+    write_cursor = Column(Integer, nullable=False, default=0, server_default="0")
     updated_at = Column(DateTime, nullable=True)
 
 

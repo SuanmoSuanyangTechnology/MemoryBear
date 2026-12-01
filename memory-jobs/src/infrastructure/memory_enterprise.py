@@ -34,6 +34,8 @@ logger = logging.getLogger(__name__)
 
 #: Scene-name resolution endpoint on the enterprise service.
 SCENE_NAMES_PATH = "/internal/v1/ontology/scene-names"
+#: Per-tenant memory limits (plan quota + purchased resource packs).
+MEMORY_LIMITS_PATH = "/internal/v1/quota/tenants/{tenant_id}/memory-limits"
 
 def _secret_value(value: object) -> str:
     """Read a plain string or a ``SecretStr`` without importing pydantic here."""
@@ -146,6 +148,41 @@ class MemoryEnterpriseManager:
             for key, value in names.items()
             if isinstance(key, str) and isinstance(value, str)
         }
+
+    def memory_limits(self, tenant_id: UUID) -> Mapping[str, Any]:
+        """The tenant's memory limits, split by source (plan vs resource packs).
+
+        Raises on a transport failure or an unusable payload. The service answers
+        HTTP 200 even for a business error, so a non-zero ``code`` is a failure
+        here too: treating the empty ``data`` as "no subscription" would silently
+        downgrade the tenant to the free plan. The tenant travels both in the
+        path and in ``X-Tenant-Id``.
+        """
+
+        response = self.client().get(
+            MEMORY_LIMITS_PATH.format(tenant_id=str(tenant_id)),
+            headers=self._auth_headers(tenant_id=tenant_id),
+        )
+        response.raise_for_status()
+        payload: Any = response.json()
+
+        if not isinstance(payload, dict):
+            raise ValueError(
+                "memory-enterprise returned an unexpected payload: "
+                f"{type(payload).__name__}"
+            ) from None
+        code = payload.get("code")
+        if code not in (0, None):
+            raise ValueError(
+                f"memory-enterprise quota error: code={code} msg={payload.get('msg')}"
+            )
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise ValueError(
+                "memory-enterprise returned an unexpected payload: "
+                f"data={type(data).__name__}"
+            ) from None
+        return data
 
     def reset_after_fork(self) -> None:
         """A forked child must not reuse the parent's connection pool."""
