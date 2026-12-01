@@ -221,7 +221,7 @@ export const knowledgeBase = {
         indexingStrategyRequired: '请至少选择一种索引策略',
         wikiExtractPrompt: 'Wiki 提取引导词',
         wikiExtractPromptDesc: '指导模型提取 Wiki 页面、摘要和关联信息。',
-        leaveEmptyForDefault: '留空使用系统默认引导词',
+        leaveEmptyForDefault: '例如：产品、版本、组织、负责人等关键概念',
         modelsConfigDesc: '默认继承当前空间的模型配置，也可以为当前知识库单独选择。',
         // 文档解析
         parsingConfigDesc: '设置 PDF 与图片内容的解析方式。',
