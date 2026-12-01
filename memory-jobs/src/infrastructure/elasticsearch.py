@@ -66,7 +66,14 @@ class ElasticsearchManager:
 
         if self._settings.elasticsearch_verify_certs:
             return
-        warnings.filterwarnings("ignore", category=InsecureRequestWarning)
+        # Scope the filter to urllib3's own warnings instead of every module in
+        # the process; ``InsecureRequestWarning`` is urllib3-specific, but a
+        # module-scoped filter keeps any non-urllib3 TLS diagnostics visible.
+        warnings.filterwarnings(
+            "ignore",
+            category=InsecureRequestWarning,
+            module="urllib3",
+        )
         logger.warning(
             "Elasticsearch TLS verification is disabled; per-request "
             "InsecureRequestWarning is suppressed",
