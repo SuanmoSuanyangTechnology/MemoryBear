@@ -43,24 +43,29 @@ def _parse_uuid(value: str) -> uuid.UUID | None:
 
 
 def message_to_dict(row: Any) -> dict[str, Any]:
-    """Serialize one ``memory_messages`` row in the API's shape."""
+    """Serialize one ``memory_messages`` row in the API's shape.
 
+    The input is a ``sqlalchemy.Row`` (the table is a Core ``Table``, not an ORM
+    class); ``_mapping`` addresses the columns by their declared names.
+    """
+
+    data = row._mapping
     return {
-        "memory_message_id": str(row.id),
-        "role": row.role,
-        "source": row.source,
-        "content": row.content,
-        "message_seq": int(row.message_seq),
-        "should_memorize": bool(row.should_memorize),
-        "created_at": to_iso_z(row.created_at) if row.created_at else None,
-        "dialog_at": row.dialog_at,
-        "files": row.files,
-        "pruned_content": row.pruned_content,
-        "topic_entity_hint": row.topic_entity_hint,
-        "scene_boundary": row.scene_boundary,
+        "memory_message_id": str(data["id"]),
+        "role": data["role"],
+        "source": data["source"],
+        "content": data["content"],
+        "message_seq": int(data["message_seq"]),
+        "should_memorize": bool(data["should_memorize"]),
+        "created_at": to_iso_z(data["created_at"]) if data["created_at"] else None,
+        "dialog_at": data["dialog_at"],
+        "files": data["files"],
+        "pruned_content": data["pruned_content"],
+        "topic_entity_hint": data["topic_entity_hint"],
+        "scene_boundary": data["scene_boundary"],
         "scene_summary_claimed_at": (
-            to_iso_z(row.scene_summary_claimed_at)
-            if row.scene_summary_claimed_at
+            to_iso_z(data["scene_summary_claimed_at"])
+            if data["scene_summary_claimed_at"]
             else None
         ),
     }

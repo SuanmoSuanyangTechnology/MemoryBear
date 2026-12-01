@@ -9,7 +9,9 @@ from src.models.base import Base
 class Conversation(Base):
     __tablename__ = "conversations"
     id = Column(UUID(as_uuid=True), primary_key=True)
-    app_id = Column(UUID(as_uuid=True), nullable=True)
+    #: The API model declares this NOT NULL (FK to ``apps.id``); the sweep's
+    #: released-app inner join therefore never drops a valid conversation.
+    app_id = Column(UUID(as_uuid=True), nullable=False)
     workspace_id = Column(UUID(as_uuid=True), nullable=False)
     user_id = Column(String, nullable=True)
     is_active = Column(Boolean, nullable=False)
