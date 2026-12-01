@@ -53,6 +53,10 @@ DEFAULT_SYNC_PARSER_CONFIG = {
 }
 
 
+class _WebSyncNoContentError(RuntimeError):
+    """网页同步没有提取到可入库的正文。"""
+
+
 @dataclass(frozen=True)
 class _KnowledgeSnapshot:
     id: uuid.UUID
@@ -545,12 +549,14 @@ def _sync_web(
         user_agent=config.web_user_agent,
     )
     current_urls: set[str] = set()
+    has_content = False
     for crawled in crawler.crawl():
         counters.discovered += 1
         current_urls.add(crawled.url)
         if not crawled.content_length:
             counters.unchanged += 1
             continue
+        has_content = True
         file_record = _find_source_file(runtime, knowledge.id, crawled.url)
         if file_record is not None and file_record.file_size == crawled.content_length:
             counters.unchanged += 1
@@ -595,6 +601,12 @@ def _sync_web(
             fraction=None,
             detail="source_item_processed",
             counts=counters.as_dict(),
+        )
+    if not has_content:
+        summary = crawler.get_summary()
+        raise _WebSyncNoContentError(
+            f"网页同步未提取到可入库正文，抓取失败 {summary.total_errors} 页，"
+            f"跳过 {summary.total_skipped} 页"
         )
     counters.deleted += _delete_stale_files(runtime, knowledge.id, current_urls)
 
@@ -873,6 +885,8 @@ def process_knowledge_sync(
                 try:
                     with run.stage("sync_web"):
                         _sync_web(runtime, knowledge, run, counters)
+                except _WebSyncNoContentError:
+                    raise
                 except Exception as exc:
                     counters.failed += 1
                     logger.error(
@@ -910,6 +924,15 @@ def process_knowledge_sync(
         else:
             run.finish(BusinessOutcome.SUCCESS, counts=counters.as_dict())
         return f"sync knowledge '{knowledge.name}' processed successfully."
+    except _WebSyncNoContentError as exc:
+        counters.failed += 1
+        run.finish(
+            BusinessOutcome.FAILURE,
+            error_code="KB_SYNC_WEB_NO_CONTENT",
+            exc=exc,
+            counts=counters.as_dict(),
+        )
+        raise
     except Exception as exc:
         logger.error(
             "Knowledge synchronization failed: knowledge=%s error_type=%s",

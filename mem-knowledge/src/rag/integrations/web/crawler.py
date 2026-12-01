@@ -6,6 +6,8 @@ from collections.abc import Iterator
 from datetime import datetime
 from urllib.parse import urlparse
 
+from requests.structures import CaseInsensitiveDict
+
 from ....utils.datetime_utils import utcnow_naive
 from .content_extractor import ContentExtractor
 from .http_fetcher import HTTPFetcher
@@ -142,7 +144,8 @@ class WebCrawler:
                 continue
 
             # Check Content-Type
-            content_type = fetch_result.headers.get("Content-Type", "").lower()
+            headers = CaseInsensitiveDict(fetch_result.headers)
+            content_type = headers.get("Content-Type", "").lower()
             if not any(
                 substring in content_type for substring in ["text/html", "application/xhtml+xml"]
             ):

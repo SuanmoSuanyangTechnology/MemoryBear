@@ -34,6 +34,13 @@ from .entities import (
 )
 from .fields import Scope, fields_for
 
+HISTORICAL_CHUNK_DEFAULTS = {
+    "chunk_token_num": 512,
+    "chunk_overlap": 80,
+    "delimiters": [],
+    "parent_chunk_delimiters": [],
+}
+
 
 @cache
 def _field_adapter(scope: Scope, name: str) -> TypeAdapter:
@@ -77,7 +84,8 @@ def from_historical(
     values: dict[str, Any] = {}
     for spec in fields_for(scope):
         raw = get_path(clean, spec.legacy_path) if spec.legacy_path else MISSING
-        value = deepcopy(spec.legacy_default)
+        default = HISTORICAL_CHUNK_DEFAULTS.get(spec.column, spec.legacy_default)
+        value = deepcopy(default)
         if raw is MISSING:
             report.defaulted.append(spec.column)
         else:
@@ -105,7 +113,7 @@ def from_historical(
                 if spec.column == "web_entry_url" and value and not valid_source_url(value):
                     raise ConfigurationError("invalid_source_url", spec.column)
             except (ValueError, TypeError, OverflowError) as exc:
-                value = deepcopy(spec.legacy_default)
+                value = deepcopy(default)
                 report.repairs[spec.column] = (
                     exc.code if isinstance(exc, ConfigurationError) else "invalid_legacy_value"
                 )

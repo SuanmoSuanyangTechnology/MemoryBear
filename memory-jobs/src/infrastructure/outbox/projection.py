@@ -232,22 +232,30 @@ class MemoryProjection:
         data: Mapping[str, Any],
     ) -> None:
         document = normalize_document(label, data)
+        # Never wait for a refresh per document: the projection loop is serial,
+        # so ``wait_for`` would block it for up to one refresh interval (1s by
+        # default) per event. The outbox is eventually consistent anyway (scan
+        # interval + lease), and the document becomes searchable at the next
+        # scheduled refresh.
         result = self._elasticsearch.client().index(
             index=get_index_name(label),
             id=str(node_id),
             document=document,
-            refresh="wait_for",
+            refresh=False,
         )
         _raise_on_response_failures(result, "index")
         if result.get("result") not in {"created", "updated"}:
             raise RuntimeError("Elasticsearch index acknowledgement missing")
 
     def _delete_document(self, label: MemoryNodeType, node_id: str) -> None:
+        # ``refresh=True`` forces a refresh of every shard touched by the
+        # request, the most expensive refresh mode. The projection is eventually
+        # visible, so let the scheduled refresh handle it.
         result = self._elasticsearch.client().delete_by_query(
             index=get_index_name(label),
             query={"term": {"id": node_id}},
             conflicts="abort",
-            refresh=True,
+            refresh=False,
         )
         _raise_on_response_failures(result, "delete_by_query")
         deleted = result.get("deleted")

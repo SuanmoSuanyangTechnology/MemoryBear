@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 import threading
+import warnings
 
 from elasticsearch import Elasticsearch
+from urllib3.exceptions import InsecureRequestWarning
 
 from src.config import JobsSettings
 
@@ -33,6 +35,7 @@ class ElasticsearchManager:
             return self._client
         with self._lock:
             if self._client is None:
+                self._suppress_insecure_request_warning()
                 options: dict[str, object] = {
                     "hosts": self._settings.elasticsearch_hosts,
                     "request_timeout": self._settings.elasticsearch_request_timeout_seconds,
@@ -50,6 +53,32 @@ class ElasticsearchManager:
                     options["ca_certs"] = self._settings.elasticsearch_ca_certs
                 self._client = Elasticsearch(**options)
             return self._client
+
+    def _suppress_insecure_request_warning(self) -> None:
+        """Silence urllib3's per-request TLS warning when verification is off.
+
+        urllib3 2.x warns from ``_validate_conn`` on *every* request, not once
+        per connection, so an intentionally unverified internal endpoint floods
+        the log at projection rate. The category filter is installed only when
+        certificate verification is actually disabled; one explicit startup
+        warning replaces the per-request noise.
+        """
+
+        if self._settings.elasticsearch_verify_certs:
+            return
+        # Scope the filter to urllib3's own warnings instead of every module in
+        # the process; ``InsecureRequestWarning`` is urllib3-specific, but a
+        # module-scoped filter keeps any non-urllib3 TLS diagnostics visible.
+        warnings.filterwarnings(
+            "ignore",
+            category=InsecureRequestWarning,
+            module="urllib3",
+        )
+        logger.warning(
+            "Elasticsearch TLS verification is disabled; per-request "
+            "InsecureRequestWarning is suppressed",
+            extra={"event": "elasticsearch_tls_verification_disabled"},
+        )
 
     def ping(self) -> bool:
         """Probe with a short, single-attempt request.

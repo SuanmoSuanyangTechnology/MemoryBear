@@ -21,6 +21,7 @@ cutoff ahead of the gateway watchdog).
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -35,12 +36,12 @@ from sqlalchemy.orm import Session
 
 from ...db import get_async_db_context, get_db_context
 from ...errors import BizCode, BusinessException, ResourceNotFoundException
+from ...integrations.file_service import get_sync_file_service_client
 from ...memory.retrieval_trace.tool_steps import hydrate_message_meta
 from ...models import (
     App,
     AppRelease,
     AppType,
-    FileMetadata,
     HitLogSource,
     Message,
     MessageFeedback,
@@ -50,6 +51,7 @@ from ...models import (
 from ...quota.alerts import report_quota_change_sync
 from ...quota.usage import check_quota
 from ...repositories.end_user_repository import EndUserRepository
+from ...repositories.tool_repository import ToolRepository
 from ...repositories.workflow_repository import WorkflowConfigRepository
 from ...schemas import app_schema, conversation_schema, release_share_schema
 from ...services import workspace_service
@@ -971,16 +973,20 @@ def get_conversation(
 
     file_status_map = {}
     if file_ids:
-        file_metas = (
-            db.query(FileMetadata)
-            .filter(FileMetadata.id.in_(set(file_ids)))
-            .all()
+        tenant_id = ToolRepository.get_tenant_id_by_workspace_id(
+            db, str(conversation.workspace_id)
         )
-        file_status_map = {fm.id: fm.status for fm in file_metas}
+        if tenant_id is not None:
+            records = get_sync_file_service_client().get_metadata_batch(
+                tenant_id=tenant_id,
+                file_ids=list(set(file_ids)),
+                completed_only=False,
+            )
+            file_status_map = {record.file_id: record.status for record in records}
 
     # Second pass: map the file statuses back onto the messages.
     for (idx, ver_idx), file_id in message_file_id_map.items():
-        status = file_status_map.get(file_id, "unknown")
+        status = file_status_map.get(str(file_id), "unknown")
         if ver_idx is not None:
             messages[idx][ver_idx].meta_data["audio_status"] = status
         else:
@@ -1027,7 +1033,7 @@ def get_conversation(
         feedback_map = {row[0]: (row[1], row[2]) for row in feedback_rows}
 
     # Local attachments persist only the upload_file_id (url empty): collect
-    # them, batch-query, and resolve to accessible URLs.
+    # them and resolve to accessible URLs via one file-service batch call.
     local_file_ids: set[uuid.UUID] = set()
     for m in messages:
         msg_list = m if isinstance(m, list) else [m]
@@ -1041,14 +1047,20 @@ def get_conversation(
                             continue
     local_file_url_map: dict[str, str] = {}
     if local_file_ids:
-        completed_files = db.query(FileMetadata).filter(
-            FileMetadata.id.in_(local_file_ids),
-            FileMetadata.workspace_id == conversation.workspace_id,
-            FileMetadata.status == "completed",
-        ).all()
-        local_file_url_map = {
-            str(f.id): build_permanent_file_url(f.id) for f in completed_files
-        }
+        tenant_id = ToolRepository.get_tenant_id_by_workspace_id(
+            db, str(conversation.workspace_id)
+        )
+        if tenant_id is not None:
+            records = get_sync_file_service_client().get_metadata_batch(
+                tenant_id=tenant_id,
+                workspace_id=conversation.workspace_id,
+                file_ids=list(local_file_ids),
+                completed_only=True,
+            )
+            local_file_url_map = {
+                record.file_id: build_permanent_file_url(record.file_id)
+                for record in records
+            }
 
     def _resolve_meta(msg) -> dict | None:
         """Resolve local attachments in meta_data.files to accessible URLs and
@@ -1708,8 +1720,11 @@ async def switch_message_version(
     # table, agent/cluster apps take agent_executions). Failures degrade to an
     # empty map and never block the version switch itself.
     try:
-        branch = WorkflowService(db)._build_branch_view(
-            result["message_id"], user_id=str(share_data.user_id)
+        branch = await asyncio.to_thread(
+            WorkflowService(db)._build_branch_view,
+            result["message_id"],
+            user_id=str(share_data.user_id),
+            workspace_id=workspace_id,
         )
         result["node_executions_map"] = branch.get("node_executions_map", {})
         # Full conversation chain of the target version's branch: the front end

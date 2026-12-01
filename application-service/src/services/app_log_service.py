@@ -17,10 +17,10 @@ from sqlalchemy import case, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
+from ..integrations.file_service import get_sync_file_service_client
 from ..models.agent_execution_model import AgentExecution
 from ..models.app_model import AppType
 from ..models.conversation_model import Conversation, Message
-from ..models.file_metadata_model import FileMetadata
 from ..models.workflow_model import WorkflowExecution
 from ..repositories.agent_execution_repository import AgentExecutionRepository
 from ..repositories.conversation_repository import (
@@ -28,6 +28,7 @@ from ..repositories.conversation_repository import (
     MessageRepository,
     select_first_log_user_message,
 )
+from ..repositories.tool_repository import ToolRepository
 from ..repositories.workflow_repository import WorkflowExecutionRepository
 from ..schemas.app_log_schema import (
     AppLogAgentSummary,
@@ -733,6 +734,19 @@ class AppLogService:
                 created_at=opening_msg.created_at,
             ))
 
+        # The tenant mapping is loop-invariant; resolve it once up front instead
+        # of querying per execution. Only locally persisted files need it.
+        needs_tenant = any(
+            isinstance(f, dict) and not f.get("url") and f.get("upload_file_id")
+            for execution in executions
+            for f in (execution.input_data or {}).get("files") or []
+        )
+        tenant_id = (
+            ToolRepository.get_tenant_id_by_workspace_id(self.db, str(workspace_id))
+            if needs_tenant
+            else None
+        )
+
         for execution in executions:
             started_at = execution.started_at or utcnow_naive()
             completed_at = execution.completed_at or started_at
@@ -755,7 +769,8 @@ class AppLogService:
             file_infos = []
 
             # Locally persisted files only carry upload_file_id (url empty);
-            # resolve them to accessible URLs in one batch.
+            # resolve them to accessible URLs via one file-service batch
+            # metadata call.
             local_file_url_map: dict[str, str] = {}
             local_file_ids = set()
             for f in files:
@@ -764,16 +779,16 @@ class AppLogService:
                         local_file_ids.add(uuid.UUID(str(f["upload_file_id"])))
                     except (ValueError, TypeError):
                         continue
-            if local_file_ids:
-                completed_files = self.db.scalars(
-                    select(FileMetadata).where(
-                        FileMetadata.id.in_(local_file_ids),
-                        FileMetadata.workspace_id == workspace_id,
-                        FileMetadata.status == "completed",
-                    )
-                ).all()
+            if local_file_ids and tenant_id is not None:
+                records = get_sync_file_service_client().get_metadata_batch(
+                    tenant_id=tenant_id,
+                    workspace_id=workspace_id,
+                    file_ids=list(local_file_ids),
+                    completed_only=True,
+                )
                 local_file_url_map = {
-                    str(f.id): build_permanent_file_url(f.id) for f in completed_files
+                    record.file_id: build_permanent_file_url(record.file_id)
+                    for record in records
                 }
 
             resolved_meta_files = []

@@ -1,6 +1,6 @@
-import { type FC, useMemo } from 'react';
+import { type FC, useMemo, useRef } from 'react';
 import ReactECharts from 'echarts-for-react'
-import type { EChartsOption } from 'echarts'
+import type { ECharts, EChartsOption } from 'echarts'
 import dayjs from 'dayjs'
 import { useTranslation } from 'react-i18next'
 
@@ -44,6 +44,52 @@ const ActivityChart: FC<ActivityChartProps> = ({ days, calendar, year, month, ca
   const kindTotals = activityKinds.map(kind => monthDays.reduce((sum, day) => sum + day.counts[kind], 0))
   const monthTotal = kindTotals.reduce((sum, value) => sum + value, 0)
   const names = activityKinds.map(kind => t(`dashboard.activityKinds.${kind}`))
+  const chartRef = useRef<ECharts | null>(null)
+
+  const buildLegend = (hoveredIndex: number | null): EChartsOption['legend'] => {
+    const hoveredDay = hoveredIndex === null ? undefined : monthDays[hoveredIndex]
+    const hoveredTotal = hoveredIndex === null ? undefined : monthTotals[hoveredIndex]
+    return names.map((name, index) => {
+      const kind = activityKinds[index]
+      const value = hoveredDay
+        ? hoveredDay.categories?.[kind]?.count ?? hoveredDay.counts[kind]
+        : categories?.[kind]?.count ?? kindTotals[index]
+      const percentage = hoveredDay
+        ? hoveredDay.categories?.[kind]?.percentage ?? (hoveredTotal ? value / hoveredTotal * 100 : 0)
+        : categories?.[kind]?.percentage ?? (monthTotal ? value / monthTotal * 100 : 0)
+      return {
+        data: [name],
+        left: `${index * 21.5}%`,
+        bottom: 0,
+        padding: 0,
+        icon: 'none',
+        itemWidth: 0,
+        itemHeight: 0,
+        selectedMode: false,
+        textStyle: {
+          fontSize: 12,
+          lineHeight: 22,
+          rich: {
+            marker: { width: 7, height: 7, backgroundColor: activityColors[index], borderRadius: 1 },
+            label: { color: '#5B6167', fontSize: 12 },
+            count: { color: '#212332', fontSize: 12 },
+            percentage: { color: '#A8A9AA', fontSize: 10 },
+          },
+        },
+        formatter: () => `{marker|} {label|${name}}\n{count|${value.toLocaleString()}}  {percentage|${percentage.toFixed(1)}%}`,
+      }
+    })
+  }
+
+  const updateLegendOnHover = (params: { axesInfo?: Array<{ axisDim: string; value: number }> }) => {
+    const axis = params.axesInfo?.find(info => info.axisDim === 'x')
+    const index = typeof axis?.value === 'number' ? axis.value : null
+    chartRef.current?.setOption({ legend: buildLegend(index) })
+  }
+
+  const resetLegend = () => {
+    chartRef.current?.setOption({ legend: buildLegend(null) })
+  }
 
   // Calculate calendar width based on weeks
   const calendarWidth = calendar
@@ -168,31 +214,7 @@ const ActivityChart: FC<ActivityChartProps> = ({ days, calendar, year, month, ca
           return `<div style="min-width:170px;font-size:11px;"><div style="display:flex;justify-content:space-between;gap:16px;margin-bottom:8px;"><span>${dateLabel}</span><span>${t('dashboard.activityTooltipCount', { count: total })}</span></div>${rows}</div>`
         },
       },
-      legend: names.map((name, index) => ({
-        data: [name],
-        left: `${index * 21.5}%`,
-        bottom: 0,
-        padding: 0,
-        icon: 'none',
-        itemWidth: 0,
-        itemHeight: 0,
-        textStyle: {
-          fontSize: 12,
-          lineHeight: 22,
-          rich: {
-            marker: { width: 7, height: 7, backgroundColor: activityColors[index], borderRadius: 1 },
-            label: { color: '#5B6167', fontSize: 12 },
-            count: { color: '#212332', fontSize: 12 },
-            percentage: { color: '#A8A9AA', fontSize: 10 },
-          },
-        },
-        formatter: () => {
-          const category = categories?.[activityKinds[index]]
-          const value = category?.count ?? kindTotals[index]
-          const percentage = category ? category.percentage.toFixed(1) : monthTotal ? (value / monthTotal * 100).toFixed(1) : '0.0'
-          return `{marker|} {label|${name}}\n{count|${value.toLocaleString()}}  {percentage|${percentage}%}`
-        },
-      })),
+      legend: buildLegend(null),
       grid: { top: 0, left: 8, right: 0, bottom: 66 },
       xAxis: {
         type: 'category',
@@ -232,7 +254,13 @@ const ActivityChart: FC<ActivityChartProps> = ({ days, calendar, year, month, ca
 
   return (
     <div className={calendar ? "rb:overflow-x-auto rb:min-w-full" : ""}>
-      <ReactECharts option={option} notMerge style={calendar ? { width: calendarWidth, height: 170, margin: '0 auto' } : { height: 260 }} />
+      <ReactECharts
+        option={option}
+        notMerge
+        style={calendar ? { width: calendarWidth, height: 170, margin: '0 auto' } : { height: 260 }}
+        onChartReady={instance => { chartRef.current = instance }}
+        onEvents={calendar ? undefined : { updateAxisPointer: updateLegendOnHover, globalout: resetLegend }}
+      />
     </div>
   )
 }

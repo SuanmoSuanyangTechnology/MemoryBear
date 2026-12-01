@@ -330,7 +330,10 @@ def new_configuration(scope: Scope, *, context: KnowledgeContext | None = None) 
     result = from_legacy(build_default_knowledge_parser_config(), scope, context=context)
     values = result.config.model_dump()
     values["chunk_method"] = "default"
-    values["parent_chunk_delimiters"] = ["\n\n"]
+    values["chunk_token_num"] = 512
+    values["chunk_overlap"] = 80
+    values["delimiters"] = []
+    values["parent_chunk_delimiters"] = []
     return validate_values(values, scope)
 
 

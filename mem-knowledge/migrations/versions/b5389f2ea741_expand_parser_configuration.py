@@ -128,14 +128,14 @@ FIELDS = (
         allowed=("default", "custom", "parent_child"),
         aliases=("parent_child_mode",),
     ),
-    FieldSpec("chunk_token_num", "chunking.max_tokens", "chunk_token_num", int, 128),
-    FieldSpec("chunk_overlap", "chunking.overlap_tokens", "chunk_overlap", int, 0),
+    FieldSpec("chunk_token_num", "chunking.max_tokens", "chunk_token_num", int, 512),
+    FieldSpec("chunk_overlap", "chunking.overlap_tokens", "chunk_overlap", int, 80),
     FieldSpec(
         "delimiters",
         "chunking.delimiters",
         "delimiter",
         list,
-        ["\n", "!", "?", "。", "；", "！", "？"],
+        [],
     ),
     FieldSpec("auto_keywords", "chunking.auto_keywords", "auto_keywords", int, 0),
     FieldSpec(
@@ -154,7 +154,7 @@ FIELDS = (
         "chunking.parent.delimiters",
         "parent_chunk_delimiter",
         list,
-        ["\n\n"],
+        [],
     ),
     FieldSpec("auto_questions", "qa.questions_per_chunk", "auto_questions", int, 0),
     FieldSpec("qa_prompt", "qa.prompt", "qa_prompt", str, None, nullable=True),
@@ -997,6 +997,7 @@ def _legacy_parent_child_mode(data: Mapping[str, Any], scope: Scope) -> bool:
 
 
 def legacy_runtime(data: Mapping[str, Any] | None, scope: Scope) -> dict[str, Any]:
+    """Project the old consumer for verification; FIELDS controls migration defaults."""
     data = dict(data or {})
     parent_child = _legacy_parent_child_mode(data, scope)
     image = data.get("image")
@@ -1310,6 +1311,8 @@ def backfill(connection: Connection, tables: dict[str, Table]) -> MigrationRepor
                 ):
                     urls.setdefault(kb_id, []).append(url)
             expected = {}
+            inserts = []
+            owner_updates = []
             for row in rows:
                 owner_id = row["id"] if scope == Scope.KNOWLEDGE else row["kb_id"]
                 owner = owners.get(owner_id)
@@ -1337,29 +1340,34 @@ def backfill(connection: Connection, tables: dict[str, Table]) -> MigrationRepor
                             if owner[field_name] is not None:
                                 values[field_name] = owner[field_name]
                         config = validate_values(values, scope)
-                        connection.execute(
-                            knowledges.update()
-                            .where(knowledges.c.id == row["id"])
-                            .values(
-                                source=config.source,
-                                index_strategy=config.index_strategy,
-                            )
-                        )
+                        owner_updates.append({
+                            "backfill_id": row["id"],
+                            "backfill_source": config.source,
+                            "backfill_strategy": config.index_strategy,
+                        })
                     values = {
                         spec.column: getattr(config, spec.column)
                         for spec in fields_for(scope)
                         if not spec.owner
                     }
-                    connection.execute(
-                        config_table.insert().values(
-                            **{key: row["id"]},
-                            **values,
-                            extras=config.extras,
-                        )
-                    )
+                    inserts.append({key: row["id"], **values, "extras": config.extras})
                     expected[row["id"]] = config
                 except ConfigurationError as exc:
                     raise ConfigurationError(exc.code, f"{name}/{row['id']}/{exc.field}") from None
+            # Batch each page's writes to avoid a network round trip for every row.
+            # The same transaction and the complete page readback still guard all changes.
+            if owner_updates:
+                connection.execute(
+                    knowledges.update()
+                    .where(knowledges.c.id == sa.bindparam("backfill_id"))
+                    .values(
+                        source=sa.bindparam("backfill_source"),
+                        index_strategy=sa.bindparam("backfill_strategy"),
+                    ),
+                    owner_updates,
+                )
+            if inserts:
+                connection.execute(config_table.insert(), inserts)
             actual_rows = (
                 {
                     row[key]: row
@@ -1743,11 +1751,147 @@ def _validate_constraints(connection):
             )
 
 
+@dataclass
+class ReconciliationReport:
+    chunk_methods_backfilled: dict[str, int] = field(
+        default_factory=lambda: {"custom": 0, "parent_child": 0}
+    )
+    mixed_chunk_methods: list[dict[str, Any]] = field(default_factory=list)
+    folders_with_documents: list[dict[str, Any]] = field(default_factory=list)
+    repairs: list[dict[str, str]] = field(default_factory=list)
+    parent_child_qa_zeroed: int = 0
+
+
+def reconcile_null_chunk_methods(
+    connection: Connection, tables: dict[str, Table]
+) -> ReconciliationReport:
+    """Repair NULL presets after legacy backfill, without changing other saved fields."""
+    knowledges, documents = tables["knowledges"], tables["documents"]
+    configs = tables["knowledge_parser_configs"]
+    document_configs = tables["document_parser_configs"]
+    report = ReconciliationReport()
+    last_id = None
+    while True:
+        query = (
+            sa.select(knowledges.c.id, knowledges.c.type)
+            .join(configs, configs.c.knowledge_id == knowledges.c.id)
+            .where(configs.c.chunk_method.is_(None))
+            .order_by(knowledges.c.id)
+            .limit(BATCH_SIZE)
+        )
+        if last_id is not None:
+            query = query.where(knowledges.c.id > last_id)
+        owners = list(connection.execute(query).mappings())
+        if not owners:
+            break
+        ids = [row["id"] for row in owners]
+        categories = {
+            row.kb_id: row
+            for row in connection.execute(
+                sa.select(
+                    documents.c.kb_id,
+                    sa.func.count(documents.c.id).label("document_count"),
+                    sa.func.count(document_configs.c.document_id).label("configuration_count"),
+                    sa.func.count()
+                    .filter(document_configs.c.chunk_method == "parent_child")
+                    .label("parent_child"),
+                    sa.func.count()
+                    .filter(document_configs.c.chunk_method.in_(("default", "custom")))
+                    .label("ordinary"),
+                )
+                .select_from(
+                    documents.outerjoin(
+                        document_configs,
+                        document_configs.c.document_id == documents.c.id,
+                    )
+                )
+                .where(documents.c.kb_id.in_(ids))
+                .group_by(documents.c.kb_id)
+            )
+        }
+        saved = {
+            row["knowledge_id"]: dict(row)
+            for row in connection.execute(
+                sa.select(configs).where(configs.c.knowledge_id.in_(ids))
+            ).mappings()
+        }
+        expected = {}
+        for owner in owners:
+            owner_id = owner["id"]
+            stats = categories.get(owner_id)
+            if stats is None:
+                continue
+            if owner["type"] == "Folder":
+                report.folders_with_documents.append(
+                    {
+                        "knowledge_id": str(owner_id),
+                        "document_count": stats.document_count,
+                    }
+                )
+                continue
+            if owner["type"] not in {"General", "Web", "Third-party"}:
+                raise RuntimeError(f"Unsupported knowledge type for NULL chunk repair: {owner_id}")
+            if stats.configuration_count != stats.document_count:
+                raise RuntimeError(f"Document configuration missing for knowledge: {owner_id}")
+            if stats.parent_child + stats.ordinary != stats.document_count:
+                raise RuntimeError(f"Invalid document chunk method for knowledge: {owner_id}")
+            method = "parent_child" if stats.parent_child else "custom"
+            current = saved[owner_id]
+            updates = {"chunk_method": method}
+            if current["auto_questions"] is None or (
+                method == "parent_child" and current["auto_questions"] != 0
+            ):
+                updates["auto_questions"] = 0
+                parent_qa = method == "parent_child" and current["auto_questions"] not in (None, 0)
+                report.parent_child_qa_zeroed += int(parent_qa)
+                report.repairs.append(
+                    {
+                        "knowledge_id": str(owner_id),
+                        "field": "auto_questions",
+                        "reason": "parent_child_qa_zeroed" if parent_qa else "required_default",
+                    }
+                )
+            connection.execute(
+                configs.update().where(configs.c.knowledge_id == owner_id).values(**updates)
+            )
+            expected[owner_id] = {**current, **updates}
+            report.chunk_methods_backfilled[method] += 1
+            report.repairs.append(
+                {
+                    "knowledge_id": str(owner_id),
+                    "field": "chunk_method",
+                    "reason": "parent_child_documents"
+                    if stats.parent_child
+                    else "ordinary_documents",
+                }
+            )
+            if stats.parent_child and stats.ordinary:
+                report.mixed_chunk_methods.append(
+                    {
+                        "knowledge_id": str(owner_id),
+                        "parent_child_documents": stats.parent_child,
+                        "ordinary_documents": stats.ordinary,
+                    }
+                )
+        if expected:
+            actual = {
+                row["knowledge_id"]: dict(row)
+                for row in connection.execute(
+                    sa.select(configs).where(configs.c.knowledge_id.in_(list(expected)))
+                ).mappings()
+            }
+            if actual != expected:
+                raise RuntimeError("Stored configuration mismatch during NULL chunk repair")
+        last_id = owners[-1]["id"]
+    return report
+
+
 def _upgrade_parser_configuration(connection: Connection) -> None:
     try:
         tables = _tables()
         _expand(connection, tables)
         report = backfill(connection, tables)
+        reconciliation = reconcile_null_chunk_methods(connection, tables)
         _validate_constraints(connection)
     except ConfigurationError as exc:
         # Neither exception chaining nor bound SQL parameters may expose credentials.
@@ -1759,7 +1903,10 @@ def _upgrade_parser_configuration(connection: Connection) -> None:
         ) from None
     logger.info(
         "Knowledge redesign validated; commit is pending: %s",
-        json.dumps(report.as_dict(), ensure_ascii=False),
+        json.dumps(
+            {"backfill": report.as_dict(), "chunk_methods": asdict(reconciliation)},
+            ensure_ascii=False,
+        ),
     )
 
 
@@ -1777,7 +1924,34 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    raise RuntimeError(
-        "Knowledge redesign preserves configuration data. "
-        "Roll back the application, retaining these tables and the Alembic revision."
-    )
+    """Discard derived configuration tables; retain the original legacy JSON.
+
+    Re-upgrade reconstructs settings from parser_config. New-only settings are
+    intentionally discarded; this reset is for the agreed development/test rollout.
+    """
+    if op.get_context().as_sql:
+        raise RuntimeError("Knowledge redesign downgrade requires an online connection, not --sql")
+    connection = op.get_bind()
+    if connection.dialect.name != "postgresql" or not connection.in_transaction():
+        raise RuntimeError(
+            "Knowledge redesign downgrade requires an Alembic PostgreSQL transaction"
+        )
+    try:
+        if connection.exec_driver_sql("SELECT current_schema()").scalar_one() != "public":
+            raise RuntimeError("Knowledge redesign downgrade requires the public schema")
+        connection.exec_driver_sql(
+            "LOCK TABLE knowledges, documents, knowledge_parser_configs, document_parser_configs "
+            "IN ACCESS EXCLUSIVE MODE"
+        )
+        op.drop_table("document_parser_configs", schema="public")
+        op.drop_table("knowledge_parser_configs", schema="public")
+        for name in ("ck_knowledges_source_type", "ck_knowledges_index_strategy"):
+            op.drop_constraint(name, "knowledges", type_="check", schema="public")
+        op.drop_column("knowledges", "index_strategy", schema="public")
+        op.drop_column("knowledges", "source", schema="public")
+    except sa.exc.SQLAlchemyError as exc:
+        raise RuntimeError(
+            f"Knowledge redesign downgrade failed ({type(exc).__name__}); "
+            "transaction must roll back"
+        ) from None
+    logger.info("Knowledge configuration structures removed; commit is pending")
