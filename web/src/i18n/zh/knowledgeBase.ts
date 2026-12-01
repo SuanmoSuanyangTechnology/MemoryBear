@@ -126,6 +126,8 @@ export const knowledgeBase = {
         // 模型字段
         llmModel: '大语言模型',
         llmModelDesc: '用于知识库问答、摘要和内容理解。',
+        rerankerModel: 'Rerank 重排模型',
+        rerankerModelDesc: '用于对召回结果重新排序，提升检家结果的相关性。',
         embeddingModel: 'Embedding 嵌入模型',
         embeddingModelDesc: '用于将文档内容向量化并建立检索索引。',
         visionModel: '视觉模型',

@@ -42,5 +42,6 @@ export interface CreateKbFormValues {
   source?: V1Source;
   embedding_id?: string | null;
   llm_id?: string | null;
+  reranker_id?: string | null;
   processing_configuration?: V1ProcessingConfiguration;
 }
