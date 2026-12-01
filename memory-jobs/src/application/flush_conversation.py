@@ -349,6 +349,16 @@ class FlushConversationsUseCase:
         if not group:
             return 0
         if not any(row["role"] == "user" and row["should_memorize"] for row in group):
+            # The outer scan saw a target row, but the re-read does not (a
+            # concurrent rewrite/delete). Advance the cursor like the outer
+            # assistant-only branch does, so this seq cannot pin the sweep.
+            self._store.advance_write_cursor(conversation_id, target_seq)
+            logger.info(
+                "flush sweep: group lost its target row on re-read; cursor "
+                "advanced conversation=%s seq=%s",
+                conversation_id,
+                target_seq,
+            )
             return 0
 
         # Claim first: the cursor is what keeps a concurrent sweep or a late

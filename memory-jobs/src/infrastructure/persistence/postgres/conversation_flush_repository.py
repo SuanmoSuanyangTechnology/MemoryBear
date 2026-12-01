@@ -196,8 +196,12 @@ class ConversationFlushRepository:
             .execution_options(synchronize_session=False)
         )
         with self._sessions() as session:
-            claimed = session.execute(statement).first() is not None
-            session.commit()
+            try:
+                claimed = session.execute(statement).first() is not None
+                session.commit()
+            except BaseException:
+                session.rollback()
+                raise
         return claimed
 
     def cursor_complete(self, conversation_id: str) -> bool:
