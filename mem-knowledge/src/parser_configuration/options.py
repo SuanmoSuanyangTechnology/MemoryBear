@@ -62,7 +62,7 @@ CONSTRAINTS = [
 
 
 def configuration_options(workspace: Any) -> dict[str, Any]:
-    response_defaults = {"chunk_token_num": 512, "chunk_overlap": 80, "layout_recognize": "mineru"}
+    response_defaults = {"layout_recognize": "mineru"}
     knowledge = new_configuration(Scope.KNOWLEDGE).model_copy(update=response_defaults)
     document = new_configuration(Scope.DOCUMENT).model_copy(update=response_defaults)
     fields = []
