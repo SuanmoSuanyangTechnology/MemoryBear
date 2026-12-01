@@ -313,6 +313,7 @@ def _tree_page_node(row, folder_id):
         "node_kind": "page",
         "parent_id": folder_id,
         "title": row.title,
+        "summary": row.summary,
         "page_type": row.page_type,
         "version": row.version,
         "status": row.status,
