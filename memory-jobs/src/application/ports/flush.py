@@ -87,11 +87,13 @@ class FlushStore(Protocol):
 
 
 class GraphWriteRejected(Exception):
-    """The admission gate refused the unit (queue full or per-user QPS).
+    """The admission layer could not queue the unit now.
 
-    A rejection is an expected outcome under load, not a failure: the caller
-    stops the conversation and leaves it armed so the next sweep retries the
-    groups that were not reached yet.
+    Covers both the gate refusing it (queue full or per-user QPS) and the
+    coordination store being temporarily unreachable. Either way it is an
+    expected outcome under load, not a failure: the caller stops the
+    conversation and leaves it armed so the next sweep retries the groups that
+    were not reached.
     """
 
 

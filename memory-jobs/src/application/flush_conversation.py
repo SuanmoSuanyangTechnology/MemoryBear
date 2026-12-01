@@ -73,6 +73,9 @@ class FlushSweepReport:
     skipped_active: int = 0
     skipped_no_release: int = 0
     skipped_non_user: int = 0
+    #: Activity-marker checks that raised; kept apart from ``skipped_active`` so
+    #: a Redis outage is visible instead of looking like busy conversations.
+    check_failed: int = 0
     #: Conversations that cannot make progress (no end user, no workspace
     #: config) and stay armed for a later sweep. Kept apart from ``conversations``
     #: so a permanently unroutable row is visible instead of counted as done.
@@ -133,6 +136,7 @@ class FlushConversationsUseCase:
         dispatched = 0
         skipped_active = 0
         skipped_non_user = 0
+        check_failed = 0
         abandoned = 0
         rejected = 0
         failed = 0
@@ -145,7 +149,9 @@ class FlushConversationsUseCase:
                     conversation_id,
                     exc_info=True,
                 )
-                skipped_active += 1
+                # API parity: an unreadable marker means "assume active" and
+                # skip; counted apart so an outage is not mistaken for load.
+                check_failed += 1
                 continue
             if active:
                 skipped_active += 1
@@ -176,6 +182,7 @@ class FlushConversationsUseCase:
             skipped_active=skipped_active,
             skipped_no_release=skipped_no_release,
             skipped_non_user=skipped_non_user,
+            check_failed=check_failed,
             abandoned=abandoned,
             rejected=rejected,
             failed=failed,
@@ -184,13 +191,14 @@ class FlushConversationsUseCase:
         logger.info(
             "flush sweep completed candidates=%s conversations=%s dispatched=%s "
             "skipped_active=%s skipped_no_release=%s skipped_non_user=%s "
-            "abandoned=%s rejected=%s failed=%s elapsed=%.3fs",
+            "check_failed=%s abandoned=%s rejected=%s failed=%s elapsed=%.3fs",
             report.candidates,
             report.conversations,
             report.dispatched,
             report.skipped_active,
             report.skipped_no_release,
             report.skipped_non_user,
+            report.check_failed,
             report.abandoned,
             report.rejected,
             report.failed,
@@ -344,54 +352,72 @@ class FlushConversationsUseCase:
             )
             return 0
 
-        window_before = self._store.context_before(
-            conversation_id, target_seq, WINDOW_SIZE
-        )
-        window_after = self._store.context_after(
-            conversation_id, target_seq, WINDOW_SIZE
-        )
-
-        dispatched = 0
-        first_user_row = True
-        for row_index, row in enumerate(group):
-            if row["role"] != "user" or not row["should_memorize"]:
-                continue
-
-            payload = dict(row)
-            if first_user_row:
-                first_user_row = False
-            else:
-                # Collided seq: give every extra user row its own dialogue node
-                # instead of letting the canonical id overwrite the first one.
-                payload["_dialogue_suffix"] = (
-                    "m" + str(payload["memory_message_id"]).replace("-", "")[:16]
-                )
-
-            params: dict[str, Any] = {
-                "end_user_id": end_user_id,
-                "target_message": payload,
-                "context_before": [*window_before, *group[:row_index]],
-                "context_after": list(window_after),
-                "config_id": config_id,
-                "workspace_id": workspace_id,
-                "conversation_id": conversation_id,
-                "message_seq": target_seq,
-                "language": DEFAULT_LANGUAGE,
-                "dispatch_at": datetime.now(UTC).isoformat(),
-                "skip_cursor_advance": False,
-                # The API's ``push_write_task`` let the row's own source win
-                # over the caller's default, so a workflow row stays workflow.
-                "source": str(payload.get("source") or SOURCE_AGENT),
-            }
-            self._submitter.submit(
-                API_WRITE_TASK,
-                user_id=end_user_id,
-                params=params,
-                queue=API_WRITE_QUEUE,
-                priority=self._priority,
-                qps=qps,
+        try:
+            window_before = self._store.context_before(
+                conversation_id, target_seq, WINDOW_SIZE
             )
-            dispatched += 1
+            window_after = self._store.context_after(
+                conversation_id, target_seq, WINDOW_SIZE
+            )
+
+            dispatched = 0
+            first_user_row = True
+            for row_index, row in enumerate(group):
+                if row["role"] != "user" or not row["should_memorize"]:
+                    continue
+
+                payload = dict(row)
+                if first_user_row:
+                    first_user_row = False
+                else:
+                    # Collided seq: give every extra user row its own dialogue
+                    # node instead of letting the canonical id overwrite the
+                    # first one.
+                    payload["_dialogue_suffix"] = (
+                        "m" + str(payload["memory_message_id"]).replace("-", "")[:16]
+                    )
+
+                params: dict[str, Any] = {
+                    "end_user_id": end_user_id,
+                    "target_message": payload,
+                    "context_before": [*window_before, *group[:row_index]],
+                    "context_after": list(window_after),
+                    "config_id": config_id,
+                    "workspace_id": workspace_id,
+                    "conversation_id": conversation_id,
+                    "message_seq": target_seq,
+                    "language": DEFAULT_LANGUAGE,
+                    "dispatch_at": datetime.now(UTC).isoformat(),
+                    "skip_cursor_advance": False,
+                    # The API's ``push_write_task`` let the row's own source win
+                    # over the caller's default, so a workflow row stays workflow.
+                    "source": str(payload.get("source") or SOURCE_AGENT),
+                }
+                self._submitter.submit(
+                    API_WRITE_TASK,
+                    user_id=end_user_id,
+                    params=params,
+                    queue=API_WRITE_QUEUE,
+                    priority=self._priority,
+                    qps=qps,
+                )
+                dispatched += 1
+        except GraphWriteRejected:
+            # Expected gate: the caller stops the conversation and keeps the
+            # marker armed for the next sweep.
+            raise
+        except Exception:
+            # The cursor was already claimed, so a later sweep will not reach
+            # this seq. Log it explicitly: this is the API's own loss window,
+            # surfaced so an operator can replay the message manually.
+            logger.error(
+                "flush sweep: cursor claimed but dispatch failed; seq will not "
+                "be retried conversation=%s seq=%s",
+                conversation_id,
+                target_seq,
+                exc_info=True,
+            )
+            raise
         return dispatched
 
     # ── pending marker ───────────────────────────────────────────────────

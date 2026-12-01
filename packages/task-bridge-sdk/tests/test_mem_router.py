@@ -35,9 +35,20 @@ def test_redis_bucket_steps_are_still_ascending() -> None:
     assert list(PRIORITY_STEPS) == sorted(PRIORITY_STEPS)
 
 
+def test_flush_sweep_owns_a_dedicated_queue() -> None:
+    # The sweep only enumerates and admits other units, so it must not share
+    # the work queue it feeds.
+    assert (
+        TASK_ROUTES[TaskName.FLUSH_CONVERSATION.value]
+        == QueueName.MEMORY_SWEEP.value
+    )
+
+
 def test_wire_literals_are_pinned() -> None:
     # A rename on one side alone leaves submissions unread; pin the literals so
     # changing them has to be deliberate in the worker's registry and manifests.
     assert TaskName.PROFILE_CACHE_GENERATE == "memory_jobs.profile_cache.generate"
     assert TaskName.PROFILE_CACHE_SCAN == "memory_jobs.profile_cache.scan"
+    assert TaskName.FLUSH_CONVERSATION == "memory_jobs.write.flush_conversation"
     assert QueueName.MEMORY_JOBS == "memory_jobs_tasks"
+    assert QueueName.MEMORY_SWEEP == "memory_sweep_tasks"
