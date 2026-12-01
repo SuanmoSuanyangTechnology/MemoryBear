@@ -80,6 +80,52 @@ async def get_folder_tree(
         return success(await service.folder_tree(db, principal, parent_id, keywords=keywords))
 
 
+@router.get("/selection", response_model=SuccessEnvelope[dict[str, Any]])
+async def list_knowledge_selection(
+    request: Request,
+    principal: Annotated[Principal, Depends(get_principal)],
+    runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
+    parent_id: UUID | None = None,
+    page: Annotated[int, Query(gt=0)] = 1,
+    pagesize: Annotated[int, Query(gt=0, le=100)] = 20,
+    orderby: str | None = None,
+    desc: bool = False,
+    keywords: str | None = None,
+    kb_ids: str | None = None,
+    status: Annotated[
+        int | None,
+        Query(ge=0, le=1, description="0: disabled, 1: enabled"),
+        WrapValidator(localized_query_validation),
+    ] = None,
+) -> dict[str, Any]:
+    """List association choices and restore saved IDs with legacy query semantics."""
+    if not is_manager_request(request):
+        raise KnowledgeError.from_code("KB_ROUTE_NOT_FOUND", status_code=404)
+    async with runtime.database.async_session() as db:
+        total, items = await shared.list_knowledges(
+            db,
+            principal,
+            parent_id=parent_id,
+            page=page,
+            pagesize=pagesize,
+            orderby=orderby,
+            desc=desc,
+            keywords=keywords,
+            kb_ids=kb_ids,
+            status=status,
+            project=service.selection_to_data,
+        )
+    return success({
+        "items": items,
+        "page": {
+            "page": page,
+            "pagesize": pagesize,
+            "total": total,
+            "hasnext": page * pagesize < total,
+        },
+    })
+
+
 @router.get("", response_model=SuccessEnvelope[dict[str, Any]])
 async def list_knowledges(
     request: Request,

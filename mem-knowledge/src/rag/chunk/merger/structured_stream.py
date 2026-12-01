@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 
 from ..context import ParsedBlock, ParsedBlockType
+from ..delimiters import compile_delimiters, segment_end
 
 PROTECTED_DELIMITER_TYPES = {
     ParsedBlockType.IMAGE,
@@ -64,28 +65,21 @@ def rebuild_structured_stream(blocks: list[ParsedBlock]) -> StructuredStream:
 def split_structured_stream(
     stream: StructuredStream, delimiter: str | None
 ) -> list[StructuredStream]:
-    if not delimiter:
+    pattern = compile_delimiters(delimiter)
+    if pattern is None:
         return [stream]
 
     ranges: list[tuple[int, int]] = []
     segment_start = 0
-    search_start = 0
-    delimiter_length = len(delimiter)
 
-    while True:
-        delimiter_start = stream.text.find(delimiter, search_start)
-        if delimiter_start < 0:
-            break
-
-        delimiter_end = delimiter_start + delimiter_length
-        search_start = delimiter_end
-        if _intersects_protected_span(stream.spans, delimiter_start, delimiter_end):
+    for match in pattern.finditer(stream.text):
+        if _intersects_protected_span(stream.spans, match.start(), match.end()):
             continue
 
-        segment_end = delimiter_end if delimiter in {"。", "；"} else delimiter_start
-        if segment_start != segment_end:
-            ranges.append((segment_start, segment_end))
-        segment_start = delimiter_end
+        end = segment_end(match)
+        if segment_start != end:
+            ranges.append((segment_start, end))
+        segment_start = match.end()
 
     if segment_start != len(stream.text):
         ranges.append((segment_start, len(stream.text)))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -346,10 +347,12 @@ async def _build_folder_trees(
     items: list[Knowledge],
     workspace_id: uuid.UUID,
     status: int | None = None,
+    *,
+    project: Callable[[AsyncSession, Knowledge], Awaitable[dict[str, Any]]] = knowledge_to_data,
 ) -> list[dict[str, Any]]:
     folder_ids = [item.id for item in items if item.type == KnowledgeType.FOLDER]
     if not folder_ids:
-        return [await knowledge_to_data(db, item) for item in items]
+        return [await project(db, item) for item in items]
 
     children_by_parent: dict[uuid.UUID, list[Knowledge]] = {}
     pending_parent_ids = list(folder_ids)
@@ -417,7 +420,7 @@ async def _build_folder_trees(
         item: Knowledge,
         ancestors: set[uuid.UUID],
     ) -> dict[str, Any]:
-        data = await knowledge_to_data(db, item)
+        data = await project(db, item)
         if item.id in folder_counts:
             data["doc_num"] = folder_counts[item.id]
         if item.type == KnowledgeType.FOLDER:
@@ -444,6 +447,7 @@ async def list_knowledges(
     keywords: str | None,
     kb_ids: str | None,
     status: int | None = None,
+    project: Callable[[AsyncSession, Knowledge], Awaitable[dict[str, Any]]] = knowledge_to_data,
 ) -> tuple[int, list[dict[str, Any]]]:
     filters = build_knowledge_list_filters(
         principal,
@@ -460,7 +464,9 @@ async def list_knowledges(
         orderby,
         desc,
     )
-    return total, await _build_folder_trees(db, items, principal.workspace_id, status=status)
+    return total, await _build_folder_trees(
+        db, items, principal.workspace_id, status=status, project=project,
+    )
 
 
 async def get_knowledge(
