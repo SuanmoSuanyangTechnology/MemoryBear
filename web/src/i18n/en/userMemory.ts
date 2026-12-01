@@ -327,6 +327,9 @@ export const userMemory = {
       normal: 'Normal',
       userTag: 'User Tag',
       noTags: 'No tags',
+      privacyMode: 'Privacy Mode',
+      privacyModeTitle: 'Privacy mode is enabled for this user',
+      privacyModeDesc: 'Memories are hidden and cannot be viewed for now',
 
       memoryActivity: 'Memory Activity',
       memoryActivitySubtitle: 'Memory read, write, and engine processing records',
