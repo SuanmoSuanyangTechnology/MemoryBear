@@ -25,7 +25,7 @@ from src.repositories.search import MemorySearchRepository
 from src.runtime import ProfileRuntime
 from src.schemas.profile import MemoryInsight, UserSummary
 from src.services._helpers import (
-    count_profile_cards,
+    count_profiles_cards,
     count_timeline_records,
     safe_count,
     short_term_count,
@@ -64,6 +64,7 @@ class ProfileQueryService:
         self.memory_graph = MemoryGraphRepository(runtime.neo4j)
         self.memory_search = MemorySearchRepository(runtime.elasticsearch)
         self.user_profile_graph = UserProfileRepository(runtime.neo4j)
+        self.memory_enterprise = runtime.memory_enterprise
 
     async def memory_insight(self, end_user_id: str, workspace_id: UUID) -> MemoryInsight:
         """读缓存的记忆洞察；用户维度的问题一律走空态（文档 3.4 的 B 类响应）。"""
@@ -137,9 +138,7 @@ class ProfileQueryService:
                 if isinstance(result, BaseException):
                     raise result
             profiles, graph_rows = explicit_sources
-            permanent_count = sum(
-                count_profile_cards(metadata, names) for _, metadata, names in profiles
-            )
+            permanent_count = await count_profiles_cards(profiles, self.memory_enterprise)
             timeline_count = sum(count_timeline_records(row) for row in graph_rows)
             semantic_count = sum(row["semantic_count"] for row in graph_rows)
             explicit_count = permanent_count + timeline_count + semantic_count

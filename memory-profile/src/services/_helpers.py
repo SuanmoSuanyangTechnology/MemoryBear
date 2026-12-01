@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from src.repositories.graph import MemoryGraphRepository
 from src.repositories.search import MemorySearchRepository
+
+if TYPE_CHECKING:
+    from src.infrastructure.memory_enterprise import MemoryEnterpriseManager
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +99,60 @@ def count_profile_cards(metadata: Any, scene_names: dict[str, str]) -> int:
             if entry and entry[0] and not entry[1]:
                 keys.add(("domain", name, entry[0]))
     return len(keys)
+
+
+def _sanitize_scene_names(raw_names: dict[str, str]) -> dict[str, str]:
+    """Keep only non-empty, non-UUID scene names (matching legacy query semantics)."""
+
+    cleaned: dict[str, str] = {}
+    for scene_id, name in raw_names.items():
+        if not isinstance(name, str) or not name.strip():
+            continue
+        try:
+            UUID(name)
+        except ValueError:
+            cleaned[str(scene_id)] = name
+    return cleaned
+
+
+async def count_profiles_cards(
+    profile_rows: list[tuple[str, Any, UUID | None]],
+    memory_enterprise: MemoryEnterpriseManager | None,
+) -> int:
+    """Count profile cards across users, resolving tenant scene names via memory-enterprise."""
+
+    if not profile_rows:
+        return 0
+
+    scene_ids_by_tenant: dict[UUID, list[str]] = {}
+    for _, metadata, tenant_id in profile_rows:
+        if tenant_id is None or not isinstance(metadata, dict):
+            continue
+        domains = metadata.get("domain_specific_info")
+        if not isinstance(domains, dict):
+            continue
+        bucket = scene_ids_by_tenant.setdefault(tenant_id, [])
+        for key in domains:
+            try:
+                bucket.append(str(UUID(key)))
+            except (ValueError, TypeError, AttributeError):
+                continue
+
+    names_by_tenant: dict[UUID, dict[str, str]] = {}
+    if memory_enterprise is not None and memory_enterprise.enabled:
+        targets = [(tid, list(dict.fromkeys(ids))) for tid, ids in scene_ids_by_tenant.items() if ids]
+        if targets:
+            async def _lookup(tid: UUID, ids: list[str]) -> tuple[UUID, dict[str, str]]:
+                raw = await memory_enterprise.own_scene_names(tenant_id=tid, scene_ids=ids)
+                return tid, _sanitize_scene_names(raw)
+
+            resolved = await asyncio.gather(*(_lookup(tid, ids) for tid, ids in targets))
+            names_by_tenant = dict(resolved)
+
+    return sum(
+        count_profile_cards(metadata, names_by_tenant.get(tenant_id, {}) if tenant_id else {})
+        for _, metadata, tenant_id in profile_rows
+    )
 
 
 def _valid_date(value: Any) -> bool:
