@@ -293,8 +293,50 @@ async def _publish_one(
             type(exc).__name__,
             str(exc)[:300],
         )
-        # The record never became completed, so the stored bytes are unreachable;
-        # drop them instead of leaving an orphan object behind.
+        # The status write may have landed even though the answer was lost (timeout
+        # after commit). Deleting the bytes then would leave a completed record
+        # pointing at nothing, so the current status decides what happens next.
+        try:
+            current = await file_client.get_metadata(
+                tenant_id=tenant_uuid,
+                workspace_id=workspace_uuid,
+                actor_id=principal.end_user_id,
+                file_id=pending.file_id,
+            )
+        except Exception as probe_exc:  # noqa: BLE001 - unknown state is not "deleted"
+            logger.warning(
+                "sandbox_publish_status_unknown name=%s error=%s detail=%s",
+                art.name,
+                type(probe_exc).__name__,
+                str(probe_exc)[:300],
+            )
+            # Keep the bytes: an unreferenced object is recoverable, a completed
+            # record with missing bytes is not.
+            return PublishFailure(art.name, describe_error(exc), "完成登记")
+        if current.status == "completed":
+            logger.warning(
+                "sandbox_publish_completed_despite_error name=%s", art.name
+            )
+            return PublishedFile(
+                file_id=str(file_id),
+                name=art.name,
+                size=written,
+                content_type=content_type,
+                url=build_permanent_file_url(file_id),
+            )
+        try:
+            await file_client.fail(
+                tenant_id=tenant_uuid,
+                workspace_id=workspace_uuid,
+                actor_id=principal.end_user_id,
+                file_id=pending.file_id,
+            )
+        except Exception as fail_exc:  # noqa: BLE001 - the artifact already failed
+            logger.warning(
+                "sandbox_publish_status_failed name=%s error=%s",
+                art.name,
+                type(fail_exc).__name__,
+            )
         await _discard(storage_service, pending.file_key)
         return PublishFailure(art.name, describe_error(exc), "完成登记")
 

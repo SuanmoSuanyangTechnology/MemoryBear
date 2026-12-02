@@ -196,10 +196,10 @@ class TerminalTool(BuiltinTool):
         }
         if result.stdout_truncated or result.stderr_truncated:
             data["truncated"] = True
-        if result.exit_code == 127:
-            # The sandbox image is a fixed template, so an uninstalled command is a hard
-            # stop for the whole `&&` chain. Name the cause instead of leaving the model
-            # to guess from a bare "exit code 127".
+        # 127 is bash's "command not found" convention, but a program may also exit 127
+        # on its own; require bash's own diagnostic on stderr before claiming the
+        # command is missing, otherwise the real error would be overwritten.
+        if result.exit_code == 127 and "command not found" in stderr.lower():
             data["error"] = (
                 "命令不存在（exit 127）：沙箱镜像里没有这个命令。"
                 "先用 `command -v <命令>` 确认，或改用 python / coreutils 完成同样的事"
