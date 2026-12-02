@@ -407,6 +407,7 @@ class MemoryReadHandler:
         body: ReadStreamBody,
         *,
         language: str,
+        timezone: str | None = None,
     ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
         """Yield ``(event_name, data)`` for the streaming read face.
 
@@ -423,6 +424,7 @@ class MemoryReadHandler:
                 # Host parity: the validation page keys its Redis history (and
                 # echoes session_id) with the dashless ``uuid.hex`` spelling.
                 session_id=body.session_id.hex,
+                timezone=timezone,
             )
         except ValueError as error:
             logger.warning("memory read stream rejected: %s", error)
@@ -484,10 +486,11 @@ class MemoryReadHandler:
     ) -> StreamingResponse:
         module = self.module(request)
         language = get_request_language(request)
+        timezone = request.headers.get("X-Timezone")
 
         async def stream() -> AsyncIterator[str]:
             async for name, data in self.stream_frames(
-                module, context, body, language=language
+                module, context, body, language=language, timezone=timezone
             ):
                 if name == HEARTBEAT_EVENT:
                     yield ": heartbeat\n\n"

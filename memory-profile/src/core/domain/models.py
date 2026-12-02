@@ -449,6 +449,9 @@ class StreamReadCommand:
     search_switch: SearchStrategy
     end_user_id: str
     session_id: str
+    #: IANA timezone of the caller (``X-Timezone``); used to show local time
+    #: in the final answer prompt. ``None`` keeps UTC-only context.
+    timezone: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

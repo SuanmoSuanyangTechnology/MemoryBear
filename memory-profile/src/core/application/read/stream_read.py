@@ -321,6 +321,7 @@ class StreamRead:
                     query=command.message,
                     result=result,
                     history=history,
+                    timezone=command.timezone,
                 )
             )
             async for heartbeat in _stream_heartbeats(running_task):

@@ -346,6 +346,7 @@ class AnswerGenerator(Protocol):
         query: str,
         result: ReadResult,
         history: Sequence[Mapping[str, str]] = (),
+        timezone: str | None = None,
     ) -> str: ...
 
     async def community_answer(

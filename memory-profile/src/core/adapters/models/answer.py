@@ -3,12 +3,13 @@
 Two answer paths are ported from the host, because the rendered answer is part
 of the wire contract of both read faces:
 
-* :meth:`ModelAnswerGenerator.summarize` — the management/streaming face. Only
-  the current UTC time is injected into the system prompt; session history is
-  replayed as real ``user`` / ``assistant`` messages, and the final user message
-  carries the retrieval context plus the current query. On *any* generation
-  failure it returns the host's exact fallback ``"信息不足，无法回答。"`` instead
-  of failing the stream.
+* :meth:`ModelAnswerGenerator.summarize` — the management/streaming face. The
+  system prompt is static; the current UTC time (and the caller's local time
+  when a valid ``X-Timezone`` was sent) is injected as context into the final
+  user message, after which session history is replayed as real ``user`` /
+  ``assistant`` messages and the retrieval context plus query follow. On *any*
+  generation failure it returns the host's exact fallback
+  ``"信息不足，无法回答。"`` instead of failing the stream.
 * :meth:`ModelAnswerGenerator.community_answer` — the community face. The system
   message is the host's verbatim constraint text, the evidence block is the
   ``title`` (or node id) plus content without citation numbering, and errors
@@ -23,11 +24,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from src.common.datetime_utils import to_iso_z, utcnow
+from src.common.datetime_utils import resolve_iana_timezone, to_iso_z, utcnow
 from src.core.adapters.models.model_gateway import build_model_gateway
 from src.core.adapters.models.prompts import build_prompt_renderer
 from src.core.domain.models import ReadContext, ReadResult
@@ -73,10 +75,39 @@ def _history_messages(
     return messages
 
 
-def _current_user_message(*, query: str, retrieve_info: str) -> str:
-    """The final user turn: retrieval context first, then the live question."""
+def _current_user_message(
+    *, query: str, retrieve_info: str, time_context: str
+) -> str:
+    """The final user turn: time context, retrieval context, live question."""
 
-    return f"# 检索信息\n{retrieve_info}\n\n# 用户问题\n{query}"
+    return (
+        f"# 时间\n{time_context}\n\n"
+        f"# 检索信息\n{retrieve_info}\n\n"
+        f"# 用户问题\n{query}"
+    )
+
+
+def _time_context(now: datetime, timezone: str | None) -> str:
+    """Time context injected into the final user message.
+
+    ``timezone`` comes from the untrusted ``X-Timezone`` header, so it is only
+    echoed after ``ZoneInfo`` accepts it as a real IANA zone; an absent or
+    invalid value keeps the UTC-only context.
+    """
+
+    lines = [f"- 当前时间（UTC）：{to_iso_z(now) or ''}"]
+    if not timezone:
+        return "\n".join(lines)
+    try:
+        zone, timezone_name = resolve_iana_timezone(timezone)
+    except ValueError:
+        logger.warning(
+            "Ignoring invalid X-Timezone for answer prompt: %s", timezone[:64]
+        )
+        return "\n".join(lines)
+    local_now = now.astimezone(zone).isoformat(timespec="seconds")
+    lines.append(f"- 用户时区：{timezone_name}（当地时间：{local_now}）")
+    return "\n".join(lines)
 
 
 class ModelAnswerGenerator(AnswerGenerator):
@@ -93,16 +124,15 @@ class ModelAnswerGenerator(AnswerGenerator):
         query: str,
         result: ReadResult,
         history: Sequence[Mapping[str, str]] = (),
+        timezone: str | None = None,
     ) -> str:
         """Answer one read from its retrieval context (host streaming face)."""
 
         # Resolution errors are configuration errors, not generation failures.
         client = await self._models.chat(ctx)
         try:
-            system_prompt = self._prompts.render(
-                _SUMMARY_PROMPT,
-                datetime=to_iso_z(utcnow()),
-            )
+            now = utcnow()
+            system_prompt = self._prompts.render(_SUMMARY_PROMPT)
             messages: list[SystemMessage | HumanMessage | AIMessage] = [
                 SystemMessage(content=system_prompt)
             ]
@@ -110,7 +140,9 @@ class ModelAnswerGenerator(AnswerGenerator):
             messages.append(
                 HumanMessage(
                     content=_current_user_message(
-                        query=query, retrieve_info=result.content
+                        query=query,
+                        retrieve_info=result.content,
+                        time_context=_time_context(now, timezone),
                     )
                 )
             )
