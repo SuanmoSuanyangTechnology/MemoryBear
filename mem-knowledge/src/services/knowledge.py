@@ -25,9 +25,11 @@ from ..models.owned import Knowledge, KnowledgeType, PermissionType
 from ..models.references import ModelBase, ModelConfig, ModelProvider, ModelType, User
 from ..parser_configuration import KnowledgeConfiguration, to_legacy, to_runtime
 from ..parser_configuration.api import patch_configuration
+from ..parser_configuration.conversion import get_path
 from ..parser_configuration.legacy import update_knowledge_configuration
 from ..rag.knowledge_graph.config import GraphPipeline
 from ..repositories import knowledge as knowledge_repository
+from ..repositories.document import has_documents_by_kb_id_async
 from ..repositories.knowledge_share import (
     get_knowledgeshare_by_id_async,
     get_knowledgeshare_by_target_kb_id_in_source_workspace_async,
@@ -737,7 +739,7 @@ async def prepare_knowledge_update(
     except KnowledgeError as exc:
         # An old model or Wiki rejection still takes precedence over a write error.
         write_input_error = exc
-    return KnowledgeUpdatePlan(
+    plan = KnowledgeUpdatePlan(
         knowledge_id=knowledge.id,
         update_fields=update_dict,
         delete_vector_index=bool(
@@ -750,6 +752,29 @@ async def prepare_knowledge_update(
         ),
         processing_configuration=processing_configuration,
     )
+    if write_input_error is None and not knowledge.is_folder and (
+        plan.parser_config_update is not None
+        or get_path(processing_configuration or {}, "defaults.chunking.method", None) is not None
+    ):
+        # Keep the check and the knowledge update in the same locked transaction.
+        knowledge = await knowledge_repository.get_knowledge_by_id_in_workspace_async(
+            db, knowledge.id, knowledge.workspace_id, for_update=True,
+        )
+        if knowledge is None:
+            raise _not_found()
+        locked_config = knowledge_configuration(knowledge)
+        if locked_config != current_config:
+            next_config = update_knowledge_configuration(
+                locked_config, update_data.model_dump(exclude_unset=True),
+            )
+            if processing_configuration is not None:
+                next_config = patch_configuration(next_config, processing_configuration)
+        if (
+            next_config.chunk_method != locked_config.chunk_method
+            and await has_documents_by_kb_id_async(db, knowledge.id)
+        ):
+            raise KnowledgeError.from_code("KB_DOCUMENT_CHUNK_MODE_CHANGE_FORBIDDEN")
+    return plan
 
 
 async def apply_knowledge_update(
