@@ -11,10 +11,10 @@ from src.application.gds_topology import (
     GdsTopologyScanReport,
     ScanGdsTopologyUseCase,
 )
-from src.application.ports.jobs import JobSpec, ResourceClass
+from src.application.ports.jobs import JobHandler, JobSpec, ResourceClass
 
 
-class ScanGdsTopologyJob:
+class ScanGdsTopologyJob(JobHandler):
     spec = JobSpec(resource_class=ResourceClass.DEFAULT, acks_late=False)
 
     def __init__(self, use_case: ScanGdsTopologyUseCase) -> None:
@@ -24,7 +24,7 @@ class ScanGdsTopologyJob:
         return self._use_case.execute()
 
 
-class ComputeGdsTopologyJob:
+class ComputeGdsTopologyJob(JobHandler):
     spec = JobSpec(resource_class=ResourceClass.BULK, acks_late=False)
 
     def __init__(self, use_case: ComputeGdsTopologyUseCase) -> None:

@@ -7,6 +7,11 @@ import logging
 from redis import ConnectionPool, Redis
 from task_bridge.redis_fair_lock import UNLOCK_SCRIPT, RedisFairLock
 
+from src.application.ports.gds_topology import (
+    GdsCoordination,
+    GdsCoordinationProvider,
+    GdsWriteLock,
+)
 from src.infrastructure.redis import RedisManager
 
 logger = logging.getLogger(__name__)
@@ -36,7 +41,11 @@ class GdsRedisManager(RedisManager):
         )
 
 
-class RedisGdsCoordination:
+class RedisGdsWriteLock(RedisFairLock, GdsWriteLock):
+    """Use the shared fair lock for the GDS write-lock port."""
+
+
+class RedisGdsCoordination(GdsCoordination):
     def __init__(self, client: Redis) -> None:
         self._client = client
 
@@ -51,8 +60,8 @@ class RedisGdsCoordination:
     def release(self, end_user_id: str, token: str) -> None:
         self._client.eval(UNLOCK_SCRIPT, 1, _INFLIGHT_KEY.format(end_user_id=end_user_id), token)
 
-    def write_lock(self, end_user_id: str) -> RedisFairLock:
-        return RedisFairLock(
+    def write_lock(self, end_user_id: str) -> RedisGdsWriteLock:
+        return RedisGdsWriteLock(
             key=f"memory_write:{end_user_id}",
             redis_client=self._client,
             expire=600,
@@ -61,7 +70,7 @@ class RedisGdsCoordination:
         )
 
 
-class RedisGdsCoordinationProvider:
+class RedisGdsCoordinationProvider(GdsCoordinationProvider):
     def __init__(self, redis: RedisManager) -> None:
         self._redis = redis
 

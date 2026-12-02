@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from src.application.ports.gds_topology import MemoryValueEventWriter
 from src.models.end_user_model import EndUser
 from src.models.memory_engine_display_event_model import MemoryEngineDisplayEvent
 
@@ -26,7 +27,7 @@ def _as_count(value: Any) -> int:
         return 0
 
 
-class PostgresMemoryValueEventWriter:
+class PostgresMemoryValueEventWriter(MemoryValueEventWriter):
     def __init__(self, session_factory: Callable[[], Session]) -> None:
         self._session_factory = session_factory
 

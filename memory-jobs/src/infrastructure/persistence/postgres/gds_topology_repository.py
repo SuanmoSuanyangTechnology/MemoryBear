@@ -9,11 +9,12 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from src.application.ports.gds_topology import GdsCandidateReader
 from src.models.end_user_model import EndUser
 from src.models.workspace_model import Workspace
 
 
-class PostgresGdsCandidateReader:
+class PostgresGdsCandidateReader(GdsCandidateReader):
     def __init__(self, session_factory: Callable[[], Session]) -> None:
         self._session_factory = session_factory
 

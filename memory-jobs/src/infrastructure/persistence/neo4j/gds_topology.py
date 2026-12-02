@@ -8,6 +8,7 @@ from typing import Any
 
 from neo4j import Session
 
+from src.application.ports.gds_topology import GdsGraph, GdsGraphProvider
 from src.infrastructure.neo4j import Neo4jManager
 
 GDS_GRAPH_BUILD_WITH_AFFECTED_NODES = """
@@ -70,7 +71,7 @@ RETURN graphName
 """
 
 
-class Neo4jGdsGraph:
+class Neo4jGdsGraph(GdsGraph):
     def __init__(self, session: Session) -> None:
         self._session = session
 
@@ -90,7 +91,7 @@ class Neo4jGdsGraph:
         self._query(CLEAR_GRAPH, end_user_id)
 
 
-class Neo4jGdsGraphProvider:
+class Neo4jGdsGraphProvider(GdsGraphProvider):
     def __init__(self, neo4j: Neo4jManager) -> None:
         self._neo4j = neo4j
 
