@@ -135,8 +135,14 @@ class JsonTool(BuiltinTool):
                 raise ValueError(f"不支持的操作类型: {operation}")
             
             execution_time = time.time() - start_time
+            if result.get("success") is False:
+                return ToolResult.error_result(
+                    error=str(result.get("error") or "JSON 操作未生效"),
+                    error_code="JSON_OPERATION_FAILED",
+                    execution_time=execution_time,
+                )
             return ToolResult.success_result(
-                data=result["result_data"],
+                data=result.get("result_data"),
                 execution_time=execution_time
             )
             
@@ -648,8 +654,8 @@ class JsonTool(BuiltinTool):
         
         data = json.loads(input_data)
         
-        # 解析路径
-        path_parts = json_path.replace('$.', '').split('.')
+        # JSONPath 根节点选择器返回完整解析结果
+        path_parts = [] if json_path == '$' else json_path.replace('$.', '').split('.')
         
         try:
             # 导航到目标值
@@ -680,7 +686,7 @@ class JsonTool(BuiltinTool):
                 "operation": "parse",
                 "json_path": json_path,
                 "success": False,
-                "error": str(e),
+                "error": f"JSON 路径解析失败：{json_path}，原因：{e}",
                 "value": None,
                 "result_data": None
             }

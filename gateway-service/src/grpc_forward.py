@@ -16,14 +16,14 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 
 import grpc
 from fastapi import Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response
 from memorybear.application.v1 import chat_pb2, chat_pb2_grpc
 from memorybear_grpc.client import CLIENT_FRAMES, STREAM_CANCELLED, ChannelPool
 from memorybear_grpc.errors import http_status_for_grpc, parse_error_trailers
 from memorybear_grpc.metadata import traceparent_trace_id
 
 from .circuit import CircuitBreaker
-from .forward import TargetRoute
+from .forward import GuardedStreamingResponse, TargetRoute
 from .metrics import (
     gateway_circuit_breaker_state,
     gateway_forward_requests_total,
@@ -257,7 +257,7 @@ class GrpcForwarder:
     async def _stream_response(
         self, route: TargetRoute, call, first: chat_pb2.EventFrame
     ) -> Response:
-        if not await self._gate.acquire():
+        if not self._gate.acquire():
             call.cancel()
             return JSONResponse(status_code=503, content={"detail": "too many streams"})
         queue: asyncio.Queue = asyncio.Queue(maxsize=_QUEUE_MAXSIZE)
@@ -276,7 +276,7 @@ class GrpcForwarder:
                     await pump
                 call.cancel()
             finally:
-                await self._gate.release()
+                self._gate.release()
 
         async def body_iter() -> AsyncIterator[bytes]:
             try:
@@ -317,7 +317,7 @@ class GrpcForwarder:
             finally:
                 await shutdown()
 
-        return StreamingResponse(
+        return GuardedStreamingResponse(
             _SSEStream(body_iter(), shutdown),
             status_code=200,
             media_type="text/event-stream",

@@ -33,7 +33,7 @@ from ...services.file_storage_service import (
     upload_workspace_file,
 )
 from ...services.url_signer import generate_signed_url
-from ...storage import LocalStorage
+from ...storage import LocalStorage, MinIOStorage
 from ...storage.exceptions import StorageDeleteError, StorageDownloadError
 from ..deps import require_principal
 
@@ -409,7 +409,9 @@ async def get_internal_file_url(
         expires = settings.file_url_expires
 
     try:
-        if isinstance(storage_service.storage, LocalStorage):
+        # MinIO is intranet-only plain HTTP: external model providers cannot
+        # fetch a raw presigned URL, so hand out the streamed gateway URL.
+        if isinstance(storage_service.storage, (LocalStorage, MinIOStorage)):
             url = generate_signed_url(str(record.id), expires)
         else:
             url = await storage_service.get_file_url(

@@ -383,7 +383,9 @@ async def get_file_url(
                 msg="Permanent file URL generated successfully",
             )
 
-        if isinstance(storage, LocalStorage):
+        # MinIO is intranet-only plain HTTP: hand out a gateway URL the
+        # backend streams instead of an unreachable presigned direct link.
+        if isinstance(storage, (LocalStorage, MinIOStorage)):
             url = generate_signed_url(str(file_id), expires)
         else:
             url = await storage_service.get_file_url(
@@ -420,7 +422,9 @@ async def get_permanent_file_url(
     storage = storage_service.storage
 
     try:
-        if isinstance(storage, LocalStorage):
+        # Same as /url: MinIO permanent URLs are intranet-only, so use the
+        # gateway permanent route that streams the object through the backend.
+        if isinstance(storage, (LocalStorage, MinIOStorage)):
             url = _permanent_local_url(file_id)
         else:
             url = await storage.get_permanent_url(file_key)

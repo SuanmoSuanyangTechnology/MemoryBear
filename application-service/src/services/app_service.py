@@ -59,7 +59,7 @@ from ..repositories.workflow_repository import WorkflowConfigRepository
 from ..schemas import app_schema, workflow_schema
 from ..utils.app_config_utils import model_parameters_to_dict
 from ..utils.datetime_utils import utcnow_naive
-from ..utils.model_config_refs import config_ref_ids
+from ..utils.model_config_refs import config_ref_ids, invalid_config_refs
 from ..utils.workflow_template_loader import load_workflow_template
 from ..utils.workflow_validator import WorkflowValidator
 from .agent_config_converter import AgentConfigConverter
@@ -69,7 +69,12 @@ from .agent_config_references import (
 )
 from .asset_release_resolver import AssetReleaseResolver
 from .category_service import CategoryService
-from .model_ref_gate import assert_refs_publishable, raise_model_unavailable, resolve_invoke_ref
+from .model_ref_gate import (
+    assert_refs_publishable,
+    assert_workflow_model_refs,
+    raise_model_unavailable,
+    resolve_invoke_ref,
+)
 from .multi_agent_release_resolver import (
     POLICY_CURRENT,
     POLICY_PINNED,
@@ -467,7 +472,8 @@ class AppService:
             self,
             app_id: uuid.UUID,
             data,
-            now: datetime.datetime
+            now: datetime.datetime,
+            tenant_id: uuid.UUID | None = None,
     ):
         workflow_service = WorkflowService(self.db)
         config_dict = workflow_service._prepare_workflow_config_dict(
@@ -485,6 +491,10 @@ class AppService:
         config_dict["nodes"] = workflow_service.refresh_agent_tool_names(
             app_id, config_dict["nodes"]
         )
+        # A node's `config` is a free-form dict, so a bad model reference (a display
+        # name, a base-model id, a deleted config id) used to be stored and published
+        # untouched and only failed when the node ran. Reject it at create time.
+        assert_workflow_model_refs(self.db, config_dict["nodes"], tenant_id)
         workflow_cfg = WorkflowConfig(
             id=uuid.uuid4(),
             app_id=app_id,
@@ -982,7 +992,9 @@ class AppService:
                     if isinstance(data.workflow_config, dict)
                     else data.workflow_config
                 )
-                self._create_workflow_config(app.id, wf_data, now)
+                self._create_workflow_config(
+                    app.id, wf_data, now, tenant_id=tenant_id
+                )
 
             # Optional ontology binding: the in-process binder writes it in the
             # same transaction as the app and its config; the remote binder can
@@ -2494,6 +2506,11 @@ class AppService:
         config_dict["nodes"] = workflow_service.refresh_agent_tool_names(
             app_id, config_dict["nodes"], workflow_cfg.nodes if workflow_cfg else None
         )
+        # Format-only on save: a malformed value can only be a typo and answers
+        # immediately, while a well-formed id that has since been disabled or
+        # deleted must not block an unrelated edit (availability stays a publish
+        # gate, like agent tool references).
+        assert_workflow_model_refs(None, config_dict["nodes"])
         is_valid, errors = WorkflowValidator.validate(config_dict)
         if not is_valid:
             raise BusinessException(
@@ -3353,6 +3370,15 @@ class AppService:
         Reference surface = the default model column plus model_id/reranker_id in
         the snapshot JSON (invalid UUID references are skipped).
         """
+        # `config_ref_ids` skips values that are not UUIDs, so a snapshot carrying
+        # `model_id: "some-name"` would otherwise publish and only break at run time.
+        malformed = invalid_config_refs(config)
+        if malformed:
+            raise BusinessException(
+                "配置中的模型引用不是合法的模型配置 ID："
+                + "；".join(f"{path} 取值为 {raw!r}" for path, raw in malformed),
+                BizCode.INVALID_PARAMETER,
+            )
         assert_refs_publishable(self.db, config_ref_ids(config, default_model_config_id))
 
     def _get_next_version(self, app_id: uuid.UUID) -> int:
