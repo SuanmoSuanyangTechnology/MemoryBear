@@ -13,10 +13,14 @@ monolith's exact code/message so the handler can reproduce the legacy
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import datetime, timedelta
+from typing import Any
 
 from src.common.errors import BizCode, ProfileError
 from src.common.normalization import datetime_to_epoch_ms, epoch_ms_to_datetime
+from src.infrastructure.file_service import FileServiceError
+from src.middleware.auth import MemoryPrincipal
 from src.repositories.working_memory import API_MCP_SOURCES, WorkingMemoryRepository
 from src.runtime import ProfileRuntime
 from src.schemas.working_memory import (
@@ -61,10 +65,28 @@ def _validate_date_window(start_date: int | None, end_date: int | None) -> None:
         )
 
 
+def _coerce_uuid(value: object) -> uuid.UUID | None:
+    """Return ``value`` as a UUID when it is a usable id."""
+
+    if not value:
+        return None
+    try:
+        return uuid.UUID(str(value))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _upload_file_id(entry: object) -> uuid.UUID | None:
+    """Return an attachment entry's ``upload_file_id`` when it is a usable UUID."""
+
+    return _coerce_uuid(entry.get("upload_file_id")) if isinstance(entry, dict) else None
+
+
 class WorkingMemoryService:
     """T01–T04 read use cases; holds data access, owns no transport detail."""
 
     def __init__(self, runtime: ProfileRuntime) -> None:
+        self.runtime = runtime
         self.repo = WorkingMemoryRepository(runtime.postgres)
 
     # ── T01: conversations ───────────────────────────────────────────────────
@@ -99,6 +121,7 @@ class WorkingMemoryService:
     async def messages_page(
         self,
         *,
+        context: MemoryPrincipal,
         conversation_id: str,
         page: int,
         pagesize: int,
@@ -119,6 +142,7 @@ class WorkingMemoryService:
             start_at=start_at,
             end_at_exclusive=end_at_exclusive,
         )
+        await self._resolve_upload_file_urls(items_raw, context)
         items = [
             MessageItem(
                 id=row["id"],
@@ -146,6 +170,83 @@ class WorkingMemoryService:
                 hasnext=(page * pagesize) < total,
             ),
         )
+
+    async def _resolve_upload_file_urls(
+        self, rows: list[dict[str, Any]], context: MemoryPrincipal
+    ) -> None:
+        """Fill ``meta_data.files[].url`` for locally uploaded attachments.
+
+        Chat persists a ``local_file`` attachment as ``upload_file_id`` with a
+        null ``url``. Ask file-service for the metadata of those ids scoped to
+        the caller's tenant and workspace (completed files only), then build the
+        same permanent URL the API uses for its own read surfaces. Enrichment is
+        best effort: if file-service is unavailable, no URL is filled and the
+        message page still returns.
+        """
+
+        if not self.runtime.file_service.enabled:
+            return
+        base_url = self.runtime.settings.file_local_server_url.rstrip("/")
+        if not base_url:
+            return
+
+        wanted: dict[str, uuid.UUID] = {}
+        for row in rows:
+            meta = row.get("meta_data")
+            files = meta.get("files") if isinstance(meta, dict) else None
+            if not isinstance(files, list):
+                continue
+            for entry in files:
+                if not isinstance(entry, dict) or entry.get("url"):
+                    continue
+                file_id = _upload_file_id(entry)
+                if file_id is not None:
+                    wanted.setdefault(str(file_id), file_id)
+        if not wanted:
+            return
+
+        try:
+            records = await self.runtime.file_service.get_metadata_batch(
+                list(wanted.values()),
+                tenant_id=context.tenant_id,
+                workspace_id=context.workspace_id,
+                actor_id=context.actor_id,
+                actor_kind=context.actor_kind,
+                completed_only=True,
+            )
+        except FileServiceError as exc:
+            logger.warning(
+                "working-memory attachment metadata lookup failed: error=%s", exc
+            )
+            return
+
+        url_by_id: dict[str, str] = {}
+        for record in records:
+            record_id = _coerce_uuid(record.get("file_id"))
+            if record_id is not None:
+                url_by_id[str(record_id)] = (
+                    f"{base_url}/storage/permanent/{record_id}"
+                )
+        if not url_by_id:
+            return
+
+        for row in rows:
+            meta = row.get("meta_data")
+            files = meta.get("files") if isinstance(meta, dict) else None
+            if not isinstance(files, list):
+                continue
+            hydrated: list[Any] = []
+            changed = False
+            for entry in files:
+                if isinstance(entry, dict) and not entry.get("url"):
+                    file_id = _upload_file_id(entry)
+                    url = url_by_id.get(str(file_id)) if file_id is not None else None
+                    if url:
+                        entry = {**entry, "url": url}
+                        changed = True
+                hydrated.append(entry)
+            if changed and isinstance(meta, dict):
+                row["meta_data"] = {**meta, "files": hydrated}
 
     # ── T03: sources ─────────────────────────────────────────────────────────
 
