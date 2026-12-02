@@ -20,6 +20,7 @@ from typing import Any
 
 from src.common.errors import BizCode, ProfileError
 from src.common.normalization import datetime_to_epoch_ms, epoch_ms_to_datetime
+from src.infrastructure.file_service import FileServiceError
 from src.repositories.working_memory import API_MCP_SOURCES, WorkingMemoryRepository
 from src.runtime import ProfileRuntime
 from src.schemas.working_memory import (
@@ -195,7 +196,7 @@ class WorkingMemoryService:
         async def resolve(file_id: uuid.UUID) -> tuple[str, str]:
             try:
                 url = await self.runtime.file_service.get_permanent_url(file_id)
-            except Exception as exc:  # noqa: BLE001 - enrichment is best effort
+            except FileServiceError as exc:
                 logger.warning(
                     "working-memory attachment URL lookup failed: file_id=%s error=%s",
                     file_id,
