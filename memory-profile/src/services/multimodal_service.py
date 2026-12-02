@@ -575,6 +575,11 @@ class MultimodalService:
         return metadata
 
     async def _get_local_file_metadata(self, file_id, workspace_id) -> dict[str, Any]:
+        """校验附件归属并读取已完成的文件元数据。
+
+        租户/上下文归属校验由注入的 file-service `/metadata` 回调承担，
+        此处 `workspace_id` 仅保留作非空上下文检查。
+        """
         tenant_id = getattr(self.model_view, "tenant_id", None)
         if file_id is None or (workspace_id is None and tenant_id is None):
             raise _file_error("缺少文件归属上下文", BizCode.FILE_NOT_FOUND)
@@ -623,7 +628,7 @@ class MultimodalService:
                 raise _file_error("文件读取失败", BizCode.FILE_READ_ERROR)
 
             file.set_content(content)
-            file.name = metadata.get("file_name")
+            file.name = file.name or metadata.get("file_name")
             file.size = file_size
             file.file_type = _detect_media_type(
                 content,
@@ -915,6 +920,7 @@ class MultimodalService:
         return await self._sign_attachment_url(file.upload_file_id)
 
     async def _sign_attachment_url(self, file_id: uuid.UUID) -> str:
+        """向 file-service 签发临时访问 URL；调用方必须先完成归属校验。"""
         try:
             return await self.get_attachment_url(file_id, expires=86400)
         except FileServiceError as exc:
@@ -940,13 +946,14 @@ class MultimodalService:
         file_ext = metadata.get("file_ext")
         if file.type == FileType.AUDIO and file_ext:
             file_type = f"audio/{file_ext.lstrip('.').lower()}"
+        raw_size = metadata.get("file_size")
         return file.model_copy(update={
             "transfer_method": TransferMethod.REMOTE_URL,
             "upload_file_id": None,
             "url": url,
             "name": file.name or metadata.get("file_name"),
             "file_type": file_type,
-            "size": metadata.get("file_size"),
+            "size": int(raw_size) if raw_size is not None else None,
         })
 
     @staticmethod
