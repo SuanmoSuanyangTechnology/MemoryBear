@@ -19,7 +19,7 @@ const DelimiterSelect = ({ multiple = true, ...rest }: DelimiterSelectProps) => 
   const { t } = useTranslation();
   const options = DELIMITER_OPTIONS.map((o) => ({ ...o, label: t(o.label) }));
 
-  return <Select maxCount={1} options={options} {...(multiple ? { mode: 'multiple' as const } : {})} {...rest} />;
+  return <Select options={options} {...(multiple ? { mode: 'multiple' as const } : {})} {...rest} />;
 };
 
 export default DelimiterSelect;
