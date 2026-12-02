@@ -74,10 +74,12 @@ def _history_messages(
     """
 
     turns = list(history)[-MAX_HISTORY_MESSAGES:]
-    while turns and _history_role(turns[0]) == "assistant":
-        turns.pop(0)
-    while turns and _history_role(turns[-1]) == "user":
-        turns.pop()
+    # Drop at most one orphan on each edge; a malformed run of the same role
+    # must not wipe the whole window.
+    if turns and _history_role(turns[0]) == "assistant":
+        turns = turns[1:]
+    if turns and _history_role(turns[-1]) == "user":
+        turns = turns[:-1]
 
     messages: list[HumanMessage | AIMessage] = []
     for turn in turns:

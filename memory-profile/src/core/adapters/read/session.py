@@ -10,7 +10,10 @@ Compatibility contract:
 
 * key   ``chat:session:{session_id}``
 * owner ``chat:session:{session_id}:owner`` stores the ``end_user_id`` that
-  first wrote the session, so another authenticated host cannot replay it
+  first wrote the session, so another authenticated host cannot replay it.
+  Sessions written by the legacy host before memory-profile claimed them have
+  no owner marker; they stay readable until their one-hour TTL expires, and
+  memory-profile claims ownership on its first append to that session.
 * TTL   3600 seconds, refreshed on every append (never on read)
 * value JSON list: one ``{"role": ..., "content": ...}`` object per entry,
   appended with ``RPUSH`` and read with ``LRANGE 0 -1`` (oldest first)
@@ -121,9 +124,16 @@ class RedisSessionHistory(SessionHistoryPort):
         if owner is None:
             # The key can expire between SET NX and GET; only a fresh NX claim
             # decides ownership in that window.
-            return bool(
-                await client.set(owner_key, end_user_id, nx=True, ex=self._ttl)
+            claimed = await client.set(
+                owner_key, end_user_id, nx=True, ex=self._ttl
             )
+            if not claimed:
+                logger.warning(
+                    "session_owner_claim_lost session=%s requested=%s",
+                    session_id,
+                    end_user_id,
+                )
+            return bool(claimed)
         if owner != end_user_id:
             logger.warning(
                 "session_owner_mismatch session=%s requested=%s owner=%s",

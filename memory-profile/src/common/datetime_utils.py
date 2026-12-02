@@ -222,10 +222,15 @@ def normalize_to_iso_z(value: Any) -> str:
         return to_iso_z(value) or ""
     if isinstance(value, (int, float)):
         try:
-            return to_iso_z(parse_timestamp_to_utc(value)) or ""
+            parsed_dt = parse_timestamp_to_utc(value)
         except (TypeError, ValueError, OverflowError, OSError):
-            logger.debug("normalize_to_iso_z: invalid timestamp %r", value)
+            parsed_dt = None
+        if parsed_dt is None or not (1970 <= parsed_dt.year <= 2100):
+            # Reject micro/nanosecond inputs and other implausible epochs
+            # instead of turning them into a wrong but "valid" date.
+            logger.debug("normalize_to_iso_z: timestamp out of range %r", value)
             return ""
+        return to_iso_z(parsed_dt) or ""
     if isinstance(value, str):
         stripped = value.strip()
         if not stripped:
