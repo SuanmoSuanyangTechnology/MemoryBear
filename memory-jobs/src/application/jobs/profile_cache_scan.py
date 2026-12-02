@@ -12,11 +12,11 @@ from collections.abc import Mapping
 from typing import Any
 
 from src.application.dto import ScanReport
-from src.application.ports.jobs import JobSpec, ResourceClass
+from src.application.ports.jobs import JobHandler, JobSpec, ResourceClass
 from src.application.profile_cache.scan import ScanProfileCachesUseCase
 
 
-class ScanProfileCachesJob:
+class ScanProfileCachesJob(JobHandler):
     """Dispatch one ``generate`` unit per user whose cache is out of date."""
 
     spec = JobSpec(resource_class=ResourceClass.BULK, acks_late=False)
@@ -25,6 +25,7 @@ class ScanProfileCachesJob:
         self._use_case = use_case
 
     def handle(
-        self, _payload: Mapping[str, Any], *, attempt_token: str
+        self, payload: Mapping[str, Any], *, attempt_token: str
     ) -> ScanReport:
+        del payload
         return self._use_case.execute()
