@@ -13,7 +13,7 @@ from typing import Any, Protocol
 from celery import current_app
 from task_bridge.mem_router import TaskName, TaskPriority
 
-from src.application.ports.shared.publishing import Priority
+from src.application.ports.shared.publishing import Priority, UnitPublisher
 from src.infrastructure.stagger import stagger_delay
 
 #: The application's semantic levels mapped onto the shared broker contract.
@@ -30,7 +30,7 @@ class TaskSender(Protocol):
     def send_task(self, name: str, **options: Any) -> Any: ...
 
 
-class CeleryUnitPublisher:
+class CeleryUnitPublisher(UnitPublisher):
     def __init__(self, app: TaskSender | None = None) -> None:
         self._app = app
 

@@ -21,13 +21,15 @@ from collections.abc import Callable
 
 from redis import Redis
 
+from src.application.ports.flush import ConversationSweepState
+
 logger = logging.getLogger(__name__)
 
 CONV_ACTIVE_KEY_PREFIX = "conv_active:"
 PENDING_CONVERSATIONS_SET_KEY = "pending_conversations"
 
 
-class RedisConversationSweepState:
+class RedisConversationSweepState(ConversationSweepState):
     """Read and maintain the two marker keys on the business Redis."""
 
     def __init__(self, client_provider: Callable[[], Redis]) -> None:

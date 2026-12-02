@@ -22,14 +22,18 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from src.application.ports.outbox.outbox_write import OutboxEventDraft, OutboxWriteError
+from src.application.ports.outbox.outbox_write import (
+    OutboxEventDraft,
+    OutboxWriteError,
+    OutboxWriter,
+)
 from src.infrastructure.outbox.model import OUTBOX_EVENTS
 
 #: Same chunk size as the API producer.
 INSERT_CHUNK_SIZE = 1000
 
 
-class PostgresOutboxWriter:
+class PostgresOutboxWriter(OutboxWriter):
     """Idempotent batch insert of outbox events."""
 
     def __init__(self, session_factory: Callable[[], Session]) -> None:

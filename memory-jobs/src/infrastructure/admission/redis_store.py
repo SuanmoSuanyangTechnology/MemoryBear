@@ -25,6 +25,7 @@ from task_bridge import mem_admission
 from task_bridge.mem_router import TaskPriority
 
 from src.application.ports.admission.admission import (
+    AdmissionStore,
     AttemptStatus,
     QueueClaim,
     QueuedUnitMessage,
@@ -37,7 +38,7 @@ logger = logging.getLogger(__name__)
 RESULT_META_KEY_PREFIX = "celery-task-meta-"
 
 
-class RedisAdmissionStore:
+class RedisAdmissionStore(AdmissionStore):
     """The admission keyspace and the Celery result backend, behind one port."""
 
     def __init__(
