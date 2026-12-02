@@ -1,4 +1,4 @@
-"""Lazy GDS wiring over the same business Redis, PostgreSQL and Neo4j."""
+"""Lazy GDS wiring over the legacy API lock connection, PostgreSQL and Neo4j."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ def build_gds_topology_wiring(
     return GdsTopologyWiring(
         settings=shared.settings,
         shared=shared,
-        coordination=RedisGdsCoordinationProvider(runtime.redis),
+        coordination=RedisGdsCoordinationProvider(runtime.gds_redis),
         candidates=PostgresGdsCandidateReader(sessions),
         graphs=Neo4jGdsGraphProvider(runtime.neo4j),
         outbox=EnqueueOutboxEventsUseCase(PostgresOutboxWriter(sessions)),

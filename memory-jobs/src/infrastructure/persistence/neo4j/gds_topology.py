@@ -96,7 +96,8 @@ class Neo4jGdsGraphProvider:
 
     @contextmanager
     def open(self) -> Iterator[Neo4jGdsGraph]:
-        # Keep the named graph on the same WRITE session/database. Each query
-        # commits separately; never use execute_read/execute_write retries.
-        with self._neo4j.session(access_mode="WRITE") as session:
+        # The API never selects a database: GDS must use the account's default
+        # even when other memory-jobs tasks configure NEO4J_DATABASE. Keep all
+        # three queries on one WRITE session, with separate auto-commits.
+        with self._neo4j.driver().session(default_access_mode="WRITE") as session:
             yield Neo4jGdsGraph(session)

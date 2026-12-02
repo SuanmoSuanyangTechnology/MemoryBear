@@ -10,6 +10,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
+from pydantic import BaseModel, ConfigDict, field_validator
+
 from src.application.outbox.enqueue import EnqueueOutboxEventsUseCase
 from src.application.ports.gds_topology import (
     GdsCandidateReader,
@@ -23,6 +25,20 @@ from src.application.ports.shared.publishing import UnitPublisher
 logger = logging.getLogger(__name__)
 PAGE_SIZE = 500
 _LABELS = frozenset({"Statement", "MemorySummary", "Chunk", "ExtractedEntity", "Perceptual"})
+
+
+class _OutboxNodeId(BaseModel):
+    """The API's OutboxEventInput.node_id validation, before enqueue wrapping."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    node_id: str
+
+    @field_validator("node_id")
+    @classmethod
+    def nonblank_id(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("node_id must not be blank")
+        return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,11 +235,10 @@ class ComputeGdsTopologyUseCase:
 
         # The API validates event inputs before entering the enqueue boundary.
         # A malformed business ID is not a PostgreSQL enqueue failure.
-        for _, node_id in affected_nodes:
-            if not node_id.strip():
-                raise ValueError("node_id must not be blank")
         events = [
-            OutboxEventDraft(id=uuid4(), label=label, node_id=node_id)
+            OutboxEventDraft(
+                id=uuid4(), label=label, node_id=_OutboxNodeId(node_id=node_id).node_id
+            )
             for label, node_id in affected_nodes
         ]
         try:

@@ -4,13 +4,36 @@ from __future__ import annotations
 
 import logging
 
-from redis import Redis
+from redis import ConnectionPool, Redis
 from task_bridge.redis_fair_lock import UNLOCK_SCRIPT, RedisFairLock
 
 from src.infrastructure.redis import RedisManager
 
 logger = logging.getLogger(__name__)
 _INFLIGHT_KEY = "gds_topology:inflight:{end_user_id}"
+
+
+class GdsRedisManager(RedisManager):
+    """Own the legacy API lock connection, independently of business/backend URLs."""
+
+    def _create_client(self) -> Redis:
+        # Match api.app.tasks._get_or_create_redis_pool, including its logical
+        # DB and connection options. REDIS_URL and CELERY_RESULT_BACKEND may
+        # point elsewhere and must never redirect these shared user locks.
+        return Redis(
+            connection_pool=ConnectionPool(
+                host=self._settings.redis_host,
+                port=self._settings.redis_port,
+                db=self._settings.redis_db_celery_backend,
+                password=self._settings.redis_password,
+                decode_responses=True,
+                max_connections=100,
+                socket_connect_timeout=5,
+                socket_timeout=10,
+                retry_on_timeout=True,
+                health_check_interval=30,
+            )
+        )
 
 
 class RedisGdsCoordination:

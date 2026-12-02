@@ -16,6 +16,7 @@ from collections.abc import Callable
 from typing import Any
 
 from celery import shared_task
+from task_bridge.mem_router import TaskName
 
 from src.application.ports.jobs import JobSpec, ResourceClass
 from src.interfaces.tasks.base import JobTask
@@ -54,18 +55,33 @@ def _task_options(spec: JobSpec) -> dict[str, Any]:
 
 
 def _job_runner(registration: JobRegistration) -> Callable[..., dict[str, Any]]:
-    """The generic task body: build the handler, run it, add the envelope."""
+    """Bind legacy GDS signatures before building a handler or doing any I/O."""
 
-    def run(self: JobTask, **payload: Any) -> dict[str, Any]:
+    def execute(self: JobTask, payload: dict[str, Any]) -> dict[str, Any]:
         handler = registration.build()
-        response = serialize(
-            handler.handle(payload, attempt_token=str(self.request.id or ""))
-        )
+        response = serialize(handler.handle(payload, attempt_token=str(self.request.id or "")))
         # The admission dispatch report names the *work* task it published;
         # keep that id instead of overwriting it with this attempt's own.
         if registration.add_task_id:
             response.setdefault("task_id", self.request.id)
         return response
+
+    if registration.name == TaskName.GDS_TOPOLOGY_SCAN.value:
+
+        def run(self: JobTask) -> dict[str, Any]:
+            return execute(self, {})
+
+    elif registration.name == TaskName.GDS_TOPOLOGY_COMPUTE.value:
+
+        def run(
+            self: JobTask, end_user_id: str, inflight_token: str | None = None
+        ) -> dict[str, Any]:
+            return execute(self, {"end_user_id": end_user_id, "inflight_token": inflight_token})
+
+    else:
+
+        def run(self: JobTask, **payload: Any) -> dict[str, Any]:
+            return execute(self, payload)
 
     # The wire name is explicit; a readable function name only helps traces.
     run.__name__ = registration.name.replace(".", "_")
@@ -84,6 +100,4 @@ def _register(registration: JobRegistration) -> Any:
 
 
 #: Every registered job as a Celery task, keyed by its wire name.
-TASKS: dict[str, Any] = {
-    registration.name: _register(registration) for registration in get_jobs()
-}
+TASKS: dict[str, Any] = {registration.name: _register(registration) for registration in get_jobs()}

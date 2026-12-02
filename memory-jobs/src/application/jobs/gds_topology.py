@@ -32,7 +32,7 @@ class ComputeGdsTopologyJob:
 
     def handle(self, payload: Mapping[str, Any], *, attempt_token: str) -> GdsTopologyResult:
         return self._use_case.execute(
-            end_user_id=payload.get("end_user_id"),
+            end_user_id=payload["end_user_id"],
             inflight_token=payload.get("inflight_token"),
             task_id=attempt_token or None,
         )

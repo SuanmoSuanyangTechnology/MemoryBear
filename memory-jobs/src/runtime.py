@@ -10,6 +10,7 @@ from typing import Any
 from src.bootstrap import get_settings
 from src.config import JobsSettings
 from src.infrastructure.elasticsearch import ElasticsearchManager
+from src.infrastructure.lock.gds_topology import GdsRedisManager
 from src.infrastructure.memory_enterprise import MemoryEnterpriseManager
 from src.infrastructure.model_service import ModelServiceManager
 from src.infrastructure.neo4j import Neo4jManager
@@ -33,6 +34,9 @@ class JobsRuntime:
         self.settings = settings or get_settings()
         self.postgres = PostgresManager(self.settings)
         self.redis = RedisManager(self.settings)
+        #: GDS shares the API's lock connection (REDIS_HOST/PORT/PASSWORD and
+        #: REDIS_DB_CELERY_BACKEND), not business Redis or result-backend URLs.
+        self.gds_redis = GdsRedisManager(self.settings)
         #: Read-only view of the Celery result backend (its own Redis logical
         #: database). The dispatch-admission sweep reads result metadata from
         #: here; it is not a dependency of this service's health.
@@ -87,6 +91,7 @@ class JobsRuntime:
         managers = {
             "postgres": self.postgres,
             "redis": self.redis,
+            "gds_redis": self.gds_redis,
             "elasticsearch": self.elasticsearch,
             "neo4j": self.neo4j,
         }
@@ -104,6 +109,7 @@ class JobsRuntime:
 
         self.postgres.reset_after_fork()
         self.redis.reset_after_fork()
+        self.gds_redis.reset_after_fork()
         self.result_backend_redis.reset_after_fork()
         self.elasticsearch.reset_after_fork()
         self.neo4j.reset_after_fork()
@@ -114,6 +120,7 @@ class JobsRuntime:
         for name, manager in (
             ("postgres", self.postgres),
             ("redis", self.redis),
+            ("gds_redis", self.gds_redis),
             ("result_backend_redis", self.result_backend_redis),
             ("elasticsearch", self.elasticsearch),
             ("neo4j", self.neo4j),

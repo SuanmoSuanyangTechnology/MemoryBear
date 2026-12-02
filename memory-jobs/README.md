@@ -357,18 +357,34 @@ docker build -f memory-jobs/Dockerfile -t harbor.rboa.redbearai.com/rb/memory-jo
 部署已有覆盖值时必须原样传给新 Beat 和 Worker。
 
 扫描按原 PG 条件以 500 个 ID 分页，用 `gds_topology:inflight:{end_user_id}` 去重。
-计算核对 token 后，用同一业务 Redis 的 `memory_write:{end_user_id}` 公平写锁
+计算核对 token 后，用旧 API 锁连接上的 `memory_write:{end_user_id}` 公平写锁
 （600 秒租期、30 秒等待、自动续期）保护 Neo4j 建图、算分、清图及 PG Outbox 入队。
-WRITE session 上的三条自动提交 Cypher 与 API 原实现逐字一致。
+GDS 专用 Redis 由 runtime 懒初始化、fork 后重置并关闭，连接参数严格沿用旧 API 的
+`REDIS_HOST / REDIS_PORT / REDIS_PASSWORD / REDIS_DB_CELERY_BACKEND`（默认 DB 4）。
+扫描占位、token 读取、公平写锁和最终 Lua 删除均使用这一连接；`REDIS_DB`、
+`JOBS_REDIS_URL`、`REDIS_URL`、独立的 `CELERY_RESULT_BACKEND` 不会改变 GDS 的锁库。
+其他任务的 Redis 连接保持原样。
+
+三条自动提交 Cypher 与 API 原实现逐字一致。GDS 专用 WRITE session 不传 database，
+沿用旧 API 连接账号的默认库；其他任务仍遵守 `NEO4J_DATABASE`。
+两服务必须使用相同的 `NEO4J_URI / NEO4J_USERNAME / NEO4J_PASSWORD`。
 图快照校验通过才为每个节点登记独立 UUID 的 upsert；PG 失败抛
 `OutboxEnqueueError(primary_committed=True)`，携带本批 event_ids 和安全错误原因。
 释放用户写锁后才尽力写 MEMORY_VALUE / VALUE_EVALUATED 展示记录，最后按 token
 原子释放在途键。ES 继续由既有 Outbox 投影异步更新，排序和遗忘逻辑保持原样。
 
+Celery 扫描入口只接受零个业务参数；计算入口为
+`compute(end_user_id, inflight_token=None)`，兼容位置和关键字参数。
+缺少必填参数、多余参数、重复传值在调用 handler 前抛 `TypeError`；显式空用户 ID
+仍抛 `ValueError("end_user_id is required")`。缺 token 的早期跳过仍保持原返回字段。
+图中空串及纯空格 ID 仍参与算分，清图后、Outbox 入队前通过 Pydantic 字段校验抛出
+`ValidationError`（`node_id`），不会被包装为 `OutboxEnqueueError`；有内容的 ID 保留首尾空格。
+
 ### 切换与回退
 
 1. 先部署含新 task-bridge 契约和两个注册项的 Worker，暂不启动新版 Beat；
-   核对与 API 共用的业务 Redis 逻辑库、PG、Neo4j 数据库和 GDS 权限。
+   核对与 API 共用的锁 Redis 实例及 `REDIS_DB_CELERY_BACKEND`、PG、Neo4j 账号默认库
+   和 GDS 权限。覆盖默认及自定义 Redis 库，并实际验证新旧进程的占位去重和用户写锁。
    逐一检查所有 `memory_jobs_tasks` 消费者均为 prefork，并在实际 Linux 部署验证
    扫描 3600/3000、计算 600/540 秒的超时中断行为；本地声明核对不能代替运行验证。
 2. 停止旧 API Beat 的 `run-gds-topology-score` 投递，随后启动新版 memory-jobs Beat。

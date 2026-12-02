@@ -37,15 +37,20 @@ class RedisManager:
             return self._client
         with self._lock:
             if self._client is None:
-                self._client = Redis.from_url(
-                    self._url or self._settings.resolved_redis_url,
-                    decode_responses=True,
-                    max_connections=self._settings.redis_pool_size,
-                    socket_timeout=self._settings.redis_socket_timeout_seconds,
-                    socket_connect_timeout=self._settings.redis_connect_timeout_seconds,
-                    health_check_interval=30,
-                )
+                self._client = self._create_client()
             return self._client
+
+    def _create_client(self) -> Redis:
+        """Construct lazily; specialized managers retain the shared lifecycle."""
+
+        return Redis.from_url(
+            self._url or self._settings.resolved_redis_url,
+            decode_responses=True,
+            max_connections=self._settings.redis_pool_size,
+            socket_timeout=self._settings.redis_socket_timeout_seconds,
+            socket_connect_timeout=self._settings.redis_connect_timeout_seconds,
+            health_check_interval=30,
+        )
 
     def ping(self) -> bool:
         return bool(self.client().ping())
