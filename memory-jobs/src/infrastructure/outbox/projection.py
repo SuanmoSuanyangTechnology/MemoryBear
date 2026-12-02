@@ -44,7 +44,7 @@ from memory_storage_schema.definitions import (
 from memory_storage_schema.labels import MemoryNodeType
 from memory_storage_schema.serialization import normalize_document
 
-from src.application.ports.outbox.outbox import OutboxEvent
+from src.application.ports.outbox.outbox import OutboxEvent, OutboxProjector
 from src.infrastructure.outbox.model import DELETE, DRAFT_DELETE, UPSERT
 
 if TYPE_CHECKING:
@@ -75,7 +75,7 @@ _indices_ready = False
 _NODE_QUERY = "MATCH (n:{label}) WHERE n.id = $id RETURN n"
 
 
-class MemoryProjection:
+class MemoryProjection(OutboxProjector):
     """Project one outbox event by re-reading Neo4j and writing Elasticsearch."""
 
     def __init__(

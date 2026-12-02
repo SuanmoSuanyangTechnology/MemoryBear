@@ -20,6 +20,7 @@ from task_bridge.mem_router import TASK_ROUTES, QueueName, TaskName, TaskPriorit
 
 from src.application.ports.admission.admission import (
     ADMISSION_MSG_ID_KEY,
+    JobDispatcher,
     QueuedUnitMessage,
 )
 
@@ -36,7 +37,7 @@ class TaskSender(Protocol):
     def send_task(self, name: str, **options: Any) -> Any: ...
 
 
-class CeleryJobDispatcher:
+class CeleryJobDispatcher(JobDispatcher):
     def __init__(self, app: TaskSender | None = None) -> None:
         self._app = app
 

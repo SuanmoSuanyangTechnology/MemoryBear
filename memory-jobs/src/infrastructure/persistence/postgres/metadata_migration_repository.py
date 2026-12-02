@@ -8,6 +8,7 @@ import sqlalchemy as sa
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from src.application.ports.shared.uow import MetadataMigrationRepository
 from src.domain.profile.read_models import (
     MetadataMigrationCandidate,
     MetadataMigrationCursor,
@@ -18,7 +19,7 @@ from src.infrastructure.persistence.postgres.mappers import to_metadata_migratio
 from src.models import EndUser, EndUserInfo, Workspace
 
 
-class SqlAlchemyMetadataMigrationRepository:
+class SqlAlchemyMetadataMigrationRepository(MetadataMigrationRepository):
     def __init__(self, session: Session) -> None:
         self._session = session
 
