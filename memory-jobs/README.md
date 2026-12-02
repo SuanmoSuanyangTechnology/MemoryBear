@@ -31,7 +31,7 @@ Celery 的 prefork/pool 与 asyncio 事件循环天然冲突：worker 进程 for
 | Neo4j | `neo4j.GraphDatabase.driver`（sync） | `src/infrastructure/neo4j.py` |
 
 所有客户端都是线程安全的，因此 `--pool=threads` 与 `--pool=prefork` 都可以直接使用；
-本服务统一用 `--pool=threads` 启动（镜像 CMD 与 `deploy/k8s/worker.yaml` 一致）。
+默认工作队列包含 GDS，镜像使用 `--pool=prefork --concurrency=4`；其他独立队列可用 threads。
 `scripts/check_sync_only.py` 会在 CI 中拦截 async 驱动和跨服务 import。
 
 ## 目录结构
@@ -80,32 +80,20 @@ uv sync
 cp .env.example .env        # 或直接复用仓库根目录 .env 中的共享基础设施配置
 ```
 
-启动 worker（线程池）：
+启动默认工作队列 worker（prefork，执行 GDS 软硬超时）：
 
 ```bash
 uv run celery -A src.entry:celery_app worker \
-  --pool=threads --concurrency=100 \
+  --pool=prefork --concurrency=4 \
   --queues=memory_jobs_tasks \
   --hostname=memory-jobs@%h
 ```
 
-`--concurrency` 就是线程数。任务绝大部分时间在等 LLM / Neo4j / PostgreSQL，同步客户端
-阻塞的只是当前线程，因此一个进程内挂住上百个等待中的任务是正常的。镜像 CMD 与
-`deploy/k8s/worker.yaml` 使用同一组参数（`--pool=threads --concurrency=100`），
-改并发只需改这两处之一或直接在编排层覆盖 `command`。
-
-两点约束：
-
-- **threads 池不支持超时**：Celery 的线程池会丢弃 `time_limit` / `soft_time_limit`，
-  任务的截止时间只能由下游客户端的超时兜住（`MODEL_SERVICE_INVOKE_*_TIMEOUT`、
-  `ELASTICSEARCH_REQUEST_TIMEOUT`、`NEO4J_*_TIMEOUT`、`JOBS_REDIS_*_TIMEOUT`）。
-  `JOBS_TASK_TIME_LIMIT` 仍需保留：Redis broker 下 `visibility_timeout` 由它推导，
-  硬超时失效时这条线决定了消息多久后被重投（`acks_late` 下会重复执行）；RabbitMQ 在
-  连接断开时立即重投，不看这个值。
-- **连接池要能覆盖并发**：所有线程共享一个进程的 `PostgresManager` /
-  `ElasticsearchManager` / Neo4j driver。`--concurrency` 调高时同步调高
-  `JOBS_DATABASE_POOL_SIZE` + `JOBS_DATABASE_MAX_OVERFLOW`、`NEO4J_MAX_POOL_SIZE`，
-  否则线程会在池上排队直到 `JOBS_DATABASE_POOL_TIMEOUT_SECONDS`。
+`--concurrency` 在 prefork 下是子进程数。镜像默认 4，可按部署资源调整。
+每个子进程独立持有懒连接池；不要沿用线程池的 100 并发直接创建 100 个进程。
+所有订阅 `memory_jobs_tasks` 的消费者都必须使用 prefork，避免 GDS 被 threads
+消费者抢走而失去软硬超时。其他独立队列仍可使用 threads 并共享进程内连接池。
+部署覆盖镜像 command 时也必须同步调整池类型，并按总进程数核算数据库连接容量。
 
 启动周期性调度（**全局单副本**）：
 
@@ -134,7 +122,7 @@ uv run python -m src.healthcheck
 
 | 队列 | 用途 | 建议池 |
 |------|------|--------|
-| `memory_jobs_tasks` | 默认工作队列（生成 / 工作空间派发 / 周期扫描） | threads |
+| `memory_jobs_tasks` | 默认工作队列（生成 / 工作空间派发 / 周期扫描 / GDS） | prefork |
 | `memory_admission_tasks` | 调度准入：唤醒单元、发布工作单元、收尾 attempt | threads（高并发） |
 | `memory_projection_tasks` | storage-outbox 投影 / 清理 | threads（小并发） |
 | `memory_sweep_tasks` | 只派发不执行的周期任务（当前为兜底写入 `memory_jobs.write.flush_conversation`） | threads（小并发） |
@@ -355,3 +343,39 @@ docker build -f memory-jobs/Dockerfile -t harbor.rboa.redbearai.com/rb/memory-jo
 - 两者都通过 `envFrom` 注入共享基础设施配置，探针使用 `python -m src.healthcheck`。
 - `memory_jobs_tasks` 必须以 `x-max-priority=9` 声明。升级前先删掉旧队列、再按
   worker → memory-profile → API 的顺序发布（见「任务优先级」）。
+
+
+## GDS 拓扑分数迁移
+
+`memory_jobs.gds_topology.scan` 默认每 60 分钟运行一次，无过期时间、无参数；
+`memory_jobs.gds_topology.compute` 由扫描立即逐用户派发。两者均使用
+`memory_jobs_tasks`，提前确认、零自动重试、保留 JSON 结果（默认 3600 秒）。
+扫描独立固定 3600/3000 秒，计算固定 600/540 秒；覆盖其他任务的 `JOBS_TASK_*`
+不会改变这两个任务的预算。两者消息优先级为原 API 的默认 0，无错峰或延迟。
+原环境变量 `GDS_TOPOLOGY_SCAN_INTERVAL_MINUTES`、`GDS_TOPOLOGY_ACTIVE_HOURS`、
+`GDS_TOPOLOGY_INFLIGHT_TTL_SEC` 继续生效，默认分别为 60、2、86400，最小值均为 1。
+部署已有覆盖值时必须原样传给新 Beat 和 Worker。
+
+扫描按原 PG 条件以 500 个 ID 分页，用 `gds_topology:inflight:{end_user_id}` 去重。
+计算核对 token 后，用同一业务 Redis 的 `memory_write:{end_user_id}` 公平写锁
+（600 秒租期、30 秒等待、自动续期）保护 Neo4j 建图、算分、清图及 PG Outbox 入队。
+WRITE session 上的三条自动提交 Cypher 与 API 原实现逐字一致。
+图快照校验通过才为每个节点登记独立 UUID 的 upsert；PG 失败抛
+`OutboxEnqueueError(primary_committed=True)`，携带本批 event_ids 和安全错误原因。
+释放用户写锁后才尽力写 MEMORY_VALUE / VALUE_EVALUATED 展示记录，最后按 token
+原子释放在途键。ES 继续由既有 Outbox 投影异步更新，排序和遗忘逻辑保持原样。
+
+### 切换与回退
+
+1. 先部署含新 task-bridge 契约和两个注册项的 Worker，暂不启动新版 Beat；
+   核对与 API 共用的业务 Redis 逻辑库、PG、Neo4j 数据库和 GDS 权限。
+   逐一检查所有 `memory_jobs_tasks` 消费者均为 prefork，并在实际 Linux 部署验证
+   扫描 3600/3000、计算 600/540 秒的超时中断行为；本地声明核对不能代替运行验证。
+2. 停止旧 API Beat 的 `run-gds-topology-score` 投递，随后启动新版 memory-jobs Beat。
+   不停止其他周期条目。旧 API Worker 暂时保留旧版本，以接收旧扫描派生的旧计算。
+3. 按 `app.tasks.scan_gds_topology_score`、`app.tasks.do_gds_topology_score` 检查
+   待执行、预取和执行中消息全部收尾；不要清空共享队列或删除用户锁。
+   至少确认一次新扫描到 Neo4j、Outbox、ES 和 PG 展示的完整链路后，才部署本版
+   已删除旧入口的 API Worker。其他 API 队列仍照常服务。
+4. 回退先恢复识别旧任务名的 API Worker，停止新 GDS Beat 条目，再恢复旧 API 排期；
+   新扫描及其派生计算仍由新 Worker 收尾，然后撤新入口。已写分数及 Outbox 保留。

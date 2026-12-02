@@ -32,6 +32,7 @@ from src.application.dto import (
 from src.application.emotion.dto import EmotionSuggestionsResult
 from src.application.flush_conversation import FlushSweepReport
 from src.application.forgetting.dto import ForgettingResult
+from src.application.gds_topology import GdsTopologyResult, GdsTopologyScanReport
 from src.application.interest.generate import InterestDistributionResult
 from src.application.jobs.health_ping import HealthReport
 from src.application.jobs.interest_prewarm import PrewarmJobResult
@@ -183,6 +184,13 @@ def _flush_sweep(report: FlushSweepReport) -> dict[str, Any]:
 
 
 _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
+    GdsTopologyScanReport: lambda report: {
+        "status": "SUCCESS",
+        "dispatched": report.dispatched,
+        "dispatched_user_ids": report.dispatched_user_ids,
+        "skip_inflight": report.skip_inflight,
+    },
+    GdsTopologyResult: lambda result: dict(result.values),
     RAGProfileResult: lambda result: {"data": result.data},
     EmotionSuggestionsResult: lambda result: {"data": result.data},
     ForgettingResult: lambda result: {"data": result.data},

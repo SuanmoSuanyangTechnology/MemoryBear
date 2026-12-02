@@ -36,6 +36,7 @@ from src.application.jobs import (
 from src.application.jobs.conversation_detail_generate import GenerateConversationDetailJob
 from src.application.jobs.emotion_suggestions_generate import GenerateEmotionSuggestionsJob
 from src.application.jobs.forgetting_trigger import TriggerForgettingJob
+from src.application.jobs.gds_topology import ComputeGdsTopologyJob, ScanGdsTopologyJob
 from src.application.jobs.rag_profile_generate import GenerateRAGProfileJob
 from src.application.ports.jobs import JobHandler, JobSpec
 from src.composition import get_container
@@ -52,6 +53,11 @@ class JobRegistration:
     #: building the handler's dependencies.
     spec: JobSpec
     build: Callable[[], JobHandler]
+    #: Legacy tasks can own their exact result shape, including absent task_id.
+    add_task_id: bool = True
+    #: Per-registration budgets must not change other jobs' process defaults.
+    time_limit: int | None = None
+    soft_time_limit: int | None = None
 
 
 def _container() -> Any:
@@ -61,6 +67,21 @@ def _container() -> Any:
 
 
 JOBS: tuple[JobRegistration, ...] = (
+    JobRegistration(
+        name=TaskName.GDS_TOPOLOGY_SCAN.value,
+        spec=ScanGdsTopologyJob.spec,
+        build=lambda: ScanGdsTopologyJob(get_container().gds_topology.scan()),
+        add_task_id=False,
+        # The API's original global budget was fixed, independent of JOBS_*.
+        time_limit=3600,
+        soft_time_limit=3000,
+    ),
+    JobRegistration(
+        name=TaskName.GDS_TOPOLOGY_COMPUTE.value,
+        spec=ComputeGdsTopologyJob.spec,
+        build=lambda: ComputeGdsTopologyJob(get_container().gds_topology.compute()),
+        add_task_id=False,
+    ),
     JobRegistration(
         name=TaskName.RAG_PROFILE_GENERATE.value,
         spec=GenerateRAGProfileJob.spec,

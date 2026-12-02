@@ -714,16 +714,6 @@ class Settings:
     # 反思失败用户重试：派发任务扫描间隔（分钟）。默认 10。
     # beat 注册需从 settings 读取，故放这里；其余重试策略常量在 retry_registry.py。
     REFLECTION_RETRY_SCAN_INTERVAL_MINUTES: int = int(os.getenv("REFLECTION_RETRY_SCAN_INTERVAL_MINUTES", "10"))
-    # GDS 拓扑分数：扫描活跃用户（write_time<24h）派发计算的间隔（分钟）。默认 60。
-    GDS_TOPOLOGY_SCAN_INTERVAL_MINUTES: int = TypeAdapter(
-        Annotated[int, Field(ge=1, description="GDS topology score scan interval in minutes, must be >= 1")]
-    ).validate_python(int(os.getenv("GDS_TOPOLOGY_SCAN_INTERVAL_MINUTES", "60")))
-    GDS_TOPOLOGY_INFLIGHT_TTL_SEC: int = TypeAdapter(
-        Annotated[int, Field(ge=1, description="GDS topology in-flight lock TTL in seconds, must be >= 1")]
-    ).validate_python(int(os.getenv("GDS_TOPOLOGY_INFLIGHT_TTL_SEC", "86400")))
-    GDS_TOPOLOGY_ACTIVE_HOURS: int = TypeAdapter(
-        Annotated[int, Field(ge=1, description="GDS topology active window in hours, must be >= 1")]
-    ).validate_python(int(os.getenv("GDS_TOPOLOGY_ACTIVE_HOURS", "2")))
     DRAFT_DATA_CLEAN_HOUR: int = TypeAdapter(
         Annotated[int, Field(ge=0, le=23, description="Draft data clean hour (UTC), 0-23. 16=Beijing 00:00")]
     ).validate_python(int(os.getenv("DRAFT_DATA_CLEAN_HOUR", "16")))

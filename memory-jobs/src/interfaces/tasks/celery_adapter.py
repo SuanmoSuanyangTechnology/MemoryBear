@@ -7,7 +7,7 @@ a new job needs no Celery code — add the handler and its registry entry.
 
 The adapter also owns the transport envelope: a handler returns an application
 result object, ``serialization`` renders the wire shape, and the task adds
-``task_id`` (the attempt's identity) before answering.
+``task_id`` unless the registration preserves the handler's legacy fields.
 """
 
 from __future__ import annotations
@@ -63,7 +63,8 @@ def _job_runner(registration: JobRegistration) -> Callable[..., dict[str, Any]]:
         )
         # The admission dispatch report names the *work* task it published;
         # keep that id instead of overwriting it with this attempt's own.
-        response.setdefault("task_id", self.request.id)
+        if registration.add_task_id:
+            response.setdefault("task_id", self.request.id)
         return response
 
     # The wire name is explicit; a readable function name only helps traces.
@@ -74,9 +75,12 @@ def _job_runner(registration: JobRegistration) -> Callable[..., dict[str, Any]]:
 
 
 def _register(registration: JobRegistration) -> Any:
-    return shared_task(
-        name=registration.name, **_task_options(registration.spec)
-    )(_job_runner(registration))
+    options = _task_options(registration.spec)
+    if registration.time_limit is not None:
+        options["time_limit"] = registration.time_limit
+    if registration.soft_time_limit is not None:
+        options["soft_time_limit"] = registration.soft_time_limit
+    return shared_task(name=registration.name, **options)(_job_runner(registration))
 
 
 #: Every registered job as a Celery task, keyed by its wire name.
