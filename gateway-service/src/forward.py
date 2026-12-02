@@ -19,10 +19,11 @@ buffered.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import random
 import re
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from functools import cache
 from typing import Literal, Protocol
 
@@ -32,6 +33,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from memorybear_grpc.metadata import traceparent_trace_id
 from pydantic import BaseModel
 from starlette.convertors import UUIDConvertor
+from starlette.types import Receive, Scope, Send
 
 from .circuit import CircuitBreaker
 from .knowledge_routes import versioned_knowledge_target
@@ -198,6 +200,60 @@ class StaticTargetResolver:
         return None
 
 
+class _GuardedStream:
+    """Async iterator that always runs stream shutdown.
+
+    ``aclose()`` on a never-started async generator does not execute its body,
+    so a plain generator's ``finally`` would leak both the StreamGate slot and
+    the upstream ``httpx.Response`` when closed before the first read.
+    """
+
+    def __init__(
+        self,
+        generator: AsyncIterator[bytes],
+        shutdown: Callable[[], Awaitable[None]],
+    ) -> None:
+        self._generator = generator
+        self._shutdown = shutdown
+
+    def __aiter__(self) -> _GuardedStream:
+        return self
+
+    async def __anext__(self) -> bytes:
+        try:
+            return await self._generator.__anext__()
+        except BaseException:
+            await self._shutdown()
+            raise
+
+    async def aclose(self) -> None:
+        with contextlib.suppress(BaseException):
+            await self._generator.aclose()
+        await self._shutdown()
+
+
+class GuardedStreamingResponse(StreamingResponse):
+    """StreamingResponse that always closes the body iterator.
+
+    Starlette never closes ``body_iterator`` itself: when the
+    ``http.response.start`` send fails or the response task is cancelled before
+    /between reads, the iterator is abandoned without ``aclose()``, leaking the
+    StreamGate slot and the upstream response. The ``finally`` hook below runs
+    the iterator's cleanup on every exit path; ``_GuardedStream`` (and the gRPC
+    ``_SSEStream``) make that cleanup deterministic even for a never-started
+    body and keep repeated calls idempotent.
+    """
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            aclose = getattr(self.body_iterator, "aclose", None)
+            if aclose is not None:
+                with contextlib.suppress(Exception):
+                    await aclose()
+
+
 class Forwarder:
     def __init__(self, client: httpx.AsyncClient,
                  circuit_factory: Callable[[], CircuitBreaker] | None = None,
@@ -223,6 +279,10 @@ class Forwarder:
     def _active_streams(self) -> int:
         """Active streaming responses; the gate is shared with the gRPC path."""
         return self._gate.active
+
+    async def aclose(self) -> None:
+        """Close the underlying HTTP connection pool on gateway shutdown."""
+        await self._client.aclose()
 
     def _circuit_for(self, service: str) -> CircuitBreaker:
         circuit = self._circuits.get(service)
@@ -349,21 +409,26 @@ class Forwarder:
                                upstream: httpx.Response, url: str) -> Response:
         # Slots are claimed only after the response is known to be streaming:
         # buffered requests never consume the streaming budget.
-        if not await self._gate.acquire():
+        if not self._gate.acquire():
             # Budget exhausted: drop the connected response so the upstream
             # generator is cancelled; a rejection is not a failure.
             await upstream.aclose()
             return JSONResponse(status_code=503, content={"detail": "too many streams"})
-        released = False
+        closed = False
 
-        async def release_stream() -> None:
+        async def shutdown() -> None:
             # The slot is held for the whole stream, not just until the response
             # object is built, otherwise the limit and gauge read zero while
-            # streams are still running.
-            nonlocal released
-            if not released:
-                released = True
-                await self._gate.release()
+            # streams are still running. The gate release cannot suspend, so it
+            # survives cancellation; the finally still closes the upstream if
+            # the release ever raises.
+            nonlocal closed
+            if not closed:
+                closed = True
+                try:
+                    self._gate.release()
+                finally:
+                    await upstream.aclose()
 
         async def body_iter():
             try:
@@ -388,9 +453,9 @@ class Forwarder:
                     yield chunk
             finally:
                 # Client disconnect/idle timeout cancels this generator ->
-                # finally closes the upstream (bidirectional cancellation).
-                await release_stream()
-                await upstream.aclose()
+                # finally releases the slot and closes the upstream
+                # (bidirectional cancellation).
+                await shutdown()
         # Response headers keep the buffered branch's full pass-through
         # semantics: copy upstream headers, drop hop-by-hop ones. Attachment
         # downloads keep the upstream content-length: aiter_raw forwards the
@@ -406,8 +471,9 @@ class Forwarder:
         if content_length and "attachment" in content_disposition.lower():
             passthrough["content-length"] = content_length
         passthrough["x-accel-buffering"] = "no"
-        return StreamingResponse(body_iter(), status_code=upstream.status_code,
-                                 headers=passthrough)
+        return GuardedStreamingResponse(_GuardedStream(body_iter(), shutdown),
+                                        status_code=upstream.status_code,
+                                        headers=passthrough)
 
     async def _buffered_response(self, route: TargetRoute,
                                  upstream: httpx.Response) -> Response:

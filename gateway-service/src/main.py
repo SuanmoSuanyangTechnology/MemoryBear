@@ -113,6 +113,9 @@ async def lifespan(app: FastAPI):
         backfill = getattr(app.state, "identity_api_key_backfill", None)
         if backfill is not None:
             await backfill.aclose()
+        forwarder = getattr(app.state, "forwarder", None)
+        if forwarder is not None:
+            await forwarder.aclose()
         pool = getattr(app.state, "grpc_pool", None)
         if pool is not None:
             await pool.aclose(grace_s=config.settings.grpc_shutdown_grace_s)
