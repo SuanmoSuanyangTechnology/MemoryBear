@@ -162,24 +162,28 @@ class ModelAnswerGenerator(AnswerGenerator):
     ) -> str:
         """Answer one read from its retrieval context (host streaming face)."""
 
+        # Local construction stays outside the fallback boundary: malformed
+        # history or time input is a data/programming defect, not a model
+        # generation failure, and must not be masked as the fixed fallback.
+        now = utcnow()
+        history_messages = _history_messages(history)
+        current_message = HumanMessage(
+            content=_current_user_message(
+                query=query,
+                retrieve_info=result.content,
+                time_context=_time_context(now, timezone),
+            )
+        )
+
         # Resolution errors are configuration errors, not generation failures.
         client = await self._models.chat(ctx)
         try:
-            now = utcnow()
             system_prompt = self._prompts.render(_SUMMARY_PROMPT)
             messages: list[SystemMessage | HumanMessage | AIMessage] = [
-                SystemMessage(content=system_prompt)
+                SystemMessage(content=system_prompt),
+                *history_messages,
+                current_message,
             ]
-            messages.extend(_history_messages(history))
-            messages.append(
-                HumanMessage(
-                    content=_current_user_message(
-                        query=query,
-                        retrieve_info=result.content,
-                        time_context=_time_context(now, timezone),
-                    )
-                )
-            )
             response = await client.ainvoke(messages)
             answer = _response_text(response)
         except Exception:  # noqa: BLE001 - the host degrades to a fixed sentence
