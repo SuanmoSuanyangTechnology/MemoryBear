@@ -196,6 +196,15 @@ class TerminalTool(BuiltinTool):
         }
         if result.stdout_truncated or result.stderr_truncated:
             data["truncated"] = True
+        if result.exit_code == 127:
+            # The sandbox image is a fixed template, so an uninstalled command is a hard
+            # stop for the whole `&&` chain. Name the cause instead of leaving the model
+            # to guess from a bare "exit code 127".
+            data["error"] = (
+                "命令不存在（exit 127）：沙箱镜像里没有这个命令。"
+                "先用 `command -v <命令>` 确认，或改用 python / coreutils 完成同样的事"
+            )
+            data["missing_command"] = True
         if result.workspace_reset:
             data["notice"] = "沙箱已重建，/workspace 中的文件已丢失"
         # 命令失败/超时是"执行成功但结果不是 ok"，交给模型自行读 exit_code 与 stderr 修正。

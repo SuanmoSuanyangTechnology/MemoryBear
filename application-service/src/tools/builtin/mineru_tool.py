@@ -330,7 +330,20 @@ class MinerUTool(BuiltinTool):
             )
 
             if not isinstance(file_content, bytes) or not file_content:
-                raise RuntimeError(f"[MinerUTool] empty file binary (type={type(file_content).__name__})")
+                # A str that is not http(s) survives _resolve_file_url untouched, so a
+                # sandbox path ends up here. Say which value was unusable and what to do.
+                hint = ""
+                if isinstance(file_content, str) and file_content.strip():
+                    hint = (
+                        f"；收到的是路径 {file_content.strip()[:200]}。MinerU 只能接收 "
+                        "http(s) URL 或文件变量，沙箱里的 /workspace 路径解析服务访问不到："
+                        "先用 sandbox_publish_file 把文件交付出去，再把返回的 download_url 传给 file_url"
+                    )
+                raise RuntimeError(
+                    "[MinerUTool] 无法读取待解析文件："
+                    f"得到的是 {type(file_content).__name__}"
+                    f"{'' if file_content else '（内容为空）'}{hint}"
+                )
 
             # File type check: MinerU only supports PDF, images, DOCX, PPTX, XLSX
             supported_extensions = {
