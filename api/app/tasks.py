@@ -162,6 +162,9 @@ _END_USER_SCAN_PAGE_SIZE = 500
 # 扫描结果里保留的派发用户 ID 样本数：只留前几个便于排查，避免大空间下日志/返回值过大
 _SCAN_DISPATCH_SAMPLE_SIZE = 100
 
+# ── GDS 拓扑分数（eigenvector 中心性）扫描/计算常量 ──────────────
+_GDS_TOPOLOGY_INFLIGHT_KEY_FMT = "gds_topology:inflight:{end_user_id}"
+
 
 @dataclass(frozen=True)
 class _GraphTaskState:
@@ -4133,6 +4136,184 @@ def scan_reflection_retry(self) -> Dict[str, Any]:
         "cleaned": cleaned,
         "dispatched_uids": dispatched_uids,
     }
+
+
+# =============================================================================
+# GDS 拓扑分数（eigenvector 中心性）：扫描活跃用户 → heavy 计算
+# =============================================================================
+
+
+@celery_app.task(
+    name="app.tasks.scan_gds_topology_score",
+    bind=True,
+    ignore_result=False,
+    max_retries=0,
+    acks_late=False,
+)
+def scan_gds_topology_score(self) -> Dict[str, Any]:
+    start_time = time.time()
+
+    redis_client = get_sync_redis_client()
+    if redis_client is None:
+        logger.error("scan_gds_topology_score 终止：Redis 不可用，拒绝无锁派发")
+        raise RuntimeError("Redis unavailable: gds topology scan requires inflight locks")
+
+    dispatched = 0
+    dispatched_user_ids = []
+    recent_dispatched = deque(maxlen=10)
+    skip_inflight = 0
+
+    with get_db_read() as db:
+        workspace_ids = get_all_active_workspaces(db)
+
+    for ws_id_uuid in workspace_ids:
+        active_since = utcnow_naive() - timedelta(hours=settings.GDS_TOPOLOGY_ACTIVE_HOURS)
+        # 候选集按主键游标分页：活跃性 + 有记忆已在 SQL 过滤，每页一个短只读 session
+        after_id: uuid.UUID | None = None
+        while True:
+            try:
+                with get_db_read() as db:
+                    user_ids = get_recently_active_end_user_ids_page(
+                        db,
+                        ws_id_uuid,
+                        active_since,
+                        after_id=after_id,
+                        limit=_END_USER_SCAN_PAGE_SIZE,
+                    )
+            except Exception as e:
+                # 单页查询失败只放弃该 workspace 的剩余用户，不拖垮整轮扫描
+                logger.error(
+                    f"GDS拓扑scan 分页查询用户失败 workspace={ws_id_uuid} "
+                    f"after_id={after_id}: {e}"
+                )
+                break
+            if not user_ids:
+                break
+            for user_id in user_ids:
+                uid = str(user_id)
+                try:
+                    inflight_token = uuid.uuid4().hex
+                    ok = redis_client.set(
+                        _GDS_TOPOLOGY_INFLIGHT_KEY_FMT.format(end_user_id=uid),
+                        inflight_token, nx=True, ex=settings.GDS_TOPOLOGY_INFLIGHT_TTL_SEC,
+                    )
+                    if not ok:
+                        skip_inflight += 1
+                        continue
+                    do_gds_topology_score.apply_async(
+                        kwargs={"end_user_id": uid, "inflight_token": inflight_token},
+                        queue="memory_heavy_tasks",
+                    )
+                    dispatched += 1
+                    recent_dispatched.append(uid)
+                    if len(dispatched_user_ids) < _SCAN_DISPATCH_SAMPLE_SIZE:
+                        dispatched_user_ids.append(uid)
+                    if dispatched % 10 == 0:
+                        logger.info(
+                            f"scan_gds_topology_score 进度: 已派发 {dispatched} 个用户, "
+                            f"最近10个: {list(recent_dispatched)}"
+                        )
+                except Exception as e:
+                    logger.error(f"GDS拓扑scan 处理用户失败 user={uid}: {e}")
+            after_id = user_ids[-1]
+            # 不足一页说明后面没有候选了，直接结束，避免多发一次空查询
+            if len(user_ids) < _END_USER_SCAN_PAGE_SIZE:
+                break
+
+    logger.info(
+        f"scan_gds_topology_score 完成: 派发 {dispatched} 样本 {dispatched_user_ids}, "
+        f"在途 {skip_inflight}, "
+        f"耗时 {time.time() - start_time:.1f}s"
+    )
+    return {"status": "SUCCESS", "dispatched": dispatched,
+            "dispatched_user_ids": dispatched_user_ids,
+            "skip_inflight": skip_inflight}
+
+
+@celery_app.task(
+    name="app.tasks.do_gds_topology_score",
+    bind=True,
+    ignore_result=False,
+    max_retries=0,
+    acks_late=False,
+    time_limit=600,
+    soft_time_limit=540,
+)
+def do_gds_topology_score(self, end_user_id: str, inflight_token: Optional[str] = None) -> Dict[str, Any]:
+    if not end_user_id:
+        raise ValueError("end_user_id is required")
+
+    inflight_key = _GDS_TOPOLOGY_INFLIGHT_KEY_FMT.format(end_user_id=end_user_id)
+    start_time = time.time()
+
+    redis_client = get_sync_redis_client()
+    if redis_client is None:
+        logger.warning(f"GDS拓扑do 跳过：Redis 不可用 user={end_user_id}")
+        return {"status": "skipped_no_redis", "end_user_id": end_user_id}
+    if not inflight_token:
+        logger.warning(f"GDS拓扑do 跳过：缺少在途锁 token user={end_user_id}")
+        return {"status": "skipped_no_token", "end_user_id": end_user_id}
+    if redis_client.get(inflight_key) != inflight_token:
+        logger.warning(f"GDS拓扑do 跳过：在途锁已失效（过期或被新一轮 scan 重设）user={end_user_id}")
+        return {"status": "skipped_stale_inflight", "end_user_id": end_user_id}
+
+    async def _run() -> Dict[str, Any]:
+        from app.core.memory.storage.custom import compute_topology_score
+
+        write_lock = RedisFairLock(
+            key=f"memory_write:{end_user_id}",
+            redis_client=redis_client,
+            expire=600, timeout=30, auto_renewal=True,
+        )
+        if not await asyncio.to_thread(write_lock.acquire):
+            logger.warning(f"GDS拓扑do 获取写锁超时，跳过 user={end_user_id}")
+            return {"status": "lock_timeout"}
+        try:
+            return await compute_topology_score(end_user_id)
+        finally:
+            await asyncio.to_thread(write_lock.release)
+
+    loop = set_asyncio_event_loop()
+    try:
+        result = loop.run_until_complete(_run())
+        result["end_user_id"] = end_user_id
+        result["elapsed_time"] = time.time() - start_time
+        result["task_id"] = self.request.id
+
+        # 价值评估展示事件：GDS 成功且实际写入节点属性后 best effort 落 PG。
+        # 用户写锁已在 _run 的 finally 中释放；展示写入失败只记日志，不改变任务结果。
+        if (
+            result.get("status") == "success"
+            and int(result.get("node_properties_written") or 0) > 0
+        ):
+            try:
+                from app.services.memory_engine_display_service import (
+                    MemoryEngineDisplayService,
+                )
+                loop.run_until_complete(
+                    MemoryEngineDisplayService.save_memory_value_event(
+                        end_user_id=end_user_id,
+                        result=result,
+                        task_id=self.request.id,
+                    )
+                )
+            except Exception as e:
+                logger.warning(
+                    f"[EngineDisplay] 价值评估展示写入异常（不影响主流程）: {e}",
+                    exc_info=True,
+                )
+
+        return result
+    except Exception as e:
+        # GDS 投影 / eigenvector.write / drop 抛错，re-raise 让 Celery 标记 FAILURE（带 traceback）
+        logger.error(f"GDS拓扑do 失败 user={end_user_id}: {e}", exc_info=True)
+        raise
+    finally:
+        _shutdown_loop_gracefully(loop)
+        try:
+            redis_client.eval(UNLOCK_SCRIPT, 1, inflight_key, inflight_token)
+        except Exception as e:
+            logger.warning(f"GDS拓扑do 释放在途锁失败 user={end_user_id}: {e}")
 
 
 @celery_app.task(

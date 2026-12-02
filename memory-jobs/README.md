@@ -387,11 +387,11 @@ Celery 扫描入口只接受零个业务参数；计算入口为
    和 GDS 权限。覆盖默认及自定义 Redis 库，并实际验证新旧进程的占位去重和用户写锁。
    逐一检查所有 `memory_jobs_tasks` 消费者均为 prefork，并在实际 Linux 部署验证
    扫描 3600/3000、计算 600/540 秒的超时中断行为；本地声明核对不能代替运行验证。
-2. 停止旧 API Beat 的 `run-gds-topology-score` 投递，随后启动新版 memory-jobs Beat。
-   不停止其他周期条目。旧 API Worker 暂时保留旧版本，以接收旧扫描派生的旧计算。
+2. 停止 API Beat 的 `run-gds-topology-score` 投递，随后启动新版 memory-jobs Beat。
+   不停止其他周期条目。API 仍保留两个旧 GDS 任务、路由和配置，以接收旧扫描及其派生计算。
 3. 按 `app.tasks.scan_gds_topology_score`、`app.tasks.do_gds_topology_score` 检查
    待执行、预取和执行中消息全部收尾；不要清空共享队列或删除用户锁。
-   至少确认一次新扫描到 Neo4j、Outbox、ES 和 PG 展示的完整链路后，才部署本版
-   已删除旧入口的 API Worker。其他 API 队列仍照常服务。
-4. 回退先恢复识别旧任务名的 API Worker，停止新 GDS Beat 条目，再恢复旧 API 排期；
+   至少确认一次新扫描到 Neo4j、Outbox、ES 和 PG 展示的完整链路后，才考虑另行清理兼容入口。
+   本次迁移保留旧 API 任务代码；旧入口的删除不包含在本次变更中。其他 API 队列照常服务。
+4. 回退时先确认 API Worker 可以处理两个旧任务名，停止新 GDS Beat 条目，再恢复旧 API 排期；
    新扫描及其派生计算仍由新 Worker 收尾，然后撤新入口。已写分数及 Outbox 保留。

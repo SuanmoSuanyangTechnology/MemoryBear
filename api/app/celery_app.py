@@ -133,6 +133,10 @@ celery_app.conf.update(
         'app.tasks.scan_reflection_retry': {'queue': 'periodic_tasks'},
         'app.tasks.regenerate_memory_cache': {'queue': 'periodic_tasks'},
 
+        # GDS 旧入口保留，用于处理切换前已经派发的扫描和计算消息。
+        'app.tasks.scan_gds_topology_score': {'queue': 'periodic_tasks'},
+        'app.tasks.do_gds_topology_score': {'queue': 'memory_heavy_tasks'},
+
         # 全量记忆计数同步（仅手动触发）
         'app.tasks.sync_all_end_user_memory_counts': {'queue': 'memory_heavy_tasks'},
 
@@ -276,6 +280,7 @@ implicit_emotions_update_schedule = crontab(
 layer2_reflection_schedule = timedelta(minutes=settings.LAYER2_REFLECTION_INTERVAL_MINUTES)
 layer2_dedup_full_scan_schedule = crontab(hour=settings.LAYER2_DEDUP_FULL_SCAN_HOUR, minute=0)
 reflection_retry_schedule = timedelta(minutes=settings.REFLECTION_RETRY_SCAN_INTERVAL_MINUTES)
+gds_topology_scan_schedule = timedelta(minutes=settings.GDS_TOPOLOGY_SCAN_INTERVAL_MINUTES)
 draft_data_clean_schedule = crontab(hour=settings.DRAFT_DATA_CLEAN_HOUR, minute=0)
 forget_scan_schedule = timedelta(minutes=settings.FORGET_SCAN_INTERVAL_MINUTES)
 # 构建定时任务配置
@@ -367,6 +372,13 @@ beat_schedule_config = {
         "schedule": reflection_retry_schedule,
         "args": (),
     },
+    # GDS 定时扫描已交给 memory-jobs Beat；保留旧配置供回退使用。
+    # 两个旧任务及其路由仍注册，允许已有消息正常收尾。
+    # "run-gds-topology-score": {
+    #     "task": "app.tasks.scan_gds_topology_score",
+    #     "schedule": gds_topology_scan_schedule,
+    #     "args": (),
+    # },
     # "scan-idle-conversations": {
     #     "task": "app.tasks.scan_idle_conversations",
     #     "schedule": 3600.0,
