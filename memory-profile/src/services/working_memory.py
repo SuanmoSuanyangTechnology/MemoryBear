@@ -203,6 +203,14 @@ class WorkingMemoryService:
                     exc,
                 )
                 return str(file_id), ""
+            except Exception as exc:  # noqa: BLE001 - enrichment must not fail the page
+                logger.warning(
+                    "working-memory attachment URL lookup crashed: file_id=%s error=%s",
+                    file_id,
+                    exc,
+                    exc_info=True,
+                )
+                return str(file_id), ""
             return str(file_id), url
 
         resolved = dict(
