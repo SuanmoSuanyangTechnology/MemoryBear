@@ -36,6 +36,10 @@ from src.application.jobs.conversation_detail_generate import GenerateConversati
 from src.application.jobs.emotion_suggestions_generate import GenerateEmotionSuggestionsJob
 from src.application.jobs.forgetting_trigger import TriggerForgettingJob
 from src.application.jobs.rag_profile_generate import GenerateRAGProfileJob
+from src.application.jobs.scene_community import (
+    RunSceneCommunityIncrementalJob,
+    ScanSceneCommunityPendingJob,
+)
 from src.application.ports.jobs import JobHandler, JobSpec
 from src.composition import get_container
 from src.extensions import extension_jobs, load_extensions
@@ -143,6 +147,18 @@ JOBS: tuple[JobRegistration, ...] = (
         name=TaskName.OUTBOX_CLEANUP.value,
         spec=OutboxCleanupJob.spec,
         build=lambda: OutboxCleanupJob(_container().outbox.cleanup()),
+    ),
+    JobRegistration(
+        name=TaskName.SCENE_COMMUNITY_INCREMENTAL.value,
+        spec=RunSceneCommunityIncrementalJob.spec,
+        build=lambda: RunSceneCommunityIncrementalJob(
+            get_container().scene_community.incremental()
+        ),
+    ),
+    JobRegistration(
+        name=TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
+        spec=ScanSceneCommunityPendingJob.spec,
+        build=lambda: ScanSceneCommunityPendingJob(get_container().scene_community.scan()),
     ),
 )
 

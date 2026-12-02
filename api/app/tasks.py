@@ -21,6 +21,8 @@ from celery.exceptions import Ignore, Retry
 from celery.signals import after_setup_logger
 from elasticsearch import AsyncElasticsearch
 from fastapi.encoders import jsonable_encoder
+from kombu import Queue
+from task_bridge.mem_router import MAX_PRIORITY, QueueName, TaskName, TaskPriority
 from redis.exceptions import RedisError
 from sqlalchemy import String, cast, select
 
@@ -7692,6 +7694,21 @@ _SCENE_IDLE_SCAN_LOCK_TTL_SECONDS = 300
 _SCENE_IDLE_SCAN_CURSOR_TTL_SECONDS = 86400 * 30
 
 
+def _dispatch_scene_community_incremental(end_user_id: str, trigger: str = "threshold"):
+    """Publish to the shared memory-jobs contract, including legacy task continuations."""
+    return celery_app.send_task(
+        TaskName.SCENE_COMMUNITY_INCREMENTAL.value,
+        kwargs={"end_user_id": end_user_id, "trigger": trigger},
+        queue=QueueName.MEMORY_JOBS.value,
+        priority=int(TaskPriority.BACKGROUND if trigger == "scheduled" else TaskPriority.NORMAL),
+        declare=[Queue(
+            QueueName.MEMORY_JOBS.value,
+            queue_arguments={"x-max-priority": MAX_PRIORITY},
+        )],
+        retry=True,
+    )
+
+
 @celery_app.task(
     bind=True,
     name="app.core.memory.generate_scene_summary",
@@ -7746,9 +7763,7 @@ def generate_scene_summary(
             result = {"status": "skipped", "reason": "inactive_or_missing_end_user"}
         if result.get("community_dispatch_required"):
             stage = "dispatch_scene_community"
-            community_task = run_scene_community_incremental.apply_async(
-                kwargs={"end_user_id": end_user_id}
-            )
+            community_task = _dispatch_scene_community_incremental(end_user_id)
             result["scene_community_task_id"] = community_task.id
         logger.info(
             "[SceneSummary] generation completed: user=%s, scene_start=%s, "
@@ -7874,10 +7889,7 @@ def run_scene_community_incremental(self, end_user_id: str, trigger: str = "thre
         if result["dispatch_next"]:
             stage = "dispatch_next"
             try:
-                next_task = run_scene_community_incremental.apply_async(
-                    kwargs={"end_user_id": end_user_id},
-                    retry=True,
-                )
+                next_task = _dispatch_scene_community_incremental(end_user_id)
             except SoftTimeLimitExceeded:
                 raise
             except Exception:
@@ -7975,9 +7987,7 @@ def scan_scene_community_pending():
                         continue
                     lock.ensure_valid()
                     try:
-                        run_scene_community_incremental.apply_async(
-                            kwargs={"end_user_id": end_user_id, "trigger": "scheduled"},
-                        )
+                        _dispatch_scene_community_incremental(end_user_id, trigger="scheduled")
                     except SoftTimeLimitExceeded:
                         raise
                     except Exception:

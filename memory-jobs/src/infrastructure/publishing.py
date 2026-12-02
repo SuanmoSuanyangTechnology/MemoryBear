@@ -13,7 +13,7 @@ from typing import Any, Protocol
 from celery import current_app
 from task_bridge.mem_router import TaskName, TaskPriority
 
-from src.application.ports.publishing import Priority
+from src.application.ports.publishing import Priority, UnitPublisher
 from src.infrastructure.stagger import stagger_delay
 
 #: The application's semantic levels mapped onto the shared broker contract.
@@ -30,7 +30,7 @@ class TaskSender(Protocol):
     def send_task(self, name: str, **options: Any) -> Any: ...
 
 
-class CeleryUnitPublisher:
+class CeleryUnitPublisher(UnitPublisher):
     def __init__(self, app: TaskSender | None = None) -> None:
         self._app = app
 
@@ -103,3 +103,14 @@ class CeleryUnitPublisher:
             countdown=stagger_delay(dispatch_index),
             priority=_TRANSPORT_PRIORITY[Priority.BACKGROUND],
         )
+
+    def publish_scene_community(
+        self, *, end_user_id: str, trigger: str, priority: Priority,
+    ) -> str:
+        task = self._sender().send_task(
+            TaskName.SCENE_COMMUNITY_INCREMENTAL.value,
+            kwargs={"end_user_id": end_user_id, "trigger": trigger},
+            priority=_TRANSPORT_PRIORITY[priority],
+            retry=True,
+        )
+        return str(task.id)

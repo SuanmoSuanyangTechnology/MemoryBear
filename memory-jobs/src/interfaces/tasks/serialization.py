@@ -21,6 +21,7 @@ it is not part of any shape below.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import asdict
 from typing import Any
 
 from src.application.dto import (
@@ -38,6 +39,7 @@ from src.application.ports.admission.admission import DispatchReport, RecoverRep
 from src.application.ports.outbox.outbox import CleanupReport, ProjectionReport
 from src.application.profile_cache.generate import ProfileCacheResult
 from src.application.rag_profile.dto import RAGProfileResult
+from src.application.scene_community.dto import SceneCommunityResult, SceneCommunityScanReport
 from src.application.working_memory.dto import ConversationDetailResult
 from src.extensions import extension_serializers, load_extensions
 
@@ -182,6 +184,8 @@ _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
     RecoverReport: _admission_recover,
     ProjectionReport: _outbox_projection,
     CleanupReport: _outbox_cleanup,
+    SceneCommunityResult: lambda result: dict(result.data),
+    SceneCommunityScanReport: asdict,
     **extension_serializers(load_extensions()),
 }
 

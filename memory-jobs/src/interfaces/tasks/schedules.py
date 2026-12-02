@@ -87,6 +87,16 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             priority=TaskPriority.BACKGROUND,
         ),
         PeriodicTask(
+            key="scene-community-scan-pending",
+            task=TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
+            schedule=crontab(
+                hour=settings.scene_community_scan_hour_utc,
+                minute=settings.scene_community_scan_minute_utc,
+            ),
+            enabled=settings.scene_community_scan_enabled,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        PeriodicTask(
             key="metadata-migration-scan",
             task=TaskName.METADATA_MIGRATION_SCAN.value,
             schedule=timedelta(minutes=settings.metadata_migration_interval_minutes),

@@ -303,11 +303,7 @@ beat_schedule_config = {
         "schedule": 300.0,
         "options": {"queue": "periodic_tasks", "expires": 55},
     },
-    "scan-scene-community-pending": {
-        "task": "app.tasks.scan_scene_community_pending",
-        "schedule": crontab(hour=20, minute=0),
-        "options": {"queue": "periodic_tasks"},
-    },
+    # SceneCommunity pending scanning is scheduled by memory-jobs Beat.
     # "run-workspace-reflection": {
     #     "task": "app.tasks.workspace_reflection_task",
     #     "schedule": workspace_reflection_schedule,
