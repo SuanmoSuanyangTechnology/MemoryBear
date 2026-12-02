@@ -93,12 +93,23 @@ class RedisSessionHistory(SessionHistoryPort):
             return
         client = await self._redis.client()
         if not await self._claim(client, session_id, end_user_id):
+            logger.warning(
+                "session_append_skipped session=%s end_user=%s messages=%d",
+                session_id,
+                end_user_id,
+                len(entries),
+            )
             return
         key = self._key(session_id)
         await client.rpush(key, *entries)
         await client.expire(key, self._ttl)
 
     async def _owned_by(self, client, session_id: str, end_user_id: str) -> bool:
+        if not end_user_id:
+            logger.warning(
+                "session_owner_missing_end_user session=%s", session_id
+            )
+            return False
         owner = _owner_text(await client.get(self._owner_key(session_id)))
         if owner is None or owner == end_user_id:
             # No owner yet: legacy host-written session; keep wire compatibility.
@@ -114,6 +125,11 @@ class RedisSessionHistory(SessionHistoryPort):
     async def _claim(self, client, session_id: str, end_user_id: str) -> bool:
         """Claim a new session for ``end_user_id`` or refresh an existing claim."""
 
+        if not end_user_id:
+            logger.warning(
+                "session_owner_missing_end_user session=%s", session_id
+            )
+            return False
         owner_key = self._owner_key(session_id)
         created = await client.set(
             owner_key, end_user_id, nx=True, ex=self._ttl

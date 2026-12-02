@@ -68,40 +68,42 @@ def _history_messages(
 ) -> list[HumanMessage | AIMessage]:
     """Replay the most recent stored session turns as chat messages.
 
-    The window is aligned to turn boundaries: a leading assistant message whose
-    user question was cut is dropped, and a trailing user message without its
-    reply is dropped, so the model never sees a half turn.
+    Invalid entries are filtered first; the window is then capped and aligned
+    to turn boundaries, so the model never sees a half turn (even when the raw
+    edge of the window is a malformed entry).
     """
 
-    turns = list(history)[-MAX_HISTORY_MESSAGES:]
-    # Drop at most one orphan on each edge; a malformed run of the same role
-    # must not wipe the whole window.
-    if turns and _history_role(turns[0]) == "assistant":
-        turns = turns[1:]
-    if turns and _history_role(turns[-1]) == "user":
-        turns = turns[:-1]
-
-    messages: list[HumanMessage | AIMessage] = []
-    for turn in turns:
+    valid: list[Mapping[str, str]] = []
+    for turn in history:
         if not isinstance(turn, Mapping):
             logger.debug(
                 "Skipping non-mapping history turn: %s", type(turn).__name__
             )
             continue
         role = _history_role(turn)
-        factory = _HISTORY_MESSAGE_FACTORIES.get(role)
-        if factory is None:
+        if role not in _HISTORY_MESSAGE_FACTORIES:
             logger.debug("Skipping unsupported history role: %r", role)
             continue
         content = turn.get("content")
         if not isinstance(content, str):
             logger.debug("Skipping non-text history content for role %r", role)
             continue
-        content = content.strip()
-        if not content:
+        if not content.strip():
             continue
-        messages.append(factory(content=content))
-    return messages
+        valid.append(turn)
+
+    turns = valid[-MAX_HISTORY_MESSAGES:]
+    if turns and _history_role(turns[0]) == "assistant":
+        turns = turns[1:]
+    if turns and _history_role(turns[-1]) == "user":
+        turns = turns[:-1]
+
+    return [
+        _HISTORY_MESSAGE_FACTORIES[_history_role(turn)](
+            content=str(turn["content"]).strip()
+        )
+        for turn in turns
+    ]
 
 
 def _history_role(turn: Any) -> str:
