@@ -201,12 +201,6 @@ def render_error(
     else:
         message = knowledge_message(response_code, request_locale(request))
         log_message = knowledge_message(response_code, "en")
-    if error.code in {
-        "KB_KNOWLEDGE_FIELD_IMMUTABLE", "KB_CHUNK_TOKEN_LIMIT",
-        "KB_BATCH_CHUNK_TOKEN_LIMIT", "KB_CHUNK_MODEL_INPUT_RANGE",
-    }:
-        message = message.format_map(error.params)
-        log_message = log_message.format_map(error.params)
     log_request_failure(
         request,
         status_code=status_code,
