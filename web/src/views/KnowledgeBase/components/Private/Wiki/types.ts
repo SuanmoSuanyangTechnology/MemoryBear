@@ -139,6 +139,8 @@ export interface WikiPagesQuery {
   pagesize?: number;
   /** Filter by source document, used by the file list "Related Wiki" drawer */
   document_id?: string;
+  /** Default is id, sorted by page ID. When folder_path is passed, first sort by directory tree order, then paginate. */
+  sort_by: 'folder_path' | 'id'
 }
 export interface FolderPathItem {
   id: string;
