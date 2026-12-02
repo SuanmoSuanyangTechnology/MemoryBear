@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 
-from sqlalchemy import String, and_, cast, exists, func, literal, or_, select
+from sqlalchemy import String, Text, and_, cast, exists, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -177,8 +177,28 @@ def page_data(row, folders):
     }
 
 
+def _order_pages_by_folder_path(statement, scope):
+    folder_scope = [getattr(WikiFolder, key) == as_uuid(value) for key, value in scope.items()]
+    folder_key = cast(WikiFolder.id, Text)
+    folder_paths = (
+        select(WikiFolder.id, folder_key.label("path"))
+        .where(*folder_scope, WikiFolder.parent_id.is_(None))
+        .cte("wiki_folder_paths", recursive=True)
+    )
+    folder_paths = folder_paths.union_all(
+        select(WikiFolder.id, folder_paths.c.path.concat("/").concat(folder_key))
+        .join(folder_paths, WikiFolder.parent_id == folder_paths.c.id)
+        .where(*folder_scope)
+    )
+    # C 排序中 '/' 小于 '~'，子目录排在本层直属文章前，根目录文章最后。
+    page_path = func.coalesce(folder_paths.c.path, "").concat("~")
+    return statement.outerjoin(folder_paths, WikiPage.folder_id == folder_paths.c.id).order_by(
+        page_path.collate("C")
+    )
+
+
 def list_pages(
-    session, scope, *, document_id=None, page_types=(), keyword=None, page=1,
+    session, scope, *, document_id=None, page_types=(), keyword=None, sort_by="id", page=1,
     pagesize=50, legacy=False,
 ):
     begin_read(session, scope)
@@ -198,12 +218,11 @@ def list_pages(
             WikiPage.content.icontains(keyword, autoescape=True),
         ))
     total = session.scalar(select(func.count()).select_from(WikiPage).where(condition))
+    statement = select(*PAGE_COLUMNS).where(condition)
+    if sort_by == "folder_path":
+        statement = _order_pages_by_folder_path(statement, scope)
     rows = session.execute(
-        select(*PAGE_COLUMNS)
-        .where(condition)
-        .order_by(WikiPage.id)
-        .offset((page - 1) * pagesize)
-        .limit(pagesize)
+        statement.order_by(WikiPage.id).offset((page - 1) * pagesize).limit(pagesize)
     ).all()
     folders = _folders(session, scope)
     pagination = {
