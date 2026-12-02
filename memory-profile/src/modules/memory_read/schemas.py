@@ -36,16 +36,14 @@ class ReadSyncBody(BaseModel):
 
     @model_validator(mode="after")
     def check_exactly_one_id_key(self) -> ReadSyncBody:
-        if self.end_user_id is not None and self.end_user_ids is not None:
-            raise ValueError("Provide exactly one of end_user_id or end_user_ids, not both")
-        if self.end_user_ids is not None:
-            if not self.end_user_ids:
-                raise ValueError("end_user_ids must not be empty")
-            if any(not uid.strip() for uid in self.end_user_ids):
-                raise ValueError("end_user_ids must not contain blank values")
-            return self
-        if not (self.end_user_id or "").strip():
+        # Match the upstream ``read_memory_sync`` contract: presence is decided
+        # by truthiness, so an empty list is treated as "not provided".
+        if not self.end_user_id and not self.end_user_ids:
             raise ValueError("At least one of end_user_id or end_user_ids must be provided")
+        if self.end_user_id and self.end_user_ids:
+            raise ValueError("Provide exactly one of end_user_id or end_user_ids, not both")
+        if self.end_user_ids and any(not uid.strip() for uid in self.end_user_ids):
+            raise ValueError("end_user_ids must not contain blank values")
         return self
 
     def resolved_end_user_ids(self) -> tuple[str, ...]:
