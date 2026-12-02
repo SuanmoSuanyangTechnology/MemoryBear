@@ -70,6 +70,7 @@ class DashboardService:
         keyword: str | None,
         label: str | None,
         workspace_id: UUID | None,
+        include_privacy_mode: bool = False,
     ):
         if workspace_id is not None and workspace_id != context.workspace_id:
             raise ProfileError(BizCode.WORKSPACE_ACCESS_DENIED, "工作空间不可访问")
@@ -84,7 +85,7 @@ class DashboardService:
             else None
         )
         rows, total = await self.repo.end_users(
-            context.workspace_id, page, pagesize, keyword, label, rag_counts
+            context.workspace_id, page, pagesize, keyword, label, rag_counts, include_privacy_mode
         )
         pagination = {
             "page": page,
@@ -134,6 +135,7 @@ class DashboardService:
             items.append(
                 {
                     "end_user_id": uid,
+                    **({"is_privacy_mode": row["is_privacy_mode"]} if include_privacy_mode else {}),
                     "end_user": user,
                     "tags": normalize_tags(row["memory_tags"]),
                     "memory_num": {

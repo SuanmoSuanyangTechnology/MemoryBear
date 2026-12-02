@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import MISSING, BaseModel
 
 
 class PageInfo(BaseModel):
@@ -16,6 +16,7 @@ class PageInfo(BaseModel):
 
 class EndUserItem(BaseModel):
     end_user_id: str
+    is_privacy_mode: bool | MISSING = MISSING
     end_user: dict[str, Any]
     tags: list[str]
     memory_num: dict[str, int | float]
