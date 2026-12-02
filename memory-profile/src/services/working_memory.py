@@ -65,18 +65,21 @@ def _validate_date_window(start_date: int | None, end_date: int | None) -> None:
         )
 
 
+def _coerce_uuid(value: object) -> uuid.UUID | None:
+    """Return ``value`` as a UUID when it is a usable id."""
+
+    if not value:
+        return None
+    try:
+        return uuid.UUID(str(value))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
 def _upload_file_id(entry: object) -> uuid.UUID | None:
     """Return an attachment entry's ``upload_file_id`` when it is a usable UUID."""
 
-    if not isinstance(entry, dict):
-        return None
-    raw = entry.get("upload_file_id")
-    if not raw:
-        return None
-    try:
-        return uuid.UUID(str(raw))
-    except (ValueError, TypeError, AttributeError):
-        return None
+    return _coerce_uuid(entry.get("upload_file_id")) if isinstance(entry, dict) else None
 
 
 class WorkingMemoryService:
@@ -214,19 +217,14 @@ class WorkingMemoryService:
                 "working-memory attachment metadata lookup failed: error=%s", exc
             )
             return
-        except Exception as exc:  # noqa: BLE001 - enrichment must not fail the page
-            logger.warning(
-                "working-memory attachment metadata lookup crashed: error=%s",
-                exc,
-                exc_info=True,
-            )
-            return
 
-        url_by_id = {
-            str(record["file_id"]): f"{base_url}/storage/permanent/{record['file_id']}"
-            for record in records
-            if record.get("file_id")
-        }
+        url_by_id: dict[str, str] = {}
+        for record in records:
+            record_id = _coerce_uuid(record.get("file_id"))
+            if record_id is not None:
+                url_by_id[str(record_id)] = (
+                    f"{base_url}/storage/permanent/{record_id}"
+                )
         if not url_by_id:
             return
 
@@ -245,7 +243,7 @@ class WorkingMemoryService:
                         entry = {**entry, "url": url}
                         changed = True
                 hydrated.append(entry)
-            if changed:
+            if changed and isinstance(meta, dict):
                 row["meta_data"] = {**meta, "files": hydrated}
 
     # ── T03: sources ─────────────────────────────────────────────────────────

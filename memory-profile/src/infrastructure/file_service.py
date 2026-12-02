@@ -235,7 +235,7 @@ class FileServiceClient:
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
             raise FileServiceError(
-                f"File service returned HTTP {status}", status_code=404 if status == 404 else 502
+                f"File service returned HTTP {status}", status_code=502
             ) from exc
         except httpx.HTTPError as exc:
             raise FileServiceError("File service is unavailable", status_code=503) from exc
