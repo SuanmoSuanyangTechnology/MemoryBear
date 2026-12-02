@@ -21,7 +21,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.orm import Session, sessionmaker
 
-from src.application.ports.flush import ConversationFlushState
+from src.application.ports.flush import ConversationFlushState, FlushStore
 from src.domain.shared.clock import to_iso_z
 from src.infrastructure.persistence.postgres.memory_message_model import (
     MEMORY_MESSAGES,
@@ -70,7 +70,7 @@ def message_to_dict(row: Any) -> dict[str, Any]:
     }
 
 
-class ConversationFlushRepository:
+class ConversationFlushRepository(FlushStore):
     """The API's flush queries over one synchronous session factory."""
 
     def __init__(self, sessions: sessionmaker[Session]) -> None:

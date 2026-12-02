@@ -14,6 +14,8 @@ from collections.abc import Callable
 
 from redis import Redis
 
+from src.application.ports.shared.lock import InflightLock
+
 logger = logging.getLogger(__name__)
 
 INFLIGHT_KEY_FMT = "insight_summary_cache:inflight:{end_user_id}"
@@ -31,7 +33,7 @@ def inflight_key(end_user_id: str) -> str:
     return INFLIGHT_KEY_FMT.format(end_user_id=end_user_id)
 
 
-class RedisInflightLock:
+class RedisInflightLock(InflightLock):
     def __init__(self, client_provider: Callable[[], Redis]) -> None:
         self._client_provider = client_provider
 

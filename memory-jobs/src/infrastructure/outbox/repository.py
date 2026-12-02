@@ -25,7 +25,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from src.application.ports.outbox.outbox import MAX_ATTEMPTS, OutboxEvent
+from src.application.ports.outbox.outbox import MAX_ATTEMPTS, OutboxEvent, OutboxStore
 from src.infrastructure.outbox.model import (
     DELETE,
     FAILED,
@@ -58,7 +58,7 @@ def db_now():
     return sa.func.timezone("utc", sa.func.clock_timestamp())
 
 
-class PostgresOutboxStore:
+class PostgresOutboxStore(OutboxStore):
     """Lease and terminal-state transitions on ``memory_storage_outbox_events``.
 
     The ownership predicate is the whole contract: a row belongs to this worker

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from src.application.ports.shared.prompts import PromptCatalog
 from src.prompts import (
     render_interest_filter_prompt,
     render_memory_insight_prompt,
@@ -13,7 +14,7 @@ from src.prompts import (
 from src.prompts.loader import render_prompt
 
 
-class JinjaPromptCatalog:
+class JinjaPromptCatalog(PromptCatalog):
     def memory_insight(
         self,
         metadata_input: dict[str, list[str]],

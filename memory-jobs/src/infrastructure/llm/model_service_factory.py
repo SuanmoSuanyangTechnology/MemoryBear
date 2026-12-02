@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from src.application.ports.shared.chat_model import ChatModel
+from src.application.ports.shared.chat_model_factory import ChatModelFactory
 from src.domain.shared.ids import ModelConfigId, TenantId
 from src.infrastructure.model_service import ModelServiceManager
 
 
-class ModelServiceChatModelFactory:
+class ModelServiceChatModelFactory(ChatModelFactory):
     """Turn a resolved configuration into a blocking chat model."""
 
     def __init__(self, manager: ModelServiceManager) -> None:

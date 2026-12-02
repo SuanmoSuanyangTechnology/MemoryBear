@@ -28,6 +28,7 @@ from uuid import UUID
 
 import httpx
 
+from src.application.ports.flush import WriteQps
 from src.config import JobsSettings
 from src.infrastructure.memory_enterprise import MemoryEnterpriseManager
 
@@ -77,7 +78,7 @@ def _merge_overlay(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, A
     return merged
 
 
-class WriteQpsResolver:
+class WriteQpsResolver(WriteQps):
     """Resolve one tenant's write QPS; ``0`` means unlimited."""
 
     def __init__(

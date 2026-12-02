@@ -33,13 +33,13 @@ from typing import Any
 from redis.exceptions import RedisError
 from task_bridge import mem_admission
 
-from src.application.ports.flush import GraphWriteRejected
+from src.application.ports.flush import GraphWriteRejected, GraphWriteSubmitter
 from src.infrastructure.admission.celery_dispatcher import CeleryJobDispatcher
 
 logger = logging.getLogger(__name__)
 
 
-class ApiWriteAdmitter:
+class ApiWriteAdmitter(GraphWriteSubmitter):
     """Admit one foreign work task through the shared dispatch admission."""
 
     def __init__(
