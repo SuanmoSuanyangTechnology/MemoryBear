@@ -75,7 +75,7 @@ def _upload_file_id(entry: object) -> uuid.UUID | None:
         return None
     try:
         return uuid.UUID(str(raw))
-    except (TypeError, ValueError):
+    except (ValueError, TypeError, AttributeError):
         return None
 
 
