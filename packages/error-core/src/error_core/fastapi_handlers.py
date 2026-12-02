@@ -57,21 +57,23 @@ VALIDATION_FALLBACK_KEY = "errors.validation.invalid_field"
 def request_validation_detail(errors: list[dict[str, Any]]) -> str:
     messages = []
     for error in errors:
-        message = str(error.get("msg") or "").removeprefix("Value error, ")
+        error_type = error.get("type")
+        if error_type == "missing":
+            message = "必填字段"
+        elif error_type in {"uuid_parsing", "uuid_type"}:
+            # Pydantic's UUID message can echo the submitted value.
+            message = "必须是合法的 UUID"
+        else:
+            message = str(error.get("msg") or "").removeprefix("Value error, ")
+            raw_input = error.get("input")
+            if isinstance(raw_input, str) and raw_input:
+                message = message.replace(raw_input, "[已隐藏]")
         loc = error.get("loc") or ()
-        if error.get("type") in {"uuid_parsing", "uuid_type", "missing"} and loc:
-            # Keep the field/index on Agent reference errors without echoing input.
-            fields = [str(part) for part in loc[1:]]
-            shape = tuple(part for part in fields if not part.isdecimal())
-            if shape[:1] == ("agent_config",):
-                shape = shape[1:]
-            if loc[0] == "body" and shape in {
-                ("knowledge_retrieval", "knowledge_bases", "kb_id"),
-                ("knowledge_retrieval", "reranker_id"),
-                ("tools", "tool_id"),
-                ("skills", "skill_ids"),
-            }:
-                message = f"{'.'.join(fields)}: {message}"
+        if loc and loc[0] == "body":
+            loc = loc[1:]
+        if loc:
+            field = ".".join(str(part) for part in loc)
+            message = f"{field}: {message}"
         messages.append(message)
     return "; ".join(messages) or "请求参数校验失败"
 
