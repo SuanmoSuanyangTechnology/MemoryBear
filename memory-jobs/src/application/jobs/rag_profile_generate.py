@@ -5,12 +5,12 @@ from typing import Any
 
 from src.application.jobs.payload import integer, text
 from src.application.jobs.task_scope import task_scope
-from src.application.ports.jobs import JobSpec, ResourceClass
+from src.application.ports.jobs import JobHandler, JobSpec, ResourceClass
 from src.application.rag_profile.dto import GenerateRAGProfileCommand, RAGProfileResult
 from src.application.rag_profile.generate import GenerateRAGProfileUseCase
 
 
-class GenerateRAGProfileJob:
+class GenerateRAGProfileJob(JobHandler):
     spec = JobSpec(resource_class=ResourceClass.LLM_BOUND, retryable=False)
 
     def __init__(self, use_case: GenerateRAGProfileUseCase) -> None:
