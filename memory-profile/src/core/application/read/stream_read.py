@@ -317,7 +317,10 @@ class StreamRead:
             )
             running_task = asyncio.create_task(
                 self._answers.summarize(
-                    ctx=ctx, query=command.message, result=result
+                    ctx=ctx,
+                    query=command.message,
+                    result=result,
+                    history=history,
                 )
             )
             async for heartbeat in _stream_heartbeats(running_task):

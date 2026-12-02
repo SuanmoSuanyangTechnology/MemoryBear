@@ -427,12 +427,18 @@ class ReadContextOverrides:
 
 @dataclass(frozen=True, slots=True)
 class SyncReadCommand:
-    """Non-streaming read: one host, or a set of hosts read concurrently."""
+    """Non-streaming read: one host, or a set of hosts read concurrently.
+
+    ``batch`` records which request form the caller used: the list form
+    (``end_user_ids``) always answers with a map keyed by requested id, even
+    when it contains a single host; the scalar form keeps the flat outcome.
+    """
 
     message: str
     search_switch: SearchStrategy
     end_user_ids: tuple[str, ...]
     enable_rerank: bool = False
+    batch: bool = False
 
 
 @dataclass(frozen=True, slots=True)

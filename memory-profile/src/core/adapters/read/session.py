@@ -24,6 +24,8 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
+from src.core.domain.ports import SessionHistoryPort
+
 if TYPE_CHECKING:  # pragma: no cover - type-only imports
     from src.infrastructure.redis import RedisManager
     from src.runtime import ProfileRuntime
@@ -32,7 +34,7 @@ SESSION_KEY_PREFIX = "chat:session:"
 SESSION_TTL_SECONDS = 3600
 
 
-class RedisSessionHistory:
+class RedisSessionHistory(SessionHistoryPort):
     """``SessionHistoryPort`` over the host's Redis chat-session cache."""
 
     def __init__(

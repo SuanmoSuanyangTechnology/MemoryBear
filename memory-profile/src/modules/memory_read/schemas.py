@@ -47,6 +47,17 @@ class ReadSyncBody(BaseModel):
             return tuple(self.end_user_ids)
         return (self.end_user_id or "",)
 
+    @property
+    def is_batch(self) -> bool:
+        """True when the caller used the list form (``end_user_ids``).
+
+        The list form always answers with a map keyed by requested id, even for
+        a single element; the scalar ``end_user_id`` form keeps the flat
+        ``{answer, intermediate_outputs}`` shape.
+        """
+
+        return self.end_user_ids is not None
+
 
 class ReadInternalBody(BaseModel):
     """Body of ``POST /internal/v1/memory/read/internal``.

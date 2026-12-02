@@ -2,11 +2,14 @@
 
 Serves the API-key face. Mirrors the host contract:
 
-* single host: ``{"answer": ..., "intermediate_outputs": [...]}``;
-* multiple hosts: ``{"<end_user_id>": {answer, intermediate_outputs}, ...}``,
-  read concurrently, with a failing host skipped (the batch still succeeds);
-  the map is keyed by the id the caller sent, not by the merge target it routed
-  to, so a caller can match answers to its own request entries;
+* single host (scalar ``end_user_id`` form):
+  ``{"answer": ..., "intermediate_outputs": [...]}``;
+* the list form (``end_user_ids``):
+  ``{"<end_user_id>": {answer, intermediate_outputs}, ...}`` — always a map,
+  even when the list carries a single id — read concurrently, with a failing
+  host skipped (the batch still succeeds); the map is keyed by the id the
+  caller sent, not by the merge target it routed to, so a caller can match
+  answers to its own request entries;
 * every host is validated before any read starts — an unknown/foreign host
   rejects the whole request, exactly like the host implementation;
 * ``record_display`` and the DEEP/NORMAL short-term memo are non-fatal side
@@ -101,7 +104,7 @@ class ReadMemory:
                 )
             )
 
-        if len(requests) == 1:
+        if len(requests) == 1 and not command.batch:
             outcome = await self._read_one(
                 requests[0][1], command, options=options, history=history
             )

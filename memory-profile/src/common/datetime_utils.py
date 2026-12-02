@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 UTC = timezone.utc
@@ -193,6 +194,34 @@ def parse_metadata_time_to_utc_naive(value: str | int | float | datetime | None)
         return parse_timestamp_to_utc_naive(timestamp)
 
     return parse_iso_to_utc_naive(stripped)
+
+
+def normalize_to_iso_z(value: Any) -> str:
+    """Normalize an arbitrary stored time value to an ISO-8601 UTC string.
+
+    Accepts aware/naive datetime, Neo4j temporal objects exposing
+    ``to_native``, Unix second/millisecond timestamps, and ISO strings.
+    Empty input yields ``""``; unparsable input is returned as raw text so a
+    malformed time value never breaks retrieval or API serialization.
+    """
+    if value is None or isinstance(value, bool):
+        return ""
+    try:
+        if hasattr(value, "to_native"):
+            value = value.to_native()
+        if isinstance(value, datetime):
+            return to_iso_z(value) or ""
+        if isinstance(value, (int, float)):
+            return to_iso_z(parse_timestamp_to_utc(value)) or ""
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return ""
+            parsed = parse_metadata_time_to_utc_naive(stripped)
+            return to_iso_z(parsed) or "" if parsed is not None else stripped
+    except (TypeError, ValueError, OverflowError, OSError):
+        return str(value)
+    return str(value)
 
 
 def convert_neo4j_datetime_to_python(value) -> datetime | None:

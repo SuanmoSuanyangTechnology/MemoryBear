@@ -1,13 +1,14 @@
 """Answer generation adapter (host ``MemoryAgentService.generate_*``).
 
-Two answer paths are ported byte-for-byte, because the rendered answer is part of
-the wire contract of both read faces:
+Two answer paths are ported from the host, because the rendered answer is part
+of the wire contract of both read faces:
 
-* :meth:`ModelAnswerGenerator.summarize` — the management/streaming face. It
-  renders ``direct_summary_prompt.jinja2`` with the query, an empty history and
-  the retrieval context, sends it as a single user message through the chat
-  model, and on *any* generation failure returns the host's exact fallback
-  ``"信息不足，无法回答。"`` instead of failing the stream.
+* :meth:`ModelAnswerGenerator.summarize` — the management/streaming face. Only
+  the current UTC time is injected into the system prompt; session history is
+  replayed as real ``user`` / ``assistant`` messages, and the final user message
+  carries the retrieval context plus the current query. On *any* generation
+  failure it returns the host's exact fallback ``"信息不足，无法回答。"`` instead
+  of failing the stream.
 * :meth:`ModelAnswerGenerator.community_answer` — the community face. The system
   message is the host's verbatim constraint text, the evidence block is the
   ``title`` (or node id) plus content without citation numbering, and errors
@@ -24,10 +25,13 @@ import logging
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+from src.common.datetime_utils import to_iso_z, utcnow
 from src.core.adapters.models.model_gateway import build_model_gateway
 from src.core.adapters.models.prompts import build_prompt_renderer
 from src.core.domain.models import ReadContext, ReadResult
-from src.core.domain.ports import ModelGateway, PromptRenderer
+from src.core.domain.ports import AnswerGenerator, ModelGateway, PromptRenderer
 
 if TYPE_CHECKING:  # pragma: no cover - type-only import
     from src.runtime import ProfileRuntime
@@ -46,8 +50,36 @@ COMMUNITY_SYSTEM_MESSAGE = (
 
 _SUMMARY_PROMPT = "direct_summary_prompt"
 
+#: Session history roles the chat model accepts as real turns.
+_HISTORY_MESSAGE_FACTORIES = {
+    "user": HumanMessage,
+    "assistant": AIMessage,
+}
 
-class ModelAnswerGenerator:
+
+def _history_messages(
+    history: Sequence[Mapping[str, str]],
+) -> list[HumanMessage | AIMessage]:
+    """Replay stored session turns as ``user`` / ``assistant`` messages."""
+
+    messages: list[HumanMessage | AIMessage] = []
+    for turn in history:
+        role = str(turn.get("role") or "").strip().lower()
+        content = turn.get("content")
+        factory = _HISTORY_MESSAGE_FACTORIES.get(role)
+        if factory is None or not isinstance(content, str) or not content:
+            continue
+        messages.append(factory(content=content))
+    return messages
+
+
+def _current_user_message(*, query: str, retrieve_info: str) -> str:
+    """The final user turn: retrieval context first, then the live question."""
+
+    return f"# 检索信息\n{retrieve_info}\n\n# 用户问题\n{query}"
+
+
+class ModelAnswerGenerator(AnswerGenerator):
     """``AnswerGenerator`` port implementation over the model gateway."""
 
     def __init__(self, *, models: ModelGateway, prompts: PromptRenderer) -> None:
@@ -55,20 +87,34 @@ class ModelAnswerGenerator:
         self._prompts = prompts
 
     async def summarize(
-        self, *, ctx: ReadContext, query: str, result: ReadResult
+        self,
+        *,
+        ctx: ReadContext,
+        query: str,
+        result: ReadResult,
+        history: Sequence[Mapping[str, str]] = (),
     ) -> str:
         """Answer one read from its retrieval context (host streaming face)."""
 
         # Resolution errors are configuration errors, not generation failures.
         client = await self._models.chat(ctx)
         try:
-            rendered = self._prompts.render(
+            system_prompt = self._prompts.render(
                 _SUMMARY_PROMPT,
-                query=query,
-                history=[],
-                retrieve_info=result.content,
+                datetime=to_iso_z(utcnow()),
             )
-            response = await client.ainvoke([{"role": "user", "content": rendered}])
+            messages: list[SystemMessage | HumanMessage | AIMessage] = [
+                SystemMessage(content=system_prompt)
+            ]
+            messages.extend(_history_messages(history))
+            messages.append(
+                HumanMessage(
+                    content=_current_user_message(
+                        query=query, retrieve_info=result.content
+                    )
+                )
+            )
+            response = await client.ainvoke(messages)
             answer = _response_text(response)
         except Exception:  # noqa: BLE001 - the host degrades to a fixed sentence
             logger.error("Failed to generate retrieval summary", exc_info=True)

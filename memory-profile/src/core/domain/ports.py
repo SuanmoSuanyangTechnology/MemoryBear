@@ -340,7 +340,12 @@ class AnswerGenerator(Protocol):
     """Final answer generation over the retrieval result."""
 
     async def summarize(
-        self, *, ctx: ReadContext, query: str, result: ReadResult
+        self,
+        *,
+        ctx: ReadContext,
+        query: str,
+        result: ReadResult,
+        history: Sequence[Mapping[str, str]] = (),
     ) -> str: ...
 
     async def community_answer(

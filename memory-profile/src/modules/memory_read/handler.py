@@ -166,6 +166,7 @@ class MemoryReadHandler:
                 search_switch=_parse_strategy(body.search_switch),
                 end_user_ids=body.resolved_end_user_ids(),
                 enable_rerank=body.enable_rerank,
+                batch=body.is_batch,
             )
         except ValueError as error:
             return failure(
