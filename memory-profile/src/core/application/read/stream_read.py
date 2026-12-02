@@ -238,7 +238,9 @@ class StreamRead:
                 },
             )
 
-            running_task = asyncio.create_task(self._history.history(session_id))
+            running_task = asyncio.create_task(
+                self._history.history(session_id, end_user_id=ctx.end_user_id)
+            )
             async for heartbeat in _stream_heartbeats(running_task):
                 yield heartbeat
             history = await running_task
@@ -336,6 +338,7 @@ class StreamRead:
                         {"role": "user", "content": command.message},
                         {"role": "assistant", "content": answer},
                     ],
+                    end_user_id=ctx.end_user_id,
                 )
             )
             async for heartbeat in _stream_heartbeats(running_task):
@@ -477,6 +480,7 @@ class StreamRead:
                             {"role": "user", "content": command.message},
                             {"role": "assistant", "content": answer},
                         ],
+                        end_user_id=ctx.end_user_id,
                     )
                 )
                 async for heartbeat in _stream_heartbeats(running_task):

@@ -58,18 +58,34 @@ _HISTORY_MESSAGE_FACTORIES = {
     "assistant": AIMessage,
 }
 
+#: Bound the replayed history so a long Redis session cannot exceed the model's
+#: context window and silently degrade every answer to the fallback sentence.
+MAX_HISTORY_MESSAGES = 20
+
 
 def _history_messages(
     history: Sequence[Mapping[str, str]],
 ) -> list[HumanMessage | AIMessage]:
-    """Replay stored session turns as ``user`` / ``assistant`` messages."""
+    """Replay the most recent stored session turns as chat messages."""
 
     messages: list[HumanMessage | AIMessage] = []
-    for turn in history:
+    for turn in list(history)[-MAX_HISTORY_MESSAGES:]:
+        if not isinstance(turn, Mapping):
+            logger.debug(
+                "Skipping non-mapping history turn: %s", type(turn).__name__
+            )
+            continue
         role = str(turn.get("role") or "").strip().lower()
-        content = turn.get("content")
         factory = _HISTORY_MESSAGE_FACTORIES.get(role)
-        if factory is None or not isinstance(content, str) or not content:
+        if factory is None:
+            logger.debug("Skipping unsupported history role: %r", role)
+            continue
+        content = turn.get("content")
+        if not isinstance(content, str):
+            logger.debug("Skipping non-text history content for role %r", role)
+            continue
+        content = content.strip()
+        if not content:
             continue
         messages.append(factory(content=content))
     return messages
