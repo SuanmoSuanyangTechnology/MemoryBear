@@ -129,8 +129,3 @@ def setup_logging(settings: ProfileSettings) -> None:
         uvicorn_error = logging.getLogger("uvicorn.error")
         uvicorn_error.handlers.clear()
         uvicorn_error.propagate = True
-        for name in ("memory.prompts", "memory.templates"):
-            prompt_or_template = logging.getLogger(name)
-            prompt_or_template.propagate = False
-            if not any(isinstance(h, logging.NullHandler) for h in prompt_or_template.handlers):
-                prompt_or_template.addHandler(logging.NullHandler())
