@@ -12,22 +12,23 @@ from src.application.metadata_migration import (
     MetadataMigrationUseCase,
     ScanMetadataMigrationUseCase,
 )
-from src.application.ports.jobs import JobSpec, ResourceClass
+from src.application.ports.jobs import JobHandler, JobSpec, ResourceClass
 
 
-class ScanMetadataMigrationJob:
+class ScanMetadataMigrationJob(JobHandler):
     spec = JobSpec(resource_class=ResourceClass.BULK, acks_late=False)
 
     def __init__(self, use_case: ScanMetadataMigrationUseCase) -> None:
         self._use_case = use_case
 
     def handle(
-        self, _payload: Mapping[str, Any], *, attempt_token: str
+        self, payload: Mapping[str, Any], *, attempt_token: str
     ) -> MetadataMigrationScanReport:
+        del payload
         return self._use_case.execute()
 
 
-class DoMetadataMigrationJob:
+class DoMetadataMigrationJob(JobHandler):
     spec = JobSpec(resource_class=ResourceClass.LLM_BOUND, retryable=True)
 
     def __init__(self, use_case: MetadataMigrationUseCase) -> None:

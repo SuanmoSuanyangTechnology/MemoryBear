@@ -16,10 +16,10 @@ from src.application.flush_conversation import (
     FlushConversationsUseCase,
     FlushSweepReport,
 )
-from src.application.ports.jobs import JobSpec, ResourceClass
+from src.application.ports.jobs import JobHandler, JobSpec, ResourceClass
 
 
-class FlushConversationJob:
+class FlushConversationJob(JobHandler):
     """Enumerate idle conversations and admit their pending graph writes."""
 
     spec = JobSpec(resource_class=ResourceClass.BULK, acks_late=False)
@@ -28,8 +28,9 @@ class FlushConversationJob:
         self._use_case = use_case
 
     def handle(
-        self, _payload: Mapping[str, Any], *, attempt_token: str
+        self, payload: Mapping[str, Any], *, attempt_token: str
     ) -> FlushSweepReport:
+        del payload
         del attempt_token
         return self._use_case.execute()
 

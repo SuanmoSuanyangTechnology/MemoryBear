@@ -12,11 +12,11 @@ from collections.abc import Mapping
 from typing import Any
 
 from src.application.outbox.cleanup import CleanupOutboxUseCase
-from src.application.ports.jobs import JobSpec, ResourceClass
+from src.application.ports.jobs import JobHandler, JobSpec, ResourceClass
 from src.application.ports.outbox.outbox import CleanupReport
 
 
-class OutboxCleanupJob:
+class OutboxCleanupJob(JobHandler):
     """Delete processed and failed outbox rows past their retention windows."""
 
     spec = JobSpec(resource_class=ResourceClass.BULK, acks_late=False)
@@ -25,8 +25,9 @@ class OutboxCleanupJob:
         self._use_case = use_case
 
     def handle(
-        self, _payload: Mapping[str, Any], *, attempt_token: str
+        self, payload: Mapping[str, Any], *, attempt_token: str
     ) -> CleanupReport:
+        del payload
         return self._use_case.execute()
 
 

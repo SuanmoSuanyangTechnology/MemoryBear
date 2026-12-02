@@ -8,8 +8,10 @@ from collections.abc import Callable
 from redis import Redis
 from task_bridge.redis_fair_lock import RedisFairLock
 
+from src.application.ports.shared.lock import MetadataMigrationLock
 
-class MetadataWriteLock:
+
+class MetadataWriteLock(MetadataMigrationLock):
     def __init__(self, client_provider: Callable[[], Redis]) -> None:
         self._client_provider = client_provider
         self._local = threading.local()

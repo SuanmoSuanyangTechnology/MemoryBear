@@ -15,6 +15,8 @@ from typing import Any
 
 from redis import Redis
 
+from src.application.ports.interest.cache import InterestCache
+
 logger = logging.getLogger(__name__)
 
 CACHE_PREFIX = "cache:memory:interest_distribution"
@@ -24,7 +26,7 @@ def cache_key(end_user_id: str, language: str) -> str:
     return f"{CACHE_PREFIX}:by_user:{end_user_id}:{language}"
 
 
-class RedisInterestCache:
+class RedisInterestCache(InterestCache):
     def __init__(
         self, client_provider: Callable[[], Redis], ttl_seconds: int
     ) -> None:

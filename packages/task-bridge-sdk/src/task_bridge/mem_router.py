@@ -68,8 +68,6 @@ class TaskName(StrEnum):
     #: ``app.tasks.flush_conversation``: find conversations whose sliding window
     #: never filled and admit the pending graph writes.
     FLUSH_CONVERSATION = "memory_jobs.write.flush_conversation"
-    #: Incrementally assign newly extracted entities to communities.
-    COMMUNITY_CLUSTER_INCREMENTAL = "memory_jobs.community.cluster_incremental"
 
     #: Layer 2 reflection: periodic sweep that dispatches ``REFLECTION_LAYER2``
     #: for every active user whose ``end_users.reflection_time`` is older than

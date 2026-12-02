@@ -7,6 +7,7 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
+from src.application.ports.health import DependencyProbe
 from src.bootstrap import get_settings
 from src.config import JobsSettings
 from src.infrastructure.elasticsearch import ElasticsearchManager
@@ -22,7 +23,7 @@ HealthCheck = Callable[[], bool]
 logger = logging.getLogger(__name__)
 
 
-class JobsRuntime:
+class JobsRuntime(DependencyProbe):
     """Compose lazy, blocking clients without owning their construction details.
 
     Nothing connects at import or construction time. Connections are opened on

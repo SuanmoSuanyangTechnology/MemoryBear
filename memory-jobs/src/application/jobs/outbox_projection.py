@@ -17,14 +17,14 @@ from collections.abc import Mapping
 from typing import Any
 
 from src.application.outbox.consume import ConsumeOutboxBatchUseCase
-from src.application.ports.jobs import JobSpec, ResourceClass
+from src.application.ports.jobs import JobHandler, JobSpec, ResourceClass
 from src.application.ports.outbox.outbox import ProjectionReport
 
 #: ``memory_storage_outbox_events.locked_by`` is a 128-character column.
 MAX_WORKER_ID_LENGTH = 128
 
 
-class OutboxProjectionJob:
+class OutboxProjectionJob(JobHandler):
     """Lease and project one batch of storage-outbox events."""
 
     spec = JobSpec(resource_class=ResourceClass.BULK, acks_late=False)
@@ -33,8 +33,9 @@ class OutboxProjectionJob:
         self._use_case = use_case
 
     def handle(
-        self, _payload: Mapping[str, Any], *, attempt_token: str
+        self, payload: Mapping[str, Any], *, attempt_token: str
     ) -> ProjectionReport:
+        del payload
         return self._use_case.execute(
             worker_id=attempt_token[:MAX_WORKER_ID_LENGTH]
         )
