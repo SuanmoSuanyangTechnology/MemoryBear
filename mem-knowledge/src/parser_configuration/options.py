@@ -1,4 +1,4 @@
-"""Creation defaults and field metadata from the configuration registry."""
+"""Form defaults and field metadata from the configuration registry."""
 
 from typing import Any
 from uuid import UUID
@@ -41,7 +41,11 @@ CONSTRAINTS = [
     },
     {
         "code": "multimodal_inheritance",
-        "description": "文档模型 null 继承库；库模型 null 回退空间。",
+        "description": (
+            "文档模型 null 继承库；库开启多模态时，空模型在保存时继承兼容的空间默认；"
+            "无法继承则留空；"
+            "仍为空的模型在运行时回退空间。"
+        ),
         "fields": [
             "multimodal.vision_model_id",
             "multimodal.audio_model_id",
@@ -62,7 +66,11 @@ CONSTRAINTS = [
 
 
 def configuration_options(workspace: Any) -> dict[str, Any]:
-    response_defaults = {"layout_recognize": "mineru"}
+    response_defaults = {
+        "layout_recognize": "mineru",
+        "delimiters": ["\n"],
+        "parent_chunk_delimiters": ["\n\n"],
+    }
     knowledge = new_configuration(Scope.KNOWLEDGE).model_copy(update=response_defaults)
     document = new_configuration(Scope.DOCUMENT).model_copy(update=response_defaults)
     fields = []
@@ -104,7 +112,9 @@ def configuration_options(workspace: Any) -> dict[str, Any]:
         "knowledge_defaults": to_api(knowledge),
         "document_defaults": to_api(document),
         "workspace_models": {
-            key: getattr(workspace, field, None) or None for key, field in WORKSPACE_MODELS.items()
+            key: None if field in {"vision", "audio", "video"}
+            else getattr(workspace, field, None) or None
+            for key, field in WORKSPACE_MODELS.items()
         },
         "fields": fields,
         "constraints": CONSTRAINTS,
