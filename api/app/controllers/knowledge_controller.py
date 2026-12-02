@@ -219,7 +219,6 @@ async def _build_knowledge_detail_data_async(
 @router.get("/v1/{kb_id}/documents", include_in_schema=False)
 @router.get("/v1/configuration-options", include_in_schema=False)
 @router.get("/v1/folder-tree", include_in_schema=False)
-# @router.get("/v1/selection", include_in_schema=False)
 @router.get("/v1", include_in_schema=False)
 @router.post("/v1", include_in_schema=False)
 @cur_workspace_access_guard_async()
