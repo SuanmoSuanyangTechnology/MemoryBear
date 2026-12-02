@@ -4,7 +4,7 @@ from typing import Optional, Any, List, Dict, Union, Literal
 from enum import Enum, StrEnum
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field, ConfigDict, computed_field, field_serializer, field_validator, model_serializer, model_validator
+from pydantic import BaseModel, Field, ConfigDict, ValidationError, computed_field, field_serializer, field_validator, model_serializer, model_validator
 
 from ..utils.datetime_utils import to_timestamp_ms
 from .rerank_schema import RerankMode, RerankWeights
@@ -408,6 +408,71 @@ class AgentConfigCreate(BaseModel):
 
 
 class AppCreate(BaseModel):
+    """The application framework's create contract.
+
+    Every create entry point (console, V1 API and import) shares this boundary.
+    Unknown fields must not be silently discarded: a whole workflow accidentally
+    placed at the top level used to create an empty application instead of an error.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_misplaced_and_server_owned_fields(cls, data: Any):
+        if not isinstance(data, dict):
+            return data
+        errors = []
+        for field in ("nodes", "edges", "variables", "environment_variables"):
+            if field in data:
+                message = (
+                    f"{field} 不属于创建应用的顶层字段，"
+                    f"请放在 workflow_config.{field}"
+                )
+                errors.append({
+                    "type": "value_error",
+                    "loc": (field,),
+                    "input": data[field],
+                    "ctx": {"error": ValueError(message)},
+                })
+        for field in ("id", "app_id", "created_at", "updated_at", "is_active"):
+            if field in data:
+                errors.append({
+                    "type": "value_error",
+                    "loc": (field,),
+                    "input": data[field],
+                    "ctx": {
+                        "error": ValueError(
+                            f"{field} 由服务端生成或管理，创建应用时不允许传入"
+                        )
+                    },
+                })
+        if errors:
+            raise ValidationError.from_exception_data(cls.__name__, errors)
+        return data
+
+    @model_validator(mode="after")
+    def _validate_config_matches_app_type(self):
+        expected_config = {
+            "agent": "agent_config",
+            "workflow": "workflow_config",
+            "pure_workflow": "workflow_config",
+            "multi_agent": "multi_agent_config",
+        }[self.type]
+        for field in ("agent_config", "workflow_config", "multi_agent_config"):
+            if field != expected_config and getattr(self, field) is not None:
+                raise ValueError(
+                    f"type={self.type} 不允许传入 {field}，请使用 {expected_config}"
+                )
+        if self.workflow_config is not None:
+            if self.workflow_config.model_fields_set.__contains__("workflow_type"):
+                if self.workflow_config.workflow_type != self.type:
+                    raise ValueError(
+                        f"workflow_type={self.workflow_config.workflow_type} 与 type={self.type} 不一致"
+                    )
+            self.workflow_config.workflow_type = self.type
+        return self
+
     name: str
     description: Optional[str] = None
     icon: Optional[str] = None

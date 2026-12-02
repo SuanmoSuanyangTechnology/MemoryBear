@@ -491,6 +491,15 @@ class AppService:
         config_dict["nodes"] = workflow_service.refresh_agent_tool_names(
             app_id, config_dict["nodes"]
         )
+        # Create shares the same draft-structure gate as the editor. Omitting the
+        # configuration still creates an empty app, but an explicit configuration
+        # must never be reduced to an incomplete workflow row.
+        is_valid, errors = WorkflowValidator.validate(config_dict)
+        if not is_valid:
+            raise BusinessException(
+                f"工作流配置无效: {'; '.join(errors)}",
+                BizCode.INVALID_PARAMETER,
+            )
         # A node's `config` is a free-form dict, so a bad model reference (a display
         # name, a base-model id, a deleted config id) used to be stored and published
         # untouched and only failed when the node ran. Reject it at create time.
@@ -505,6 +514,7 @@ class AppService:
             execution_config=config_dict["execution_config"],
             features=config_dict["features"],
             triggers=config_dict["triggers"],
+            workflow_type=config_dict["workflow_type"],
             is_active=True,
             created_at=now,
             updated_at=now
