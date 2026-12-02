@@ -484,33 +484,6 @@ class FileServiceClient:
                 ),
             )
 
-    async def get_metadata(
-        self,
-        *,
-        tenant_id: uuid.UUID,
-        workspace_id: uuid.UUID | None,
-        actor_id: uuid.UUID | str | None,
-        file_id: str | uuid.UUID,
-    ) -> FileRecord:
-        """Read one record's current status.
-
-        Used to resolve an ambiguous status write: when ``complete`` times out the
-        server may well have applied it, and deleting the object would then leave a
-        completed record pointing at missing bytes.
-        """
-
-        self._ensure_configured()
-        async with self._new_client() as client:
-            return await self._get(
-                client,
-                path=f"/internal/v1/files/{file_id}/metadata",
-                headers=self._headers(
-                    tenant_id=tenant_id,
-                    workspace_id=workspace_id,
-                    actor_id=actor_id,
-                ),
-            )
-
     async def get_content(
         self,
         *,
@@ -751,22 +724,6 @@ class FileServiceClient:
                 _UNAVAILABLE_MSG, BizCode.SERVICE_UNAVAILABLE, cause=exc
             ) from exc
         return _parse_upload_response(response)
-
-    async def _get(
-        self,
-        client: httpx.AsyncClient,
-        *,
-        path: str,
-        headers: dict[str, str],
-    ) -> FileRecord:
-        try:
-            response = await client.get(path, headers=headers)
-        except (httpx.TimeoutException, httpx.TransportError) as exc:
-            logger.warning(f"File service metadata read failed: {type(exc).__name__}")
-            raise BusinessException(
-                _UNAVAILABLE_MSG, BizCode.SERVICE_UNAVAILABLE, cause=exc
-            ) from exc
-        return _parse_record_response(response, "File metadata read failed")
 
     async def _patch(
         self,
