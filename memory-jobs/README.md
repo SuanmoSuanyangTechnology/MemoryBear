@@ -31,7 +31,7 @@ Celery 的 prefork/pool 与 asyncio 事件循环天然冲突：worker 进程 for
 | Neo4j | `neo4j.GraphDatabase.driver`（sync） | `src/infrastructure/neo4j.py` |
 
 所有客户端都是线程安全的，因此 `--pool=threads` 与 `--pool=prefork` 都可以直接使用；
-默认工作队列包含 GDS，镜像使用 `--pool=prefork --concurrency=4`；其他独立队列可用 threads。
+默认 Worker 使用 `--pool=threads --concurrency=100`，各队列沿用已有的进程池配置。
 `scripts/check_sync_only.py` 会在 CI 中拦截 async 驱动和跨服务 import。
 
 ## 目录结构
@@ -80,20 +80,18 @@ uv sync
 cp .env.example .env        # 或直接复用仓库根目录 .env 中的共享基础设施配置
 ```
 
-启动默认工作队列 worker（prefork，执行 GDS 软硬超时）：
+启动默认工作队列 worker（线程池）：
 
 ```bash
 uv run celery -A src.entry:celery_app worker \
-  --pool=prefork --concurrency=4 \
+  --pool=threads --concurrency=100 \
   --queues=memory_jobs_tasks \
   --hostname=memory-jobs@%h
 ```
 
-`--concurrency` 在 prefork 下是子进程数。镜像默认 4，可按部署资源调整。
-每个子进程独立持有懒连接池；不要沿用线程池的 100 并发直接创建 100 个进程。
-所有订阅 `memory_jobs_tasks` 的消费者都必须使用 prefork，避免 GDS 被 threads
-消费者抢走而失去软硬超时。其他独立队列仍可使用 threads 并共享进程内连接池。
-部署覆盖镜像 command 时也必须同步调整池类型，并按总进程数核算数据库连接容量。
+`--concurrency` 是线程数，镜像默认 100，可按部署资源调整。
+各队列沿用已有的池类型与并发配置。threads 池中的实际等待受下游客户端的
+连接与请求超时控制，Celery 的 `time_limit` / `soft_time_limit` 在 threads 池中不生效。
 
 启动周期性调度（**全局单副本**）：
 
@@ -122,10 +120,10 @@ uv run python -m src.healthcheck
 
 | 队列 | 用途 | 建议池 |
 |------|------|--------|
-| `memory_jobs_tasks` | 默认工作队列（生成 / 工作空间派发 / 周期扫描 / GDS） | prefork |
+| `memory_jobs_tasks` | 默认工作队列（生成 / 工作空间派发 / 周期扫描 / GDS 计算） | threads |
 | `memory_admission_tasks` | 调度准入：唤醒单元、发布工作单元、收尾 attempt | threads（高并发） |
 | `memory_projection_tasks` | storage-outbox 投影 / 清理 | threads（小并发） |
-| `memory_sweep_tasks` | 只派发不执行的周期任务（当前为兜底写入 `memory_jobs.write.flush_conversation`） | threads（小并发） |
+| `memory_sweep_tasks` | 周期扫描与派发（兜底写入、GDS scan） | threads（小并发） |
 | `metadata_migration_tasks` | 元数据迁移执行 | threads |
 | `prompt_workbench_tasks` | 企业版 prompt-workbench 执行 | threads（独立池） |
 
@@ -348,22 +346,23 @@ docker build -f memory-jobs/Dockerfile -t harbor.rboa.redbearai.com/rb/memory-jo
 ## GDS 拓扑分数迁移
 
 `memory_jobs.gds_topology.scan` 默认每 60 分钟运行一次，无过期时间、无参数；
-`memory_jobs.gds_topology.compute` 由扫描立即逐用户派发。两者均使用
-`memory_jobs_tasks`，提前确认、零自动重试、保留 JSON 结果（默认 3600 秒）。
-扫描独立固定 3600/3000 秒，计算固定 600/540 秒；覆盖其他任务的 `JOBS_TASK_*`
-不会改变这两个任务的预算。两者消息优先级为原 API 的默认 0，无错峰或延迟。
+`memory_jobs.gds_topology.compute` 由扫描立即逐用户派发。扫描使用
+`memory_sweep_tasks`，计算使用 `memory_jobs_tasks`。两者提前确认、零自动重试，
+保留 JSON 结果（默认 3600 秒）。
+保留扫描 3600/3000 秒、计算 600/540 秒的 Celery 超时配置；threads 池中的实际
+等待受下游客户端超时控制。两者消息优先级为原 API 的默认 0，无错峰或延迟。
 原环境变量 `GDS_TOPOLOGY_SCAN_INTERVAL_MINUTES`、`GDS_TOPOLOGY_ACTIVE_HOURS`、
 `GDS_TOPOLOGY_INFLIGHT_TTL_SEC` 继续生效，默认分别为 60、2、86400，最小值均为 1。
 部署已有覆盖值时必须原样传给新 Beat 和 Worker。
 
 扫描按原 PG 条件以 500 个 ID 分页，用 `gds_topology:inflight:{end_user_id}` 去重。
-计算核对 token 后，用旧 API 锁连接上的 `memory_write:{end_user_id}` 公平写锁
+计算核对 token 后，用结果后端 Redis 上的 `memory_write:{end_user_id}` 公平写锁
 （600 秒租期、30 秒等待、自动续期）保护 Neo4j 建图、算分、清图及 PG Outbox 入队。
-GDS 专用 Redis 由 runtime 懒初始化、fork 后重置并关闭，连接参数严格沿用旧 API 的
-`REDIS_HOST / REDIS_PORT / REDIS_PASSWORD / REDIS_DB_CELERY_BACKEND`（默认 DB 4）。
-扫描占位、token 读取、公平写锁和最终 Lua 删除均使用这一连接；`REDIS_DB`、
-`JOBS_REDIS_URL`、`REDIS_URL`、独立的 `CELERY_RESULT_BACKEND` 不会改变 GDS 的锁库。
-其他任务的 Redis 连接保持原样。
+扫描占位、token 读取、公平写锁和最终 Lua 删除共用 runtime 的
+`result_backend_redis`，连接地址取 `resolved_celery_result_backend`。
+显式配置 `CELERY_RESULT_BACKEND` 时，GDS 使用该地址；默认由业务 Redis URL 和
+`REDIS_DB_CELERY_BACKEND`（默认 DB 4）生成。该连接参与依赖探测、连接池快照，
+由 runtime 懒初始化、fork 后重置并关闭。
 
 三条自动提交 Cypher 与 API 原实现逐字一致。GDS 专用 WRITE session 不传 database，
 沿用旧 API 连接账号的默认库；其他任务仍遵守 `NEO4J_DATABASE`。
@@ -376,17 +375,18 @@ GDS 专用 Redis 由 runtime 懒初始化、fork 后重置并关闭，连接参�
 Celery 扫描入口只接受零个业务参数；计算入口为
 `compute(end_user_id, inflight_token=None)`，兼容位置和关键字参数。
 缺少必填参数、多余参数、重复传值在调用 handler 前抛 `TypeError`；显式空用户 ID
-仍抛 `ValueError("end_user_id is required")`。缺 token 的早期跳过仍保持原返回字段。
+仍抛 `ValueError("end_user_id is required")`。适配层统一补充结果中缺失的 `task_id`，
+扫描及提前跳过的结果也包含本次任务 ID。
 图中空串及纯空格 ID 仍参与算分，清图后、Outbox 入队前通过 Pydantic 字段校验抛出
 `ValidationError`（`node_id`），不会被包装为 `OutboxEnqueueError`；有内容的 ID 保留首尾空格。
 
 ### 切换与回退
 
 1. 先部署含新 task-bridge 契约和两个注册项的 Worker，暂不启动新版 Beat；
-   核对与 API 共用的锁 Redis 实例及 `REDIS_DB_CELERY_BACKEND`、PG、Neo4j 账号默认库
+   核对结果后端 Redis 地址与 API 锁连接指向同一实例和库，以及 PG、Neo4j 账号默认库
    和 GDS 权限。覆盖默认及自定义 Redis 库，并实际验证新旧进程的占位去重和用户写锁。
-   逐一检查所有 `memory_jobs_tasks` 消费者均为 prefork，并在实际 Linux 部署验证
-   扫描 3600/3000、计算 600/540 秒的超时中断行为；本地声明核对不能代替运行验证。
+   核对各队列沿用已有的池类型与并发配置，并验证 Redis、PostgreSQL 和 Neo4j
+   的连接与请求超时配置。
 2. 停止 API Beat 的 `run-gds-topology-score` 投递，随后启动新版 memory-jobs Beat。
    不停止其他周期条目。API 仍保留两个旧 GDS 任务、路由和配置，以接收旧扫描及其派生计算。
 3. 按 `app.tasks.scan_gds_topology_score`、`app.tasks.do_gds_topology_score` 检查

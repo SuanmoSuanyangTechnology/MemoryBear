@@ -44,8 +44,10 @@ from src.extensions import extension_jobs, load_extensions
 from src.runtime import get_runtime
 
 
-def _keyword_payload(**payload: Any) -> dict[str, Any]:
-    return payload
+def _keyword_payload(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    if args:
+        raise TypeError("this job accepts keyword arguments only")
+    return kwargs
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,8 +59,6 @@ class JobRegistration:
     #: building the handler's dependencies.
     spec: JobSpec
     build: Callable[[], JobHandler]
-    #: Legacy tasks can own their exact result shape, including absent task_id.
-    add_task_id: bool = True
     #: Per-registration budgets must not change other jobs' process defaults.
     time_limit: int | None = None
     soft_time_limit: int | None = None
@@ -77,7 +77,6 @@ JOBS: tuple[JobRegistration, ...] = (
         name=TaskName.GDS_TOPOLOGY_SCAN.value,
         spec=ScanGdsTopologyJob.spec,
         build=lambda: ScanGdsTopologyJob(get_container().gds_topology.scan()),
-        add_task_id=False,
         # The API's original global budget was fixed, independent of JOBS_*.
         time_limit=3600,
         soft_time_limit=3000,
@@ -87,7 +86,6 @@ JOBS: tuple[JobRegistration, ...] = (
         name=TaskName.GDS_TOPOLOGY_COMPUTE.value,
         spec=ComputeGdsTopologyJob.spec,
         build=lambda: ComputeGdsTopologyJob(get_container().gds_topology.compute()),
-        add_task_id=False,
         bind_payload=ComputeGdsTopologyJob.bind_payload,
     ),
     JobRegistration(

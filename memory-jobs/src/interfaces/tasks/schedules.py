@@ -72,6 +72,7 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             task=TaskName.GDS_TOPOLOGY_SCAN.value,
             schedule=timedelta(minutes=settings.gds_topology_scan_interval_minutes),
             # Previously enabled unconditionally, with no expires or arguments.
+            queue=QueueName.MEMORY_SWEEP.value,
             priority=TaskPriority.BACKGROUND,
         ),
         # Nightly sweep for stale insight/summary caches, taken over from the

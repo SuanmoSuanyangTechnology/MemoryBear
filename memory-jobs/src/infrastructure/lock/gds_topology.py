@@ -4,48 +4,25 @@ from __future__ import annotations
 
 import logging
 
-from redis import ConnectionPool, Redis
+from redis import Redis
 from task_bridge.redis_fair_lock import UNLOCK_SCRIPT, RedisFairLock
 
-from src.application.ports.gds_topology import (
-    GdsCoordination,
-    GdsCoordinationProvider,
-    GdsWriteLock,
+from src.application.ports.shared.coordination import (
+    UserCoordination,
+    UserCoordinationProvider,
 )
+from src.application.ports.shared.lock import WriteLock
 from src.infrastructure.redis import RedisManager
 
 logger = logging.getLogger(__name__)
 _INFLIGHT_KEY = "gds_topology:inflight:{end_user_id}"
 
 
-class GdsRedisManager(RedisManager):
-    """Own the legacy API lock connection, independently of business/backend URLs."""
-
-    def _create_client(self) -> Redis:
-        # Match api.app.tasks._get_or_create_redis_pool, including its logical
-        # DB and connection options. REDIS_URL and CELERY_RESULT_BACKEND may
-        # point elsewhere and must never redirect these shared user locks.
-        return Redis(
-            connection_pool=ConnectionPool(
-                host=self._settings.redis_host,
-                port=self._settings.redis_port,
-                db=self._settings.redis_db_celery_backend,
-                password=self._settings.redis_password,
-                decode_responses=True,
-                max_connections=100,
-                socket_connect_timeout=5,
-                socket_timeout=10,
-                retry_on_timeout=True,
-                health_check_interval=30,
-            )
-        )
-
-
-class RedisGdsWriteLock(RedisFairLock, GdsWriteLock):
+class RedisGdsWriteLock(RedisFairLock, WriteLock):
     """Use the shared fair lock for the GDS write-lock port."""
 
 
-class RedisGdsCoordination(GdsCoordination):
+class RedisGdsCoordination(UserCoordination):
     def __init__(self, client: Redis) -> None:
         self._client = client
 
@@ -70,7 +47,7 @@ class RedisGdsCoordination(GdsCoordination):
         )
 
 
-class RedisGdsCoordinationProvider(GdsCoordinationProvider):
+class RedisGdsCoordinationProvider(UserCoordinationProvider):
     def __init__(self, redis: RedisManager) -> None:
         self._redis = redis
 

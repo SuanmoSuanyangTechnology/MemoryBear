@@ -15,11 +15,11 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from src.application.outbox.enqueue import EnqueueOutboxEventsUseCase
 from src.application.ports.gds_topology import (
     GdsCandidateReader,
-    GdsCoordinationProvider,
     GdsGraphProvider,
     MemoryValueEventWriter,
 )
 from src.application.ports.outbox.outbox_write import OutboxEventDraft, OutboxWriteError
+from src.application.ports.shared.coordination import UserCoordinationProvider
 from src.application.ports.shared.publishing import UnitPublisher
 
 logger = logging.getLogger(__name__)
@@ -69,7 +69,7 @@ class ScanGdsTopologyUseCase:
         self,
         *,
         candidates: GdsCandidateReader,
-        coordination: GdsCoordinationProvider,
+        coordination: UserCoordinationProvider,
         publisher: UnitPublisher,
         active_hours: int,
         inflight_ttl: int,
@@ -142,7 +142,7 @@ class ComputeGdsTopologyUseCase:
     def __init__(
         self,
         *,
-        coordination: GdsCoordinationProvider,
+        coordination: UserCoordinationProvider,
         graphs: GdsGraphProvider,
         outbox: EnqueueOutboxEventsUseCase,
         display: MemoryValueEventWriter,

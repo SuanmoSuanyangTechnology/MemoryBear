@@ -7,7 +7,7 @@ a new job needs no Celery code — add the handler and its registry entry.
 
 The adapter also owns the transport envelope: a handler returns an application
 result object, ``serialization`` renders the wire shape, and the task adds
-``task_id`` unless the registration preserves the handler's legacy fields.
+``task_id`` when the result does not already provide one.
 """
 
 from __future__ import annotations
@@ -63,8 +63,7 @@ def _job_runner(registration: JobRegistration) -> Callable[..., dict[str, Any]]:
         response = serialize(handler.handle(payload, attempt_token=str(self.request.id or "")))
         # The admission dispatch report names the *work* task it published;
         # keep that id instead of overwriting it with this attempt's own.
-        if registration.add_task_id:
-            response.setdefault("task_id", self.request.id)
+        response.setdefault("task_id", self.request.id)
         return response
 
     # Celery derives its producer-side argument checker from this signature.

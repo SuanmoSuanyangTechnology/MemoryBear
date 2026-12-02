@@ -189,6 +189,7 @@ _PROJECTION_TASKS = frozenset(
 #: Dispatch-only sweeps that run on their own queue, apart from the work queue.
 _SWEEP_TASKS = frozenset(
     {
+        TaskName.GDS_TOPOLOGY_SCAN.value,
         TaskName.FLUSH_CONVERSATION.value,
     }
 )

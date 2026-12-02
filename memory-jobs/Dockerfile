@@ -27,6 +27,4 @@ HEALTHCHECK --interval=60s --timeout=40s --start-period=30s --retries=3 \
   CMD ["python", "-m", "src.healthcheck"]
 # Queue/pool/concurrency are per-deployment choices; override CMD in the
 # orchestrator.
-# GDS shares this queue and requires enforceable 3600/3000 and 600/540 limits.
-# Every consumer of memory_jobs_tasks must use prefork before Beat is switched.
-CMD ["celery", "-A", "src.entry:celery_app", "worker", "--loglevel=INFO", "--pool=prefork", "--concurrency=4", "--queues=memory_jobs_tasks", "--hostname=memory-jobs@%h"]
+CMD ["celery", "-A", "src.entry:celery_app", "worker", "--loglevel=INFO", "--pool=threads", "--concurrency=100", "--queues=memory_jobs_tasks", "--hostname=memory-jobs@%h"]
