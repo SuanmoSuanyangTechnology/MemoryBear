@@ -14,9 +14,11 @@ interface InsertModalProps {
   onInsert?: (documentId: string, content: string | Record<string, string>, chunkId?: string, parentChunkId?: string) => Promise<boolean>;
   onSuccess?: () => void;
   isParentChildMode?: boolean;
+  /** Parser mode, 1 means QA format */
+  parserMode?: number;
 }
 
-const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, onSuccess, isParentChildMode }, ref) => {
+const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, onSuccess, isParentChildMode, parserMode = 0 }, ref) => {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -54,10 +56,8 @@ const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, on
 
   // 解析 QA 格式内容
   const parseQAContent = (content: string) => {
-    if (!content) return null;
-
+    if (!content || parserMode !== 1) return null;
     console.log('content', content)
-    
     const qaRegex = /(?:question:|Q:)\s*(.*?)\s*(?:answer:|A:)\s*(.*?)$/s;
     const match = content.match(qaRegex);
     

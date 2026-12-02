@@ -561,7 +561,7 @@ def update_workflow_config(
     service = AppService(db)
     if payload.variables:
         resolved = WorkflowService(db)._resolve_variables_file_defaults_sync(
-            [v.model_dump() for v in payload.variables]
+            [v.model_dump() for v in payload.variables], workspace_id=workspace_id
         )
         # Patch default values back into VariableDefinition objects
         for var_def, resolved_def in zip(payload.variables, resolved, strict=True):

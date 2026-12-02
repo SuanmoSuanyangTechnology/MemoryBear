@@ -34,6 +34,7 @@ from ..config import current_settings
 from ..db import end_read_transaction, get_async_db_context, get_db
 from ..errors import BizCode, BusinessException
 from ..i18n import get_current_locale
+from ..integrations.file_service import get_file_service_client
 from ..integrations.knowledge.contracts import KnowledgeRetrievalSource
 from ..integrations.model.errors import ModelInvokeCancelledError
 from ..memory.emotion.emotion_resolver import (
@@ -71,7 +72,6 @@ from ..models import (
     MultiAgentConfig,
     WorkflowConfig,
 )
-from ..models.file_metadata_model import FileMetadata
 from ..repositories.agent_execution_repository import AgentExecutionRepository
 from ..repositories.tool_repository import ToolRepository
 from ..schemas import DraftRunRequest
@@ -326,31 +326,42 @@ class AppChatService:
             )
             return None
 
-    async def _fetch_completed_file_metadata(self, local_ids: list[uuid.UUID]) -> dict[str, SimpleNamespace]:
-        if not local_ids:
-            return {}
-        async with get_async_db_context() as db:
-            result = await db.execute(
-                select(
-                    FileMetadata.id,
-                    FileMetadata.file_name,
-                    FileMetadata.file_size,
-                ).where(
-                    FileMetadata.id.in_(local_ids),
-                    FileMetadata.status == "completed",
-                )
-            )
-            # Copy plain values before the session closes so callers never
-            # touch detached ORM instances.
-            return {
-                str(row.id): SimpleNamespace(
-                    file_name=row.file_name,
-                    file_size=row.file_size,
-                )
-                for row in result.all()
-            }
+    async def _fetch_completed_file_metadata(
+        self,
+        local_ids: list[uuid.UUID],
+        *,
+        tenant_id: uuid.UUID | str | None = None,
+        workspace_id: uuid.UUID | str | None = None,
+    ) -> dict[str, SimpleNamespace]:
+        """Resolve completed local file metadata through the file service.
 
-    async def _build_files_meta(self, files: Optional[List[FileInput]]) -> list:
+        A missing tenant context skips the lookup so callers keep the legacy
+        "name/size may be missing" serialization; service errors propagate
+        (the file service is a hard metadata dependency).
+        """
+        if not local_ids or not tenant_id:
+            return {}
+        records = await get_file_service_client().get_metadata_batch(
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            file_ids=local_ids,
+            completed_only=True,
+        )
+        return {
+            record.file_id: SimpleNamespace(
+                file_name=record.file_name,
+                file_size=record.file_size,
+            )
+            for record in records
+        }
+
+    async def _build_files_meta(
+        self,
+        files: Optional[List[FileInput]],
+        *,
+        tenant_id: uuid.UUID | str | None = None,
+        workspace_id: uuid.UUID | str | None = None,
+    ) -> list:
         """Serialize this turn's attachments for the user message meta.files.
 
         Shared by success and failure persistence so a failed turn still keeps
@@ -363,7 +374,9 @@ class AppChatService:
             if f.transfer_method.value == "local_file" and f.upload_file_id
             and (not f.name or not f.size)
         ]
-        meta_map = await self._fetch_completed_file_metadata(local_ids) if local_ids else {}
+        meta_map = await self._fetch_completed_file_metadata(
+            local_ids, tenant_id=tenant_id, workspace_id=workspace_id
+        ) if local_ids else {}
         files_meta: list = []
         for f in files:
             name, size = f.name, f.size
@@ -491,7 +504,11 @@ class AppChatService:
             meta.files; history_files is non-None only when the supervisor
             actually processed attachments (used to hydrate later history).
         """
-        files_meta = await self._build_files_meta(files)
+        files_meta = await self._build_files_meta(
+            files,
+            tenant_id=orchestrator.tenant_id,
+            workspace_id=orchestrator.workspace_id,
+        )
 
         history_files = None
         processed_files = getattr(orchestrator, "_turn_processed_files", None)
@@ -531,13 +548,17 @@ class AppChatService:
             execution_id: uuid.UUID | None = None,
             files: Optional[List[FileInput]] = None,
             history_files: Optional[dict] = None,
+            tenant_id: uuid.UUID | str | None = None,
+            workspace_id: uuid.UUID | str | None = None,
     ) -> None:
         try:
             from .batch_persist_queue import persist_failed_chat_turn
 
             trace_id = get_trace_id()
             error = error_payload(exc, locale=get_current_locale(), trace_id=trace_id)
-            files_meta = await self._build_files_meta(files)
+            files_meta = await self._build_files_meta(
+                files, tenant_id=tenant_id, workspace_id=workspace_id
+            )
             await self._release_db_connection()
             await persist_failed_chat_turn(
                 conversation_id=conversation_id,
@@ -894,6 +915,8 @@ class AppChatService:
                     message=message,
                     start_time=start_time,
                     files=files,
+                    tenant_id=locals().get("tenant_id"),
+                    workspace_id=workspace_id,
                 )
             raise
         # Render the system prompt (variable substitution supported)
@@ -1160,7 +1183,11 @@ class AppChatService:
                             "user_message_id": str(user_message_id),
                             "message_id": str(message_id),
                             "user_message_content": message,
-                            "files_meta": await self._build_files_meta(files),
+                            "files_meta": await self._build_files_meta(
+                                files,
+                                tenant_id=locals().get("tenant_id"),
+                                workspace_id=workspace_id,
+                            ),
                             "history_files": {
                                 "content": sanitize_processed_files_for_history(processed_files),
                                 "provider": api_key_obj.provider,
@@ -1209,7 +1236,9 @@ class AppChatService:
             "suggested_questions": suggested_questions,
             "reasoning_content": result.get("reasoning_content")
         }
-        human_meta["files"] = await self._build_files_meta(files)
+        human_meta["files"] = await self._build_files_meta(
+            files, tenant_id=tenant_id, workspace_id=workspace_id
+        )
 
         if processed_files:
             human_meta["history_files"] = {
@@ -1852,7 +1881,9 @@ class AppChatService:
             # Long-term memory writes are taken over uniformly by
             # conversation_service.add_message → MemoryWriteDispatcher; the old
             # write_long_term path is no longer triggered here.
-            human_meta["files"] = await self._build_files_meta(files)
+            human_meta["files"] = await self._build_files_meta(
+                files, tenant_id=tenant_id, workspace_id=workspace_id
+            )
             if processed_files:
                 human_meta["history_files"] = {
                     "content": sanitize_processed_files_for_history(processed_files),
@@ -2062,7 +2093,11 @@ class AppChatService:
                             "user_message_id": str(user_message_id) if 'user_message_id' in locals() else str(uuid.uuid4()),
                             "message_id": str(message_id) if 'message_id' in locals() else str(uuid.uuid4()),
                             "user_message_content": message if 'message' in locals() else "",
-                            "files_meta": await self._build_files_meta(files),
+                            "files_meta": await self._build_files_meta(
+                                files,
+                                tenant_id=locals().get("tenant_id"),
+                                workspace_id=workspace_id,
+                            ),
                             "history_files": {
                                 "content": sanitize_processed_files_for_history(_failed_processed),
                                 "provider": locals().get("_api_key_provider"),
@@ -2201,6 +2236,8 @@ class AppChatService:
                     "content": sanitize_processed_files_for_history(_failed_processed),
                     "provider": getattr(orchestrator, "_turn_files_provider", None),
                 } if _failed_processed else None,
+                tenant_id=getattr(orchestrator, "tenant_id", None),
+                workspace_id=getattr(orchestrator, "workspace_id", None),
             )
             raise
 
@@ -2743,7 +2780,11 @@ class AppChatService:
                             "user_message_id": str(user_message_id) if 'user_message_id' in locals() else str(uuid.uuid4()),
                             "message_id": str(message_id) if 'message_id' in locals() else str(uuid.uuid4()),
                             "user_message_content": message if 'message' in locals() else "",
-                            "files_meta": await self._build_files_meta(files),
+                            "files_meta": await self._build_files_meta(
+                                files,
+                                tenant_id=getattr(_failed_orchestrator, "tenant_id", None),
+                                workspace_id=getattr(_failed_orchestrator, "workspace_id", None),
+                            ),
                             "history_files": {
                                 "content": sanitize_processed_files_for_history(_failed_processed),
                                 "provider": getattr(_failed_orchestrator, "_turn_files_provider", None),

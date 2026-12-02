@@ -31,7 +31,6 @@ import openpyxl
 import uuid
 from docx import Document
 from ipaddress import ip_address
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from urllib.parse import urlparse
@@ -40,13 +39,17 @@ from ..config import current_settings
 from ..errors import BizCode
 from ..errors import BusinessException
 from ..utils.text_sanitize import sanitize_text
-from ..models.file_metadata_model import FileMetadata
+from ..integrations.file_service import get_file_service_client
+from ..integrations.file_service.client import FileRecord
 from ..models.models_model import Modality
 from ..schemas.app_schema import FileInput, FileType, FileUploadConfig, TransferMethod
 from ..schemas.model_schema import ModelInfo
-from ..storage import LocalStorage
-from .file_content_service import FileReference, extract_permanent_file_id, read_file_content
-from .file_storage_service import FileStorageService
+from .file_content_service import (
+    FileReference,
+    extract_permanent_file_id,
+    read_file_content,
+    resolve_tenant_id_by_workspace,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -557,73 +560,80 @@ class MultimodalService:
             self.provider = model_view.provider.lower()
             self.input_modalities = list(getattr(model_view, "input_modalities", None) or [])
 
-    def _uses_async_session(self) -> bool:
-        return isinstance(self.db, AsyncSession)
+    async def _resolve_file_scope(
+            self,
+            workspace_id: uuid.UUID | str | None,
+    ) -> tuple[uuid.UUID | None, uuid.UUID | None]:
+        """Resolve (tenant_id, workspace_id) for file-service calls from the model view
+        and the caller's workspace; the workspace resolves the tenant when the model
+        view carries none."""
+        tenant_id = getattr(self.model_view, "tenant_id", None) if self.model_view else None
+        if tenant_id is not None and not isinstance(tenant_id, uuid.UUID):
+            try:
+                tenant_id = uuid.UUID(str(tenant_id))
+            except (TypeError, ValueError):
+                tenant_id = None
+        workspace_uuid: uuid.UUID | None = None
+        if workspace_id is not None:
+            try:
+                workspace_uuid = (
+                    workspace_id if isinstance(workspace_id, uuid.UUID)
+                    else uuid.UUID(str(workspace_id))
+                )
+            except (TypeError, ValueError):
+                workspace_uuid = None
+        if tenant_id is None and workspace_uuid is not None:
+            tenant_id = await resolve_tenant_id_by_workspace(self.db, workspace_uuid)
+        return tenant_id, workspace_uuid
 
     async def _get_file_metadata(
             self,
             file_id: uuid.UUID | None,
             *,
             completed_only: bool = False,
-    ) -> FileMetadata | None:
+    ) -> FileRecord | None:
         if file_id is None:
             return None
-
-        if self._uses_async_session():
-            stmt = select(FileMetadata).where(FileMetadata.id == file_id)
-            if completed_only:
-                stmt = stmt.where(FileMetadata.status == "completed")
-            return (await self.db.execute(stmt)).scalar_one_or_none()
-
-        query = self.db.query(FileMetadata).filter(FileMetadata.id == file_id)
-        if completed_only:
-            query = query.filter(FileMetadata.status == "completed")
-        return query.first()
+        tenant_id, _ = await self._resolve_file_scope(None)
+        if tenant_id is None:
+            # Without a tenant the tenant-scoped internal API cannot be queried; report
+            # as missing so callers fail uniformly without leaking other tenants' files.
+            return None
+        records = await get_file_service_client().get_metadata_batch(
+            tenant_id=tenant_id,
+            workspace_id=None,
+            file_ids=[file_id],
+            completed_only=completed_only,
+        )
+        return records[0] if records else None
 
     async def _get_local_file_metadata(
             self,
             file_id: uuid.UUID | None,
             workspace_id: uuid.UUID | str | None,
-    ) -> FileMetadata:
+    ) -> FileRecord:
         """Fetch a model-processable local attachment scoped to the current workspace or tenant."""
         if file_id is None:
             raise BusinessException("本地文件 ID 不能为空", BizCode.FILE_NOT_FOUND)
-        if self.db is None:
-            raise BusinessException("缺少读取本地文件所需的数据库上下文", BizCode.FILE_READ_ERROR)
 
-        tenant_id = getattr(self.model_view, "tenant_id", None) if self.model_view else None
-        if workspace_id is None and tenant_id is None:
+        tenant_id, workspace_uuid = await self._resolve_file_scope(workspace_id)
+        if tenant_id is None:
+            # The workspace is unresolvable (or resolves to no tenant).
             raise BusinessException(
                 "缺少工作空间或租户上下文，无法读取本地文件",
                 BizCode.FILE_NOT_FOUND,
             )
-
-        if self._uses_async_session():
-            stmt = select(FileMetadata).where(
-                FileMetadata.id == file_id,
-                FileMetadata.status == "completed",
-            )
-            if workspace_id is not None:
-                stmt = stmt.where(FileMetadata.workspace_id == workspace_id)
-            if tenant_id is not None:
-                stmt = stmt.where(FileMetadata.tenant_id == tenant_id)
-            metadata = (await self.db.execute(stmt)).scalar_one_or_none()
-        else:
-            query = self.db.query(FileMetadata).filter(
-                FileMetadata.id == file_id,
-                FileMetadata.status == "completed",
-            )
-            if workspace_id is not None:
-                query = query.filter(FileMetadata.workspace_id == workspace_id)
-            if tenant_id is not None:
-                query = query.filter(FileMetadata.tenant_id == tenant_id)
-            metadata = query.first()
-
-        if metadata is None:
+        records = await get_file_service_client().get_metadata_batch(
+            tenant_id=tenant_id,
+            workspace_id=workspace_uuid,
+            file_ids=[file_id],
+            completed_only=True,
+        )
+        if not records:
             # Return unavailable uniformly to callers, so other workspaces' file existence is
             # not leaked.
             raise BusinessException("文件不存在、未完成或无权访问", BizCode.FILE_NOT_FOUND)
-        return metadata
+        return records[0]
 
     async def _hydrate_local_file(
             self,
@@ -633,13 +643,13 @@ class MultimodalService:
         """Read bytes of an attachment unreachable from the model side, for inline use by the
         egress adapter.
 
-        - With an upload_file_id: a workspace/tenant-scoped query + direct storage read, which
-          also backfills file name, size and MIME for downstream consumers such as perception
-          memory;
+        - With an upload_file_id: a workspace/tenant-scoped metadata lookup + file-service
+          internal content read, which also backfills file name, size and MIME for downstream
+          consumers such as perception memory;
         - Otherwise only permanent URLs minted by this service are recognized and read through
-          the file-service internal API (falling back to the shared storage read), never by
-          re-entering the public ingress; the URL is never handed to the model, and arbitrary
-          remote URLs are not accepted (avoiding SSRF).
+          the file-service internal API (file-service errors propagate), never by re-entering
+          the public ingress; the URL is never handed to the model, and arbitrary remote URLs
+          are not accepted (avoiding SSRF).
         """
         existing_content = file.get_content()
         if existing_content is not None:
@@ -653,11 +663,20 @@ class MultimodalService:
             if file_size <= 0 or file_size > current_settings().max_file_size:
                 raise BusinessException("文件大小不在允许范围内", BizCode.FILE_READ_ERROR)
 
-            content = await FileStorageService().download_file(metadata.file_key)
+            tenant_id, workspace_uuid = await self._resolve_file_scope(workspace_id)
+            assert tenant_id is not None
+            payload = await get_file_service_client().get_content(
+                tenant_id=tenant_id,
+                workspace_id=workspace_uuid,
+                actor_id=None,
+                file_id=metadata.file_id,
+                max_bytes=current_settings().max_file_size,
+            )
+            content = payload.data
             if len(content) != file_size:
                 logger.error(
                     "本地文件大小与元数据不一致",
-                    extra={"file_id": str(metadata.id), "expected_size": file_size, "actual_size": len(content)},
+                    extra={"file_id": metadata.file_id, "expected_size": file_size, "actual_size": len(content)},
                 )
                 raise BusinessException("文件读取失败", BizCode.FILE_READ_ERROR)
 
@@ -944,20 +963,28 @@ class MultimodalService:
     ) -> str | None:
         """Resolve the URL handed to the model for an uploaded video.
 
-        Remote backends (OSS/S3/MinIO) return a direct presigned object URL; the
-        platform's own proxy address (localhost/intranet) is rejected by cloud model
-        parameter validation. Local disk storage has no object URL, so None is returned
-        and the caller emits the admin-facing hint. Reachability of remote URLs is not
-        judged here — whether the model can actually fetch the file is left to the
-        model side.
+        Remote backends (OSS/S3/MinIO): the file service issues a presigned object
+        URL the model side can pull directly; the platform's own proxy address
+        (localhost/intranet) is rejected by cloud model parameter validation.
+        Local disk storage has no object URL, so None is returned and the caller
+        emits the admin-facing hint. Reachability of remote URLs is not judged
+        here — whether the model can actually fetch the file is left to the model
+        side. The URL endpoint passes the record's file_name along, so remote
+        backends issue presigned URLs with an attachment content-disposition.
         """
-        storage = FileStorageService().storage
-        if isinstance(storage, LocalStorage):
+        if current_settings().storage_type.lower() == "local":
             return None
         # Ownership/tenant scoping before minting a signed URL.
         metadata = await self._get_local_file_metadata(file.upload_file_id, workspace_id)
-        # No file_name: avoid forcing Content-Disposition: attachment.
-        return await storage.get_url(metadata.file_key, expires=86400)
+        tenant_id, workspace_uuid = await self._resolve_file_scope(workspace_id)
+        file_url = await get_file_service_client().get_url(
+            tenant_id=tenant_id,
+            workspace_id=workspace_uuid,
+            actor_id=None,
+            file_id=metadata.file_id,
+            expires=86400,
+        )
+        return file_url.url
 
     async def get_file_url(self, file: FileInput) -> str:
         """
@@ -977,7 +1004,7 @@ class MultimodalService:
         else:
             file_id = file.upload_file_id
 
-            # Query FileMetadata
+            # Validate through the file-service batch metadata lookup
             file_metadata = await self._get_file_metadata(file_id, completed_only=True)
 
             if not file_metadata:

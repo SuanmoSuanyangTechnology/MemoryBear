@@ -48,7 +48,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    raise RuntimeError(
-        "Knowledge redesign preserves configuration data. "
-        "Roll back the application, retaining these tables and the Alembic revision."
-    )
+    op.drop_table("wiki_reduce_deliveries")
+    op.drop_column("wiki_document_states", "claimed_at")
+    op.drop_column("wiki_document_states", "batch_id")

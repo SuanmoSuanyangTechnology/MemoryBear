@@ -1,8 +1,8 @@
 """沙箱产物发布与会话文本文件读写。
 
-产物从 sandbox-service 的 ``/internal/artifacts/{aid}`` 流式下载，经
-``FileStorageService.upload_stream`` 写入主应用文件存储，并通过 file-service
-内网接口把文件记录置为 completed 后返回永久下载 URL。沙箱服务本身不接触对象存储。
+产物从 sandbox-service 的 ``/internal/artifacts/{aid}`` 流式下载，经 file-service
+内网内容接口（``PUT /internal/v1/files/{file_id}/content``）写入文件存储；
+接口收流完成后把记录置为 completed，主应用返回永久下载 URL。沙箱服务本身不接触对象存储。
 
 产物发布的扩展名白名单、单文件与单次累计大小、文件头魔数抽查均由主应用执行；
 不信任沙箱给出的 content_type 做放行判断。
@@ -186,7 +186,6 @@ async def _publish_one(
     client: SandboxServiceClient, principal: SandboxPrincipal, art: ArtifactInfo
 ) -> PublishedFile | PublishFailure:
     from .file_content_service import build_permanent_file_url
-    from .file_storage_service import get_file_storage_service
 
     reason = check_extension(art.name)
     if reason:
@@ -207,7 +206,6 @@ async def _publish_one(
         return PublishFailure(art.name, "租户或工作空间标识无效")
 
     content_type = art.content_type or "application/octet-stream"
-    storage_service = get_file_storage_service()
     holder = _Holder()
     file_client = get_file_service_client()
 
@@ -225,15 +223,15 @@ async def _publish_one(
 
     try:
         async with client.open_artifact(principal, art.aid) as download:
-            written = await storage_service.upload_stream(
-                tenant_uuid,
-                workspace_uuid,
-                file_id,
-                ext,
-                _guard_stream(download.chunks, ext, holder),
-                content_type,
+            record = await file_client.upload_content(
+                tenant_id=tenant_uuid,
+                workspace_id=workspace_uuid,
+                actor_id=principal.end_user_id,
+                file_id=pending.file_id,
+                content=_guard_stream(download.chunks, ext, holder),
+                content_type=content_type,
             )
-        if written != art.size:
+        if record.file_size != art.size:
             raise SandboxFileError("传输的字节数与登记大小不符")
     except Exception as exc:  # noqa: BLE001 - every failure becomes a per-file result
         cause = holder.error if holder.error is not None else exc
@@ -253,31 +251,15 @@ async def _publish_one(
                 art.name,
                 type(fail_exc).__name__,
             )
-        await _discard(storage_service, pending.file_key)
         return PublishFailure(art.name, describe_error(cause))
-
-    await file_client.complete(
-        tenant_id=tenant_uuid,
-        workspace_id=workspace_uuid,
-        actor_id=principal.end_user_id,
-        file_id=pending.file_id,
-        size=written,
-    )
 
     return PublishedFile(
         file_id=str(file_id),
         name=art.name,
-        size=written,
+        size=record.file_size,
         content_type=content_type,
         url=build_permanent_file_url(file_id),
     )
-
-
-async def _discard(storage_service, file_key: str) -> None:
-    try:
-        await storage_service.delete_file(file_key)
-    except Exception:  # noqa: BLE001 - cleanup is best effort
-        logger.debug("discarding a partial upload failed", exc_info=True)
 
 
 # ------------------------------------------------------------------------- write

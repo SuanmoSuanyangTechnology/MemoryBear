@@ -158,7 +158,7 @@
     "KB_RESOURCE_REFERENCE_INVALID": "知识库中的资源引用不完整，本次操作没有完成，请刷新页面后重试。",
     "KB_FILE_CONTENT_INVALID": "文件内容无法使用，请检查文件是否为空或已经损坏。",
     "KB_FILE_FORMAT_UNSUPPORTED": "当前文件格式不受支持，请更换文件后重试。",
-    "KB_DOCUMENT_CHUNK_MODE_LOCKED": "当前文档已生成分块，不能直接切换分块方式。请保留原分块方式，或新建文档后再使用新方式。",
+    "KB_DOCUMENT_CHUNK_MODE_LOCKED": "所选分块方式与当前知识库不兼容。请选择该知识库支持的分块方式。",
     "KB_PARENT_CHILD_MODE_DISABLED": "当前文档未启用父子分块，请先在文档分块配置中启用父子分块后重试。",
     "KB_EXPORT_EMPTY": "本次导出范围内没有可用内容，请调整导出范围或先添加内容。",
     "KB_FILE_CONTENT_NOT_READY": "文件尚未上传完成或缺少文件内容，请重新上传后再试。",

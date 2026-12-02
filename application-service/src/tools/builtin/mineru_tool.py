@@ -269,8 +269,8 @@ class MinerUTool(BuiltinTool):
                 file_name, file_url, resolved_file_id, type(file_content).__name__
             )
 
-            # With a file_id present, read the bytes straight from the storage
-            # backend, bypassing HTTP download (sys.files URLs point at
+            # With a file_id present, read the bytes through the file-service
+            # internal API, bypassing HTTP download (sys.files URLs point at
             # localhost, so a synchronous HTTP request to them would time out)
             if not file_content and resolved_file_id:
                 try:
@@ -302,7 +302,7 @@ class MinerUTool(BuiltinTool):
                     content = await read_file_content(
                         FileReference(url=file_url, name=file_name),
                         workspace_id=self.get_runtime_context("workspace_id"),
-                        tenant_id=self._resolve_tenant_id(),
+                        tenant_id=await self._resolve_tenant_id(),
                         max_bytes=_MAX_DOWNLOAD_BYTES,
                     )
                     file_content = content.data
@@ -461,44 +461,53 @@ class MinerUTool(BuiltinTool):
     # === Image upload helpers ===
 
     async def _read_file_from_storage(self, file_id: str) -> bytes:
-        """Read file bytes directly by file_id from the storage backend,
-        bypassing HTTP download.
+        """Read file bytes by file_id through the file-service internal content API.
 
         sys.files URLs point at localhost:8000/storage/permanent/{file_id}, so a
-        synchronous HTTP request to them would time out. Look up FileMetadata
-        for the file_key instead, then read the storage backend through
-        FileStorageService.download_file.
+        synchronous HTTP request to them would time out.
         """
-        from ...db import get_db_read
-        from ...models.file_metadata_model import FileMetadata
-        from ...services.file_storage_service import FileStorageService
+        from ...integrations.file_service import get_file_service_client
 
         file_uuid = uuid.UUID(file_id)
-        with get_db_read() as db:
-            meta = db.query(FileMetadata).filter(FileMetadata.id == file_uuid).first()
-            if not meta:
-                raise FileNotFoundError(f"file_id={file_id} not found in file_metadata")
-            file_key = meta.file_key
+        tenant_id = await self._resolve_tenant_id()
+        if tenant_id is None:
+            raise FileNotFoundError(
+                f"cannot resolve tenant for file_id={file_id}"
+            )
+        workspace_id = self.get_runtime_context("workspace_id")
+        workspace_uuid: Optional[uuid.UUID] = None
+        if workspace_id:
+            try:
+                workspace_uuid = (
+                    workspace_id if isinstance(workspace_id, uuid.UUID)
+                    else uuid.UUID(str(workspace_id))
+                )
+            except (TypeError, ValueError):
+                workspace_uuid = None
+        payload = await get_file_service_client().get_content(
+            tenant_id=tenant_id,
+            workspace_id=workspace_uuid,
+            actor_id=None,
+            file_id=file_uuid,
+        )
+        return payload.data
 
-        storage = FileStorageService()
-        return await storage.download_file(file_key)
-
-    def _resolve_tenant_id(self) -> Optional[uuid.UUID]:
-        """Resolve tenant_id from the runtime context's workspace_id (the tool
-        itself carries no tenant information)."""
+    async def _resolve_tenant_id(self) -> Optional[uuid.UUID]:
+        """Resolve tenant_id from the runtime context's workspace_id through the
+        async repository (the tool itself carries no tenant information)."""
         workspace_id = self.get_runtime_context("workspace_id")
         if not workspace_id:
             return None
         try:
-            workspace_uuid = workspace_id if isinstance(workspace_id, uuid.UUID) else uuid.UUID(str(workspace_id))
+            workspace_uuid = (
+                workspace_id if isinstance(workspace_id, uuid.UUID)
+                else uuid.UUID(str(workspace_id))
+            )
         except (TypeError, ValueError):
             return None
+        from ...services.file_content_service import resolve_tenant_id_by_workspace
 
-        from ...db import get_db_read
-        from ...repositories.tool_repository import ToolRepository
-
-        with get_db_read() as db:
-            return ToolRepository.get_tenant_id_by_workspace_id(db, str(workspace_uuid))
+        return await resolve_tenant_id_by_workspace(None, workspace_uuid)
 
     async def _store_images_and_rewrite_markdown(
         self, markdown: str, images: Dict[str, MinerUV3Image]
@@ -512,7 +521,7 @@ class MinerUTool(BuiltinTool):
         references then still point at temporary MinerU server file names, which
         are unreachable, but the text content is unaffected).
         """
-        tenant_id = self._resolve_tenant_id()
+        tenant_id = await self._resolve_tenant_id()
         workspace_id = self.get_runtime_context("workspace_id")
         if tenant_id is None:
             logger.warning(

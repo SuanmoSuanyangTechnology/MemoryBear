@@ -12,14 +12,17 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import AsyncIterator
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import SQLAlchemyError
 
 from ...auth import Principal
+from ...config import settings
 from ...errors import BizCode, BusinessException
 from ...models.file_metadata_model import FileMetadata
 from ...response import ok
@@ -29,7 +32,9 @@ from ...services.file_storage_service import (
     get_file_storage_service,
     upload_workspace_file,
 )
-from ...storage.exceptions import StorageDownloadError
+from ...services.url_signer import generate_signed_url
+from ...storage import LocalStorage
+from ...storage.exceptions import StorageDeleteError, StorageDownloadError
 from ..deps import require_principal
 
 api_logger = logging.getLogger(__name__)
@@ -52,6 +57,14 @@ class CreatePendingRequest(BaseModel):
 
 class CompleteFileRequest(BaseModel):
     file_size: int = Field(ge=0)
+
+
+class BatchMetadataRequest(BaseModel):
+    """Bulk metadata lookup; unparsable ids are skipped by the route."""
+
+    file_ids: list[str] = Field(max_length=200)
+    workspace_id: uuid.UUID | None = None
+    completed_only: bool = True
 
 
 def _not_found() -> BusinessException:
@@ -103,6 +116,49 @@ def _metadata_payload(record: FileMetadata) -> dict[str, object]:
         "content_type": record.content_type,
         "status": record.status,
     }
+
+
+class _MeteredRequestStream:
+    """Count request-body bytes and stop pulling once the limit is exceeded.
+
+    ``StorageBackend.upload_stream`` implementations wrap exceptions raised by
+    the source iterator into ``StorageUploadError`` (the original is kept as
+    ``cause``), so the limit is enforced with a flag instead of an exception:
+    the iterator ends early, the backend sees a normal end-of-stream, and the
+    route checks ``exceeded`` after the upload returns.
+    """
+
+    def __init__(self, stream: AsyncIterator[bytes], max_size: int):
+        self._stream = stream
+        self._max_size = max_size
+        self.total = 0
+        self.exceeded = False
+
+    async def iter_chunks(self) -> AsyncIterator[bytes]:
+        async for chunk in self._stream:
+            self.total += len(chunk)
+            if self.total > self._max_size:
+                self.exceeded = True
+                return
+            yield chunk
+
+
+async def _discard_partial_upload(
+    record: FileMetadata,
+    storage_service: FileStorageService,
+) -> None:
+    """Mark the record failed and delete the partial object (best effort)."""
+    try:
+        await file_record_service.fail(record.id)
+    except SQLAlchemyError as exc:
+        # Cleanup must not mask the error that is about to be raised.
+        api_logger.warning(
+            f"Failed to mark file as failed: file_id={record.id}, error={exc}")
+    try:
+        await storage_service.delete_file(record.file_key)
+    except StorageDeleteError as exc:
+        api_logger.warning(
+            f"Failed to remove partial upload {record.file_key}: {exc}")
 
 
 @router.post("/upload")
@@ -247,4 +303,131 @@ async def get_internal_file_content(
             "Content-Disposition":
                 f"attachment; filename*=UTF-8''{encoded_filename}"
         },
+    )
+
+
+@router.post("/metadata")
+async def get_internal_files_metadata(
+    body: BatchMetadataRequest,
+    principal: Annotated[Principal, Depends(require_principal)],
+):
+    """Return metadata for many tenant-owned files; unknown ids are omitted."""
+    tenant_id, _ = _tenant_context(principal)
+    file_ids: list[uuid.UUID] = []
+    for raw_id in body.file_ids:
+        try:
+            file_ids.append(uuid.UUID(raw_id))
+        except ValueError:
+            continue
+    records = await file_record_service.get_many(
+        file_ids,
+        tenant_id=tenant_id,
+        workspace_id=body.workspace_id,
+        completed_only=body.completed_only,
+    )
+    return ok(
+        data={"files": [_metadata_payload(record) for record in records]},
+        msg="File metadata retrieved successfully",
+    )
+
+
+@router.put("/{file_id}/content")
+async def put_internal_file_content(
+    file_id: str,
+    request: Request,
+    principal: Annotated[Principal, Depends(require_principal)],
+    storage_service: Annotated[FileStorageService, Depends(get_file_storage_service)],
+):
+    """Store the raw request body for a pending record (streamed write)."""
+    record = await _get_owned_record(file_id, principal)
+    if record.status != "pending":
+        raise BusinessException(
+            f"File upload is not pending, status: {record.status}",
+            BizCode.STATE_CONFLICT,
+            409,
+        )
+
+    max_file_size = settings.max_file_size
+    meter = _MeteredRequestStream(request.stream(), max_file_size)
+    try:
+        total = await storage_service.storage.upload_stream(
+            record.file_key,
+            meter.iter_chunks(),
+            record.content_type,
+        )
+    except Exception as exc:
+        api_logger.error(
+            f"Failed to store file content: file_id={record.id}, error={exc}")
+        await _discard_partial_upload(record, storage_service)
+        # Backends may reject the stream before returning: OSS raises on an
+        # empty stream and S3/MinIO reject zero-part completion. Classify
+        # from the meter so the client still sees the contract status.
+        if meter.exceeded:
+            raise BusinessException(
+                f"The file size exceeds the {max_file_size} byte limit",
+                BizCode.FILE_TOO_LARGE,
+            ) from exc
+        if meter.total == 0:
+            raise BusinessException(
+                "The file is empty.", BizCode.BAD_REQUEST) from exc
+        raise
+
+    if meter.exceeded:
+        api_logger.warning(
+            f"File content exceeds limit: file_id={record.id}, "
+            f"limit={max_file_size}")
+        await _discard_partial_upload(record, storage_service)
+        raise BusinessException(
+            f"The file size exceeds the {max_file_size} byte limit",
+            BizCode.FILE_TOO_LARGE,
+        )
+    if total == 0:
+        await _discard_partial_upload(record, storage_service)
+        raise BusinessException("The file is empty.", BizCode.BAD_REQUEST)
+
+    updated = await file_record_service.complete(record.id, total)
+    if updated is None:
+        raise _not_found()
+    api_logger.info(
+        f"File content stored: file_id={updated.id}, size={updated.file_size}")
+    return ok(data=_metadata_payload(updated), msg="File content stored")
+
+
+@router.get("/{file_id}/url")
+async def get_internal_file_url(
+    file_id: str,
+    principal: Annotated[Principal, Depends(require_principal)],
+    storage_service: Annotated[FileStorageService, Depends(get_file_storage_service)],
+    expires: Annotated[int | None, Query(ge=1)] = None,
+):
+    """Return a tenant-checked access URL for a completed file."""
+    record = await _get_owned_record(file_id, principal)
+    if record.status != "completed":
+        raise _not_found()
+
+    if expires is None:
+        expires = settings.file_url_expires
+
+    try:
+        if isinstance(storage_service.storage, LocalStorage):
+            url = generate_signed_url(str(record.id), expires)
+        else:
+            url = await storage_service.get_file_url(
+                record.file_key,
+                expires=expires,
+                file_name=record.file_name,
+            )
+    except Exception as exc:
+        api_logger.error(
+            f"Failed to generate file URL: file_id={record.id}, error={exc}")
+        raise BusinessException(
+            "Failed to generate file URL", BizCode.INTERNAL_ERROR, 500) from exc
+
+    return ok(
+        data={
+            "url": url,
+            "expires_in": expires,
+            "file_name": record.file_name,
+        },
+        msg="File URL generated successfully",
     )
