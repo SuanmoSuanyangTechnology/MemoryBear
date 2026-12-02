@@ -418,6 +418,7 @@ async def deduplicate_entities_and_edges(
     report_stage_notes: list[str] | None = None,
     dedup_config: DedupConfig | None = None,
     llm_client=None,
+    write_report: bool = True,
 ) -> tuple[
     list[ExtractedEntityNode],
     list[StatementEntityEdge],
@@ -478,15 +479,16 @@ async def deduplicate_entities_and_edges(
         if key not in ent_ent_map:
             ent_ent_map[key] = edge
 
-    _write_dedup_fusion_report(
-        exact_merge_map=exact_merge_map,
-        fuzzy_merge_records=fuzzy_merge_records,
-        local_llm_records=local_llm_records,
-        disamb_records=disamb_records,
-        stage_label=report_stage,
-        append=report_append,
-        stage_notes=report_stage_notes,
-    )
+    if write_report:
+        _write_dedup_fusion_report(
+            exact_merge_map=exact_merge_map,
+            fuzzy_merge_records=fuzzy_merge_records,
+            local_llm_records=local_llm_records,
+            disamb_records=disamb_records,
+            stage_label=report_stage,
+            append=report_append,
+            stage_notes=report_stage_notes,
+        )
 
     # 构建详细的去重消歧记录（用于内存访问，避免解析日志文件）
     dedup_details = {
