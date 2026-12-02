@@ -1188,6 +1188,7 @@ def save_workflow_import(
         name=payload.name,
         description=payload.description,
         redis_client=cache,
+        tenant_id=principal.tenant_id,
     )
     return success(data=app_schema.App.model_validate(app))
 
