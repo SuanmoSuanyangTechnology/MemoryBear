@@ -12,8 +12,11 @@ monolith's exact code/message so the handler can reproduce the legacy
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import uuid
 from datetime import datetime, timedelta
+from typing import Any
 
 from src.common.errors import BizCode, ProfileError
 from src.common.normalization import datetime_to_epoch_ms, epoch_ms_to_datetime
@@ -61,10 +64,25 @@ def _validate_date_window(start_date: int | None, end_date: int | None) -> None:
         )
 
 
+def _upload_file_id(entry: object) -> uuid.UUID | None:
+    """Return an attachment entry's ``upload_file_id`` when it is a usable UUID."""
+
+    if not isinstance(entry, dict):
+        return None
+    raw = entry.get("upload_file_id")
+    if not raw:
+        return None
+    try:
+        return uuid.UUID(str(raw))
+    except (TypeError, ValueError):
+        return None
+
+
 class WorkingMemoryService:
     """T01–T04 read use cases; holds data access, owns no transport detail."""
 
     def __init__(self, runtime: ProfileRuntime) -> None:
+        self.runtime = runtime
         self.repo = WorkingMemoryRepository(runtime.postgres)
 
     # ── T01: conversations ───────────────────────────────────────────────────
@@ -119,6 +137,7 @@ class WorkingMemoryService:
             start_at=start_at,
             end_at_exclusive=end_at_exclusive,
         )
+        await self._resolve_upload_file_urls(items_raw)
         items = [
             MessageItem(
                 id=row["id"],
@@ -146,6 +165,68 @@ class WorkingMemoryService:
                 hasnext=(page * pagesize) < total,
             ),
         )
+
+    async def _resolve_upload_file_urls(self, rows: list[dict[str, Any]]) -> None:
+        """Fill ``meta_data.files[].url`` from file-service for local uploads.
+
+        Chat persists a ``local_file`` attachment as ``upload_file_id`` with a
+        null ``url``; without a reachable URL the working-memory UI cannot show
+        or download it. Resolve each distinct id through file-service's
+        permanent-URL read and write it back into the same entry. Enrichment is
+        best effort: a failed lookup leaves the entry untouched so a broken
+        file service never fails the message page.
+        """
+
+        wanted: dict[str, uuid.UUID] = {}
+        for row in rows:
+            meta = row.get("meta_data")
+            files = meta.get("files") if isinstance(meta, dict) else None
+            if not isinstance(files, list):
+                continue
+            for entry in files:
+                if not isinstance(entry, dict) or entry.get("url"):
+                    continue
+                file_id = _upload_file_id(entry)
+                if file_id is not None:
+                    wanted.setdefault(str(file_id), file_id)
+        if not wanted:
+            return
+
+        async def resolve(file_id: uuid.UUID) -> tuple[str, str]:
+            try:
+                url = await self.runtime.file_service.get_permanent_url(file_id)
+            except Exception as exc:  # noqa: BLE001 - enrichment is best effort
+                logger.warning(
+                    "working-memory attachment URL lookup failed: file_id=%s error=%s",
+                    file_id,
+                    exc,
+                )
+                return str(file_id), ""
+            return str(file_id), url
+
+        resolved = dict(
+            await asyncio.gather(*(resolve(file_id) for file_id in wanted.values()))
+        )
+        if not any(resolved.values()):
+            return
+
+        for row in rows:
+            meta = row.get("meta_data")
+            files = meta.get("files") if isinstance(meta, dict) else None
+            if not isinstance(files, list):
+                continue
+            hydrated: list[Any] = []
+            changed = False
+            for entry in files:
+                if isinstance(entry, dict) and not entry.get("url"):
+                    file_id = _upload_file_id(entry)
+                    url = resolved.get(str(file_id)) if file_id is not None else None
+                    if url:
+                        entry = {**entry, "url": url}
+                        changed = True
+                hydrated.append(entry)
+            if changed:
+                row["meta_data"] = {**meta, "files": hydrated}
 
     # ── T03: sources ─────────────────────────────────────────────────────────
 
