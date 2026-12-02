@@ -1,8 +1,4 @@
 import type { Model } from '@/views/ModelManagement/types';
-import folderIcon from '@/assets/images/knowledgeBase/folder.svg';
-import generalIcon from '@/assets/images/knowledgeBase/datasets.png';
-import webIcon from '@/assets/images/knowledgeBase/general.png';
-import tpIcon from '@/assets/images/application/text.svg';
 
 export const baseModelFields = [
   { name: 'llm', type: 'llm', label: 'llmModel', required: true },
@@ -26,20 +22,20 @@ export const multimodalModelFields = [
 }[];
 
 // Get the icon by type
-export const getTypeIcon = (type: string) => {
+export const getTypeIconClass = (type: string) => {
   const normalized = (type || '').toLowerCase();
   switch (normalized) {
     case 'general':
-      return generalIcon;
+      return "rb:bg-[url('@/assets/images/knowledgeBase/datasets.png')]";
     case 'folder':
-      return folderIcon;
+      return "rb:bg-[url('@/assets/images/knowledgeBase/folder.svg')]";
     case 'web':
-      return webIcon;
+      return "rb:bg-[url('@/assets/images/knowledgeBase/general.png')]";
     case 'third-party':
     case 'tp':
-      return tpIcon;
+      return "rb:bg-[url('@/assets/images/application/text.svg')]";
     default:
-      return generalIcon;
+      return "rb:bg-[url('@/assets/images/knowledgeBase/datasets.png')]";
   }
 };
 
