@@ -144,8 +144,8 @@ def _workspace_media_model_is_compatible(
 
 async def _inherit_workspace_media_models(
     db: AsyncSession,
-    create_data: KnowledgeCreate,
-    knowledge: KnowledgeCreate,
+    create_data: KnowledgeCreate | KnowledgeConfiguration,
+    knowledge: KnowledgeCreate | KnowledgeConfiguration,
     workspace,
 ) -> None:
     pending: dict[str, uuid.UUID] = {}

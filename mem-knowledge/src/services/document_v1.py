@@ -14,6 +14,7 @@ from ..api.dependencies import Principal
 from ..api.schemas.document_v1 import ProcessingDispatchResult
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
+from ..errors.model_errors import ModelFailure, ModelRole, model_error
 from ..models.owned import Document, Knowledge
 from ..parser_configuration import DocumentConfiguration, Scope, from_api, new_configuration, to_api
 from ..parser_configuration.api import configuration_error
@@ -23,6 +24,7 @@ from ..repositories.parser_configuration import (
     document_configuration,
     knowledge_configuration,
 )
+from ..repositories.reference import ReferenceRepository
 from ..tasks.dispatch import TaskDispatcher
 from . import document as shared
 from . import file as file_service
@@ -83,6 +85,7 @@ def merge_configuration(
 async def validate_models(
     db: AsyncSession,
     configuration: DocumentConfiguration,
+    knowledge: KnowledgeConfiguration,
     principal: Principal,
     runtime: ProcessRuntime,
 ) -> None:
@@ -91,6 +94,18 @@ async def validate_models(
         "audio2text_id": configuration.audio_model_id,
         "video2text_id": configuration.video_model_id,
     }
+    if configuration.multimodal_enabled and models["audio2text_id"] is None:
+        audio_id = knowledge.audio2text_id
+        if audio_id is None:
+            workspace = await ReferenceRepository.get_workspace(db, principal.workspace_id)
+            audio_id = getattr(workspace, "audio", None)
+        if audio_id:
+            try:
+                models["audio2text_id"] = UUID(str(audio_id))
+            except ValueError:
+                raise model_error(
+                    ModelRole.AUDIO_TRANSCRIPTION, ModelFailure.CONFIG_INVALID,
+                ) from None
     await validate_requested_knowledge_models(db, models, principal.tenant_id)
     await validate_requested_knowledge_model_availability(models, principal, runtime.model_runtime)
 
@@ -177,7 +192,7 @@ async def prepare_upload(
     preset = knowledge_configuration(knowledge)
     configuration = merge_configuration(document_preset(preset), nested, preset)
     validate_document_chunk_mode(preset, configuration)
-    await validate_models(db, configuration, principal, runtime)
+    await validate_models(db, configuration, preset, principal, runtime)
     file_id = uuid4()
     extension = splitext(filename)[1].lower()
     return file_service.UploadPlan(
