@@ -15,10 +15,10 @@ from typing import Any
 from src.application.admission.dispatch import DispatchAdmissionUseCase
 from src.application.jobs.payload import required_text, text
 from src.application.ports.admission.admission import DispatchReport
-from src.application.ports.jobs import JobSpec, ResourceClass
+from src.application.ports.jobs import JobHandler, JobSpec, ResourceClass
 
 
-class DispatchAdmissionJob:
+class DispatchAdmissionJob(JobHandler):
     """Publish the next work task of an admitted unit."""
 
     spec = JobSpec(resource_class=ResourceClass.QUICK, acks_late=True)

@@ -24,12 +24,12 @@ from src.application.jobs.payload import (
     text,
     workspace_id_from,
 )
-from src.application.ports.jobs import JobSpec, ResourceClass
+from src.application.ports.jobs import JobHandler, JobSpec, ResourceClass
 
 logger = logging.getLogger(__name__)
 
 
-class GenerateInterestDistributionJob:
+class GenerateInterestDistributionJob(JobHandler):
     """Generate one user's interest distribution."""
 
     spec = JobSpec(resource_class=ResourceClass.QUICK)
