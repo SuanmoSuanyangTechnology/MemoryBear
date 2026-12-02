@@ -140,7 +140,11 @@ async def count_profiles_cards(
 
     names_by_tenant: dict[UUID, dict[str, str]] = {}
     if memory_enterprise is not None and memory_enterprise.enabled:
-        targets = [(tid, list(dict.fromkeys(ids))) for tid, ids in scene_ids_by_tenant.items() if ids]
+        targets = [
+            (tid, list(dict.fromkeys(ids)))
+            for tid, ids in scene_ids_by_tenant.items()
+            if ids
+        ]
         if targets:
             async def _lookup(tid: UUID, ids: list[str]) -> tuple[UUID, dict[str, str]]:
                 raw = await memory_enterprise.own_scene_names(tenant_id=tid, scene_ids=ids)
