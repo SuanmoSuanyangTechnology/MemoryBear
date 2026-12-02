@@ -20,7 +20,12 @@ class ScanGdsTopologyJob(JobHandler):
     def __init__(self, use_case: ScanGdsTopologyUseCase) -> None:
         self._use_case = use_case
 
+    @staticmethod
+    def bind_payload() -> dict[str, Any]:
+        return {}
+
     def handle(self, payload: Mapping[str, Any], *, attempt_token: str) -> GdsTopologyScanReport:
+        self.bind_payload(**payload)
         return self._use_case.execute()
 
 
@@ -30,9 +35,12 @@ class ComputeGdsTopologyJob(JobHandler):
     def __init__(self, use_case: ComputeGdsTopologyUseCase) -> None:
         self._use_case = use_case
 
+    @staticmethod
+    def bind_payload(end_user_id: str, inflight_token: str | None = None) -> dict[str, Any]:
+        return {"end_user_id": end_user_id, "inflight_token": inflight_token}
+
     def handle(self, payload: Mapping[str, Any], *, attempt_token: str) -> GdsTopologyResult:
         return self._use_case.execute(
-            end_user_id=payload["end_user_id"],
-            inflight_token=payload.get("inflight_token"),
+            **self.bind_payload(**payload),
             task_id=attempt_token or None,
         )

@@ -44,6 +44,10 @@ from src.extensions import extension_jobs, load_extensions
 from src.runtime import get_runtime
 
 
+def _keyword_payload(**payload: Any) -> dict[str, Any]:
+    return payload
+
+
 @dataclass(frozen=True, slots=True)
 class JobRegistration:
     """One job's wire name, execution policy and lazy handler factory."""
@@ -58,6 +62,8 @@ class JobRegistration:
     #: Per-registration budgets must not change other jobs' process defaults.
     time_limit: int | None = None
     soft_time_limit: int | None = None
+    #: The callable's signature defines producer and worker argument binding.
+    bind_payload: Callable[..., dict[str, Any]] = _keyword_payload
 
 
 def _container() -> Any:
@@ -75,12 +81,14 @@ JOBS: tuple[JobRegistration, ...] = (
         # The API's original global budget was fixed, independent of JOBS_*.
         time_limit=3600,
         soft_time_limit=3000,
+        bind_payload=ScanGdsTopologyJob.bind_payload,
     ),
     JobRegistration(
         name=TaskName.GDS_TOPOLOGY_COMPUTE.value,
         spec=ComputeGdsTopologyJob.spec,
         build=lambda: ComputeGdsTopologyJob(get_container().gds_topology.compute()),
         add_task_id=False,
+        bind_payload=ComputeGdsTopologyJob.bind_payload,
     ),
     JobRegistration(
         name=TaskName.RAG_PROFILE_GENERATE.value,
