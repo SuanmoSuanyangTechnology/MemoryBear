@@ -659,8 +659,8 @@ class JsonTool(BuiltinTool):
 
         data = json.loads(input_data)
 
-        # Parse the path
-        path_parts = json_path.replace('$.', '').split('.')
+        # The JSONPath root selector returns the entire parsed value.
+        path_parts = [] if json_path == '$' else json_path.replace('$.', '').split('.')
 
         try:
             # Navigate to the target value
@@ -691,7 +691,7 @@ class JsonTool(BuiltinTool):
                 "operation": "parse",
                 "json_path": json_path,
                 "success": False,
-                "error": str(e),
+                "error": f"JSON 路径解析失败：{json_path}，原因：{e}",
                 "value": None,
                 "result_data": None
             }
