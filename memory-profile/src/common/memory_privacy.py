@@ -8,8 +8,11 @@ from functools import wraps
 from typing import Any
 from uuid import UUID
 
+from error_core.messages import fallback_message, user_message
+
 from src.common.errors import BizCode
 from src.common.responses import error_response, failure
+from src.i18n import get_request_language
 from src.middleware.auth import SOURCE_INTERNAL
 from src.repositories.end_user import EndUserRepository
 from src.repositories.end_user_privacy_read import EndUserPrivacyReadRepository
@@ -63,14 +66,13 @@ def check_memory_privacy[**P](
             )
             if stored_mode is not True:
                 return await endpoint(*args, **kwargs)
+            code = BizCode.MEMORY_PRIVACY_MODE_ENABLED
+            language = get_request_language(request)
             return error_response(
                 request,
                 200,
-                failure(
-                    BizCode.MEMORY_PRIVACY_MODE_ENABLED,
-                    "该记忆库已开启隐私模式，无法查看",
-                ),
-                error_code=BizCode.MEMORY_PRIVACY_MODE_ENABLED.name,
+                failure(code, user_message(code, language) or fallback_message(200, language)),
+                error_code=code.name,
             )
 
         return wrapper

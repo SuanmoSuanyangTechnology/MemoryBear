@@ -120,7 +120,7 @@ class EndUserHandler:
     async def set_privacy_mode(
         self, context: MemoryPrincipal, end_user_id: UUID, is_privacy_mode: bool
     ) -> ApiResponse[PrivacyModeData]:
-        if context.source != SOURCE_EXTERNAL:
+        if context.source != SOURCE_EXTERNAL or context.actor_kind != "apikey":
             raise ProfileError(BizCode.FORBIDDEN, "该接口仅支持 API Key 调用", status_code=403)
 
         stored_mode = await EndUserPrivacyRepository(self.runtime.postgres).set_privacy_mode(
