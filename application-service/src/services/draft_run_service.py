@@ -37,6 +37,7 @@ from ..trace import get_trace_id
 from ..llm_error_handler import classify_multimodal_exception
 from ..model_clients.embedding import RedBearEmbeddings
 from ..usage_context import bind_usage
+from ..integrations.file_service import get_file_service_client
 from ..integrations.knowledge.context_factory import build_app_knowledge_context
 from ..integrations.knowledge.contracts import KnowledgeRetrievalSource
 from ..integrations.knowledge.runtime import get_knowledge_retriever
@@ -48,7 +49,6 @@ from ..models import App, AgentConfig, ModelConfig, Message, Conversation, Knowl
 from ..models.agent_execution_model import AgentExecution
 from ..models.annotation_model import AppAnnotation, AppAnnotationHitLog, AppAnnotationSetting
 from ..models.appshare_model import AppShare
-from ..models.file_metadata_model import FileMetadata
 from ..models.knowledgeshare_model import KnowledgeShare
 from ..models.models_model import Modality, ModelFeature, ModelType
 from ..repositories.tool_repository import ToolRepository
@@ -2107,6 +2107,8 @@ class AgentRunService:
                     audio_url=audio_url,
                     citations=filtered_citations,
                     provider=api_key_config.get("provider"),
+                    tenant_id=tenant_id,
+                    workspace_id=workspace_id,
                 )
                 if used_context_engine and not skip_save:
                     _ctx_kwargs = dict(
@@ -2893,6 +2895,8 @@ class AgentRunService:
                     audio_url=stream_audio_url,
                     citations=filtered_citations,
                     provider=api_key_config.get("provider"),
+                    tenant_id=tenant_id,
+                    workspace_id=workspace_id,
                 )
                 if used_context_engine and not skip_save:
                     _ctx_kwargs = dict(
@@ -3146,7 +3150,11 @@ class AgentRunService:
                         role="user",
                         content=message,
                         meta_data={
-                            "files": await self._build_user_files_meta(files),
+                            "files": await self._build_user_files_meta(
+                                files,
+                                tenant_id=locals().get("tenant_id"),
+                                workspace_id=workspace_id,
+                            ),
                             "history_files": failed_history_files,
                         },
                         message_id=failed_user_message_id,
@@ -3522,11 +3530,19 @@ class AgentRunService:
 
         return filtered_history
 
-    async def _build_user_files_meta(self, files: Optional[List[FileInput]]) -> list:
+    async def _build_user_files_meta(
+        self,
+        files: Optional[List[FileInput]],
+        *,
+        tenant_id: uuid.UUID | str | None = None,
+        workspace_id: uuid.UUID | str | None = None,
+    ) -> list:
         """Serialize this turn's attachments for the user message meta.files.
 
         Shared by success and failure persistence so a failed turn still keeps
-        the uploaded file references in history.
+        the uploaded file references in history. Metadata comes from the file
+        service; a missing tenant context skips the lookup (legacy "name/size
+        may be missing" output) and service errors propagate.
         """
         if not files:
             return []
@@ -3536,15 +3552,17 @@ class AgentRunService:
             and (not f.name or not f.size)
         ]
         meta_map: dict[str, tuple] = {}
-        if local_ids:
-            async with get_async_db_context() as db:
-                result = await db.execute(
-                    select(FileMetadata).where(
-                        FileMetadata.id.in_(local_ids),
-                        FileMetadata.status == "completed",
-                    )
-                )
-                meta_map = {str(r.id): (r.file_name, r.file_size) for r in result.scalars().all()}
+        if local_ids and tenant_id:
+            records = await get_file_service_client().get_metadata_batch(
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                file_ids=local_ids,
+                completed_only=True,
+            )
+            meta_map = {
+                record.file_id: (record.file_name, record.file_size)
+                for record in records
+            }
         files_meta: list = []
         for f in files:
             name, size = f.name, f.size
@@ -3570,7 +3588,10 @@ class AgentRunService:
             citations: Optional[List[Any]] = None,
             provider: Optional[str] = None,
             message_id: Optional[uuid.UUID] = None,
-            user_message_id: Optional[uuid.UUID] = None
+            user_message_id: Optional[uuid.UUID] = None,
+            *,
+            tenant_id: uuid.UUID | str | None = None,
+            workspace_id: uuid.UUID | str | None = None,
     ) -> Optional[str]:
         """Save conversation messages (the conversation is already ensured by _ensure_conversation).
 
@@ -3599,7 +3620,9 @@ class AgentRunService:
                 "files": [],
                 "history_files": {}
             }
-            human_meta["files"] = await self._build_user_files_meta(files)
+            human_meta["files"] = await self._build_user_files_meta(
+                files, tenant_id=tenant_id, workspace_id=workspace_id
+            )
 
             # Save history_files, including provider info
             if processed_files:
@@ -3780,9 +3803,6 @@ class AgentRunService:
                 BizCode.BAD_REQUEST,
             )
 
-        from ..integrations.file_service import get_file_service_client
-        from .file_storage_service import FileStorageService
-
         provider = api_key_config.get("provider", "openai")
         api_key = api_key_config.get("api_key")
         api_base = api_key_config.get("api_base")
@@ -3809,8 +3829,6 @@ class AgentRunService:
             # semantics as multi_agent_orchestrator TTS setup).
             logger.warning(f"TTS 初始化失败（已跳过）: {e}")
             return None
-        file_id = uuid.UUID(pending.file_id)
-        file_ext = pending.file_ext or file_ext
         file_key = pending.file_key
 
         server_url = current_settings().file_local_server_url
@@ -3819,7 +3837,6 @@ class AgentRunService:
         # Background task: stream-generate and write to storage, then mark the record completed
         async def _stream_to_storage():
             try:
-                storage_service = FileStorageService()
                 if is_dashscope:
                     stream = self._tts_dashscope_stream(
                         api_key=api_key,
@@ -3835,21 +3852,13 @@ class AgentRunService:
                         voice=voice or "alloy",
                     )
 
-                total_size = await storage_service.upload_stream(
-                    tenant_id=tenant_id,
-                    workspace_id=workspace_id,
-                    file_id=file_id,
-                    file_ext=file_ext,
-                    stream=stream,
-                    content_type=content_type,
-                )
-
-                await file_client.complete(
+                await file_client.upload_content(
                     tenant_id=tenant_id,
                     workspace_id=workspace_id,
                     actor_id=None,
                     file_id=pending.file_id,
-                    size=total_size,
+                    content=stream,
+                    content_type=content_type,
                 )
                 logger.debug(f"TTS 流式写入完成，provider={provider}, file_key={file_key}")
             except Exception as e:
@@ -3890,9 +3899,6 @@ class AgentRunService:
                 BizCode.BAD_REQUEST,
             )
 
-        from ..integrations.file_service import get_file_service_client
-        from .file_storage_service import FileStorageService
-
         provider = api_key_config.get("provider", "openai")
         api_key = api_key_config.get("api_key")
         api_base = api_key_config.get("api_base")
@@ -3919,8 +3925,6 @@ class AgentRunService:
             # semantics as multi_agent_orchestrator TTS setup).
             logger.warning(f"TTS 初始化失败（已跳过）: {e}")
             return None, None
-        file_id = uuid.UUID(pending.file_id)
-        file_ext = pending.file_ext or file_ext
         file_key = pending.file_key
 
         server_url = current_settings().file_local_server_url
@@ -3928,7 +3932,6 @@ class AgentRunService:
 
         async def _run():
             try:
-                storage_service = FileStorageService()
                 if is_dashscope:
                     audio_stream = self._tts_dashscope_stream_from_queue(
                         api_key=api_key,
@@ -3943,20 +3946,13 @@ class AgentRunService:
                         voice=voice or "alloy",
                         text_queue=text_queue,
                     )
-                total_size = await storage_service.upload_stream(
-                    tenant_id=tenant_id,
-                    workspace_id=workspace_id,
-                    file_id=file_id,
-                    file_ext=file_ext,
-                    stream=audio_stream,
-                    content_type=content_type,
-                )
-                await file_client.complete(
+                await file_client.upload_content(
                     tenant_id=tenant_id,
                     workspace_id=workspace_id,
                     actor_id=None,
                     file_id=pending.file_id,
-                    size=total_size,
+                    content=audio_stream,
+                    content_type=content_type,
                 )
                 logger.debug(f"TTS 流式合成完成，provider={provider}, file_key={file_key}")
             except Exception as e:

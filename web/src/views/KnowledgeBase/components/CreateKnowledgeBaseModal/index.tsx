@@ -86,6 +86,7 @@ const toFormValues = (record: V1KnowledgeListItem, base: V1ProcessingConfigurati
     source: record.source ?? 'space',
     embedding_id: record.embedding_id,
     llm_id: record.llm_id,
+    reranker_id: record.reranker_id,
     processing_configuration: pc,
   };
 };
@@ -182,12 +183,11 @@ const CreateKnowledgeBaseModal = forwardRef<
   const [configurationOptions, setConfigurationOptions] = useState<V1ConfigurationOptions | null>(null);
   const [customModels, setCustomModels] = useState<Record<string, Model[]>>({});
 
-  // Prefetch config options on mount as the initial defaults for processing_configuration (replacing hardcoded defaults and the space model API).
+  // Prefetch workspace custom models on open (used by the model selectors).
+  // getKnowledgeConfigurationOptions is intentionally fetched only in handleOpen, which needs the
+  // result synchronously to backfill the form; fetching it here too would issue a duplicate request.
   useEffect(() => {
     if (!visible) return;
-    getKnowledgeConfigurationOptions()
-      .then((data) => setConfigurationOptions(data))
-      .catch(() => undefined);
     getCustomWorkspaceModels()
       .then((res) => setCustomModels((res || {}) as Record<string, Model[]>))
       .catch(() => setCustomModels({}));
@@ -219,6 +219,7 @@ const CreateKnowledgeBaseModal = forwardRef<
     form.setFieldsValue({
       embedding_id: workspaceModels?.embedding_id ?? null,
       llm_id: workspaceModels?.llm_id ?? null,
+      reranker_id: workspaceModels?.reranker_id ?? null,
       processing_configuration: {
         ...pc,
         multimodal: {
@@ -310,6 +311,7 @@ const CreateKnowledgeBaseModal = forwardRef<
         description: values.description?.trim() || null,
         embedding_id: values.embedding_id ?? null,
         llm_id: values.llm_id ?? null,
+        reranker_id: values.reranker_id ?? null,
         processing_configuration: processingConfiguration,
       })
       : createKnowledgeBaseV1({
@@ -322,6 +324,7 @@ const CreateKnowledgeBaseModal = forwardRef<
         description: values.description?.trim() || null,
         embedding_id: values.embedding_id ?? null,
         llm_id: values.llm_id ?? null,
+        reranker_id: values.reranker_id ?? null,
       });
 
     request

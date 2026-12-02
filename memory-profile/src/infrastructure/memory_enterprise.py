@@ -226,6 +226,35 @@ class MemoryEnterpriseManager:
         names = payload.get("names") if isinstance(payload, dict) else None
         return {str(key): str(value) for key, value in (names or {}).items()}
 
+    async def own_scene_names(
+        self, *, tenant_id: UUID, scene_ids: list[str]
+    ) -> dict[str, str]:
+        """Scene id → name restricted strictly to the tenant's own scenes."""
+
+        unique_ids = list(dict.fromkeys(scene_ids))
+        if not unique_ids or not self.enabled:
+            return {}
+        client = await self.client()
+        headers = self._auth_headers(tenant_id=tenant_id)
+        chunks = [unique_ids[i : i + 500] for i in range(0, len(unique_ids), 500)]
+
+        async def _fetch(chunk: list[str]) -> dict[str, str]:
+            response = await client.post(
+                "/internal/v1/ontology/tenant-scene-names",
+                headers=headers,
+                json={"scene_ids": chunk},
+            )
+            response.raise_for_status()
+            payload = response.json()
+            names = payload.get("names") if isinstance(payload, dict) else None
+            return {str(key): str(value) for key, value in (names or {}).items()}
+
+        results = await asyncio.gather(*(_fetch(chunk) for chunk in chunks))
+        merged: dict[str, str] = {}
+        for item in results:
+            merged.update(item)
+        return merged
+
     async def scene_ids(
         self, *, tenant_id: UUID, scene_names: list[str]
     ) -> dict[str, str]:

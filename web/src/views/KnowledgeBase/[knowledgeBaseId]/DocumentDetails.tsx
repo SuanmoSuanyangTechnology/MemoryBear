@@ -51,8 +51,7 @@ const DocumentDetails: FC = () => {
     }
   }, [searchParams]);
   const { 
-    documentId, 
-    parentId: locationParentId,
+    documentId,
     breadcrumbPath 
   } = ({
     documentId: searchParams.get('documentId') ?? undefined,
@@ -364,23 +363,6 @@ const DocumentDetails: FC = () => {
     }
   };
 
-  const handleAdjustmentParameter = () =>{
-    if (!knowledgeBaseId || !document) return;
-    const targetFileId = document.id;
-    // Prioritize parentId from location, then document.parent_id, finally knowledgeBaseId
-    const parentId = locationParentId ?? document.parent_id ?? document.kb_id ?? knowledgeBaseId;
-    
-    navigate(`/knowledge-base/${knowledgeBaseId}/create-dataset`, {
-      state: {
-        source: 'local',
-        knowledgeBaseId,
-        parentId,
-        documentFolderPath: breadcrumbPath?.documentFolderPath,
-        startStep: 'parameterSettings',
-        fileId: targetFileId,
-      },
-    });
-  }
   const handleDownload = () => {
     if (!document) return;
     downloadFile(document.file_id || '', document.file_name, document.parser_id === 'qa')
@@ -407,7 +389,7 @@ const DocumentDetails: FC = () => {
         </Flex>
         {/* Document preview */}
         {fileUrl && (
-          <div className='rb:flex-1 rb:border rb:border-[#DFE4ED] rb:bg-white rb:rounded-xl rb:px-4 rb:pt-4 rb:overflow-hidden'>
+          <div className='rb:flex-1 rb:border rb:border-gray-400 rb:bg-white rb:rounded-xl rb:px-4 rb:pt-4 rb:overflow-hidden'>
             <h3 className="rb:text-sm rb:font-medium rb:mb-3">
               {t('knowledgeBase.documentPreview')}
             </h3>
@@ -447,7 +429,6 @@ const DocumentDetails: FC = () => {
               debounceDelay={300}
               defaultValue={keywords}
             />
-            <Button type='primary' onClick={handleAdjustmentParameter}>{t('knowledgeBase.adjustmentParameter')}</Button>
             <Button type="primary" onClick={() => handleInsert()}>{t('knowledgeBase.insert')}</Button>
           </Flex>
         </Flex>
@@ -504,6 +485,7 @@ const DocumentDetails: FC = () => {
       <InsertModal 
         ref={insertModalRef}
         isParentChildMode={isParentChildMode}
+        parserMode={parserMode}
         onInsert={handleInsertContent}
         onSuccess={handleBack}
       />

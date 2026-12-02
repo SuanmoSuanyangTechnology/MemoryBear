@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import type { Model } from '@/views/ModelManagement/types';
 import {
-  AdvancedSection,
+  // AdvancedSection,
   ChunkSection,
   MultimodalSection,
   ParsingSection,
@@ -51,7 +51,7 @@ const ConfigContentPanel = ({
         <ParsingSection active={activeSection === 'parsing'} />
         <ChunkSection active={activeSection === 'chunk'} isParentChildMode={isParentChildMode} />
         <MultimodalSection active={activeSection === 'multimodal'} customModels={customModels} />
-        <AdvancedSection active={activeSection === 'advanced'} />
+        {/* <AdvancedSection active={activeSection === 'advanced'} /> */}
       </div>
 
       <Flex justify="flex-end" gap={8} className="rb:border-t rb:border-gray-200 rb:px-6! rb:py-3! rb:shrink-0">

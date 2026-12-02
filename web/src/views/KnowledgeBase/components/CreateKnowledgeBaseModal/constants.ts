@@ -106,6 +106,7 @@ export const getFieldSection = (namePath: (string | number)[]): SectionKey | und
 export const modelFields = [
   { name: 'llm', type: 'llm', title: CM('llmModel'), desc: CM('llmModelDesc'), required: true },
   { name: 'embedding', type: 'embedding', title: CM('embeddingModel'), desc: CM('embeddingModelDesc'), required: true },
+  { name: 'reranker', type: 'rerank', title: CM('rerankerModel'), desc: CM('rerankerModelDesc'), required: true },
 ] as const;
 
 export const multimodalFields = [

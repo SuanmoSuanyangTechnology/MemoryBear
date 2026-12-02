@@ -51,7 +51,9 @@ _FORWARD_HEADERS = (
     "accept", "accept-language", "content-type", "content-length", "range",
     "idempotency-key",
 )
-# 回包剥除的逐跳/长度头：由转发层按块重建（与 Task 3 原逻辑一致）
+# Hop-by-hop/length headers stripped from responses: streaming rebuilds the
+# framing itself. Attachment downloads re-add the upstream content-length (raw
+# byte pass-through keeps the declaration valid).
 _DROP_HEADERS = ("content-length", "transfer-encoding", "connection")
 # 流式内容类型：命中即逐块透传。KB 现状流式响应即下载/导出
 # （file.py/knowledge.py StreamingResponse：application/octet-stream、zip、csv），
@@ -310,6 +312,9 @@ class Forwarder:
                     return JSONResponse(status_code=504, content={"detail": "upstream timeout"})
                 # 重试间隔 200ms 抖动：避免多个连接同时重试造成惊群
                 await asyncio.sleep(random.uniform(0.15, 0.25))
+                # Count after the backoff: a request cancelled while waiting never sends the retry.
+                gateway_forward_retries_total.labels(
+                    target=route.service, method=request.method).inc()
                 continue
             except httpx.HTTPError:
                 gateway_upstream_errors_total.labels(
@@ -319,14 +324,16 @@ class Forwarder:
                     return JSONResponse(status_code=502, content={"detail": "upstream unavailable"})
                 # 重试间隔 200ms 抖动：避免多个连接同时重试造成惊群
                 await asyncio.sleep(random.uniform(0.15, 0.25))
+                gateway_forward_retries_total.labels(
+                    target=route.service, method=request.method).inc()
                 continue
             if upstream.status_code in (502, 503, 504) and retriable and attempt == 0:
                 # 5xx 时响应体尚未生成/无意义：关连接重发（流式下载同样受益——
                 # 下载 503 重试一次无害）
-                gateway_forward_retries_total.labels(
-                    target=route.service, method=request.method).inc()
                 await upstream.aclose()
                 await asyncio.sleep(random.uniform(0.15, 0.25))
+                gateway_forward_retries_total.labels(
+                    target=route.service, method=request.method).inc()
                 continue
             # 建连成功即计数；流中途失败不 record_failure（熔断只约束新连接，
             # 已建立流的中断不代表上游整体不健康）
@@ -385,12 +392,19 @@ class Forwarder:
                 await release_stream()
                 await upstream.aclose()
         # Response headers keep the buffered branch's full pass-through
-        # semantics: copy upstream headers, drop hop-by-hop ones (content-length
-        # is rebuilt by chunked transfer). Cache-Control is never rewritten (the
-        # origin owns end-to-end caching); X-Accel-Buffering is forced to no as
-        # a hop-local instruction to the entry nginx.
+        # semantics: copy upstream headers, drop hop-by-hop ones. Attachment
+        # downloads keep the upstream content-length: aiter_raw forwards the
+        # exact bytes, and CL-sensitive consumers (model media fetch,
+        # downloaders) require it; other streams stay chunked. Cache-Control is
+        # never rewritten (the origin owns end-to-end caching);
+        # X-Accel-Buffering is forced to no as a hop-local instruction to the
+        # entry nginx.
         passthrough = {k.lower(): v for k, v in upstream.headers.items()
                        if k.lower() not in _DROP_HEADERS}
+        content_length = upstream.headers.get("content-length")
+        content_disposition = upstream.headers.get("content-disposition", "")
+        if content_length and "attachment" in content_disposition.lower():
+            passthrough["content-length"] = content_length
         passthrough["x-accel-buffering"] = "no"
         return StreamingResponse(body_iter(), status_code=upstream.status_code,
                                  headers=passthrough)

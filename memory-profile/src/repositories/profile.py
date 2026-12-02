@@ -97,57 +97,6 @@ def _profile_statement(end_user_ids: list[str]):
     )
 
 
-def _scene_ids(rows) -> list[UUID]:
-    ids = []
-    for row in rows:
-        metadata = row.meta_data if isinstance(row.meta_data, dict) else {}
-        domains = metadata.get("domain_specific_info")
-        if not isinstance(domains, dict):
-            continue
-        for key in domains:
-            try:
-                ids.append(UUID(key))
-            except (ValueError, TypeError, AttributeError):
-                continue
-    return list(set(ids))
-
-
-_SCENE_TABLE = sa.table(
-    "ontology_scene_type",
-    sa.column("scene_type_id", PGUUID(as_uuid=True)),
-    sa.column("scene_name", sa.String),
-    sa.column("tenant_id", PGUUID(as_uuid=True)),
-)
-_SCENE_QUERY = select(
-    _SCENE_TABLE.c.scene_type_id,
-    _SCENE_TABLE.c.scene_name,
-    _SCENE_TABLE.c.tenant_id,
-).where(
-    _SCENE_TABLE.c.scene_type_id.in_(
-        bindparam("scene_ids", expanding=True, type_=PGUUID(as_uuid=True))
-    ),
-    _SCENE_TABLE.c.tenant_id.in_(
-        bindparam("tenant_ids", expanding=True, type_=PGUUID(as_uuid=True))
-    ),
-)
-
-
-def _profile_data(rows, scenes) -> list[tuple[str, Any, dict[str, str]]]:
-    names = {}
-    for scene in scenes:
-        name = scene.scene_name
-        if not isinstance(name, str) or not name.strip():
-            continue
-        try:
-            UUID(name)
-        except ValueError:
-            names.setdefault(str(scene.tenant_id), {})[str(scene.scene_type_id)] = name
-    return [
-        (str(row.end_user_id), row.meta_data, names.get(str(row.tenant_id), {}))
-        for row in rows
-    ]
-
-
 class MemoryStatisticsRepository:
     def __init__(self, postgres: PostgresManager) -> None:
         self.postgres = postgres
@@ -349,17 +298,12 @@ class MemoryStatisticsRepository:
 
     async def profiles_for_users(
         self, end_user_ids: list[str]
-    ) -> list[tuple[str, Any, dict[str, str]]]:
+    ) -> list[tuple[str, Any, UUID | None]]:
+        if not end_user_ids:
+            return []
         async with self.postgres.session() as session:
             rows = (await session.execute(_profile_statement(end_user_ids))).all()
-            scene_ids = _scene_ids(rows)
-            scenes = []
-            if scene_ids:
-                scenes = (await session.execute(_SCENE_QUERY, {
-                    "scene_ids": scene_ids,
-                    "tenant_ids": list({row.tenant_id for row in rows}),
-                })).all()
-        return _profile_data(rows, scenes)
+        return [(str(row.end_user_id), row.meta_data, row.tenant_id) for row in rows]
 
 
 

@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,7 +34,12 @@ logger = logging.getLogger(__name__)
 _UPLOAD_PATH = "/internal/v1/files/upload"
 _PENDING_PATH = "/internal/v1/files/pending"
 _CONTENT_PATH = "/internal/v1/files/{file_id}/content"
+_METADATA_PATH = "/internal/v1/files/{file_id}/metadata"
+_METADATA_BATCH_PATH = "/internal/v1/files/metadata"
+_URL_PATH = "/internal/v1/files/{file_id}/url"
 _UPLOAD_CHUNK_SIZE = 1024 * 1024
+# The server caps ``file_ids`` per request at this value (``BatchMetadataRequest`` max_length).
+_METADATA_BATCH_MAX_IDS = 200
 _UNAVAILABLE_MSG = "File service is unavailable"
 _INVALID_RESPONSE_MSG = "File service returned an invalid response"
 _FILE_NOT_FOUND_MSG = "The file does not exist"
@@ -77,6 +82,15 @@ class FileBytes:
 
     data: bytes
     content_type: str | None
+
+
+@dataclass(frozen=True)
+class FileUrl:
+    """A time-limited URL as reported by the internal URL endpoint."""
+
+    url: str
+    expires_in: int
+    file_name: str
 
 
 def _format_form_param(name: str, value: str) -> str:
@@ -130,6 +144,12 @@ def _envelope_message(response: httpx.Response) -> str:
     if not isinstance(payload, dict):
         return ""
     return str(payload.get("msg") or payload.get("error") or "")
+
+
+def _raise_file_not_found(response: httpx.Response) -> None:
+    raise BusinessException(
+        _envelope_message(response) or _FILE_NOT_FOUND_MSG, BizCode.FILE_NOT_FOUND
+    )
 
 
 def _raise_for_error_status(response: httpx.Response, fallback_msg: str) -> None:
@@ -187,15 +207,7 @@ def _parse_upload_response(response: httpx.Response) -> FileUploadResult:
         ) from exc
 
 
-def _parse_record_response(
-    response: httpx.Response, fallback_msg: str
-) -> FileRecord:
-    _raise_for_error_status(response, fallback_msg)
-    payload = _parse_envelope(response, fallback_msg)
-
-    data = payload.get("data")
-    if not isinstance(data, dict):
-        raise BusinessException(_INVALID_RESPONSE_MSG, BizCode.SERVICE_UNAVAILABLE)
+def _record_from_data(data: dict[str, Any]) -> FileRecord:
     try:
         return FileRecord(
             file_id=str(data["file_id"]),
@@ -205,6 +217,68 @@ def _parse_record_response(
             file_size=int(data["file_size"]),
             content_type=data.get("content_type"),
             status=str(data["status"]),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise BusinessException(
+            _INVALID_RESPONSE_MSG, BizCode.SERVICE_UNAVAILABLE, cause=exc
+        ) from exc
+
+
+def _parse_record_response(
+    response: httpx.Response,
+    fallback_msg: str,
+    *,
+    not_found_is_missing: bool = False,
+) -> FileRecord:
+    if not_found_is_missing and response.status_code == 404:
+        _raise_file_not_found(response)
+    _raise_for_error_status(response, fallback_msg)
+    payload = _parse_envelope(response, fallback_msg)
+
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise BusinessException(_INVALID_RESPONSE_MSG, BizCode.SERVICE_UNAVAILABLE)
+    return _record_from_data(data)
+
+
+def _parse_metadata_list_response(
+    response: httpx.Response, fallback_msg: str
+) -> list[FileRecord]:
+    """Parse the batch endpoint answer, preserving the server's file order."""
+
+    _raise_for_error_status(response, fallback_msg)
+    payload = _parse_envelope(response, fallback_msg)
+
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise BusinessException(_INVALID_RESPONSE_MSG, BizCode.SERVICE_UNAVAILABLE)
+    files = data.get("files")
+    if not isinstance(files, list):
+        raise BusinessException(_INVALID_RESPONSE_MSG, BizCode.SERVICE_UNAVAILABLE)
+    records: list[FileRecord] = []
+    for item in files:
+        if not isinstance(item, dict):
+            raise BusinessException(
+                _INVALID_RESPONSE_MSG, BizCode.SERVICE_UNAVAILABLE
+            )
+        records.append(_record_from_data(item))
+    return records
+
+
+def _parse_url_response(response: httpx.Response, fallback_msg: str) -> FileUrl:
+    if response.status_code == 404:
+        _raise_file_not_found(response)
+    _raise_for_error_status(response, fallback_msg)
+    payload = _parse_envelope(response, fallback_msg)
+
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise BusinessException(_INVALID_RESPONSE_MSG, BizCode.SERVICE_UNAVAILABLE)
+    try:
+        return FileUrl(
+            url=str(data["url"]),
+            expires_in=int(data["expires_in"]),
+            file_name=str(data["file_name"]),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise BusinessException(
@@ -468,10 +542,7 @@ class FileServiceClient:
                 ) as response:
                     if response.status_code == 404:
                         await response.aread()
-                        raise BusinessException(
-                            _envelope_message(response) or _FILE_NOT_FOUND_MSG,
-                            BizCode.FILE_NOT_FOUND,
-                        )
+                        _raise_file_not_found(response)
                     if not response.is_success:
                         await response.aread()
                         _raise_for_error_status(response, "File download failed")
@@ -495,6 +566,172 @@ class FileServiceClient:
                 raise BusinessException(
                     _UNAVAILABLE_MSG, BizCode.SERVICE_UNAVAILABLE, cause=exc
                 ) from exc
+
+    async def get_metadata(
+        self,
+        *,
+        tenant_id: uuid.UUID,
+        workspace_id: uuid.UUID | None = None,
+        actor_id: uuid.UUID | str | None = None,
+        file_id: str | uuid.UUID,
+    ) -> FileRecord:
+        """Read one file record (any status) by id."""
+
+        self._ensure_configured()
+        async with self._new_client() as client:
+            response = await self._request(
+                client,
+                "GET",
+                _METADATA_PATH.format(file_id=file_id),
+                headers=self._headers(
+                    tenant_id=tenant_id,
+                    workspace_id=workspace_id,
+                    actor_id=actor_id,
+                ),
+            )
+        return _parse_record_response(
+            response, "File metadata read failed", not_found_is_missing=True
+        )
+
+    async def get_metadata_batch(
+        self,
+        *,
+        tenant_id: uuid.UUID,
+        workspace_id: uuid.UUID | None = None,
+        actor_id: uuid.UUID | str | None = None,
+        file_ids: Sequence[str | uuid.UUID],
+        completed_only: bool = True,
+    ) -> list[FileRecord]:
+        """Read many file records, sliced into whole-batch requests.
+
+        The server caps ``file_ids`` per request, so ids are sent in slices of
+        ``_METADATA_BATCH_MAX_IDS``; each request keeps the server's own result
+        order and the batch results are concatenated in request order. The
+        server omits missing/foreign ids. An empty ``file_ids`` returns ``[]``
+        without a network call.
+        """
+
+        self._ensure_configured()
+        if not file_ids:
+            return []
+        ids = list(file_ids)
+        headers = self._headers(
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            actor_id=actor_id,
+        )
+        records: list[FileRecord] = []
+        async with self._new_client() as client:
+            for start in range(0, len(ids), _METADATA_BATCH_MAX_IDS):
+                chunk = ids[start:start + _METADATA_BATCH_MAX_IDS]
+                body: dict[str, Any] = {
+                    "file_ids": [str(file_id) for file_id in chunk],
+                    "completed_only": completed_only,
+                }
+                if workspace_id is not None:
+                    body["workspace_id"] = str(workspace_id)
+                response = await self._request(
+                    client,
+                    "POST",
+                    _METADATA_BATCH_PATH,
+                    headers=headers,
+                    json_body=body,
+                )
+                records.extend(
+                    _parse_metadata_list_response(
+                        response, "File metadata lookup failed"
+                    )
+                )
+        return records
+
+    async def upload_content(
+        self,
+        *,
+        tenant_id: uuid.UUID,
+        workspace_id: uuid.UUID | None = None,
+        actor_id: uuid.UUID | str | None = None,
+        file_id: str | uuid.UUID,
+        content: AsyncIterator[bytes],
+        content_type: str | None = None,
+    ) -> FileRecord:
+        """Fill a pending record by streaming raw bytes to the content endpoint.
+
+        The body is handed to httpx as an async iterator and is never buffered
+        whole; the upload is non-idempotent and never retried.
+        """
+
+        self._ensure_configured()
+        headers = self._headers(
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            actor_id=actor_id,
+        )
+        if content_type:
+            headers["Content-Type"] = content_type
+        async with self._new_client() as client:
+            response = await self._request(
+                client,
+                "PUT",
+                _CONTENT_PATH.format(file_id=file_id),
+                headers=headers,
+                content=content,
+            )
+        return _parse_record_response(
+            response, "File content upload failed", not_found_is_missing=True
+        )
+
+    async def get_url(
+        self,
+        *,
+        tenant_id: uuid.UUID,
+        workspace_id: uuid.UUID | None = None,
+        actor_id: uuid.UUID | str | None = None,
+        file_id: str | uuid.UUID,
+        expires: int | None = None,
+    ) -> FileUrl:
+        """Issue a time-limited download URL for one completed file."""
+
+        self._ensure_configured()
+        params = {"expires": expires} if expires is not None else None
+        async with self._new_client() as client:
+            response = await self._request(
+                client,
+                "GET",
+                _URL_PATH.format(file_id=file_id),
+                headers=self._headers(
+                    tenant_id=tenant_id,
+                    workspace_id=workspace_id,
+                    actor_id=actor_id,
+                ),
+                params=params,
+            )
+        return _parse_url_response(response, "File URL creation failed")
+
+    async def _request(
+        self,
+        client: httpx.AsyncClient,
+        method: str,
+        path: str,
+        *,
+        headers: dict[str, str],
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+        content: AsyncIterator[bytes] | None = None,
+    ) -> httpx.Response:
+        try:
+            return await client.request(
+                method,
+                path,
+                headers=headers,
+                params=params,
+                json=json_body,
+                content=content,
+            )
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            logger.warning(f"File service request failed: {type(exc).__name__}")
+            raise BusinessException(
+                _UNAVAILABLE_MSG, BizCode.SERVICE_UNAVAILABLE, cause=exc
+            ) from exc
 
     async def _post(
         self,
@@ -551,4 +788,10 @@ class FileServiceClient:
         return _parse_record_response(response, "File status update failed")
 
 
-__all__ = ["FileBytes", "FileRecord", "FileServiceClient", "FileUploadResult"]
+__all__ = [
+    "FileBytes",
+    "FileRecord",
+    "FileServiceClient",
+    "FileUploadResult",
+    "FileUrl",
+]

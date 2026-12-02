@@ -12,8 +12,8 @@ This module centralizes three things so every consumer does not reimplement them
 
 1. resolve -- locate the file from file_id / this service's permanent URL and validate
    workspace/tenant ownership;
-2. read    -- read bytes straight from the storage backend (no HTTP, no URL reachability
-   dependency);
+2. read    -- fetch bytes through the file-service internal content API (tenant-scoped, no URL
+   reachability dependency);
 3. encode  -- encode per the downstream contract (image normalization + base64 data URI).
 
 Convention: a URL on this platform is only a handle for display / internal byte fetching, not
@@ -32,7 +32,6 @@ from typing import Any
 from urllib.parse import urlparse
 
 from PIL import Image
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -41,8 +40,7 @@ from ..errors import BizCode
 from ..errors import BusinessException
 from ..db import get_async_db_context
 from ..integrations.file_service import get_file_service_client
-from ..models.file_metadata_model import FileMetadata
-from .file_storage_service import FileStorageService
+from ..integrations.file_service.client import FileRecord
 
 logger = logging.getLogger(__name__)
 
@@ -255,65 +253,49 @@ def _as_uuid(value: Any) -> uuid.UUID | None:
         return None
 
 
-@dataclass(frozen=True, slots=True)
-class _FileMetadataSnapshot:
-    """Metadata snapshot safe to use after the session closes (avoids detached ORM instances)."""
+async def resolve_tenant_id_by_workspace(
+    db: AsyncSession | Session | None, workspace_id: uuid.UUID
+) -> uuid.UUID | None:
+    """Resolve workspace -> tenant via the shared async repository (cached).
 
-    file_id: str
-    file_key: str
-    file_name: str | None
-    file_size: int
-    content_type: str | None
+    A non-async session is ignored; a short async session is opened instead so
+    no sync DB access ever happens in async call paths.
+    """
+    from ..repositories.tool_repository import ToolRepository
+
+    if isinstance(db, AsyncSession):
+        return await ToolRepository.get_tenant_id_by_workspace_id_async(
+            db, str(workspace_id)
+        )
+    async with get_async_db_context() as session:
+        return await ToolRepository.get_tenant_id_by_workspace_id_async(
+            session, str(workspace_id)
+        )
 
 
 async def _load_file_metadata(
-    session: AsyncSession | Session,
     file_id: str,
-    workspace_id: Any,
-    tenant_id: Any,
-) -> _FileMetadataSnapshot | None:
-    """Query file metadata within its ownership scope to prevent cross-tenant reads.
+    *,
+    tenant_id: uuid.UUID,
+    workspace_id: uuid.UUID | None,
+) -> FileRecord | None:
+    """Read one completed file record through the file-service internal batch API.
 
-    The tenant is a hard isolation boundary, so filtering by tenant_id takes precedence; the
-    workspace dimension is not tightened further -- in shared-app scenarios the uploader's
-    workspace may differ from the app's workspace while the file is still legitimate data for
-    the same tenant, and tightening would make it unqueryable. Only when no tenant is available
-    does the lookup fall back to the workspace dimension. When neither is available the read is
-    refused (returns None and the caller reports an explicit error).
+    ``workspace_id`` is passed only when the original scope was workspace-only;
+    when a tenant is known it is the isolation boundary and the workspace
+    dimension is deliberately not tightened (same rationale as before).
     """
     try:
         normalized_file_id = uuid.UUID(str(file_id))
     except (TypeError, ValueError):
         return None
-
-    scoped_tenant_id = _as_uuid(tenant_id)
-    scoped_workspace_id = _as_uuid(workspace_id)
-    if scoped_tenant_id is not None:
-        scope_condition = FileMetadata.tenant_id == scoped_tenant_id
-    elif scoped_workspace_id is not None:
-        scope_condition = FileMetadata.workspace_id == scoped_workspace_id
-    else:
-        return None
-
-    conditions = [
-        FileMetadata.id == normalized_file_id,
-        FileMetadata.status == "completed",
-        scope_condition,
-    ]
-    if isinstance(session, AsyncSession):
-        metadata = (await session.execute(select(FileMetadata).where(*conditions))).scalar_one_or_none()
-    else:
-        metadata = session.query(FileMetadata).filter(*conditions).first()
-
-    if metadata is None:
-        return None
-    return _FileMetadataSnapshot(
-        file_id=str(metadata.id),
-        file_key=metadata.file_key,
-        file_name=metadata.file_name,
-        file_size=int(metadata.file_size or 0),
-        content_type=metadata.content_type,
+    records = await get_file_service_client().get_metadata_batch(
+        tenant_id=tenant_id,
+        workspace_id=workspace_id,
+        file_ids=[normalized_file_id],
+        completed_only=True,
     )
+    return records[0] if records else None
 
 
 async def _read_by_file_id(
@@ -324,7 +306,8 @@ async def _read_by_file_id(
     db: AsyncSession | Session | None,
     limit: int,
 ) -> FileContent:
-    """Local file: metadata lookup by ownership scope + direct storage read (no HTTP egress)."""
+    """Local file: metadata lookup by ownership scope + read through the file-service
+    internal content API (no HTTP egress, no URL reachability dependency)."""
     if workspace_id is None and tenant_id is None:
         # Same criteria as multimodal egress: without ownership context, local files cannot
         # be read
@@ -333,12 +316,20 @@ async def _read_by_file_id(
             BizCode.FILE_NOT_FOUND,
         )
 
-    if db is not None:
-        metadata = await _load_file_metadata(db, reference.file_id, workspace_id, tenant_id)
-    else:
-        async with get_async_db_context() as session:
-            metadata = await _load_file_metadata(session, reference.file_id, workspace_id, tenant_id)
+    scoped_tenant_id = _as_uuid(tenant_id)
+    scoped_workspace_id = _as_uuid(workspace_id)
+    workspace_scope: uuid.UUID | None = None
+    if scoped_tenant_id is None:
+        if scoped_workspace_id is None:
+            raise BusinessException("文件不存在、未完成或无权访问", BizCode.FILE_NOT_FOUND)
+        scoped_tenant_id = await resolve_tenant_id_by_workspace(db, scoped_workspace_id)
+        if scoped_tenant_id is None:
+            raise BusinessException("文件不存在、未完成或无权访问", BizCode.FILE_NOT_FOUND)
+        workspace_scope = scoped_workspace_id
 
+    metadata = await _load_file_metadata(
+        reference.file_id, tenant_id=scoped_tenant_id, workspace_id=workspace_scope
+    )
     if metadata is None:
         # Return unavailable uniformly to callers, so other tenants' file existence is not
         # leaked
@@ -347,11 +338,18 @@ async def _read_by_file_id(
             BizCode.FILE_NOT_FOUND,
         )
 
-    declared_size = metadata.file_size
+    declared_size = int(metadata.file_size or 0)
     if declared_size > limit:
         raise BusinessException("文件大小不在允许范围内", BizCode.FILE_READ_ERROR)
 
-    content = await FileStorageService().download_file(metadata.file_key)
+    payload = await get_file_service_client().get_content(
+        tenant_id=scoped_tenant_id,
+        workspace_id=workspace_scope,
+        actor_id=None,
+        file_id=metadata.file_id,
+        max_bytes=limit,
+    )
+    content = payload.data
     if len(content) > limit:
         raise BusinessException("文件大小不在允许范围内", BizCode.FILE_READ_ERROR)
     if declared_size and len(content) != declared_size:
@@ -382,12 +380,12 @@ async def _read_by_permanent_url(
     limit: int,
 ) -> FileContent:
     """Permanent URL minted by this service: restore the file_id and read it via the
-    file-service internal API instead of re-entering the public ingress (hairpin).
+    file-service internal content API instead of re-entering the public ingress
+    (hairpin).
 
-    The internal channel is tenant-scoped; when it is unavailable (client not
-    configured or transport failure) the shared storage read is used as the
-    fallback while an ownership scope exists. With no tenant the internal API
-    cannot be called, and with no scope at all the storage read is refused --
+    File-service errors (including ``SERVICE_UNAVAILABLE``) propagate unchanged.
+    With no tenant the read is delegated to ``_read_by_file_id``, which resolves
+    the tenant from the workspace; with no scope at all the read is refused --
     failing closed beats fetching the minted URL over the public network.
     """
     file_id = extract_permanent_file_id(reference.url, trust_any_host=True)
@@ -399,28 +397,18 @@ async def _read_by_permanent_url(
 
     scoped_tenant_id = _as_uuid(tenant_id)
     if scoped_tenant_id is not None:
-        try:
-            payload = await get_file_service_client().get_content(
-                tenant_id=scoped_tenant_id,
-                workspace_id=_as_uuid(workspace_id),
-                actor_id=None,
-                file_id=file_id,
-                max_bytes=limit,
-            )
-        except BusinessException as exc:
-            if exc.code != BizCode.SERVICE_UNAVAILABLE:
-                raise
-            logger.warning(
-                "file-service 内网读取不可用，回落共享存储直读 file_id=%s error=%s",
-                file_id,
-                exc,
-            )
-        else:
-            return FileContent(
-                data=payload.data,
-                file_id=file_id,
-                content_type=payload.content_type,
-            )
+        payload = await get_file_service_client().get_content(
+            tenant_id=scoped_tenant_id,
+            workspace_id=_as_uuid(workspace_id),
+            actor_id=None,
+            file_id=file_id,
+            max_bytes=limit,
+        )
+        return FileContent(
+            data=payload.data,
+            file_id=file_id,
+            content_type=payload.content_type,
+        )
 
     return await _read_by_file_id(
         FileReference(
@@ -444,8 +432,8 @@ async def read_file_content(
     db: AsyncSession | Session | None = None,
     max_bytes: int | None = None,
 ) -> FileContent:
-    """Read attachment content; file_id-based direct storage read takes priority, then this
-    service's permanent URL.
+    """Read attachment content; file_id-based read through the file-service internal content
+    API takes priority, then this service's permanent URL.
 
     Args:
         payload: FileReference / dict (FileObject) / FileInput are all accepted.
@@ -458,8 +446,8 @@ async def read_file_content(
         max_bytes: Per-file limit, defaulting to current_settings().max_file_size.
 
     Raises:
-        BusinessException: reference unusable, access denied, size limit exceeded, or storage
-            read failure.
+        BusinessException: reference unusable, access denied, size limit exceeded, or read
+            failure.
     """
     reference = payload if isinstance(payload, FileReference) else FileReference.from_payload(payload)
     if reference is None:
@@ -467,10 +455,11 @@ async def read_file_content(
 
     limit = int(max_bytes) if max_bytes else int(current_settings().max_file_size)
 
-    # Local files (empty url, or explicitly marked local_file) read storage directly by
-    # file_id first; a remote address goes through the local read path only when it can be
-    # restored to a file_id minted by this service -- otherwise it is genuinely left to the
-    # caller to handle by URL, since querying the DB with an arbitrary remote file_id is futile.
+    # Local files (empty url, or explicitly marked local_file) read through the file-service
+    # internal API by file_id first; a remote address goes through the local read path only
+    # when it can be restored to a file_id minted by this service -- otherwise it is genuinely
+    # left to the caller to handle by URL, since querying the DB with an arbitrary remote
+    # file_id is futile.
     if reference.file_id and (reference.is_local or not reference.url):
         return await _read_by_file_id(
             reference,

@@ -2,7 +2,7 @@
  * @Author: ZhaoYing 
  * @Date: 2026-02-03 17:53:44 
  * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-08-14 14:41:07
+ * @Last Modified time: 2026-11-30 11:06:16
  */
 /**
  * User Memory Page
@@ -164,7 +164,7 @@ export default function UserMemory() {
               onClick={() => handleViewDetail(end_user?.id)}
             >
               <Flex align="center" gap={8} className="rb:mb-3! rb:w-full rb:cursor-pointer" onClick={(e) => handleCopy(e, end_user?.id || '')}>
-                <div className="rb:text-[#5B6167]">ID:</div>
+                <div className="rb:text-GRAY-600">ID:</div>
                 <Flex align="center" gap={4}>
                   {end_user?.id || '-'}
                   <span className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/common/copy_dark.svg')]"></span>
@@ -175,7 +175,7 @@ export default function UserMemory() {
                 ? <OverflowTags
                   items={tags.map((tag: string) => <Tag key={tag} color="default">{tag}</Tag>)}
                 />
-                : <div className="rb:text-[#5B6167] rb:text-[12px] rb:leading-[22.5px]">{t('userMemory.noTags')}</div>
+                : <div className="rb:text-gray-600 rb:text-[12px] rb:leading-[22.5px]">{t('userMemory.noTags')}</div>
               }
               <Row className="rb:mt-2!" gutter={[12, 12]}>
                 <Col span={12}>
@@ -191,7 +191,7 @@ export default function UserMemory() {
                 }
               </Row>
 
-              <Flex align="center" justify="space-between" className="rb:text-[#5B6167] rb:text-[12px] rb:mt-3!">
+              <Flex align="center" justify="space-between" className="rb:text-GRAY-600 rb:text-[12px] rb:mt-3!">
                 <span>{t('userMemory.quota_occupation')}</span>
                 {quotaStatus !== 'normal' && (
                   <Tag
@@ -207,8 +207,8 @@ export default function UserMemory() {
                 status={quotaStatus}
                 percent={100 * memory_num?.active_count / memory_num?.memory_limit}
               />
-              <div className="rb:relative rb:z-2 rb:mt-3 rb:bg-[#F6F6F6] rb:rounded-lg rb:py-2 rb:px-3 rb:leading-5" onClick={handleViewMemoryConfig}>
-                <Flex align="center" justify="space-between" className="rb:text-[#5B6167]">
+              <div className="rb:relative rb:z-2 rb:mt-3 rb:bg-gray-100 rb:rounded-lg rb:py-2 rb:px-3 rb:leading-5" onClick={handleViewMemoryConfig}>
+                <Flex align="center" justify="space-between" className="rb:text-GRAY-600">
                   {t('userMemory.memory_config_name')}
                   <div
                     className="rb:size-5 rb:cursor-pointer rb:bg-cover rb:bg-[url('@/assets/images/userMemory/arrow_right_dark.svg')]"

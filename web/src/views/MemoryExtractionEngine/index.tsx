@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-03 17:30:02 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-10-30 16:35:54
- */
 /**
  * Memory Extraction Engine Configuration Page
  * Configures entity deduplication, disambiguation, semantic anchoring, and pruning
@@ -320,13 +314,13 @@ const MemoryExtractionEngine: FC = () => {
                                           max={config.max || 1}
                                           step={config.step || 0.01}
                                           isInput={true}
-                                          prefix={<span className="rb:text-[#5B6167]">{t('emotionEngine.currentValue')}:</span>}
+                                          prefix={<span className="rb:text-gray-600">{t('emotionEngine.currentValue')}:</span>}
                                           inputClassName="rb:w-[155px]!"
                                           classNames={isDefault ? { track: 'rb:bg-primary-600! rb:opacity-65' } : {}}
                                         />
                                       </>
                                       : config.control === 'inputNumber'
-                                      ? <InputNumber min={config.min || 0} className="rb:w-full!" placeholder={t('common.pleaseEnter')} />
+                                      ? <InputNumber min={config.min || 0} step={1} precision={0} className="rb:w-full!" placeholder={t('common.pleaseEnter')} />
                                       : config.control === 'text'
                                       ? <Input placeholder={t('common.pleaseEnter')} disabled />
                                       : null
