@@ -25,7 +25,7 @@ from ..models.workflow_model import WorkflowConfig
 from ..models.workspace_model import Workspace
 from ..schemas.tool_schema import WorkflowToolPublishPreviewSchema
 from ..utils.db_locks import acquire_advisory_xact_lock
-from ..utils.model_config_refs import config_ref_ids
+from ..utils.model_config_refs import config_ref_ids, invalid_config_refs
 from .model_ref_gate import assert_refs_publishable
 
 logger = logging.getLogger(__name__)
@@ -233,6 +233,16 @@ class WorkflowToolPublishService:
         # Effective-reference gate: a tool rebuilds the workflow from its bound
         # release_id and may bind a historical release, so the snapshot models
         # are validated for availability before binding (2026-09-20).
+        # Malformed values are rejected here too: `config_ref_ids` skips them, so a
+        # historical release carrying `model_id: "some-name"` would otherwise become
+        # an active tool that only fails when its node runs.
+        malformed = invalid_config_refs(release.config)
+        if malformed:
+            raise BusinessException(
+                "发布版本中的模型引用不是合法的模型配置 ID："
+                + "；".join(f"{path} 取值为 {raw!r}" for path, raw in malformed),
+                BizCode.INVALID_PARAMETER,
+            )
         assert_refs_publishable(
             self.db, config_ref_ids(release.config, release.default_model_config_id)
         )

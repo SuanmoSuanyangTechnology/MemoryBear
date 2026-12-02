@@ -8,7 +8,7 @@ import {
   ShareAltOutlined,
 } from '@ant-design/icons';
 
-import { getTypeIcon } from '@/views/KnowledgeBase/constants';
+import { getTypeIconClass } from '@/views/KnowledgeBase/constants';
 import type { V1KnowledgeListItem } from '@/views/KnowledgeBase/typesV1';
 
 interface KbV1CardProps {
@@ -23,15 +23,15 @@ const KbV1Card = ({ item, onOpen, menuItems }: KbV1CardProps) => {
     ? item.folder_path[item.folder_path.length - 1].name
     : t('knowledgeBase.root');
 
-  const sources = item.processing_configuration?.sources;
   const sourceType = item.type === 'Folder'
     ? 'folder'
-    : sources?.third_party
+    : item.source === 'third_party'
       ? 'third-party'
-      : sources?.website
+      : item.source === 'website'
         ? 'web'
         : 'general';
-  const typeIcon = getTypeIcon(sourceType);
+
+  const typeIcon = getTypeIconClass(sourceType);
 
   return (
     <div
@@ -46,7 +46,7 @@ const KbV1Card = ({ item, onOpen, menuItems }: KbV1CardProps) => {
       <Flex align="flex-start" justify="space-between" gap={8}>
         <Flex align="center" gap={8} className="rb:min-w-0">
           <Flex align="center" justify="center" className="rb:size-8 rb:bg-[#f1f2f5] rb:rounded-lg rb:shrink-0!">
-            <span className="rb:size-5 rb:shrink-0 rb:bg-cover" style={{ backgroundImage: `url(${typeIcon})` }} />
+            <span className={`rb:size-5 rb:shrink-0 rb:bg-cover ${typeIcon}`} />
           </Flex>
           <span className="rb:truncate rb:text-[15px] rb:font-medium rb:text-gray-800" title={item.name}>
             {item.name}
