@@ -85,6 +85,7 @@ class WorkingMemoryHandler:
     ) -> ApiResponse[MessagesData] | JSONResponse:
         try:
             data = await self.service.messages_page(
+                context=context,
                 conversation_id=conversation_id,
                 page=page,
                 pagesize=pagesize,

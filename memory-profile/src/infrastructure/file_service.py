@@ -27,8 +27,11 @@ logger = logging.getLogger(__name__)
 #: Upload on file-service's token-guarded internal API.
 UPLOAD_PATH = "/internal/v1/files/upload"
 CONTENT_PATH = "/internal/v1/files/{file_id}/content"
+METADATA_BATCH_PATH = "/internal/v1/files/metadata"
 FILE_URL_PATH = "/internal/v1/storage/files/{file_id}/url"
 DEFAULT_CONTENT_TYPE = "application/octet-stream"
+#: The server caps ``file_ids`` per batch request at this value.
+METADATA_BATCH_MAX_IDS = 200
 
 
 def _secret_value(value: object) -> str:
@@ -163,11 +166,84 @@ class FileServiceClient:
                 "File service returned an invalid response", status_code=502
             ) from exc
 
-        data = payload.get("data") if isinstance(payload, dict) and payload.get("code") == 0 else None
+        data = (
+            payload.get("data")
+            if isinstance(payload, dict) and payload.get("code") == 0
+            else None
+        )
         url = data.get("url") if isinstance(data, dict) else None
         if not isinstance(url, str) or not url.strip():
             raise FileServiceError("File service returned an invalid URL", status_code=502)
         return url
+
+    async def get_metadata_batch(
+        self,
+        file_ids: list[UUID],
+        *,
+        tenant_id: UUID,
+        workspace_id: UUID,
+        actor_id: UUID,
+        actor_kind: str,
+        completed_only: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Read metadata for tenant/workspace-scoped files in batches.
+
+        The server omits ids it cannot see (unknown, other tenant/workspace, or
+        not completed when ``completed_only`` is set), so callers resolve only
+        files that actually exist in the caller's scope. Ids are sliced to the
+        server's per-request cap and the batch answers are concatenated.
+        """
+
+        self._ensure_configured()
+        if not file_ids:
+            return []
+
+        headers = self._headers(
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            actor_id=actor_id,
+            actor_kind=actor_kind,
+        )
+        records: list[dict[str, Any]] = []
+        try:
+            async with self._http_client() as client:
+                for start in range(0, len(file_ids), METADATA_BATCH_MAX_IDS):
+                    chunk = file_ids[start:start + METADATA_BATCH_MAX_IDS]
+                    body = {
+                        "file_ids": [str(file_id) for file_id in chunk],
+                        "workspace_id": str(workspace_id),
+                        "completed_only": completed_only,
+                    }
+                    response = await client.post(
+                        METADATA_BATCH_PATH, headers=headers, json=body
+                    )
+                    response.raise_for_status()
+                    payload = response.json()
+                    data = (
+                        payload.get("data")
+                        if isinstance(payload, dict) and payload.get("code") == 0
+                        else None
+                    )
+                    files = data.get("files") if isinstance(data, dict) else None
+                    if not isinstance(files, list):
+                        raise FileServiceError(
+                            "File service returned an invalid response", status_code=502
+                        )
+                    records.extend(
+                        item for item in files if isinstance(item, dict)
+                    )
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            raise FileServiceError(
+                f"File service returned HTTP {status}", status_code=404 if status == 404 else 502
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise FileServiceError("File service is unavailable", status_code=503) from exc
+        except ValueError as exc:
+            raise FileServiceError(
+                "File service returned an invalid response", status_code=502
+            ) from exc
+        return records
 
     async def upload(
         self,

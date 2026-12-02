@@ -12,12 +12,15 @@ monolith's exact code/message so the handler can reproduce the legacy
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
 from src.common.errors import BizCode, ProfileError
 from src.common.normalization import datetime_to_epoch_ms, epoch_ms_to_datetime
+from src.infrastructure.file_service import FileServiceError
+from src.middleware.auth import MemoryPrincipal
 from src.repositories.working_memory import API_MCP_SOURCES, WorkingMemoryRepository
 from src.runtime import ProfileRuntime
 from src.schemas.working_memory import (
@@ -30,6 +33,8 @@ from src.schemas.working_memory import (
     SourceMessagesData,
     SourceStatItem,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _parse_dialog_at_to_ms(dialog_at: str | None) -> int | None:
@@ -113,6 +118,7 @@ class WorkingMemoryService:
     async def messages_page(
         self,
         *,
+        context: MemoryPrincipal,
         conversation_id: str,
         page: int,
         pagesize: int,
@@ -133,7 +139,7 @@ class WorkingMemoryService:
             start_at=start_at,
             end_at_exclusive=end_at_exclusive,
         )
-        self._fill_upload_file_urls(items_raw)
+        await self._resolve_upload_file_urls(items_raw, context)
         items = [
             MessageItem(
                 id=row["id"],
@@ -162,17 +168,66 @@ class WorkingMemoryService:
             ),
         )
 
-    def _fill_upload_file_urls(self, rows: list[dict[str, Any]]) -> None:
+    async def _resolve_upload_file_urls(
+        self, rows: list[dict[str, Any]], context: MemoryPrincipal
+    ) -> None:
         """Fill ``meta_data.files[].url`` for locally uploaded attachments.
 
         Chat persists a ``local_file`` attachment as ``upload_file_id`` with a
-        null ``url``; without a reachable URL the working-memory UI cannot show
-        or download it. Build the same permanent URL the API uses for its own
-        read surfaces and write it back into the entry.
+        null ``url``. Ask file-service for the metadata of those ids scoped to
+        the caller's tenant and workspace (completed files only), then build the
+        same permanent URL the API uses for its own read surfaces. Enrichment is
+        best effort: if file-service is unavailable, no URL is filled and the
+        message page still returns.
         """
 
         base_url = self.runtime.settings.file_local_server_url.rstrip("/")
         if not base_url:
+            return
+
+        wanted: dict[str, uuid.UUID] = {}
+        for row in rows:
+            meta = row.get("meta_data")
+            files = meta.get("files") if isinstance(meta, dict) else None
+            if not isinstance(files, list):
+                continue
+            for entry in files:
+                if not isinstance(entry, dict) or entry.get("url"):
+                    continue
+                file_id = _upload_file_id(entry)
+                if file_id is not None:
+                    wanted.setdefault(str(file_id), file_id)
+        if not wanted:
+            return
+
+        try:
+            records = await self.runtime.file_service.get_metadata_batch(
+                list(wanted.values()),
+                tenant_id=context.tenant_id,
+                workspace_id=context.workspace_id,
+                actor_id=context.actor_id,
+                actor_kind=context.actor_kind,
+                completed_only=True,
+            )
+        except FileServiceError as exc:
+            logger.warning(
+                "working-memory attachment metadata lookup failed: error=%s", exc
+            )
+            return
+        except Exception as exc:  # noqa: BLE001 - enrichment must not fail the page
+            logger.warning(
+                "working-memory attachment metadata lookup crashed: error=%s",
+                exc,
+                exc_info=True,
+            )
+            return
+
+        url_by_id = {
+            str(record["file_id"]): f"{base_url}/storage/permanent/{record['file_id']}"
+            for record in records
+            if record.get("file_id")
+        }
+        if not url_by_id:
             return
 
         for row in rows:
@@ -185,11 +240,9 @@ class WorkingMemoryService:
             for entry in files:
                 if isinstance(entry, dict) and not entry.get("url"):
                     file_id = _upload_file_id(entry)
-                    if file_id is not None:
-                        entry = {
-                            **entry,
-                            "url": f"{base_url}/storage/permanent/{file_id}",
-                        }
+                    url = url_by_id.get(str(file_id)) if file_id is not None else None
+                    if url:
+                        entry = {**entry, "url": url}
                         changed = True
                 hydrated.append(entry)
             if changed:
