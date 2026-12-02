@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 #: Upload on file-service's token-guarded internal API.
 UPLOAD_PATH = "/internal/v1/files/upload"
 CONTENT_PATH = "/internal/v1/files/{file_id}/content"
+METADATA_PATH = "/internal/v1/files/{file_id}/metadata"
 METADATA_BATCH_PATH = "/internal/v1/files/metadata"
 FILE_URL_PATH = "/internal/v1/storage/files/{file_id}/url"
 DEFAULT_CONTENT_TYPE = "application/octet-stream"
@@ -143,14 +144,72 @@ class FileServiceClient:
             raise FileServiceError("File service is unavailable", status_code=503) from exc
         return response.content
 
-    async def get_permanent_url(self, file_id: UUID) -> str:
-        """Resolve a permanent URL for a file the caller has authorized."""
-        if not self._settings.file_service_base_url:
-            raise FileServiceError("File service is not configured", status_code=503)
+    async def get_metadata(
+        self,
+        file_id: UUID,
+        *,
+        tenant_id: UUID,
+        workspace_id: UUID | None = None,
+        actor_id: UUID,
+        actor_kind: str = "user",
+    ) -> dict[str, Any]:
+        """Read metadata for one tenant-scoped file from file-service."""
+        self._ensure_configured()
+        headers = self._headers(
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            actor_id=actor_id,
+            actor_kind=actor_kind,
+        )
         try:
             async with self._http_client() as client:
                 response = await client.get(
-                    FILE_URL_PATH.format(file_id=file_id), params={"permanent": "true"}
+                    METADATA_PATH.format(file_id=file_id), headers=headers
+                )
+                response.raise_for_status()
+            payload = response.json()
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            raise FileServiceError(
+                f"File service returned HTTP {status}", status_code=404 if status == 404 else 502
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise FileServiceError("File service is unavailable", status_code=503) from exc
+        except ValueError as exc:
+            raise FileServiceError(
+                "File service returned an invalid response", status_code=502
+            ) from exc
+
+        data = (
+            payload.get("data")
+            if isinstance(payload, dict) and payload.get("code") == 0
+            else None
+        )
+        if not isinstance(data, dict):
+            raise FileServiceError(
+                "File service returned an invalid response", status_code=502
+            )
+        return data
+
+    async def get_url(
+        self,
+        file_id: UUID,
+        *,
+        expires: int | None = None,
+        permanent: bool = False,
+    ) -> str:
+        """Resolve a signed or permanent access URL for a completed file."""
+        if not self._settings.file_service_base_url:
+            raise FileServiceError("File service is not configured", status_code=503)
+        params: dict[str, Any] = {}
+        if permanent:
+            params["permanent"] = "true"
+        elif expires is not None:
+            params["expires"] = expires
+        try:
+            async with self._http_client() as client:
+                response = await client.get(
+                    FILE_URL_PATH.format(file_id=file_id), params=params
                 )
                 response.raise_for_status()
             payload = response.json()
@@ -175,6 +234,10 @@ class FileServiceClient:
         if not isinstance(url, str) or not url.strip():
             raise FileServiceError("File service returned an invalid URL", status_code=502)
         return url
+
+    async def get_permanent_url(self, file_id: UUID) -> str:
+        """Resolve a permanent URL for a file the caller has authorized."""
+        return await self.get_url(file_id, permanent=True)
 
     async def get_metadata_batch(
         self,

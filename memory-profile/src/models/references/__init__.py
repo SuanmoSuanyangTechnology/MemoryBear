@@ -5,7 +5,6 @@ never used as a migration metadata target.
 """
 
 from src.models.references.end_user_model import EndUser, EndUserMerge
-from src.models.references.file_metadata_model import FileMetadata
 from src.models.references.memory_config_model import MemoryConfigRow
 from src.models.references.memory_generation_model import (
     EndUserInfo,
@@ -41,7 +40,6 @@ __all__ = [
     "WorkspaceDefaultModelPreset",
     "EndUserMerge",
     "ForgetAudit",
-    "FileMetadata",
     "ImplicitEmotionsStorage",
     "MemoryMessage",
     "MemoryPerceptual",

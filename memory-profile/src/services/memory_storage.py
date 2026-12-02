@@ -35,6 +35,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from src.common.llm_error_utils import ClassifiedLLMError, classify_llm_error
 from src.common.sse_utils import format_sse_message
 from src.i18n import t
+from src.infrastructure.file_service import FileServiceError
 from src.services.multimodal_service import MultimodalService
 from src.schemas.memory_storage import FileInput, FileType, ModelInfo, PilotRunInput, TransferMethod, TrialRunChatInput, WriteMessageItem
 from src.schemas.memory_config import ConfigurationError, MemoryConfig
@@ -1349,14 +1350,23 @@ class MemoryStorageService:
         """Check attachment ownership before fetching bytes through file-service."""
         import magic
 
-        metadata = await self.repository.metadata(
-            file.upload_file_id, workspace_id=workspace_id, tenant_id=tenant_id
-        )
-        if metadata is None:
+        try:
+            metadata = await self.runtime.file_service.get_metadata(
+                file.upload_file_id,
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                actor_id=actor_id,
+                actor_kind=actor_kind,
+            )
+        except FileServiceError as exc:
+            if exc.status_code == 404:
+                raise ValueError("local attachment is unavailable in the current workspace") from exc
+            raise
+        if metadata.get("status") != "completed":
             raise ValueError("local attachment is unavailable in the current workspace")
-        metadata_content_type = metadata.content_type
-        metadata_file_ext = metadata.file_ext
-        metadata_file_name = metadata.file_name
+        metadata_content_type = metadata.get("content_type")
+        metadata_file_ext = metadata.get("file_ext")
+        metadata_file_name = metadata.get("file_name")
 
         content = await self.runtime.file_service.download(
             file.upload_file_id,
@@ -1498,6 +1508,13 @@ class MemoryStorageService:
                 actor_id=actor_id,
                 actor_kind=actor_kind,
             )
+            get_attachment_metadata = partial(
+                self.runtime.file_service.get_metadata,
+                workspace_id=config_workspace_id,
+                tenant_id=config_tenant_id,
+                actor_id=actor_id,
+                actor_kind=actor_kind,
+            )
 
             final_model_info = final_runtime
 
@@ -1525,9 +1542,11 @@ class MemoryStorageService:
                 model_info = runtime
                 # 附件在进入试运行前已经完成输入校验，加载与格式化异常不在这里转换为 LLM 错误。
                 multimodal_service = MultimodalService(
-                    self.repository, model_info,
+                    model_info,
                     attachment_storage=self.runtime.attachment_storage,
                     download_attachment=download_attachment,
+                    get_attachment_metadata=get_attachment_metadata,
+                    get_attachment_url=self.runtime.file_service.get_url,
                 )
                 parts = await self._process_trial_run_files(
                     [ref["file"] for ref in refs],
@@ -1592,9 +1611,11 @@ class MemoryStorageService:
                 documents: list[str] = []
                 # 文档字节在短会话关闭后下载和解析，避免长时间占用连接。
                 multimodal_service = MultimodalService(
-                    self.repository, final_model_info,
+                    final_model_info,
                     attachment_storage=self.runtime.attachment_storage,
                     download_attachment=download_attachment,
+                    get_attachment_metadata=get_attachment_metadata,
+                    get_attachment_url=self.runtime.file_service.get_url,
                 )
                 for ref in refs:
                     file = ref["file"]
@@ -1773,6 +1794,13 @@ class MemoryStorageService:
             actor_id=actor_id,
             actor_kind=actor_kind,
         )
+        get_attachment_metadata = partial(
+            self.runtime.file_service.get_metadata,
+            workspace_id=config.workspace_id,
+            tenant_id=config.tenant_id,
+            actor_id=actor_id,
+            actor_kind=actor_kind,
+        )
 
         async def one(index, file_index, message, file):
             failure = {
@@ -1792,9 +1820,11 @@ class MemoryStorageService:
                     return None, {**failure, "code": "ATTACHMENT_MODEL_UNAVAILABLE"}
                 file = file.model_copy(deep=True)
                 media = MultimodalService(
-                    self.repository, view,
+                    view,
                     attachment_storage=self.runtime.attachment_storage,
                     download_attachment=download_attachment,
+                    get_attachment_metadata=get_attachment_metadata,
+                    get_attachment_url=self.runtime.file_service.get_url,
                 )
                 is_uploaded = file.transfer_method == TransferMethod.LOCAL_FILE
                 use_video_url = is_uploaded and file.type == FileType.VIDEO
