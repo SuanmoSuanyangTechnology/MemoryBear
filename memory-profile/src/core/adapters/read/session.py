@@ -118,7 +118,13 @@ class RedisSessionHistory(SessionHistoryPort):
         if created:
             return True
         owner = _owner_text(await client.get(owner_key))
-        if owner is not None and owner != end_user_id:
+        if owner is None:
+            # The key can expire between SET NX and GET; only a fresh NX claim
+            # decides ownership in that window.
+            return bool(
+                await client.set(owner_key, end_user_id, nx=True, ex=self._ttl)
+            )
+        if owner != end_user_id:
             logger.warning(
                 "session_owner_mismatch session=%s requested=%s owner=%s",
                 session_id,

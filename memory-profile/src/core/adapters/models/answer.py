@@ -66,16 +66,27 @@ MAX_HISTORY_MESSAGES = 20
 def _history_messages(
     history: Sequence[Mapping[str, str]],
 ) -> list[HumanMessage | AIMessage]:
-    """Replay the most recent stored session turns as chat messages."""
+    """Replay the most recent stored session turns as chat messages.
+
+    The window is aligned to turn boundaries: a leading assistant message whose
+    user question was cut is dropped, and a trailing user message without its
+    reply is dropped, so the model never sees a half turn.
+    """
+
+    turns = list(history)[-MAX_HISTORY_MESSAGES:]
+    while turns and _history_role(turns[0]) == "assistant":
+        turns.pop(0)
+    while turns and _history_role(turns[-1]) == "user":
+        turns.pop()
 
     messages: list[HumanMessage | AIMessage] = []
-    for turn in list(history)[-MAX_HISTORY_MESSAGES:]:
+    for turn in turns:
         if not isinstance(turn, Mapping):
             logger.debug(
                 "Skipping non-mapping history turn: %s", type(turn).__name__
             )
             continue
-        role = str(turn.get("role") or "").strip().lower()
+        role = _history_role(turn)
         factory = _HISTORY_MESSAGE_FACTORIES.get(role)
         if factory is None:
             logger.debug("Skipping unsupported history role: %r", role)
@@ -89,6 +100,12 @@ def _history_messages(
             continue
         messages.append(factory(content=content))
     return messages
+
+
+def _history_role(turn: Any) -> str:
+    if not isinstance(turn, Mapping):
+        return ""
+    return str(turn.get("role") or "").strip().lower()
 
 
 def _current_user_message(
@@ -118,7 +135,8 @@ def _time_context(now: datetime, timezone: str | None) -> str:
         zone, timezone_name = resolve_iana_timezone(timezone)
     except ValueError:
         logger.warning(
-            "Ignoring invalid X-Timezone for answer prompt: %s", timezone[:64]
+            "Ignoring invalid X-Timezone for answer prompt: %s",
+            str(timezone)[:64],
         )
         return "\n".join(lines)
     local_now = now.astimezone(zone).isoformat(timespec="seconds")
