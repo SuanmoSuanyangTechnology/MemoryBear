@@ -184,6 +184,8 @@ class WorkingMemoryService:
         message page still returns.
         """
 
+        if not self.runtime.file_service.enabled:
+            return
         base_url = self.runtime.settings.file_local_server_url.rstrip("/")
         if not base_url:
             return
