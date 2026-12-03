@@ -18,6 +18,7 @@ from src.modules.end_user.schemas import DomainInfoBody, InfoUpdateBody, Privacy
 from src.repositories.end_user_info import EndUserInfoReadRepository
 from src.repositories.end_user_info_mutation import EndUserInfoMutationRepository
 from src.repositories.end_user_privacy import EndUserPrivacyRepository
+from src.repositories.end_user_privacy_read import EndUserPrivacyReadRepository
 from src.repositories.outbox import OutboxRepository
 from src.runtime import ProfileRuntime
 from src.services.end_user_domain import (
@@ -128,6 +129,24 @@ class EndUserHandler:
             workspace_id=context.workspace_id,
             end_user_id=end_user_id,
             is_privacy_mode=is_privacy_mode,
+        )
+        if stored_mode is None:
+            raise ProfileError(BizCode.USER_NOT_FOUND, "终端用户不存在或不可访问", status_code=404)
+
+        return ApiResponse[PrivacyModeData](
+            data=PrivacyModeData(end_user_id=end_user_id, is_privacy_mode=stored_mode)
+        )
+
+    async def get_privacy_mode(
+        self, context: MemoryPrincipal, end_user_id: UUID
+    ) -> ApiResponse[PrivacyModeData]:
+        if context.source != SOURCE_EXTERNAL or context.actor_kind != "apikey":
+            raise ProfileError(BizCode.FORBIDDEN, "该接口仅支持 API Key 调用", status_code=403)
+
+        stored_mode = await EndUserPrivacyReadRepository(self.runtime.postgres).get_privacy_mode(
+            tenant_id=context.tenant_id,
+            workspace_id=context.workspace_id,
+            end_user_id=end_user_id,
         )
         if stored_mode is None:
             raise ProfileError(BizCode.USER_NOT_FOUND, "终端用户不存在或不可访问", status_code=404)

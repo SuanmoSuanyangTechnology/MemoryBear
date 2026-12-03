@@ -70,4 +70,18 @@ async def set_privacy_mode(
     return await _handler(request).set_privacy_mode(context, end_user_id, body.is_privacy_mode)
 
 
+@router.get(
+    "/{end_user_id}/privacy-mode",
+    response_model=ApiResponse[PrivacyModeData],
+    summary="Get an end user's memory privacy mode",
+)
+@external_api
+async def get_privacy_mode(
+    request: Request,
+    context: Context,
+    end_user_id: UUID,
+) -> ApiResponse[PrivacyModeData]:
+    return await _handler(request).get_privacy_mode(context, end_user_id)
+
+
 __all__ = ["router"]
