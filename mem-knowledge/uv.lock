@@ -413,6 +413,20 @@ wheels = [
 ]
 
 [[package]]
+name = "confluent-kafka"
+version = "2.16.2"
+source = { registry = "https://mirrors.cloud.tencent.com/pypi/simple" }
+sdist = { url = "https://mirrors.cloud.tencent.com/pypi/packages/23/bd/292fda1e0c21ff9b1223646ed73d0ec9133bf2d192927da15ccfbbc0fd22/confluent_kafka-2.16.2.tar.gz", hash = "sha256:18e15d76d1e43fb80c4574dc0ecb7aa5f7e6cfb72de6ef8340ca02f81fbd7b89" }
+wheels = [
+    { url = "https://mirrors.cloud.tencent.com/pypi/packages/5a/d6/e8212584d46718fb10621c8fc890365d8c9f8be3f58d2e85c8f46973c9d1/confluent_kafka-2.16.2-cp312-cp312-macosx_10_9_x86_64.whl", hash = "sha256:6183e0e6edae78f7aaa6d02b29c6043e8259ba04a389e7e00d7a66028d8cb561" },
+    { url = "https://mirrors.cloud.tencent.com/pypi/packages/82/f0/27f99b1d57cbcb63752a6df13a2067e31a7d4baea02e1653862d13c14e99/confluent_kafka-2.16.2-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:9d047e8689754922d192687dc9ac2901992fde411ccd96a890e9ac940652eecd" },
+    { url = "https://mirrors.cloud.tencent.com/pypi/packages/5a/8b/52c03fe78dc25230057900860bc3d4c404245d00b11bccef88273430f427/confluent_kafka-2.16.2-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:27784bfe54fa5c2b5eb1a2214f8ec8462e15ec21dda7bf69c67b3d77621c9b19" },
+    { url = "https://mirrors.cloud.tencent.com/pypi/packages/16/54/898f219d89be74e7f7b7111cfb71dfa4641bf481665e3b240a56ec045875/confluent_kafka-2.16.2-cp312-cp312-manylinux_2_28_s390x.whl", hash = "sha256:ef03fbce43e4c6b66ca9395bd077645d219e41a125abc1c70079b049c6bb3305" },
+    { url = "https://mirrors.cloud.tencent.com/pypi/packages/d9/bf/787b155457daba2f1b0430d30ee8f24b21479559a065b93531216600472c/confluent_kafka-2.16.2-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:ecbbe58ddc8a1c9cbcdb1db33ba2d8865c539f2fd8ffd2668900672b8df0aca8" },
+    { url = "https://mirrors.cloud.tencent.com/pypi/packages/a6/b2/76d3a7439fb382a7a4c3ec90af579b0ff3ccf4630c21284ad10af04fa937/confluent_kafka-2.16.2-cp312-cp312-win_amd64.whl", hash = "sha256:62e4f21e05340b10bb36fbf10e2a5ebc068a60de8cbe66739ba8d6b543b88ba3" },
+]
+
+[[package]]
 name = "crcmod"
 version = "1.7"
 source = { registry = "https://mirrors.cloud.tencent.com/pypi/simple" }
@@ -1156,6 +1170,7 @@ dependencies = [
     { name = "billiard" },
     { name = "celery" },
     { name = "chardet" },
+    { name = "confluent-kafka" },
     { name = "elasticsearch" },
     { name = "error-core" },
     { name = "fastapi" },
@@ -1208,6 +1223,7 @@ requires-dist = [
     { name = "billiard", specifier = "==4.2.2" },
     { name = "celery", specifier = "==5.5.3" },
     { name = "chardet", specifier = "==5.2.0" },
+    { name = "confluent-kafka", specifier = ">=2.8,<3" },
     { name = "elasticsearch", specifier = ">=8.17,<9" },
     { name = "error-core", editable = "../packages/error-core" },
     { name = "fastapi", specifier = ">=0.119,<1" },

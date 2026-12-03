@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ...services.chunk_reader import document_chunks
+from ...services.chunk_storage import reads_postgres
 from ..chunk.token_utils import split_by_token_limit
 from ..models.chunk import chunk_retrieval_content
 from ..retrieval.async_elasticsearch import AsyncChunkStore
@@ -49,35 +51,40 @@ def normalize_chunks(chunks):
 async def read_sources(
     runtime, kb_id, document_id, *, expected_ids=None, exact=False, expect_index=False
 ):
-    client = await runtime.elasticsearch.client()
-    store = AsyncChunkStore(client, kb_id)
-    if not await client.indices.exists(index=store.index):
-        if expected_ids or expect_index:
+    if reads_postgres(runtime):
+        chunks = await document_chunks(runtime, kb_id, document_id)
+        if not chunks and (expected_ids or expect_index):
             raise WikiError("WIKI_SOURCE_NOT_VISIBLE")
-        return []
-    response = await client.indices.refresh(index=store.index)
-    if response.get("_shards", {}).get("failed", 0):
-        raise WikiError("WIKI_SOURCE_NOT_VISIBLE")
-    fields = [
-        Field.CONTENT_KEY.value,
-        Field.METADATA_KEY.value,
-        Field.CHUNK_TYPE.value,
-        Field.QUESTION.value,
-        Field.ANSWER.value,
-        Field.UNIT_KIND.value,
-        Field.CHUNK_ID.value,
-    ]
-    chunks = []
-    async for hit in store.iter_by_segment(
-        document_id=str(document_id), asc=True, source_includes=fields
-    ):
-        stored = hit.get("_source") or {}
-        if stored.get("unit_kind") not in (None, "chunk_record"):
-            continue
-        chunk = store.hit_to_chunk(hit)
-        if stored.get("chunk_id"):
-            chunk.metadata["doc_id"] = stored["chunk_id"]
-        chunks.append(chunk)
+    else:
+        client = await runtime.elasticsearch.client()
+        store = AsyncChunkStore(client, kb_id)
+        if not await client.indices.exists(index=store.index):
+            if expected_ids or expect_index:
+                raise WikiError("WIKI_SOURCE_NOT_VISIBLE")
+            return []
+        response = await client.indices.refresh(index=store.index)
+        if response.get("_shards", {}).get("failed", 0):
+            raise WikiError("WIKI_SOURCE_NOT_VISIBLE")
+        fields = [
+            Field.CONTENT_KEY.value,
+            Field.METADATA_KEY.value,
+            Field.CHUNK_TYPE.value,
+            Field.QUESTION.value,
+            Field.ANSWER.value,
+            Field.UNIT_KIND.value,
+            Field.CHUNK_ID.value,
+        ]
+        chunks = []
+        async for hit in store.iter_by_segment(
+            document_id=str(document_id), asc=True, source_includes=fields
+        ):
+            stored = hit.get("_source") or {}
+            if stored.get("unit_kind") not in (None, "chunk_record"):
+                continue
+            chunk = store.hit_to_chunk(hit)
+            if stored.get("chunk_id"):
+                chunk.metadata["doc_id"] = stored["chunk_id"]
+            chunks.append(chunk)
     if expected_ids is not None:
         actual_ids = {str(chunk.metadata.get("doc_id")) for chunk in chunks}
         expected = set(expected_ids)

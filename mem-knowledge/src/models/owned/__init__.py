@@ -1,6 +1,7 @@
 """Writable Knowledge-owned ORM models."""
 
 from ...parser_configuration.schema import validate_schema
+from .chunks import ChunkWrite, KnowledgeChunk
 from .document import Document
 from .file import FILE_ROLE_DERIVED_IMAGE, FILE_ROLE_SOURCE, File, UploadFingerprint
 from .knowledge import Knowledge, KnowledgeType, ParserType, PermissionType
@@ -31,6 +32,8 @@ __all__ = [
     "WikiDocumentPageTask",
     "FILE_ROLE_DERIVED_IMAGE",
     "FILE_ROLE_SOURCE",
+    "ChunkWrite",
+    "KnowledgeChunk",
     "Document",
     "DocumentParserConfig",
     "KnowledgeParserConfig",

@@ -9,10 +9,18 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..application.runtime import ProcessRuntime
 from ..models.owned import Document, File
 from ..rag.knowledge_graph.config import is_graph_enabled
 from ..repositories.parser_configuration import document_configuration
-from .document import PARSE_TASK_KEY, PARSE_TASK_TTL, _release_parse_claim
+from .chunk_storage import writes_enabled
+from .document import (
+    PARSE_TASK_KEY,
+    PARSE_TASK_TTL,
+    ParseDocumentSnapshot,
+    _release_parse_claim,
+    dispatch_parse_result,
+)
 
 
 @dataclass(frozen=True)
@@ -57,9 +65,24 @@ async def dispatch_reparse_snapshots(
     snapshots: list[ReparseSnapshot],
     *,
     skipped: int = 0,
+    runtime: ProcessRuntime | None = None,
 ) -> dict[str, int]:
     counts = {"queued": 0, "skipped": skipped, "already_running": 0, "failed": 0}
     for snapshot in snapshots:
+        if runtime is not None and writes_enabled(runtime):
+            result = await dispatch_parse_result(
+                runtime, dispatcher, ParseDocumentSnapshot(
+                    snapshot.document_id, snapshot.file_key, snapshot.file_name,
+                    qa_knowledge_id=snapshot.knowledge_id if snapshot.is_qa else None,
+                ),
+            )
+            if result.error is not None:
+                counts["failed"] += 1
+            elif result.dispatched:
+                counts["queued"] += 1
+            else:
+                counts["already_running"] += 1
+            continue
         task_key = PARSE_TASK_KEY.format(doc_id=snapshot.document_id)
         try:
             claimed = await redis.set(task_key, "CLAIMED", ex=PARSE_TASK_TTL, nx=True)

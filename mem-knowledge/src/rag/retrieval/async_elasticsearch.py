@@ -269,11 +269,9 @@ class AsyncChunkStore:
         ):
             yield hit
 
-    async def get_by_segment(self, doc_id: str) -> DocumentChunk | None:
-        if not await self.client.indices.exists(index=self.index):
-            return None
+    def _segment_id_query(self, doc_id: str) -> dict[str, Any]:
         if self.multimodal:
-            query: dict[str, Any] = {
+            return {
                 "bool": {
                     "must": [
                         {"term": {Field.CHUNK_ID.value: doc_id}},
@@ -281,13 +279,26 @@ class AsyncChunkStore:
                     ]
                 }
             }
-        else:
-            query = {"term": {Field.DOC_ID.value: doc_id}}
+        return {"term": {Field.DOC_ID.value: doc_id}}
+
+    async def get_segment_score(self, doc_id: str) -> float | None:
+        if not await self.client.indices.exists(index=self.index):
+            return None
+        response = await self.client.search(
+            index=self.index, size=1, query=self._segment_id_query(doc_id), source=False,
+        )
+        self._raise_on_failed_response(response, "segment get score")
+        hits = response.get("hits", {}).get("hits", [])
+        return hits[0].get("_score") if hits else None
+
+    async def get_by_segment(self, doc_id: str) -> DocumentChunk | None:
+        if not await self.client.indices.exists(index=self.index):
+            return None
         response = await self.client.search(
             index=self.index,
             from_=0,
             size=1,
-            query=query,
+            query=self._segment_id_query(doc_id),
         )
         self._raise_on_failed_response(response, "segment get")
         hits = response.get("hits", {}).get("hits", [])

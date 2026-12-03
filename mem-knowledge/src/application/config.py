@@ -294,6 +294,23 @@ class KnowledgeSettings(BaseSettings):
 
     llm_timeout: float = Field(default=120.0, gt=0, validation_alias="LLM_TIMEOUT")
     llm_max_retries: int = Field(default=2, ge=0, validation_alias="LLM_MAX_RETRIES")
+    kb_chunk_storage_mode: Literal["legacy", "dual", "postgres"] = Field(
+        default="legacy", validation_alias="KB_CHUNK_STORAGE_MODE"
+    )
+    kb_chunk_batch_transport: Literal["direct", "kafka"] = Field(
+        default="direct", validation_alias="KB_CHUNK_BATCH_TRANSPORT"
+    )
+    kb_chunk_kafka_servers: str = Field(default="", validation_alias="KB_CHUNK_KAFKA_SERVERS")
+    kb_chunk_kafka_topic: str = Field(
+        default="knowledge.chunk.writes", validation_alias="KB_CHUNK_KAFKA_TOPIC"
+    )
+    kb_chunk_kafka_group: str = Field(
+        default="mem-knowledge-chunk-writes", validation_alias="KB_CHUNK_KAFKA_GROUP"
+    )
+    kb_chunk_write_timeout_s: int = Field(
+        default=120, gt=0, validation_alias="KB_CHUNK_WRITE_TIMEOUT_S"
+    )
+
     embedding_batch_size: int = Field(
         default=10,
         ge=1,

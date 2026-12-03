@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import uuid
 from typing import Annotated, Any
 
+from elastic_transport import TransportError
+from elasticsearch import ApiError
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 
 from ...application.runtime import ProcessRuntime
 from ...errors import KnowledgeError
 from ...errors.mapping import map_storage_error
 from ...services import chunk as chunk_service
+from ...services import chunk_storage
 from ...services import file as file_service
+from ...services.chunk_backfill import ensure_imported
+from ...services.chunk_reader import PostgresChunkReader, PostgresChunkWriter
 from ...services.knowledge_file_storage import KnowledgeFileStorage
 from ...services.knowledge_retrieval import KnowledgeRetrievalService
 from ...services.knowledge_retrieval_preparation import KnowledgeRetrievalPreparation
@@ -35,6 +42,8 @@ from ..schemas.chunk import (
 )
 from ..schemas.common import SERVICE_UNAVAILABLE_RESPONSE, SuccessEnvelope, success
 from ..schemas.knowledge_retrieval import prepare_retrieval_request
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/chunks", tags=["chunks"])
 public_retrieval_router = APIRouter(prefix="/chunks", tags=["chunks"])
@@ -124,22 +133,7 @@ async def get_chunks(
             document_id,
             principal,
         )
-        # Listing must resolve the embedding config so multimodal (unit) indexes
-        # are recognized and collapsed to chunk records; otherwise every unit of
-        # a chunk would surface as a duplicate row.
-        embedding_config = await chunk_service.resolve_embedding_config(
-            db,
-            snapshot,
-            principal,
-        )
-    store = chunk_service.build_chunk_store(
-        runtime,
-        await runtime.elasticsearch.client(),
-        snapshot,
-        embedding_config,
-        tenant_id=principal.tenant_id,
-        for_mutation=False,
-    )
+    store = await _read_store(runtime, snapshot, principal, keywords=keywords)
     result = await chunk_service.list_chunks(
         store,
         snapshot,
@@ -158,24 +152,74 @@ async def get_chunks(
     )
 
 
+async def _read_store(
+    runtime: ProcessRuntime,
+    snapshot: chunk_service.ChunkDocumentSnapshot,
+    principal: Principal,
+    *,
+    keywords: str | None = None,
+):
+    postgres = chunk_storage.reads_postgres(runtime)
+    if postgres:
+        await asyncio.to_thread(
+            ensure_imported, runtime, snapshot.knowledge_id, snapshot.document_id,
+        )
+        if not keywords:
+            return PostgresChunkReader(runtime, snapshot.knowledge_id, snapshot.document_id)
+    async with runtime.database.async_session() as db:
+        embedding_config = await chunk_service.resolve_embedding_config(db, snapshot, principal)
+    search = chunk_service.build_chunk_store(
+        runtime, await runtime.elasticsearch.client(), snapshot, embedding_config,
+        tenant_id=principal.tenant_id, for_mutation=False,
+    )
+    if postgres:
+        return PostgresChunkReader(
+            runtime, snapshot.knowledge_id, snapshot.document_id, search=search,
+        )
+    return search
+
+
 async def _mutation_store(
     runtime: ProcessRuntime,
     snapshot: chunk_service.ChunkDocumentSnapshot,
     principal: Principal,
+    *,
+    batch: bool = False,
+    versioned_api: bool = False,
+    deleting: bool = False,
 ):
-    async with runtime.database.async_session() as db:
-        embedding_config = await chunk_service.resolve_embedding_config(
-            db,
-            snapshot,
-            principal,
+    if chunk_storage.writes_enabled(runtime):
+        await asyncio.to_thread(
+            ensure_imported, runtime, snapshot.knowledge_id, snapshot.document_id,
         )
+        return PostgresChunkWriter(
+            runtime, snapshot.knowledge_id, snapshot.document_id, batch=batch,
+            versioned_api=versioned_api,
+        )
+    embedding_config = None
+    if not deleting:
+        async with runtime.database.async_session() as db:
+            embedding_config = await chunk_service.resolve_embedding_config(db, snapshot, principal)
     return chunk_service.build_chunk_store(
-        runtime,
-        await runtime.elasticsearch.client(),
-        snapshot,
-        embedding_config,
+        runtime, await runtime.elasticsearch.client(), snapshot, embedding_config,
         tenant_id=principal.tenant_id,
     )
+
+
+async def _count_legacy_chunks(runtime, snapshot, delta: int) -> None:
+    if not chunk_storage.writes_enabled(runtime):
+        async with runtime.database.async_session() as db:
+            await chunk_service.update_document_chunk_count(db, snapshot, delta)
+
+
+async def _apply_chunk_update(store, chunk, update_data) -> None:
+    chunk.page_content = update_data.chunk_content
+    patch = update_data.qa_metadata if update_data.is_qa else {}
+    chunk.metadata.update(patch)
+    if isinstance(store, PostgresChunkWriter):
+        await store.update_chunk(chunk, meta_patch=patch)
+    else:
+        await store.update_chunk(chunk)
 
 
 @router.post(
@@ -212,8 +256,7 @@ async def create_chunk(
         current_sort_id=current_sort_id,
     )[0]
     await store.add_chunks([chunk])
-    async with runtime.database.async_session() as db:
-        await chunk_service.update_document_chunk_count(db, snapshot, 1)
+    await _count_legacy_chunks(runtime, snapshot, 1)
     await chunk_service.dispatch_graph_best_effort(snapshot)
     return _success(
         request,
@@ -248,7 +291,7 @@ async def create_chunks_batch(
         )
     for item in batch_data.items:
         chunk_service.validate_chunk_create(snapshot.parent_child_mode, item)
-    store = await _mutation_store(runtime, snapshot, principal)
+    store = await _mutation_store(runtime, snapshot, principal, batch=True)
     _, latest = await store.search_by_segment(
         document_id=str(document_id),
         pagesize=1,
@@ -262,8 +305,7 @@ async def create_chunks_batch(
         current_sort_id=current_sort_id,
     )
     await store.add_chunks(chunks)
-    async with runtime.database.async_session() as db:
-        await chunk_service.update_document_chunk_count(db, snapshot, len(chunks))
+    await _count_legacy_chunks(runtime, snapshot, len(chunks))
     await chunk_service.dispatch_graph_best_effort(snapshot)
     return _success(
         request,
@@ -291,20 +333,24 @@ async def get_chunk(
             document_id,
             principal,
         )
-        embedding_config = await chunk_service.resolve_embedding_config(
-            db,
-            snapshot,
-            principal,
-        )
-    store = chunk_service.build_chunk_store(
-        runtime,
-        await runtime.elasticsearch.client(),
-        snapshot,
-        embedding_config,
-        tenant_id=principal.tenant_id,
-        for_mutation=False,
-    )
+    store = await _read_store(runtime, snapshot, principal)
     chunk = await chunk_service.require_owned_chunk(store, snapshot, doc_id)
+    if isinstance(store, PostgresChunkReader):
+        # 兼容详情原有的 ES 按 ID 查询分数。正文与权限仍以 PG 为准。
+        try:
+            async with asyncio.timeout(0.75):
+                async with runtime.database.async_session() as db:
+                    embedding_config = await chunk_service.resolve_embedding_config(
+                        db, snapshot, principal,
+                    )
+                search = chunk_service.build_chunk_store(
+                    runtime, await runtime.elasticsearch.client(), snapshot, embedding_config,
+                    tenant_id=principal.tenant_id, for_mutation=False,
+                )
+                chunk.metadata["score"] = await search.get_segment_score(doc_id)
+        except (ApiError, TransportError, KnowledgeError, RuntimeError, TimeoutError):
+            logger.debug("分块详情评分暂不可用 document_id=%s chunk_id=%s", document_id, doc_id,
+                         exc_info=True)
     return _success(
         request,
         chunk.model_dump(mode="json"),
@@ -334,10 +380,7 @@ async def update_chunk(
         )
     store = await _mutation_store(runtime, snapshot, principal)
     chunk = await chunk_service.require_owned_chunk(store, snapshot, doc_id)
-    chunk.page_content = update_data.chunk_content
-    if update_data.is_qa:
-        chunk.metadata.update(update_data.qa_metadata)
-    await store.update_chunk(chunk)
+    await _apply_chunk_update(store, chunk, update_data)
     await chunk_service.dispatch_graph_best_effort(snapshot)
     return _success(
         request,
@@ -363,16 +406,10 @@ async def delete_chunk(
             document_id,
             principal,
         )
-    store = chunk_service.build_chunk_store(
-        runtime,
-        await runtime.elasticsearch.client(),
-        snapshot,
-        tenant_id=principal.tenant_id,
-    )
+    store = await _mutation_store(runtime, snapshot, principal, deleting=True)
     await chunk_service.require_owned_chunk(store, snapshot, doc_id)
     await store.delete_by_ids([doc_id], refresh=force_refresh)
-    async with runtime.database.async_session() as db:
-        await chunk_service.update_document_chunk_count(db, snapshot, -1)
+    await _count_legacy_chunks(runtime, snapshot, -1)
     await chunk_service.dispatch_graph_best_effort(snapshot)
     return _success(
         request,

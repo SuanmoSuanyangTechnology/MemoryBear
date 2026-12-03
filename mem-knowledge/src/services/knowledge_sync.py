@@ -39,6 +39,9 @@ from ..repositories.parser_configuration import (
 from ..tasks.dispatch import TaskDispatcher
 from ..tasks.observability import BusinessOutcome, TaskRun
 from ..utils.datetime_utils import utcnow_naive
+from .chunk_storage import writes_enabled
+from .document import ParseDocumentSnapshot, dispatch_parse_result
+from .document_mutation_guard import sync_document_mutation_guard
 from .knowledge_file_storage import KnowledgeFileStorage, generate_kb_file_key
 
 logger = logging.getLogger(__name__)
@@ -404,6 +407,16 @@ def _dispatch_parse(
     document: _DocumentSnapshot | None,
 ) -> bool:
     if file_record is not None and document is not None and file_record.file_key:
+        if writes_enabled(runtime):
+            snapshot = ParseDocumentSnapshot(
+                document.id, file_record.file_key, file_record.file_name,
+            )
+            result = runtime.run_async(
+                lambda: dispatch_parse_result(runtime, _dispatcher(runtime), snapshot)
+            )
+            if result.error is not None:
+                raise result.error
+            return result.dispatched
         _dispatcher(runtime).send_sync(
             "app.core.rag.tasks.parse_document",
             args=[file_record.file_key, str(document.id), file_record.file_name],
@@ -498,12 +511,21 @@ def _delete_stale_files(
         return 0
     storage = KnowledgeFileStorage(runtime.storage)
     vector_store = TaskVectorStore(runtime.elasticsearch.sync_client(), kb_id, None)
+    managed = writes_enabled(runtime)
     for stale in stale_files:
-        if stale.document_id is not None:
-            vector_store.delete_by_metadata_field(
-                "document_id",
-                str(stale.document_id),
-            )
+        if managed and stale.document_id is not None:
+            redis = runtime.redis.sync_client()
+            with sync_document_mutation_guard(redis, stale.document_id) as guard:
+                guard.ensure_owned()
+                vector_store.delete_by_metadata_field(
+                    "document_id", str(stale.document_id), refresh=True,
+                )
+                guard.ensure_owned()
+                _delete_stale_records(runtime, [stale])
+        elif stale.document_id is not None:
+            vector_store.delete_by_metadata_field("document_id", str(stale.document_id))
+        elif managed:
+            _delete_stale_records(runtime, [stale])
         for record in (*stale.derived_files, stale.file):
             if record.file_key:
                 try:
@@ -525,7 +547,8 @@ def _delete_stale_files(
         )
         if legacy_path.exists():
             legacy_path.unlink()
-    _delete_stale_records(runtime, stale_files)
+    if not managed:
+        _delete_stale_records(runtime, stale_files)
     return len(stale_files)
 
 

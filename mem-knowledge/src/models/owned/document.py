@@ -2,7 +2,7 @@
 
 import uuid
 
-from sqlalchemy import JSON, Column, DateTime, Float, Integer, String
+from sqlalchemy import JSON, Boolean, Column, DateTime, Float, Integer, String
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import relationship
 
@@ -39,6 +39,8 @@ class Document(KnowledgeBase):
         comment="Rollback snapshot; effective configuration lives in document_parser_configs",
     )
     chunk_num = Column(Integer, default=0, comment="chunk num")
+    chunks_initialized = Column(Boolean, nullable=False, server_default="false")
+    chunk_source_task_id = Column(String(128), nullable=True)
     progress = Column(Float, default=0)
     progress_msg = Column(String, default="", comment="process message")
     process_begin_at = Column(DateTime, default=utcnow_naive)

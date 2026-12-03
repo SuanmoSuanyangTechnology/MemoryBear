@@ -17,6 +17,8 @@ WIKI_TABLE_NAMES = frozenset(
 LEGACY_KNOWLEDGE_TABLE_NAMES = frozenset(
     {
         "knowledges",
+        "knowledge_chunks",
+        "knowledge_chunk_writes",
         "documents",
         "files",
         "knowledge_metadatas",

@@ -25,6 +25,8 @@ EXPECTED_OWNED_TABLES = {
 
     "knowledges",
     "files",
+    "knowledge_chunks",
+    "knowledge_chunk_writes",
     "documents",
     "knowledge_shares",
     "knowledge_metadatas",

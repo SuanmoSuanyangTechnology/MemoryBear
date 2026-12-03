@@ -21,6 +21,7 @@ from pypdf import PdfReader
 from redbear_model import QWEN3_VL_EMBEDDING_DIMENSION
 
 from ..application.runtime import ProcessRuntime
+from ..errors import KnowledgeError
 from ..errors.mapping import map_model_error
 from ..errors.model_errors import MODEL_FIELD_ROLES, ModelFailure, model_error
 from ..integrations.model.asr_video import (
@@ -58,6 +59,7 @@ from ..repositories.parser_configuration import (
 from ..tasks.dispatch import TaskDispatcher
 from ..tasks.observability import BusinessOutcome, TaskRun
 from ..utils.datetime_utils import to_iso_z, to_timestamp_ms, utcnow, utcnow_naive
+from . import chunk_storage
 from .document_models import resolve_document_models
 from .document_mutation_guard import (
     DocumentMutationLeaseLost,
@@ -236,8 +238,13 @@ def _update_document(
                 document_id,
             )
             return False
+        from ..tasks.observability import current_parent_task_id
         from .wiki.source import apply_source_update
 
+        active_task_id = document.chunk_source_task_id if chunk_storage.writes_enabled(runtime) else None
+        task_id = current_parent_task_id()
+        if active_task_id and task_id and active_task_id != task_id:
+            return False
         apply_source_update(session, document, updater)
         session.commit()
         return True
@@ -350,6 +357,38 @@ def build_document_vision_model(
     return ImageQWenCV.for_invoke_sync_ref(ref, pool=runtime.model_runtime, lang="Chinese")
 
 
+def build_task_chunk_index(
+    runtime: ProcessRuntime, snapshot: ParseDocumentSnapshot,
+) -> TaskVectorStore:
+    embeddings = None
+    structured_multimodal = False
+    if snapshot.rag_enabled:
+        if snapshot.embedding_id is None:
+            raise ValueError(f"embedding_id config error: {snapshot.knowledge_id}")
+        embedding_config = TaskModelFactory(runtime).resolve_embedding(snapshot.embedding_id, snapshot.tenant_id)
+        structured_multimodal = is_qwen3_vl_embedding_view(embedding_config)
+        embeddings = RedBearEmbeddings.for_invoke_ref(
+            ref_from_view(embedding_config, snapshot.tenant_id),
+            pool=runtime.model_runtime,
+            multimodal=structured_multimodal,
+        )
+    return TaskVectorStore(
+        runtime.elasticsearch.sync_client(),
+        snapshot.knowledge_id,
+        embeddings,
+        vectorize=snapshot.rag_enabled,
+        structured_multimodal=structured_multimodal,
+        image_resolver=(
+            StorageImageResolver(runtime, snapshot.knowledge_id)
+            if structured_multimodal
+            else None
+        ),
+        embedding_dimension=(
+            QWEN3_VL_EMBEDDING_DIMENSION if structured_multimodal else None
+        ),
+    )
+
+
 def _preflight_document(
     runtime: ProcessRuntime,
     snapshot: ParseDocumentSnapshot,
@@ -371,33 +410,7 @@ def _preflight_document(
         )
 
     vision_model = build_document_vision_model(runtime, snapshot, file_key)
-    embeddings = None
-    structured_multimodal = False
-    if snapshot.rag_enabled:
-        if snapshot.embedding_id is None:
-            raise ValueError(f"embedding_id config error: {snapshot.knowledge_id}")
-        embedding_config = factory.resolve_embedding(snapshot.embedding_id, snapshot.tenant_id)
-        structured_multimodal = is_qwen3_vl_embedding_view(embedding_config)
-        embeddings = RedBearEmbeddings.for_invoke_ref(
-            ref_from_view(embedding_config, snapshot.tenant_id),
-            pool=runtime.model_runtime,
-            multimodal=structured_multimodal,
-        )
-    vector_store = TaskVectorStore(
-        runtime.elasticsearch.sync_client(),
-        snapshot.knowledge_id,
-        embeddings,
-        vectorize=snapshot.rag_enabled,
-        structured_multimodal=structured_multimodal,
-        image_resolver=(
-            StorageImageResolver(runtime, snapshot.knowledge_id)
-            if structured_multimodal
-            else None
-        ),
-        embedding_dimension=(
-            QWEN3_VL_EMBEDDING_DIMENSION if structured_multimodal else None
-        ),
-    )
+    vector_store = build_task_chunk_index(runtime, snapshot)
     return ParseDocumentPreflight(
         vision_model=vision_model,
         vector_store=vector_store,
@@ -860,6 +873,8 @@ def process_document(
     all_chunks: list[DocumentChunk] = []
     write_started = Event()
     completion_persisted = False
+    managed = chunk_storage.writes_enabled(runtime)
+    saved_ids: list[str] = []
     try:
         normalized_document_id = uuid.UUID(str(document_id))
         with run.stage("load_snapshot"):
@@ -881,6 +896,10 @@ def process_document(
         )
         from .wiki.source import begin_source, finish_source
 
+        if managed and _should_abort(
+            runtime, normalized_document_id, source_task_id=run.context.task_id,
+        ):
+            raise _ParseAborted
         wiki_source = begin_source(runtime, normalized_document_id, run.context.task_id)
         if wiki_source and wiki_source["source_ready"]:
             finish_source(runtime, normalized_document_id, run.context.task_id)
@@ -982,18 +1001,19 @@ def process_document(
             progress_lines.append(f"{_progress_ts()} No chunks generated, skipping vectorization.")
         else:
             vector_store = preflight.vector_store
-            with run.stage("delete_old_vectors"):
-                with sync_document_mutation_guard(
-                    runtime.redis.sync_client(), normalized_document_id
-                ) as guard:
-                    if _should_abort(runtime, normalized_document_id):
-                        raise _ParseAborted
-                    guard.ensure_owned()
-                    vector_store.delete_by_metadata_field(
-                        "document_id",
-                        str(normalized_document_id),
-                    )
-                    guard.ensure_owned()
+            if not managed:
+                with run.stage("delete_old_vectors"):
+                    with sync_document_mutation_guard(
+                        runtime.redis.sync_client(), normalized_document_id
+                    ) as guard:
+                        if _should_abort(runtime, normalized_document_id):
+                            raise _ParseAborted
+                        guard.ensure_owned()
+                        vector_store.delete_by_metadata_field(
+                            "document_id",
+                            str(normalized_document_id),
+                        )
+                        guard.ensure_owned()
             with run.stage("prepare_chunks"):
                 if snapshot.parent_child_mode:
                     all_chunks = _parent_child_chunks(
@@ -1036,10 +1056,24 @@ def process_document(
             ]
             total_batches = len(batches)
             with run.stage("embedding" if snapshot.rag_enabled else "write_elasticsearch"):
-                _write_chunks_with_retry(
-                    runtime, vector_store, batches, normalized_document_id, write_started,
-                    source_task_id=run.context.task_id,
-                )
+                if managed:
+                    write_started.set()
+                    try:
+                        saved_ids = chunk_storage.write_task_batch(
+                            runtime, snapshot.knowledge_id, normalized_document_id,
+                            run.context.task_id, all_chunks, replace=True, count=total_chunks,
+                        )
+                    except KnowledgeError as exc:
+                        if exc.code == "KB_CONFLICT" and _should_abort(
+                            runtime, normalized_document_id, source_task_id=run.context.task_id,
+                        ):
+                            raise _ParseAborted from exc
+                        raise
+                else:
+                    _write_chunks_with_retry(
+                        runtime, vector_store, batches, normalized_document_id, write_started,
+                        source_task_id=run.context.task_id,
+                    )
             if _should_abort(runtime, normalized_document_id):
                 raise _ParseAborted
             action = "embedded" if snapshot.rag_enabled else "indexed without vectors"
@@ -1049,7 +1083,8 @@ def process_document(
             )
 
             def mark_vectorized(document: Document) -> None:
-                document.chunk_num = total_chunks
+                if not managed:
+                    document.chunk_num = total_chunks
                 document.progress = 1.0
                 document.progress_msg = _progress_message(progress_lines)
                 document.process_duration = time.time() - started_at
@@ -1058,12 +1093,19 @@ def process_document(
             with run.stage("persist_document"):
                 _update_document(runtime, normalized_document_id, mark_vectorized)
 
+        if managed and not total_chunks:
+            write_started.set()
+            saved_ids = chunk_storage.write_task_batch(
+                runtime, snapshot.knowledge_id, normalized_document_id, run.context.task_id,
+                [], replace=True, count=0,
+            )
         progress_lines.append(f"{_progress_ts()} Indexing done.")
         process_duration = time.time() - started_at
         progress_lines.append(f"{_progress_ts()} Task done ({process_duration}s).")
 
         def mark_done(document: Document) -> None:
-            document.chunk_num = total_chunks
+            if not managed:
+                document.chunk_num = total_chunks
             document.progress = 1.0
             document.process_duration = process_duration
             document.progress_msg = _progress_message(progress_lines)
@@ -1077,7 +1119,9 @@ def process_document(
             _dispatch_graph(runtime, snapshot, progress_lines)
         finish_source(
             runtime, normalized_document_id, run.context.task_id,
-            expected_chunk_ids=[str(chunk.metadata["doc_id"]) for chunk in all_chunks],
+            expected_chunk_ids=(
+                saved_ids if managed else [str(chunk.metadata["doc_id"]) for chunk in all_chunks]
+            ),
             replace_source=True,
         )
         logger.info(
@@ -1104,15 +1148,24 @@ def process_document(
             and write_started.is_set()
         ):
             try:
-                cleanup_interrupted_task_vectors(
-                    runtime, snapshot.knowledge_id, normalized_document_id,
-                    # A surviving document already accounts for finalized
-                    # output. Only remove it if the document itself is gone.
-                    (
-                        [] if completion_persisted
-                        else [str(chunk.metadata["doc_id"]) for chunk in all_chunks]
-                    ),
-                )
+                if managed:
+                    if not completion_persisted:
+                        chunk_storage.discard_task_chunks(
+                            runtime, snapshot.knowledge_id, normalized_document_id,
+                            run.context.task_id, saved_ids or [
+                                str(chunk.metadata["doc_id"]) for chunk in all_chunks
+                            ], replace=True,
+                        )
+                else:
+                    cleanup_interrupted_task_vectors(
+                        runtime, snapshot.knowledge_id, normalized_document_id,
+                        # A surviving document already accounts for finalized
+                        # output. Only remove it if the document itself is gone.
+                        (
+                            [] if completion_persisted
+                            else [str(chunk.metadata["doc_id"]) for chunk in all_chunks]
+                        ),
+                    )
             except Exception as cleanup_exc:
                 logger.warning(
                     "Late document vector cleanup failed: document=%s error_type=%s",

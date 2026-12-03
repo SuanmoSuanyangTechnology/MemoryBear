@@ -9,7 +9,9 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from sqlalchemy import delete, select
+from sqlalchemy import Integer, case, delete, func, select, update
+from sqlalchemy import cast as sql_cast
+from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.dependencies import Principal
@@ -22,6 +24,7 @@ from ..models.owned import (
     Document,
     File,
     Knowledge,
+    KnowledgeChunk,
     KnowledgeMetadataBinding,
 )
 from ..parser_configuration import to_runtime
@@ -47,6 +50,7 @@ from ..repositories.wiki import read as wiki_read
 from ..tasks.dispatch import TaskDispatcher, TaskNotPublishedError
 from ..tasks.state import PARSE_CLAIM_PREFIX
 from ..utils.datetime_utils import to_iso_z, utcnow, utcnow_naive
+from . import chunk_storage
 from . import file as file_service
 from . import knowledge as knowledge_service
 from .document_mutation_guard import (
@@ -310,6 +314,20 @@ async def apply_document_update(
         if field != "parser_config" and hasattr(document, field):
             setattr(document, field, value)
     await db.flush()
+    if plan.status_changed and document.chunks_initialized:
+        status = case(
+            (KnowledgeChunk.meta["is_enabled"].astext == "false", 0),
+            else_=document.status,
+        )
+        await db.execute(
+            update(KnowledgeChunk).where(
+                KnowledgeChunk.knowledge_id == knowledge.id,
+                KnowledgeChunk.document_id == document.id,
+                ~KnowledgeChunk.deleted,
+            ).values(meta=func.jsonb_set(
+                KnowledgeChunk.meta, array(["status"]), func.to_jsonb(sql_cast(status, Integer)),
+            ))
+        )
 
     wiki_pages = []
     wiki_delivery = None
@@ -346,7 +364,8 @@ async def change_document_status(
         index=collection_name_for_knowledge(knowledge_id),
         body={
             "script": {
-                "source": "ctx._source.metadata.status = params.new_status",
+                "source": ("ctx._source.metadata.status = ctx._source.metadata.is_enabled == false"
+                           " ? 0 : params.new_status"),
                 "params": {"new_status": status},
             },
             "query": {"term": {"metadata.document_id": str(document_id)}},
@@ -463,6 +482,7 @@ async def _persist_parse_dispatch_state(
     document_id: uuid.UUID,
     *,
     state: str,
+    chunk_source_task_id: str | None = None,
 ) -> None:
     async with runtime.database.async_session() as db:
         document = await db.get(Document, document_id)
@@ -470,6 +490,8 @@ async def _persist_parse_dispatch_state(
             raise ValueError(f"Document {document_id} not found while updating dispatch state")
         timestamp = to_iso_z(utcnow())
         if state == "queued":
+            if chunk_source_task_id is not None:
+                document.chunk_source_task_id = chunk_source_task_id
             document.progress = 0.0
             document.progress_msg = f"{timestamp} Queued.\n"
             document.process_duration = 0.0
@@ -511,7 +533,8 @@ async def dispatch_parse_result(
     try:
         redis = await runtime.redis.client()
         task_key = PARSE_TASK_KEY.format(doc_id=snapshot.document_id)
-        proposed_task_id = str(uuid.uuid4()) if preserve_unknown else None
+        managed_chunks = chunk_storage.writes_enabled(runtime)
+        proposed_task_id = str(uuid.uuid4()) if preserve_unknown or managed_chunks else None
         claim_value = PARSE_CLAIM_PREFIX + proposed_task_id if proposed_task_id else "CLAIMED"
         claimed = await redis.set(task_key, claim_value, ex=PARSE_TASK_TTL, nx=True)
         if not claimed:
@@ -524,13 +547,15 @@ async def dispatch_parse_result(
                 runtime,
                 snapshot.document_id,
                 state="queued",
+                chunk_source_task_id=proposed_task_id if managed_chunks else None,
             )
             result.publication = "unknown"
             try:
-                publish_options: dict[str, Any] = (
-                    {"connect_before_publish": True, "task_id": proposed_task_id}
-                    if preserve_unknown else {}
-                )
+                publish_options: dict[str, Any] = {}
+                if proposed_task_id is not None:
+                    publish_options["task_id"] = proposed_task_id
+                if preserve_unknown:
+                    publish_options["connect_before_publish"] = True
                 if snapshot.qa_knowledge_id is not None:
                     task_id = await dispatcher.send(
                         "app.core.rag.tasks.import_qa_chunks",

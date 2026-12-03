@@ -26,6 +26,7 @@ from ..rag.vdb.vector_store import TaskVectorStore
 from ..repositories.parser_configuration import ParserConfigurationRepository
 from ..tasks.observability import BusinessOutcome, TaskRun
 from ..utils.datetime_utils import to_iso_z, to_timestamp_ms, utcnow, utcnow_naive
+from . import chunk_storage
 from .document_mutation_guard import DocumentMutationLeaseLost, sync_document_mutation_guard
 from .document_task_lifecycle import (
     DocumentTaskAborted,
@@ -132,7 +133,9 @@ def _load_contents(
     return downloaded
 
 
-def _parse_csv(contents: bytes) -> tuple[list[dict[str, str]], list[int]]:
+def _parse_csv(
+    contents: bytes, *, reject_nul: bool = False,
+) -> tuple[list[dict[str, str]], list[int]]:
     try:
         text = contents.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -145,6 +148,9 @@ def _parse_csv(contents: bytes) -> tuple[list[dict[str, str]], list[int]]:
         if index == 0:
             continue
         if len(row) >= 2 and row[0].strip():
+            if reject_nul and ("\x00" in row[0] or "\x00" in row[1]):
+                failed_rows.append(index + 1)
+                continue
             pairs.append(
                 {
                     "question": row[0].strip(),
@@ -156,7 +162,9 @@ def _parse_csv(contents: bytes) -> tuple[list[dict[str, str]], list[int]]:
     return pairs, failed_rows
 
 
-def _parse_excel(contents: bytes) -> tuple[list[dict[str, str]], list[int]]:
+def _parse_excel(
+    contents: bytes, *, reject_nul: bool = False,
+) -> tuple[list[dict[str, str]], list[int]]:
     import openpyxl
 
     pairs = []
@@ -171,7 +179,9 @@ def _parse_excel(contents: bytes) -> tuple[list[dict[str, str]], list[int]]:
                     if len(row) >= 2 and row[0]:
                         question = str(row[0]).strip()
                         answer = str(row[1]).strip() if row[1] else ""
-                        if question:
+                        if reject_nul and ("\x00" in question or "\x00" in answer):
+                            failed_rows.append(index + 1)
+                        elif question:
                             pairs.append({"question": question, "answer": answer})
                     elif len(row) >= 1 and row[0]:
                         failed_rows.append(index + 1)
@@ -185,11 +195,13 @@ def _parse_excel(contents: bytes) -> tuple[list[dict[str, str]], list[int]]:
 def _parse_qa_file(
     filename: str,
     contents: bytes,
+    *,
+    reject_nul: bool = False,
 ) -> tuple[list[dict[str, str]], list[int]]:
     if filename.endswith(".csv"):
-        return _parse_csv(contents)
+        return _parse_csv(contents, reject_nul=reject_nul)
     if filename.endswith(".xlsx") or filename.endswith(".xls"):
-        return _parse_excel(contents)
+        return _parse_excel(contents, reject_nul=reject_nul)
     raise _SafeQAImportError(QA_UNSUPPORTED_FORMAT_ERROR)
 
 
@@ -241,9 +253,10 @@ def _mark_complete(
         from .wiki.source import apply_source_update
 
         def update(document):
-            if clear_parse_task:
-                document.chunk_num = 0
-            document.chunk_num += chunk_count
+            if not chunk_storage.writes_enabled(runtime):
+                if clear_parse_task:
+                    document.chunk_num = 0
+                document.chunk_num += chunk_count
             document.progress = 1.0
             document.process_duration = time.time() - start_time
             document.run = 0
@@ -305,6 +318,9 @@ def process_qa_import(
     normalized_document_id: uuid.UUID | None = None
     chunks: list[DocumentChunk] = []
     write_started = False
+    completion_persisted = False
+    managed = chunk_storage.writes_enabled(runtime)
+    saved_ids: list[str] = []
     error_code = "KB_QA_PROCESSING_FAILED"
     try:
         try:
@@ -339,7 +355,9 @@ def process_qa_import(
         error_code = "KB_QA_FILE_PARSE_FAILED"
         try:
             with run.stage("parse_file"):
-                pairs, failed_rows = _parse_qa_file(filename, loaded_contents)
+                pairs, failed_rows = _parse_qa_file(
+                    filename, loaded_contents, reject_nul=chunk_storage.writes_enabled(runtime),
+                )
         except _SafeQAImportError:
             raise
         except Exception:
@@ -358,100 +376,114 @@ def process_qa_import(
             force=True,
         )
 
-        error_code = "KB_QA_MODEL_INIT_FAILED"
-        embeddings = None
-        multimodal = False
-        try:
-            if snapshot.rag_enabled:
-                with run.stage("resolve_embedding"):
-                    assert snapshot.embedding_id is not None
-                    embedding_config = TaskModelFactory(runtime).resolve_embedding(
-                        snapshot.embedding_id,
-                        snapshot.tenant_id,
-                    )
-                    multimodal = is_qwen3_vl_embedding_view(embedding_config)
-                    embeddings = RedBearEmbeddings.for_invoke_ref(
-                        ref_from_view(embedding_config, snapshot.tenant_id),
-                        pool=runtime.model_runtime,
-                        multimodal=multimodal,
-                    )
-        except Exception:
-            raise _SafeQAImportError("QA model initialization failed") from None
-
-        error_code = "KB_QA_VECTOR_WRITE_FAILED"
-        try:
-            with run.stage("prepare_batches"):
-                vector_store = TaskVectorStore(
-                    runtime.elasticsearch.sync_client(),
-                    normalized_kb_id,
-                    embeddings,
-                    vectorize=snapshot.rag_enabled,
-                    structured_multimodal=multimodal,
-                    embedding_dimension=QWEN3_VL_EMBEDDING_DIMENSION if multimodal else None,
-                )
-            sort_id = 0
-            if not clear_parse_task:
-                with run.stage("read_existing_sort"):
-                    _, items = vector_store.search_by_segment(
-                        document_id=str(normalized_document_id),
-                        pagesize=1,
-                        page=1,
-                        asc=False,
-                    )
-                if items:
-                    sort_id = items[0].metadata["sort_id"]
-
+        if managed:
+            error_code = "KB_QA_VECTOR_WRITE_FAILED"
             chunks = _build_chunks(
-                pairs,
-                snapshot,
-                kb_id=str(normalized_kb_id),
+                pairs, snapshot, kb_id=str(normalized_kb_id),
                 document_id=str(normalized_document_id),
-                sort_id=sort_id,
+                sort_id=0,
             )
-            batch_size = min(runtime.settings.embedding_batch_size or 10, 20)
-            prepared_batches = []
-            for start in range(0, len(chunks), batch_size):
-                ensure_document_active(runtime, normalized_document_id)
-                prepared_batches.append(
-                    vector_store.prepare_chunks(chunks[start : start + batch_size])
+            with run.stage("write_chunks"):
+                write_started = True
+                saved_ids = chunk_storage.write_task_batch(
+                    runtime, normalized_kb_id, normalized_document_id, run.context.task_id,
+                    chunks, replace=clear_parse_task, count=len(chunks),
                 )
-            prepared_count = (
-                sum(
-                    action["_source"].get(Field.UNIT_KIND.value)
-                    == RetrievalUnitKind.CHUNK_RECORD.value
-                    for batch in prepared_batches
-                    for action in batch.actions
+        else:
+            error_code = "KB_QA_MODEL_INIT_FAILED"
+            embeddings = None
+            multimodal = False
+            try:
+                if snapshot.rag_enabled:
+                    with run.stage("resolve_embedding"):
+                        assert snapshot.embedding_id is not None
+                        embedding_config = TaskModelFactory(runtime).resolve_embedding(
+                            snapshot.embedding_id,
+                            snapshot.tenant_id,
+                        )
+                        multimodal = is_qwen3_vl_embedding_view(embedding_config)
+                        embeddings = RedBearEmbeddings.for_invoke_ref(
+                            ref_from_view(embedding_config, snapshot.tenant_id),
+                            pool=runtime.model_runtime,
+                            multimodal=multimodal,
+                        )
+            except Exception:
+                raise _SafeQAImportError("QA model initialization failed") from None
+
+            error_code = "KB_QA_VECTOR_WRITE_FAILED"
+            try:
+                with run.stage("prepare_batches"):
+                    vector_store = TaskVectorStore(
+                        runtime.elasticsearch.sync_client(),
+                        normalized_kb_id,
+                        embeddings,
+                        vectorize=snapshot.rag_enabled,
+                        structured_multimodal=multimodal,
+                        embedding_dimension=QWEN3_VL_EMBEDDING_DIMENSION if multimodal else None,
+                    )
+                sort_id = 0
+                if not clear_parse_task:
+                    with run.stage("read_existing_sort"):
+                        _, items = vector_store.search_by_segment(
+                            document_id=str(normalized_document_id),
+                            pagesize=1,
+                            page=1,
+                            asc=False,
+                        )
+                    if items:
+                        sort_id = items[0].metadata["sort_id"]
+
+                chunks = _build_chunks(
+                    pairs,
+                    snapshot,
+                    kb_id=str(normalized_kb_id),
+                    document_id=str(normalized_document_id),
+                    sort_id=sort_id,
                 )
-                if multimodal
-                else sum(batch.chunk_count for batch in prepared_batches)
-            )
-            if prepared_count != len(chunks):
-                raise RuntimeError("Prepared chunk count does not match input count")
-            if clear_parse_task:
-                with run.stage("delete_old_chunks"):
+                batch_size = min(runtime.settings.embedding_batch_size or 10, 20)
+                prepared_batches = []
+                for start in range(0, len(chunks), batch_size):
+                    ensure_document_active(runtime, normalized_document_id)
+                    prepared_batches.append(
+                        vector_store.prepare_chunks(chunks[start : start + batch_size])
+                    )
+                prepared_count = (
+                    sum(
+                        action["_source"].get(Field.UNIT_KIND.value)
+                        == RetrievalUnitKind.CHUNK_RECORD.value
+                        for batch in prepared_batches
+                        for action in batch.actions
+                    )
+                    if multimodal
+                    else sum(batch.chunk_count for batch in prepared_batches)
+                )
+                if prepared_count != len(chunks):
+                    raise RuntimeError("Prepared chunk count does not match input count")
+                if clear_parse_task:
+                    with run.stage("delete_old_chunks"):
+                        with sync_document_mutation_guard(
+                            runtime.redis.sync_client(), normalized_document_id
+                        ) as guard:
+                            ensure_document_active(runtime, normalized_document_id)
+                            guard.ensure_owned()
+                            vector_store.delete_by_metadata_field(
+                                "document_id",
+                                str(normalized_document_id),
+                            )
+                            guard.ensure_owned()
+                with run.stage("write_elasticsearch"):
                     with sync_document_mutation_guard(
                         runtime.redis.sync_client(), normalized_document_id
                     ) as guard:
                         ensure_document_active(runtime, normalized_document_id)
                         guard.ensure_owned()
-                        vector_store.delete_by_metadata_field(
-                            "document_id",
-                            str(normalized_document_id),
-                        )
+                        write_started = True
+                        vector_store.write_prepared_batches(prepared_batches)
                         guard.ensure_owned()
-            with run.stage("write_elasticsearch"):
-                with sync_document_mutation_guard(
-                    runtime.redis.sync_client(), normalized_document_id
-                ) as guard:
-                    ensure_document_active(runtime, normalized_document_id)
-                    guard.ensure_owned()
-                    write_started = True
-                    vector_store.write_prepared_batches(prepared_batches)
-                    guard.ensure_owned()
-        except (DocumentTaskAborted, DocumentMutationLeaseLost):
-            raise
-        except Exception:
-            raise _SafeQAImportError("QA vector processing failed") from None
+            except (DocumentTaskAborted, DocumentMutationLeaseLost):
+                raise
+            except Exception:
+                raise _SafeQAImportError("QA vector processing failed") from None
 
         error_code = "KB_TASK_STATE_PERSIST_FAILED"
         ensure_document_active(runtime, normalized_document_id)
@@ -470,10 +502,13 @@ def process_qa_import(
                 error_code="KB_QA_IMPORT_ABORTED",
             )
             return completion_error
+        completion_persisted = True
         if not failed_rows:
             finish_source(
                 runtime, normalized_document_id, run.context.task_id,
-                expected_chunk_ids=[str(chunk.metadata["doc_id"]) for chunk in chunks],
+                expected_chunk_ids=(
+                    saved_ids if managed else [str(chunk.metadata["doc_id"]) for chunk in chunks]
+                ),
                 replace_source=clear_parse_task,
             )
         elif wiki_source:
@@ -504,10 +539,17 @@ def process_qa_import(
             and write_started
         ):
             try:
-                cleanup_interrupted_task_vectors(
-                    runtime, normalized_kb_id, normalized_document_id,
-                    [str(chunk.metadata["doc_id"]) for chunk in chunks],
-                )
+                if managed and not completion_persisted:
+                    chunk_storage.discard_task_chunks(
+                        runtime, normalized_kb_id, normalized_document_id, run.context.task_id,
+                        saved_ids or [str(chunk.metadata["doc_id"]) for chunk in chunks],
+                        replace=clear_parse_task,
+                    )
+                elif not managed:
+                    cleanup_interrupted_task_vectors(
+                        runtime, normalized_kb_id, normalized_document_id,
+                        [str(chunk.metadata["doc_id"]) for chunk in chunks],
+                    )
             except Exception as cleanup_exc:
                 logger.warning(
                     "Late QA vector cleanup failed: document=%s error_type=%s",

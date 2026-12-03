@@ -13,7 +13,7 @@ from ...services import chunk as chunk_service
 from ..dependencies import Principal, get_principal, get_runtime
 from ..schemas.chunk import ChunkBatchCreate, ChunkCreate, ChunkUpdate
 from ..schemas.common import SuccessEnvelope, success
-from .chunk import _mutation_store
+from .chunk import _apply_chunk_update, _count_legacy_chunks, _mutation_store
 
 router = APIRouter(prefix="/chunks/v1", tags=["chunks-v1"])
 
@@ -40,7 +40,7 @@ async def create_chunk(
     await asyncio.to_thread(
         chunk_service.validate_new_chunks, snapshot.configuration, [create_data],
     )
-    store = await _mutation_store(runtime, snapshot, principal)
+    store = await _mutation_store(runtime, snapshot, principal, versioned_api=True)
     _, latest = await store.search_by_segment(
         document_id=str(document_id),
         pagesize=1,
@@ -55,8 +55,7 @@ async def create_chunk(
     )[0]
     with handle_chunk_embedding_length():
         await store.add_chunks([chunk])
-    async with runtime.database.async_session() as db:
-        await chunk_service.update_document_chunk_count(db, snapshot, 1)
+    await _count_legacy_chunks(runtime, snapshot, 1)
     await chunk_service.dispatch_graph_best_effort(snapshot)
     return success(
         chunk.model_dump(mode="json"),
@@ -91,7 +90,7 @@ async def create_chunks_batch(
     await asyncio.to_thread(
         chunk_service.validate_new_chunks, snapshot.configuration, batch_data.items, batch=True,
     )
-    store = await _mutation_store(runtime, snapshot, principal)
+    store = await _mutation_store(runtime, snapshot, principal, batch=True, versioned_api=True)
     _, latest = await store.search_by_segment(
         document_id=str(document_id),
         pagesize=1,
@@ -106,8 +105,7 @@ async def create_chunks_batch(
     )
     with handle_chunk_embedding_length():
         await store.add_chunks(chunks)
-    async with runtime.database.async_session() as db:
-        await chunk_service.update_document_chunk_count(db, snapshot, len(chunks))
+    await _count_legacy_chunks(runtime, snapshot, len(chunks))
     await chunk_service.dispatch_graph_best_effort(snapshot)
     return success(
         [chunk.model_dump(mode="json") for chunk in chunks],
@@ -135,17 +133,14 @@ async def update_chunk(
             document_id,
             principal,
         )
-    store = await _mutation_store(runtime, snapshot, principal)
+    store = await _mutation_store(runtime, snapshot, principal, versioned_api=True)
     chunk = await chunk_service.require_owned_chunk(store, snapshot, doc_id)
     await asyncio.to_thread(
         chunk_service.validate_chunk_length, snapshot.configuration, update_data.chunk_content,
         update_data.qa_metadata or chunk.metadata, current=chunk,
     )
-    chunk.page_content = update_data.chunk_content
-    if update_data.is_qa:
-        chunk.metadata.update(update_data.qa_metadata)
     with handle_chunk_embedding_length():
-        await store.update_chunk(chunk)
+        await _apply_chunk_update(store, chunk, update_data)
     await chunk_service.dispatch_graph_best_effort(snapshot)
     return success(
         chunk.model_dump(mode="json"),

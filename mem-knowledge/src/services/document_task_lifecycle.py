@@ -36,6 +36,13 @@ def ensure_document_active(runtime: ProcessRuntime, document_id: uuid.UUID, *,
         document = session.get(Document, document_id)
         if document is None:
             raise DocumentTaskAborted(f"Document no longer exists: {document_id}")
+        if (
+            getattr(runtime.settings, "kb_chunk_storage_mode", "legacy") != "legacy"
+            and source_task_id and (
+                document.run == 2 or document.chunk_source_task_id not in (None, source_task_id)
+            )
+        ):
+            raise DocumentTaskAborted(f"分块处理轮次已结束 document_id={document_id}")
         from ..tasks.observability import current_parent_task_id
 
         wiki_state = session.get(WikiDocumentState, document_id)

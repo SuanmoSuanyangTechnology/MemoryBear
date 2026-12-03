@@ -53,7 +53,7 @@ async def _qa_export(
     spec: file_service.QAExportSpec,
 ) -> file_service.QAExportFile | None:
     result = await write_document_export(
-        await runtime.elasticsearch.client(),
+        runtime,
         spec.kb_id,
         spec.document_id,
         spec.file_ext,

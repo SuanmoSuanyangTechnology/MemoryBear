@@ -6,9 +6,11 @@ import asyncio
 import logging
 import mimetypes
 import uuid
+from contextlib import nullcontext
 from typing import Annotated, Any, cast
 from urllib.parse import quote
 
+from elasticsearch import NotFoundError
 from fastapi import APIRouter, Body, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import WrapValidator
@@ -16,8 +18,10 @@ from pydantic import WrapValidator
 from ...application.runtime import ProcessRuntime
 from ...errors import KnowledgeError
 from ...infrastructure.streaming import ClosingStreamingResponse
+from ...services import chunk_storage
 from ...services import document as document_service
 from ...services import file as file_service
+from ...services.document_mutation_guard import async_document_mutation_guard
 from ...services.knowledge_file_storage import KnowledgeFileStorage
 from ...services.knowledge_metadata import KnowledgeMetadataService
 from ...tasks.dispatch import TaskDispatcher
@@ -171,18 +175,30 @@ async def update_document(
             update_data,
             principal,
         )
-    if plan.status_changed:
-        await document_service.change_document_status(
-            await runtime.elasticsearch.client(),
-            plan.knowledge_id,
-            plan.document_id,
-            plan.update_fields["status"],
-        )
-    async with runtime.database.async_session() as db:
-        document, wiki_pages, wiki_delivery, graph_config = (
-            await document_service.apply_document_update(db, plan, principal)
-        )
-        data = document_service.document_to_data(document)
+    managed = chunk_storage.writes_enabled(runtime)
+    guard_context = (
+        async_document_mutation_guard(await runtime.redis.client(), plan.document_id)
+        if managed and plan.status_changed else nullcontext()
+    )
+    async with guard_context as guard:
+        if plan.status_changed:
+            try:
+                await document_service.change_document_status(
+                    await runtime.elasticsearch.client(),
+                    plan.knowledge_id,
+                    plan.document_id,
+                    plan.update_fields["status"],
+                )
+            except NotFoundError:
+                if not managed:
+                    raise
+        if guard is not None:
+            await guard.ensure_owned()
+        async with runtime.database.async_session() as db:
+            document, wiki_pages, wiki_delivery, graph_config = (
+                await document_service.apply_document_update(db, plan, principal)
+            )
+            data = document_service.document_to_data(document)
     from ...services.wiki.execution import publish_map, publish_pages
 
     await asyncio.to_thread(publish_pages, runtime, plan.knowledge_id, wiki_pages)

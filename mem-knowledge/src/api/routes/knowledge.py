@@ -515,6 +515,7 @@ async def dispatch_knowledge_update(
                 dispatcher,
                 snapshots,
                 skipped=skipped,
+                runtime=runtime,
             )
         except Exception:
             reparse_dispatch_failed = True
@@ -720,7 +721,7 @@ async def export_knowledge_qa_csv(
         if knowledge is None:
             raise knowledge_service._not_found()
         filename = make_qa_export_filename(knowledge.name)
-    path = await write_knowledge_csv(await runtime.elasticsearch.client(), kb_id)
+    path = await write_knowledge_csv(runtime, kb_id)
     return StreamingResponse(
         iter_export_file(path),
         media_type="text/csv; charset=utf-8",
@@ -757,13 +758,12 @@ async def kb_batch_download(
         specs = [await file_service.get_qa_export_spec(db, file) for file in files]
         snapshots = [file_service.stored_file_snapshot(file) for file in files]
         knowledge_name = knowledge.name
-    client = await runtime.elasticsearch.client()
     qa_exports = {}
     for file, spec in zip(snapshots, specs, strict=True):
         if spec is None:
             continue
         result = await write_document_export(
-            client,
+            runtime,
             spec.kb_id,
             spec.document_id,
             spec.file_ext,

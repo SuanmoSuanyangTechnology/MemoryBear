@@ -5,10 +5,12 @@ from __future__ import annotations
 import time
 import uuid
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from sqlalchemy import select
 
+from ..application.runtime import ProcessRuntime
 from ..integrations.model.chat import RedBearChatModel
 from ..integrations.model.embedding import RedBearEmbeddings
 from ..integrations.model.invoke_backend import ref_from_view
@@ -33,6 +35,8 @@ from ..rag.knowledge_graph.lock import create_knowledge_graph_lock
 from ..rag.knowledge_graph.models import GraphTaskState
 from ..rag.knowledge_graph.runtime import GraphRuntimeDisabled, snapshot_graph_runtime
 from ..repositories.parser_configuration import knowledge_configuration
+from .chunk_reader import document_chunks
+from .chunk_storage import reads_postgres
 
 
 def _canonical_uuid(value: object, field_name: str) -> str:
@@ -97,6 +101,12 @@ def load_graph_task_state(
         )
 
 
+async def _graph_source_hits(runtime: ProcessRuntime, kb_id: str, doc_id: str) -> list[dict]:
+    chunks = await document_chunks(runtime, kb_id, doc_id, enabled=True, listing=False)
+    return [{"_source": {"page_content": chunk.page_content, "metadata": chunk.metadata}}
+            for chunk in chunks]
+
+
 async def _build_pipeline(
     runtime: Any,
     graph_runtime: Any,
@@ -120,7 +130,11 @@ async def _build_pipeline(
         graph_runtime.scene_name,
     )
     return KnowledgeGraphIndexPipeline(
-        store=GraphElasticsearchStore(client),
+        store=GraphElasticsearchStore(
+            client, source_reader=(
+                partial(_graph_source_hits, runtime) if reads_postgres(runtime) else None
+            ),
+        ),
         extractor=extractor,
         embedding=embedding,
         lock_guard=lock_guard,
