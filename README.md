@@ -207,6 +207,7 @@ curl -X POST http://127.0.0.1:8002/api/setup
 After startup:
 - API docs: http://localhost:8002/docs
 - Frontend: http://localhost:5175 (after starting the web app)
+- First API call: [minimal memory write & read example](examples/minimal-memory-api.md)
 
 **Default admin credentials:**
 - Account: `admin@example.com`

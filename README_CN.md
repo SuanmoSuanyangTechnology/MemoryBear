@@ -204,6 +204,7 @@ curl -X POST http://127.0.0.1:8002/api/setup
 服务启动后访问：
 - API 文档：http://localhost:8002/docs
 - 管理后台：http://localhost:5175（启动前端后）
+- 第一次 API 调用：[最小记忆写入与读取示例](examples/minimal-memory-api.md)（英文）
 
 **默认管理员账号：**
 - 账号：`admin@example.com`
