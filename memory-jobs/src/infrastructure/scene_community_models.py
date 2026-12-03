@@ -38,4 +38,4 @@ class SceneCommunityModelService(SceneCommunityModels):
         return SceneCommunityChatModel(self._models.chat_model(config_id, tenant_id))
 
     def embed_texts(self, config_id: UUID, tenant_id: UUID, texts: list[str]) -> list[list[float]]:
-        return self._models.embed_texts(config_id, tenant_id, texts)
+        return self._models.embedding_model(config_id, tenant_id).embed_documents(texts)

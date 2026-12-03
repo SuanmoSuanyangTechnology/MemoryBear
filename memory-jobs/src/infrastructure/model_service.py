@@ -18,10 +18,8 @@ import httpx
 import json_repair
 from langchain_core.messages import AIMessage
 from memorybear_grpc.client import SyncChannelPool
-from redbear_model.contracts import ModelType
 from redbear_model.runtime.grpc_remote import GrpcSyncInvokeTransport
 from redbear_model.runtime.remote import (
-    InvokeRequest,
     InvokeTarget,
     InvokeTimeouts,
     RemoteRedBearChatModel,
@@ -239,22 +237,6 @@ class ModelServiceManager:
             transport=self._transport(timeout_seconds),
             target=self._target(tenant_id),
         )
-
-    def embed_texts(
-        self, config_id: UUID, tenant_id: UUID, texts: list[str]
-    ) -> list[list[float]]:
-        """Embed a text batch through the embedding family (kept alongside chat)."""
-
-        if not texts:
-            return []
-        request = InvokeRequest(
-            config_id=config_id,
-            type=ModelType.EMBEDDING,
-            params={"input": list(texts)},
-            stream=False,
-        )
-        data = self._transport().call(request, self._target(tenant_id))
-        return [[float(value) for value in vector] for vector in data["vectors"]]
 
     def reset_after_fork(self) -> None:
         """Drop a parent-owned pool without closing the parent's sockets."""
