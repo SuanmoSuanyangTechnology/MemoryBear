@@ -537,7 +537,9 @@ class PreferenceRecallService:
             raise RuntimeError("workspace has no active memory configuration")
         return str(end_user_id), await self.authorized_config(principal, config_id)
 
-    async def authorized_config(self, principal: MemoryPrincipal, config_id: uuid.UUID) -> ReadConfig:
+    async def authorized_config(
+        self, principal: MemoryPrincipal, config_id: uuid.UUID
+    ) -> ReadConfig:
         config = await self.configs.load_config(config_id)
         if config is None:
             raise RuntimeError("workspace memory configuration not found")

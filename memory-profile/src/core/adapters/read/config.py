@@ -31,6 +31,7 @@ from uuid import UUID
 
 from src.core.domain.errors import ModelUnavailableError, ReadConfigUnavailableError
 from src.core.domain.models import EndUserRef, ReadConfig
+from src.core.domain.ports import EndUserPort, ReadConfigPort
 from src.repositories.end_user import EndUserRepository
 from src.repositories.memory_config import MemoryConfigReadRepository
 from src.repositories.model_config import ModelConfigRepository
@@ -103,7 +104,7 @@ def _effective_model_ids(source: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-class PostgresEndUserPort:
+class PostgresEndUserPort(EndUserPort):
     """Resolve a caller-supplied end user inside a workspace, routing merges."""
 
     def __init__(self, repository: EndUserRepository) -> None:
@@ -149,7 +150,7 @@ class PostgresEndUserPort:
         return EndUserRef(end_user_id=str(row["id"]))
 
 
-class PostgresReadConfigPort:
+class PostgresReadConfigPort(ReadConfigPort):
     """Load the memory configuration and the workspace facts a read needs."""
 
     def __init__(

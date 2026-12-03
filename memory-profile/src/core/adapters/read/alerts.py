@@ -21,6 +21,7 @@ import logging
 from typing import Any, Protocol
 
 from src.core.domain.errors import MemoryRetrievalBusinessError
+from src.core.domain.ports import RetrievalAlertPort
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ class _EnterpriseAlertReporter(Protocol):
     async def report_retrieval_alert(self, **kwargs: Any) -> dict[str, Any]: ...
 
 
-class LoggingRetrievalAlertAdapter:
+class LoggingRetrievalAlertAdapter(RetrievalAlertPort):
     """Log-only implementation of the retrieval alert port."""
 
     async def notify(
@@ -65,7 +66,7 @@ class LoggingRetrievalAlertAdapter:
         )
 
 
-class MemoryEnterpriseRetrievalAlertAdapter:
+class MemoryEnterpriseRetrievalAlertAdapter(RetrievalAlertPort):
     """Post degraded branches to the enterprise notification center.
 
     Never raises: a dead notification path must not change the retrieval

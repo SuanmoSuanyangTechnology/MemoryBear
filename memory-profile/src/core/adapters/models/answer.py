@@ -1,12 +1,14 @@
 """Answer generation adapter (host ``MemoryAgentService.generate_*``).
 
-Two answer paths are ported byte-for-byte, because the rendered answer is part of
-the wire contract of both read faces:
+Two answer paths are ported from the host, because the rendered answer is part
+of the wire contract of both read faces:
 
-* :meth:`ModelAnswerGenerator.summarize` — the management/streaming face. It
-  renders ``direct_summary_prompt.jinja2`` with the query, an empty history and
-  the retrieval context, sends it as a single user message through the chat
-  model, and on *any* generation failure returns the host's exact fallback
+* :meth:`ModelAnswerGenerator.summarize` — the management/streaming face. The
+  system prompt is static; the current UTC time (and the caller's local time
+  when a valid ``X-Timezone`` was sent) is injected as context into the final
+  user message, after which session history is replayed as real ``user`` /
+  ``assistant`` messages and the retrieval context plus query follow. On *any*
+  generation failure it returns the host's exact fallback
   ``"信息不足，无法回答。"`` instead of failing the stream.
 * :meth:`ModelAnswerGenerator.community_answer` — the community face. The system
   message is the host's verbatim constraint text, the evidence block is the
@@ -22,12 +24,16 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+from src.common.datetime_utils import resolve_iana_timezone, to_iso_z, utcnow
 from src.core.adapters.models.model_gateway import build_model_gateway
 from src.core.adapters.models.prompts import build_prompt_renderer
 from src.core.domain.models import ReadContext, ReadResult
-from src.core.domain.ports import ModelGateway, PromptRenderer
+from src.core.domain.ports import AnswerGenerator, ModelGateway, PromptRenderer
 
 if TYPE_CHECKING:  # pragma: no cover - type-only import
     from src.runtime import ProfileRuntime
@@ -46,8 +52,103 @@ COMMUNITY_SYSTEM_MESSAGE = (
 
 _SUMMARY_PROMPT = "direct_summary_prompt"
 
+#: Session history roles the chat model accepts as real turns.
+_HISTORY_MESSAGE_FACTORIES = {
+    "user": HumanMessage,
+    "assistant": AIMessage,
+}
 
-class ModelAnswerGenerator:
+#: Bound the replayed history so a long Redis session cannot exceed the model's
+#: context window and silently degrade every answer to the fallback sentence.
+MAX_HISTORY_MESSAGES = 20
+
+
+def _history_messages(
+    history: Sequence[Mapping[str, str]],
+) -> list[HumanMessage | AIMessage]:
+    """Replay the most recent stored session turns as chat messages.
+
+    Invalid entries are filtered first; the window is then capped and aligned
+    to turn boundaries, so the model never sees a half turn (even when the raw
+    edge of the window is a malformed entry).
+    """
+
+    valid: list[Mapping[str, str]] = []
+    for turn in history:
+        if not isinstance(turn, Mapping):
+            logger.debug(
+                "Skipping non-mapping history turn: %s", type(turn).__name__
+            )
+            continue
+        role = _history_role(turn)
+        if role not in _HISTORY_MESSAGE_FACTORIES:
+            logger.debug("Skipping unsupported history role: %r", role)
+            continue
+        content = turn.get("content")
+        if not isinstance(content, str):
+            logger.debug("Skipping non-text history content for role %r", role)
+            continue
+        if not content.strip():
+            continue
+        valid.append(turn)
+
+    turns = valid[-MAX_HISTORY_MESSAGES:]
+    if turns and _history_role(turns[0]) == "assistant":
+        turns = turns[1:]
+    if turns and _history_role(turns[-1]) == "user":
+        turns = turns[:-1]
+
+    return [
+        _HISTORY_MESSAGE_FACTORIES[_history_role(turn)](
+            content=str(turn["content"]).strip()
+        )
+        for turn in turns
+    ]
+
+
+def _history_role(turn: Any) -> str:
+    if not isinstance(turn, Mapping):
+        return ""
+    return str(turn.get("role") or "").strip().lower()
+
+
+def _current_user_message(
+    *, query: str, retrieve_info: str, time_context: str
+) -> str:
+    """The final user turn: time context, retrieval context, live question."""
+
+    return (
+        f"# 时间\n{time_context}\n\n"
+        f"# 检索信息\n{retrieve_info}\n\n"
+        f"# 用户问题\n{query}"
+    )
+
+
+def _time_context(now: datetime, timezone: str | None) -> str:
+    """Time context injected into the final user message.
+
+    ``timezone`` comes from the untrusted ``X-Timezone`` header, so it is only
+    echoed after ``ZoneInfo`` accepts it as a real IANA zone; an absent or
+    invalid value keeps the UTC-only context.
+    """
+
+    lines = [f"- 当前时间（UTC）：{to_iso_z(now) or ''}"]
+    if not timezone:
+        return "\n".join(lines)
+    try:
+        zone, timezone_name = resolve_iana_timezone(timezone)
+    except ValueError:
+        logger.warning(
+            "Ignoring invalid X-Timezone for answer prompt: %s",
+            str(timezone)[:64],
+        )
+        return "\n".join(lines)
+    local_now = now.astimezone(zone).isoformat(timespec="seconds")
+    lines.append(f"- 用户时区：{timezone_name}（当地时间：{local_now}）")
+    return "\n".join(lines)
+
+
+class ModelAnswerGenerator(AnswerGenerator):
     """``AnswerGenerator`` port implementation over the model gateway."""
 
     def __init__(self, *, models: ModelGateway, prompts: PromptRenderer) -> None:
@@ -55,20 +156,39 @@ class ModelAnswerGenerator:
         self._prompts = prompts
 
     async def summarize(
-        self, *, ctx: ReadContext, query: str, result: ReadResult
+        self,
+        *,
+        ctx: ReadContext,
+        query: str,
+        result: ReadResult,
+        history: Sequence[Mapping[str, str]] = (),
+        timezone: str | None = None,
     ) -> str:
         """Answer one read from its retrieval context (host streaming face)."""
+
+        # Local construction stays outside the fallback boundary: malformed
+        # history or time input is a data/programming defect, not a model
+        # generation failure, and must not be masked as the fixed fallback.
+        now = utcnow()
+        history_messages = _history_messages(history)
+        current_message = HumanMessage(
+            content=_current_user_message(
+                query=query,
+                retrieve_info=result.content,
+                time_context=_time_context(now, timezone),
+            )
+        )
 
         # Resolution errors are configuration errors, not generation failures.
         client = await self._models.chat(ctx)
         try:
-            rendered = self._prompts.render(
-                _SUMMARY_PROMPT,
-                query=query,
-                history=[],
-                retrieve_info=result.content,
-            )
-            response = await client.ainvoke([{"role": "user", "content": rendered}])
+            system_prompt = self._prompts.render(_SUMMARY_PROMPT)
+            messages: list[SystemMessage | HumanMessage | AIMessage] = [
+                SystemMessage(content=system_prompt),
+                *history_messages,
+                current_message,
+            ]
+            response = await client.ainvoke(messages)
             answer = _response_text(response)
         except Exception:  # noqa: BLE001 - the host degrades to a fixed sentence
             logger.error("Failed to generate retrieval summary", exc_info=True)

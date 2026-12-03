@@ -25,6 +25,7 @@ from typing import Any
 from langchain_core.documents import Document
 from langchain_core.messages import HumanMessage
 
+from src.common.datetime_utils import normalize_to_iso_z
 from src.core.adapters.retrieval.builders import MetadataBuilder, data_builder_factory
 from src.core.adapters.retrieval.constants import (
     DEFAULT_ALPHA,
@@ -77,6 +78,7 @@ from src.core.domain.ports import (
     ModelGateway,
     PromptRenderer,
     ReadSearchDeps,
+    ReadSearchSession,
     RerankClient,
 )
 
@@ -384,7 +386,7 @@ class _BaseSearchSession:
         )
 
 
-class Neo4jSearchSession(_BaseSearchSession):
+class Neo4jSearchSession(_BaseSearchSession, ReadSearchSession):
     """Graph retrieval session (hybrid / keyword / relation / profile)."""
 
     def __init__(
@@ -964,7 +966,7 @@ class Neo4jSearchSession(_BaseSearchSession):
         )
 
 
-class RagSearchSession(_BaseSearchSession):
+class RagSearchSession(_BaseSearchSession, ReadSearchSession):
     """RAG memory recall (Elasticsearch only, full-text + vector + rerank)."""
 
     def __init__(
@@ -1220,19 +1222,24 @@ class RagSearchSession(_BaseSearchSession):
         documents, kw_scores, emb_scores = self._fuse(
             keyword_results, embedding_results
         )
-        memories: list[MemoryItem] = [
-            MemoryItem(
-                score=float(data.get("content_score", 0.0)),
-                content=str(data.get("content") or ""),
-                data=data,
-                # Host parity: RAG hits carry the public ``Rag`` source while the
-                # storage label (``RagMemory``) only travels in retrieval_trace.
-                source=MemorySource.RAG,
-                query=query,
-                id=node_id,
+        memories: list[MemoryItem] = []
+        for node_id, data in documents.items():
+            # rag_memory 索引有意不落 created_at，用业务时间 dialog_at 兜底，
+            # 保证对外节点的 created_at 字段始终存在。
+            if not data.get("created_at"):
+                data["created_at"] = normalize_to_iso_z(data.get("dialog_at"))
+            memories.append(
+                MemoryItem(
+                    score=float(data.get("content_score", 0.0)),
+                    content=str(data.get("content") or ""),
+                    data=data,
+                    # Host parity: RAG hits carry the public ``Rag`` source while the
+                    # storage label (``RagMemory``) only travels in retrieval_trace.
+                    source=MemorySource.RAG,
+                    query=query,
+                    id=node_id,
+                )
             )
-            for node_id, data in documents.items()
-        ]
         memories.sort(key=lambda item: item.score, reverse=True)
         # Base traces are built before rerank; ``_model_rerank`` updates them in
         # place so fusion scores are not overwritten afterwards.

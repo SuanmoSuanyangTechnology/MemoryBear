@@ -8,11 +8,14 @@ Project convention:
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime, timezone
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 UTC = timezone.utc
+logger = logging.getLogger(__name__)
 _BARE_CLOCK_LINE_RE = re.compile(
     r"(?m)^(?P<hour>[01]\d|2[0-3]):(?P<minute>[0-5]\d):(?P<second>[0-5]\d)(?P<rest>\s+)"
 )
@@ -193,6 +196,59 @@ def parse_metadata_time_to_utc_naive(value: str | int | float | datetime | None)
         return parse_timestamp_to_utc_naive(timestamp)
 
     return parse_iso_to_utc_naive(stripped)
+
+
+def normalize_to_iso_z(value: Any) -> str:
+    """Normalize an arbitrary stored time value to an ISO-8601 UTC string.
+
+    Accepts aware/naive datetime, Neo4j temporal objects exposing
+    ``to_native``, Unix second/millisecond timestamps, and ISO strings.
+    Missing, blank or unparsable values yield ``""`` so a non-ISO repr never
+    leaks into API responses or model prompts.
+    """
+    native = getattr(value, "to_native", None)
+    if callable(native):
+        try:
+            value = native()
+        except (TypeError, ValueError, OverflowError, OSError):
+            logger.debug(
+                "normalize_to_iso_z: to_native() failed for %s",
+                type(value).__name__,
+            )
+            return ""
+    if value is None or isinstance(value, bool):
+        return ""
+    if isinstance(value, datetime):
+        return to_iso_z(value) or ""
+    if isinstance(value, (int, float)):
+        try:
+            parsed_dt = parse_timestamp_to_utc(value)
+        except (TypeError, ValueError, OverflowError, OSError):
+            parsed_dt = None
+        if parsed_dt is None or not (1970 <= parsed_dt.year <= 2100):
+            # Reject micro/nanosecond inputs and other implausible epochs
+            # instead of turning them into a wrong but "valid" date.
+            logger.debug("normalize_to_iso_z: timestamp out of range %r", value)
+            return ""
+        return to_iso_z(parsed_dt) or ""
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return ""
+        try:
+            parsed = parse_metadata_time_to_utc_naive(stripped)
+        except (TypeError, ValueError, OverflowError, OSError):
+            parsed = None
+        if parsed is None:
+            logger.debug(
+                "normalize_to_iso_z: unparsable time text %r", stripped[:64]
+            )
+            return ""
+        return to_iso_z(parsed) or ""
+    logger.debug(
+        "normalize_to_iso_z: unsupported type %s", type(value).__name__
+    )
+    return ""
 
 
 def convert_neo4j_datetime_to_python(value) -> datetime | None:
