@@ -539,33 +539,51 @@ class MultimodalService:
     Service for handling multimodal file processing.
 
     Attributes:
-        repository: Scoped file metadata repository.
         model_view (ModelInfo | None): 非解密运行时模型视图（G4a：不再持有凭据）。
         provider (str): Name of the model provider.
         input_modalities (list): Input modality configuration of the model.
     """
 
     def __init__(
-        self, repository, model_view=None, *, attachment_storage,
+        self,
+        model_view=None,
+        *,
+        attachment_storage,
         download_attachment: Callable[[uuid.UUID], Awaitable[bytes]],
+        get_attachment_metadata: Callable[[uuid.UUID], Awaitable[dict[str, Any]]],
+        get_attachment_url: Callable[..., Awaitable[str]],
     ):
-        self.repository = repository
         self.attachment_storage = attachment_storage
         self.download_attachment = download_attachment
+        self.get_attachment_metadata = get_attachment_metadata
+        self.get_attachment_url = get_attachment_url
         self.model_view = model_view
         self.provider = model_view.provider.lower() if model_view else "openai"
         self.input_modalities = list(model_view.input_modalities or []) if model_view else []
 
-    async def _get_file_metadata(self, file_id, *, completed_only=False):
-        return await self.repository.metadata(file_id, completed_only=completed_only)
+    async def _get_file_metadata(self, file_id, *, completed_only=False) -> dict[str, Any] | None:
+        if file_id is None:
+            return None
+        try:
+            metadata = await self.get_attachment_metadata(file_id)
+        except FileServiceError as exc:
+            if exc.status_code == 404:
+                return None
+            raise _file_error("文件元数据读取失败", BizCode.FILE_READ_ERROR) from exc
+        if completed_only and metadata.get("status") != "completed":
+            return None
+        return metadata
 
-    async def _get_local_file_metadata(self, file_id, workspace_id):
+    async def _get_local_file_metadata(self, file_id, workspace_id) -> dict[str, Any]:
+        """校验附件归属并读取已完成的文件元数据。
+
+        租户/上下文归属校验由注入的 file-service `/metadata` 回调承担，
+        此处 `workspace_id` 仅保留作非空上下文检查。
+        """
         tenant_id = getattr(self.model_view, "tenant_id", None)
         if file_id is None or (workspace_id is None and tenant_id is None):
             raise _file_error("缺少文件归属上下文", BizCode.FILE_NOT_FOUND)
-        metadata = await self.repository.metadata(
-            file_id, workspace_id=workspace_id, tenant_id=tenant_id
-        )
+        metadata = await self._get_file_metadata(file_id, completed_only=True)
         if metadata is None:
             raise _file_error("文件不存在、未完成或无权访问", BizCode.FILE_NOT_FOUND)
         return metadata
@@ -590,7 +608,7 @@ class MultimodalService:
 
         if file.upload_file_id:
             metadata = await self._get_local_file_metadata(file.upload_file_id, workspace_id)
-            file_size = int(metadata.file_size or 0)
+            file_size = int(metadata.get("file_size") or 0)
             if file_size <= 0 or file_size > get_settings().max_file_size:
                 raise _file_error("文件大小不在允许范围内", BizCode.FILE_READ_ERROR)
 
@@ -602,7 +620,7 @@ class MultimodalService:
                 logger.error(
                     "本地文件大小与元数据不一致",
                     extra={
-                        "file_id": str(metadata.id),
+                        "file_id": str(metadata.get("file_id") or file.upload_file_id),
                         "expected_size": file_size,
                         "actual_size": len(content),
                     },
@@ -610,11 +628,11 @@ class MultimodalService:
                 raise _file_error("文件读取失败", BizCode.FILE_READ_ERROR)
 
             file.set_content(content)
-            file.name = metadata.file_name
+            file.name = file.name or metadata.get("file_name")
             file.size = file_size
             file.file_type = _detect_media_type(
                 content,
-                metadata.content_type or file.file_type,
+                metadata.get("content_type") or file.file_type,
                 "application/octet-stream",
             )
             return file_size
@@ -897,12 +915,16 @@ class MultimodalService:
         if isinstance(storage, LocalStorage):
             return None
         # 铸预签名 URL 前先做归属/租户范围校验。
-        metadata = await self._get_local_file_metadata(file.upload_file_id, workspace_id)
+        await self._get_local_file_metadata(file.upload_file_id, workspace_id)
         # 不传 file_name：避免强制 Content-Disposition: attachment。
-        return await self._sign_attachment_url(metadata.file_key)
+        return await self._sign_attachment_url(file.upload_file_id)
 
-    async def _sign_attachment_url(self, file_key: str) -> str:
-        return await self.attachment_storage.backend.get_signed_url(file_key, expires=86400)
+    async def _sign_attachment_url(self, file_id: uuid.UUID) -> str:
+        """向 file-service 签发临时访问 URL；调用方必须先完成归属校验。"""
+        try:
+            return await self.get_attachment_url(file_id, expires=86400)
+        except FileServiceError as exc:
+            raise _file_error("无法生成附件访问地址", BizCode.FILE_READ_ERROR) from exc
 
     async def resolve_uploaded_file_url(
         self,
@@ -917,19 +939,21 @@ class MultimodalService:
         elif isinstance(self.attachment_storage.backend, LocalStorage):
             url = self._permanent_attachment_url(file.upload_file_id)
         else:
-            url = await self._sign_attachment_url(metadata.file_key)
+            url = await self._sign_attachment_url(file.upload_file_id)
         if not url:
             raise _file_error("无法生成试运行附件地址", BizCode.FILE_READ_ERROR)
-        file_type = metadata.content_type
-        if file.type == FileType.AUDIO and metadata.file_ext:
-            file_type = f"audio/{metadata.file_ext.lstrip('.').lower()}"
+        file_type = metadata.get("content_type")
+        file_ext = metadata.get("file_ext")
+        if file.type == FileType.AUDIO and file_ext:
+            file_type = f"audio/{file_ext.lstrip('.').lower()}"
+        raw_size = metadata.get("file_size")
         return file.model_copy(update={
             "transfer_method": TransferMethod.REMOTE_URL,
             "upload_file_id": None,
             "url": url,
-            "name": file.name or metadata.file_name,
+            "name": file.name or metadata.get("file_name"),
             "file_type": file_type,
-            "size": metadata.file_size,
+            "size": int(raw_size) if raw_size is not None else None,
         })
 
     @staticmethod
