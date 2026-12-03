@@ -15,6 +15,15 @@ from dataclasses import dataclass
 from typing import Protocol
 
 
+class MemoryConfigRejected(ValueError):
+    """The config or one of its model references cannot be used for a write.
+
+    Mirrors the API's config-load contract: an unknown, cross-tenant or inactive
+    embedding model is a deterministic failure, not a reason to write a
+    Dialogue without a vector.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class MemoryConfigSettings:
     """The subset of ``MemoryConfig`` the fast-write path needs."""
@@ -45,9 +54,14 @@ class MemoryConfigReader(Protocol):
 
     def tenant_id(self, config_id: str) -> str | None: ...
 
+    def validate_embedding_model(self, config_id: str, model_id: str) -> None:
+        """Fail unless the model exists for the config's tenant and is active."""
+        ...
+
 
 __all__ = [
     "MemoryConfigReader",
+    "MemoryConfigRejected",
     "MemoryConfigSettings",
     "WorkspaceModelSlots",
 ]

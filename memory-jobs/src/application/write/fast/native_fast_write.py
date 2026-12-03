@@ -87,6 +87,10 @@ class NativeFastWriteExecutor:
             raise FastWriteRejected(
                 "tenant_id and embedding_model_config_id are required for fast write"
             )
+        # API parity: the config loader validates the model (exists for this
+        # tenant, still active) before the pipeline runs. A bad model fails the
+        # unit instead of being degraded into a Dialogue without a vector.
+        self._validate_embedding_model(memory_config_id, str(embedding_config))
         embedding_config_id = ModelConfigId(uuid.UUID(str(embedding_config)))
         tenant = TenantId(uuid.UUID(str(tenant_id)))
         embedding = embedding_factory.embedding_model(
@@ -121,6 +125,9 @@ class NativeFastWriteExecutor:
             ),
             emotion_enabled=self._emotion_enabled(memory_config_id),
         )
+        # API parity: the scene context is prepared before the pipeline runs, so
+        # a scene-store failure fails the unit before Neo4j is touched.
+        prepared_scene = self._prepare_scene(request, payload)
         use_case = FastWriteMemoryUseCase(
             embed=embed_one,
             write=self._dialogue_writer.merge,
@@ -158,7 +165,9 @@ class NativeFastWriteExecutor:
         # task persists it; skipping it here would change the scene turn counts
         # used by later messages.
         dropped = result.status != "WRITTEN"
-        scene, summary_task_id = self._scene(request, payload, dropped=dropped)
+        scene, summary_task_id = self._apply_scene(
+            prepared_scene, request, dropped=dropped
+        )
         if scene is not None or summary_task_id:
             import dataclasses
 
@@ -209,21 +218,31 @@ class NativeFastWriteExecutor:
             return ""
         return str(value).strip() if value else ""
 
+    def _validate_embedding_model(self, config_id: str, model_id: str) -> None:
+        """API parity: reject a missing, cross-tenant or inactive model.
+
+        The open-build reader implements the check; a reader without it (tests,
+        optional extension wiring) skips validation rather than failing the
+        unit for a missing method.
+        """
+
+        validate = getattr(self._config_reader, "validate_embedding_model", None)
+        if validate is None:
+            return
+        validate(config_id, model_id)
+
     def _scene_thresholds(self, config_id: str, payload: Mapping[str, Any]):
         """Config-derived thresholds, falling back to the payload in tests."""
 
         if self._config_reader is not None:
-            try:
-                settings = self._config_reader.settings(config_id)
-                return SceneThresholds(
-                    history_window_size=settings.scene_history_window_size,
-                    idle_timeout_seconds=settings.scene_idle_timeout_seconds,
-                    max_turns=settings.scene_max_turns,
-                    min_turns=settings.scene_min_turns,
-                    continuity_threshold=settings.scene_threshold,
-                )
-            except Exception as exc:  # noqa: BLE001 - degrade to payload/defaults
-                logger.warning("fast write scene config read failed: %s", exc)
+            settings = self._config_reader.settings(config_id)
+            return SceneThresholds(
+                history_window_size=settings.scene_history_window_size,
+                idle_timeout_seconds=settings.scene_idle_timeout_seconds,
+                max_turns=settings.scene_max_turns,
+                min_turns=settings.scene_min_turns,
+                continuity_threshold=settings.scene_threshold,
+            )
         raw_config = dict(payload.get("scene_config") or {})
         if not raw_config:
             return None
@@ -235,33 +254,43 @@ class NativeFastWriteExecutor:
             continuity_threshold=float(raw_config.get("threshold", 0.5)),
         )
 
-    def _scene(self, request, payload, *, dropped: bool = False):
-        """Resolve and persist the scene boundary, then trigger the summary."""
+    def _prepare_scene(self, request, payload):
+        """Load the scene context before the write, like the API task.
+
+        A load failure propagates: the API prepares the context outside its
+        pipeline, so a broken scene query fails the unit before Neo4j is
+        touched instead of masquerading as a successful write.
+        """
         if self._scene_store is None:
-            return None, None
+            return None
         thresholds = self._scene_thresholds(request.config_id, payload)
         if thresholds is None:
-            return None, None
+            return None
         message_id = request.memory_message_id
         if not message_id:
-            return None, None
-        try:
-            raw = self._scene_store.load(
-                end_user_id=request.end_user_id,
-                message_id=message_id,
-                history_window_size=thresholds.history_window_size,
-            )
-        except Exception as exc:
-            logger.warning("scene context load failed: %s", exc)
-            return None, None
-        if raw is None:
-            return None, None
-        context = build_context(
-            raw,
+            return None
+        raw = self._scene_store.load(
             end_user_id=request.end_user_id,
             message_id=message_id,
-            thresholds=thresholds,
+            history_window_size=thresholds.history_window_size,
         )
+        if raw is None:
+            return None
+        return (
+            build_context(
+                raw,
+                end_user_id=request.end_user_id,
+                message_id=message_id,
+                thresholds=thresholds,
+            ),
+            thresholds,
+        )
+
+    def _apply_scene(self, prepared, request, *, dropped: bool = False):
+        """Decide and persist the scene boundary, then trigger the summary."""
+        if prepared is None:
+            return None, None
+        context, thresholds = prepared
         if dropped:
             # API parity: a dropped message never calls the BERT branch; it
             # records the synchronous rule's verdict or ``CONTINUE``.
@@ -275,19 +304,15 @@ class NativeFastWriteExecutor:
             decision = resolve_decision(context, thresholds=thresholds, predict=predict)
         if not decision:
             return None, None
-        persisted = decision
-        try:
-            persisted = (
-                self._scene_store.save_boundary(
-                    end_user_id=request.end_user_id,
-                    message_id=message_id,
-                    decision=decision,
-                )
-                or decision
-            )
-        except Exception as exc:
-            logger.warning("scene boundary save failed: %s", exc)
-        task_id = self._dispatch_scene_summary(context, request, persisted, message_id)
+        # API parity: save/claim failures fail the unit; they are not degraded.
+        persisted = self._scene_store.save_boundary(
+            end_user_id=request.end_user_id,
+            message_id=request.memory_message_id,
+            decision=decision,
+        )
+        task_id = self._dispatch_scene_summary(
+            context, request, persisted, request.memory_message_id
+        )
         return decision, task_id
 
     def _dispatch_scene_summary(self, context, request, persisted, message_id):
@@ -295,13 +320,9 @@ class NativeFastWriteExecutor:
         previous = context.previous_shifted_message_id
         if persisted != "SHIFTED" or not previous or self._scene_dispatcher is None:
             return None
-        try:
-            claimed = self._scene_store.claim_summary(
-                end_user_id=request.end_user_id, scene_start_message_id=previous
-            )
-        except Exception as exc:
-            logger.warning("scene summary claim failed: %s", exc)
-            return None
+        claimed = self._scene_store.claim_summary(
+            end_user_id=request.end_user_id, scene_start_message_id=previous
+        )
         if not claimed:
             return None
         try:
@@ -311,16 +332,18 @@ class NativeFastWriteExecutor:
                 scene_start_message_id=previous,
                 close_before_message_id=message_id,
             )
-        except Exception as exc:
-            logger.warning("scene summary dispatch failed, releasing claim: %s", exc)
-            try:
-                self._scene_store.release_summary_claim(
-                    end_user_id=request.end_user_id,
-                    scene_start_message_id=previous,
-                )
-            except Exception as release_exc:
-                logger.warning("scene summary claim release failed: %s", release_exc)
-            return None
+        except Exception:
+            logger.exception(
+                "scene summary dispatch failed, releasing claim: scene_start=%s "
+                "close_before=%s",
+                previous,
+                message_id,
+            )
+            self._scene_store.release_summary_claim(
+                end_user_id=request.end_user_id,
+                scene_start_message_id=previous,
+            )
+            raise
 
 
 __all__ = ["NativeFastWriteExecutor"]

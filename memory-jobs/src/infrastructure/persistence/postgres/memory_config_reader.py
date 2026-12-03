@@ -19,8 +19,16 @@ from collections.abc import Callable
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from src.application.ports.write.memory_config import MemoryConfigSettings
-from src.models import MemoryConfigRow, Workspace, WorkspaceDefaultModelPreset
+from src.application.ports.write.memory_config import (
+    MemoryConfigRejected,
+    MemoryConfigSettings,
+)
+from src.models import (
+    MemoryConfigRow,
+    ModelConfig,
+    Workspace,
+    WorkspaceDefaultModelPreset,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +132,50 @@ class PostgresMemoryConfigReader:
             )
             return None
         return str(value) if value is not None else None
+
+    def validate_embedding_model(self, config_id: str, model_id: str) -> None:
+        """API parity: the model must exist for this tenant and be active."""
+
+        try:
+            config_uuid = uuid.UUID(str(config_id))
+            model_uuid = uuid.UUID(str(model_id))
+        except (TypeError, ValueError) as exc:
+            raise MemoryConfigRejected("invalid embedding model id") from exc
+        try:
+            with self._session_factory() as session:
+                tenant = session.execute(
+                    sa.select(Workspace.tenant_id)
+                    .join(MemoryConfigRow, MemoryConfigRow.workspace_id == Workspace.id)
+                    .where(MemoryConfigRow.config_id == config_uuid)
+                    .limit(1)
+                ).scalar_one_or_none()
+                if tenant is None:
+                    raise MemoryConfigRejected(
+                        f"workspace tenant not found for config {config_uuid}"
+                    )
+                row = session.execute(
+                    sa.select(ModelConfig.id, ModelConfig.is_active)
+                    .where(
+                        ModelConfig.id == model_uuid,
+                        sa.or_(
+                            ModelConfig.tenant_id == tenant,
+                            ModelConfig.is_public.is_(True),
+                        ),
+                    )
+                    .limit(1)
+                ).first()
+        except MemoryConfigRejected:
+            raise
+        except Exception as exc:  # noqa: BLE001 - API fails the task on read errors
+            raise MemoryConfigRejected(
+                f"embedding model validation failed: {type(exc).__name__}"
+            ) from None
+        if row is None:
+            raise MemoryConfigRejected(
+                f"embedding model {model_uuid} is not available for this workspace"
+            )
+        if not row.is_active:
+            raise MemoryConfigRejected(f"embedding model {model_uuid} is inactive")
 
     def settings(self, config_id: str) -> MemoryConfigSettings:
         try:
