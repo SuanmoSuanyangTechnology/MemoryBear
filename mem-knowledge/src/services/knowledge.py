@@ -22,7 +22,7 @@ from ..api.schemas.knowledge import (
 from ..errors import KnowledgeError, public_text
 from ..errors.model_errors import MODEL_FIELD_ROLES, ModelFailure, model_error
 from ..models.owned import Knowledge, KnowledgeType, PermissionType
-from ..models.references import ModelBase, ModelConfig, ModelProvider, ModelType, User
+from ..models.references import ModelBase, ModelConfig, ModelProvider, User
 from ..parser_configuration import KnowledgeConfiguration, to_legacy, to_runtime
 from ..parser_configuration.api import patch_configuration
 from ..parser_configuration.conversion import get_path
@@ -42,7 +42,10 @@ from ..repositories.reference import ReferenceRepository
 from ..repositories.wiki.deliveries import clear_deliveries_for_knowledge
 from ..utils.datetime_utils import to_timestamp_ms, utcnow_naive
 from .folder_hierarchy import validate_knowledge_hierarchy
-from .knowledge_model_validation import validate_requested_knowledge_models
+from .knowledge_model_validation import (
+    matches_knowledge_model_field,
+    validate_requested_knowledge_models,
+)
 from .legacy_projection import project_knowledge
 from .write_validation import validate_write_fields
 
@@ -126,22 +129,9 @@ def _workspace_media_model_is_compatible(
         capabilities=model.capability or (),
         is_omni=bool(model.is_omni),
     )
-    model_type = _enum_value(profile.type)
-    input_modalities = {str(modality.value) for modality in profile.input_modalities}
-    if field_name == "image2text_id":
-        return model_type == _enum_value(ModelType.LLM) and "image" in input_modalities
-    if field_name == "audio2text_id":
-        return (
-            provider == ModelProvider.DASHSCOPE.value
-            and model_type == _enum_value(ModelType.ASR)
-        )
-    if field_name == "video2text_id":
-        return (
-            provider == ModelProvider.DASHSCOPE.value
-            and model_type == _enum_value(ModelType.LLM)
-            and "video" in input_modalities
-        )
-    return False
+    return field_name in _WORKSPACE_MEDIA_MODEL_FIELDS and matches_knowledge_model_field(
+        field_name, profile, provider,
+    )
 
 
 async def _inherit_workspace_media_models(
