@@ -1062,6 +1062,7 @@ class MemoryWriteService:
                 BizCode.PERMISSION_DENIED,
                 _MSG_WORKSPACE_MISMATCH,
                 detail="workspace mismatch",
+                status_code=403,
             )
         return str(target["id"])
 
