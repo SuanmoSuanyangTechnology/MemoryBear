@@ -383,6 +383,7 @@ async def run_dedup(
             report_append=False,
             dedup_config=pipeline_config.deduplication,
             llm_client=llm_client,
+            write_report=not is_pilot_run,
         )
 
         # Parse raw details into structured records

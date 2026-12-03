@@ -26,8 +26,6 @@ if TYPE_CHECKING:
     from src.runtime import ProfileRuntime
 
 import asyncio
-import json
-import os
 import time
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -985,8 +983,6 @@ class MemoryStorageService:
             ValueError: 当配置无效或参数缺失时
             RuntimeError: 当管线执行失败时
         """
-        from src.bootstrap import get_settings
-
         try:
             # 发出初始进度事件
             yield format_sse_message("starting", {
@@ -1046,7 +1042,7 @@ class MemoryStorageService:
                     logger.info(
                         f"[PILOT_RUN_STREAM] Calling run_pilot_extraction with messages count: {len(messages)}"
                     )
-                    await self._run_pilot_extraction(
+                    extracted_result = await self._run_pilot_extraction(
                         memory_config=memory_config,
                         messages=messages,
                         llm_client=llm_client,
@@ -1058,8 +1054,8 @@ class MemoryStorageService:
                     )
                     logger.info("[PILOT_RUN_STREAM] pipeline_main completed")
 
-                    # 标记管线完成
-                    await progress_queue.put(("__PIPELINE_COMPLETE__", "", None))
+                    # 标记管线完成并随队传回内存结果
+                    await progress_queue.put(("__PIPELINE_COMPLETE__", "", extracted_result))
                 except Exception as e:
                     # 将异常放入队列
                     await progress_queue.put(("__PIPELINE_ERROR__", str(e), None))
@@ -1068,6 +1064,7 @@ class MemoryStorageService:
             pipeline_task = asyncio.create_task(run_pipeline())
 
             # 步骤 4: 从队列中读取进度事件并发出
+            extracted_result: dict[str, Any] = {}
             while True:
                 try:
                     # 等待进度事件，设置超时以检测客户端断开
@@ -1078,6 +1075,7 @@ class MemoryStorageService:
 
                     # 检查特殊标记
                     if stage == "__PIPELINE_COMPLETE__":
+                        extracted_result = data or {}
                         break
                     elif stage == "__PIPELINE_ERROR__":
                         raise RuntimeError(message)
@@ -1101,11 +1099,6 @@ class MemoryStorageService:
 
             await pipeline_task
 
-            result_path = Path(get_settings().get_memory_output_path("extracted_result.json"))
-            if not result_path.is_file():
-                raise FileNotFoundError(f"试运行完成，但未找到提取结果文件: {result_path}")
-            with result_path.open("r", encoding="utf-8") as result_file:
-                extracted_result = json.load(result_file)
             result_data = {
                 "config_id": cid,
                 "time_log": None,
@@ -2068,14 +2061,14 @@ class MemoryStorageService:
         model_views=None,
         actor_id: UUID,
         actor_kind: str,
-    ) -> None:
+    ) -> dict[str, Any]:
         """执行试运行模式的知识提取流水线（v0.3.13 QA 消息格式）。
 
         流程：
         1. 文件 URL 解析 + 感知记忆内存快照（persist=False）
         2. 构建 DialogData → 语义剪枝 → 语义分块
         3. 调用 PilotWritePipeline 执行萃取链路
-        4. 将萃取结果写入输出文件，并注入 perceptual 字段 / 移除 disambiguation
+        4. 在内存中直接组装并返回最终结果（含 perceptual 字段），不读写磁盘文件
 
         Args:
             memory_config: 从数据库加载的内存配置对象
@@ -2088,7 +2081,7 @@ class MemoryStorageService:
         from src.common.observability.logging import get_logger
         from src.schemas.message_models import ConversationContext, ConversationMessage, DialogData
         from src.storage_services.extraction_engine.pipeline_help import (
-            _write_extracted_result_summary, export_test_input_doc,
+            build_extracted_result_summary,
         )
 
         timing_logger = get_logger("memory.timing")
@@ -2200,25 +2193,17 @@ class MemoryStorageService:
 
             timing_logger.info("✓ %s: %.2fs", "Extraction Pipeline", time.time() - step_start)
 
-            # ── 步骤 4: 输出结果文件 ──────────────────────────────────────────
+            # ── 步骤 4: 内存组装最终结果（不读写磁盘） ─────────────────────────
             await emit("generating_results", "正在生成结果...", None)
 
             graph = pilot_result.graph
-            get_settings().ensure_memory_output_dir()
-            export_test_input_doc(
-                entity_nodes=graph.entity_nodes,
-                statement_entity_edges=graph.stmt_entity_edges,
-                entity_entity_edges=graph.entity_entity_edges,
-            )
-            _save_triplets_from_dialogs(
-                dialog_data_list=pilot_result.dialog_data_list,
-                output_path=get_settings().get_memory_output_path("extracted_triplets.txt"),
-            )
-            _write_extracted_result_summary(
+            extracted_result = build_extracted_result_summary(
                 chunk_nodes=graph.chunk_nodes,
-                pipeline_output_dir=get_settings().get_memory_output_path(),
+                entity_nodes=graph.entity_nodes,
+                dialog_data_list=pilot_result.dialog_data_list,
+                dedup_details=pilot_result.dedup.dedup_details,
+                perceptual_summary=_build_perceptual_summary(perceptual_snapshots),
             )
-            _patch_extracted_result_json(_build_perceptual_summary(perceptual_snapshots))
 
             logger.info("Pilot run completed: stop after layer-1 dedup (no Neo4j write)")
 
@@ -2230,6 +2215,7 @@ class MemoryStorageService:
         timing_logger.info("✓ %s: %.2fs", "TOTAL PILOT RUN TIME", total_time)
         logger.info(f"=== Pilot Run Completed: {utcnow_naive().strftime('%Y-%m-%d %H:%M:%S')} ===")
         logger.info(f"Pilot run complete. Total time: {total_time:.2f}s")
+        return extracted_result
 
     def _convert_emotion_types(self, obj: Any) -> Any:
         """
@@ -2451,42 +2437,6 @@ async def _noop_progress(stage: str, message: str, data: Optional[dict] = None) 
     """空回调，用于 progress_callback 为 None 时的兜底。"""
 
 
-def _save_triplets_from_dialogs(dialog_data_list: list[DialogData], output_path: str) -> None:
-    """Write triplet/entity text report compatible with pipeline_help parsers."""
-    all_triplets: list = []
-    all_entities: list = []
-
-    for dialog in dialog_data_list:
-        for chunk in getattr(dialog, "chunks", []) or []:
-            for statement in getattr(chunk, "statements", []) or []:
-                triplet_info = getattr(statement, "triplet_extraction_info", None)
-                if not triplet_info:
-                    continue
-                all_triplets.extend(getattr(triplet_info, "triplets", []) or [])
-                all_entities.extend(getattr(triplet_info, "entities", []) or [])
-
-    with open(output_path, "w", encoding="utf-8") as f:
-        f.write(f"=== EXTRACTED TRIPLETS ({len(all_triplets)} total) ===\n\n")
-        for i, triplet in enumerate(all_triplets, 1):
-            f.write(f"Triplet {i}:\n")
-            f.write(f"  Subject: {triplet.subject_name} (ID: {triplet.subject_id})\n")
-            f.write(f"  Predicate: {triplet.predicate}\n")
-            f.write(f"  Object: {triplet.object_name} (ID: {triplet.object_id})\n")
-            value = getattr(triplet, "value", None)
-            if value:
-                f.write(f"  Value: {value}\n")
-            f.write("\n")
-
-        f.write(f"\n=== EXTRACTED ENTITIES ({len(all_entities)} total) ===\n\n")
-        for i, entity in enumerate(all_entities, 1):
-            f.write(f"Entity {i}:\n")
-            f.write(f"  ID: {entity.entity_idx}\n")
-            f.write(f"  Name: {entity.name}\n")
-            f.write(f"  Type: {entity.type}\n")
-            f.write(f"  Description: {entity.description}\n")
-            f.write("\n")
-
-
 def _collect_perceptual_nodes_data(snapshots: list[PerceptualEntry]) -> list[dict]:
     """构造 perceptual_result 事件 data.perceptual_nodes。无快照时返回 []。"""
     result: list[dict] = []
@@ -2515,23 +2465,6 @@ def _build_perceptual_summary(snapshots: list[PerceptualEntry]) -> dict:
         ],
         "samples": _collect_perceptual_nodes_data(snapshots),
     }
-
-
-def _patch_extracted_result_json(perceptual_summary: dict) -> None:
-    """注入 perceptual 字段并移除 disambiguation 字段"""
-    result_path = get_settings().get_memory_output_path("extracted_result.json")
-    if not os.path.isfile(result_path):
-        logger.warning(f"[PILOT_RUN] extracted_result.json 不存在，跳过 patch: {result_path}")
-        return
-    try:
-        with open(result_path, "r", encoding="utf-8") as rf:
-            data = json.load(rf)
-        data["perceptual"] = perceptual_summary
-        data.pop("disambiguation", None)
-        with open(result_path, "w", encoding="utf-8") as wf:
-            json.dump(data, wf, ensure_ascii=False, indent=2)
-    except Exception as e:
-        logger.error(f"[PILOT_RUN] patch extracted_result.json 失败: {e}", exc_info=True)
 
 
 async def _run_pruning(
