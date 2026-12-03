@@ -8719,12 +8719,6 @@
             "constraints": [],
             "default": null,
             "fields": {
-              "end_user_id": {
-                "annotation": "uuid.UUID",
-                "constraints": [],
-                "default": null,
-                "required": true
-              },
               "is_privacy_mode": {
                 "annotation": "bool",
                 "constraints": [],
@@ -8782,12 +8776,6 @@
             "constraints": [],
             "default": null,
             "fields": {
-              "end_user_id": {
-                "annotation": "uuid.UUID",
-                "constraints": [],
-                "default": null,
-                "required": true
-              },
               "is_privacy_mode": {
                 "annotation": "bool",
                 "constraints": [],

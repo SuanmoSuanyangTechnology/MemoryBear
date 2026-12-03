@@ -11,7 +11,6 @@ The callback shapes mirror what the application service sends:
 from __future__ import annotations
 
 from typing import Any
-from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
@@ -43,7 +42,6 @@ class PrivacyModeBody(BaseModel):
 
 
 class PrivacyModeData(BaseModel):
-    end_user_id: UUID
     is_privacy_mode: bool
 
 

@@ -23,6 +23,7 @@ class EndUserPrivacyReadRepository:
         statement = select(EndUser.is_privacy_mode).where(
             EndUser.id == end_user_id,
             *active_users_in_workspace(workspace_id),
+            EndUser.identity_status.in_(("temporary", "confirmed")),
             active_workspace_exists(workspace_id, Workspace.tenant_id == tenant_id),
         )
         async with self.postgres.session() as session:

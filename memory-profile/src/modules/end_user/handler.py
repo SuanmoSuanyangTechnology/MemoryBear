@@ -11,7 +11,7 @@ import logging
 from typing import Any
 from uuid import UUID
 
-from src.common.errors import BizCode, ProfileError
+from src.common.errors import BizCode
 from src.common.responses import ApiResponse, failure, success
 from src.middleware.auth import SOURCE_EXTERNAL, MemoryPrincipal
 from src.modules.end_user.schemas import DomainInfoBody, InfoUpdateBody, PrivacyModeData
@@ -122,7 +122,7 @@ class EndUserHandler:
         self, context: MemoryPrincipal, end_user_id: UUID, is_privacy_mode: bool
     ) -> ApiResponse[PrivacyModeData]:
         if context.source != SOURCE_EXTERNAL or context.actor_kind != "apikey":
-            raise ProfileError(BizCode.FORBIDDEN, "该接口仅支持 API Key 调用", status_code=403)
+            return failure(BizCode.FORBIDDEN, "该接口仅支持 API Key 调用")
 
         stored_mode = await EndUserPrivacyRepository(self.runtime.postgres).set_privacy_mode(
             tenant_id=context.tenant_id,
@@ -131,17 +131,17 @@ class EndUserHandler:
             is_privacy_mode=is_privacy_mode,
         )
         if stored_mode is None:
-            raise ProfileError(BizCode.USER_NOT_FOUND, "终端用户不存在或不可访问", status_code=404)
+            return failure(BizCode.USER_NOT_FOUND, "终端用户不存在或不可访问")
 
         return ApiResponse[PrivacyModeData](
-            data=PrivacyModeData(end_user_id=end_user_id, is_privacy_mode=stored_mode)
+            data=PrivacyModeData(is_privacy_mode=stored_mode)
         )
 
     async def get_privacy_mode(
         self, context: MemoryPrincipal, end_user_id: UUID
     ) -> ApiResponse[PrivacyModeData]:
         if context.source != SOURCE_EXTERNAL or context.actor_kind != "apikey":
-            raise ProfileError(BizCode.FORBIDDEN, "该接口仅支持 API Key 调用", status_code=403)
+            return failure(BizCode.FORBIDDEN, "该接口仅支持 API Key 调用")
 
         stored_mode = await EndUserPrivacyReadRepository(self.runtime.postgres).get_privacy_mode(
             tenant_id=context.tenant_id,
@@ -149,10 +149,10 @@ class EndUserHandler:
             end_user_id=end_user_id,
         )
         if stored_mode is None:
-            raise ProfileError(BizCode.USER_NOT_FOUND, "终端用户不存在或不可访问", status_code=404)
+            return failure(BizCode.USER_NOT_FOUND, "终端用户不存在或不可访问")
 
         return ApiResponse[PrivacyModeData](
-            data=PrivacyModeData(end_user_id=end_user_id, is_privacy_mode=stored_mode)
+            data=PrivacyModeData(is_privacy_mode=stored_mode)
         )
 
     # ── wiring ───────────────────────────────────────────────────
