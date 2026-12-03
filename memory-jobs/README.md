@@ -130,21 +130,22 @@ uv run python -m src.healthcheck
 
 ## 队列
 
-`memory_jobs_tasks` 是本服务唯一的队列：所有任务都路由到这里，只有 memory-jobs
-worker 消费它，因此 API 的 worker 不会收到自己没注册的 task 名。memory-profile
-的投递端也指向这个队列。
+`memory_jobs_tasks` 承载普通计算任务，场景社区的增量计算仍使用该队列。
+场景社区扫描 `memory_jobs.scene_community.scan_pending` 使用 `memory_sweep_tasks`，
+由独立的 memory-jobs worker 消费并派发增量计算任务。
 
 任务名、队列名与 `task name -> queue` 表不在这里硬编码，而是来自共享契约
 `task-bridge-sdk[mem-router]` 的 `task_bridge.mem_router`（`TaskName` /
 `QueueName` / `TASK_ROUTES`）：memory-jobs 用它注册任务和渲染 `task_routes`，
 memory-profile 用同一份表投递，改一边不改另一边会在测试里直接失败。
 
-下表其余队列名与 `api/app/celery_app.py` 保持一致，仅作为 API 的队列名镜像保留
+下表 API 队列名与 `api/app/celery_app.py` 保持一致，仅作为队列名镜像保留
 （仅在本文记录），本服务不再向它们投递：
 
 | 队列 | 用途 | 建议池 |
 |------|------|--------|
-| `memory_jobs_tasks` | **本服务全部任务**（生成 / 工作空间派发 / 周期扫描） | threads |
+| `memory_jobs_tasks` | 普通计算任务（生成 / 工作空间派发 / 场景社区增量计算） | threads |
+| `memory_sweep_tasks` | 场景社区待处理扫描与派发 | threads（低并发） |
 | `memory_tasks` | 常规记忆读写（IO 密集） | threads |
 | `memory_fast_tasks` | 快速写入，独立避免阻塞 | threads |
 | `memory_heavy_tasks` | 生成类（LLM 等待）/ 重任务 | threads（等待）或 prefork（CPU 密集） |
@@ -158,6 +159,14 @@ memory-profile 用同一份表投递，改一边不改另一边会在测试里�
 同一镜像可启动多个 Deployment，每个只消费一个队列（见 `deploy/k8s/worker.yaml` 的
 `args`）。默认队列由 `JOBS_TASK_DEFAULT_QUEUE` 控制，默认值取自共享契约里的
 `QueueName.MEMORY_JOBS`。
+
+场景社区扫描需要部署消费 `memory_sweep_tasks` 的 worker，例如：
+
+```bash
+uv run celery -A src.entry:celery_app worker \
+  --loglevel=INFO --pool=threads --concurrency=4 \
+  --queues=memory_sweep_tasks --hostname=memory-sweep@%h
+```
 
 ## 任务优先级
 

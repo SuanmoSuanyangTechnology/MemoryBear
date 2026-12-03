@@ -40,6 +40,7 @@ settings = get_settings()
 setup_logging(settings)
 logger = get_logger(__name__)
 
+
 def _broker_transport_options(settings: JobsSettings) -> dict[str, object]:
     """Transport options the configured broker actually understands.
 
@@ -102,6 +103,10 @@ celery_app.conf.update(
         ),
         Queue(
             QueueName.MEMORY_ADMISSION.value,
+            queue_arguments={"x-max-priority": settings.task_queue_max_priority},
+        ),
+        Queue(
+            QueueName.MEMORY_SWEEP.value,
             queue_arguments={"x-max-priority": settings.task_queue_max_priority},
         ),
         Queue(

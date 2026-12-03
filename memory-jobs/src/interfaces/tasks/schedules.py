@@ -94,6 +94,7 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
                 minute=settings.scene_community_scan_minute_utc,
             ),
             enabled=settings.scene_community_scan_enabled,
+            queue=QueueName.MEMORY_SWEEP.value,
             priority=TaskPriority.BACKGROUND,
         ),
         PeriodicTask(
@@ -156,8 +157,4 @@ def build_beat_schedule(settings: JobsSettings | None = None) -> dict[str, dict[
     """Render the enabled declarations into ``celery_app.conf.beat_schedule``."""
 
     settings = settings or get_settings()
-    return {
-        entry.key: entry.celery_entry()
-        for entry in periodic_tasks(settings)
-        if entry.enabled
-    }
+    return {entry.key: entry.celery_entry() for entry in periodic_tasks(settings) if entry.enabled}

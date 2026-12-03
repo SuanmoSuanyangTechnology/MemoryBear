@@ -21,7 +21,6 @@ it is not part of any shape below.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import asdict
 from typing import Any
 
 from src.application.dto import (
@@ -42,6 +41,22 @@ from src.application.rag_profile.dto import RAGProfileResult
 from src.application.scene_community.dto import SceneCommunityResult, SceneCommunityScanReport
 from src.application.working_memory.dto import ConversationDetailResult
 from src.extensions import extension_serializers, load_extensions
+
+
+def _rag_profile(result: RAGProfileResult) -> dict[str, Any]:
+    return {"data": result.data}
+
+
+def _emotion_suggestions(result: EmotionSuggestionsResult) -> dict[str, Any]:
+    return {"data": result.data}
+
+
+def _forgetting(result: ForgettingResult) -> dict[str, Any]:
+    return {"data": result.data}
+
+
+def _conversation_detail(result: ConversationDetailResult) -> dict[str, Any]:
+    return {"data": result.data}
 
 
 def _health(report: HealthReport) -> dict[str, Any]:
@@ -167,11 +182,26 @@ def _outbox_cleanup(report: CleanupReport) -> dict[str, Any]:
     }
 
 
+def _scene_community(result: SceneCommunityResult) -> dict[str, Any]:
+    return dict(result.data)
+
+
+def _scene_community_scan(report: SceneCommunityScanReport) -> dict[str, Any]:
+    return {
+        "pages": report.pages,
+        "candidates": report.candidates,
+        "skipped": report.skipped,
+        "dispatched": report.dispatched,
+        "dispatch_failed": report.dispatch_failed,
+        "skipped_due_to_lock": report.skipped_due_to_lock,
+    }
+
+
 _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
-    RAGProfileResult: lambda result: {"data": result.data},
-    EmotionSuggestionsResult: lambda result: {"data": result.data},
-    ForgettingResult: lambda result: {"data": result.data},
-    ConversationDetailResult: lambda result: {"data": result.data},
+    RAGProfileResult: _rag_profile,
+    EmotionSuggestionsResult: _emotion_suggestions,
+    ForgettingResult: _forgetting,
+    ConversationDetailResult: _conversation_detail,
     HealthReport: _health,
     ScanReport: _scan,
     FanOutReport: _fan_out,
@@ -184,8 +214,8 @@ _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
     RecoverReport: _admission_recover,
     ProjectionReport: _outbox_projection,
     CleanupReport: _outbox_cleanup,
-    SceneCommunityResult: lambda result: dict(result.data),
-    SceneCommunityScanReport: asdict,
+    SceneCommunityResult: _scene_community,
+    SceneCommunityScanReport: _scene_community_scan,
     **extension_serializers(load_extensions()),
 }
 

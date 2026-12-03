@@ -113,7 +113,7 @@ class EnterpriseTaskName(StrEnum):
 class QueueName(StrEnum):
     """Broker queues owned by memory-jobs."""
 
-#: memory-jobs ordinary queue (migration do has its own queue):
+    #: memory-jobs ordinary queue (migration do has its own queue):
     #: so no other service's worker ever receives a task name it does not know.
     MEMORY_JOBS = "memory_jobs_tasks"
     METADATA_MIGRATION = "metadata_migration_tasks"
@@ -127,6 +127,9 @@ class QueueName(StrEnum):
     #: Dispatch-admission queue. Its units only wake a unit or finish an
     #: attempt, so they must not queue behind the work they are admitting.
     MEMORY_ADMISSION = "memory_admission_tasks"
+    #: Lightweight sweeps enumerate pending state and dispatch work separately
+    #: from model-bound memory tasks.
+    MEMORY_SWEEP = "memory_sweep_tasks"
 
 
 #: Highest priority number the queues are declared with (AMQP
@@ -181,11 +184,21 @@ _PROJECTION_TASKS = frozenset(
 )
 
 
+#: Dispatch-only sweeps that run on their own queue, apart from the work queue.
+_SWEEP_TASKS = frozenset(
+    {
+        TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
+    }
+)
+
+
 def _queue_for(task: TaskName) -> str:
     if task.value in _ADMISSION_TASKS:
         return QueueName.MEMORY_ADMISSION.value
     if task.value in _PROJECTION_TASKS:
         return QueueName.MEMORY_PROJECTION.value
+    if task.value in _SWEEP_TASKS:
+        return QueueName.MEMORY_SWEEP.value
     return QueueName.MEMORY_JOBS.value
 
 
@@ -207,8 +220,3 @@ __all__ = [
     "TaskName",
     "TaskPriority",
 ]
-
-
-
-
-
