@@ -52,6 +52,7 @@ def _serialize_option(model: ModelConfig) -> dict[str, Any]:
     return {
         "id": str(model.id),
         "name": model.name,
+        "display_name": getattr(model, "display_name", None),
         "provider": getattr(model.provider, "value", model.provider),
         "type": getattr(model.type, "value", model.type),
         # 契约 v2 三列承载能力，旧 capability 键已从载荷下线
