@@ -70,7 +70,7 @@ class DashboardService:
         keyword: str | None,
         label: str | None,
         workspace_id: UUID | None,
-        include_privacy_mode: bool = False,
+        include_privacy_mode: bool = True,
     ):
         if workspace_id is not None and workspace_id != context.workspace_id:
             raise ProfileError(BizCode.WORKSPACE_ACCESS_DENIED, "工作空间不可访问")
