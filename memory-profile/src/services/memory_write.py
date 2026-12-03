@@ -1038,6 +1038,12 @@ class MemoryWriteService:
         id that resolves nowhere is a caller error there (the validation helper
         raises), so it raises here too; an *absent* id is legal for the agent
         callback and stays ``None``.
+
+        ``write_target`` deliberately ignores the workspace boundary (it is the
+        host's own id lookup), so the boundary is applied here on the resolved
+        row — exactly like ``write_api`` and the host's ``write_server_async``.
+        Without it, a callback carrying another workspace's end-user id would
+        write memory into that end user.
         """
 
         end_user_id = str(raw_end_user_id or "")
@@ -1050,6 +1056,13 @@ class MemoryWriteService:
         if target is None:
             raise ProfileError(
                 BizCode.USER_NOT_FOUND, _MSG_END_USER_NOT_FOUND, detail="end_user not found"
+            )
+        if str(target["workspace_id"]) != str(workspace_id):
+            raise ProfileError(
+                BizCode.PERMISSION_DENIED,
+                _MSG_WORKSPACE_MISMATCH,
+                detail="workspace mismatch",
+                status_code=403,
             )
         return str(target["id"])
 
