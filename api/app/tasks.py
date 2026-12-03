@@ -2887,11 +2887,14 @@ def process_rag_memory(
             write_lock = None
 
         async def _run():
+            from app.core.embedding_text_limits import truncate_for_embedding
             from app.core.memory.storage.enums import MemoryNodeType
             from app.core.memory.storage.provider.elasticsearch.client import ElasticClient
 
-            # 3. 向量化（本任务唯一一次模型调用）
-            vector = await embedder.aembed_query(content)
+            # 3. 向量化（本任务唯一一次模型调用）；与存量重算同一口径，
+            #    超长正文先截断到上限再向量化（RAG_MEMORY 写入走 query 接口，
+            #    向量化壳只截断 documents，因此这里显式截断）。
+            vector = await embedder.aembed_query(truncate_for_embedding(content))
 
             # 4. 独立 ES 索引覆盖写（id 即 ES _id）
             client = await ElasticClient.create()

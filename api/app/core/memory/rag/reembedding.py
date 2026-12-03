@@ -30,6 +30,10 @@ from app.core.memory.storage.provider.elasticsearch.index.definitions import (
     get_embedding_field_name,
     is_supported_embedding_dimension,
 )
+from app.core.embedding_text_limits import (
+    EMBEDDING_MAX_TEXT_CHARS,
+    truncate_for_embedding,
+)
 from app.core.memory.storage_services.reembedding_engine import job_state
 from app.core.memory.storage_services.reembedding_engine.rebuilder import (
     EndUserRebuildResult,
@@ -149,6 +153,7 @@ async def update_rag_embeddings(
 def _pending_pairs(nodes: list[dict]) -> list[tuple[str, str]]:
     pairs: list[tuple[str, str]] = []
     skipped: list[str] = []
+    truncated = 0
     for node in nodes:
         node_id = node.get("id")
         text = node.get(_TEXT_FIELD)
@@ -158,13 +163,21 @@ def _pending_pairs(nodes: list[dict]) -> list[tuple[str, str]]:
             # 静默判成重建完成
             skipped.append(str(node_id) if node_id is not None else "<no-id>")
             continue
-        pairs.append((str(node_id), text))
+        if len(text) > EMBEDDING_MAX_TEXT_CHARS:
+            truncated += 1
+        pairs.append((str(node_id), truncate_for_embedding(text)))
     if skipped:
         logger.warning(
             "rag re-embed skipped %d unusable node(s) (missing id/content), "
             "sample=%s",
             len(skipped),
             skipped[:5],
+        )
+    if truncated:
+        logger.warning(
+            "rag re-embed truncated %d text(s) to %d chars",
+            truncated,
+            EMBEDDING_MAX_TEXT_CHARS,
         )
     return pairs
 
