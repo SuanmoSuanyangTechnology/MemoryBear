@@ -8,6 +8,7 @@ can move between modules without touching callers.
 from __future__ import annotations
 
 from src.models.end_user_model import EndUser, EndUserMerge
+from src.models.memory_display_record_model import MemoryDisplayRecord
 from src.models.memory_generation_model import (
     EndUserInfo,
     MemoryConfigRow,
@@ -21,6 +22,7 @@ __all__ = [
     "EndUserInfo",
     "EndUserMerge",
     "MemoryConfigRow",
+    "MemoryDisplayRecord",
     "ModelConfig",
     "Workspace",
     "WorkspaceDefaultModelPreset",

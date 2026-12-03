@@ -14,28 +14,15 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
-import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from src.models import MemoryDisplayRecord
 
 logger = logging.getLogger(__name__)
 
 SNAPSHOT_CYPHER = (
     "MATCH (d:Dialogue {id: $id, end_user_id: $end_user_id}) "
     "RETURN d.write_mode AS write_mode, d.content AS content, d.created_at AS created_at"
-)
-
-DISPLAY_RECORDS = sa.table(
-    "memory_display_records",
-    sa.column("id", sa.Uuid),
-    sa.column("end_user_id", sa.Uuid),
-    sa.column("workspace_id", sa.Uuid),
-    sa.column("operation_id", sa.Uuid),
-    sa.column("operation", sa.String),
-    sa.column("memory_id", sa.String),
-    sa.column("memory_type", sa.String),
-    sa.column("name", sa.String),
-    sa.column("content", sa.Text),
-    sa.column("occurred_at", sa.DateTime),
 )
 
 #: Same retry budget as the API's ``save_fast_dialogue``.
@@ -52,7 +39,7 @@ def _insert_statement(row: Mapping[str, Any]):
     """
 
     return (
-        pg_insert(DISPLAY_RECORDS)
+        pg_insert(MemoryDisplayRecord)
         .values(**row)
         .on_conflict_do_nothing(
             index_elements=["end_user_id", "operation_id", "operation", "memory_id"]
@@ -158,7 +145,6 @@ class PostgresFastDialogueActivityProjector:
 
 
 __all__ = [
-    "DISPLAY_RECORDS",
     "PostgresFastDialogueActivityProjector",
     "SNAPSHOT_CYPHER",
 ]
