@@ -7295,7 +7295,7 @@
         "query:include_privacy_mode": {
           "annotation": "bool",
           "constraints": [],
-          "default": false,
+          "default": true,
           "in": "query",
           "required": false
         }

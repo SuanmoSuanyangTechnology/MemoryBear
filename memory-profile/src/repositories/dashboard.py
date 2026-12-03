@@ -32,9 +32,11 @@ class DashboardRepository:
         keyword: str | None,
         label: str | None,
         rag_counts: dict[str, int] | None,
-        include_privacy_mode: bool = False,
+        include_privacy_mode: bool = True,
     ) -> tuple[list[dict[str, Any]], int]:
         filters = list(active_users_in_workspace(workspace_id))
+        if not include_privacy_mode:
+            filters.append(EndUser.is_privacy_mode.is_(False))
         if rag_counts is None:
             filters.append(EndUser.memory_count > 0)
         else:
