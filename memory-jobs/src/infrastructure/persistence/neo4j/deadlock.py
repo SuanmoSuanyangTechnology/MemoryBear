@@ -8,7 +8,8 @@ from __future__ import annotations
 
 #: The API retries a deadlocked write three times with a linear backoff.
 MAX_COMMIT_ATTEMPTS = 3
-DEADLOCK_BACKOFF_SECONDS = 1.0
+#: API parity: ``fast_write_pipeline._persist`` sleeps ``0.1 * (attempt + 1)``.
+DEADLOCK_BACKOFF_SECONDS = 0.1
 
 
 def is_deadlock(error: BaseException) -> bool:
