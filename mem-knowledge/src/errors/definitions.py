@@ -195,6 +195,16 @@ _DEFINITIONS = {
     "KB_CHUNK_BATCH_LIMIT": ErrorDefinition(
         400, False, 9251, "business", {"max_count": int}, "INVALID_ARGUMENT"
     ),
+    "KB_CHUNK_TOKEN_LIMIT": ErrorDefinition(
+        400, False, 9255, "business", {"actual_tokens": int, "max_tokens": int}, "INVALID_ARGUMENT"
+    ),
+    "KB_BATCH_CHUNK_TOKEN_LIMIT": ErrorDefinition(
+        400, False, 9256, "business",
+        {"item_number": int, "actual_tokens": int, "max_tokens": int}, "INVALID_ARGUMENT"
+    ),
+    "KB_CHUNK_MODEL_INPUT_RANGE": ErrorDefinition(
+        400, False, 9257, "business", {"min_tokens": int, "max_tokens": int}, "INVALID_ARGUMENT"
+    ),
     "KB_CHUNK_NOT_FOUND": ErrorDefinition(400, False, 4000, "business", {}, "NOT_FOUND"),
     "KB_DOCUMENT_CHUNK_MODE_CHANGE_FORBIDDEN": ErrorDefinition(
         400, False, 9404, "business", {}, "FAILED_PRECONDITION"

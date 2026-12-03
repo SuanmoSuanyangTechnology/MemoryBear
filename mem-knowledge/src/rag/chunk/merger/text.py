@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 
+from ..delimiters import split_by_delimiters
 from ..token_utils import get_encoder, num_tokens_from_string
 
 DEFAULT_TEXT_SEPARATORS = ["\n\n", "\n", "。", "；", " ", ""]
@@ -91,16 +92,7 @@ class TextMerger:
         return []
 
     def _split_by_custom_delimiter(self, text: str, delimiter: str | None) -> list[str]:
-        if not delimiter:
-            return [text]
-        raw_parts = text.split(delimiter)
-        if delimiter in {"。", "；"}:
-            return [
-                part + (delimiter if index < len(raw_parts) - 1 else "")
-                for index, part in enumerate(raw_parts)
-                if part
-            ]
-        return [part for part in raw_parts if part]
+        return split_by_delimiters(text, delimiter)
 
     def _split_recursive(
         self,

@@ -286,6 +286,18 @@ async def _search_folder_tree(
     return {"folders": roots}
 
 
+async def selection_to_data(_db: AsyncSession, knowledge: Knowledge) -> dict[str, Any]:
+    """Project the fields consumed by knowledge association controls."""
+    return {
+        "id": str(knowledge.id),
+        "name": knowledge.name,
+        "type": knowledge.type,
+        "doc_num": knowledge.doc_num,
+        "status": knowledge.status,
+        "updated_at": to_timestamp_ms(knowledge.updated_at),
+    }
+
+
 async def list_knowledges(db: AsyncSession, principal: Principal, **query) -> dict[str, Any]:
     if query.get("is_shared") and query.get("parent_id") not in (None, principal.workspace_id):
         raise KnowledgeError.from_code(

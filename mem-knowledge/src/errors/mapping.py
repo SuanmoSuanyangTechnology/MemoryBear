@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import lru_cache
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Literal
@@ -288,6 +290,30 @@ def map_text_embedding_error(exc: BaseException) -> KnowledgeError | None:
         return legacy
     public = _classify_model_error(exc, model_role=ModelRole.EMBEDDING)
     return _with_public_error(legacy, public, exc)
+
+
+@contextmanager
+def handle_chunk_embedding_length() -> Iterator[None]:
+    """Only expose length constraints explicitly reported by the embedding provider."""
+    try:
+        yield
+    except ModelInvokeFailedError as exc:
+        if exc.http_status is not None and exc.http_status not in {400, 413, 422}:
+            raise
+        detail = f"{exc.remote_code} {exc.message}".lower()
+        bounds = re.search(
+            r"\brange of input length (?:should|must) be\s*"
+            r"\[\s*([0-9]{1,10})\s*,\s*([0-9]{1,10})\s*\]",
+            detail,
+        )
+        if bounds:
+            minimum, maximum = map(int, bounds.groups())
+            if minimum <= maximum:
+                raise KnowledgeError.from_code(
+                    "KB_CHUNK_MODEL_INPUT_RANGE",
+                    params={"min_tokens": minimum, "max_tokens": maximum},
+                ) from exc
+        raise
 
 
 def map_multimodal_error(
