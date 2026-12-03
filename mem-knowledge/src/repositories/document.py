@@ -101,6 +101,11 @@ async def get_document_by_id_in_workspace_async(
     return result.scalars().first()
 
 
+async def has_documents_by_kb_id_async(db: AsyncSession, kb_id: uuid.UUID) -> bool:
+    documents = select(Document.id).where(Document.kb_id == kb_id)
+    return bool(await db.scalar(select(documents.exists())))
+
+
 async def reset_documents_progress_by_kb_id_async(
     db: AsyncSession,
     kb_id: uuid.UUID,
