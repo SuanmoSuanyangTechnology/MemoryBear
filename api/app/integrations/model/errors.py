@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from uuid import UUID
 
-from app.core.error_codes import BizCode
+from app.core.error_codes import BizCode, code_name, coerce_code
 
 logger = logging.getLogger(__name__)
 
@@ -34,13 +34,14 @@ class ModelInvokeFailedError(ModelServiceClientError):
     """The model service ran the invoke and reported a terminal failure.
 
     ``biz_code`` 由服务侧码面翻译而来（SSE 帧给 ``BizCode`` 名、JSON 信封给数值），
-    语义**透传不重编码**（设计 §2.4）：调用方按既有 ``HTTP_MAPPING`` 决定对外状态。
+    语义**透传不重编码**（设计 §2.4）：已知码取宿主枚举值，未知数值码原样保留；
+    调用方按保留后的码值经既有 ``HTTP_MAPPING`` 决定对外状态。
     """
 
     def __init__(
         self,
         *,
-        biz_code: BizCode,
+        biz_code: BizCode | int,
         message: str,
         user_msg: str | None = None,
         detail: str | None = None,
@@ -59,27 +60,25 @@ class ModelInvokeFailedError(ModelServiceClientError):
         self.channel_id = channel_id
         self.retryable = retryable
         self.http_status = http_status
-        super().__init__(f"Model invoke failed ({biz_code.name}): {self.detail}")
+        super().__init__(f"Model invoke failed ({code_name(biz_code)}): {self.detail}")
 
 
-_BY_NAME = {code.name: code for code in BizCode}
-_BY_VALUE = {int(code): code for code in BizCode}
+def biz_code_from_remote(code: str | int | None) -> BizCode | int:
+    """服务侧码面 → 宿主码：已知值归一为枚举成员，未知数值码原样保留。
 
-
-def biz_code_from_remote(code: str | int | None) -> BizCode:
-    """服务侧码面 → 宿主 ``BizCode``：名字（SSE 帧）与数值（信封）双形态同径。
-
-    两枚举的模型域取值逐项对齐（服务侧 ``src/errors.py`` 是宿主的按位移植），故数值
-    直接互认、名字按名查表；未知码不猜语义——记警告后归 ``INTERNAL_ERROR``。
+    两枚举的模型域取值逐项对齐（服务侧 ``src/errors.py`` 是宿主的按位移植），已知
+    名字与数字串经 ``error_core`` 归一到宿主枚举；未知数值码不得塌缩——按「未知码
+    保真」口径直接透传，未知名字记警告后归 ``UPSTREAM_UNKNOWN``。
     """
 
-    if code is None or isinstance(code, bool):
-        return BizCode.INTERNAL_ERROR
-    if isinstance(code, int):
-        return _BY_VALUE.get(code) or _unknown(code)
-    return _BY_NAME.get(str(code).strip().upper()) or _unknown(code)
-
-
-def _unknown(code: object) -> BizCode:
-    logger.warning("model_service_invoke_unknown_code code=%r", code)
-    return BizCode.INTERNAL_ERROR
+    numeric = coerce_code(code)
+    if numeric is None and isinstance(code, str):
+        # SSE frames carry the service-side enum name in lower case.
+        numeric = coerce_code(code.strip().upper())
+    if numeric is None:
+        logger.warning("model_service_invoke_unknown_code code=%r", code)
+        return int(BizCode.UPSTREAM_UNKNOWN)
+    try:
+        return BizCode(numeric)
+    except ValueError:
+        return numeric

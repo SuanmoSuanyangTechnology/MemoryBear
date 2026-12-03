@@ -22,7 +22,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from ..db import get_async_db_context
-from ..errors import BizCode, BusinessException, as_biz_code
+from ..errors import BizCode, BusinessException, coerce_code
 from ..integrations.memory_profile import (
     MemoryProfileProtocolError,
     MemoryProfileUnavailableError,
@@ -237,13 +237,13 @@ class MemoryService:
             ) from exc
         except MemoryProfileProtocolError as exc:
             raise BusinessException(
-                str(exc), code=BizCode.SERVICE_UNAVAILABLE
+                str(exc), code=BizCode.INTERNAL_ERROR
             ) from exc
         if envelope.get("code") != 0:
             detail = envelope.get("msg") or envelope.get("error")
             raise BusinessException(
                 str(detail or "memory API rejected the request"),
-                code=as_biz_code(envelope.get("code")),
+                code=coerce_code(envelope.get("code")),
             )
         data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
         return _MemorySearchResult(
@@ -314,13 +314,13 @@ class MemoryService:
             ) from exc
         except MemoryProfileProtocolError as exc:
             raise BusinessException(
-                str(exc), code=BizCode.SERVICE_UNAVAILABLE
+                str(exc), code=BizCode.INTERNAL_ERROR
             ) from exc
         if envelope.get("code") != 0:
             detail = envelope.get("msg") or envelope.get("error")
             raise BusinessException(
                 str(detail or "memory API rejected the request"),
-                code=as_biz_code(envelope.get("code")),
+                code=coerce_code(envelope.get("code")),
             )
 
     @staticmethod
@@ -387,13 +387,13 @@ class MemoryService:
             ) from exc
         except MemoryProfileProtocolError as exc:
             raise BusinessException(
-                str(exc), code=BizCode.SERVICE_UNAVAILABLE
+                str(exc), code=BizCode.INTERNAL_ERROR
             ) from exc
         if envelope.get("code") != 0:
             detail = envelope.get("msg") or envelope.get("error")
             raise BusinessException(
                 str(detail or "memory API rejected the request"),
-                code=as_biz_code(envelope.get("code")),
+                code=coerce_code(envelope.get("code")),
             )
 
 
@@ -445,12 +445,14 @@ def create_long_term_memory_tool(
                 SearchStrategy(search_mode),
                 record_display=True,
             )
+            long_term_memory._tool_failed = False
             return f"检索到以下历史记忆：\n\n{search_result.content}"
         except Exception as e:
+            long_term_memory._tool_failed = True
             logger.error(
                 "长期记忆检索失败: %s", e, exc_info=True
             )
-            return f"记忆检索失败: {str(e)}"
+            return "记忆检索失败，请稍后重试。"
 
     long_term_memory._tool_meta = {
         "tool_type": "long_term_memory",

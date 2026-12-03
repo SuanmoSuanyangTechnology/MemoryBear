@@ -91,6 +91,9 @@ class ErrorHandlerDeps:
     filter_string: Callable[[str], str]
     get_trace_id: Callable[[], str]
     trace_header: str = "X-Trace-Id"
+    # Lets a service render unhandled exceptions with its own domain code
+    # (market-service answers 6021/503 instead of the generic 10001/500).
+    unhandled_exception_code: BizCode | None = None
 
 
 def auth_rejection_content(
@@ -341,7 +344,16 @@ def register_error_handlers(application: FastAPI, deps: ErrorHandlerDeps) -> Non
         settings = getattr(runtime, "settings", None)
         environment = getattr(settings, "environment", "development")
         language = request_locale(request, deps)
-        message = deps.translate("errors.common.internal_error", language)
+        if deps.unhandled_exception_code is not None:
+            code = deps.unhandled_exception_code
+            status_code = http_status_for(code.value)
+            message = user_message(code.value, language) or deps.translate(
+                "errors.common.internal_error", language
+            )
+        else:
+            code = BizCode.INTERNAL_ERROR
+            status_code = 500
+            message = deps.translate("errors.common.internal_error", language)
         raw = str(exc) if environment != "production" else type(exc).__name__
         diagnostic = format_diagnostics(
             trace_id=getattr(request.state, "trace_id", None) or deps.get_trace_id(),
@@ -350,11 +362,11 @@ def register_error_handlers(application: FastAPI, deps: ErrorHandlerDeps) -> Non
         return render_error(
             request,
             deps,
-            status_code=500,
+            status_code=status_code,
             content=fail(
-                code=BizCode.INTERNAL_ERROR.value, msg=message, error=diagnostic
+                code=code.value, msg=message, error=diagnostic
             ),
-            error_code="INTERNAL_ERROR",
+            error_code=code_name(code),
             message=message,
             retryable=True,
             exception=exc,
