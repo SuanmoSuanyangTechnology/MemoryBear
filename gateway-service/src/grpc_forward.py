@@ -189,6 +189,9 @@ class GrpcForwarder:
             first = await call.read()
         except grpc.aio.AioRpcError as exc:
             return self._pre_stream_failure(request, route, exc)
+        except BaseException:
+            call.cancel()
+            raise
         if first is grpc.aio.EOF:
             call.cancel()
             return self._transport_failure(request, route, "connect", 502, "upstream unavailable")

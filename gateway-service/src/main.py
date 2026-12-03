@@ -111,18 +111,31 @@ async def lifespan(app: FastAPI):
             watcher.start()
         yield
     finally:
+        cleanup_steps = []
         if watcher is not None:
-            await watcher.stop()
+            cleanup_steps.append(watcher.stop)
         backfill = getattr(app.state, "identity_api_key_backfill", None)
         if backfill is not None:
-            await backfill.aclose()
+            cleanup_steps.append(backfill.aclose)
         forwarder = getattr(app.state, "forwarder", None)
         if forwarder is not None:
-            await forwarder.aclose()
+            cleanup_steps.append(forwarder.aclose)
         pool = getattr(app.state, "grpc_pool", None)
         if pool is not None:
-            await pool.aclose(grace_s=config.settings.grpc_shutdown_grace_s)
-        await gredis.close_redis()
+            cleanup_steps.append(
+                lambda: pool.aclose(grace_s=config.settings.grpc_shutdown_grace_s)
+            )
+        cleanup_steps.append(gredis.close_redis)
+
+        first_error: BaseException | None = None
+        for step in cleanup_steps:
+            try:
+                await step()
+            except BaseException as exc:
+                if first_error is None:
+                    first_error = exc
+        if first_error is not None:
+            raise first_error
 
 setup_logging(
     service_name="gateway-service",
