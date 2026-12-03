@@ -37,6 +37,7 @@ from ..trace import get_trace_id
 from ..llm_error_handler import classify_multimodal_exception
 from ..model_clients.embedding import RedBearEmbeddings
 from ..usage_context import bind_usage
+from ..integrations.file_service import get_file_service_client
 from ..integrations.knowledge.context_factory import build_app_knowledge_context
 from ..integrations.knowledge.contracts import KnowledgeRetrievalSource
 from ..integrations.knowledge.runtime import get_knowledge_retriever
@@ -48,7 +49,6 @@ from ..models import App, AgentConfig, ModelConfig, Message, Conversation, Knowl
 from ..models.agent_execution_model import AgentExecution
 from ..models.annotation_model import AppAnnotation, AppAnnotationHitLog, AppAnnotationSetting
 from ..models.appshare_model import AppShare
-from ..models.file_metadata_model import FileMetadata
 from ..models.knowledgeshare_model import KnowledgeShare
 from ..models.models_model import Modality, ModelFeature, ModelType
 from ..repositories.tool_repository import ToolRepository
@@ -69,6 +69,12 @@ from .multimodal_service import (
     serialize_file_reference,
 )
 from .tool_orchestrator import ToolOrchestrator
+from ..memory.retrieval_trace.tool_steps import (
+    ToolStepCollector,
+    apply_text_event,
+    apply_tool_event,
+    merge_tool_steps,
+)
 from .context_assembler import (
     ContextEvidence,
     append_external_context_rule,
@@ -632,6 +638,7 @@ def create_knowledge_retrieval_tool(
                     })
                 # Attach source info to the function attribute for external readers
                 knowledge_retrieval_tool._last_sources = sources
+                knowledge_retrieval_tool._tool_failed = False
                 from .context_assembler import ContextEvidence
                 knowledge_retrieval_tool._context_evidence = [
                     ContextEvidence(
@@ -652,14 +659,16 @@ def create_knowledge_retrieval_tool(
             else:
                 knowledge_retrieval_tool._last_sources = []
                 knowledge_retrieval_tool._context_evidence = []
+                knowledge_retrieval_tool._tool_failed = False
                 logger.warning("知识库检索未找到结果 image_stats=%s", image_stats)
                 if image_failure_notice:
                     return "未找到相关信息。" + image_failure_notice.strip()
                 return "未找到相关信息"
         except Exception as e:
             knowledge_retrieval_tool._context_evidence = []
+            knowledge_retrieval_tool._tool_failed = True
             logger.error("知识库检索失败", extra={"error": str(e), "error_type": type(e).__name__})
-            return f"检索失败: {str(e)}"
+            return "检索失败，请稍后重试。"
 
     # Keep the current turn's files mutable after the tool is constructed.
     object.__setattr__(knowledge_retrieval_tool, "set_uploaded_files", set_uploaded_files)
@@ -1114,6 +1123,8 @@ class AgentRunService:
             status: str = "completed",
             error: Any = None,
             message_id: Optional[str] = None,
+            last_seq: Optional[int] = None,
+            last_message: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Build the model_end event for the compare scenario uniformly."""
         data = {
@@ -1129,6 +1140,10 @@ class AgentRunService:
             "suggested_questions": suggested_questions or [],
             "status": status,
             "message_id": message_id,
+            # Last seq of this model's own timeline (each column is one turn).
+            "last_seq": last_seq,
+            # Full text of this column's last body segment.
+            "last_message": last_message,
             "timestamp": time.time(),
             "time": now_ms(),
         }
@@ -1514,8 +1529,9 @@ class AgentRunService:
         enabled = bool(memory_config and memory_config.get("enabled"))
         config_id = None
         if enabled and workspace_id:
-            async with get_async_db_context() as db:
-                config_id = await MemoryConfigService(db).get_workspace_active_config_id_async(workspace_id)
+            config_id = await MemoryConfigService().get_workspace_active_config_id_async(
+                workspace_id, user_id,
+            )
 
         tool = create_long_term_memory_tool(
             memory_config, user_id, workspace_id, storage_type, user_rag_memory_id,
@@ -1944,7 +1960,8 @@ class AgentRunService:
             # Emotion-aware reply: must complete before ToolOrchestrator / LangChainAgent.
             system_prompt = await apply_emotion_detection(
                 system_prompt, emotion_detection, user_message_id,
-                app_id=agent_config.app_id, tenant_id=tenant_id, db=self.db,
+                app_id=agent_config.app_id, tenant_id=tenant_id,
+                workspace_id=workspace_id, db=self.db,
                 write_cache=False,
             )
             use_agent_mode = ModelFeature.FUNCTION_CALL in features
@@ -2093,6 +2110,8 @@ class AgentRunService:
                     audio_url=audio_url,
                     citations=filtered_citations,
                     provider=api_key_config.get("provider"),
+                    tenant_id=tenant_id,
+                    workspace_id=workspace_id,
                 )
                 if used_context_engine and not skip_save:
                     _ctx_kwargs = dict(
@@ -2495,6 +2514,10 @@ class AgentRunService:
                         "usage": {},
                         "elapsed_time": elapsed_time,
                         "message_length": len(annotation_match["answer"]),
+                        # No step was opened on an annotation hit, so the turn's
+                        # timeline is empty; the key stays for frame shape.
+                        "last_seq": None,
+                        "last_message": {"seq": None, "content": annotation_match["answer"]},
                         "annotation_hit": {
                             "annotation_id": str(annotation_match["annotation_id"]),
                             "similarity": annotation_match["similarity"],
@@ -2578,7 +2601,8 @@ class AgentRunService:
             # Emotion-aware reply: must complete before ToolOrchestrator / LangChainAgent.
             system_prompt = await apply_emotion_detection(
                 system_prompt, emotion_detection, user_message_id,
-                app_id=agent_config.app_id, tenant_id=tenant_id, db=self.db,
+                app_id=agent_config.app_id, tenant_id=tenant_id,
+                workspace_id=workspace_id, db=self.db,
                 write_cache=False,
             )
             use_agent_mode = ModelFeature.FUNCTION_CALL in features
@@ -2625,6 +2649,11 @@ class AgentRunService:
 
             context = None
 
+            # This turn's tool calls in arrival order (streamed with `seq` and
+            # persisted with the message). Created before the replay below, which
+            # also feeds it.
+            tool_steps = ToolStepCollector()
+
             # 8. Send the start event
             yield self._format_sse_event("start", {
                 "conversation_id": conversation_id,
@@ -2633,22 +2662,35 @@ class AgentRunService:
                 "timestamp": time.time()
             })
 
-            # Re-send the weak model's tool call steps to the frontend
+            # Re-send the weak model's tool call steps to the frontend.
+            # Replayed steps already finished before this collector existed, so no
+            # clock is started (their duration would read as ~0ms).
             for step in orchestrator_node_executions:
                 event_type = "tool_error" if step.get("status") == "failed" else "tool_end"
-                yield self._format_sse_event("tool_start", {
-                    "step_id": step.get("step_id"),
-                    "name": step.get("node_name"),
-                    "input": step.get("input"),
-                    "meta": step.get("meta"),
-                })
-                yield self._format_sse_event(event_type, {
-                    "step_id": step.get("step_id"),
-                    "name": step.get("node_name"),
-                    "output": step.get("output"),
-                    "error": step.get("error"),
-                    "meta": step.get("meta"),
-                })
+                start_payload = apply_tool_event(
+                    tool_steps,
+                    "tool_start",
+                    {
+                        "step_id": step.get("step_id"),
+                        "name": step.get("node_name"),
+                        "input": step.get("input"),
+                        "meta": step.get("meta"),
+                    },
+                    replay=True,
+                )
+                yield self._format_sse_event("tool_start", start_payload)
+                end_payload = apply_tool_event(
+                    tool_steps,
+                    event_type,
+                    {
+                        "step_id": step.get("step_id"),
+                        "name": step.get("node_name"),
+                        "output": step.get("output"),
+                        "error": step.get("error"),
+                        "meta": step.get("meta"),
+                    },
+                )
+                yield self._format_sse_event(event_type, end_payload)
 
             # Create the Agent execution record (running status)
             # skip_save=True only means "do not persist conversation messages" (the
@@ -2741,12 +2783,30 @@ class AgentRunService:
                     yield self._format_sse_event("reasoning", {"content": chunk["content"]})
                 elif isinstance(chunk, dict) and chunk.get("type") == "node_executions":
                     node_executions = chunk.get("data", [])
+                    tool_steps.reconcile(node_executions)
                 elif isinstance(chunk, dict) and chunk.get("type") == "tool_start":
-                    yield self._format_sse_event("tool_start", {"step_id": chunk.get("step_id"), "name": chunk["name"], "input": chunk.get("input"), "meta": chunk.get("meta")})
+                    start_payload = apply_tool_event(tool_steps, "tool_start", {
+                        "step_id": chunk.get("step_id"),
+                        "name": chunk["name"],
+                        "input": chunk.get("input"),
+                        "meta": chunk.get("meta"),
+                    })
+                    yield self._format_sse_event("tool_start", start_payload)
                 elif isinstance(chunk, dict) and chunk.get("type") == "tool_end":
-                    yield self._format_sse_event("tool_end", {"step_id": chunk.get("step_id"), "name": chunk["name"], "output": chunk.get("output"), "meta": chunk.get("meta")})
+                    end_payload = apply_tool_event(tool_steps, "tool_end", {
+                        "step_id": chunk.get("step_id"),
+                        "name": chunk["name"],
+                        "output": chunk.get("output"),
+                        "meta": chunk.get("meta"),
+                    })
+                    yield self._format_sse_event("tool_end", end_payload)
                 elif isinstance(chunk, dict) and chunk.get("type") == "tool_error":
-                    yield self._format_sse_event("tool_error", {"step_id": chunk.get("step_id"), "name": chunk["name"], "error": chunk.get("error")})
+                    tool_error_payload = apply_tool_event(tool_steps, "tool_error", {
+                        "step_id": chunk.get("step_id"),
+                        "name": chunk["name"],
+                        "error": chunk.get("error"),
+                    })
+                    yield self._format_sse_event("tool_error", tool_error_payload)
                 elif isinstance(chunk, dict) and chunk.get("type") == "agent_log":
                     # Incremental snapshot: fallback until the final state arrives (a
                     # mid-flight exception still leaves an inspectable trace)
@@ -2781,7 +2841,10 @@ class AgentRunService:
                     yield self._format_sse_event(event_type, chunk)
                 else:
                     full_content += chunk
-                    yield self._format_sse_event("message", {"content": chunk})
+                    # `seq` = the text segment this chunk belongs to; consecutive
+                    # chunks share one segment until a tool call interrupts them.
+                    _text_payload = apply_text_event(tool_steps, {"content": chunk})
+                    yield self._format_sse_event("message", _text_payload)
                     if tts_task is not None:
                         await text_queue.put(chunk)
 
@@ -2819,7 +2882,7 @@ class AgentRunService:
                     user_message_id=user_message_id,
                     app_id=_app_id,
                     user_id=user_id,
-                    meta_data={
+                    meta_data=merge_tool_steps({
                         "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": total_tokens},
                         "reasoning_content": full_reasoning or None,
                         "suggested_questions": suggested_questions,
@@ -2829,12 +2892,14 @@ class AgentRunService:
                         "model_config_id": str(model_config.id),
                         **({"model_parameters_override": model_parameters_override}
                            if model_parameters_override else {}),
-                    },
+                    }, tool_steps),
                     files=files,
                     processed_files=processed_files,
                     audio_url=stream_audio_url,
                     citations=filtered_citations,
                     provider=api_key_config.get("provider"),
+                    tenant_id=tenant_id,
+                    workspace_id=workspace_id,
                 )
                 if used_context_engine and not skip_save:
                     _ctx_kwargs = dict(
@@ -2918,6 +2983,13 @@ class AgentRunService:
                 "message_length": len(full_content),
                 "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": total_tokens},
                 "citations": filtered_citations,
+                # Last seq of this turn's timeline, so the client closes the
+                # reply from this frame instead of waiting for the stream to
+                # fall silent.
+                "last_seq": tool_steps.last_seq(),
+                # Full text of the last body segment, so the client can close the
+                # reply with the message itself instead of stitching chunks.
+                "last_message": tool_steps.last_message(),
             }
             if sub_agent:
                 # Sub Agent completion event: carries execution_id / tokens; the
@@ -3071,11 +3143,23 @@ class AgentRunService:
                     conv_uuid = uuid.UUID(conversation_id)
                     parent_message_id = await self._get_last_current_assistant_id_async(conv_uuid)
                     failed_user_message_id = uuid.uuid4()
+                    _failed_processed = locals().get("processed_files")
+                    failed_history_files = {
+                        "content": sanitize_processed_files_for_history(_failed_processed),
+                        "provider": (locals().get("api_key_config") or {}).get("provider"),
+                    } if _failed_processed else {}
                     await self._add_message_async(
                         conversation_id=conv_uuid,
                         role="user",
                         content=message,
-                        meta_data={"files": [], "history_files": {}},
+                        meta_data={
+                            "files": await self._build_user_files_meta(
+                                files,
+                                tenant_id=locals().get("tenant_id"),
+                                workspace_id=workspace_id,
+                            ),
+                            "history_files": failed_history_files,
+                        },
                         message_id=failed_user_message_id,
                         parent_message_id=parent_message_id,
                     )
@@ -3449,6 +3533,50 @@ class AgentRunService:
 
         return filtered_history
 
+    async def _build_user_files_meta(
+        self,
+        files: Optional[List[FileInput]],
+        *,
+        tenant_id: uuid.UUID | str | None = None,
+        workspace_id: uuid.UUID | str | None = None,
+    ) -> list:
+        """Serialize this turn's attachments for the user message meta.files.
+
+        Shared by success and failure persistence so a failed turn still keeps
+        the uploaded file references in history. Metadata comes from the file
+        service; a missing tenant context skips the lookup (legacy "name/size
+        may be missing" output) and service errors propagate.
+        """
+        if not files:
+            return []
+        local_ids = [
+            f.upload_file_id for f in files
+            if f.transfer_method.value == "local_file" and f.upload_file_id
+            and (not f.name or not f.size)
+        ]
+        meta_map: dict[str, tuple] = {}
+        if local_ids and tenant_id:
+            records = await get_file_service_client().get_metadata_batch(
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                file_ids=local_ids,
+                completed_only=True,
+            )
+            meta_map = {
+                record.file_id: (record.file_name, record.file_size)
+                for record in records
+            }
+        files_meta: list = []
+        for f in files:
+            name, size = f.name, f.size
+            if f.transfer_method.value == "local_file" and f.upload_file_id and (not name or not size):
+                meta = meta_map.get(str(f.upload_file_id))
+                if meta:
+                    name = name or meta[0]
+                    size = size or meta[1]
+            files_meta.append(serialize_file_reference(f, name=name, size=size))
+        return files_meta
+
     async def _save_conversation_message(
             self,
             conversation_id: str,
@@ -3463,7 +3591,10 @@ class AgentRunService:
             citations: Optional[List[Any]] = None,
             provider: Optional[str] = None,
             message_id: Optional[uuid.UUID] = None,
-            user_message_id: Optional[uuid.UUID] = None
+            user_message_id: Optional[uuid.UUID] = None,
+            *,
+            tenant_id: uuid.UUID | str | None = None,
+            workspace_id: uuid.UUID | str | None = None,
     ) -> Optional[str]:
         """Save conversation messages (the conversation is already ensured by _ensure_conversation).
 
@@ -3492,29 +3623,9 @@ class AgentRunService:
                 "files": [],
                 "history_files": {}
             }
-            if files:
-                local_ids = [f.upload_file_id for f in files
-                             if f.transfer_method.value == "local_file" and f.upload_file_id
-                             and (not f.name or not f.size)]
-                meta_map = {}
-                async with get_async_db_context() as db:
-                    if local_ids:
-                        result = await db.execute(
-                            select(FileMetadata).where(
-                                FileMetadata.id.in_(local_ids),
-                                FileMetadata.status == "completed"
-                            )
-                        )
-                        rows = result.scalars().all()
-                        meta_map = {str(r.id): (r.file_name, r.file_size) for r in rows}
-                for f in files:
-                    name, size = f.name, f.size
-                    if f.transfer_method.value == "local_file" and f.upload_file_id and (not name or not size):
-                        meta = meta_map.get(str(f.upload_file_id))
-                        if meta:
-                            name = name or meta[0]
-                            size = size or meta[1]
-                    human_meta["files"].append(serialize_file_reference(f, name=name, size=size))
+            human_meta["files"] = await self._build_user_files_meta(
+                files, tenant_id=tenant_id, workspace_id=workspace_id
+            )
 
             # Save history_files, including provider info
             if processed_files:
@@ -3695,9 +3806,6 @@ class AgentRunService:
                 BizCode.BAD_REQUEST,
             )
 
-        from ..integrations.file_service import get_file_service_client
-        from .file_storage_service import FileStorageService
-
         provider = api_key_config.get("provider", "openai")
         api_key = api_key_config.get("api_key")
         api_base = api_key_config.get("api_base")
@@ -3724,8 +3832,6 @@ class AgentRunService:
             # semantics as multi_agent_orchestrator TTS setup).
             logger.warning(f"TTS 初始化失败（已跳过）: {e}")
             return None
-        file_id = uuid.UUID(pending.file_id)
-        file_ext = pending.file_ext or file_ext
         file_key = pending.file_key
 
         server_url = current_settings().file_local_server_url
@@ -3734,7 +3840,6 @@ class AgentRunService:
         # Background task: stream-generate and write to storage, then mark the record completed
         async def _stream_to_storage():
             try:
-                storage_service = FileStorageService()
                 if is_dashscope:
                     stream = self._tts_dashscope_stream(
                         api_key=api_key,
@@ -3750,21 +3855,13 @@ class AgentRunService:
                         voice=voice or "alloy",
                     )
 
-                total_size = await storage_service.upload_stream(
-                    tenant_id=tenant_id,
-                    workspace_id=workspace_id,
-                    file_id=file_id,
-                    file_ext=file_ext,
-                    stream=stream,
-                    content_type=content_type,
-                )
-
-                await file_client.complete(
+                await file_client.upload_content(
                     tenant_id=tenant_id,
                     workspace_id=workspace_id,
                     actor_id=None,
                     file_id=pending.file_id,
-                    size=total_size,
+                    content=stream,
+                    content_type=content_type,
                 )
                 logger.debug(f"TTS 流式写入完成，provider={provider}, file_key={file_key}")
             except Exception as e:
@@ -3805,9 +3902,6 @@ class AgentRunService:
                 BizCode.BAD_REQUEST,
             )
 
-        from ..integrations.file_service import get_file_service_client
-        from .file_storage_service import FileStorageService
-
         provider = api_key_config.get("provider", "openai")
         api_key = api_key_config.get("api_key")
         api_base = api_key_config.get("api_base")
@@ -3834,8 +3928,6 @@ class AgentRunService:
             # semantics as multi_agent_orchestrator TTS setup).
             logger.warning(f"TTS 初始化失败（已跳过）: {e}")
             return None, None
-        file_id = uuid.UUID(pending.file_id)
-        file_ext = pending.file_ext or file_ext
         file_key = pending.file_key
 
         server_url = current_settings().file_local_server_url
@@ -3843,7 +3935,6 @@ class AgentRunService:
 
         async def _run():
             try:
-                storage_service = FileStorageService()
                 if is_dashscope:
                     audio_stream = self._tts_dashscope_stream_from_queue(
                         api_key=api_key,
@@ -3858,20 +3949,13 @@ class AgentRunService:
                         voice=voice or "alloy",
                         text_queue=text_queue,
                     )
-                total_size = await storage_service.upload_stream(
-                    tenant_id=tenant_id,
-                    workspace_id=workspace_id,
-                    file_id=file_id,
-                    file_ext=file_ext,
-                    stream=audio_stream,
-                    content_type=content_type,
-                )
-                await file_client.complete(
+                await file_client.upload_content(
                     tenant_id=tenant_id,
                     workspace_id=workspace_id,
                     actor_id=None,
                     file_id=pending.file_id,
-                    size=total_size,
+                    content=audio_stream,
+                    content_type=content_type,
                 )
                 logger.debug(f"TTS 流式合成完成，provider={provider}, file_key={file_key}")
             except Exception as e:
@@ -4466,6 +4550,10 @@ class AgentRunService:
                 suggested_questions = []
                 stream_error = None
                 message_id = None
+                # This model's tool calls, in arrival order. Built here (not inside
+                # run_stream) because the inner call returns SSE text only — there is
+                # no structured channel to hand a snapshot back up.
+                tool_steps = ToolStepCollector()
 
                 # Each model's parameters are passed via the explicit override.
                 # Never mutate the shared agent_config.model_parameters: parallel
@@ -4497,13 +4585,13 @@ class AgentRunService:
                             full_content += chunk
 
                             # Forward the message chunk event (with the model identifier)
-                            await event_queue.put(self._format_sse_event("model_message", {
+                            await event_queue.put(self._format_sse_event("model_message", apply_text_event(tool_steps, {
                                 "model_index": idx,
                                 "model_config_id": model_config_id,
                                 "label": model_label,
                                 "conversation_id": returned_conversation_id,
                                 "content": chunk
-                            }))
+                            })))
 
                         # Forward the deep-thinking event (with the model identifier)
                         if event_type == "reasoning" and event_data:
@@ -4519,32 +4607,42 @@ class AgentRunService:
 
                         # Forward tool call events (with the model identifier)
                         if event_type == "tool_start" and event_data:
-                            await event_queue.put(self._format_sse_event("model_tool_start", {
+                            start_payload = apply_tool_event(tool_steps, "tool_start", {
                                 "model_index": idx,
                                 "model_config_id": model_config_id,
                                 "step_id": event_data.get("step_id"),
                                 "name": event_data.get("name", ""),
                                 "input": event_data.get("input"),
-                            }))
+                                "meta": event_data.get("meta"),
+                            })
+                            await event_queue.put(self._format_sse_event(
+                                "model_tool_start", start_payload
+                            ))
 
                         if event_type == "tool_end" and event_data:
-                            await event_queue.put(self._format_sse_event("model_tool_end", {
+                            end_payload = apply_tool_event(tool_steps, "tool_end", {
                                 "model_index": idx,
                                 "model_config_id": model_config_id,
                                 "step_id": event_data.get("step_id"),
                                 "name": event_data.get("name", ""),
                                 "output": event_data.get("output"),
                                 "meta": event_data.get("meta"),
-                            }))
+                            })
+                            await event_queue.put(self._format_sse_event(
+                                "model_tool_end", end_payload
+                            ))
 
                         if event_type == "tool_error" and event_data:
-                            await event_queue.put(self._format_sse_event("model_tool_error", {
+                            error_tool_payload = apply_tool_event(tool_steps, "tool_error", {
                                 "model_index": idx,
                                 "model_config_id": model_config_id,
                                 "step_id": event_data.get("step_id"),
                                 "name": event_data.get("name", ""),
                                 "error": event_data.get("error"),
-                            }))
+                            })
+                            await event_queue.put(self._format_sse_event(
+                                "model_tool_error", error_tool_payload
+                            ))
 
                         # Extract feature output fields from the end event
                         if event_type == "end" and event_data:
@@ -4589,7 +4687,9 @@ class AgentRunService:
                             suggested_questions=suggested_questions,
                             status="failed",
                             error=stream_error,
-                            message_id=message_id
+                            message_id=message_id,
+                            last_seq=tool_steps.last_seq(),
+                            last_message=tool_steps.last_message(),
                         )
                     ))
                     return {
@@ -4626,6 +4726,7 @@ class AgentRunService:
                     "error": None,
                     "total_tokens": total_tokens,
                     "user_message_id": str(model_user_message_id),
+                    "timeline": tool_steps.build(),
                 }
 
                 # Send the model completion event
@@ -4642,7 +4743,9 @@ class AgentRunService:
                         audio_status=audio_status,
                         citations=citations,
                         suggested_questions=suggested_questions,
-                        message_id=message_id
+                        message_id=message_id,
+                        last_seq=tool_steps.last_seq(),
+                        last_message=tool_steps.last_message(),
                     )
                 ))
 
@@ -4693,7 +4796,9 @@ class AgentRunService:
                         conversation_id=model_conversation_id,
                         elapsed_time=timeout,
                         status="failed",
-                        error=compact_error
+                        error=compact_error,
+                        last_seq=tool_steps.last_seq(),
+                        last_message=tool_steps.last_message(),
                     )
                 ))
 
@@ -4736,7 +4841,9 @@ class AgentRunService:
                         conversation_id=model_conversation_id,
                         elapsed_time=0,
                         status="failed",
-                        error=compact_error
+                        error=compact_error,
+                        last_seq=tool_steps.last_seq(),
+                        last_message=tool_steps.last_message(),
                     )
                 ))
 
@@ -4881,6 +4988,8 @@ class AgentRunService:
                                     "citations": r.get("citations", []),
                                     "suggested_questions": r.get("suggested_questions", []),
                                     "audio_status": r.get("audio_status"),
+                                    **({"timeline": r["timeline"]}
+                                       if r.get("timeline") else {}),
                                 },
                             },
                         ))
@@ -5234,6 +5343,10 @@ class AgentRunService:
         citations = []
         audio_url = None
         audio_status = None
+        # The inner run_stream is called with skip_save=True, so it persists
+        # nothing (including no tool steps). Collect them here from the forwarded
+        # events and write them onto the new version's meta_data below.
+        tool_steps = ToolStepCollector()
 
         # Send the start event
         yield self._format_sse_event("start", {
@@ -5272,11 +5385,19 @@ class AgentRunService:
                 # Accumulate content and forward the event
                 if event_type == "message" and event_data:
                     full_content += event_data.get("content", "")
-                    yield event_str
+                    # Feed the local collector so the new version's meta_data carries
+                    # the same text segments the client just saw streamed, then
+                    # re-emit with `seq` (the frame is rebuilt, not forwarded).
+                    yield self._format_sse_event(
+                        "message", apply_text_event(tool_steps, event_data)
+                    )
                 elif event_type == "reasoning" and event_data:
                     full_reasoning += event_data.get("content", "")
                     yield event_str
                 elif event_type == "tool_start" or event_type == "tool_end" or event_type == "tool_error":
+                    # Feed the local collector so the new version's meta_data carries
+                    # the same tool steps the client just saw streamed.
+                    apply_tool_event(tool_steps, event_type, event_data)
                     yield event_str
                 elif event_type in ("agent_log", "agent_log_final"):
                     # The regenerate endpoint does not return agent execution trace
@@ -5308,7 +5429,7 @@ class AgentRunService:
             content=full_content,
             version=new_version,
             parent_message_id=parent_msg_id,
-            meta_data={
+            meta_data=merge_tool_steps({
                 "reasoning_content": full_reasoning or None,
                 "regenerated_from": str(message_id),
                 "suggested_questions": suggested_questions,
@@ -5319,7 +5440,7 @@ class AgentRunService:
                 "model_config_id": str(model_config.id),
                 **({"model_parameters_override": model_parameters_override}
                    if model_parameters_override else {}),
-            },
+            }, tool_steps),
         )
 
         logger.info(
@@ -5342,5 +5463,9 @@ class AgentRunService:
             "audio_url": audio_url,
             "audio_status": audio_status,
             "citations": citations,
+            # Last seq of this turn's timeline (see the run_stream end event).
+            "last_seq": tool_steps.last_seq(),
+            # Full text of the last body segment (same as the run_stream end frame).
+            "last_message": tool_steps.last_message(),
             "timestamp": time.time()
         })

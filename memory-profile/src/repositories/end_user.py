@@ -242,6 +242,11 @@ class EndUserRepository:
             select(
                 EndUser.id.label("id"),
                 EndUser.workspace_id.label("workspace_id"),
+                # The write face needs the stored identity to decide whether the
+                # caller's feature string is a no-op — the host's fast path reads
+                # the same two columns off the row it resolved.
+                EndUser.identity_features.label("identity_features"),
+                EndUser.identity_status.label("identity_status"),
                 sa.literal(0).label("priority"),
             )
             .where(EndUser.id == end_user_id, EndUser.is_active.is_(True))
@@ -251,6 +256,8 @@ class EndUserRepository:
             select(
                 EndUser.id.label("id"),
                 EndUser.workspace_id.label("workspace_id"),
+                EndUser.identity_features.label("identity_features"),
+                EndUser.identity_status.label("identity_status"),
                 sa.literal(1).label("priority"),
             )
             .select_from(EndUserMerge)
@@ -313,3 +320,25 @@ class EndUserRepository:
         if row is None:
             return None
         return {"id": row["id"], "other_name": row["other_name"]}
+
+    async def memory_user_snapshot(self, end_user_id: UUID) -> dict[str, Any] | None:
+        """Resolve only identity and ownership for the migrated memory controllers."""
+        async with self.postgres.session() as session:
+            row = (await session.execute(
+                select(EndUser.id, EndUser.workspace_id).where(
+                    EndUser.id == end_user_id, EndUser.is_active.is_(True)
+                ).limit(1)
+            )).mappings().first()
+            if row is None:
+                target_id = await session.scalar(
+                    select(EndUserMerge.target_id).where(
+                        EndUserMerge.origin_id == end_user_id
+                    ).order_by(EndUserMerge.id.desc()).limit(1)
+                )
+                if target_id is not None:
+                    row = (await session.execute(
+                        select(EndUser.id, EndUser.workspace_id).where(
+                            EndUser.id == target_id, EndUser.is_active.is_(True)
+                        ).limit(1)
+                    )).mappings().first()
+        return dict(row) if row is not None else None

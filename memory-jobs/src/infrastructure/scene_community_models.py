@@ -3,8 +3,8 @@
 from typing import Any
 from uuid import UUID
 
-from src.application.ports.chat_model import ChatModel, ChatResponse
 from src.application.ports.scene_community import SceneCommunityModels
+from src.application.ports.shared.chat_model import ChatModel, ChatResponse
 from src.infrastructure.model_service import ModelServiceManager
 from src.infrastructure.persistence.postgres.scene_community_config import resolve_scene_model
 from src.infrastructure.postgres import PostgresManager

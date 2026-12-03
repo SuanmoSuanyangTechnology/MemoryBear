@@ -1,13 +1,13 @@
-"""Internal routes for the migrated workspace re-embed endpoints.
+"""Internal routes for workspace re-embed and temporary-memory retention endpoints.
 
 Paths mirror the monolith exactly (``/workspaces/...``) because the API proxy
 forwards the caller's path unchanged after mapping ``/api`` or ``/v1`` onto
 ``/internal/v1``. The API-key face does not expose these routes, so no route
 carries ``@external_api``.
 
-``response_model`` is the API's *untyped* envelope, because the host controller
-declares plain ``ApiResponse`` for these routes; a typed envelope would change
-the published response schema. Two literals must stay ahead of their
+For re-embed, the host controller declares a plain ``ApiResponse`` envelope.
+A typed envelope would change the published response schema.
+Two literals must stay ahead of their
 ``{job_id}`` siblings: ``/workspace_reembed/current`` before
 ``/workspace_reembed/{job_id}`` and ``/workspace_reembed/current/end_users``
 before ``/{job_id}/end_users``, so "current" is never parsed as a UUID job id.
@@ -21,13 +21,20 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import JSONResponse
 
+from src.common.errors import BizCode, ProfileError
 from src.common.responses import ApiResponse
-from src.middleware.auth import MemoryPrincipal
+from src.i18n import get_request_language
+from src.middleware.auth import SOURCE_INTERNAL, MemoryPrincipal
 from src.middleware.identity import require_memory_context
 from src.modules.workspace.handler import WorkspaceHandler
+from src.schemas.workspace import (
+    WorkspaceRetentionPolicyResponse,
+    WorkspaceRetentionPolicyResult,
+)
 from src.schemas.workspace_api import (
     WorkspaceApiResponse,
     WorkspaceReembedJobCreate,
+    WorkspaceRetentionPolicyUpdate,
 )
 
 router = APIRouter(prefix="/workspaces", tags=["Workspace"])
@@ -130,13 +137,27 @@ async def create_workspace_reembed_job(
         ),
     ] = None,
 ) -> ApiResponse[Any] | JSONResponse:
-    """Register a job for a model switch and publish the API re-embed driver.
+    """Run the rest of a model switch; the caller only wrote the workspace row.
 
     Service-to-service entry point: the workspace service changes
-    ``workspaces.embedding`` first, then calls this route so the durable job row
-    is written here and ``app.tasks.run_reembed_job`` is published to the API
-    worker. One active job per workspace; the target config must already be the
-    workspace's current embedding model (otherwise 409).
+    ``workspaces.embedding`` first and calls this route, which takes over
+    everything the API's own switch flow did after that write:
+
+    * resolve both configs to their underlying model name (``model_configs.name``)
+      and skip the rebuild when the vector space did not change — a no-op is a
+      success with ``created=False``, never an error;
+    * one active job per workspace, and the target config must already be the
+      workspace's current embedding model (otherwise 409);
+    * commit the durable job row here and publish ``app.tasks.run_reembed_job``
+      to the API worker;
+    * invalidate ``memory_config:{config_id}`` for every config under the
+      workspace so the new models take effect immediately.
+
+    ``data.job_id`` is the job in flight after this request (newly created, or
+    the one already running when no rebuild was needed) — the ``reembed_job_id``
+    the caller back-fills into ``PUT /workspace_models``. The caller must roll
+    its workspace columns back when this call fails: the column write is already
+    committed by then.
 
     ``Idempotency-Key`` is optional but recommended: a retried registration with
     the same key replays the first response instead of registering a second job
@@ -209,4 +230,39 @@ async def retry_workspace_reembed_end_user(
         mode="job_one",
         job_id=job_id,
         end_user_id=end_user_id,
+    )
+
+
+# ── Temporary-memory retention ──────────────────────────────────────────────
+
+
+async def _require_user_context(request: Request) -> MemoryPrincipal:
+    context = await require_memory_context(request)
+    if context.source != SOURCE_INTERNAL or context.actor_kind != "actor":
+        raise ProfileError(BizCode.FORBIDDEN, "User authentication required", status_code=403)
+    return context
+
+
+RetentionContext = Annotated[MemoryPrincipal, Depends(_require_user_context)]
+
+
+@router.get(
+    "/temporary-memory-retention", response_model=ApiResponse[WorkspaceRetentionPolicyResponse]
+)
+async def get_workspace_retention_policy(
+    request: Request, context: RetentionContext
+) -> ApiResponse[WorkspaceRetentionPolicyResponse]:
+    return await _handler(request).get_workspace_retention_policy(
+        context, get_request_language(request)
+    )
+
+
+@router.put(
+    "/temporary-memory-retention", response_model=ApiResponse[WorkspaceRetentionPolicyResult]
+)
+async def update_workspace_retention_policy(
+    request: Request, context: RetentionContext, policy: WorkspaceRetentionPolicyUpdate
+) -> ApiResponse[WorkspaceRetentionPolicyResult]:
+    return await _handler(request).update_workspace_retention_policy(
+        context, policy, get_request_language(request)
     )

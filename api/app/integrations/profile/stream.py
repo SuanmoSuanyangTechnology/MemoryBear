@@ -154,6 +154,7 @@ def memory_profile_stream_proxy(
                         source=caller_source,
                         trace_id=trace_id,
                         language_type=language,
+                        timezone=request.headers.get("X-Timezone"),
                         payload=payload,
                         timeout=timeout_seconds,
                     ):

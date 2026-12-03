@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from src.application.ports.publishing import UnitPublisher
+from src.application.ports.shared.publishing import UnitPublisher
 from src.application.scene_community.run import RunSceneCommunityIncrementalUseCase
 from src.application.scene_community.scan import ScanSceneCommunityPendingUseCase
 from src.composition.shared import SharedDependencies

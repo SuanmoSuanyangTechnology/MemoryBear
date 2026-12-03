@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 from src.application.ports.scene_community import SceneCommunityDisplay
 from src.infrastructure.postgres import PostgresManager
 from src.models import EndUser
-from src.models.scene_community_model import MemoryEngineDisplayEvent
+from src.models.memory_engine_display_event_model import MemoryEngineDisplayEvent
 
 logger = logging.getLogger(__name__)
 

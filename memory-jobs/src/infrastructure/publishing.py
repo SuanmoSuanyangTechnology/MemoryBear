@@ -13,7 +13,7 @@ from typing import Any, Protocol
 from celery import current_app
 from task_bridge.mem_router import TaskName, TaskPriority
 
-from src.application.ports.publishing import Priority, UnitPublisher
+from src.application.ports.shared.publishing import Priority, UnitPublisher
 from src.infrastructure.stagger import stagger_delay
 
 #: The application's semantic levels mapped onto the shared broker contract.
@@ -39,6 +39,15 @@ class CeleryUnitPublisher(UnitPublisher):
         # the publisher binds to the app the process configured, no matter when
         # the container happened to be built.
         return self._app if self._app is not None else current_app
+
+    def publish_gds_topology(self, *, end_user_id: str, inflight_token: str) -> None:
+        self._sender().send_task(
+            TaskName.GDS_TOPOLOGY_COMPUTE.value,
+            kwargs={"end_user_id": end_user_id, "inflight_token": inflight_token},
+            # The API supplied no priority (Celery's default is 0). Do not
+            # inherit memory-jobs' raised NORMAL=5 or its staggered dispatch.
+            priority=0,
+        )
 
     def publish_profile_cache(
         self,

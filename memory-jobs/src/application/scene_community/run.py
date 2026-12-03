@@ -7,7 +7,6 @@ import time
 
 from billiard.exceptions import SoftTimeLimitExceeded
 
-from src.application.ports.publishing import Priority, UnitPublisher
 from src.application.ports.scene_community import (
     SceneCommunityConfiguration,
     SceneCommunityDisplay,
@@ -17,6 +16,7 @@ from src.application.ports.scene_community import (
     SceneCommunityStorage,
     SceneLock,
 )
+from src.application.ports.shared.publishing import Priority, UnitPublisher
 from src.application.scene_community.dto import SceneCommunityResult
 from src.application.scene_community.incremental import SceneCommunityIncrementalService
 

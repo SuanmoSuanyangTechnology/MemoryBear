@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import re
 import time
 import uuid
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -176,6 +177,65 @@ def _connectivity_failure_kind(exc: BaseException) -> str | None:
     if any(marker in text for marker in _CONNECTIVITY_ERROR_MARKERS):
         return "interrupted"
     return None
+
+
+# Provider quota-exhaustion markers, aligned with the monolith's
+# app/utils/llm_error_utils.py _QUOTA_PHRASES; "insufficient_quota" is added
+# because OpenAI delivers it as a RateLimitError/429 and it must win over the
+# rate-limit branch below.
+_QUOTA_ERROR_MARKERS = (
+    "arrearage",
+    "欠费",
+    "余额不足",
+    "额度不足",
+    "insufficient balance",
+    "insufficient quota",
+    "insufficient_quota",
+    "insufficient credit",
+    "quota exceeded",
+    "quota exhausted",
+    "billing limit",
+    "credit balance",
+    "out of funds",
+)
+
+# Channel-level quota prefixes are channel capacity/routing failures: the
+# runtime classifies them as transient 10003, not user quota exhaustion.
+_CHANNEL_QUOTA_PREFIXES = ("billing_channel_", "endpoint_no_channel_quota")
+
+_STATUS_CODE_TEXT = re.compile(r"(?:status_code|error code):\s*(\d{3})\b", re.IGNORECASE)
+
+
+def _provider_status_code(exc: BaseException) -> int | None:
+    """Extract the provider HTTP status from the exception chain, text as fallback."""
+    current: BaseException | None = exc
+    for _ in range(8):
+        if current is None:
+            break
+        status = getattr(current, "status_code", None)
+        if status is None:
+            response = getattr(current, "response", None)
+            status = response.get("status_code") if isinstance(response, dict) else getattr(
+                response, "status_code", None
+            )
+        if status is not None:
+            try:
+                return int(status)
+            except (TypeError, ValueError):
+                return None
+        current = current.__cause__ or current.__context__
+    match = _STATUS_CODE_TEXT.search(str(exc))
+    return int(match.group(1)) if match else None
+
+
+def _is_quota_failure(exc: BaseException) -> bool:
+    text = _exception_chain_text(exc)
+    if any(prefix in text for prefix in _CHANNEL_QUOTA_PREFIXES):
+        return False
+    if any(marker in text for marker in _QUOTA_ERROR_MARKERS):
+        return True
+    return _provider_status_code(exc) == 402
+
 
 _MODEL_VALIDATION_CONFIG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _MODEL_VALIDATION_KEY_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
@@ -1187,8 +1247,16 @@ class ModelConfigService:
                 else "未知错误: 调用模型服务失败，请检查模型配置后重试"
             )
             error_type = type(e).__name__
+            failure_reason: str | None = None
             # 特殊处理常见的错误类型
-            if "unsupported countries" in raw_error_message.lower() or "unsupported region" in raw_error_message.lower():
+            if _is_quota_failure(e):
+                # Provider quota/arrears: keep it distinct from parameter errors so
+                # the host can surface 402/3018 instead of an invalid-parameter 400.
+                # Must precede the rate-limit branch: OpenAI reports quota exhaustion
+                # as a RateLimitError/429 carrying the "insufficient_quota" code.
+                error_message = "额度不足: 模型提供方账户额度不足或已欠费，请充值后重试"
+                failure_reason = "quota_exceeded"
+            elif "unsupported countries" in raw_error_message.lower() or "unsupported region" in raw_error_message.lower():
                 # 区域/国家限制（适用于所有提供商）
                 error_message = "区域限制: 该模型在当前区域或国家/地区不可用，请检查提供商的服务区域限制"
             elif "ValidationException" in error_type or "ValidationException" in raw_error_message:
@@ -1272,7 +1340,8 @@ class ModelConfigService:
                 "elapsed_time": None,
                 "usage": None,
                 "error": error_message,
-                "error_type": error_type
+                "error_type": error_type,
+                "failure_reason": failure_reason
             }
 
     @staticmethod

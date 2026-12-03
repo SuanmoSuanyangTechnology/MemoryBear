@@ -1,12 +1,11 @@
-"""Delegating facade for the monolith long-term memory entry point.
+"""Delegating facade for the long-term memory entry point.
 
-Long-term memory reads, writes and ingestion stay served by the monolith
-memory API during the coexistence period; this facade forwards every
-operation to the internal memory endpoints over the internal network (never
-through the gateway) so memory state keeps exactly one writer. An
-unconfigured channel fails closed with a clear ``BusinessException`` instead
-of silently degrading, so memory-dependent runs fail visibly rather than
-losing memory without a trace.
+Long-term memory reads and both ingestion channels (workflow-node and
+agent-turn) run inside memory-profile through its app-service callbacks. They
+go over the internal network (never through the gateway) so memory state keeps
+exactly one writer per path. An unconfigured channel fails closed with a clear
+``BusinessException`` instead of silently degrading, so memory-dependent runs
+fail visibly rather than losing memory without a trace.
 
 ``create_long_term_memory_tool`` keeps the host contract for disabled configs
 (returns ``None`` when memory is off or no end user is given), and the tool
@@ -17,24 +16,43 @@ LLM behavior stays identical.
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import Any
 
 from pydantic import BaseModel, Field
 
-from ..errors import BizCode, BusinessException, as_biz_code
-from ..infrastructure.upstream import UpstreamUnavailableError, get_monolith_upstream
+from ..db import get_async_db_context
+from ..errors import BizCode, BusinessException, coerce_code
+from ..integrations.memory_profile import (
+    MemoryProfileProtocolError,
+    MemoryProfileUnavailableError,
+    get_memory_profile_client,
+)
+from ..repositories.tool_repository import ToolRepository
+from ..trace import get_trace_id
 from .enums import SearchStrategy
 
 logger = logging.getLogger(__name__)
 
-_UNAVAILABLE_MESSAGE = (
-    "Long-term memory is served by the memory API and is not wired into this "
-    "service yet; disable memory for this run or use the monolith endpoint"
+_READ_UNAVAILABLE_MESSAGE = (
+    "Long-term memory reads are served by memory-profile and its channel is "
+    "not configured (MEMORY_PROFILE_BASE_URL); disable memory for this run"
 )
 
-_READ_PATH = "/api/internal/app-service/memory/read"
-_INGEST_WORKFLOW_PATH = "/api/internal/app-service/memory/ingest-workflow"
-_INGEST_AGENT_PATH = "/api/internal/app-service/memory/ingest-agent"
+_INGEST_AGENT_UNAVAILABLE_MESSAGE = (
+    "Agent memory ingestion is served by memory-profile and its channel is "
+    "not configured (MEMORY_PROFILE_BASE_URL); disable memory for this run"
+)
+
+_INGEST_WORKFLOW_UNAVAILABLE_MESSAGE = (
+    "Workflow memory ingestion is served by memory-profile and its channel is "
+    "not configured (MEMORY_PROFILE_BASE_URL); disable memory for this run"
+)
+
+_IDENTITY_MESSAGE = (
+    "Memory calls need the end-user and workspace to resolve a full internal "
+    "principal and the workspace tenant; unable to build it for this run"
+)
 
 
 class LongTermMemoryInput(BaseModel):
@@ -75,43 +93,48 @@ class _MemorySearchResult:
         self.memories = [_MemoryRecord(item) for item in memories]
 
 
-async def _forward_memory_call(
-        path: str,
-        *,
-        workspace_id: str | None,
-        json_body: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Call an internal memory endpoint and return its ``data`` payload.
+async def _workspace_tenant_id(workspace_id: uuid.UUID) -> uuid.UUID | None:
+    """Resolve the workspace's tenant through the shared cached lookup."""
 
-    Fail-closed: an unconfigured channel raises the stand-in message, and a
-    rejected or unreachable upstream raises the envelope error.
+    async with get_async_db_context() as db:
+        return await ToolRepository.get_tenant_id_by_workspace_id_async(
+            db, str(workspace_id)
+        )
+
+
+async def resolve_internal_identity(
+        end_user_id: str, workspace_id: str | None
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """Build the full internal principal memory-profile's direct mode demands.
+
+    Runtime-plane memory calls run without an inbound request, so the end user
+    acts as the caller, the tenant comes from the workspace, and every
+    identity must be a UUID; any missing or malformed identity fails the call
+    closed.
     """
 
-    upstream = get_monolith_upstream()
-    if upstream is None or not upstream.configured:
-        raise BusinessException(_UNAVAILABLE_MESSAGE, code=BizCode.SERVICE_UNAVAILABLE)
-    headers = {"X-Workspace-Id": str(workspace_id)} if workspace_id else None
     try:
-        response = await upstream.forward_async(
-            "POST", path, json_body=json_body, headers=headers
-        )
-    except UpstreamUnavailableError as exc:
+        actor_id = uuid.UUID(str(end_user_id))
+        workspace_uuid = uuid.UUID(str(workspace_id))
+    except (TypeError, ValueError) as exc:
         raise BusinessException(
-            f"forward to memory API failed: {exc}",
-            code=BizCode.SERVICE_UNAVAILABLE,
+            _IDENTITY_MESSAGE, code=BizCode.SERVICE_UNAVAILABLE
         ) from exc
-    body = response.body if isinstance(response.body, dict) else {}
-    if response.status_code != 200 or body.get("code") != 0:
+    try:
+        tenant_id = await _workspace_tenant_id(workspace_uuid)
+    except Exception as exc:  # noqa: BLE001 - a failed lookup must fail the call closed
         raise BusinessException(
-            str(body.get("msg") or body.get("error") or "memory API rejected the request"),
-            code=as_biz_code(body.get("code")),
+            _IDENTITY_MESSAGE, code=BizCode.SERVICE_UNAVAILABLE
+        ) from exc
+    if tenant_id is None:
+        raise BusinessException(
+            _IDENTITY_MESSAGE, code=BizCode.SERVICE_UNAVAILABLE
         )
-    data = body.get("data")
-    return data if isinstance(data, dict) else {}
+    return actor_id, tenant_id, workspace_uuid
 
 
 class MemoryService:
-    """Monolith-compatible facade backed by the internal memory endpoints."""
+    """Monolith-compatible facade over memory-profile reads and ingestion."""
 
     def __init__(
             self,
@@ -174,28 +197,55 @@ class MemoryService:
             enable_rerank: bool = False,
             record_display: bool = False,
     ) -> _MemorySearchResult:
-        data = await _forward_memory_call(
-            _READ_PATH,
-            workspace_id=self._workspace_id,
-            json_body={
-                "end_user_id": self._end_user_id,
-                "query": query,
-                "search_switch": str(search_switch),
-                "config_id": self._config_id,
-                "history": history or [],
-                "limit": limit,
-                "includes": [str(item) for item in includes] if includes else None,
-                "skip_summary": skip_summary,
-                "enable_rerank": enable_rerank,
-                "record_display": record_display,
-                "storage_type": self._storage_type,
-                "user_rag_memory_id": self._user_rag_memory_id or "",
-                "conversation_id": self._conversation_id,
-                "language": self._language,
-                "draft": self._draft,
-                "app_id": self._app_id,
-            },
+        client = get_memory_profile_client()
+        if client is None or not client.configured:
+            raise BusinessException(
+                _READ_UNAVAILABLE_MESSAGE, code=BizCode.SERVICE_UNAVAILABLE
+            )
+        actor_id, tenant_id, workspace_uuid = await resolve_internal_identity(
+            self._end_user_id, self._workspace_id
         )
+        try:
+            envelope = await client.read_app_service_memory(
+                payload={
+                    "end_user_id": self._end_user_id,
+                    "query": query,
+                    "search_switch": str(search_switch),
+                    "config_id": self._config_id,
+                    "history": history or [],
+                    "limit": limit,
+                    "includes": [str(item) for item in includes] if includes else None,
+                    "skip_summary": skip_summary,
+                    "enable_rerank": enable_rerank,
+                    "record_display": record_display,
+                    "storage_type": self._storage_type,
+                    "user_rag_memory_id": self._user_rag_memory_id or "",
+                    "conversation_id": self._conversation_id,
+                    "language": self._language,
+                    "draft": self._draft,
+                    "app_id": self._app_id,
+                },
+                workspace_id=workspace_uuid,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                trace_id=get_trace_id() or uuid.uuid4().hex,
+            )
+        except MemoryProfileUnavailableError as exc:
+            raise BusinessException(
+                f"forward to memory API failed: {exc}",
+                code=BizCode.SERVICE_UNAVAILABLE,
+            ) from exc
+        except MemoryProfileProtocolError as exc:
+            raise BusinessException(
+                str(exc), code=BizCode.INTERNAL_ERROR
+            ) from exc
+        if envelope.get("code") != 0:
+            detail = envelope.get("msg") or envelope.get("error")
+            raise BusinessException(
+                str(detail or "memory API rejected the request"),
+                code=coerce_code(envelope.get("code")),
+            )
+        data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
         return _MemorySearchResult(
             content=str(data.get("content") or ""),
             memories=list(data.get("memories") or []),
@@ -212,19 +262,66 @@ class MemoryService:
         storage_type: str = "neo4j",
         user_rag_memory_id: str = "",
     ) -> None:
-        await _forward_memory_call(
-            _INGEST_WORKFLOW_PATH,
-            workspace_id=workspace_id,
-            json_body={
-                "messages": messages,
-                "conversation_id": conversation_id,
-                "end_user_id": end_user_id,
-                "config_id": str(config_id),
-                "language": language,
-                "storage_type": storage_type,
-                "user_rag_memory_id": user_rag_memory_id,
-            },
+        """Forward one workflow node's message batch to memory-profile's ingest route.
+
+        The batch keeps the node's rendered role/content/files shape; the
+        endpoint rebuilds the host message objects and owns the write locks and
+        derived artifacts, the same posture as the agent-turn callback. Rows the
+        endpoint rejects (blank content, a role other than user/assistant) are
+        dropped here first: the monolith write pipeline persisted and memorized
+        nothing for them and never failed the node, so an all-dropped batch
+        stays a successful no-op.
+        """
+
+        forward = [
+            message
+            for message in messages or []
+            if str(message.get("role") or "").lower() in ("user", "assistant")
+            and str(message.get("content") or "").strip()
+        ]
+        if not forward:
+            return
+
+        client = get_memory_profile_client()
+        if client is None or not client.configured:
+            raise BusinessException(
+                _INGEST_WORKFLOW_UNAVAILABLE_MESSAGE,
+                code=BizCode.SERVICE_UNAVAILABLE,
+            )
+        actor_id, tenant_id, workspace_uuid = await resolve_internal_identity(
+            end_user_id, workspace_id or None
         )
+        try:
+            envelope = await client.ingest_workflow(
+                payload={
+                    "messages": forward,
+                    "conversation_id": conversation_id,
+                    "end_user_id": end_user_id,
+                    "config_id": str(config_id) if config_id else "",
+                    "language": language,
+                    "storage_type": storage_type,
+                    "user_rag_memory_id": user_rag_memory_id,
+                },
+                workspace_id=workspace_uuid,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                trace_id=get_trace_id() or uuid.uuid4().hex,
+            )
+        except MemoryProfileUnavailableError as exc:
+            raise BusinessException(
+                f"forward to memory API failed: {exc}",
+                code=BizCode.SERVICE_UNAVAILABLE,
+            ) from exc
+        except MemoryProfileProtocolError as exc:
+            raise BusinessException(
+                str(exc), code=BizCode.INTERNAL_ERROR
+            ) from exc
+        if envelope.get("code") != 0:
+            detail = envelope.get("msg") or envelope.get("error")
+            raise BusinessException(
+                str(detail or "memory API rejected the request"),
+                code=coerce_code(envelope.get("code")),
+            )
 
     @staticmethod
     async def ingest_agent_messages(
@@ -238,7 +335,7 @@ class MemoryService:
         storage_type: str = "neo4j",
         user_rag_memory_id: str = "",
     ) -> None:
-        """Forward one same-turn message batch to the memory ingest endpoint.
+        """Forward one same-turn message batch to memory-profile's ingest route.
 
         The batch keeps the user + assistant pair together so the pipeline
         assigns consecutive sequence numbers in order. Message objects carry
@@ -247,6 +344,14 @@ class MemoryService:
         serialized to JSON; the endpoint rebuilds them with the same types.
         """
 
+        client = get_memory_profile_client()
+        if client is None or not client.configured:
+            raise BusinessException(
+                _INGEST_AGENT_UNAVAILABLE_MESSAGE, code=BizCode.SERVICE_UNAVAILABLE
+            )
+        actor_id, tenant_id, workspace_uuid = await resolve_internal_identity(
+            end_user_id, workspace_id or None
+        )
         payload_messages = []
         for message in messages:
             created_at = getattr(message, "created_at", None)
@@ -258,20 +363,38 @@ class MemoryService:
                 "created_at": created_at.isoformat() if created_at else None,
                 "should_memorize": bool(getattr(message, "should_memorize", True)),
             })
-        await _forward_memory_call(
-            _INGEST_AGENT_PATH,
-            workspace_id=workspace_id,
-            json_body={
-                "messages": payload_messages,
-                "conversation_id": conversation_id,
-                "app_id": app_id,
-                "config_id": str(config_id) if config_id else "",
-                "end_user_id": end_user_id,
-                "language": language,
-                "storage_type": storage_type,
-                "user_rag_memory_id": user_rag_memory_id,
-            },
-        )
+        try:
+            envelope = await client.ingest_agent(
+                payload={
+                    "messages": payload_messages,
+                    "conversation_id": conversation_id,
+                    "app_id": app_id,
+                    "config_id": str(config_id) if config_id else "",
+                    "end_user_id": end_user_id,
+                    "language": language,
+                    "storage_type": storage_type,
+                    "user_rag_memory_id": user_rag_memory_id,
+                },
+                workspace_id=workspace_uuid,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                trace_id=get_trace_id() or uuid.uuid4().hex,
+            )
+        except MemoryProfileUnavailableError as exc:
+            raise BusinessException(
+                f"forward to memory API failed: {exc}",
+                code=BizCode.SERVICE_UNAVAILABLE,
+            ) from exc
+        except MemoryProfileProtocolError as exc:
+            raise BusinessException(
+                str(exc), code=BizCode.INTERNAL_ERROR
+            ) from exc
+        if envelope.get("code") != 0:
+            detail = envelope.get("msg") or envelope.get("error")
+            raise BusinessException(
+                str(detail or "memory API rejected the request"),
+                code=coerce_code(envelope.get("code")),
+            )
 
 
 def create_long_term_memory_tool(
@@ -322,12 +445,14 @@ def create_long_term_memory_tool(
                 SearchStrategy(search_mode),
                 record_display=True,
             )
+            long_term_memory._tool_failed = False
             return f"检索到以下历史记忆：\n\n{search_result.content}"
         except Exception as e:
+            long_term_memory._tool_failed = True
             logger.error(
                 "长期记忆检索失败: %s", e, exc_info=True
             )
-            return f"记忆检索失败: {str(e)}"
+            return "记忆检索失败，请稍后重试。"
 
     long_term_memory._tool_meta = {
         "tool_type": "long_term_memory",

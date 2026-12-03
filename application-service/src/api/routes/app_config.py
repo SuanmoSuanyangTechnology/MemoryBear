@@ -144,6 +144,21 @@ def get_app_config(
     "/{app_id}/app-config",
     summary="更新应用配置（按 type 分派）",
     response_model=ApiResponse,
+    openapi_extra={
+        "requestBody": {
+            "content": {
+                "application/json": {
+                    "schema": {
+                        "anyOf": [
+                            {"$ref": "#/components/schemas/AgentConfigUpdate"},
+                            {"$ref": "#/components/schemas/WorkflowConfigUpdate"},
+                            {"$ref": "#/components/schemas/MultiAgentConfigUpdate"},
+                        ]
+                    }
+                }
+            }
+        }
+    },
 )
 def update_app_config(
     app_id: UUID,
@@ -190,7 +205,7 @@ def update_app_config(
     # patched back before the write and the runtime cache invalidated after it.
     if data.variables:
         resolved = WorkflowService(db)._resolve_variables_file_defaults_sync(
-            [v.model_dump() for v in data.variables]
+            [v.model_dump() for v in data.variables], workspace_id=workspace_id
         )
         for var_def, resolved_def in zip(data.variables, resolved, strict=True):
             var_def.default = resolved_def.get("default", var_def.default)

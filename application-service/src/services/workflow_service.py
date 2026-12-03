@@ -41,6 +41,7 @@ from ..utils.workflow_triggers import (
 from ..errors import BizCode
 from ..config import current_settings
 from ..errors import BusinessException
+from ..integrations.file_service import get_file_service_client, get_sync_file_service_client
 from ..integrations.model.errors import ModelInvokeCancelledError
 from ..usage_context import bind_usage
 from ..workflow.adapters.registry import PlatformAdapterRegistry
@@ -72,6 +73,7 @@ from .annotation_service import AnnotationService
 from .asset_release_resolver import AssetReleaseResolver
 from .conversation_service import ConversationService
 from .multi_agent_service import convert_uuids_to_str
+from ..memory.retrieval_trace.tool_steps import hydrate_message_meta
 from ..models.annotation_model import HitLogSource
 from .multimodal_service import MultimodalService
 from .workspace_service import get_workspace_storage_type_without_auth
@@ -85,7 +87,6 @@ from ..utils.redis_cache import (
     workflow_config_key,
 )
 from ..cache.workflow_cache import delete_workflow_config
-from ..models.file_metadata_model import FileMetadata
 from ..utils.file_processor import build_file_object_dict_from_meta, fetch_remote_file_meta
 
 logger = logging.getLogger(__name__)
@@ -253,6 +254,16 @@ class WorkflowService:
                 .limit(1)
             )
             return result.scalar_one_or_none()
+
+    async def _get_tenant_id_by_workspace_id_async(
+            self, workspace_id: uuid.UUID | None
+    ) -> uuid.UUID | None:
+        """Resolve the tenant of a workspace through the cached repository helper."""
+        if not workspace_id:
+            return None
+        from ..repositories.tool_repository import ToolRepository
+        async with get_async_db_context() as db:
+            return await ToolRepository.get_tenant_id_by_workspace_id_async(db, str(workspace_id))
 
     @staticmethod
     def _build_execution_ref(execution: WorkflowExecution) -> WorkflowExecutionRef:
@@ -2454,6 +2465,8 @@ class WorkflowService:
             *,
             node_config: dict[str, Any],
             input_data: dict[str, Any],
+            tenant_id: uuid.UUID | None,
+            workspace_id: uuid.UUID,
     ) -> dict[str, Any]:
         if node_config.get("type") != NodeType.START:
             return input_data
@@ -2471,12 +2484,17 @@ class WorkflowService:
         input_data["variables"] = await self._resolve_start_node_file_variables(
             start_node_vars,
             variables,
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
         )
         return input_data
 
     async def _prepare_single_node_input_files(
             self,
             input_data: dict[str, Any],
+            *,
+            tenant_id: uuid.UUID | None,
+            workspace_id: uuid.UUID,
     ) -> dict[str, Any]:
         raw_files = input_data.get("files") or []
         if not raw_files:
@@ -2486,7 +2504,9 @@ class WorkflowService:
             FileInput(**f) if isinstance(f, dict) else f
             for f in raw_files
         ]
-        input_data["files"] = await self._handle_file_input(file_inputs)
+        input_data["files"] = await self._handle_file_input(
+            file_inputs, tenant_id=tenant_id, workspace_id=workspace_id,
+        )
         return input_data
 
     @staticmethod
@@ -4426,7 +4446,10 @@ class WorkflowService:
 
     async def _resolve_variables_file_defaults(
             self,
-            variables: list[dict[str, Any]]
+            variables: list[dict[str, Any]],
+            *,
+            tenant_id: uuid.UUID | None,
+            workspace_id: uuid.UUID,
     ) -> list[dict[str, Any]]:
         """Convert FileInput-format defaults in workflow variables to full FileObject dicts."""
         from ..workflow.utils.file_processor import fetch_remote_file_meta
@@ -4441,7 +4464,10 @@ class WorkflowService:
                 url = item.get("url", "")
                 return await fetch_remote_file_meta(url, file_type, origin_file_type) if url else None
             else:
-                return await self._resolve_local_file_async(item.get("upload_file_id"), file_type, origin_file_type)
+                return await self._resolve_local_file_async(
+                    item.get("upload_file_id"), file_type, origin_file_type,
+                    tenant_id=tenant_id, workspace_id=workspace_id,
+                )
 
         result = []
         for var_def in variables:
@@ -4459,7 +4485,9 @@ class WorkflowService:
             result.append(var_def)
         return result
 
-    async def _handle_file_input(self, files: list[FileInput]):
+    async def _handle_file_input(
+            self, files: list[FileInput], *, tenant_id: uuid.UUID | None, workspace_id: uuid.UUID,
+    ):
         if not files:
             return []
 
@@ -4469,12 +4497,15 @@ class WorkflowService:
         )
 
         async def _resolve_file(file: FileInput) -> dict:
-            url = await self._get_file_url_async(file)
+            url = await self._get_file_url_async(file, tenant_id=tenant_id, workspace_id=workspace_id)
             file_type = str(file.type)
             origin_file_type = file.file_type or file_type
 
             if file.transfer_method.value == "local_file" and file.upload_file_id:
-                fo = await self._resolve_local_file_async(file.upload_file_id, file_type, origin_file_type)
+                fo = await self._resolve_local_file_async(
+                    file.upload_file_id, file_type, origin_file_type,
+                    tenant_id=tenant_id, workspace_id=workspace_id,
+                )
                 return fo or build_file_object_dict_from_meta(
                     file_type=file_type, transfer_method="local_file",
                     origin_file_type=origin_file_type,
@@ -4485,27 +4516,23 @@ class WorkflowService:
 
         return await asyncio.gather(*(_resolve_file(file) for file in files))
 
-    async def _get_file_url_async(self, file: FileInput) -> str:
-        from ..config import current_settings
-        from ..models.file_metadata_model import FileMetadata
-
+    async def _get_file_url_async(
+            self, file: FileInput, *, tenant_id: uuid.UUID | None, workspace_id: uuid.UUID,
+    ) -> str:
         if file.transfer_method == TransferMethod.REMOTE_URL:
             return file.url
 
         file_id = file.upload_file_id
-        async with get_async_db_context() as db:
-            file_metadata = await db.scalar(
-                select(FileMetadata).where(
-                    FileMetadata.id == file_id,
-                    FileMetadata.status == "completed",
-                )
-            )
-
-        if not file_metadata:
-            raise BusinessException(
-                f"文件不存在或已删除: {file_id}",
-                BizCode.NOT_FOUND
-            )
+        if not tenant_id:
+            raise BusinessException(f"文件不存在或已删除: {file_id}", BizCode.NOT_FOUND)
+        records = await get_file_service_client().get_metadata_batch(
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            file_ids=[file_id],
+            completed_only=True,
+        )
+        if not records:
+            raise BusinessException(f"文件不存在或已删除: {file_id}", BizCode.NOT_FOUND)
 
         return f"{current_settings().file_local_server_url}/storage/permanent/{file_id}"
 
@@ -4514,45 +4541,51 @@ class WorkflowService:
             upload_file_id,
             file_type: str,
             origin_file_type: str,
+            *,
+            tenant_id: uuid.UUID | None,
+            workspace_id: uuid.UUID,
     ) -> dict | None:
-        """Async version of resolve_local_file_object_dict."""
+        """Resolve a local_file id into a FileObject dict."""
         from ..workflow.utils.file_processor import build_file_object_dict_from_meta
-        from ..models.file_metadata_model import FileMetadata
-        from ..config import current_settings
         import uuid as _uuid
 
         try:
             fid = _uuid.UUID(str(upload_file_id))
         except ValueError:
             return None
+        if not tenant_id:
+            return None
 
-        async with get_async_db_context() as db:
-            meta = await db.scalar(
-                select(FileMetadata).where(
-                    FileMetadata.id == fid,
-                    FileMetadata.status == "completed",
-                )
-            )
-            if not meta:
-                return None
+        records = await get_file_service_client().get_metadata_batch(
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            file_ids=[fid],
+            completed_only=True,
+        )
+        if not records:
+            return None
+        meta = records[0]
 
-            url = f"{current_settings().file_local_server_url}/storage/permanent/{fid}"
-            return build_file_object_dict_from_meta(
-                file_type=file_type,
-                transfer_method="local_file",
-                origin_file_type=origin_file_type,
-                file_id=str(fid),
-                url=url,
-                file_name=meta.file_name,
-                file_size=meta.file_size,
-                file_ext=meta.file_ext,
-                content_type=meta.content_type,
-            )
+        url = f"{current_settings().file_local_server_url}/storage/permanent/{fid}"
+        return build_file_object_dict_from_meta(
+            file_type=file_type,
+            transfer_method="local_file",
+            origin_file_type=origin_file_type,
+            file_id=str(fid),
+            url=url,
+            file_name=meta.file_name,
+            file_size=meta.file_size,
+            file_ext=meta.file_ext,
+            content_type=meta.content_type,
+        )
 
     async def _resolve_start_node_file_variables(
             self,
             start_node_vars: list[dict[str, Any]],
-            variables: dict[str, Any]
+            variables: dict[str, Any],
+            *,
+            tenant_id: uuid.UUID | None,
+            workspace_id: uuid.UUID,
     ) -> dict[str, Any]:
         """Resolve file-type runtime values among the start node variables.
         
@@ -4580,7 +4613,10 @@ class WorkflowService:
             origin_file_type = value.get("file_type") or file_type
 
             if transfer_method == "local_file" and value.get("upload_file_id"):
-                fo = await self._resolve_local_file_async(value["upload_file_id"], file_type, origin_file_type)
+                fo = await self._resolve_local_file_async(
+                    value["upload_file_id"], file_type, origin_file_type,
+                    tenant_id=tenant_id, workspace_id=workspace_id,
+                )
                 return fo or build_file_object_dict_from_meta(
                     file_type=file_type,
                     transfer_method="local_file",
@@ -6333,7 +6369,49 @@ class WorkflowService:
         siblings.sort(key=lambda s: (s.version or 0))
         return siblings
 
-    def _build_branch_view(self, message_id, user_id: str | None = None) -> dict:
+    def _resolve_audio_status_map(
+            self, turns: list[tuple[str, Any]], workspace_id: uuid.UUID | None
+    ) -> dict:
+        """Live TTS audio status per assistant message (see _build_branch_view)."""
+        audio_status_map: dict = {}
+        _audio_fid_by_msg: dict = {}
+        for _role, _payload in turns:
+            for _m in ([_payload] if _role == "user" else _payload):
+                _meta = _m.meta_data if isinstance(_m.meta_data, dict) else None
+                _url = _meta.get("audio_url") if _meta else None
+                if _m.role != "assistant" or not _url:
+                    continue
+                try:
+                    _audio_fid_by_msg[_m.id] = uuid.UUID(str(_url).rstrip("/").split("/")[-1])
+                except (ValueError, IndexError):
+                    audio_status_map[_m.id] = "unknown"
+        if not _audio_fid_by_msg:
+            return audio_status_map
+
+        from ..repositories.tool_repository import ToolRepository
+        tenant_id = (
+            ToolRepository.get_tenant_id_by_workspace_id(self.db, str(workspace_id))
+            if workspace_id is not None else None
+        )
+        if not tenant_id:
+            logger.warning(
+                "分支视图回填 audio_status 跳过：无法解析租户 workspace_id=%s", workspace_id
+            )
+            return audio_status_map
+
+        records = get_sync_file_service_client().get_metadata_batch(
+            tenant_id=tenant_id,
+            file_ids=list({str(_fid) for _fid in _audio_fid_by_msg.values()}),
+            workspace_id=workspace_id,
+            completed_only=False,
+        )
+        _status_by_fid = {str(record.file_id): record.status for record in records}
+        for _mid, _fid in _audio_fid_by_msg.items():
+            audio_status_map[_mid] = _status_by_fid.get(str(_fid), "unknown")
+        return audio_status_map
+
+    def _build_branch_view(self, message_id, user_id: str | None = None,
+                           workspace_id: uuid.UUID | None = None) -> dict:
         """Build the branch view: the full chain of the branch message_id belongs
         to, plus per-version node execution details for each assistant version.
 
@@ -6362,10 +6440,13 @@ class WorkflowService:
 
         def serialize(m: MessageModel) -> dict:
             fb_type, fb_content = feedback_map.get(m.id, (None, None))
-            meta_out = m.meta_data
+            # Same slicing as the log detail and share detail reads: a switched
+            # version arrives with its text steps already cut, exactly like the
+            # initial load.
+            meta_out = hydrate_message_meta(m.meta_data, m.content)
             # audio_status is persisted as a snapshot taken at the end event (usually
             # "pending"; TTS has not finished yet) and never written back. Override it
-            # with the live FileMetadata status, same convention as the conversation
+            # with the live file record status, same convention as the conversation
             # detail endpoint, so a switched version does not stay pending forever.
             if isinstance(meta_out, dict) and m.id in audio_status_map:
                 meta_out = {**meta_out, "audio_status": audio_status_map[m.id]}
@@ -6516,32 +6597,12 @@ class WorkflowService:
             feedback_map = {row[0]: (row[1], row[2]) for row in feedback_rows}
 
         # TTS audio status: meta_data.audio_status stored at persist time is the snapshot
-        # from the end event (usually "pending"); batch-query FileMetadata by the file_id
-        # at the end of audio_url and override with the live status (same convention as
-        # the share-side conversation detail endpoint).
+        # from the end event (usually "pending"); batch-query the file service by the
+        # file_id at the end of audio_url and override with the live status (same
+        # convention as the share-side conversation detail endpoint).
         audio_status_map: dict = {}
         try:
-            from ..models.file_metadata_model import FileMetadata
-            _audio_fid_by_msg: dict = {}
-            for _role, _payload in turns:
-                for _m in ([_payload] if _role == "user" else _payload):
-                    _meta = _m.meta_data if isinstance(_m.meta_data, dict) else None
-                    _url = _meta.get("audio_url") if _meta else None
-                    if _m.role != "assistant" or not _url:
-                        continue
-                    try:
-                        _audio_fid_by_msg[_m.id] = uuid.UUID(str(_url).rstrip("/").split("/")[-1])
-                    except (ValueError, IndexError):
-                        audio_status_map[_m.id] = "unknown"
-            if _audio_fid_by_msg:
-                _status_by_fid = {
-                    fm.id: fm.status
-                    for fm in self.db.query(FileMetadata)
-                    .filter(FileMetadata.id.in_(set(_audio_fid_by_msg.values())))
-                    .all()
-                }
-                for _mid, _fid in _audio_fid_by_msg.items():
-                    audio_status_map[_mid] = _status_by_fid.get(_fid, "unknown")
+            audio_status_map = self._resolve_audio_status_map(turns, workspace_id)
         except Exception as e:
             # Status backfill failure must not break the branch view itself; fall back
             # to the persisted value.
@@ -6879,8 +6940,10 @@ class WorkflowService:
 
         # Resolve variable values of file type in the start node
         start_node_vars = self.get_start_node_variables({"nodes": config.nodes})
+        tenant_id = await self._get_tenant_id_by_workspace_id_async(workspace_id)
         resolved_variables = await self._resolve_start_node_file_variables(
-            start_node_vars, payload.variables or {}
+            start_node_vars, payload.variables or {},
+            tenant_id=tenant_id, workspace_id=workspace_id,
         )
 
         input_data = {
@@ -7093,7 +7156,9 @@ class WorkflowService:
         # semantics as run_stream)
         messages_finalized = False
         try:
-            files = await self._handle_file_input(payload.files)
+            files = await self._handle_file_input(
+                payload.files, tenant_id=tenant_id, workspace_id=workspace_id,
+            )
             if prepared_memory_storage_type is not None:
                 storage_type = prepared_memory_storage_type
                 user_rag_memory_id = prepared_user_rag_memory_id or ""
@@ -7515,8 +7580,10 @@ class WorkflowService:
 
         # Resolve variable values of file type in the start node
         start_node_vars = self.get_start_node_variables({"nodes": config.nodes})
+        tenant_id = await self._get_tenant_id_by_workspace_id_async(workspace_id)
         resolved_variables = await self._resolve_start_node_file_variables(
-            start_node_vars, payload.variables or {}
+            start_node_vars, payload.variables or {},
+            tenant_id=tenant_id, workspace_id=workspace_id,
         )
         _log_before_execute_step(
             "before_execute_input_resolved",
@@ -7795,7 +7862,9 @@ class WorkflowService:
         output_moderation = None
 
         try:
-            files = await self._handle_file_input(payload.files)
+            files = await self._handle_file_input(
+                payload.files, tenant_id=tenant_id, workspace_id=workspace_id,
+            )
             if prepared_memory_storage_type is not None:
                 storage_type = prepared_memory_storage_type
                 user_rag_memory_id = prepared_user_rag_memory_id or ""
@@ -9984,9 +10053,12 @@ class WorkflowService:
             app_id=app_id,
             workflow_config=config,
         )
+        tenant_id = await self._get_tenant_id_by_workspace_id_async(workspace_id)
         input_data = await self._prepare_single_node_start_input(
             node_config=node_config,
             input_data=input_data,
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
         )
 
         hi_action_id = None
@@ -10019,7 +10091,9 @@ class WorkflowService:
             user_rag_memory_id=user_rag_memory_id,
         )
 
-        input_data = await self._prepare_single_node_input_files(input_data)
+        input_data = await self._prepare_single_node_input_files(
+            input_data, tenant_id=tenant_id, workspace_id=workspace_id,
+        )
 
         variable_pool = VariablePool()
         await VariablePoolInitializer(workflow_config_dict).initialize(variable_pool, input_data, execution_context)
@@ -11224,7 +11298,9 @@ class WorkflowService:
 
     def _resolve_variables_file_defaults_sync(
         self,
-        variables: list[dict[str, Any]]
+        variables: list[dict[str, Any]],
+        *,
+        workspace_id: uuid.UUID,
     ) -> list[dict[str, Any]]:
         """Convert FileInput-format defaults in workflow variables to full FileObject dicts."""
 
@@ -11243,7 +11319,8 @@ class WorkflowService:
                 )
             else:
                 return self._resolve_local_file(
-                    item.get("upload_file_id"), file_type, origin_file_type
+                    item.get("upload_file_id"), file_type, origin_file_type,
+                    workspace_id=workspace_id,
                 )
 
         result = []
@@ -11267,19 +11344,30 @@ class WorkflowService:
         upload_file_id,
         file_type: str,
         origin_file_type: str,
+        *,
+        workspace_id: uuid.UUID,
     ) -> dict | None:
-        """Synchronous version of resolve_local_file_object_dict (admin-plane write path)."""
+        """Resolve a local_file id into a FileObject dict (admin-plane write path)."""
         try:
             fid = uuid.UUID(str(upload_file_id))
         except ValueError:
             return None
 
-        meta = self.db.query(FileMetadata).filter(
-            FileMetadata.id == fid,
-            FileMetadata.status == "completed",
-        ).first()
-        if not meta:
+        from ..repositories.tool_repository import ToolRepository
+        tenant_id = ToolRepository.get_tenant_id_by_workspace_id(self.db, str(workspace_id))
+        if not tenant_id:
+            logger.warning("解析文件默认值跳过：无法解析租户 workspace_id=%s", workspace_id)
             return None
+
+        records = get_sync_file_service_client().get_metadata_batch(
+            tenant_id=tenant_id,
+            file_ids=[fid],
+            workspace_id=workspace_id,
+            completed_only=True,
+        )
+        if not records:
+            return None
+        meta = records[0]
 
         url = f"{current_settings().file_local_server_url}/storage/permanent/{fid}"
         return build_file_object_dict_from_meta(

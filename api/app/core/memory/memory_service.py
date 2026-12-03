@@ -753,10 +753,12 @@ def create_long_term_memory_tool(
                 SearchStrategy(search_mode),
                 record_display=True,
             )
+            long_term_memory._tool_failed = False
             return f"检索到以下历史记忆：\n\n{search_result.content}"
         except Exception as e:
+            long_term_memory._tool_failed = True
             logger.error("长期记忆检索失败", extra={"error": str(e), "error_type": type(e).__name__})
-            return f"记忆检索失败: {str(e)}"
+            return "记忆检索失败，请稍后重试。"
 
     long_term_memory._tool_meta = {
         "tool_type": "long_term_memory",

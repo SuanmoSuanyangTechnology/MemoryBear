@@ -40,6 +40,8 @@ class TaskName(StrEnum):
     INTEREST_DISTRIBUTION_INIT_FOR_USERS = "memory_jobs.interest_distribution.init_for_users"
     #: Periodic sweep that dispatches stale profile-cache units.
     PROFILE_CACHE_SCAN = "memory_jobs.profile_cache.scan"
+    GDS_TOPOLOGY_SCAN = "memory_jobs.gds_topology.scan"
+    GDS_TOPOLOGY_COMPUTE = "memory_jobs.gds_topology.compute"
     METADATA_MIGRATION_SCAN = "memory_jobs.metadata_migration.scan"
     METADATA_MIGRATION_DO = "memory_jobs.metadata_migration.do"
     RAG_PROFILE_GENERATE = "memory_jobs.dashboard.rag_profile_generate"
@@ -64,8 +66,10 @@ class TaskName(StrEnum):
     WRITE_RAG = "memory_jobs.write.rag"
     #: A2 S7a: 1 message -> 1 :Dialogue node (clean + embedding + MERGE).
     WRITE_FAST = "memory_jobs.write.fast"
-    #: Incrementally assign newly extracted entities to communities.
-    COMMUNITY_CLUSTER_INCREMENTAL = "memory_jobs.community.cluster_incremental"
+    #: Fallback write sweep taken over from the API's
+    #: ``app.tasks.flush_conversation``: find conversations whose sliding window
+    #: never filled and admit the pending graph writes.
+    FLUSH_CONVERSATION = "memory_jobs.write.flush_conversation"
 
     #: Layer 2 reflection: periodic sweep that dispatches ``REFLECTION_LAYER2``
     #: for every active user whose ``end_users.reflection_time`` is older than
@@ -113,7 +117,7 @@ class EnterpriseTaskName(StrEnum):
 class QueueName(StrEnum):
     """Broker queues owned by memory-jobs."""
 
-    #: memory-jobs ordinary queue (migration do has its own queue):
+#: memory-jobs ordinary queue (migration do has its own queue):
     #: so no other service's worker ever receives a task name it does not know.
     MEMORY_JOBS = "memory_jobs_tasks"
     METADATA_MIGRATION = "metadata_migration_tasks"
@@ -127,8 +131,9 @@ class QueueName(StrEnum):
     #: Dispatch-admission queue. Its units only wake a unit or finish an
     #: attempt, so they must not queue behind the work they are admitting.
     MEMORY_ADMISSION = "memory_admission_tasks"
-    #: Lightweight sweeps enumerate pending state and dispatch work separately
-    #: from model-bound memory tasks.
+    #: Lightweight sweep queue. Periodic entries here only enumerate state and
+    #: dispatch other units (the fallback write sweep), so a small dedicated
+    #: worker keeps them from waiting behind LLM-bound memory work.
     MEMORY_SWEEP = "memory_sweep_tasks"
 
 
@@ -183,11 +188,12 @@ _PROJECTION_TASKS = frozenset(
     }
 )
 
-
 #: Dispatch-only sweeps that run on their own queue, apart from the work queue.
 _SWEEP_TASKS = frozenset(
     {
         TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
+        TaskName.GDS_TOPOLOGY_SCAN.value,
+        TaskName.FLUSH_CONVERSATION.value,
     }
 )
 
@@ -220,3 +226,8 @@ __all__ = [
     "TaskName",
     "TaskPriority",
 ]
+
+
+
+
+

@@ -25,7 +25,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from src.application.ports.outbox.outbox import MAX_ATTEMPTS, OutboxEvent
+from src.application.ports.outbox.outbox import MAX_ATTEMPTS, OutboxEvent, OutboxStore
 from src.infrastructure.outbox.model import (
     DELETE,
     FAILED,
@@ -58,7 +58,7 @@ def db_now():
     return sa.func.timezone("utc", sa.func.clock_timestamp())
 
 
-class PostgresOutboxStore:
+class PostgresOutboxStore(OutboxStore):
     """Lease and terminal-state transitions on ``memory_storage_outbox_events``.
 
     The ownership predicate is the whole contract: a row belongs to this worker
@@ -315,7 +315,12 @@ class PostgresOutboxStore:
         the same node id and must still be projected.
         """
 
-        if claim.queue_tip <= 0:
+        # The claim guarantees no earlier *visible* pending sibling, so when the
+        # queue tip is this row's own sequence there is nothing to collapse:
+        # the only row at or below the tip is the one being acknowledged, and it
+        # is already ``processing``. Skip the UPDATE instead of paying a
+        # round-trip that is guaranteed to match zero rows.
+        if claim.queue_tip <= claim.sequence:
             return 0
         scope = [
             events.c.label == claim.label,

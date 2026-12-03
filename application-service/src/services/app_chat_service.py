@@ -34,6 +34,7 @@ from ..config import current_settings
 from ..db import end_read_transaction, get_async_db_context, get_db
 from ..errors import BizCode, BusinessException
 from ..i18n import get_current_locale
+from ..integrations.file_service import get_file_service_client
 from ..integrations.knowledge.contracts import KnowledgeRetrievalSource
 from ..integrations.model.errors import ModelInvokeCancelledError
 from ..memory.emotion.emotion_resolver import (
@@ -47,6 +48,13 @@ from ..memory.retrieval_trace.message_trace import (
     MessageTrace,
     merge_memory_trace,
     strip_memory_trace_transients,
+)
+from ..memory.retrieval_trace.tool_steps import (
+    ToolStepCollector,
+    apply_agent_event,
+    apply_text_event,
+    apply_tool_event,
+    merge_tool_steps,
 )
 from ..memory.retrieval_trace.stage_events import (
     capture_memory_stage_stream,
@@ -64,7 +72,6 @@ from ..models import (
     MultiAgentConfig,
     WorkflowConfig,
 )
-from ..models.file_metadata_model import FileMetadata
 from ..repositories.agent_execution_repository import AgentExecutionRepository
 from ..repositories.tool_repository import ToolRepository
 from ..schemas import DraftRunRequest
@@ -94,6 +101,10 @@ from .tool_orchestrator import ToolOrchestrator
 from .workflow_service import WorkflowService
 
 logger = logging.getLogger(__name__)
+
+# Tool-call events whose payload carries (or gains) an ordering `seq`. Shared by
+# the Agent loop and the cluster forwarder so a future event name is added once.
+_TOOL_EVENT_NAMES = frozenset({"tool_start", "tool_end", "tool_error"})
 
 
 class StreamConcurrencyGate:
@@ -315,29 +326,67 @@ class AppChatService:
             )
             return None
 
-    async def _fetch_completed_file_metadata(self, local_ids: list[uuid.UUID]) -> dict[str, SimpleNamespace]:
-        if not local_ids:
+    async def _fetch_completed_file_metadata(
+        self,
+        local_ids: list[uuid.UUID],
+        *,
+        tenant_id: uuid.UUID | str | None = None,
+        workspace_id: uuid.UUID | str | None = None,
+    ) -> dict[str, SimpleNamespace]:
+        """Resolve completed local file metadata through the file service.
+
+        A missing tenant context skips the lookup so callers keep the legacy
+        "name/size may be missing" serialization; service errors propagate
+        (the file service is a hard metadata dependency).
+        """
+        if not local_ids or not tenant_id:
             return {}
-        async with get_async_db_context() as db:
-            result = await db.execute(
-                select(
-                    FileMetadata.id,
-                    FileMetadata.file_name,
-                    FileMetadata.file_size,
-                ).where(
-                    FileMetadata.id.in_(local_ids),
-                    FileMetadata.status == "completed",
-                )
+        records = await get_file_service_client().get_metadata_batch(
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            file_ids=local_ids,
+            completed_only=True,
+        )
+        return {
+            record.file_id: SimpleNamespace(
+                file_name=record.file_name,
+                file_size=record.file_size,
             )
-            # Copy plain values before the session closes so callers never
-            # touch detached ORM instances.
-            return {
-                str(row.id): SimpleNamespace(
-                    file_name=row.file_name,
-                    file_size=row.file_size,
-                )
-                for row in result.all()
-            }
+            for record in records
+        }
+
+    async def _build_files_meta(
+        self,
+        files: Optional[List[FileInput]],
+        *,
+        tenant_id: uuid.UUID | str | None = None,
+        workspace_id: uuid.UUID | str | None = None,
+    ) -> list:
+        """Serialize this turn's attachments for the user message meta.files.
+
+        Shared by success and failure persistence so a failed turn still keeps
+        the uploaded file references in history.
+        """
+        if not files:
+            return []
+        local_ids = [
+            f.upload_file_id for f in files
+            if f.transfer_method.value == "local_file" and f.upload_file_id
+            and (not f.name or not f.size)
+        ]
+        meta_map = await self._fetch_completed_file_metadata(
+            local_ids, tenant_id=tenant_id, workspace_id=workspace_id
+        ) if local_ids else {}
+        files_meta: list = []
+        for f in files:
+            name, size = f.name, f.size
+            if f.transfer_method.value == "local_file" and f.upload_file_id and (not name or not size):
+                meta = meta_map.get(str(f.upload_file_id))
+                if meta:
+                    name = name or meta.file_name
+                    size = size or meta.file_size
+            files_meta.append(serialize_file_reference(f, name=name, size=size))
+        return files_meta
 
     async def _conversation_has_messages(self, conversation_id: uuid.UUID) -> bool:
         if self._uses_async_session():
@@ -401,8 +450,8 @@ class AppChatService:
         app_id — not configured / disabled / no annotations all return None and
         the caller proceeds with normal orchestration; any exception also
         degrades to None (annotations are additive and never block the turn).
-        Memory dispatch only runs when the cluster memory switch
-        (supervisor_config.memory.enabled) is on.
+        The memory-pair dispatch is unconditional here; the release
+        config.memory.enabled gate lives inside dispatch_memory_pair.
         """
         try:
             from ..models.annotation_model import HitLogSource
@@ -431,18 +480,13 @@ class AppChatService:
                 content=answer,
                 meta_data={"usage": {}},
             )
-            supervisor_config = getattr(config, "supervisor_config", None)
-            if hasattr(supervisor_config, "model_dump"):
-                supervisor_config = supervisor_config.model_dump()
-            memory_cfg = (supervisor_config or {}).get("memory") if isinstance(supervisor_config, dict) else None
-            if isinstance(memory_cfg, dict) and memory_cfg.get("enabled"):
-                await self.conversation_service.dispatch_memory_pair(
-                    conversation_id,
-                    user_message={"id": user_message_id, "content": message, "meta_data": {"files": []}},
-                    assistant_message={"id": message_id, "content": answer, "meta_data": {"usage": {}}},
-                    storage_type=storage_type or "neo4j",
-                    user_rag_memory_id=user_rag_memory_id or "",
-                )
+            await self.conversation_service.dispatch_memory_pair(
+                conversation_id,
+                user_message={"id": user_message_id, "content": message, "meta_data": {"files": []}},
+                assistant_message={"id": message_id, "content": answer, "meta_data": {"usage": {}}},
+                storage_type=storage_type or "neo4j",
+                user_rag_memory_id=user_rag_memory_id or "",
+            )
             return match
         except Exception as e:  # noqa: BLE001 - annotations are an additive capability
             logger.warning(f"集群标注命中处理失败（已跳过，走正常编排）: {e}")
@@ -460,21 +504,11 @@ class AppChatService:
             meta.files; history_files is non-None only when the supervisor
             actually processed attachments (used to hydrate later history).
         """
-        files_meta: list = []
-        local_ids = [
-            f.upload_file_id for f in files
-            if f.transfer_method.value == "local_file" and f.upload_file_id
-            and (not f.name or not f.size)
-        ]
-        meta_map = await self._fetch_completed_file_metadata(local_ids) if local_ids else {}
-        for f in files:
-            name, size = f.name, f.size
-            if f.transfer_method.value == "local_file" and f.upload_file_id and (not name or not size):
-                meta = meta_map.get(str(f.upload_file_id))
-                if meta:
-                    name = name or meta.file_name
-                    size = size or meta.file_size
-            files_meta.append(serialize_file_reference(f, name=name, size=size))
+        files_meta = await self._build_files_meta(
+            files,
+            tenant_id=orchestrator.tenant_id,
+            workspace_id=orchestrator.workspace_id,
+        )
 
         history_files = None
         processed_files = getattr(orchestrator, "_turn_processed_files", None)
@@ -512,12 +546,19 @@ class AppChatService:
             message: str,
             start_time: float,
             execution_id: uuid.UUID | None = None,
+            files: Optional[List[FileInput]] = None,
+            history_files: Optional[dict] = None,
+            tenant_id: uuid.UUID | str | None = None,
+            workspace_id: uuid.UUID | str | None = None,
     ) -> None:
         try:
             from .batch_persist_queue import persist_failed_chat_turn
 
             trace_id = get_trace_id()
             error = error_payload(exc, locale=get_current_locale(), trace_id=trace_id)
+            files_meta = await self._build_files_meta(
+                files, tenant_id=tenant_id, workspace_id=workspace_id
+            )
             await self._release_db_connection()
             await persist_failed_chat_turn(
                 conversation_id=conversation_id,
@@ -529,6 +570,8 @@ class AppChatService:
                 trace_id=trace_id,
                 started_at=parse_timestamp_to_utc_naive(start_time),
                 execution_id=execution_id,
+                files_meta=files_meta,
+                history_files=history_files,
             )
         except Exception:
             logger.exception(
@@ -871,6 +914,9 @@ class AppChatService:
                     message_id=message_id,
                     message=message,
                     start_time=start_time,
+                    files=files,
+                    tenant_id=locals().get("tenant_id"),
+                    workspace_id=workspace_id,
                 )
             raise
         # Render the system prompt (variable substitution supported)
@@ -1032,7 +1078,8 @@ class AppChatService:
         # write, the cache has no consumer, and skipping avoids orphan keys.
         system_prompt = await apply_emotion_detection(
             system_prompt, emotion_detection, user_message_id,
-            app_id=config.app_id, tenant_id=tenant_id, db=self.db, write_cache=memory,
+            app_id=config.app_id, tenant_id=tenant_id, workspace_id=workspace_id,
+            db=self.db, write_cache=memory,
         )
 
         # Weak models: drive multi-round tool calls with the ReAct prompt and
@@ -1136,7 +1183,15 @@ class AppChatService:
                             "user_message_id": str(user_message_id),
                             "message_id": str(message_id),
                             "user_message_content": message,
-                            "files_meta": [],
+                            "files_meta": await self._build_files_meta(
+                                files,
+                                tenant_id=locals().get("tenant_id"),
+                                workspace_id=workspace_id,
+                            ),
+                            "history_files": {
+                                "content": sanitize_processed_files_for_history(processed_files),
+                                "provider": api_key_obj.provider,
+                            } if processed_files else None,
                             "error_message": failure_payload["msg"],
                             "error_detail": str(e)[:2000],
                         },
@@ -1181,21 +1236,9 @@ class AppChatService:
             "suggested_questions": suggested_questions,
             "reasoning_content": result.get("reasoning_content")
         }
-        if files:
-            local_ids = [f.upload_file_id for f in files
-                         if f.transfer_method.value == "local_file" and f.upload_file_id
-                         and (not f.name or not f.size)]
-            meta_map = {}
-            if local_ids:
-                meta_map = await self._fetch_completed_file_metadata(local_ids)
-            for f in files:
-                name, size = f.name, f.size
-                if f.transfer_method.value == "local_file" and f.upload_file_id and (not name or not size):
-                    meta = meta_map.get(str(f.upload_file_id))
-                    if meta:
-                        name = name or meta.file_name
-                        size = size or meta.file_size
-                human_meta["files"].append(serialize_file_reference(f, name=name, size=size))
+        human_meta["files"] = await self._build_files_meta(
+            files, tenant_id=tenant_id, workspace_id=workspace_id
+        )
 
         if processed_files:
             human_meta["history_files"] = {
@@ -1319,6 +1362,7 @@ class AppChatService:
 
         try:
             memory_trace = MessageTrace()
+            tool_steps = ToolStepCollector()
             start_time = time.time()
             message_id = uuid.uuid4()
             user_message_id = uuid.uuid4()
@@ -1356,7 +1400,7 @@ class AppChatService:
                 )
                 yield f"event: start\ndata: {json.dumps({'conversation_id': str(conversation_id), 'message_id': str(message_id), 'user_message_id': str(user_message_id)}, ensure_ascii=False)}\n\n"
                 yield f"event: message\ndata: {json.dumps({'content': annotation_match['answer'], 'conversation_id': str(conversation_id)}, ensure_ascii=False)}\n\n"
-                yield f"event: end\ndata: {json.dumps({'elapsed_time': time.time() - start_time, 'message_length': len(annotation_match['answer']), 'usage': {'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0}}, ensure_ascii=False)}\n\n"
+                yield f"event: end\ndata: {json.dumps({'elapsed_time': time.time() - start_time, 'message_length': len(annotation_match['answer']), 'usage': {'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0}, 'last_seq': tool_steps.last_seq(), 'last_message': {'seq': None, 'content': annotation_match['answer']}}, ensure_ascii=False)}\n\n"
                 return
 
             # Apply features config
@@ -1555,7 +1599,8 @@ class AppChatService:
             # fast write, the cache has no consumer — skip to avoid orphan keys.
             system_prompt = await apply_emotion_detection(
                 system_prompt, emotion_detection, user_message_id,
-                app_id=config.app_id, tenant_id=tenant_id, db=self.db, write_cache=memory,
+                app_id=config.app_id, tenant_id=tenant_id, workspace_id=workspace_id,
+                db=self.db, write_cache=memory,
             )
 
             # Weak model: drive multi-round tool calls with a ReAct prompt and
@@ -1582,7 +1627,20 @@ class AppChatService:
                     memory_stages = []
                     if step.get("node_name") == "long_term_memory":
                         memory_stages = memory_trace.record_weak_tool(step)
-                    yield f"event: tool_start\ndata: {json.dumps({'step_id': step.get('step_id'), 'name': step.get('node_name'), 'input': step.get('input'), 'meta': step.get('meta')}, cls=CustomJsonEncoder, ensure_ascii=False)}\n\n"
+                    # Replayed steps already finished before this collector existed,
+                    # so no clock is started (their duration would read as ~0ms).
+                    start_payload = apply_tool_event(
+                        tool_steps,
+                        "tool_start",
+                        {
+                            "step_id": step.get("step_id"),
+                            "name": step.get("node_name"),
+                            "input": step.get("input"),
+                            "meta": step.get("meta"),
+                        },
+                        replay=True,
+                    )
+                    yield f"event: tool_start\ndata: {json.dumps(start_payload, cls=CustomJsonEncoder, ensure_ascii=False)}\n\n"
                     for stage in memory_stages:
                         stage_event = {
                             "step_id": step.get("step_id"),
@@ -1590,8 +1648,25 @@ class AppChatService:
                             "status": stage.get("status", "completed"),
                             "data": stage.get("data") or {},
                         }
+                        # Stages share the seq of the memory tool call they belong
+                        # to: they are sub-steps of one card, so allocating fresh
+                        # numbers would shift every later text segment.
+                        stage_seq = start_payload.get("seq")
+                        if stage_seq is not None:
+                            stage_event["seq"] = stage_seq
                         yield f"event: memory_stage\ndata: {json.dumps(stage_event, cls=CustomJsonEncoder, ensure_ascii=False)}\n\n"
-                    yield f"event: {event_type}\ndata: {json.dumps({'step_id': step.get('step_id'), 'name': step.get('node_name'), 'output': step.get('output'), 'error': step.get('error'), 'meta': step.get('meta')}, cls=CustomJsonEncoder, ensure_ascii=False)}\n\n"
+                    end_payload = apply_tool_event(
+                        tool_steps,
+                        event_type,
+                        {
+                            "step_id": step.get("step_id"),
+                            "name": step.get("node_name"),
+                            "output": step.get("output"),
+                            "error": step.get("error"),
+                            "meta": step.get("meta"),
+                        },
+                    )
+                    yield f"event: {event_type}\ndata: {json.dumps(end_payload, cls=CustomJsonEncoder, ensure_ascii=False)}\n\n"
                 tools = []
 
             agent = LangChainAgent(
@@ -1674,6 +1749,7 @@ class AppChatService:
                     node_executions = chunk.get("data", [])
                     if capture_memory_stages:
                         memory_trace.reconcile_tools(node_executions)
+                    tool_steps.reconcile(node_executions)
                 elif isinstance(chunk, dict) and chunk.get("type") == "tool_start":
                     if capture_memory_stages:
                         memory_trace.start_tool(
@@ -1681,7 +1757,13 @@ class AppChatService:
                             name=chunk.get("name", ""),
                             input_value=chunk.get("input"),
                         )
-                    yield f"event: tool_start\ndata: {json.dumps({'step_id': chunk.get('step_id'), 'name': chunk['name'], 'input': chunk.get('input'), 'meta': chunk.get('meta')}, cls=CustomJsonEncoder, ensure_ascii=False)}\n\n"
+                    start_payload = apply_tool_event(tool_steps, "tool_start", {
+                        "step_id": chunk.get("step_id"),
+                        "name": chunk["name"],
+                        "input": chunk.get("input"),
+                        "meta": chunk.get("meta"),
+                    })
+                    yield f"event: tool_start\ndata: {json.dumps(start_payload, cls=CustomJsonEncoder, ensure_ascii=False)}\n\n"
                 elif (
                     capture_memory_stages
                     and isinstance(chunk, dict)
@@ -1691,11 +1773,22 @@ class AppChatService:
                     if payload is None:
                         continue
                     stage_event = {"step_id": chunk.get("step_id"), **payload}
+                    # Same seq as the memory tool call: stages are sub-steps of
+                    # one card, so they must not consume fresh numbers.
+                    stage_seq = tool_steps.seq_of(chunk.get("step_id"))
+                    if stage_seq is not None:
+                        stage_event["seq"] = stage_seq
                     yield f"event: memory_stage\ndata: {json.dumps(stage_event, cls=CustomJsonEncoder, ensure_ascii=False)}\n\n"
                 elif isinstance(chunk, dict) and chunk.get("type") == "tool_end":
                     if capture_memory_stages:
                         memory_trace.finish_tool(step_id=chunk.get("step_id"), status="completed")
-                    yield f"event: tool_end\ndata: {json.dumps({'step_id': chunk.get('step_id'), 'name': chunk['name'], 'output': chunk.get('output'), 'meta': chunk.get('meta')}, cls=CustomJsonEncoder, ensure_ascii=False)}\n\n"
+                    end_payload = apply_tool_event(tool_steps, "tool_end", {
+                        "step_id": chunk.get("step_id"),
+                        "name": chunk["name"],
+                        "output": chunk.get("output"),
+                        "meta": chunk.get("meta"),
+                    })
+                    yield f"event: tool_end\ndata: {json.dumps(end_payload, cls=CustomJsonEncoder, ensure_ascii=False)}\n\n"
                 elif isinstance(chunk, dict) and chunk.get("type") == "tool_error":
                     if capture_memory_stages:
                         memory_trace.finish_tool(
@@ -1703,12 +1796,21 @@ class AppChatService:
                             status="failed",
                             error=chunk.get("error"),
                         )
-                    yield f"event: tool_error\ndata: {json.dumps({'step_id': chunk.get('step_id'), 'name': chunk['name'], 'error': chunk.get('error')}, cls=CustomJsonEncoder, ensure_ascii=False)}\n\n"
+                    tool_error_payload = apply_tool_event(tool_steps, "tool_error", {
+                        "step_id": chunk.get("step_id"),
+                        "name": chunk["name"],
+                        "error": chunk.get("error"),
+                    })
+                    yield f"event: tool_error\ndata: {json.dumps(tool_error_payload, cls=CustomJsonEncoder, ensure_ascii=False)}\n\n"
                 elif isinstance(chunk, dict) and chunk.get("type") == "agent_log":
                     yield f"event: agent_log\ndata: {json.dumps(chunk, cls=CustomJsonEncoder, ensure_ascii=False)}\n\n"
                 elif isinstance(chunk, str):
                     full_content += chunk
-                    yield f"event: message\ndata: {json.dumps({'content': chunk}, ensure_ascii=False)}\n\n"
+                    # `seq` = the text segment this chunk belongs to. Consecutive
+                    # chunks share one segment until a tool call interrupts them,
+                    # so a token-by-token reply stays a single step.
+                    _text_payload = apply_text_event(tool_steps, {"content": chunk})
+                    yield f"event: message\ndata: {json.dumps(_text_payload, ensure_ascii=False)}\n\n"
                     if tts_task is not None:
                         await text_queue.put(chunk)
                 elif isinstance(chunk, dict):
@@ -1723,7 +1825,18 @@ class AppChatService:
 
             # Emit the end event (suggested_questions, tts, audio_status,
             # citations included)
-            end_data: dict = {"elapsed_time": elapsed_time, "message_length": len(full_content), "error": None}
+            end_data: dict = {
+                "elapsed_time": elapsed_time,
+                "message_length": len(full_content),
+                "error": None,
+                # Last seq of this turn's timeline (text segments included), so
+                # the client closes the reply from this frame instead of waiting
+                # for the stream to go quiet.
+                "last_seq": tool_steps.last_seq(),
+                # Full text of the last body segment, so the client can close the
+                # reply with the message itself instead of stitching chunks.
+                "last_message": tool_steps.last_message(),
+            }
             sq_config = features_config.get("suggested_questions_after_answer", {})
             suggested_questions = []
             if isinstance(sq_config, dict) and sq_config.get("enabled"):
@@ -1760,24 +1873,17 @@ class AppChatService:
                 "suggested_questions": suggested_questions,
                 "reasoning_content": full_reasoning or None
             }
-            assistant_meta = merge_memory_trace(assistant_meta, memory_trace)
+            assistant_meta = merge_memory_trace(
+                assistant_meta, memory_trace, tool_steps.seq_of
+            )
+            assistant_meta = merge_tool_steps(assistant_meta, tool_steps)
 
             # Long-term memory writes are taken over uniformly by
             # conversation_service.add_message → MemoryWriteDispatcher; the old
             # write_long_term path is no longer triggered here.
-            if files:
-                local_ids = [f.upload_file_id for f in files
-                             if f.transfer_method.value == "local_file" and f.upload_file_id
-                             and (not f.name or not f.size)]
-                meta_map = await self._fetch_completed_file_metadata(local_ids) if local_ids else {}
-                for f in files:
-                    name, size = f.name, f.size
-                    if f.transfer_method.value == "local_file" and f.upload_file_id and (not name or not size):
-                        meta = meta_map.get(str(f.upload_file_id))
-                        if meta:
-                            name = name or meta.file_name
-                            size = size or meta.file_size
-                    human_meta["files"].append(serialize_file_reference(f, name=name, size=size))
+            human_meta["files"] = await self._build_files_meta(
+                files, tenant_id=tenant_id, workspace_id=workspace_id
+            )
             if processed_files:
                 human_meta["history_files"] = {
                     "content": sanitize_processed_files_for_history(processed_files),
@@ -1979,6 +2085,7 @@ class AppChatService:
             if not save_messages_enqueued:
                 try:
                     from .batch_persist_queue import BatchPersistQueue, PersistTask
+                    _failed_processed = locals().get("processed_files")
                     await BatchPersistQueue.enqueue(PersistTask(
                         task_type="save_failed_message",
                         args={
@@ -1986,7 +2093,15 @@ class AppChatService:
                             "user_message_id": str(user_message_id) if 'user_message_id' in locals() else str(uuid.uuid4()),
                             "message_id": str(message_id) if 'message_id' in locals() else str(uuid.uuid4()),
                             "user_message_content": message if 'message' in locals() else "",
-                            "files_meta": [],
+                            "files_meta": await self._build_files_meta(
+                                files,
+                                tenant_id=locals().get("tenant_id"),
+                                workspace_id=workspace_id,
+                            ),
+                            "history_files": {
+                                "content": sanitize_processed_files_for_history(_failed_processed),
+                                "provider": locals().get("_api_key_provider"),
+                            } if _failed_processed else None,
                             "error_message": display_error,
                             "error_detail": str(e)[:2000],
                         },
@@ -2107,6 +2222,7 @@ class AppChatService:
         except ModelInvokeCancelledError:
             raise
         except Exception as exc:
+            _failed_processed = getattr(orchestrator, "_turn_processed_files", None)
             await self._persist_non_streaming_failure(
                 exc,
                 conversation_id=conversation_id,
@@ -2115,6 +2231,13 @@ class AppChatService:
                 message=message,
                 start_time=start_time,
                 execution_id=getattr(orchestrator, "current_execution_id", None),
+                files=files,
+                history_files={
+                    "content": sanitize_processed_files_for_history(_failed_processed),
+                    "provider": getattr(orchestrator, "_turn_files_provider", None),
+                } if _failed_processed else None,
+                tenant_id=getattr(orchestrator, "tenant_id", None),
+                workspace_id=getattr(orchestrator, "workspace_id", None),
             )
             raise
 
@@ -2333,6 +2456,10 @@ class AppChatService:
             # mid-persist interrupts the DB query/enqueue, losing the message
             # and leaving the connection dirty in the pool.
             held_end_event: Optional[str] = None
+            # Tool calls of the supervisor itself (sub-agent tools never reach
+            # this stream — the orchestrator drops them), collected in arrival
+            # order so the chat timeline survives a refresh.
+            tool_steps = ToolStepCollector()
 
             # Annotation hit (unconfigured / disabled returns None, no impact
             # on legacy clusters); a hit bypasses the orchestrator, persists
@@ -2345,7 +2472,7 @@ class AppChatService:
             if _annotation_hit is not None:
                 _answer = _annotation_hit["answer"]
                 yield f"event: message\ndata: {json.dumps({'content': _answer, 'conversation_id': str(conversation_id)}, ensure_ascii=False)}\n\n"
-                yield f"event: end\ndata: {json.dumps({'elapsed_time': time.time() - start_time, 'conversation_id': str(conversation_id), 'message_id': str(message_id), 'message_length': len(_answer), 'usage': {'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0}}, ensure_ascii=False)}\n\n"
+                yield f"event: end\ndata: {json.dumps({'elapsed_time': time.time() - start_time, 'conversation_id': str(conversation_id), 'message_id': str(message_id), 'message_length': len(_answer), 'usage': {'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0}, 'last_seq': tool_steps.last_seq(), 'last_message': {'seq': None, 'content': _answer}}, ensure_ascii=False)}\n\n"
                 return
 
             # 2. Create the orchestrator
@@ -2435,26 +2562,49 @@ class AppChatService:
 
                 if _event_name == "end":
                     held_end_event = event
+                elif _event_name in _TOOL_EVENT_NAMES and "data:" in event:
+                    # Parse → reduce → re-emit: the payload must carry `seq`
+                    # (and `duration_ms` on terminal events) before it leaves
+                    # this layer, so the frame is rebuilt rather than forwarded.
+                    try:
+                        _payload = json.loads(event.split("data: ", 1)[1].strip())
+                    except Exception:
+                        yield event
+                    else:
+                        _reduced = apply_tool_event(tool_steps, _event_name, _payload)
+                        yield f"event: {_event_name}\ndata: {json.dumps(_reduced, cls=CustomJsonEncoder, ensure_ascii=False)}\n\n"
+                elif _event_name == "message" and "data:" in event:
+                    # Same rebuild for the body: `seq` marks the text segment this
+                    # chunk belongs to, so the client can interleave the body with
+                    # the tool steps. The body is accumulated here and nowhere else
+                    # (only cluster-level `message` counts — sub-agent bodies use
+                    # `sub_agent_message`, which the orchestrator publishes 1:1 with
+                    # its message events for supervisor / supervisor_loop /
+                    # collaboration alike).
+                    try:
+                        _payload = json.loads(event.split("data: ", 1)[1].strip())
+                    except Exception:
+                        yield event
+                    else:
+                        _reduced = apply_text_event(tool_steps, _payload)
+                        if "content" in _reduced:
+                            full_content += _reduced["content"]
+                        yield f"event: message\ndata: {json.dumps(_reduced, cls=CustomJsonEncoder, ensure_ascii=False)}\n\n"
+                elif _event_name in ("agent_dispatch", "agent_complete") and "data:" in event:
+                    # A supervisor calling a sub-agent is a step of this turn, just
+                    # like a tool call: `seq` lets the client put the agent card
+                    # between the two paragraphs around it, instead of stacking
+                    # every card above the body. Only these two frames change —
+                    # the sub-agent's own events keep their channel and shape.
+                    try:
+                        _payload = json.loads(event.split("data: ", 1)[1].strip())
+                    except Exception:
+                        yield event
+                    else:
+                        _reduced = apply_agent_event(tool_steps, _event_name, _payload)
+                        yield f"event: {_event_name}\ndata: {json.dumps(_reduced, cls=CustomJsonEncoder, ensure_ascii=False)}\n\n"
                 else:
                     yield event
-                # Accumulate the main bubble body: only cluster-level
-                # `message` events count. Sub-agent bodies use
-                # `sub_agent_message` (shown in their own blocks); including
-                # them would persist a duplicated body, making the main
-                # bubble longer after a refresh.
-                # Note: since S3 sub-agent events no longer carry the
-                # sub-conversation conversation_id, this collection matches
-                # the orchestrator's message-event publication 1:1
-                # (supervisor=merge output, supervisor_loop=supervisor ReAct
-                # body, collaboration=handoffs main reply).
-                if _event_name == "message" and "data:" in event:
-                    try:
-                        data_line = event.split("data: ", 1)[1].strip()
-                        data = json.loads(data_line)
-                        if "content" in data:
-                            full_content += data["content"]
-                    except Exception:
-                        pass
 
             elapsed_time = time.time() - start_time
 
@@ -2495,12 +2645,12 @@ class AppChatService:
             _result.user_message_id = user_message_id
             _result.full_content = full_content
             _result.total_tokens = total_tokens
-            _result.assistant_meta = {
+            _result.assistant_meta = merge_tool_steps({
                 "elapsed_time": elapsed_time,
                 "mode": getattr(orchestrator, "_normalized_mode", None),
                 "merge_mode_actual": getattr(orchestrator, "_merge_mode_actual", None),
                 "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": total_tokens},
-            }
+            }, tool_steps)
             _persist_args = {
                 "conversation_id": str(conversation_id),
                 "result": _result,
@@ -2588,8 +2738,17 @@ class AppChatService:
             )
 
             # Persistence is enqueued; release the held end event last.
+            # `last_seq` is stamped here rather than when the frame was caught:
+            # the value is only final once the whole turn has been consumed.
             if held_end_event is not None:
-                yield held_end_event
+                try:
+                    _held_data = json.loads(held_end_event.split("data: ", 1)[1].strip())
+                except Exception:
+                    yield held_end_event
+                else:
+                    _held_data["last_seq"] = tool_steps.last_seq()
+                    _held_data["last_message"] = tool_steps.last_message()
+                    yield f"event: end\ndata: {json.dumps(_held_data, ensure_ascii=False)}\n\n"
 
         except (GeneratorExit, asyncio.CancelledError):
             # Generator closed or task cancelled — normal exit
@@ -2612,6 +2771,8 @@ class AppChatService:
             if not save_messages_enqueued:
                 try:
                     from .batch_persist_queue import BatchPersistQueue, PersistTask
+                    _failed_orchestrator = locals().get("orchestrator")
+                    _failed_processed = getattr(_failed_orchestrator, "_turn_processed_files", None)
                     await BatchPersistQueue.enqueue(PersistTask(
                         task_type="save_failed_message",
                         args={
@@ -2619,7 +2780,15 @@ class AppChatService:
                             "user_message_id": str(user_message_id) if 'user_message_id' in locals() else str(uuid.uuid4()),
                             "message_id": str(message_id) if 'message_id' in locals() else str(uuid.uuid4()),
                             "user_message_content": message if 'message' in locals() else "",
-                            "files_meta": [],
+                            "files_meta": await self._build_files_meta(
+                                files,
+                                tenant_id=getattr(_failed_orchestrator, "tenant_id", None),
+                                workspace_id=getattr(_failed_orchestrator, "workspace_id", None),
+                            ),
+                            "history_files": {
+                                "content": sanitize_processed_files_for_history(_failed_processed),
+                                "provider": getattr(_failed_orchestrator, "_turn_files_provider", None),
+                            } if _failed_processed else None,
                             "error_message": failure_payload["msg"],
                             "error_detail": str(e)[:2000],
                         },

@@ -11,9 +11,9 @@ from src.application.metadata_migration import (
     MetadataMigrationUseCase,
     ScanMetadataMigrationUseCase,
 )
-from src.application.ports.llm import ChatModelFactory
-from src.application.ports.prompts import PromptCatalog
-from src.application.ports.publishing import UnitPublisher
+from src.application.ports.shared.chat_model_factory import ChatModelFactory
+from src.application.ports.shared.prompts import PromptCatalog
+from src.application.ports.shared.publishing import UnitPublisher
 from src.composition.shared import SharedDependencies
 from src.infrastructure.lock.metadata_migration_circuit_breaker import (
     MetadataMigrationCircuitBreaker,

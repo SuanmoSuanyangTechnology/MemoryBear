@@ -15,7 +15,20 @@ from fastapi import FastAPI
 
 from src import db
 from src import redis as iredis
-from src.controllers import acl, api_key_verify, jwks, user_snapshot
+from src.config import settings
+from src.controllers import (
+    acl,
+    api_key_verify,
+    jwks,
+    sso_provisioning,
+    tenant_admins,
+    user_snapshot,
+)
+from src.controllers.router import api_router
+from src.error_handlers import register_error_handlers
+from src.i18n import LanguageContextMiddleware, load_catalogs
+from src.i18n import configure as configure_i18n
+from src.sensitive import SensitiveDataFilter
 from src.services import (
     acl_publisher,
     audit_consumer,
@@ -23,14 +36,22 @@ from src.services import (
     reconcile,
     retention,
     schema_check,
+    workspace_switch_recovery,
 )
+from src.services.enterprise import register_identity_plugins
+from src.trace import TraceIdMiddleware
 
 logger = logging.getLogger(__name__)
+
+load_catalogs()
+configure_i18n(settings.I18N_DEFAULT_LANGUAGE)
+SensitiveDataFilter.configure(settings)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await db.init_db()
+    db.init_sync_db()
     # 只读表契约校验（受控复制保障）：core 改列名/删列时启动即 fail-fast
     async with db.get_async_db_context() as session:
         await schema_check.assert_readonly_schema(session)
@@ -45,20 +66,43 @@ async def lifespan(app: FastAPI):
     audit_task = asyncio.create_task(audit_consumer.audit_loop())
     reconcile_task = asyncio.create_task(reconcile.reconcile_loop())
     retention_task = asyncio.create_task(retention.retention_loop())
+    # 一次性自愈：上一进程若在"写完模型列、未登记重算任务"之间崩溃，重启后补登记
+    switch_recovery_task = asyncio.create_task(
+        asyncio.to_thread(workspace_switch_recovery.replay_pending_switches)
+    )
     yield
-    for t in (notify_task, audit_task, reconcile_task, retention_task):
+    background_tasks = (
+        notify_task,
+        audit_task,
+        reconcile_task,
+        retention_task,
+        switch_recovery_task,
+    )
+    for t in background_tasks:
         t.cancel()
-    await asyncio.gather(notify_task, audit_task, reconcile_task, retention_task,
-                         return_exceptions=True)
+    await asyncio.gather(*background_tasks, return_exceptions=True)
+    iredis.close_sync_redis()
     await iredis.close_redis()
+    db.close_sync_db()
     await db.close_db()
 
 
 app = FastAPI(title="identity-service", lifespan=lifespan)
+
+# Enterprise policy hooks (login anomaly / quota alert / SSO permissions).
+# Community builds have no enterprise_ext package: nothing is registered and
+# alert reporting degrades to a no-op.
+register_identity_plugins()
+app.add_middleware(TraceIdMiddleware)
+app.add_middleware(LanguageContextMiddleware)
 app.include_router(jwks.router)
 app.include_router(user_snapshot.router)
 app.include_router(api_key_verify.router)
 app.include_router(acl.router)
+app.include_router(tenant_admins.router)
+app.include_router(sso_provisioning.router)
+app.include_router(api_router, prefix="/api")
+register_error_handlers(app)
 
 
 @app.get("/healthz")

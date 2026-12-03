@@ -128,12 +128,16 @@ class ModelConfigRepository:
 
         ``slot`` chooses the preset column; callers pass a :class:`ModelSlot`
         value from the service, never user input. ``workspace_model_id`` is the
-        workspace row's own column already parsed, used when the workspace is
-        not default-config (or its preset column is empty).
+        workspace row's own column already parsed, used only when the workspace
+        is not default-config or no preset row exists.
 
-        The returned mapping always has one row (the driver-side values are
-        joined from a one-row subquery), so ``config_exists`` distinguishes a
-        missing config from a missing model.
+        A default-config workspace with a preset row resolves **every** slot
+        from that row, exactly like the API's ``_effective_workspace_models``:
+        a NULL preset slot stays NULL (and fails resolution as "not configured")
+        instead of falling back to the workspace's copied column. The returned
+        mapping always has one row (the driver-side values are joined from a
+        one-row subquery), so ``config_exists`` distinguishes a missing config
+        from a missing model.
         """
 
         preset_model_id = (
@@ -144,7 +148,16 @@ class ModelConfigRepository:
         )
         effective_model_id = _uuid_literal(workspace_model_id)
         if is_default_config:
-            effective_model_id = sa.func.coalesce(preset_model_id, effective_model_id)
+            preset_exists = sa.exists(
+                select(1)
+                .select_from(WorkspaceDefaultModelPreset)
+                .where(
+                    WorkspaceDefaultModelPreset.singleton_key == DEFAULT_PRESET_KEY
+                )
+            )
+            effective_model_id = sa.case(
+                (preset_exists, preset_model_id), else_=effective_model_id
+            )
 
         config_exists = sa.exists(
             select(1)
@@ -170,3 +183,49 @@ class ModelConfigRepository:
         async with self.postgres.session() as session:
             row = (await session.execute(statement)).mappings().one_or_none()
         return dict(row) if row is not None else None
+
+    async def trial_views(self, model_ids, tenant_id):
+        statement = select(*ModelConfig.__table__.c).where(
+            ModelConfig.id.in_(model_ids),
+            ModelConfig.is_active.is_(True),
+            or_(ModelConfig.tenant_id == tenant_id, ModelConfig.is_public.is_(True)),
+        )
+        async with self.postgres.session() as session:
+            rows = (await session.execute(statement)).mappings().all()
+        return {row["id"]: dict(row) for row in rows}
+
+    async def default_model_preset(self):
+        statement = select(*WorkspaceDefaultModelPreset.__table__.c).where(
+            WorkspaceDefaultModelPreset.singleton_key == DEFAULT_PRESET_KEY
+        )
+        async with self.postgres.session() as session:
+            row = (await session.execute(statement)).mappings().first()
+        return dict(row) if row is not None else None
+
+    async def get_runtime_model(self, model_id: UUID, tenant_id: UUID | None = None):
+        from types import SimpleNamespace
+
+        from src.models.references.memory_generation_model import ModelBase
+
+        query = select(
+            *ModelConfig.__table__.c,
+            ModelBase.id.label("model_base_id"),
+            ModelBase.is_deprecated.label("model_base_is_deprecated"),
+        ).outerjoin(ModelBase, ModelBase.id == ModelConfig.model_id).where(
+            ModelConfig.id == model_id
+        )
+        if tenant_id:
+            query = query.where(
+                or_(ModelConfig.tenant_id == tenant_id, ModelConfig.is_public)
+            )
+        async with self.postgres.session() as session:
+            row = (await session.execute(query)).mappings().first()
+        if row is None:
+            return None
+        values = dict(row)
+        base_id = values.pop("model_base_id")
+        deprecated = values.pop("model_base_is_deprecated")
+        values["model_base"] = (
+            SimpleNamespace(id=base_id, is_deprecated=deprecated) if base_id is not None else None
+        )
+        return SimpleNamespace(**values)

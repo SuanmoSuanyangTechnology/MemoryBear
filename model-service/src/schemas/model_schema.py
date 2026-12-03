@@ -348,6 +348,7 @@ class ModelValidateResponse(BaseModel):
     error: Optional[str] = Field(None, description="错误信息")
     error_type: Optional[str] = Field(None, description="错误类型（异常类名）")
     usage: Optional[Dict[str, Any]] = Field(None, description="Token使用情况")
+    failure_reason: Optional[str] = Field(None, description="失败归因（中性枚举，如 quota_exceeded）")
 
 
 # 更新前向引用

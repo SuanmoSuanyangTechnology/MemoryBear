@@ -39,6 +39,7 @@ from src.schemas.memory_config import (
     SceneConfigData,
     SimpleSceneData,
     ValidateConfigResult,
+    WorkspaceActiveConfigData,
 )
 from src.schemas.memory_config_requests import (
     CommunityPreviewBody,
@@ -75,6 +76,23 @@ def _handler(request: Request) -> MemoryConfigHandler:
 
 
 # ── Reads ────────────────────────────────────────────────────────────────────
+
+
+@router.get(
+    "/workspace_active_config",
+    response_model=ApiResponse[WorkspaceActiveConfigData],
+)
+async def workspace_active_config(
+    request: Request,
+    context: Context,
+) -> ApiResponse[WorkspaceActiveConfigData]:
+    """The acting workspace's active configuration id.
+
+    Service-to-service read (the application service resolves the config before
+    a memory call), so it stays off the API-key contract.
+    """
+
+    return await _handler(request).workspace_active_config(context, request)
 
 
 @router.get("/scenes/simple", response_model=ApiResponse[list[SimpleSceneData]])
@@ -247,6 +265,11 @@ async def create_config(
     return await _handler(request).create_config(context, body, request)
 
 
+# ``update_config*`` serve both faces through one internal route: the monolith's
+# /api (user-JWT) face called POST and its /v1 (API-key) face called PUT. The
+# method is therefore declared twice here, but the gateway's ``/v1/memory_config``
+# API-key allowlist publishes PUT only (mirroring the monolith's v1 face and
+# ``api/openapi-baseline.json``); POST stays on the JWT face.
 @router.api_route(
     "/update_config",
     methods=["PUT", "POST"],

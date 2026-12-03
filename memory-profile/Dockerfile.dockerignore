@@ -11,13 +11,18 @@
 # Only the local path dependencies this service builds; the rest of packages/
 # stays out of the build context.
 packages/scripts/
-packages/storage-core/
+!packages/storage-core/
+!packages/storage-core/pyproject.toml
+!packages/storage-core/src/**
 !packages/auth-sdk/
 !packages/auth-sdk/pyproject.toml
 !packages/auth-sdk/src/**
 !packages/redbear-model/
 !packages/redbear-model/pyproject.toml
 !packages/redbear-model/src/**
+!packages/memorybear-grpc/
+!packages/memorybear-grpc/pyproject.toml
+!packages/memorybear-grpc/src/**
 !packages/error-core/
 !packages/error-core/pyproject.toml
 !packages/error-core/src/**

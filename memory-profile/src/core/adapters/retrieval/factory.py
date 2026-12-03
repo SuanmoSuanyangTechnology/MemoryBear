@@ -31,13 +31,14 @@ from src.core.domain.ports import (
     ModelGateway,
     PromptRenderer,
     ReadSearchDeps,
+    ReadSearchFactory,
     ReadSearchSession,
 )
 
 logger = logging.getLogger(__name__)
 
 
-class RetrievalSearchFactory:
+class RetrievalSearchFactory(ReadSearchFactory):
     """Create one :class:`ReadSearchSession` per read context."""
 
     def __init__(

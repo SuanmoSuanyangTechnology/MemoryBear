@@ -11,6 +11,43 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+# Values that shipped in the repository (docs, templates, old code defaults).
+# They are public, so accepting them would make JWT forgery trivial for anyone
+# who knows an active user id. Keep this list in sync with the monolith and the
+# other services that share SECRET_KEY.
+_PLACEHOLDER_SECRET_KEYS = frozenset(
+    {
+        "a_default_secret_key_that_is_long_and_random",
+        "your-secret-key-here",
+        "your-secret-key-here-generate-with-openssl-rand-hex-32",
+    }
+)
+
+
+def _require_secret_key(raw: str | None) -> str:
+    """Return a deployment-unique SECRET_KEY or fail startup.
+
+    identity-service signs access/refresh JWTs with this value, so a missing,
+    placeholder or low-entropy key must not degrade into a working default.
+    """
+    value = (raw or "").strip()
+    if not value:
+        raise RuntimeError(
+            "SECRET_KEY is not set; generate one with `openssl rand -hex 32` "
+            "and configure it for this deployment"
+        )
+    if value in _PLACEHOLDER_SECRET_KEYS:
+        raise RuntimeError(
+            "SECRET_KEY is a published placeholder; generate a unique value with "
+            "`openssl rand -hex 32` and rotate any deployment that used it"
+        )
+    if len(value.encode("utf-8")) < 32:
+        raise RuntimeError(
+            "SECRET_KEY must be at least 32 bytes; generate one with "
+            "`openssl rand -hex 32`"
+        )
+    return value
+
 
 class Settings:
     # ---- 数据库（PostgreSQL）----
@@ -35,7 +72,7 @@ class Settings:
     # ---- Redis ----
     REDIS_HOST: str = os.getenv("REDIS_HOST", "127.0.0.1")
     REDIS_PORT: int = int(os.getenv("REDIS_PORT", "6379"))
-    REDIS_DB: int = int(os.getenv("REDIS_DB", "0"))
+    REDIS_DB: int = int(os.getenv("REDIS_DB", "1"))
     REDIS_PASSWORD: str | None = os.getenv("REDIS_PASSWORD") or None
     REDIS_URL: str = (
         f"redis://:{quote_plus(REDIS_PASSWORD)}@{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}"
@@ -83,6 +120,92 @@ class Settings:
         os.getenv("ACL_RULES_CHANGED_CHANNEL", "").strip()
         or f"acl:rules:changed:{DB_NAME}"
     )
+
+    # ---- 管理面（sync）与老单体的兼容配置 ----
+    # 同步 URL 与 DATABASE_URL 同库同用户，仅驱动换 psycopg2；
+    # UTC + 60s statement_timeout 在 db.init_sync_db() 的 connect_args 中注入
+    DATABASE_SYNC_URL: str = (
+        f"postgresql+psycopg2://{DB_USER}:{quote_plus(DB_PASSWORD)}"
+        f"@{DB_HOST}:{DB_PORT}/{DB_NAME}"
+    )
+    # 同步 Redis 线程本地连接池上限（与老单体同名同默认）
+    REDIS_POOL_SIZE: int = int(os.getenv("REDIS_POOL_SIZE", "100"))
+
+    # ---- JWT / 会话语义（名称、取值、默认值必须与 core/api/app/core/config.py 一致）----
+    # 两侧签发/验签、黑名单、单会话键位共享，切流与回滚期间 token 必须双向可用
+    SECRET_KEY: str = _require_secret_key(os.getenv("SECRET_KEY"))
+    ALGORITHM: str = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30"))
+    REFRESH_TOKEN_EXPIRE_DAYS: int = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
+    ENABLE_SINGLE_SESSION: bool = (
+        os.getenv("ENABLE_SINGLE_SESSION", "false").lower() == "true"
+    )
+    ENABLE_SINGLE_WORKSPACE: bool = (
+        os.getenv("ENABLE_SINGLE_WORKSPACE", "true").lower() == "true"
+    )
+
+    # ---- SMTP（同步 smtplib：邮箱验证码与邀请邮件）----
+    SMTP_SERVER: str = os.getenv("SMTP_SERVER", "smtp.gmail.com")
+    SMTP_PORT: int = int(os.getenv("SMTP_PORT", "587"))
+    SMTP_USER: str = os.getenv("SMTP_USER", "")
+    SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "")
+
+    # ---- 首超管 bootstrap（POST /api/setup，仅在无超管时生效）----
+    FIRST_SUPERUSER_EMAIL: str = os.getenv("FIRST_SUPERUSER_EMAIL", "admin@example.com")
+    FIRST_SUPERUSER_USERNAME: str = os.getenv("FIRST_SUPERUSER_USERNAME", "admin")
+    FIRST_SUPERUSER_PASSWORD: str = os.getenv("FIRST_SUPERUSER_PASSWORD", "admin_password")
+    ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
+
+    # ---- i18n ----
+    I18N_DEFAULT_LANGUAGE: str = os.getenv("I18N_DEFAULT_LANGUAGE", "zh")
+    I18N_SUPPORTED_LANGUAGES: list[str] = [
+        lang.strip().lower().split("-")[0]
+        for lang in os.getenv("I18N_SUPPORTED_LANGUAGES", "zh,en").split(",")
+        if lang.strip()
+    ]
+
+    # ---- 日志敏感字段过滤（与老单体同名同默认）----
+    ENABLE_SENSITIVE_DATA_FILTER: bool = (
+        os.getenv("ENABLE_SENSITIVE_DATA_FILTER", "true").lower() == "true"
+    )
+
+    # ---- 出站 model-service（空间模型选择校验，Task 8）----
+    # read 必须对齐 model-service 探活预算：其 validate 内部按 LLM_TIMEOUT
+    # （默认 120s）等真实上游，10s 会把正常慢探活误判为 verify_failed
+    MODEL_SERVICE_BASE_URL: str = os.getenv(
+        "MODEL_SERVICE_BASE_URL", "http://127.0.0.1:8080"
+    )
+    MODEL_SERVICE_CONNECT_TIMEOUT_SECONDS: float = float(
+        os.getenv("MODEL_SERVICE_CONNECT_TIMEOUT_SECONDS", "5")
+    )
+    MODEL_SERVICE_READ_TIMEOUT_SECONDS: float = float(
+        os.getenv("MODEL_SERVICE_READ_TIMEOUT_SECONDS", "120")
+    )
+
+    # ---- 出站 memory-profile（W2-B：reembed 任务登记与在途任务查询）----
+    # 切换模型时 identity 先提交 workspaces 模型列，再调用该服务的 jobs 接口
+    # 登记重算任务；接口不写 workspace，非 2xx 时由调用方回滚列。
+    # 登记接口只做库内操作（解析模型名、落 job 行、派发、缓存失效），30s 足够。
+    MEMORY_PROFILE_BASE_URL: str = os.getenv(
+        "MEMORY_PROFILE_BASE_URL", "http://127.0.0.1:8080"
+    )
+    MEMORY_PROFILE_CONNECT_TIMEOUT_SECONDS: float = float(
+        os.getenv("MEMORY_PROFILE_CONNECT_TIMEOUT_SECONDS", "5")
+    )
+    MEMORY_PROFILE_READ_TIMEOUT_SECONDS: float = float(
+        os.getenv("MEMORY_PROFILE_READ_TIMEOUT_SECONDS", "30")
+    )
+
+    # ---- Celery 生产端（identity 不跑 worker；任务由 notification-service 消费）----
+    CELERY_BROKER_URL: str = os.getenv("CELERY_BROKER_URL", "")
+    REDIS_DB_CELERY_BROKER: int = int(os.getenv("REDIS_DB_CELERY_BROKER", "3"))
+
+    @property
+    def celery_broker(self) -> str:
+        if self.CELERY_BROKER_URL.strip():
+            return self.CELERY_BROKER_URL.strip()
+        auth = f":{quote_plus(self.REDIS_PASSWORD)}@" if self.REDIS_PASSWORD else ""
+        return f"redis://{auth}{self.REDIS_HOST}:{self.REDIS_PORT}/{self.REDIS_DB_CELERY_BROKER}"
 
 
 settings = Settings()

@@ -1,15 +1,17 @@
-"""Transport adaptation for the migrated workspace re-embed endpoints.
+"""Transport adaptation for workspace re-embed and temporary-memory retention endpoints.
 
-Three groups share this handler:
+The following groups share this handler:
 
 * the re-embed status reads (the two job-detail routes and the two per-user
   lists) — the host returns the plain ``ApiResponse`` envelope, so the payload
   shapes are described by ``src.schemas.workspace_api``;
-* the job-creation route called by the workspace service — it registers the
-  pending job and publishes the driver;
+* the job-creation route called by the workspace service — it runs everything
+  after the caller's workspace-column write: model-name resolution, the rebuild
+  decision, the job row and the driver, and the memory-config cache invalidation;
 * the four manual-retry routes — the retry logic itself now runs here, in
   ``ReembedRetryService``; only the downstream re-embed workers are still
-  published to the API worker.
+  published to the API worker;
+* the temporary-memory retention policy routes.
 
 Errors keep the host's shape: an unknown ``status`` filter is the API's
 ``BusinessException(INVALID_PARAMETER)`` (HTTP status from the shared error-core
@@ -40,8 +42,13 @@ from src.common.responses import (
 from src.i18n import get_request_language, t
 from src.middleware.auth import MemoryPrincipal
 from src.runtime import ProfileRuntime
+from src.schemas.workspace import (
+    WorkspaceRetentionPolicyResponse,
+    WorkspaceRetentionPolicyResult,
+)
 from src.schemas.workspace_api import (
     WorkspaceReembedJobCreate,
+    WorkspaceRetentionPolicyUpdate,
 )
 from src.services.reembed_jobs import (
     ReembedJobCreateConflictError,
@@ -58,6 +65,7 @@ from src.services.reembed_status import (
     ReembedJobNotFoundError,
     ReembedStatusService,
 )
+from src.services.workspace import WorkspaceService
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +87,7 @@ class WorkspaceHandler:
         self.reembed = ReembedStatusService(runtime.postgres)
         self.retry = ReembedRetryService(runtime)
         self.jobs = ReembedJobService(runtime)
+        self.retention = WorkspaceService.from_postgres(runtime.postgres)
 
     # ---------------------------------------------------- re-embed end users
 
@@ -176,11 +185,20 @@ class WorkspaceHandler:
         *,
         idempotency_key: str | None = None,
     ) -> ApiResponse[Any] | JSONResponse:
-        """Register a job for a model change and publish the API driver.
+        """Run the rest of a model switch after the caller wrote the columns.
 
-        The caller is the workspace service: it has already switched
-        ``workspaces.embedding``. The row is committed here first; a broker
-        failure leaves ``task_id`` null and the reconciler re-dispatches.
+        The caller (the workspace service) has already switched
+        ``workspaces.embedding`` and nothing else: the underlying model names,
+        the rebuild decision, the row, the dispatch and the memory-config cache
+        invalidation all happen here, mirroring the API's switch flow. A switch
+        that needs no rebuild is a success with ``created=False`` and the id of
+        the job already in flight (or ``null``).
+
+        The row is committed here first; a broker failure leaves ``task_id``
+        null and the reconciler re-dispatches. If this call fails, the caller
+        must roll its workspace columns back — the columns are already
+        committed and a workspace pointing at a new model without a rebuild
+        would mix two vector spaces.
 
         ``Idempotency-Key`` (optional) makes a retried call replay the first
         response instead of registering a second job; without it the service
@@ -194,8 +212,6 @@ class WorkspaceHandler:
                 created_by_user_id=principal.actor_id,
                 old_embedding_config_id=payload.old_embedding_config_id,
                 new_embedding_config_id=payload.new_embedding_config_id,
-                old_model_name=payload.old_model_name,
-                new_model_name=payload.new_model_name,
                 idempotency_key=idempotency_key,
             )
         except ReembedWorkspaceNotFoundError:
@@ -257,7 +273,27 @@ class WorkspaceHandler:
             return _internal_error(request)
         return success(data=result.data, msg=result.message or _ok_message(request))
 
+    # ----------------------------------------------- temporary-memory retention
 
+    async def get_workspace_retention_policy(
+        self, context: MemoryPrincipal, language: str
+    ) -> ApiResponse[WorkspaceRetentionPolicyResponse]:
+        data = await self.retention.get_workspace_retention_policy(
+            context.workspace_id, context.actor_id
+        )
+        return ApiResponse(
+            data=data, msg=t("workspace.retention_policy.retrieved", language)
+        )
+
+    async def update_workspace_retention_policy(
+        self, context: MemoryPrincipal, policy: WorkspaceRetentionPolicyUpdate, language: str
+    ) -> ApiResponse[WorkspaceRetentionPolicyResult]:
+        data = await self.retention.update_workspace_retention_policy(
+            context.workspace_id, context.actor_id, policy.retention_days
+        )
+        return ApiResponse(
+            data=data, msg=t("workspace.retention_policy.updated", language)
+        )
 
 
 def _invalid_status(

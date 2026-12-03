@@ -23,8 +23,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.common.timing import utcnow_naive
-from src.domain.legacy_metadata_merge import merge_legacy_user_properties
-from src.domain.preference import PreferenceNode
 from src.infrastructure.graph.client import Neo4jGraphWriter
 from src.repositories.outbox import (
     OutboxEnqueueError,
@@ -32,6 +30,8 @@ from src.repositories.outbox import (
     OutboxOperation,
     OutboxRepository,
 )
+from src.services.legacy_metadata_merge import merge_legacy_user_properties
+from src.services.preference import PreferenceNode
 from src.storage.enums import MemoryNodeType
 from src.storage.provider.neo4j.client import _to_native
 

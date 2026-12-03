@@ -37,6 +37,7 @@ class StoredValidationOutcome(NamedTuple):
     kind: Literal["valid", "probe_failed", "no_credential", "unavailable"]
     detail: str | None = None
     usage: dict[str, Any] | None = None
+    failure_reason: str | None = None
 
 
 def _detail(value: Any) -> str | None:
@@ -68,8 +69,11 @@ async def aprobe_stored_config(
             return StoredValidationOutcome(
                 "valid", usage=usage if isinstance(usage, dict) else None
             )
+        failure_reason = data.get("failure_reason")
         return StoredValidationOutcome(
-            "probe_failed", _detail(data.get("error") or data.get("message"))
+            "probe_failed",
+            _detail(data.get("error") or data.get("message")),
+            failure_reason=failure_reason if isinstance(failure_reason, str) else None,
         )
 
     code = biz_code_from_remote(envelope.get("code"))

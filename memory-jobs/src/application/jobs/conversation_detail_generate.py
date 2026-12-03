@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from src.application.jobs.task_scope import task_scope, uuid_field
-from src.application.ports.jobs import JobSpec, ResourceClass
+from src.application.ports.jobs import JobHandler, JobSpec, ResourceClass
 from src.application.working_memory.dto import (
     ConversationDetailResult,
     GenerateConversationDetailCommand,
@@ -12,7 +12,7 @@ from src.application.working_memory.dto import (
 from src.application.working_memory.generate import GenerateConversationDetailUseCase
 
 
-class GenerateConversationDetailJob:
+class GenerateConversationDetailJob(JobHandler):
     spec = JobSpec(resource_class=ResourceClass.LLM_BOUND, retryable=False)
 
     def __init__(self, use_case: GenerateConversationDetailUseCase) -> None:

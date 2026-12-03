@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from src.application.interest.generate import GenerateInterestDistributionUseCase
 from src.application.interest.prewarm import PrewarmInterestDistributionsUseCase
-from src.application.ports.publishing import UnitPublisher
+from src.application.ports.shared.publishing import UnitPublisher
 from src.composition.shared import SharedDependencies
 from src.infrastructure.cache.redis_interest_cache import RedisInterestCache
 from src.infrastructure.llm.model_service_factory import ModelServiceChatModelFactory

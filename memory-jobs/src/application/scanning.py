@@ -16,8 +16,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from src.application.ports.lock import InflightLock
-from src.application.ports.uow import Repositories, UnitOfWork
+from src.application.ports.shared.lock import InflightLock
+from src.application.ports.shared.uow import Repositories, UnitOfWork
 from src.domain.shared.clock import utc_now_naive
 
 logger = logging.getLogger(__name__)

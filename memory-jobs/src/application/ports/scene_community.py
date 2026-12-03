@@ -8,7 +8,7 @@ from enum import StrEnum
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
-from src.application.ports.chat_model import ChatModel
+from src.application.ports.shared.chat_model import ChatModel
 
 
 @dataclass(frozen=True, slots=True)

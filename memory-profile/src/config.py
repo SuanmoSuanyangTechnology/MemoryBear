@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+from pathlib import Path
 from typing import Literal
 from urllib.parse import quote_plus, urlparse
 
@@ -43,7 +45,7 @@ class ProfileSettings(BaseSettings):
 
     service_name: str = Field("memory-profile", validation_alias="PROFILE_SERVICE_NAME")
     host: str = Field("0.0.0.0", validation_alias="PROFILE_HOST")
-    port: int = Field(8082, validation_alias="PROFILE_PORT")
+    port: int = Field(8080, validation_alias="PROFILE_PORT")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(
         "INFO", validation_alias="PROFILE_LOG_LEVEL"
     )
@@ -103,16 +105,101 @@ class ProfileSettings(BaseSettings):
         validation_alias="ACL_RULES_CHANGED_CHANNEL",
     )
 
+    # Migrated extraction and attachment settings use the same keys and defaults as API.
+    oss_endpoint: str = Field("", validation_alias="OSS_ENDPOINT")
+    oss_access_key_id: str = Field("", validation_alias="OSS_ACCESS_KEY_ID")
+    oss_access_key_secret: str = Field("", validation_alias="OSS_ACCESS_KEY_SECRET")
+    oss_bucket_name: str = Field("", validation_alias="OSS_BUCKET_NAME")
+    s3_region: str = Field("", validation_alias="S3_REGION")
+    s3_access_key_id: str = Field("", validation_alias="S3_ACCESS_KEY_ID")
+    s3_secret_access_key: str = Field("", validation_alias="S3_SECRET_ACCESS_KEY")
+    s3_bucket_name: str = Field("", validation_alias="S3_BUCKET_NAME")
+    s3_endpoint_url: str = Field("", validation_alias="S3_ENDPOINT_URL")
+    minio_endpoint_url: str = Field("", validation_alias="MINIO_ENDPOINT_URL")
+    minio_access_key_id: str = Field("", validation_alias="MINIO_ACCESS_KEY_ID")
+    minio_secret_access_key: str = Field("", validation_alias="MINIO_SECRET_ACCESS_KEY")
+    minio_bucket_name: str = Field("", validation_alias="MINIO_BUCKET_NAME")
+    minio_region: str = Field("", validation_alias="MINIO_REGION")
+    storage_type: str = Field("local", validation_alias="STORAGE_TYPE")
+    file_path: str = Field("/files", validation_alias="FILE_PATH")
+    file_local_server_url: str = Field(
+        "http://localhost:8000/api", validation_alias="FILE_LOCAL_SERVER_URL"
+    )
+    bert_url: str = Field("", validation_alias="BERT_URL")
+    statement_classifier_timeout_seconds: float = Field(
+        10, validation_alias="STATEMENT_CLASSIFIER_TIMEOUT_SECONDS"
+    )
+    statement_type_classifier_model: str = Field(
+        "", validation_alias="STATEMENT_TYPE_CLASSIFIER_MODEL"
+    )
+    statement_type_classifier_api_key: str = Field(
+        "", validation_alias="STATEMENT_TYPE_CLASSIFIER_API_KEY"
+    )
+    temporal_type_classifier_model: str = Field(
+        "", validation_alias="TEMPORAL_TYPE_CLASSIFIER_MODEL"
+    )
+    temporal_type_classifier_api_key: str = Field(
+        "", validation_alias="TEMPORAL_TYPE_CLASSIFIER_API_KEY"
+    )
+    unsolved_reference_classifier_model: str = Field(
+        "", validation_alias="UNSOLVED_REFERENCE_CLASSIFIER_MODEL"
+    )
+    unsolved_reference_classifier_api_key: str = Field(
+        "", validation_alias="UNSOLVED_REFERENCE_CLASSIFIER_API_KEY"
+    )
+    extract_pruning_enabled: bool = Field(True, validation_alias="EXTRACT_PRUNING_ENABLED")
+    extract_pruning_url: str = Field("", validation_alias="EXTRACT_PRUNING_URL")
+    extract_pruning_api_key: str = Field("", validation_alias="EXTRACT_PRUNING_API_KEY")
+    extract_pruning_model: str = Field("extract-pruning", validation_alias="EXTRACT_PRUNING_MODEL")
+    extract_pruning_request_timeout_seconds: float = Field(
+        60, validation_alias="EXTRACT_PRUNING_REQUEST_TIMEOUT_SECONDS"
+    )
+    trial_run_chat_history_rounds: int = Field(20, validation_alias="TRIAL_RUN_CHAT_HISTORY_ROUNDS")
+    memory_output_dir: str = Field("logs/memory-output", validation_alias="MEMORY_OUTPUT_DIR")
+
+    @field_validator(
+        "extract_pruning_url", "extract_pruning_api_key", "extract_pruning_model", mode="before"
+    )
+    @classmethod
+    def normalize_extract_pruning_text(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("extract_pruning_enabled", mode="before")
+    @classmethod
+    def normalize_extract_pruning_enabled(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower() == "true"
+        return value
+
+    @field_validator(
+        "extract_pruning_request_timeout_seconds",
+        "statement_classifier_timeout_seconds",
+        mode="before",
+    )
+    @classmethod
+    def normalize_extraction_timeout(cls, value: object) -> float:
+        return max(0.1, float(value))
+
+    @field_validator("trial_run_chat_history_rounds", mode="before")
+    @classmethod
+    def normalize_trial_history_rounds(cls, value: object) -> int:
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError):
+            logging.getLogger(__name__).warning(
+                "Invalid TRIAL_RUN_CHAT_HISTORY_ROUNDS=%r; falling back to 20", value
+            )
+            return 20
+
     # 生成类用例（memory insight / user summary / interest distribution）走模型服务
     # invoke 接缝；凭据、渠道选路与 failover 都在模型服务侧（与 api 同口径）。
     model_service_base_url: str = Field(
         "http://127.0.0.1:8080", validation_alias="MODEL_SERVICE_BASE_URL"
     )
     # Scene continuity BERT probe used only by the scene/split-demo endpoint.
+    # Its credential is separate from the extraction classifier/pruning clients.
     scene_continuity_url: str = Field("", validation_alias="SCENE_CONTINUITY_URL")
-    scene_continuity_api_key: str = Field(
-        "", validation_alias="SCENE_CONTINUITY_API_KEY"
-    )
+    scene_continuity_api_key: str = Field("", validation_alias="SCENE_CONTINUITY_API_KEY")
     scene_continuity_model: str = Field(
         "topic-shift-detector", validation_alias="SCENE_CONTINUITY_MODEL"
     )
@@ -146,6 +233,33 @@ class ProfileSettings(BaseSettings):
     model_service_max_keepalive_connections: int = Field(
         20, validation_alias="MODEL_SERVICE_MAX_KEEPALIVE_CONNECTIONS"
     )
+    #: East-west invoke protocol: ``http`` keeps the SSE/JSON invoke contract,
+    #: ``grpc`` uses ModelInvokeService with the same frame semantics. The
+    #: management-plane probe (``/internal/v1/models/validate``) stays HTTP, so
+    #: ``MODEL_SERVICE_BASE_URL`` is still required in grpc mode.
+    model_service_protocol: Literal["http", "grpc"] = Field(
+        "http", validation_alias="MODEL_SERVICE_PROTOCOL"
+    )
+    model_service_grpc_target: str = Field(
+        "dns:///model-service:9090", validation_alias="MODEL_SERVICE_GRPC_TARGET"
+    )
+    model_service_invoke_grpc_call_budget_seconds: float = Field(
+        180.0,
+        gt=0,
+        validation_alias="MODEL_SERVICE_INVOKE_GRPC_CALL_BUDGET_SECONDS",
+    )
+    model_service_invoke_grpc_margin_seconds: float = Field(
+        5.0, gt=0, validation_alias="MODEL_SERVICE_INVOKE_GRPC_MARGIN_SECONDS"
+    )
+    grpc_max_message_bytes: int = Field(
+        67108864, gt=0, validation_alias="GRPC_MAX_MESSAGE_BYTES"
+    )
+    grpc_keepalive_time_ms: int = Field(
+        30000, gt=0, validation_alias="GRPC_KEEPALIVE_TIME_MS"
+    )
+    grpc_keepalive_timeout_ms: int = Field(
+        10000, gt=0, validation_alias="GRPC_KEEPALIVE_TIMEOUT_MS"
+    )
 
     # 企业版配额和默认情绪策略由 memory-enterprise 持有。
     # 未配置服务或配额查询失败时，配额回落到社区免费版。
@@ -153,11 +267,10 @@ class ProfileSettings(BaseSettings):
     memory_enterprise_timeout_seconds: float = Field(
         3.0, gt=0, validation_alias="MEMORY_ENTERPRISE_TIMEOUT_SECONDS"
     )
-    #: Audience for the service-to-service internal JWT (the enterprise
-    #: service's ``AUTH_SERVICE_NAME`` / ACL target). Signed with the same
-    #: ``INTERNAL_ISSUER_PRIVATE_KEY`` as file-service uploads.
-    memory_enterprise_audience: str = Field(
-        "mem-enterprise", validation_alias="MEMORY_ENTERPRISE_AUDIENCE"
+    #: Shared service credential sent as ``X-Internal-Token``. The same value is
+    #: configured on memory-enterprise and memory-jobs; empty disables the call.
+    memory_internal_token: SecretStr = Field(
+        SecretStr(""), validation_alias="MEMORY_INTERNAL_TOKEN"
     )
 
     # 免费版额度：memory-profile 自己维护，变量名与 api 的 QUOTA_* 保持一致，
@@ -241,8 +354,8 @@ class ProfileSettings(BaseSettings):
     redis_port: int = Field(6379, validation_alias="REDIS_PORT")
     redis_password: str | None = Field(None, validation_alias="REDIS_PASSWORD")
     redis_db: int = Field(1, validation_alias="REDIS_DB")
-    #: The API's Celery-result-backend DB; the merge write lock lives there so
-    #: API and memory-jobs writers take the same lock.
+    #: The API's Celery-result-backend DB; shared locks and dashboard throttling
+    #: use this logical database.
     redis_db_celery_backend: int = Field(4, validation_alias="REDIS_DB_CELERY_BACKEND")
     redis_pool_size: int = Field(100, validation_alias="PROFILE_REDIS_POOL_SIZE")
 
@@ -271,12 +384,12 @@ class ProfileSettings(BaseSettings):
     # ── File upload (host ``POST /v1/memory/files/upload``) ──────────────────
     #: 上传大小上限；与 api 的 ``MAX_FILE_SIZE`` 同值、同环境变量。
     max_file_size: int = Field(52428800, ge=1, validation_alias="MAX_FILE_SIZE")
-    #: 文件由独立 file-service 持有（存储后端 + ``file_metadata``）；profile 只
-    #: 转发上传，不再直接访问对象存储。
+    #: 上传由独立 file-service 处理；试运行和聊天的附件读取仍使用公共存储包。
     file_service_base_url: str = Field("", validation_alias="FILE_SERVICE_BASE_URL")
-    #: 内部 JWT 的 audience；等于 file-service 的 ``service_name``。
-    file_service_audience: str = Field(
-        "file-service", validation_alias="FILE_SERVICE_AUDIENCE"
+    #: Shared service credential sent as ``X-File-Service-Token``; file-service
+    #: compares it against its own ``FILE_SERVICE_INTERNAL_TOKEN``.
+    file_service_internal_token: SecretStr = Field(
+        SecretStr(""), validation_alias="FILE_SERVICE_INTERNAL_TOKEN"
     )
     file_service_read_timeout_seconds: float = Field(
         30.0, gt=0, validation_alias="FILE_SERVICE_READ_TIMEOUT_SECONDS"
@@ -286,16 +399,10 @@ class ProfileSettings(BaseSettings):
         300.0, gt=0, validation_alias="FILE_SERVICE_WRITE_TIMEOUT_SECONDS"
     )
 
-    # ── Internal JWT (service-to-service) ────────────────────────────────────
-    #: 与 gateway / identity-service 同源变量：三方必须使用同一对密钥，否则
-    #: file-service 无法通过 identity 发布的 JWKS 验签。
-    internal_issuer_private_key: SecretStr = Field(
-        SecretStr(""), validation_alias="INTERNAL_ISSUER_PRIVATE_KEY"
-    )
-    internal_issuer_kid: str = Field("internal-1", validation_alias="INTERNAL_ISSUER_KID")
-    internal_token_ttl_seconds: int = Field(
-        120, ge=1, validation_alias="INTERNAL_TOKEN_TTL"
-    )
+    # ── Service-to-service ───────────────────────────────────────────────────
+    # memory-enterprise / file-service calls authenticate with the static shared
+    # tokens above (``MEMORY_INTERNAL_TOKEN`` and ``FILE_SERVICE_INTERNAL_TOKEN``),
+    # not with a signed internal JWT.
 
     @field_validator("memory_read_backend", mode="before")
     @classmethod
@@ -322,6 +429,26 @@ class ProfileSettings(BaseSettings):
         if parsed.query or parsed.fragment:
             raise ValueError("MODEL_SERVICE_BASE_URL must not contain query or fragment")
         return value
+
+    @model_validator(mode="after")
+    def validate_model_service_grpc(self) -> ProfileSettings:
+        """gRPC invoke needs a target and a margin that cannot starve the call."""
+
+        if self.model_service_protocol != "grpc":
+            return self
+        if not self.model_service_grpc_target.strip():
+            raise ValueError(
+                "MODEL_SERVICE_GRPC_TARGET must be set when MODEL_SERVICE_PROTOCOL=grpc"
+            )
+        if (
+            self.model_service_invoke_grpc_margin_seconds
+            >= self.model_service_invoke_grpc_call_budget_seconds
+        ):
+            raise ValueError(
+                "MODEL_SERVICE_INVOKE_GRPC_MARGIN_SECONDS must be smaller than "
+                "MODEL_SERVICE_INVOKE_GRPC_CALL_BUDGET_SECONDS"
+            )
+        return self
 
     @field_validator("emotion_http_timeout_seconds", "emotion_total_timeout_seconds")
     @classmethod
@@ -456,3 +583,25 @@ class ProfileSettings(BaseSettings):
             return [host]
         return [f"{host}:{self.elasticsearch_port}"]
 
+    def get_memory_output_path(self, filename: str = "") -> str:
+        """
+        Get the full path for memory module output files.
+
+        Args:
+            filename: Optional filename to append to the output directory
+
+        Returns:
+            Full path to the output file or directory
+        """
+        base_path = Path(self.memory_output_dir)
+        if filename:
+            return str(base_path / filename)
+        return str(base_path)
+
+    def ensure_memory_output_dir(self) -> None:
+        """
+        Ensure the memory output directory exists.
+        Creates the directory if it doesn't exist.
+        """
+        output_dir = Path(self.memory_output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)

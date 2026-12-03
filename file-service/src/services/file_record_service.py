@@ -23,6 +23,9 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import Iterable
+
+from sqlalchemy import select
 
 from ..db import get_async_db_context
 from ..errors import BizCode, BusinessException
@@ -53,6 +56,36 @@ class FileRecordService:
     async def get(self, file_id: uuid.UUID) -> FileMetadata | None:
         async with get_async_db_context() as session:
             return await session.get(FileMetadata, file_id)
+
+    async def get_many(
+        self,
+        file_ids: Iterable[uuid.UUID],
+        *,
+        tenant_id: uuid.UUID,
+        workspace_id: uuid.UUID | None = None,
+        completed_only: bool = True,
+    ) -> list[FileMetadata]:
+        """Return the tenant-owned records among ``file_ids``.
+
+        Duplicate ids are collapsed; an empty set returns ``[]`` without a
+        query. Unknown ids and ids owned by other tenants are simply omitted,
+        so callers cannot distinguish "missing" from "not yours". The result
+        order is not guaranteed; callers build an id -> record map.
+        """
+        unique_ids = list(dict.fromkeys(file_ids))
+        if not unique_ids:
+            return []
+        statement = select(FileMetadata).where(
+            FileMetadata.id.in_(unique_ids),
+            FileMetadata.tenant_id == tenant_id,
+        )
+        if workspace_id is not None:
+            statement = statement.where(FileMetadata.workspace_id == workspace_id)
+        if completed_only:
+            statement = statement.where(FileMetadata.status == "completed")
+        async with get_async_db_context() as session:
+            result = await session.execute(statement)
+            return list(result.scalars().all())
 
     async def delete(self, file_id: uuid.UUID) -> bool:
         """Delete the record by id; returns False when it is already gone."""

@@ -77,13 +77,15 @@ _PUBLIC_PATH_PATTERNS = (
         re.compile(r"^/internal/v1/apps/citations/[0-9a-fA-F-]{36}/download$"),
         ("GET",),
     ),
-    # Operator face (market import orchestration / package approve): calls come
-    # from the platform-admin BFF with the service credential only, so there is
-    # no user bearer for this middleware to verify. The route dependency
-    # `require_operator` validates `X-Market-Internal-Token`, the platform role
-    # and the actor UUID, which is the authoritative gate on this cross-tenant
-    # surface. POST only.
-    (re.compile(r"^/internal/v1/operator/"), ("POST",)),
+    # Operator face (market import orchestration / package approve / app import,
+    # publish and export): calls come from the platform-admin BFF with the
+    # service credential only, so there is no user bearer for this middleware to
+    # verify. The route dependency `require_operator` validates
+    # `X-Market-Internal-Token`, the platform role and the actor UUID, which
+    # remains the authoritative gate on this cross-tenant surface; this
+    # exemption only addresses the missing user bearer layer. Every method the
+    # operator routes use must be listed.
+    (re.compile(r"^/internal/v1/operator/"), ("GET", "HEAD", "POST", "PUT", "DELETE")),
     # Shared-link file upload: the viewer authenticates with a share access
     # token (the route dependency `get_share_user_id` verifies it), so the
     # gateway cannot assemble a platform principal. POST only, exact path.
@@ -100,6 +102,11 @@ _PUBLIC_PATH_PATTERNS = (
         re.compile(r"^/internal/v1/workflows/triggers/webhook/[^/]+$"),
         ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"),
     ),
+    # Home-page version card: anonymous by host contract (the monolith route
+    # had no auth dependency — the dashboard shows it regardless of login
+    # state). Exact path, GET only; the statistics/workspace cards stay
+    # tenant-scoped behind the gateway-assembled principal.
+    (re.compile(r"^/internal/v1/home-page/version$"), ("GET",)),
 )
 
 

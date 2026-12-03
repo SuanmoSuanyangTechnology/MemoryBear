@@ -347,6 +347,12 @@ def _raise_model_config_error(
     code: BizCode = BizCode.INVALID_PARAMETER,
 ) -> None:
     """将模型配置问题聚合为一条 BusinessException 抛出，并携带结构化详情。"""
+    if code == BizCode.INVALID_PARAMETER and any(
+        issue.get("reason") == "quota_exceeded" for issue in issues
+    ):
+        # Provider quota exhaustion is not a parameter error: surface 402/3018.
+        # Explicit codes (e.g. STATE_CONFLICT) keep their own semantics.
+        code = BizCode.QUOTA_EXCEEDED
     raise BusinessException(
         _issue_summary_message(issues, locale),
         code,
@@ -898,9 +904,14 @@ async def _validate_workspace_slot_runtime(
             probe_cache[probe_key] = outcome
 
     if outcome.kind != "valid":
+        reason = (
+            "quota_exceeded"
+            if outcome.failure_reason == "quota_exceeded"
+            else _REMOTE_PROBE_REASONS[outcome.kind]
+        )
         return _model_issue(
             slot,
-            reason=_REMOTE_PROBE_REASONS[outcome.kind],
+            reason=reason,
             detail=outcome.detail,
             **issue_context,
         )

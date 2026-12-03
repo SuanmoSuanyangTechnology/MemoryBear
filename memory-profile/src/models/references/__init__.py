@@ -15,11 +15,11 @@ from src.models.references.memory_reembed_model import (
     MemoryReembedJobRow,
     MemoryReembedJobUserRow,
 )
+from src.models.references.conversation_model import Conversation
+from src.models.references.implicit_emotions_storage_model import ImplicitEmotionsStorage
 from src.models.references.memory_statistics_model import (
-    Conversation,
     DialogueEmotionRaw,
     ForgetAudit,
-    ImplicitEmotionsStorage,
     MemoryIncrement,
     MemoryMessage,
     MemoryPerceptual,
