@@ -68,7 +68,7 @@ const MemoryConversation: FC = () => {
 
   const selectedId = selected?.end_user?.id || selected?.end_user_id
   const currentName = selected?.end_user?.other_name || selectedId || ''
-  const query = useMemo(() => ({ keyword, is_privacy_mode: false }), [keyword])
+  const query = useMemo(() => ({ keyword, include_privacy_mode: false }), [keyword])
   const stageKeys = getMemoryStages(search_switch)
   const requestInput = logs[0]?.input
   const currentQuery =

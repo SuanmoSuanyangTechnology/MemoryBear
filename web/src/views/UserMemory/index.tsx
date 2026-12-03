@@ -111,7 +111,6 @@ export default function UserMemory() {
         ref={scrollListRef}
         url={userMemoryListUrl}
         query={{
-          is_privacy_mode: false,
           keyword,
           label: activeTab === 'all' ? undefined : activeTab
         }}
@@ -161,12 +160,12 @@ export default function UserMemory() {
               }
               headerType="border"
               headerClassName="rb:h-[48px]! rb:mx-4!"
-              bodyClassName={isPrivacyMode ? 'rb:p-4! rb:flex! rb:flex-1! rb:flex-col!' : 'rb:py-3! rb:px-4!'}
+              bodyClassName={isPrivacyMode ? 'rb:p-4! rb:h-[calc(100%-48px)]! rb:flex! rb:flex-1! rb:flex-col!' : 'rb:py-3! rb:px-4!'}
               className={`rb:h-full! ${isPrivacyMode ? '' : 'rb:cursor-pointer'}`}
               onClick={isPrivacyMode ? undefined : () => handleViewDetail(end_user?.id)}
             >
               {isPrivacyMode
-                ? <Flex vertical align="center" justify="center" className="rb:flex-1! rb:min-h-60! rb:bg-gray-100 rb:rounded-lg rb:py-10! rb:px-4! rb:text-center">
+                ? <Flex vertical align="center" justify="center" className="rb:flex-1! rb:min-h-60! rb:h-full! rb:bg-gray-100 rb:rounded-lg rb:py-10! rb:px-4! rb:text-center">
                     <div className="rb:size-6 rb:mb-3 rb:bg-cover rb:bg-[url('@/assets/images/login/lock.svg')]" />
                     <div className="rb:font-medium rb:text-gray-600">{t('userMemory.privacyModeTitle')}</div>
                     <div className="rb:text-gray-500 rb:text-[12px] rb:mt-1">{t('userMemory.privacyModeDesc')}</div>
