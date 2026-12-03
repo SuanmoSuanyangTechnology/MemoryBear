@@ -236,6 +236,7 @@ const makeSSERequest = async (
   const requestUrl = method === 'GET' ? buildSSERequestUrl(url, data) : `${API_PREFIX}${url}`
 
   const language = localStorage.getItem('language') || 'en'
+  const timeZone = localStorage.getItem('timeZone') || 'Asia/Shanghai'
 
   return fetch(requestUrl, {
     method,
@@ -244,6 +245,7 @@ const makeSSERequest = async (
       ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
       'X-Language-Type': language,
       'Accept-Language': language,
+      'X-Timezone': timeZone,
       ...config.headers,
     },
     body: method === 'POST' ? JSON.stringify(data) : undefined,
