@@ -40,7 +40,6 @@ class CelerySceneSummaryDispatcher:
         from celery import current_app
 
         app = self._app if self._app is not None else current_app
-        app = app() if callable(app) and not hasattr(app, "send_task") else app
         try:
             result = app.send_task(
                 SCENE_SUMMARY_TASK,
@@ -52,6 +51,9 @@ class CelerySceneSummaryDispatcher:
                     "close_reason": close_reason,
                 },
                 queue=SCENE_SUMMARY_QUEUE,
+                # The API supplied no priority (Celery's default is 0). Do not
+                # inherit memory-jobs' raised NORMAL=5 on a foreign queue.
+                priority=0,
             )
         except Exception as exc:
             raise SceneSummaryDispatchError(str(exc)) from exc

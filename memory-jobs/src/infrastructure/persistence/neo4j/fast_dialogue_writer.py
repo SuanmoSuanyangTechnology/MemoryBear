@@ -41,7 +41,6 @@ _DIALOGUE_KEYS = (
     "write_mode",
     "emotion",
     "emotion_score",
-    "workspace_id",
 )
 
 

@@ -38,6 +38,39 @@ SAVE_CYPHER = """
 """
 
 
+def _backfill_in_transaction(
+    tx: Any,
+    *,
+    end_user_id: str,
+    dialogue_id: str,
+    inherited: Any,
+) -> list[str]:
+    """Read candidates and write backfills in one managed write transaction.
+
+    The API does the same in ``execute_write_transaction``: the candidate set
+    cannot change between the read and the write, and the driver can retry the
+    whole callback on a transient conflict.
+    """
+
+    candidates = tx.run(
+        CANDIDATES_CYPHER,
+        dialogue_id=dialogue_id,
+        end_user_id=end_user_id,
+    ).data()
+    rows = [
+        {
+            "id": row["id"],
+            **build_statement_emotion_fields(row.get("statement"), inherited),
+        }
+        for row in candidates
+        if row.get("id")
+    ]
+    if not rows:
+        return []
+    saved = tx.run(SAVE_CYPHER, rows=rows, end_user_id=end_user_id).data()
+    return [str(row["id"]) for row in saved if row.get("id")]
+
+
 class Neo4jStatementEmotionBackfill:
     """Only fills empty Statement emotions; never overwrites an existing value."""
 
@@ -64,27 +97,14 @@ class Neo4jStatementEmotionBackfill:
         updated: list[str] = []
         try:
             with self._client_provider().session() as session:
-                candidates = session.run(
-                    CANDIDATES_CYPHER,
-                    dialogue_id=dialogue_id,
-                    end_user_id=end_user_id,
-                ).data()
-                rows = [
-                    {
-                        "id": row["id"],
-                        **build_statement_emotion_fields(
-                            row.get("statement"), inherited
-                        ),
-                    }
-                    for row in candidates
-                    if row.get("id")
-                ]
-                if not rows:
-                    return 0
-                saved = session.run(
-                    SAVE_CYPHER, rows=rows, end_user_id=end_user_id
-                ).data()
-                updated = [str(row["id"]) for row in saved if row.get("id")]
+                updated = session.execute_write(
+                    lambda tx: _backfill_in_transaction(
+                        tx,
+                        end_user_id=end_user_id,
+                        dialogue_id=dialogue_id,
+                        inherited=inherited,
+                    )
+                )
         except Exception as exc:  # noqa: BLE001 - parity: log and keep the fast result
             logger.warning(
                 "statement emotion backfill failed: dialogue=%s end_user=%s error=%s",

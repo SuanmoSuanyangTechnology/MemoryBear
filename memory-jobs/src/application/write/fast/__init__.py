@@ -1,1 +1,1 @@
-"""Fast fast-write path: one message -> one ``:Dialogue`` node."""
+"""Fast-write path: one message -> one ``:Dialogue`` node."""

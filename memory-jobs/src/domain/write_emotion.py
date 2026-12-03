@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from src.domain.shared.emotion_vocabulary import (
@@ -17,10 +18,15 @@ class InheritedEmotion:
 
 
 def _normalize_score(score: object) -> float | None:
-    if isinstance(score, bool) or not isinstance(score, (int, float)):
+    """API parity: accept numeric strings too (``float`` conversion inside try)."""
+
+    if score is None or isinstance(score, bool):
         return None
-    value = float(score)
-    if value != value:
+    try:
+        value = float(score)
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(value):
         return None
     return round(min(1.0, max(0.0, value)), 4)
 

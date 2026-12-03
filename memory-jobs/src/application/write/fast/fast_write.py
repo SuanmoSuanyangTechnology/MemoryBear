@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -176,15 +176,16 @@ class FastWriteMemoryUseCase:
         self,
         request: FastWriteRequest,
         dialogue: dict[str, Any],
-        previous: Any,
+        previous: Mapping[str, Any] | None,
         emotion: str | None,
         emotion_score: float | None,
     ) -> int:
         if self._backfill_emotions is None:
             return 0
 
-        prev_mode = previous.get("write_mode") if previous else None
-        prev_emotion = previous.get("emotion") if previous else None
+        state = previous if isinstance(previous, Mapping) else None
+        prev_mode = state.get("write_mode") if state else None
+        prev_emotion = state.get("emotion") if state else None
         if not should_backfill_on_fast_side(
             prev_mode, prev_emotion, emotion, emotion_score
         ):

@@ -62,7 +62,7 @@ class _WorkspaceModels:
 def _workspace_model_row(session, parsed):
     workspace = session.execute(
         sa.select(Workspace)
-        .join(MemoryConfigRow, Workspace.memory_config == MemoryConfigRow.config_id)
+        .join(MemoryConfigRow, MemoryConfigRow.workspace_id == Workspace.id)
         .where(MemoryConfigRow.config_id == parsed)
         .limit(1)
     ).scalar_one_or_none()

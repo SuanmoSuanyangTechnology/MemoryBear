@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import sqlalchemy as sa
@@ -81,7 +81,9 @@ class PostgresFastDialogueActivityProjector:
         content = str(snapshot.get("content") or "")
         if not content.strip():
             return False
-        occurred_at = self._as_datetime(snapshot.get("created_at")) or datetime.utcnow()
+        occurred_at = self._as_datetime(snapshot.get("created_at")) or datetime.now(
+            UTC
+        ).replace(tzinfo=None)
         row = {
             "id": uuid.uuid4(),
             "end_user_id": self._as_uuid(end_user_id),

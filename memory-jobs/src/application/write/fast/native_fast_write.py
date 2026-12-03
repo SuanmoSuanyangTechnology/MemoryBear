@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import uuid
 from collections.abc import Mapping
@@ -174,8 +175,6 @@ class NativeFastWriteExecutor:
             prepared_scene, request, dropped=dropped
         )
         if scene is not None or summary_task_id:
-            import dataclasses
-
             result = dataclasses.replace(
                 result, scene_decision=scene, scene_summary_task_id=summary_task_id
             )
