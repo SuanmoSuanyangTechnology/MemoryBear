@@ -1,10 +1,9 @@
-"""Ceiling for text sent to an embedding provider (API parity).
+"""Ceiling for document text sent to an embedding provider.
 
-The API's ``RedBearEmbeddings`` shell caps document embeddings at
-``EMBEDDING_MAX_TEXT_CHARS`` and leaves query embeddings untouched, so a model
-switch never changes which text a node's vector represents. memory-jobs mirrors
-that rule at the shared embedding seam: fast Dialogue vectors and scene-community
-summary vectors both go through ``ModelServiceManager.embedding_model``.
+Dialogue and scene-community document vectors are built from at most
+``EMBEDDING_MAX_TEXT_CHARS`` characters, while query vectors are left untouched.
+The node keeps its full text: only the text handed to the provider is capped, so
+a model switch never changes which text a node's vector represents.
 """
 
 from __future__ import annotations

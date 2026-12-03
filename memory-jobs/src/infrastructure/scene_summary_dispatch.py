@@ -57,7 +57,14 @@ class CelerySceneSummaryDispatcher:
             )
         except Exception as exc:
             raise SceneSummaryDispatchError(str(exc)) from exc
-        task_id = str(getattr(result, "id", "") or "")
+        task_id = getattr(result, "id", None)
+        if not task_id:
+            # Without an id the task was not accepted; the caller must release
+            # the summary claim so the API scanner can retry.
+            raise SceneSummaryDispatchError(
+                f"the broker returned no task id for {SCENE_SUMMARY_TASK!r}"
+            )
+        task_id = str(task_id)
         logger.info(
             "scene summary dispatched scene_start=%s close_before=%s task_id=%s",
             scene_start_message_id,

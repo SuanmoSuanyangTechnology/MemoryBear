@@ -133,15 +133,18 @@ class PostgresFastDialogueActivityProjector:
     @staticmethod
     def _as_datetime(value: Any) -> datetime | None:
         if isinstance(value, datetime):
-            return value.replace(tzinfo=None)
-        if isinstance(value, str):
+            parsed = value
+        elif isinstance(value, str):
             try:
-                return datetime.fromisoformat(
-                    value.replace("Z", "+00:00")
-                ).replace(tzinfo=None)
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
             except ValueError:
                 return None
-        return None
+        else:
+            return None
+        # API parity: normalize to naive UTC instead of dropping the offset.
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(UTC).replace(tzinfo=None)
+        return parsed
 
 
 __all__ = [

@@ -262,7 +262,6 @@ class FastWriteMemoryUseCase:
             "write_mode": "fast",
             "emotion": emotion,
             "emotion_score": emotion_score,
-            "workspace_id": request.workspace_id,
         }
 
 

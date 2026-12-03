@@ -20,22 +20,13 @@ from typing import Any
 
 import httpx
 
+from src.domain.shared.emotion_vocabulary import EMOTION_CODES as _DOMAIN_EMOTION_CODES
+
 logger = logging.getLogger(__name__)
 
-EMOTION_CODES = frozenset(
-    {
-        "neutral",
-        "joy",
-        "relief",
-        "anxiety",
-        "sadness",
-        "anger",
-        "frustration",
-        "loneliness",
-        "confusion",
-        "hope",
-    }
-)
+#: One source of truth with the domain normalizer; a new bucket must not be
+#: accepted here and then dropped when the value is normalized.
+EMOTION_CODES = frozenset(_DOMAIN_EMOTION_CODES)
 
 CACHE_KEY_TEMPLATE = "fastwrite:emotion:{message_id}"
 
@@ -126,7 +117,11 @@ class FastWriteEmotionClassifier:
                 raw_score,
             )
             return None
-        score = float(raw_score)
+        try:
+            score = float(raw_score)
+        except (TypeError, ValueError):
+            logger.warning("fast write emotion score not numeric: %r", raw_score)
+            return None
         if not 0.0 <= score <= 1.0:
             logger.warning("fast write emotion score out of range: %s", score)
             return None

@@ -10,6 +10,7 @@ Every adapter holds only lazy client providers; nothing connects at build time.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -48,6 +49,8 @@ from src.infrastructure.persistence.postgres.scene_context_store import (
 from src.infrastructure.scene_continuity_bert import SceneContinuityBertClient
 from src.infrastructure.scene_summary_dispatch import CelerySceneSummaryDispatcher
 from src.runtime import JobsRuntime
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,20 +103,28 @@ def build_fast_write_dependencies(
         try:
             enqueue_outbox.execute([draft])
         except Exception as exc:  # noqa: BLE001 - re-raised as the typed failure
+            # Keep the traceback in the log; the typed error stays terse so no
+            # SQL parameters or node content leak into the task result.
+            logger.exception("dialogue outbox enqueue failed node_id=%s", node_id)
             raise OutboxEnqueueError([draft.id], type(exc).__name__) from None
 
     def emit_statement_upserts(statement_ids) -> None:
-        enqueue_outbox.execute(
-            [
-                OutboxEventDraft(
-                    id=uuid.uuid4(),
-                    label="Statement",
-                    node_id=statement_id,
-                    operation="upsert",
-                )
-                for statement_id in statement_ids
-            ]
-        )
+        drafts = [
+            OutboxEventDraft(
+                id=uuid.uuid4(),
+                label="Statement",
+                node_id=statement_id,
+                operation="upsert",
+            )
+            for statement_id in statement_ids
+        ]
+        try:
+            enqueue_outbox.execute(drafts)
+        except Exception as exc:  # noqa: BLE001 - re-raised as the typed failure
+            logger.exception("statement outbox enqueue failed count=%s", len(drafts))
+            raise OutboxEnqueueError(
+                [draft.id for draft in drafts], type(exc).__name__
+            ) from None
 
     scene_predict = SceneContinuityBertClient(
         url=settings.scene_continuity_url,

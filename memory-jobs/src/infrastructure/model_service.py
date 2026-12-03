@@ -231,8 +231,8 @@ class ModelServiceManager:
 
         The embedding twin of :meth:`chat_model`: both ride the same invoke seam,
         so neither side ever needs the provider credential. Document inputs are
-        capped at the API's ``EMBEDDING_MAX_TEXT_CHARS`` before they reach the
-        model service; query inputs are not.
+        capped at ``EMBEDDING_MAX_TEXT_CHARS`` before they reach the model
+        service; query inputs are not.
         """
 
         return LimitedEmbeddingModel(

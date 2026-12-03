@@ -192,7 +192,9 @@ class NativeFastWriteExecutor:
             return ""
         try:
             return str(self._config_reader.tenant_id(config_id) or "")
-        except Exception as exc:  # noqa: BLE001 - a config read must not fail a write
+        except Exception as exc:  # noqa: BLE001 - never raises, caller decides
+            # A missing tenant fails closed in ``execute``; the API also fails
+            # the unit when it cannot load the config.
             logger.warning("fast write tenant lookup failed: %s", exc)
             return ""
 

@@ -25,6 +25,8 @@ SAVE_CYPHER = """
     UNWIND $rows AS row
     MATCH (s:Statement {id: row.id})
     WHERE s.end_user_id = $end_user_id AND s.speaker = 'user'
+    // Take the node write lock before re-checking ``emotion_type``: two
+    // concurrent backfills / normal rewrites must not both see NULL and write.
     SET s._emotion_backfill_lock = true
     REMOVE s._emotion_backfill_lock
     WITH s, row

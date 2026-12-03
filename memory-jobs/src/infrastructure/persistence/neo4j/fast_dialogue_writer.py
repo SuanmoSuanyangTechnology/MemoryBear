@@ -27,7 +27,9 @@ from src.infrastructure.persistence.neo4j.deadlock import (
 
 logger = logging.getLogger(__name__)
 
-#: Column order of ``DIALOGUE_NODE_SAVE``; missing keys fall back to ``None``.
+#: Explicit whitelist of the parameters ``DIALOGUE_NODE_SAVE`` reads; keep it in
+#: sync with the Cypher. ``workspace_id`` is intentionally absent: the API's
+#: Dialogue write does not persist it on the node either.
 _DIALOGUE_KEYS = (
     "id",
     "name",

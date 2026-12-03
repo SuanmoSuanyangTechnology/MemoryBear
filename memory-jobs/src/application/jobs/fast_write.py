@@ -40,7 +40,10 @@ class FastWriteJob(JobHandler):
                     "fast write merge resolution failed, using original id: %s", exc
                 )
             else:
-                payload = {**payload, "end_user_id": resolved}
+                # ``execute`` falls back to the origin id, so this is normally
+                # non-empty; keep the original if an adapter ever returns None.
+                if resolved:
+                    payload = {**payload, "end_user_id": resolved}
         return self._run(payload)
 
 
