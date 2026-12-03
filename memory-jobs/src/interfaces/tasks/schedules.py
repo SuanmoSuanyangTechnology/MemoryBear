@@ -95,6 +95,17 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             priority=TaskPriority.BACKGROUND,
         ),
         PeriodicTask(
+            key="scene-community-scan-pending",
+            task=TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
+            schedule=crontab(
+                hour=settings.scene_community_scan_hour_utc,
+                minute=settings.scene_community_scan_minute_utc,
+            ),
+            enabled=settings.scene_community_scan_enabled,
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        PeriodicTask(
             key="metadata-migration-scan",
             task=TaskName.METADATA_MIGRATION_SCAN.value,
             schedule=timedelta(minutes=settings.metadata_migration_interval_minutes),
@@ -169,8 +180,4 @@ def build_beat_schedule(settings: JobsSettings | None = None) -> dict[str, dict[
     """Render the enabled declarations into ``celery_app.conf.beat_schedule``."""
 
     settings = settings or get_settings()
-    return {
-        entry.key: entry.celery_entry()
-        for entry in periodic_tasks(settings)
-        if entry.enabled
-    }
+    return {entry.key: entry.celery_entry() for entry in periodic_tasks(settings) if entry.enabled}

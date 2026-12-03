@@ -120,10 +120,10 @@ uv run python -m src.healthcheck
 
 | 队列 | 用途 | 建议池 |
 |------|------|--------|
-| `memory_jobs_tasks` | 默认工作队列（生成 / 工作空间派发 / 周期扫描 / GDS 计算） | threads |
+| `memory_jobs_tasks` | 默认工作队列（生成 / 工作空间派发 / 周期扫描 / GDS 计算 / 场景社区增量计算） | threads |
 | `memory_admission_tasks` | 调度准入：唤醒单元、发布工作单元、收尾 attempt | threads（高并发） |
 | `memory_projection_tasks` | storage-outbox 投影 / 清理 | threads（小并发） |
-| `memory_sweep_tasks` | 周期扫描与派发（兜底写入、GDS scan） | threads（小并发） |
+| `memory_sweep_tasks` | 周期扫描与派发（兜底写入、GDS scan、场景社区 scan） | threads（小并发） |
 | `metadata_migration_tasks` | 元数据迁移执行 | threads |
 | `prompt_workbench_tasks` | 企业版 prompt-workbench 执行 | threads（独立池） |
 
@@ -154,6 +154,14 @@ memory-profile 用同一份表投递，改一边不改另一边会在测试里�
 同一镜像可启动多个 worker，每个只消费一个队列（通过 `--queues` 指定）。默认队列由
 `JOBS_TASK_DEFAULT_QUEUE` 控制，默认值取自共享契约里的
 `QueueName.MEMORY_JOBS`。
+
+场景社区扫描需要部署消费 `memory_sweep_tasks` 的 worker，例如：
+
+```bash
+uv run celery -A src.entry:celery_app worker \
+  --loglevel=INFO --pool=threads --concurrency=4 \
+  --queues=memory_sweep_tasks --hostname=memory-sweep@%h
+```
 
 ## 任务优先级
 

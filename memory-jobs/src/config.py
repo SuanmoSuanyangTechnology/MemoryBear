@@ -223,6 +223,16 @@ class JobsSettings(BaseSettings):
         10800, ge=1, le=7 * 24 * 60 * 60,
         validation_alias="JOBS_METADATA_MIGRATION_CIRCUIT_BREAKER_SECONDS",
     )
+    # ------------------------------------------------ scene community daily scan
+    scene_community_scan_enabled: bool = Field(
+        True, validation_alias="JOBS_SCENE_COMMUNITY_SCAN_ENABLED"
+    )
+    scene_community_scan_hour_utc: int = Field(
+        20, ge=0, le=23, validation_alias="JOBS_SCENE_COMMUNITY_SCAN_HOUR_UTC"
+    )
+    scene_community_scan_minute_utc: int = Field(
+        0, ge=0, le=59, validation_alias="JOBS_SCENE_COMMUNITY_SCAN_MINUTE_UTC"
+    )
     # ------------------------------------------------ interest distribution cache
     #: TTL of the interest-distribution cache the pre-warm units write. Shares
     #: its env name with memory-profile, which writes the same key from the

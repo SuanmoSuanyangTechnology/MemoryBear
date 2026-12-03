@@ -40,6 +40,7 @@ from src.application.ports.admission.admission import DispatchReport, RecoverRep
 from src.application.ports.outbox.outbox import CleanupReport, ProjectionReport
 from src.application.profile_cache.generate import ProfileCacheResult
 from src.application.rag_profile.dto import RAGProfileResult
+from src.application.scene_community.dto import SceneCommunityResult, SceneCommunityScanReport
 from src.application.working_memory.dto import ConversationDetailResult
 from src.extensions import extension_serializers, load_extensions
 
@@ -212,6 +213,21 @@ def _flush_sweep(report: FlushSweepReport) -> dict[str, Any]:
     }
 
 
+def _scene_community(result: SceneCommunityResult) -> dict[str, Any]:
+    return dict(result.data)
+
+
+def _scene_community_scan(report: SceneCommunityScanReport) -> dict[str, Any]:
+    return {
+        "pages": report.pages,
+        "candidates": report.candidates,
+        "skipped": report.skipped,
+        "dispatched": report.dispatched,
+        "dispatch_failed": report.dispatch_failed,
+        "skipped_due_to_lock": report.skipped_due_to_lock,
+    }
+
+
 _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
     GdsTopologyScanReport: _gds_topology_scan,
     GdsTopologyResult: _gds_topology,
@@ -232,6 +248,8 @@ _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
     ProjectionReport: _outbox_projection,
     CleanupReport: _outbox_cleanup,
     FlushSweepReport: _flush_sweep,
+    SceneCommunityResult: _scene_community,
+    SceneCommunityScanReport: _scene_community_scan,
     **extension_serializers(load_extensions()),
 }
 

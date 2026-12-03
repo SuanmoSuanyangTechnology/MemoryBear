@@ -112,3 +112,14 @@ class CeleryUnitPublisher(UnitPublisher):
             countdown=stagger_delay(dispatch_index),
             priority=_TRANSPORT_PRIORITY[Priority.BACKGROUND],
         )
+
+    def publish_scene_community(
+        self, *, end_user_id: str, trigger: str, priority: Priority,
+    ) -> str:
+        task = self._sender().send_task(
+            TaskName.SCENE_COMMUNITY_INCREMENTAL.value,
+            kwargs={"end_user_id": end_user_id, "trigger": trigger},
+            priority=_TRANSPORT_PRIORITY[priority],
+            retry=True,
+        )
+        return str(task.id)

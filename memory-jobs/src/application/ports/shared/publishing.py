@@ -58,3 +58,7 @@ class UnitPublisher(Protocol):
         priority: str,
         dispatch_index: int,
     ) -> None: ...
+
+    def publish_scene_community(
+        self, *, end_user_id: str, trigger: str, priority: Priority,
+    ) -> str: ...

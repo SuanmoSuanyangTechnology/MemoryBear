@@ -48,6 +48,8 @@ class TaskName(StrEnum):
     EMOTION_SUGGESTIONS_GENERATE = "memory_jobs.emotion.suggestions_generate"
     FORGETTING_TRIGGER = "memory_jobs.forgetting.trigger"
     WORKING_MEMORY_DETAIL_GENERATE = "memory_jobs.working_memory.detail_generate"
+    SCENE_COMMUNITY_INCREMENTAL = "memory_jobs.scene_community.incremental"
+    SCENE_COMMUNITY_SCAN_PENDING = "memory_jobs.scene_community.scan_pending"
     #: Dispatch one admitted unit (producer trigger or completion advance).
     ADMISSION_DISPATCH = "memory_jobs.admission.dispatch"
     #: Periodic sweep: expire dead attempts and wake units with queued work.
@@ -189,6 +191,7 @@ _PROJECTION_TASKS = frozenset(
 #: Dispatch-only sweeps that run on their own queue, apart from the work queue.
 _SWEEP_TASKS = frozenset(
     {
+        TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
         TaskName.GDS_TOPOLOGY_SCAN.value,
         TaskName.FLUSH_CONVERSATION.value,
     }
