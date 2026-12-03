@@ -18,6 +18,7 @@ interface ConfigContentPanelProps {
   hasFiles: boolean;
   isRechunkMode: boolean;
   isParentChildMode: boolean | null;
+  hasInvalidFiles?: boolean;
   loading: boolean;
   onClose: () => void;
   onConfirm: () => void;
@@ -30,6 +31,7 @@ const ConfigContentPanel = ({
   hasFiles,
   isRechunkMode,
   isParentChildMode,
+  hasInvalidFiles,
   loading,
   onClose,
   onConfirm,
@@ -56,7 +58,7 @@ const ConfigContentPanel = ({
 
       <Flex justify="flex-end" gap={8} className="rb:border-t rb:border-gray-200 rb:px-6! rb:py-3! rb:shrink-0">
         <Button onClick={onClose}>{t('common.cancel')}</Button>
-        <Button type="primary" disabled={!hasFiles} loading={loading} onClick={onConfirm}>
+        <Button type="primary" disabled={!hasFiles || hasInvalidFiles} loading={loading} onClick={onConfirm}>
           {isRechunkMode ? t('knowledgeBase.rechunking') : t('knowledgeBase.confirmUpload')}
         </Button>
       </Flex>

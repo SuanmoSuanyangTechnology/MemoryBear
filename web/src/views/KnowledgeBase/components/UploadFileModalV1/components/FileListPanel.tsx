@@ -12,12 +12,13 @@ import type { SelectedFile } from '../types';
 interface FileListPanelProps {
   fileList: SelectedFile[];
   isRechunkMode: boolean;
+  maxFileSize?: number | null;
   onAddFiles: () => void;
   onRemove: (uid: string) => void;
 }
 
 /** Left column of the modal: shows the "Upload Document Confirmation" title and the selected file list. */
-const FileListPanel = ({ fileList, isRechunkMode, onAddFiles, onRemove }: FileListPanelProps) => {
+const FileListPanel = ({ fileList, isRechunkMode, maxFileSize, onAddFiles, onRemove }: FileListPanelProps) => {
   const { t } = useTranslation();
   const panelTitle = isRechunkMode
     ? t('knowledgeBase.rechunking')
@@ -65,6 +66,11 @@ const FileListPanel = ({ fileList, isRechunkMode, onAddFiles, onRemove }: FileLi
                 {item.name}
               </div>
               <div className="rb:text-xs rb:text-gray-500">{formatFileSize(item.size)}</div>
+              {maxFileSize != null && item.size > maxFileSize && (
+                <div className="rb:mt-0.5 rb:text-xs rb:text-red-500">
+                  {t('knowledgeBase.uploadModal.fileSizeExceeded', { size: formatFileSize(maxFileSize) })}
+                </div>
+              )}
             </div>
             {!isRechunkMode && (
               <Button
