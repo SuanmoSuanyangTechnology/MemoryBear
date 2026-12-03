@@ -46,6 +46,10 @@ export interface PrivateFileWorkspaceRef {
   openCreateFolder: (parentId: string, parentName?: string, parentPath?: string[]) => void;
 }
 
+/** File extensions accepted by the file picker. */
+const SUPPORTED_FILE_EXTENSIONS = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'md', 'htm', 'html', 'json', 'ppt', 'pptx', 'txt', 'png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'mp3', 'mp4', 'mov', 'wav'];
+const ACCEPT_FILE_TYPES = SUPPORTED_FILE_EXTENSIONS.map((ext) => `.${ext}`).join(',');
+
 /** Remove the extension only when it actually sits at the end of the file name, so matching substrings elsewhere are kept */
 const stripFileNameExtension = (fileName: string, fileExt?: string): string => {
   if (!fileExt) return fileName;
@@ -414,6 +418,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
                 <Upload
                   ref={uploadRef}
                   multiple
+                  accept={ACCEPT_FILE_TYPES}
                   showUploadList={false}
                   beforeUpload={handleBeforeUpload}
                   className="rb:hidden"

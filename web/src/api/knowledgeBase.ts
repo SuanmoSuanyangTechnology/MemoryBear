@@ -231,7 +231,7 @@ export const exportQaByKb = (kb_id: string, file_name: string, callback: () => v
 }
 // 知识库分块模式
 export const knowledgesChunkPolicy = async (kb_id: string) => {
-  return request.get(`/knowledges/${kb_id}/chunk-policy`);
+  return request.get<{ parent_child_mode: boolean | null; max_file_size: number | null }>(`/knowledges/${kb_id}/chunk-policy`);
 }
 // 启用内置元数据
 export const enableBuiltInMetadata = (kb_id: string, data: { enabled: boolean }) => {
