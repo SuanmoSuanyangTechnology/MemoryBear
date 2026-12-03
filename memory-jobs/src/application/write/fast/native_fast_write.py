@@ -174,10 +174,11 @@ class NativeFastWriteExecutor:
         scene, summary_task_id = self._apply_scene(
             prepared_scene, request, dropped=dropped
         )
-        if scene is not None or summary_task_id:
-            result = dataclasses.replace(
-                result, scene_decision=scene, scene_summary_task_id=summary_task_id
-            )
+        # The API returns ``scene_decision`` as-is; a None here already means
+        # "no context/decision", so replacing unconditionally cannot lose one.
+        result = dataclasses.replace(
+            result, scene_decision=scene, scene_summary_task_id=summary_task_id
+        )
         return result
 
     def _tenant_id(
@@ -299,8 +300,13 @@ class NativeFastWriteExecutor:
         context, thresholds = prepared
         if dropped:
             # API parity: a dropped message never calls the BERT branch; it
-            # records the synchronous rule's verdict or ``CONTINUE``.
-            decision = context.direct_decision or CONTINUE
+            # records the synchronous rule's verdict or ``CONTINUE``. Only a
+            # missing (None) verdict falls back; an empty string is preserved.
+            decision = (
+                context.direct_decision
+                if context.direct_decision is not None
+                else CONTINUE
+            )
         else:
             predict = (
                 (lambda history, current: self._scene_predict.predict(history, current))

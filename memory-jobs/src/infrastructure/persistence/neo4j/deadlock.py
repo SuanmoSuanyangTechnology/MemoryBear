@@ -17,7 +17,10 @@ def is_deadlock(error: BaseException) -> bool:
     code = getattr(error, "code", None)
     if isinstance(code, str) and "DeadlockDetected" in code:
         return True
-    return "deadlock" in str(error).lower()
+    try:
+        return "deadlock" in str(error).lower()
+    except Exception:  # noqa: BLE001 - never mask the original write failure
+        return False
 
 
 __all__ = ["DEADLOCK_BACKOFF_SECONDS", "MAX_COMMIT_ATTEMPTS", "is_deadlock"]

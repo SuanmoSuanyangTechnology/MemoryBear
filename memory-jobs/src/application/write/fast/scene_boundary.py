@@ -8,9 +8,12 @@ This module keeps the decision rules pure and pushes all SQL to a store port.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 CONTINUE = "CONTINUE"
 SHIFTED = "SHIFTED"
@@ -92,7 +95,15 @@ def resolve_decision(
         return BERT_FAILED_CONTINUE
     try:
         score = predict(context.history_user_messages, context.current_content)
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - API parity: degrade to CONTINUE
+        # The API logs the degradation (`[FastWrite] Scene continuity degraded`)
+        # so a persistent BERT outage is visible instead of silently pinning
+        # every message to CONTINUE.
+        logger.warning(
+            "scene continuity degraded message_id=%s error=%s",
+            context.current_message_id,
+            exc,
+        )
         return BERT_FAILED_CONTINUE
     return CONTINUE if score > thresholds.continuity_threshold else SHIFTED
 

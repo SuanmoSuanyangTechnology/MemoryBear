@@ -32,10 +32,11 @@ MAX_ATTEMPTS = 2
 def _insert_statement(row: Mapping[str, Any]):
     """Idempotent insert: the API uses the same ``ON CONFLICT DO NOTHING``.
 
-    ``operation_id`` is generated once per projection attempt series, so a retry
-    after an uncertain commit collides with the unique
+    ``operation_id`` is generated once per ``project()`` call (the retry series),
+    so a retry after an uncertain commit collides with the unique
     ``(end_user_id, operation_id, operation, memory_id)`` key instead of
-    appending a second activity row.
+    appending a second row. A replay of the whole task appends a new row, which
+    is the API's behavior too.
     """
 
     return (

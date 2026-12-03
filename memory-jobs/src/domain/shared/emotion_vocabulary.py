@@ -217,6 +217,43 @@ def _compile_english_word(word: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![A-Za-z]){pattern}(?![A-Za-z])", re.IGNORECASE)
 
 
+def _check_consistency() -> None:
+    """Import-time check, ported from the API's ``_check_consistency``.
+
+    A new code that misses a name/lexicon/valence entry would otherwise fail at
+    request time (`_EN_PATTERNS[code]` KeyError) instead of at import.
+    """
+
+    codes = set(EMOTION_CODES)
+    if len(codes) != len(EMOTION_CODES):
+        raise RuntimeError("emotion_vocabulary inconsistent: duplicate EMOTION_CODES")
+    if not (codes == set(EMOTION_NAMES_ZH) == set(EMOTION_NAMES_EN) == set(EMOTION_LEXICON)):
+        raise RuntimeError(
+            "emotion_vocabulary inconsistent: names/lexicon keys != EMOTION_CODES"
+        )
+    if (
+        (POSITIVE_EMOTIONS & NEGATIVE_EMOTIONS)
+        or (POSITIVE_EMOTIONS & NEUTRAL_EMOTIONS)
+        or (NEGATIVE_EMOTIONS & NEUTRAL_EMOTIONS)
+        or (POSITIVE_EMOTIONS | NEGATIVE_EMOTIONS | NEUTRAL_EMOTIONS) != codes
+    ):
+        raise RuntimeError(
+            "emotion_vocabulary inconsistent: valence sets must partition EMOTION_CODES"
+        )
+    if not set(LEGACY_EMOTION_MAP.values()) <= codes or set(LEGACY_EMOTION_MAP) & codes:
+        raise RuntimeError(
+            "emotion_vocabulary inconsistent: legacy map must map non-codes into EMOTION_CODES"
+        )
+    for code, entry in EMOTION_LEXICON.items():
+        if not entry.get("zh") or not entry.get("en"):
+            raise RuntimeError(
+                f"emotion_vocabulary inconsistent: lexicon for {code!r} needs zh and en words"
+            )
+
+
+_check_consistency()
+
+
 # 模块导入时预编译：{code: ((小写词, pattern), ...)}
 _EN_PATTERNS: Mapping[str, tuple[tuple[str, re.Pattern[str]], ...]] = MappingProxyType(
     {
