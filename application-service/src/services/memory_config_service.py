@@ -11,7 +11,7 @@ with the upstream error message and code.
 import logging
 import uuid
 
-from ..errors import BizCode, BusinessException, as_biz_code
+from ..errors import BizCode, BusinessException, coerce_code
 from ..integrations.memory_profile import (
     MemoryProfileProtocolError,
     MemoryProfileUnavailableError,
@@ -56,13 +56,13 @@ class MemoryConfigService:
             ) from exc
         except MemoryProfileProtocolError as exc:
             raise BusinessException(
-                str(exc), code=BizCode.SERVICE_UNAVAILABLE
+                str(exc), code=BizCode.INTERNAL_ERROR
             ) from exc
         if envelope.get("code") != 0:
             detail = envelope.get("msg") or envelope.get("error")
             raise BusinessException(
                 str(detail or "memory API rejected the request"),
-                code=as_biz_code(envelope.get("code")),
+                code=coerce_code(envelope.get("code")),
             )
         data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
         try:
@@ -70,5 +70,5 @@ class MemoryConfigService:
         except (KeyError, TypeError, ValueError) as exc:
             raise BusinessException(
                 "memory API returned no active config id",
-                code=BizCode.SERVICE_UNAVAILABLE,
+                code=BizCode.INTERNAL_ERROR,
             ) from exc

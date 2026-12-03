@@ -104,6 +104,8 @@ def context_evidence_from_tool_result(
     tool_input: dict[str, Any] | None = None,
 ) -> list[ContextEvidence]:
     """Adapt supported tool results into evidence without coupling tools to assembly."""
+    if getattr(tool, "_tool_failed", False):
+        return []
     meta = getattr(tool, "_tool_meta", None) or {}
     if meta.get("tool_type") != "long_term_memory":
         return []
@@ -115,7 +117,7 @@ def context_evidence_from_tool_result(
             for item in content
         )
     content = str(content or "").strip()
-    if not content or content.startswith("记忆检索失败:"):
+    if not content:
         return []
 
     prefix = "检索到以下历史记忆："

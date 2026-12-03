@@ -27,7 +27,7 @@ from typing import Any
 import httpx
 from fastapi import UploadFile
 
-from ...errors import BizCode, BusinessException
+from ...errors import BizCode, BusinessException, coerce_code
 
 logger = logging.getLogger(__name__)
 
@@ -146,13 +146,36 @@ def _envelope_message(response: httpx.Response) -> str:
     return str(payload.get("msg") or payload.get("error") or "")
 
 
+def _upstream_code(response: httpx.Response) -> int | None:
+    """The envelope's usable business code; ``None`` when the body has none.
+
+    Per the cross-service error rules a non-zero upstream code is preserved
+    verbatim; the HTTP status only informs the fallback when no code exists.
+    """
+
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    code = coerce_code(payload.get("code"))
+    return code if code is not None and code != 0 else None
+
+
 def _raise_file_not_found(response: httpx.Response) -> None:
     raise BusinessException(
-        _envelope_message(response) or _FILE_NOT_FOUND_MSG, BizCode.FILE_NOT_FOUND
+        _envelope_message(response) or _FILE_NOT_FOUND_MSG,
+        _upstream_code(response) or BizCode.FILE_NOT_FOUND,
     )
 
 
 def _raise_for_error_status(response: httpx.Response, fallback_msg: str) -> None:
+    upstream_code = _upstream_code(response)
+    if upstream_code is not None:
+        raise BusinessException(
+            _envelope_message(response) or fallback_msg, upstream_code
+        )
     if response.status_code == 413:
         raise BusinessException(
             _envelope_message(response) or _FILE_TOO_LARGE_MSG,
@@ -174,13 +197,15 @@ def _parse_envelope(response: httpx.Response, fallback_msg: str) -> dict[str, An
         payload: Any = response.json()
     except ValueError as exc:
         raise BusinessException(
-            _INVALID_RESPONSE_MSG, BizCode.SERVICE_UNAVAILABLE, cause=exc
+            _INVALID_RESPONSE_MSG, BizCode.INTERNAL_ERROR, cause=exc
         ) from exc
     if not isinstance(payload, dict):
-        raise BusinessException(_INVALID_RESPONSE_MSG, BizCode.SERVICE_UNAVAILABLE)
+        raise BusinessException(_INVALID_RESPONSE_MSG, BizCode.INTERNAL_ERROR)
     if payload.get("code") != 0:
+        code = coerce_code(payload.get("code"))
         raise BusinessException(
-            str(payload.get("msg") or fallback_msg), BizCode.BAD_REQUEST
+            str(payload.get("msg") or payload.get("error") or fallback_msg),
+            code if code is not None and code != 0 else BizCode.BAD_REQUEST,
         )
     return payload
 
@@ -191,7 +216,7 @@ def _parse_upload_response(response: httpx.Response) -> FileUploadResult:
 
     data = payload.get("data")
     if not isinstance(data, dict):
-        raise BusinessException(_INVALID_RESPONSE_MSG, BizCode.SERVICE_UNAVAILABLE)
+        raise BusinessException(_INVALID_RESPONSE_MSG, BizCode.INTERNAL_ERROR)
     try:
         return FileUploadResult(
             file_id=str(data["file_id"]),
@@ -203,7 +228,7 @@ def _parse_upload_response(response: httpx.Response) -> FileUploadResult:
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise BusinessException(
-            _INVALID_RESPONSE_MSG, BizCode.SERVICE_UNAVAILABLE, cause=exc
+            _INVALID_RESPONSE_MSG, BizCode.INTERNAL_ERROR, cause=exc
         ) from exc
 
 
@@ -220,7 +245,7 @@ def _record_from_data(data: dict[str, Any]) -> FileRecord:
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise BusinessException(
-            _INVALID_RESPONSE_MSG, BizCode.SERVICE_UNAVAILABLE, cause=exc
+            _INVALID_RESPONSE_MSG, BizCode.INTERNAL_ERROR, cause=exc
         ) from exc
 
 
@@ -237,7 +262,7 @@ def _parse_record_response(
 
     data = payload.get("data")
     if not isinstance(data, dict):
-        raise BusinessException(_INVALID_RESPONSE_MSG, BizCode.SERVICE_UNAVAILABLE)
+        raise BusinessException(_INVALID_RESPONSE_MSG, BizCode.INTERNAL_ERROR)
     return _record_from_data(data)
 
 
@@ -251,10 +276,10 @@ def _parse_metadata_list_response(
 
     data = payload.get("data")
     if not isinstance(data, dict):
-        raise BusinessException(_INVALID_RESPONSE_MSG, BizCode.SERVICE_UNAVAILABLE)
+        raise BusinessException(_INVALID_RESPONSE_MSG, BizCode.INTERNAL_ERROR)
     files = data.get("files")
     if not isinstance(files, list):
-        raise BusinessException(_INVALID_RESPONSE_MSG, BizCode.SERVICE_UNAVAILABLE)
+        raise BusinessException(_INVALID_RESPONSE_MSG, BizCode.INTERNAL_ERROR)
     records: list[FileRecord] = []
     for item in files:
         if not isinstance(item, dict):
@@ -273,7 +298,7 @@ def _parse_url_response(response: httpx.Response, fallback_msg: str) -> FileUrl:
 
     data = payload.get("data")
     if not isinstance(data, dict):
-        raise BusinessException(_INVALID_RESPONSE_MSG, BizCode.SERVICE_UNAVAILABLE)
+        raise BusinessException(_INVALID_RESPONSE_MSG, BizCode.INTERNAL_ERROR)
     try:
         return FileUrl(
             url=str(data["url"]),
@@ -282,7 +307,7 @@ def _parse_url_response(response: httpx.Response, fallback_msg: str) -> FileUrl:
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise BusinessException(
-            _INVALID_RESPONSE_MSG, BizCode.SERVICE_UNAVAILABLE, cause=exc
+            _INVALID_RESPONSE_MSG, BizCode.INTERNAL_ERROR, cause=exc
         ) from exc
 
 
