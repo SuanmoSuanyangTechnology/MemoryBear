@@ -27,6 +27,7 @@ from redbear_model.runtime.remote import (
     RemoteRedBearChatModel,
     SyncInvokeTransport,
 )
+from redbear_model.runtime.remote_embedding import RemoteRedBearEmbeddings
 
 from src.common.context import get_task_id
 from src.config import JobsSettings
@@ -220,13 +221,27 @@ class ModelServiceManager:
             target=self._target(tenant_id),
         )
 
-    def embed_texts(
+    def embedding_model(
         self,
         config_id: UUID,
         tenant_id: UUID,
-        texts: list[str],
         *,
         timeout_seconds: float | None = None,
+    ) -> RemoteRedBearEmbeddings:
+        """Build an embedding model bound to one configuration and tenant.
+
+        The embedding twin of :meth:`chat_model`: both ride the same invoke seam,
+        so neither side ever needs the provider credential.
+        """
+
+        return RemoteRedBearEmbeddings(
+            config_id,
+            transport=self._transport(timeout_seconds),
+            target=self._target(tenant_id),
+        )
+
+    def embed_texts(
+        self, config_id: UUID, tenant_id: UUID, texts: list[str]
     ) -> list[list[float]]:
         """Embed a text batch through the embedding family (kept alongside chat)."""
 
@@ -238,9 +253,7 @@ class ModelServiceManager:
             params={"input": list(texts)},
             stream=False,
         )
-        data = self._transport(timeout_seconds).call(
-            request, self._target(tenant_id)
-        )
+        data = self._transport().call(request, self._target(tenant_id))
         return [[float(value) for value in vector] for vector in data["vectors"]]
 
     def reset_after_fork(self) -> None:

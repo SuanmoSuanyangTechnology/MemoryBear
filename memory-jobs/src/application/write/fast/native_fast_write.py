@@ -37,6 +37,9 @@ def _text(value: Any, field: str) -> str:
 class NativeFastWriteExecutor:
     """Execute the fast path entirely in this worker."""
 
+    #: API parity: the fast pipeline caps one embedding call at 15 seconds.
+    EMBED_TIMEOUT_SECONDS = 15
+
     def __init__(
         self,
         dialogue_writer: Any,
@@ -86,7 +89,11 @@ class NativeFastWriteExecutor:
             )
         embedding_config_id = ModelConfigId(uuid.UUID(str(embedding_config)))
         tenant = TenantId(uuid.UUID(str(tenant_id)))
-        embedding = embedding_factory.embedding_model(embedding_config_id, tenant)
+        embedding = embedding_factory.embedding_model(
+            embedding_config_id,
+            tenant,
+            timeout_seconds=self.EMBED_TIMEOUT_SECONDS,
+        )
 
         def embed_one(text: str):
             return embedding.embed_query(text) or None
