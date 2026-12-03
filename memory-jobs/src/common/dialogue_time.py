@@ -13,7 +13,11 @@ from datetime import UTC, datetime
 
 
 def parse_iso_to_utc_naive(value: str | None) -> datetime | None:
-    """Parse an ISO datetime and normalise to naive UTC (``None`` when empty)."""
+    """Parse an ISO datetime and normalise to naive UTC (``None`` when empty).
+
+    Raises ``ValueError`` for a non-empty malformed value. Callers that must keep
+    a write alive on bad input use :func:`ensure_dialog_at` instead.
+    """
 
     if not value:
         return None

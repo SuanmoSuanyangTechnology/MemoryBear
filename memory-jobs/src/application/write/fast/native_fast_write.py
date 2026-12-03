@@ -310,7 +310,9 @@ class NativeFastWriteExecutor:
             decision = resolve_decision(context, thresholds=thresholds, predict=predict)
         if not decision:
             return None, None
-        # API parity: save/claim failures fail the unit; they are not degraded.
+        # API parity: save/claim failures fail the unit; they are not degraded. The
+        # Dialogue is already durable here - the API task also persists the scene
+        # decision only after `fast_write` returns.
         persisted = self._scene_store.save_boundary(
             end_user_id=request.end_user_id,
             message_id=request.memory_message_id,

@@ -4,6 +4,10 @@ A queued write may name a user that was merged into another account while the
 message waited. Writing under the origin id loses the memory: every read path
 filters on the merge target. The adapter answers "what is the newest active
 target of this origin id", the use case validates the caller's id.
+
+Only ``end_user_merge.origin_id`` rows are addressable from a queued UUID. Rows
+created from an external ``origin_other_id`` have a NULL ``origin_id`` and are
+reached by the API's other_id lookup, not by this write-time resolver.
 """
 
 from __future__ import annotations
