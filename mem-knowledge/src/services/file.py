@@ -350,9 +350,9 @@ async def upload_content(
         )
     except (ValueError, GraphPipelineConfigError) as exc:
         raise KnowledgeError.from_code("KB_DOCUMENT_PARSER_CONFIG_INVALID") from exc
-    configuration = document_configuration_from_legacy(
-        normalized_parser_config, knowledge_configuration(knowledge)
-    )
+    current_knowledge = knowledge_configuration(knowledge)
+    configuration = document_configuration_from_legacy(normalized_parser_config, current_knowledge)
+    validate_document_chunk_mode(current_knowledge, configuration)
     await require_parent_folder(db, kb_id, parent_id, principal)
     file_id = uuid.uuid4()
     digest = (await to_thread(sha256, content)).hexdigest() if record_fingerprint else None
@@ -388,23 +388,22 @@ async def persist_uploaded_content(
         raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
     await require_parent_folder(db, plan.kb_id, plan.parent_id, principal)
     try:
-        if plan.enforce_chunk_mode:
-            # Serialize first uploads with legacy document updates before saving any rows.
-            knowledge = (await db.execute(
-                select(Knowledge).where(Knowledge.id == plan.kb_id)
-                .with_for_update().execution_options(populate_existing=True)
-            )).scalar_one()
-            current = knowledge_configuration(knowledge)
-            validate_document_chunk_mode(current, plan.configuration)
-            if current.chunk_method is None:
-                defaults = {
-                    spec.column: deepcopy(getattr(plan.configuration, spec.column))
-                    for spec in fields_for(Scope.KNOWLEDGE)
-                    if spec.scope == Scope.COMMON
-                }
-                await AsyncParserConfigurationRepository(db).write_knowledge(
-                    knowledge, lambda _: current.model_copy(update=defaults),
-                )
+        # Serialize uploads with knowledge/document updates before saving any rows.
+        knowledge = (await db.execute(
+            select(Knowledge).where(Knowledge.id == plan.kb_id)
+            .with_for_update().execution_options(populate_existing=True)
+        )).scalar_one()
+        current = knowledge_configuration(knowledge)
+        validate_document_chunk_mode(current, plan.configuration)
+        if plan.enforce_chunk_mode and current.chunk_method is None:
+            defaults = {
+                spec.column: deepcopy(getattr(plan.configuration, spec.column))
+                for spec in fields_for(Scope.KNOWLEDGE)
+                if spec.scope == Scope.COMMON
+            }
+            await AsyncParserConfigurationRepository(db).write_knowledge(
+                knowledge, lambda _: current.model_copy(update=defaults),
+            )
         db_file = await file_repository.add_file_async(
             db,
             FileCreate(

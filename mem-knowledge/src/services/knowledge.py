@@ -771,7 +771,11 @@ async def prepare_knowledge_update(
                 next_config = patch_configuration(next_config, processing_configuration)
         if (
             next_config.chunk_method != locked_config.chunk_method
-            and await has_documents_by_kb_id_async(db, knowledge.id)
+            and {next_config.chunk_method, locked_config.chunk_method} != {"default", "custom"}
+            and (
+                locked_config.chunk_method is not None
+                or await has_documents_by_kb_id_async(db, knowledge.id)
+            )
         ):
             raise KnowledgeError.from_code("KB_DOCUMENT_CHUNK_MODE_CHANGE_FORBIDDEN")
     return plan
