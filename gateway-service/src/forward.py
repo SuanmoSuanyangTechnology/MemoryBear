@@ -28,6 +28,7 @@ from functools import cache
 from typing import Literal, Protocol
 
 import httpx
+from error_core.codes import BizCode
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from memorybear_grpc.metadata import traceparent_trace_id
@@ -36,6 +37,7 @@ from starlette.convertors import UUIDConvertor
 from starlette.types import Receive, Scope, Send
 
 from .circuit import CircuitBreaker
+from .envelope import fail_envelope
 from .knowledge_routes import versioned_knowledge_target
 from .metrics import (
     gateway_circuit_breaker_state,
@@ -339,7 +341,10 @@ class Forwarder:
         # 熔断门只约束新连接：开路期间新请求直接 502，已建立的流不受影响（评审稿 4.1.4）
         if circuit.is_open():
             gateway_circuit_breaker_state.labels(target=route.service).set(1)
-            return JSONResponse(status_code=502, content={"detail": "circuit open"})
+            return JSONResponse(
+                status_code=502,
+                content=fail_envelope(request, BizCode.SERVICE_UNAVAILABLE, "circuit open"),
+            )
         gateway_circuit_breaker_state.labels(target=route.service).set(0)
         # request.url.path 不含查询串，query 须单独拼回，否则分页/过滤等参数静默丢失
         url = route.base_url + route.target_path(request.url.path, method=request.method)
@@ -369,9 +374,12 @@ class Forwarder:
                     target=route.service, error_type="timeout").inc()
                 if not retriable or attempt == 1:
                     circuit.record_failure()
-                    return JSONResponse(status_code=504, content={"detail": "upstream timeout"})
-                gateway_forward_retries_total.labels(
-                    target=route.service, method=request.method).inc()
+                    return JSONResponse(
+                        status_code=504,
+                        content=fail_envelope(
+                            request, BizCode.SERVICE_UNAVAILABLE, "upstream timeout"
+                        ),
+                    )
                 # 重试间隔 200ms 抖动：避免多个连接同时重试造成惊群
                 await asyncio.sleep(random.uniform(0.15, 0.25))
                 # Count after the backoff: a request cancelled while waiting never sends the retry.
@@ -383,9 +391,12 @@ class Forwarder:
                     target=route.service, error_type="connect").inc()
                 if not retriable or attempt == 1:
                     circuit.record_failure()
-                    return JSONResponse(status_code=502, content={"detail": "upstream unavailable"})
-                gateway_forward_retries_total.labels(
-                    target=route.service, method=request.method).inc()
+                    return JSONResponse(
+                        status_code=502,
+                        content=fail_envelope(
+                            request, BizCode.SERVICE_UNAVAILABLE, "upstream unavailable"
+                        ),
+                    )
                 # 重试间隔 200ms 抖动：避免多个连接同时重试造成惊群
                 await asyncio.sleep(random.uniform(0.15, 0.25))
                 gateway_forward_retries_total.labels(
@@ -407,7 +418,7 @@ class Forwarder:
             # 响应头驱动分流：流式类型（下载/导出）逐块透传，其余缓冲交付
             if is_streaming_response(upstream.headers):
                 return await self._stream_response(request, route, upstream, url)
-            return await self._buffered_response(route, upstream)
+            return await self._buffered_response(request, route, upstream)
 
     async def _stream_response(self, request: Request, route: TargetRoute,
                                upstream: httpx.Response, url: str) -> Response:
@@ -417,7 +428,10 @@ class Forwarder:
             # Budget exhausted: drop the connected response so the upstream
             # generator is cancelled; a rejection is not a failure.
             await upstream.aclose()
-            return JSONResponse(status_code=503, content={"detail": "too many streams"})
+            return JSONResponse(
+                status_code=503,
+                content=fail_envelope(request, BizCode.SERVICE_UNAVAILABLE, "too many streams"),
+            )
         closed = False
 
         async def shutdown() -> None:
@@ -479,7 +493,7 @@ class Forwarder:
                                         status_code=upstream.status_code,
                                         headers=passthrough)
 
-    async def _buffered_response(self, route: TargetRoute,
+    async def _buffered_response(self, request: Request, route: TargetRoute,
                                  upstream: httpx.Response) -> Response:
         # 缓冲交付：响应头已到，体读取给显式 read_timeout（默认 30s，对齐老
         # forward() 的 read=30）；超时/读断快速失败，不占满流式看门狗时长
@@ -489,14 +503,22 @@ class Forwarder:
             gateway_upstream_errors_total.labels(
                 target=route.service, error_type="timeout").inc()
             self._circuit_for(route.service).record_failure()
-            return JSONResponse(status_code=504, content={"detail": "upstream timeout"})
+            await upstream.aclose()
+            return JSONResponse(
+                status_code=504,
+                content=fail_envelope(request, BizCode.SERVICE_UNAVAILABLE, "upstream timeout"),
+            )
         except httpx.HTTPError:
             gateway_upstream_errors_total.labels(
                 target=route.service, error_type="connect").inc()
             self._circuit_for(route.service).record_failure()
-            return JSONResponse(status_code=502, content={"detail": "upstream unavailable"})
-        finally:
             await upstream.aclose()
+            return JSONResponse(
+                status_code=502,
+                content=fail_envelope(
+                    request, BizCode.SERVICE_UNAVAILABLE, "upstream unavailable"
+                ),
+            )
         return Response(
             content=content,
             status_code=upstream.status_code,

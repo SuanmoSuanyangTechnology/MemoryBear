@@ -12,7 +12,7 @@ import { App, Button, Flex, Form } from 'antd';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 
-import { getKnowledgeGraphEntityTypes } from '@/api/knowledgeBase';
+import { getKnowledgeGraphEntityTypes, knowledgesChunkPolicy } from '@/api/knowledgeBase';
 import { createKnowledgeBaseV1, getKnowledgeConfigurationOptions, patchKnowledgeBaseV1 } from '@/api/knowledgeBaseV1';
 import { getCustomWorkspaceModels } from '@/api/workspaces';
 import RbModal from '@/components/RbModal';
@@ -182,6 +182,7 @@ const CreateKnowledgeBaseModal = forwardRef<
   const [isRebuildMode, setIsRebuildMode] = useState(false);
   const [configurationOptions, setConfigurationOptions] = useState<V1ConfigurationOptions | null>(null);
   const [customModels, setCustomModels] = useState<Record<string, Model[]>>({});
+  const [isParentChildMode, setIsParentChildMode] = useState<boolean | null>(null);
 
   // Prefetch workspace custom models on open (used by the model selectors).
   // getKnowledgeConfigurationOptions is intentionally fetched only in handleOpen, which needs the
@@ -204,6 +205,7 @@ const CreateKnowledgeBaseModal = forwardRef<
     setIsRebuildMode(false);
     setConfigurationOptions(null)
     setCustomModels({})
+    setIsParentChildMode(null)
     form.resetFields();
   };
 
@@ -232,12 +234,25 @@ const CreateKnowledgeBaseModal = forwardRef<
     } as never);
   };
 
+  /** Fetch the knowledge base chunking strategy (parent_child_mode) to gate the available chunking methods. */
+  const fetchChunkPolicy = (knowledgeBaseId: string) => {
+    void knowledgesChunkPolicy(knowledgeBaseId)
+      .then((response) => {
+        setIsParentChildMode((response as { parent_child_mode: boolean }).parent_child_mode);
+      })
+      .catch(() => setIsParentChildMode(null));
+  };
+
   const handleOpen = (record?: V1KnowledgeListItem | null, initialSection?: SectionKey, parent?: string, isRebuild?: boolean) => {
     setEditing(record ?? null);
     setParentId(parent ?? record?.parent_id ?? undefined);
     setActiveSection(initialSection ?? 'basic');
     setIsRebuildMode(Boolean(isRebuild));
     setVisible(true);
+    setIsParentChildMode(null);
+    if (record?.id) {
+      fetchChunkPolicy(record.id);
+    }
 
     const fill = (options: V1ConfigurationOptions | null) => {
       if (record) {
@@ -444,7 +459,7 @@ const CreateKnowledgeBaseModal = forwardRef<
           <BasicSection active={activeSection === 'basic'} editing={isEditing} />
           <ModelsSection active={activeSection === 'models'} customModels={customModels} onEmbeddingChange={handleEmbeddingChange} />
           <ParsingSection active={activeSection === 'parsing'} />
-          <ChunkSection active={activeSection === 'chunk'} />
+          <ChunkSection active={activeSection === 'chunk'} isParentChildMode={isParentChildMode} />
           <MultimodalSection active={activeSection === 'multimodal'} workspaceModels={configurationOptions?.workspace_models} customModels={customModels} />
           <AdvancedSection
             active={activeSection === 'advanced'}

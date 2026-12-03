@@ -16,7 +16,7 @@ from io import BytesIO
 from threading import Event
 from typing import Any, cast
 
-from jinja2 import Environment
+from jinja2.sandbox import ImmutableSandboxedEnvironment
 from pypdf import PdfReader
 from redbear_model import QWEN3_VL_EMBEDDING_DIMENSION
 
@@ -114,7 +114,9 @@ Generate question-answer pairs from the given text content.
 Q: What is the capital of France? A: The capital of France is Paris.
 Q: When was the Eiffel Tower built? A: The Eiffel Tower was built in 1889.
 """
-_QA_ENV = Environment(autoescape=False, trim_blocks=True, lstrip_blocks=True)
+# qa_prompt templates come from user-editable document parser_config; a plain
+# Environment would let them reach Python internals (SSTI -> RCE).
+_QA_ENV = ImmutableSandboxedEnvironment(autoescape=False, trim_blocks=True, lstrip_blocks=True)
 
 
 @dataclass(frozen=True)

@@ -8,7 +8,6 @@ from src.common.prompt.prompt_utils import render_triplet_extraction_prompt
 from src.common.data.ontology import PREDICATE_DEFINITIONS
 
 logger = get_logger(f"memory.{__name__}")
-prompt_logger = get_logger("memory.prompts")
 
 
 class TripletExtractor:
@@ -32,15 +31,6 @@ class TripletExtractor:
         self, statement: Statement, chunk_content: str
     ) -> TripletExtractionResponse:
         """Process a single statement and return extracted triplets and entities"""
-        # Render the prompt using helper function
-        # Log start and input context similar to legacy logs
-        try:
-            prompt_logger.debug(f"[Triplet] Started - statement_id={statement.id}")
-            prompt_logger.debug(f'[Triplet] Input statement="{statement.statement}"')
-        except Exception:
-            # Avoid breaking flow due to logging issues
-            pass
-
         prompt_content = await render_triplet_extraction_prompt(
             statement=statement.statement,
             chunk_content=chunk_content,
@@ -68,23 +58,6 @@ class TripletExtractor:
             for triplet in response.triplets:
                 updated_triplet = triplet.model_copy(update={"statement_id": statement.id})
                 updated_triplets.append(updated_triplet)
-
-            # Log completion and per-item details to match legacy format
-            try:
-                prompt_logger.debug(
-                    f"[Triplet] Completed - statement_id={statement.id}, triplets={len(updated_triplets)}, entities={len(response.entities)}"
-                )
-                for i, t in enumerate(updated_triplets, 1):
-                    prompt_logger.debug(
-                        f"[Triplet] Triplet #{i}: ({t.subject_name}) - {t.predicate} - ({t.object_name}) value={t.value if t.value is not None else 'None'}"
-                    )
-                for i, e in enumerate(response.entities, 1):
-                    prompt_logger.debug(
-                        f"[Triplet] Entity #{i}: id={getattr(e, 'entity_idx', None)} name={getattr(e, 'name', None)} type={getattr(e, 'type', None)} desc={getattr(e, 'description', None)}"
-                    )
-            except Exception:
-                logger.debug("Triplet detail logging failed", exc_info=True)
-                pass
 
             # Return new response with updated triplets
             return TripletExtractionResponse(triplets=updated_triplets, entities=response.entities)
@@ -120,12 +93,6 @@ class TripletExtractor:
             all_statements.extend(chunk.statements)
 
         logger.info(f"Processing {len(all_statements)} statements for triplet extraction...")
-        try:
-            prompt_logger.debug(
-                f"[Triplet] Dialog ref_id={getattr(dialog_data, 'ref_id', None)}, end_user_id={getattr(dialog_data, 'end_user_id', None)}, statements_to_process={len(all_statements)}"
-            )
-        except Exception:
-            pass
 
         # Prepare tasks and statement IDs
         tasks = []
@@ -152,36 +119,5 @@ class TripletExtractor:
                 statement_triplet_map[statement_id] = TripletExtractionResponse(
                     triplets=[], entities=[]
                 )
-
-        # Dialog-level summary and details (match legacy format)
-        try:
-            # Flatten totals
-            all_triplets = []
-            all_entities_with_stmt = []
-            for sid, resp in statement_triplet_map.items():
-                for t in resp.triplets:
-                    all_triplets.append(t)
-                for e in resp.entities:
-                    all_entities_with_stmt.append((sid, e))
-
-            prompt_logger.debug(
-                f"[Triplet] Dialog ref_id={getattr(dialog_data, 'ref_id', None)} completed, total_triplets={len(all_triplets)}, total_entities={len(all_entities_with_stmt)}"
-            )
-
-            # Triplets Detail section
-            prompt_logger.debug("\n--- Triplets Detail ---")
-            for i, t in enumerate(all_triplets, 1):
-                prompt_logger.debug(
-                    f"[Triplet] #{i} statement_id={getattr(t, 'statement_id', None)} subject=({getattr(t, 'subject_name', None)}:{getattr(t, 'subject_id', None)}) predicate={getattr(t, 'predicate', None)} object=({getattr(t, 'object_name', None)}:{getattr(t, 'object_id', None)}) value={getattr(t, 'value', None) if getattr(t, 'value', None) is not None else 'None'}"
-                )
-
-            # Entities Detail section
-            prompt_logger.debug("\n--- Entities Detail ---")
-            for i, (sid, e) in enumerate(all_entities_with_stmt, 1):
-                prompt_logger.debug(
-                    f"[Entity] #{i} statement_id={sid} id={getattr(e, 'entity_idx', None)} name={getattr(e, 'name', None)} type={getattr(e, 'type', None)} desc={getattr(e, 'description', None)}"
-                )
-        except Exception:
-            pass
 
         return statement_triplet_map

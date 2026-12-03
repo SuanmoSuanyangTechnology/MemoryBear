@@ -1239,8 +1239,13 @@ class LangChainAgent:
                         # answered, so it must not get a closing turn for being short.
                         # Only a parsed message may overwrite it: an unparseable event
                         # tells us nothing, and guessing "no tool calls" there would
-                        # suppress a closing turn we cannot justify skipping.
-                        if output_message is not None:
+                        # suppress a closing turn we cannot justify skipping. A parsed
+                        # message with neither text nor tool calls is the same evidence
+                        # gap, so it must not read as "already answered" either.
+                        if output_message is not None and (
+                            output_text.strip()
+                            or getattr(output_message, "tool_calls", None)
+                        ):
                             last_round_had_tool_calls = bool(
                                 getattr(output_message, "tool_calls", None)
                             )
@@ -1608,8 +1613,15 @@ class LangChainAgent:
                         # streamed body is narration or the answer itself (see
                         # _needs_closing_answer). Only a parsed message may overwrite it:
                         # an unparseable event tells us nothing, and guessing "no tool
-                        # calls" there would suppress a closing turn without evidence.
-                        if output_message is not None:
+                        # calls" there would suppress a closing turn without evidence. A
+                        # parsed message with neither text nor tool calls is the same
+                        # evidence gap: the round produced nothing, so it cannot be read
+                        # as "already answered" — doing that turned a 42-character
+                        # narration into the whole answer with no closing turn at all.
+                        if output_message is not None and (
+                            output_text.strip()
+                            or getattr(output_message, "tool_calls", None)
+                        ):
                             last_round_had_tool_calls = bool(
                                 getattr(output_message, "tool_calls", None)
                             )

@@ -638,6 +638,7 @@ def create_knowledge_retrieval_tool(
                     })
                 # Attach source info to the function attribute for external readers
                 knowledge_retrieval_tool._last_sources = sources
+                knowledge_retrieval_tool._tool_failed = False
                 from .context_assembler import ContextEvidence
                 knowledge_retrieval_tool._context_evidence = [
                     ContextEvidence(
@@ -658,14 +659,16 @@ def create_knowledge_retrieval_tool(
             else:
                 knowledge_retrieval_tool._last_sources = []
                 knowledge_retrieval_tool._context_evidence = []
+                knowledge_retrieval_tool._tool_failed = False
                 logger.warning("知识库检索未找到结果 image_stats=%s", image_stats)
                 if image_failure_notice:
                     return "未找到相关信息。" + image_failure_notice.strip()
                 return "未找到相关信息"
         except Exception as e:
             knowledge_retrieval_tool._context_evidence = []
+            knowledge_retrieval_tool._tool_failed = True
             logger.error("知识库检索失败", extra={"error": str(e), "error_type": type(e).__name__})
-            return f"检索失败: {str(e)}"
+            return "检索失败，请稍后重试。"
 
     # Keep the current turn's files mutable after the tool is constructed.
     object.__setattr__(knowledge_retrieval_tool, "set_uploaded_files", set_uploaded_files)
