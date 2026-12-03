@@ -197,6 +197,7 @@ class WorkspaceModelOptionItem(BaseModel):
 
     id: uuid.UUID
     name: str
+    display_name: str | None = None
     provider: str
     type: str
     input_modalities: list[str] = Field(default_factory=list)
