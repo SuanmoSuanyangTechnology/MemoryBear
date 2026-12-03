@@ -245,6 +245,34 @@ class JobsSettings(BaseSettings):
         ),
     )
 
+    # ------------------------------------------------------------- fast write
+    #: BERT rerank endpoint shared by the fast-write emotion branch (same alias
+    #: as the API's ``BERT_URL``). Empty disables the branch: a missing service
+    #: must never be faked as ``neutral``.
+    bert_url: str = Field("", validation_alias="BERT_URL")
+    fast_write_emotion_api_key: str = Field(
+        "", validation_alias="FAST_WRITE_EMOTION_API_KEY"
+    )
+    fast_write_emotion_model: str = Field(
+        "", validation_alias="FAST_WRITE_EMOTION_MODEL"
+    )
+    fast_write_emotion_timeout_seconds: float = Field(
+        5.0, gt=0, validation_alias="FAST_WRITE_EMOTION_HTTP_TIMEOUT_SECONDS"
+    )
+    #: Scene-continuity rerank endpoint; the fast task asks it whether the new
+    #: message starts a new scene. Empty means the branch degrades to the
+    #: synchronous rules (``BERT_FAILED_CONTINUE``), exactly like the API.
+    scene_continuity_url: str = Field("", validation_alias="SCENE_CONTINUITY_URL")
+    scene_continuity_api_key: str = Field(
+        "", validation_alias="SCENE_CONTINUITY_API_KEY"
+    )
+    scene_continuity_model: str = Field(
+        "topic-shift-detector", validation_alias="SCENE_CONTINUITY_MODEL"
+    )
+    scene_continuity_timeout_seconds: float = Field(
+        2.0, gt=0, validation_alias="SCENE_CONTINUITY_TIMEOUT_SECONDS"
+    )
+
     # ------------------------------------------------------------ model service
     #: 生成类任务走模型服务 invoke 接缝；凭据、渠道选路与 failover 都在模型服务侧。
     #: 变量名与 memory-profile 完全一致，两个服务可共用同一份环境变量。

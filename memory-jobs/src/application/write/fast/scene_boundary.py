@@ -1,0 +1,109 @@
+"""Scene-boundary context and decision (ported from the API).
+
+The API's ``SceneBoundaryService.prepare_context`` reads the current user message,
+its stream's previous valid message, the previous SHIFTED boundary and the recent
+user history, then applies hard rules before asking the BERT continuity model.
+This module keeps the decision rules pure and pushes all SQL to a store port.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+CONTINUE = "CONTINUE"
+SHIFTED = "SHIFTED"
+BERT_FAILED_CONTINUE = "BERT_FAILED_CONTINUE"
+
+
+@dataclass(frozen=True, slots=True)
+class SceneThresholds:
+    history_window_size: int = 10
+    idle_timeout_seconds: int = 3600
+    max_turns: int = 10
+    min_turns: int = 1
+    continuity_threshold: float = 0.5
+
+
+@dataclass(frozen=True, slots=True)
+class SceneContext:
+    end_user_id: str
+    current_message_id: str
+    current_content: str
+    previous_shifted_message_id: str | None
+    history_user_messages: tuple[str, ...]
+    direct_decision: str | None
+
+
+def decide_direct(
+    raw: dict[str, Any], thresholds: SceneThresholds
+) -> str | None:
+    """Apply the API's hard rules; ``None`` means "ask BERT"."""
+
+    if raw.get("existing_boundary") is not None:
+        return str(raw["existing_boundary"])
+    if raw.get("previous_shifted_message_id") is None:
+        return SHIFTED
+    previous_created = raw.get("previous_message_created_at")
+    current_created = raw.get("current_created_at")
+    if previous_created is not None and current_created is not None:
+        idle = (current_created - previous_created).total_seconds()
+        if idle >= thresholds.idle_timeout_seconds:
+            return SHIFTED
+    turns = int(raw.get("current_scene_turn_count") or 0)
+    if turns >= thresholds.max_turns:
+        return SHIFTED
+    if turns < thresholds.min_turns:
+        return CONTINUE
+    return None
+
+
+def build_context(
+    raw: dict[str, Any],
+    *,
+    end_user_id: str,
+    message_id: str,
+    thresholds: SceneThresholds,
+) -> SceneContext:
+    return SceneContext(
+        end_user_id=end_user_id,
+        current_message_id=message_id,
+        current_content=str(raw.get("current_content") or ""),
+        previous_shifted_message_id=raw.get("previous_shifted_message_id"),
+        history_user_messages=tuple(raw.get("history_user_messages") or ()),
+        direct_decision=decide_direct(raw, thresholds),
+    )
+
+
+def resolve_decision(
+    context: SceneContext | None,
+    *,
+    thresholds: SceneThresholds,
+    predict: Callable[[Sequence[str], str], float] | None,
+) -> str | None:
+    """Return the final boundary decision (``None`` when there is no context)."""
+
+    if context is None:
+        return None
+    if context.direct_decision is not None:
+        return context.direct_decision
+    if predict is None:
+        return BERT_FAILED_CONTINUE
+    try:
+        score = predict(context.history_user_messages, context.current_content)
+    except Exception:
+        return BERT_FAILED_CONTINUE
+    return CONTINUE if score > thresholds.continuity_threshold else SHIFTED
+
+
+__all__ = [
+    "BERT_FAILED_CONTINUE",
+    "CONTINUE",
+    "SHIFTED",
+    "SceneContext",
+    "SceneThresholds",
+    "build_context",
+    "decide_direct",
+    "resolve_decision",
+]

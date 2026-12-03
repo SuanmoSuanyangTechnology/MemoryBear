@@ -1,0 +1,44 @@
+"""Inbound job for one fast-write unit."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from src.application.ports.jobs import JobHandler, JobSpec, ResourceClass
+from src.application.write.fast.fast_write import FastWriteResult
+
+logger = logging.getLogger(__name__)
+
+
+class FastWriteJob(JobHandler):
+    """Run one admitted fast-write unit in this worker."""
+
+    spec = JobSpec(resource_class=ResourceClass.LLM_BOUND)
+
+    def __init__(self, run: Callable[[Mapping[str, Any]], Any], resolve_target=None) -> None:
+        self._run = run
+        self._resolve_target = resolve_target
+
+    def handle(
+        self, payload: Mapping[str, Any], *, attempt_token: str
+    ) -> FastWriteResult:
+        del attempt_token
+        if self._resolve_target is not None:
+            # Resolve at execution time, not publication time: a queued user's
+            # identity may have been merged while waiting for this worker.
+            # API parity: a failed lookup falls back to the original id instead
+            # of failing the write.
+            try:
+                resolved = self._resolve_target.execute(payload.get("end_user_id"))
+            except Exception as exc:  # noqa: BLE001 - merge lookup must not drop a write
+                logger.warning(
+                    "fast write merge resolution failed, using original id: %s", exc
+                )
+            else:
+                payload = {**payload, "end_user_id": resolved}
+        return self._run(payload)
+
+
+__all__ = ["FastWriteJob"]

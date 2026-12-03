@@ -1,0 +1,53 @@
+"""Memory-config switches the fast-write path reads.
+
+These are per-tenant config columns (``memory_config``), not per-message state, so
+the worker reads them itself by ``config_id`` instead of expecting the producer to
+copy config flags into every queued payload — a replayed message then still sees
+the current setting.
+
+Defaults mirror the API's loader: a NULL/unknown value means "off" for the boolean
+switch and the API's ``MemoryConfig`` defaults for the scene policy.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Protocol
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryConfigSettings:
+    """The subset of ``MemoryConfig`` the fast-write path needs."""
+
+    emotion_enabled: bool = False
+    #: Scene-boundary policy; defaults mirror the API's ``MemoryConfig`` schema.
+    scene_threshold: float = 0.8
+    scene_history_window_size: int = 4
+    scene_min_turns: int = 2
+    scene_max_turns: int = 10
+    scene_idle_timeout_seconds: int = 86400
+
+
+class WorkspaceModelSlots(Protocol):
+    llm: str | None
+    embedding: str | None
+    vision: str | None
+    audio: str | None
+    video: str | None
+
+
+class MemoryConfigReader(Protocol):
+    """Read switches and workspace-owned model slots for one memory config."""
+
+    def settings(self, config_id: str) -> MemoryConfigSettings: ...
+
+    def workspace_models(self, config_id: str) -> WorkspaceModelSlots: ...
+
+    def tenant_id(self, config_id: str) -> str | None: ...
+
+
+__all__ = [
+    "MemoryConfigReader",
+    "MemoryConfigSettings",
+    "WorkspaceModelSlots",
+]

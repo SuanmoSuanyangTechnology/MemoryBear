@@ -221,7 +221,12 @@ class ModelServiceManager:
         )
 
     def embed_texts(
-        self, config_id: UUID, tenant_id: UUID, texts: list[str]
+        self,
+        config_id: UUID,
+        tenant_id: UUID,
+        texts: list[str],
+        *,
+        timeout_seconds: float | None = None,
     ) -> list[list[float]]:
         """Embed a text batch through the embedding family (kept alongside chat)."""
 
@@ -233,7 +238,9 @@ class ModelServiceManager:
             params={"input": list(texts)},
             stream=False,
         )
-        data = self._transport().call(request, self._target(tenant_id))
+        data = self._transport(timeout_seconds).call(
+            request, self._target(tenant_id)
+        )
         return [[float(value) for value in vector] for vector in data["vectors"]]
 
     def reset_after_fork(self) -> None:

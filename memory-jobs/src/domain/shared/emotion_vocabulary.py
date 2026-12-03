@@ -1,5 +1,6 @@
 """Ten-bucket emotion read vocabulary, including legacy aliases."""
 
+import re
 from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Literal
@@ -113,3 +114,164 @@ def emotion_display_name(value: object, language: str = "zh") -> str | None:
         return None
     names = EMOTION_NAMES_EN if language == "en" else EMOTION_NAMES_ZH
     return names[code]
+
+
+#: Keyword lexicon used to derive Statement emotion keywords from the text.
+#: Only the normalized emotion's own list is matched (never across buckets).
+EMOTION_LEXICON: Mapping[str, Mapping[str, tuple[str, ...]]] = MappingProxyType(
+    {
+        "neutral": MappingProxyType(
+            {
+                "zh": ("平静", "淡定", "无所谓", "还行", "一般般"),
+                "en": ("calm", "okay", "indifferent", "so-so"),
+            }
+        ),
+        "joy": MappingProxyType(
+            {
+                "zh": (
+                    "开心", "高兴", "快乐", "愉快", "兴奋", "喜欢", "满意",
+                    "幸福", "太好了", "激动", "哈哈",
+                ),
+                "en": (
+                    "happy", "glad", "joy", "excited", "delighted", "pleased",
+                    "love", "awesome", "great",
+                ),
+            }
+        ),
+        "relief": MappingProxyType(
+            {
+                "zh": (
+                    "松了一口气", "放心", "安心", "解脱", "踏实", "总算",
+                    "终于", "轻松", "释然", "缓解",
+                ),
+                "en": ("relieved", "relief", "phew", "at ease", "reassured", "finally"),
+            }
+        ),
+        "anxiety": MappingProxyType(
+            {
+                "zh": (
+                    "焦虑", "担心", "紧张", "害怕", "不安", "恐惧", "忐忑",
+                    "担忧", "着急", "压力", "慌",
+                ),
+                "en": (
+                    "anxious", "worried", "nervous", "afraid", "scared",
+                    "stressed", "stress", "panic", "fear",
+                ),
+            }
+        ),
+        "sadness": MappingProxyType(
+            {
+                "zh": (
+                    "难过", "伤心", "悲伤", "失落", "心痛", "痛苦", "不开心",
+                    "郁闷", "低落", "遗憾", "想哭", "哭",
+                ),
+                "en": ("sad", "upset", "unhappy", "heartbroken", "depressed", "crying", "cry"),
+            }
+        ),
+        "anger": MappingProxyType(
+            {
+                "zh": (
+                    "生气", "愤怒", "气死", "恼火", "火大", "讨厌", "受够了",
+                    "可恶", "不爽", "发火", "烦死",
+                ),
+                "en": ("angry", "mad", "furious", "annoyed", "irritated", "pissed", "hate"),
+            }
+        ),
+        "frustration": MappingProxyType(
+            {
+                "zh": (
+                    "挫败", "沮丧", "无奈", "失望", "灰心", "泄气", "白费",
+                    "搞不定", "卡住", "崩溃", "失败",
+                ),
+                "en": (
+                    "frustrated", "frustrating", "disappointed", "stuck",
+                    "give up", "failed", "hopeless",
+                ),
+            }
+        ),
+        "loneliness": MappingProxyType(
+            {
+                "zh": ("孤独", "寂寞", "孤单", "一个人", "没人陪", "冷清", "想念"),
+                "en": ("lonely", "alone", "isolated", "lonesome"),
+            }
+        ),
+        "confusion": MappingProxyType(
+            {
+                "zh": ("困惑", "迷茫", "不懂", "不明白", "搞不清", "疑惑", "纠结", "懵"),
+                "en": ("confused", "confusing", "puzzled", "unsure", "don't understand"),
+            }
+        ),
+        "hope": MappingProxyType(
+            {
+                "zh": ("期待", "希望", "盼望", "憧憬", "但愿", "期盼", "向往", "愿望"),
+                "en": ("hope", "hopeful", "looking forward", "look forward", "wish", "can't wait"),
+            }
+        ),
+    }
+)
+
+
+def _compile_english_word(word: str) -> re.Pattern[str]:
+    """英文词/短语按整词、不区分大小写匹配；短语内空白匹配任意空白。"""
+    pattern = r"\s+".join(re.escape(part) for part in word.split())
+    return re.compile(rf"(?<![A-Za-z]){pattern}(?![A-Za-z])", re.IGNORECASE)
+
+
+# 模块导入时预编译：{code: ((小写词, pattern), ...)}
+_EN_PATTERNS: Mapping[str, tuple[tuple[str, re.Pattern[str]], ...]] = MappingProxyType(
+    {
+        code: tuple((word.lower(), _compile_english_word(word)) for word in entry["en"])
+        for code, entry in EMOTION_LEXICON.items()
+    }
+)
+
+
+def match_emotion_keywords(
+    text: str | None, emotion_type: str | None, limit: int = 3
+) -> list[str]:
+    """在原文中匹配给定情绪类别词表里出现的关键词。
+
+    只匹配归一化后那一类的词表（不跨类）。中文按子串查找；英文按整词、不区分大小写匹配，
+    返回词表中的小写形式。按长度降序去包含（命中区间落在已选更长词区间内则丢弃，
+    如已选「不开心」时丢弃「开心」），再按首次出现位置升序、同位置长度降序排序，
+    小写去重后取前 ``limit`` 个。
+    """
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+        return []
+    if not isinstance(text, str) or not text:
+        return []
+    code = normalize_emotion_type(emotion_type)
+    if code is None:
+        return []
+
+    # 候选：(词, 起始位置, 结束位置)
+    candidates: list[tuple[str, int, int]] = []
+    for word in EMOTION_LEXICON[code]["zh"]:
+        pos = text.find(word)
+        if pos >= 0:
+            candidates.append((word, pos, pos + len(word)))
+    for word, pattern in _EN_PATTERNS[code]:
+        match = pattern.search(text)
+        if match:
+            candidates.append((word, match.start(), match.end()))
+
+    # 按命中长度降序去包含
+    candidates.sort(key=lambda c: (-(c[2] - c[1]), c[1]))
+    selected: list[tuple[str, int, int]] = []
+    for word, start, end in candidates:
+        if any(s <= start and end <= e for _, s, e in selected):
+            continue
+        selected.append((word, start, end))
+
+    selected.sort(key=lambda c: (c[1], -(c[2] - c[1])))
+    result: list[str] = []
+    seen: set[str] = set()
+    for word, _, _ in selected:
+        key = word.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(key)
+        if len(result) >= limit:
+            break
+    return result
