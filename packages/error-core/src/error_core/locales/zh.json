@@ -132,6 +132,7 @@
     "INVALID_FILTER_PARAMS": "过滤参数无效",
     "ANALYSIS_FAILED": "分析失败，请稍后重试",
     "PROFILE_STORAGE_ERROR": "画像存储失败",
+    "MEMORY_PRIVACY_MODE_ENABLED": "该记忆库已开启隐私模式，无法查看",
     "INTERNAL_ERROR": "服务内部错误，请稍后重试",
     "DB_ERROR": "数据服务暂时不可用，请稍后重试",
     "SERVICE_UNAVAILABLE": "服务暂时不可用，请稍后重试",

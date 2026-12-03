@@ -132,6 +132,7 @@
     "INVALID_FILTER_PARAMS": "Invalid filter parameters",
     "ANALYSIS_FAILED": "Analysis failed, please try again later",
     "PROFILE_STORAGE_ERROR": "Failed to store the profile",
+    "MEMORY_PRIVACY_MODE_ENABLED": "This memory is in privacy mode and cannot be viewed",
     "INTERNAL_ERROR": "Internal service error, please try again later",
     "DB_ERROR": "The data service is temporarily unavailable, please try again later",
     "SERVICE_UNAVAILABLE": "Service temporarily unavailable, please try again later",

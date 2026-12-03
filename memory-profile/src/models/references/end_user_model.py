@@ -2,7 +2,7 @@
 
 import uuid
 
-from sqlalchemy import Boolean, Column, DateTime, Integer, String, Text
+from sqlalchemy import Boolean, Column, DateTime, Integer, String, Text, false
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from src.common.timing import utcnow_naive
@@ -24,6 +24,7 @@ class EndUser(ReadOnlyBase):
     identity_status = Column(String, nullable=False)
     identity_features = Column(String, nullable=True)
     is_active = Column(Boolean, nullable=False)
+    is_privacy_mode = Column(Boolean, nullable=False, server_default=false())
     write_time = Column(DateTime, nullable=True)
     created_at = Column(DateTime, nullable=True)
     updated_at = Column(

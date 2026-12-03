@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
 
 from src.common.external_api import external_api
+from src.common.memory_privacy import check_memory_privacy
 from src.common.responses import ApiResponse
 from src.middleware.auth import MemoryPrincipal
 from src.middleware.identity import require_memory_context
@@ -137,6 +138,7 @@ async def get_engines(
 
 @router.get("/all", response_model=AllPageApiResponse)
 @external_api
+@check_memory_privacy
 async def get_all(
     request: Request,
     context: Context,

@@ -8,6 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
 
 from src.common.external_api import external_api
+from src.common.memory_privacy import check_memory_privacy
 from src.common.responses import ApiResponse
 from src.i18n import get_request_language
 from src.middleware.auth import MemoryPrincipal
@@ -46,9 +47,10 @@ async def end_users(
     keyword: str | None = None,
     label: str | None = None,
     workspace_id: UUID | None = None,
+    include_privacy_mode: bool = False,
 ):
     response = await _handler(request).dispatch(
-        "end_users", context, page, pagesize, keyword, label, workspace_id
+        "end_users", context, page, pagesize, keyword, label, workspace_id, include_privacy_mode
     )
     if isinstance(response, ApiResponse) and response.data["items"]:
         end_user_ids = list(dict.fromkeys(item["end_user_id"] for item in response.data["items"]))
@@ -79,6 +81,7 @@ async def memory_increment_daily(
 
 
 @router.get("/rag_content", response_model=ApiResponse[RAGContentData])
+@check_memory_privacy
 async def rag_content(
     request: Request,
     context: Context,
@@ -106,6 +109,7 @@ async def rag_content(
 
 
 @router.get("/chunk_summary_tag", response_model=ApiResponse[ChunkSummaryData])
+@check_memory_privacy
 async def chunk_summary_tag(
     request: Request, context: Context, end_user_id: str, limit: int = 15, max_tags: int = 10
 ):
@@ -113,6 +117,7 @@ async def chunk_summary_tag(
 
 
 @router.get("/chunk_insight", response_model=ApiResponse[ChunkInsightData])
+@check_memory_privacy
 async def chunk_insight(request: Request, context: Context, end_user_id: str, limit: int = 15):
     return await _handler(request).dispatch("insight", context, end_user_id)
 

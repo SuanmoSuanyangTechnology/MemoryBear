@@ -1,6 +1,6 @@
-"""Transport schemas for the two end-user callbacks.
+"""Transport schemas for end-user callbacks and privacy mode.
 
-Both shapes mirror what the application service already sends to the monolith:
+The callback shapes mirror what the application service sends:
 
 * ``DomainInfoBody`` — ``POST /end-user/domain-profile``: one end user, no options;
 * ``InfoUpdateBody`` — ``POST /end-user/info-update``: the host
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 
 class DomainInfoBody(BaseModel):
@@ -35,4 +35,14 @@ class InfoUpdateBody(BaseModel):
     meta_data: dict[str, Any] | None = Field(default=None)
 
 
-__all__ = ["DomainInfoBody", "InfoUpdateBody"]
+class PrivacyModeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    is_privacy_mode: StrictBool
+
+
+class PrivacyModeData(BaseModel):
+    is_privacy_mode: bool
+
+
+__all__ = ["DomainInfoBody", "InfoUpdateBody", "PrivacyModeBody", "PrivacyModeData"]

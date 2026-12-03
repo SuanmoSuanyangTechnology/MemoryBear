@@ -32,6 +32,7 @@ class DashboardRepository:
         keyword: str | None,
         label: str | None,
         rag_counts: dict[str, int] | None,
+        include_privacy_mode: bool = False,
     ) -> tuple[list[dict[str, Any]], int]:
         filters = list(active_users_in_workspace(workspace_id))
         if rag_counts is None:
@@ -71,6 +72,8 @@ class DashboardRepository:
             total = int(
                 (await session.scalar(select(func.count()).select_from(base.subquery()))) or 0
             )
+            if include_privacy_mode:
+                base = base.add_columns(EndUser.is_privacy_mode)
             rows = (
                 (
                     await session.execute(
