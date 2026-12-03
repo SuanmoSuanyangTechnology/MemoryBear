@@ -11,6 +11,43 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+# Values that shipped in the repository (docs, templates, old code defaults).
+# They are public, so accepting them would make JWT forgery trivial for anyone
+# who knows an active user id. Keep this list in sync with the monolith and the
+# other services that share SECRET_KEY.
+_PLACEHOLDER_SECRET_KEYS = frozenset(
+    {
+        "a_default_secret_key_that_is_long_and_random",
+        "your-secret-key-here",
+        "your-secret-key-here-generate-with-openssl-rand-hex-32",
+    }
+)
+
+
+def _require_secret_key(raw: str | None) -> str:
+    """Return a deployment-unique SECRET_KEY or fail startup.
+
+    identity-service signs access/refresh JWTs with this value, so a missing,
+    placeholder or low-entropy key must not degrade into a working default.
+    """
+    value = (raw or "").strip()
+    if not value:
+        raise RuntimeError(
+            "SECRET_KEY is not set; generate one with `openssl rand -hex 32` "
+            "and configure it for this deployment"
+        )
+    if value in _PLACEHOLDER_SECRET_KEYS:
+        raise RuntimeError(
+            "SECRET_KEY is a published placeholder; generate a unique value with "
+            "`openssl rand -hex 32` and rotate any deployment that used it"
+        )
+    if len(value.encode("utf-8")) < 32:
+        raise RuntimeError(
+            "SECRET_KEY must be at least 32 bytes; generate one with "
+            "`openssl rand -hex 32`"
+        )
+    return value
+
 
 class Settings:
     # ---- 数据库（PostgreSQL）----
@@ -96,7 +133,7 @@ class Settings:
 
     # ---- JWT / 会话语义（名称、取值、默认值必须与 core/api/app/core/config.py 一致）----
     # 两侧签发/验签、黑名单、单会话键位共享，切流与回滚期间 token 必须双向可用
-    SECRET_KEY: str = os.getenv("SECRET_KEY", "a_default_secret_key_that_is_long_and_random")
+    SECRET_KEY: str = _require_secret_key(os.getenv("SECRET_KEY"))
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30"))
     REFRESH_TOKEN_EXPIRE_DAYS: int = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))

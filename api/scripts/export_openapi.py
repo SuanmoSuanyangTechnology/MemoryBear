@@ -38,7 +38,10 @@ os.environ.setdefault("NEO4J_USERNAME", "neo4j")
 os.environ.setdefault("NEO4J_PASSWORD", "dummy_for_schema_export")
 os.environ.setdefault("REDIS_HOST", "127.0.0.1")
 os.environ.setdefault("REDIS_PORT", "6379")
-os.environ.setdefault("SECRET_KEY", "dummy_for_schema_export")
+# Schema export imports the app, which now rejects missing/placeholder/short
+# SECRET_KEY values. Use a dummy that passes the startup validation; the value
+# never signs anything here.
+os.environ.setdefault("SECRET_KEY", "0123456789abcdef" * 4)
 os.environ.setdefault("DB_HOST", "127.0.0.1")
 os.environ.setdefault("DB_PORT", "5432")
 os.environ.setdefault("DB_USER", "postgres")

@@ -7,6 +7,43 @@ from pydantic import Field, TypeAdapter
 
 load_dotenv()
 
+# Values that shipped in the repository (docs, templates, old code defaults).
+# They are public, so accepting them would make JWT forgery trivial for anyone
+# who knows an active user id. Keep this list in sync across services.
+_PLACEHOLDER_SECRET_KEYS = frozenset(
+    {
+        "a_default_secret_key_that_is_long_and_random",
+        "your-secret-key-here",
+        "your-secret-key-here-generate-with-openssl-rand-hex-32",
+    }
+)
+
+
+def _require_secret_key(raw: str | None) -> str:
+    """Return a deployment-unique SECRET_KEY or fail startup.
+
+    SECRET_KEY signs access/refresh JWTs, share tokens and signed file URLs.
+    Falling back to a public literal turns all of them into forgeable values,
+    so a missing, placeholder or low-entropy key is a configuration error.
+    """
+    value = (raw or "").strip()
+    if not value:
+        raise RuntimeError(
+            "SECRET_KEY is not set; generate one with `openssl rand -hex 32` "
+            "and configure it for this deployment"
+        )
+    if value in _PLACEHOLDER_SECRET_KEYS:
+        raise RuntimeError(
+            "SECRET_KEY is a published placeholder; generate a unique value with "
+            "`openssl rand -hex 32` and rotate any deployment that used it"
+        )
+    if len(value.encode("utf-8")) < 32:
+        raise RuntimeError(
+            "SECRET_KEY must be at least 32 bytes; generate one with "
+            "`openssl rand -hex 32`"
+        )
+    return value
+
 
 def _resolve_usage_stream() -> str:
     """Resolve the deployment-scoped usage stream name.
@@ -422,7 +459,8 @@ class Settings:
     MODEL_CHANNEL_RESOLUTION: str = os.getenv("MODEL_CHANNEL_RESOLUTION", "prefer")
 
     # JWT Token Configuration
-    SECRET_KEY: str = os.getenv("SECRET_KEY", "a_default_secret_key_that_is_long_and_random")
+    # No default: a public fallback would let anyone sign tokens for known user ids.
+    SECRET_KEY: str = _require_secret_key(os.getenv("SECRET_KEY"))
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30"))
     REFRESH_TOKEN_EXPIRE_DAYS: int = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))

@@ -379,8 +379,9 @@ REDIS_DB_CELERY_BACKEND=2
 ELASTICSEARCH_HOST=127.0.0.1
 ELASTICSEARCH_PORT=9200
 
-# JWT 密钥（生成方式：openssl rand -hex 32）
-SECRET_KEY=your-secret-key-here
+# JWT 密钥（必填）。用 `openssl rand -hex 32` 为每个部署生成唯一值后填入。
+# 为空、使用公开占位值或不足 32 字节时，API 将拒绝启动。
+SECRET_KEY=
 ```
 
 #### 3.4 初始化 PostgreSQL 数据库
