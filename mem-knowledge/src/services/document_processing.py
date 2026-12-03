@@ -333,7 +333,7 @@ def build_document_vision_model(
         config = TaskModelFactory(runtime).resolve_view(model_id, snapshot.tenant_id)
     except Exception as exc:
         raise map_model_error(exc, model_role=MODEL_FIELD_ROLES[field_name]) from exc
-    if not matches_knowledge_model_field(field_name, config):
+    if not matches_knowledge_model_field(field_name, config.profile):
         raise model_error(MODEL_FIELD_ROLES[field_name], ModelFailure.CAPABILITY_MISMATCH)
     ref = ref_from_view(config, snapshot.tenant_id, workspace_id=snapshot.workspace_id)
     if field_name == "audio2text_id":

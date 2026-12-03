@@ -5,11 +5,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping
 
-from redbear_model import (
-    ModelConfigSnapshot,
-    ModelProvider,
-    ModelType,
-)
+from redbear_model import ModelConfigSnapshot, ModelProfile, ModelType
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.dependencies import Principal
@@ -36,7 +32,6 @@ _MEDIA_INPUT_MODALITIES = {
     "image2text_id": "image",
     "video2text_id": "video",
 }
-_DASHSCOPE_MEDIA_FIELDS = frozenset({"audio2text_id", "video2text_id"})
 
 
 async def validate_requested_knowledge_model_availability(
@@ -71,14 +66,12 @@ async def validate_requested_knowledge_model_availability(
         checked.add(model_id)
 
 
-def matches_knowledge_model_field(field_name: str, model: ModelConfigSnapshot) -> bool:
-    """Match the same media capabilities and providers used by knowledge processing."""
-    if model.profile.type != _MODEL_FIELD_TYPES[field_name]:
-        return False
-    if field_name in _DASHSCOPE_MEDIA_FIELDS and model.provider != ModelProvider.DASHSCOPE:
+def matches_knowledge_model_field(field_name: str, profile: ModelProfile) -> bool:
+    """按知识库模型字段校验模型类型和输入模态。"""
+    if profile.type != _MODEL_FIELD_TYPES[field_name]:
         return False
     modality = _MEDIA_INPUT_MODALITIES.get(field_name)
-    return modality is None or modality in model.profile.input_modalities
+    return modality is None or modality in profile.input_modalities
 
 
 async def validate_requested_knowledge_models(
@@ -109,5 +102,5 @@ async def validate_requested_knowledge_models(
                 raise model_error(MODEL_FIELD_ROLES[field_name], ModelFailure.CONFIG_INVALID)
             configs[model_id] = config
         model = configs[model_id]
-        if not matches_knowledge_model_field(field_name, model):
+        if not matches_knowledge_model_field(field_name, model.profile):
             raise model_error(MODEL_FIELD_ROLES[field_name], ModelFailure.CAPABILITY_MISMATCH)
