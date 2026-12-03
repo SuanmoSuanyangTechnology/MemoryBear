@@ -2,6 +2,9 @@
 
 Reference mapping of ``api/app/models/implicit_emotions_storage_model.py``; the
 DDL stays with the API. Only the columns this service reads/writes are modeled.
+
+The ``end_user_id`` UNIQUE constraint is host-owned and required: the upsert
+uses it as the conflict target. memory-jobs never creates this table.
 """
 
 from __future__ import annotations

@@ -167,9 +167,15 @@ class PostgresMemoryConfigReader:
         except MemoryConfigRejected:
             raise
         except Exception as exc:  # noqa: BLE001 - API fails the task on read errors
+            # Keep the traceback: a connection failure and an unavailable model
+            # are both fatal here (the fast unit is acks_late=False), but the log
+            # must still show which one happened.
+            logger.exception(
+                "embedding model validation read failed: config_id=%s", config_uuid
+            )
             raise MemoryConfigRejected(
                 f"embedding model validation failed: {type(exc).__name__}"
-            ) from None
+            ) from exc
         if row is None:
             raise MemoryConfigRejected(
                 f"embedding model {model_uuid} is not available for this workspace"

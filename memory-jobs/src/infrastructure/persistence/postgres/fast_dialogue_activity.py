@@ -69,9 +69,18 @@ class PostgresFastDialogueActivityProjector:
         content = str(snapshot.get("content") or "")
         if not content.strip():
             return False
-        occurred_at = self._as_datetime(snapshot.get("created_at")) or datetime.now(
-            UTC
-        ).replace(tzinfo=None)
+        occurred_at = self._as_datetime(snapshot.get("created_at"))
+        if occurred_at is None:
+            # API parity: ``save_fast_dialogue`` rejects a snapshot whose
+            # occurred_at is missing/unparseable instead of substituting the
+            # worker clock, which would put the activity row at the wrong time.
+            logger.warning(
+                "fast dialogue activity skipped: invalid created_at "
+                "dialogue_id=%s raw=%r",
+                dialogue_id,
+                snapshot.get("created_at"),
+            )
+            return False
         row = {
             "id": uuid.uuid4(),
             "end_user_id": self._as_uuid(end_user_id),
