@@ -1,16 +1,36 @@
-"""Host-owned saved emotion suggestions table."""
+"""Host-owned saved emotion suggestions table.
 
-from sqlalchemy import Column, DateTime, String
+Reference mapping of ``api/app/models/implicit_emotions_storage_model.py``; the
+DDL stays with the API. Only the columns this service reads/writes are modeled.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+
+from sqlalchemy import Column, DateTime, Index, String
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from src.models.base import Base
 
 
+def _utcnow_naive() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
 class EmotionStorage(Base):
     __tablename__ = "implicit_emotions_storage"
-    id = Column(UUID(as_uuid=True), primary_key=True)
-    end_user_id = Column(String(255), nullable=False)
+    __table_args__ = (Index("idx_updated_at", "updated_at"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    end_user_id = Column(String(255), nullable=False, unique=True)
     emotion_suggestions = Column(JSONB, nullable=True)
-    created_at = Column(DateTime, nullable=False)
-    updated_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=_utcnow_naive)
+    updated_at = Column(
+        DateTime, nullable=False, default=_utcnow_naive, onupdate=_utcnow_naive
+    )
     emotion_generated_at = Column(DateTime, nullable=True)
+
+
+__all__ = ["EmotionStorage"]
