@@ -29,6 +29,7 @@ from redbear_model.runtime.remote_embedding import RemoteRedBearEmbeddings
 
 from src.common.context import get_task_id
 from src.config import JobsSettings
+from src.infrastructure.llm.embedding_text_limits import LimitedEmbeddingModel
 
 logger = logging.getLogger(__name__)
 
@@ -225,17 +226,21 @@ class ModelServiceManager:
         tenant_id: UUID,
         *,
         timeout_seconds: float | None = None,
-    ) -> RemoteRedBearEmbeddings:
+    ) -> LimitedEmbeddingModel:
         """Build an embedding model bound to one configuration and tenant.
 
         The embedding twin of :meth:`chat_model`: both ride the same invoke seam,
-        so neither side ever needs the provider credential.
+        so neither side ever needs the provider credential. Document inputs are
+        capped at the API's ``EMBEDDING_MAX_TEXT_CHARS`` before they reach the
+        model service; query inputs are not.
         """
 
-        return RemoteRedBearEmbeddings(
-            config_id,
-            transport=self._transport(timeout_seconds),
-            target=self._target(tenant_id),
+        return LimitedEmbeddingModel(
+            RemoteRedBearEmbeddings(
+                config_id,
+                transport=self._transport(timeout_seconds),
+                target=self._target(tenant_id),
+            )
         )
 
     def reset_after_fork(self) -> None:

@@ -100,7 +100,12 @@ class NativeFastWriteExecutor:
         )
 
         def embed_one(text: str):
-            return embedding.embed_query(text) or None
+            # API parity: the fast pipeline embeds the full text as one document
+            # (``aembed_documents``), so the shared embedding seam applies the
+            # 5000-character document cap. ``embed_query`` is a retrieval API and
+            # is deliberately not used here.
+            vectors = embedding.embed_documents([text])
+            return vectors[0] if vectors else None
 
         created_at = to_naive_utc(
             str(target.get("dialog_at") or payload.get("dispatch_at") or "")
