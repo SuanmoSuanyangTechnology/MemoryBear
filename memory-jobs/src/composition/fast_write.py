@@ -16,7 +16,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.application.outbox.enqueue import EnqueueOutboxEventsUseCase
-from src.application.ports.outbox.outbox_write import OutboxEventDraft
+from src.application.ports.outbox.outbox_write import (
+    OutboxEnqueueError,
+    OutboxEventDraft,
+)
 from src.application.write.fast.fast_write import FastWriteResult
 from src.application.write.fast.native_fast_write import NativeFastWriteExecutor
 from src.application.write.resolve_target import ResolveWriteTargetUseCase
@@ -78,20 +81,26 @@ def build_fast_write_dependencies(
     enqueue_outbox = EnqueueOutboxEventsUseCase(PostgresOutboxWriter(session_factory))
 
     def emit_dialogue_upsert(node_id: str) -> None:
-        """API parity: every fast-write Dialogue is projected to ES too."""
+        """API parity: every fast-write Dialogue is projected to ES too.
+
+        The Neo4j commit already happened, so an enqueue failure is reported as
+        ``OutboxEnqueueError(primary_committed=True)`` instead of looking like a
+        failed write. The reason carries only the exception type, never SQL
+        parameters or node content.
+        """
 
         if not node_id:
             return
-        enqueue_outbox.execute(
-            [
-                OutboxEventDraft(
-                    id=uuid.uuid4(),
-                    label="Dialogue",
-                    node_id=node_id,
-                    operation="upsert",
-                )
-            ]
+        draft = OutboxEventDraft(
+            id=uuid.uuid4(),
+            label="Dialogue",
+            node_id=node_id,
+            operation="upsert",
         )
+        try:
+            enqueue_outbox.execute([draft])
+        except Exception as exc:  # noqa: BLE001 - re-raised as the typed failure
+            raise OutboxEnqueueError([draft.id], type(exc).__name__) from None
 
     def emit_statement_upserts(statement_ids) -> None:
         enqueue_outbox.execute(

@@ -101,10 +101,10 @@ class Neo4jFastDialogueWriter:
     def _project(self, node_id: str) -> None:
         if self._outbox is None or not node_id:
             return
-        try:
-            self._outbox(node_id)
-        except Exception as exc:  # noqa: BLE001 - ES catches up on the next upsert
-            logger.warning("fast write outbox failed: node=%s error=%s", node_id, exc)
+        # The Neo4j commit is durable. An enqueue failure propagates as the
+        # caller's typed ``OutboxEnqueueError(primary_committed=True)``; it must
+        # not be swallowed into a successful write.
+        self._outbox(node_id)
 
 
 __all__ = ["Neo4jFastDialogueWriter"]

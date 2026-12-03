@@ -15,7 +15,10 @@ logger = logging.getLogger(__name__)
 class FastWriteJob(JobHandler):
     """Run one admitted fast-write unit in this worker."""
 
-    spec = JobSpec(resource_class=ResourceClass.LLM_BOUND)
+    #: API parity: the fast task acknowledges before running (``acks_late=False``).
+    #: The PG activity projection appends one row per run and is not idempotent,
+    #: so a crashed worker must not redeliver the unit.
+    spec = JobSpec(resource_class=ResourceClass.LLM_BOUND, acks_late=False)
 
     def __init__(self, run: Callable[[Mapping[str, Any]], Any], resolve_target=None) -> None:
         self._run = run

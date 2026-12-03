@@ -15,11 +15,12 @@ from datetime import datetime
 from typing import Any
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 logger = logging.getLogger(__name__)
 
 SNAPSHOT_CYPHER = (
-    "MATCH (d:Dialogue {id: $id}) "
+    "MATCH (d:Dialogue {id: $id, end_user_id: $end_user_id}) "
     "RETURN d.write_mode AS write_mode, d.content AS content, d.created_at AS created_at"
 )
 
@@ -37,7 +38,26 @@ DISPLAY_RECORDS = sa.table(
     sa.column("occurred_at", sa.DateTime),
 )
 
-MAX_ATTEMPTS = 3
+#: Same retry budget as the API's ``save_fast_dialogue``.
+MAX_ATTEMPTS = 2
+
+
+def _insert_statement(row: Mapping[str, Any]):
+    """Idempotent insert: the API uses the same ``ON CONFLICT DO NOTHING``.
+
+    ``operation_id`` is generated once per projection attempt series, so a retry
+    after an uncertain commit collides with the unique
+    ``(end_user_id, operation_id, operation, memory_id)`` key instead of
+    appending a second activity row.
+    """
+
+    return (
+        pg_insert(DISPLAY_RECORDS)
+        .values(**row)
+        .on_conflict_do_nothing(
+            index_elements=["end_user_id", "operation_id", "operation", "memory_id"]
+        )
+    )
 
 
 class PostgresFastDialogueActivityProjector:
@@ -80,7 +100,7 @@ class PostgresFastDialogueActivityProjector:
             try:
                 with self._session_factory() as session:
                     with session.begin():
-                        session.execute(sa.insert(DISPLAY_RECORDS).values(**row))
+                        session.execute(_insert_statement(row))
                 logger.info(
                     "fast dialogue activity projected dialogue_id=%s", dialogue_id
                 )
@@ -99,7 +119,9 @@ class PostgresFastDialogueActivityProjector:
     ) -> Mapping[str, Any] | None:
         try:
             with self._neo4j_provider().session() as session:
-                record = session.run(SNAPSHOT_CYPHER, id=dialogue_id).single()
+                record = session.run(
+                    SNAPSHOT_CYPHER, id=dialogue_id, end_user_id=end_user_id
+                ).single()
         except Exception as exc:  # noqa: BLE001 - projection is best-effort
             logger.warning("fast dialogue snapshot failed: %s", exc)
             return None
@@ -108,16 +130,7 @@ class PostgresFastDialogueActivityProjector:
         data = dict(record)
         if data.get("write_mode") != "fast":
             return None
-        self._assert_owner(dialogue_id, end_user_id)
         return data
-
-    @staticmethod
-    def _assert_owner(dialogue_id: str, end_user_id: str) -> None:
-        suffix = dialogue_id.split("_")[1:2]
-        if suffix and suffix[0] not in (end_user_id, ""):
-            # Dialogue ids embed the owner for the service_api path; a mismatch is
-            # suspicious but not fatal (agent ids carry a conversation id instead).
-            logger.debug("activity projection owner mismatch id=%s", dialogue_id)
 
     @staticmethod
     def _as_uuid(value: str | None) -> uuid.UUID | None:
