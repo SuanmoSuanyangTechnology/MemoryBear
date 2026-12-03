@@ -15,6 +15,7 @@ from src.models.memory_generation_model import (
     ModelConfig,
     WorkspaceDefaultModelPreset,
 )
+from src.models.outbox_model import OutboxEvent
 from src.models.workspace_model import Workspace
 
 __all__ = [
@@ -24,10 +25,12 @@ __all__ = [
     "MemoryConfigRow",
     "MemoryDisplayRecord",
     "ModelConfig",
+    "OutboxEvent",
     "Workspace",
     "WorkspaceDefaultModelPreset",
 ]
 
 from src.models.conversation_model import Conversation, ConversationDetail, Message
+from src.models.memory_message_model import MemoryMessage
 
-__all__ += ["Conversation", "ConversationDetail", "Message"]
+__all__ += ["Conversation", "ConversationDetail", "MemoryMessage", "Message"]

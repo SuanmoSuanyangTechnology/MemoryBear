@@ -4,10 +4,10 @@ The producer stays in the API: every Neo4j memory-node mutation appends a row to
 ``memory_storage_outbox_events`` in the same business database. This service
 only takes over the consumer side, so it needs a query surface, never DDL.
 
-The table is therefore a module-level Core ``Table`` on a private ``MetaData``:
-no declarative ``Base``, no ORM class, no ``create_all``. Column names, types,
-nullability and database-side defaults mirror ``api/app/models/outbox_model.py``
-so that a statement written here compiles to the SQL the API already runs.
+The table is a reference mapping in :mod:`src.models.outbox_model` (no DDL, no
+``create_all``). Column names, types, nullability and database-side defaults
+mirror ``api/app/models/outbox_model.py`` so that a statement written here
+compiles to the SQL the API already runs.
 
 Schema knowledge this adapter has to agree on but must not own:
 
@@ -29,7 +29,7 @@ Schema knowledge this adapter has to agree on but must not own:
 
 from __future__ import annotations
 
-import sqlalchemy as sa
+from src.models.outbox_model import OutboxEvent
 
 #: Physical table name; the API model owns it and migrations create it.
 OUTBOX_TABLE_NAME = "memory_storage_outbox_events"
@@ -54,29 +54,9 @@ DRAFT_DELETE = "draft_delete"
 STATUSES = frozenset({PENDING, PROCESSING, PROCESSED, FAILED})
 OPERATIONS = frozenset({UPSERT, DELETE, DRAFT_DELETE})
 
-#: The outbox rows, as the API producer writes them.
-OUTBOX_EVENTS = sa.Table(
-    OUTBOX_TABLE_NAME,
-    sa.MetaData(),
-    sa.Column("id", sa.UUID, primary_key=True),
-    sa.Column("sequence", sa.BigInteger, sa.Identity(), nullable=False),
-    sa.Column("label", sa.String(64), nullable=False),
-    sa.Column("node_id", sa.Text, nullable=False),
-    sa.Column("operation", sa.String(20), nullable=False, server_default=UPSERT),
-    sa.Column("status", sa.String(20), nullable=False, server_default=PENDING),
-    sa.Column(
-        "attempt_count", sa.SmallInteger, nullable=False, server_default=sa.text("0")
-    ),
-    sa.Column("locked_by", sa.String(128)),
-    sa.Column("claim_token", sa.UUID),
-    sa.Column("locked_at", sa.DateTime),
-    sa.Column("heartbeat_at", sa.DateTime),
-    sa.Column("last_error", sa.Text),
-    sa.Column("created_at", sa.DateTime, nullable=False),
-    sa.Column("updated_at", sa.DateTime, nullable=False),
-    sa.Column("processed_at", sa.DateTime),
-    sa.Column("failed_at", sa.DateTime),
-)
+#: The outbox rows, as the API producer writes them. The ORM class owns the
+#: mapping; the repository keeps Core-style statements over its table.
+OUTBOX_EVENTS = OutboxEvent.__table__
 
 __all__ = [
     "DELETE",

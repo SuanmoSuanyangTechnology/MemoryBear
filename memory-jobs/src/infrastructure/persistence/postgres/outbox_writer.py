@@ -27,7 +27,7 @@ from src.application.ports.outbox.outbox_write import (
     OutboxWriteError,
     OutboxWriter,
 )
-from src.infrastructure.outbox.model import OUTBOX_EVENTS
+from src.models import OutboxEvent
 
 #: Same chunk size as the API producer.
 INSERT_CHUNK_SIZE = 1000
@@ -59,7 +59,7 @@ class PostgresOutboxWriter(OutboxWriter):
         # without defaults and have to be supplied here.
         now = datetime.now(UTC).replace(tzinfo=None)
         session.execute(
-            pg_insert(OUTBOX_EVENTS)
+            pg_insert(OutboxEvent)
             .values(
                 [
                     {
@@ -73,16 +73,16 @@ class PostgresOutboxWriter(OutboxWriter):
                     for draft in chunk
                 ]
             )
-            .on_conflict_do_nothing(index_elements=[OUTBOX_EVENTS.c.id])
+            .on_conflict_do_nothing(index_elements=[OutboxEvent.id])
         )
         rows = (
             session.execute(
                 sa.select(
-                    OUTBOX_EVENTS.c.id,
-                    OUTBOX_EVENTS.c.label,
-                    OUTBOX_EVENTS.c.node_id,
-                    OUTBOX_EVENTS.c.operation,
-                ).where(OUTBOX_EVENTS.c.id.in_([draft.id for draft in chunk]))
+                    OutboxEvent.id,
+                    OutboxEvent.label,
+                    OutboxEvent.node_id,
+                    OutboxEvent.operation,
+                ).where(OutboxEvent.id.in_([draft.id for draft in chunk]))
             )
             .mappings()
             .all()

@@ -8,12 +8,12 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from src.infrastructure.persistence.postgres.memory_message_model import MEMORY_MESSAGES
+from src.models import MemoryMessage
 
 _effective = (
-    MEMORY_MESSAGES.c.should_memorize.is_(True),
-    MEMORY_MESSAGES.c.role.in_(("user", "assistant")),
-    sa.func.length(sa.func.trim(MEMORY_MESSAGES.c.content)) > 0,
+    MemoryMessage.should_memorize.is_(True),
+    MemoryMessage.role.in_(("user", "assistant")),
+    sa.func.length(sa.func.trim(MemoryMessage.content)) > 0,
 )
 
 
@@ -32,12 +32,12 @@ class PostgresSceneContextStore:
             return None
         with self._session_factory() as session:
             current = session.execute(
-                sa.select(MEMORY_MESSAGES).where(
-                    MEMORY_MESSAGES.c.id == message_uuid,
-                    MEMORY_MESSAGES.c.end_user_id == end_user_id,
-                    MEMORY_MESSAGES.c.role == "user",
-                    MEMORY_MESSAGES.c.should_memorize.is_(True),
-                    sa.func.length(sa.func.trim(MEMORY_MESSAGES.c.content)) > 0,
+                sa.select(MemoryMessage.__table__).where(
+                    MemoryMessage.id == message_uuid,
+                    MemoryMessage.end_user_id == end_user_id,
+                    MemoryMessage.role == "user",
+                    MemoryMessage.should_memorize.is_(True),
+                    sa.func.length(sa.func.trim(MemoryMessage.content)) > 0,
                 )
             ).mappings().first()
             if current is None:
@@ -45,27 +45,27 @@ class PostgresSceneContextStore:
 
             stream = self._stream_filters(current)
             before = sa.tuple_(
-                MEMORY_MESSAGES.c.created_at, MEMORY_MESSAGES.c.id
+                MemoryMessage.created_at, MemoryMessage.id
             ) < sa.tuple_(current["created_at"], current["id"])
             previous_valid = session.execute(
-                sa.select(MEMORY_MESSAGES)
+                sa.select(MemoryMessage.__table__)
                 .where(*stream, before, *_effective)
                 .order_by(
-                    MEMORY_MESSAGES.c.created_at.desc(), MEMORY_MESSAGES.c.id.desc()
+                    MemoryMessage.created_at.desc(), MemoryMessage.id.desc()
                 )
                 .limit(1)
             ).mappings().first()
             shifted = session.execute(
-                sa.select(MEMORY_MESSAGES)
+                sa.select(MemoryMessage.__table__)
                 .where(
                     *stream,
-                    MEMORY_MESSAGES.c.role == "user",
-                    MEMORY_MESSAGES.c.should_memorize.is_(True),
-                    MEMORY_MESSAGES.c.scene_boundary == "SHIFTED",
+                    MemoryMessage.role == "user",
+                    MemoryMessage.should_memorize.is_(True),
+                    MemoryMessage.scene_boundary == "SHIFTED",
                     before,
                 )
                 .order_by(
-                    MEMORY_MESSAGES.c.created_at.desc(), MEMORY_MESSAGES.c.id.desc()
+                    MemoryMessage.created_at.desc(), MemoryMessage.id.desc()
                 )
                 .limit(1)
             ).mappings().first()
@@ -73,30 +73,30 @@ class PostgresSceneContextStore:
             scene_filter = []
             if shifted is not None:
                 scene_filter.append(
-                    sa.tuple_(MEMORY_MESSAGES.c.created_at, MEMORY_MESSAGES.c.id)
+                    sa.tuple_(MemoryMessage.created_at, MemoryMessage.id)
                     >= sa.tuple_(shifted["created_at"], shifted["id"])
                 )
             counted = (
                 *stream,
-                MEMORY_MESSAGES.c.role == "user",
-                MEMORY_MESSAGES.c.should_memorize.is_(True),
-                MEMORY_MESSAGES.c.scene_boundary.in_(
+                MemoryMessage.role == "user",
+                MemoryMessage.should_memorize.is_(True),
+                MemoryMessage.scene_boundary.in_(
                     ("SHIFTED", "CONTINUE", "BERT_FAILED_CONTINUE")
                 ),
-                sa.func.length(sa.func.trim(MEMORY_MESSAGES.c.content)) > 0,
+                sa.func.length(sa.func.trim(MemoryMessage.content)) > 0,
                 before,
                 *scene_filter,
             )
             user_count = int(
                 session.execute(
-                    sa.select(sa.func.count()).select_from(MEMORY_MESSAGES).where(*counted)
+                    sa.select(sa.func.count()).select_from(MemoryMessage).where(*counted)
                 ).scalar_one()
             )
             rows = session.execute(
-                sa.select(MEMORY_MESSAGES.c.content)
+                sa.select(MemoryMessage.content)
                 .where(*counted)
                 .order_by(
-                    MEMORY_MESSAGES.c.created_at.desc(), MEMORY_MESSAGES.c.id.desc()
+                    MemoryMessage.created_at.desc(), MemoryMessage.id.desc()
                 )
                 .limit(max(history_window_size, 1))
             ).scalars().all()
@@ -125,22 +125,22 @@ class PostgresSceneContextStore:
         with self._session_factory() as session:
             with session.begin():
                 result = session.execute(
-                    sa.update(MEMORY_MESSAGES)
+                    sa.update(MemoryMessage)
                     .where(
-                        MEMORY_MESSAGES.c.id == message_uuid,
-                        MEMORY_MESSAGES.c.end_user_id == end_user_id,
-                        MEMORY_MESSAGES.c.role == "user",
-                        MEMORY_MESSAGES.c.should_memorize.is_(True),
-                        MEMORY_MESSAGES.c.scene_boundary.is_(None),
+                        MemoryMessage.id == message_uuid,
+                        MemoryMessage.end_user_id == end_user_id,
+                        MemoryMessage.role == "user",
+                        MemoryMessage.should_memorize.is_(True),
+                        MemoryMessage.scene_boundary.is_(None),
                     )
                     .values(scene_boundary=decision)
                 )
                 if result.rowcount:
                     return decision
                 current = session.execute(
-                    sa.select(MEMORY_MESSAGES.c.scene_boundary).where(
-                        MEMORY_MESSAGES.c.id == message_uuid,
-                        MEMORY_MESSAGES.c.end_user_id == end_user_id,
+                    sa.select(MemoryMessage.scene_boundary).where(
+                        MemoryMessage.id == message_uuid,
+                        MemoryMessage.end_user_id == end_user_id,
                     )
                 ).scalar_one_or_none()
         return current
@@ -155,14 +155,14 @@ class PostgresSceneContextStore:
         with self._session_factory() as session:
             with session.begin():
                 result = session.execute(
-                    sa.update(MEMORY_MESSAGES)
+                    sa.update(MemoryMessage)
                     .where(
-                        MEMORY_MESSAGES.c.id == message_uuid,
-                        MEMORY_MESSAGES.c.end_user_id == end_user_id,
-                        MEMORY_MESSAGES.c.role == "user",
-                        MEMORY_MESSAGES.c.should_memorize.is_(True),
-                        MEMORY_MESSAGES.c.scene_boundary == "SHIFTED",
-                        MEMORY_MESSAGES.c.scene_summary_claimed_at.is_(None),
+                        MemoryMessage.id == message_uuid,
+                        MemoryMessage.end_user_id == end_user_id,
+                        MemoryMessage.role == "user",
+                        MemoryMessage.should_memorize.is_(True),
+                        MemoryMessage.scene_boundary == "SHIFTED",
+                        MemoryMessage.scene_summary_claimed_at.is_(None),
                     )
                     .values(scene_summary_claimed_at=sa.func.now())
                 )
@@ -178,14 +178,14 @@ class PostgresSceneContextStore:
         with self._session_factory() as session:
             with session.begin():
                 result = session.execute(
-                    sa.update(MEMORY_MESSAGES)
+                    sa.update(MemoryMessage)
                     .where(
-                        MEMORY_MESSAGES.c.id == message_uuid,
-                        MEMORY_MESSAGES.c.end_user_id == end_user_id,
-                        MEMORY_MESSAGES.c.role == "user",
-                        MEMORY_MESSAGES.c.should_memorize.is_(True),
-                        MEMORY_MESSAGES.c.scene_boundary == "SHIFTED",
-                        MEMORY_MESSAGES.c.scene_summary_claimed_at.is_not(None),
+                        MemoryMessage.id == message_uuid,
+                        MemoryMessage.end_user_id == end_user_id,
+                        MemoryMessage.role == "user",
+                        MemoryMessage.should_memorize.is_(True),
+                        MemoryMessage.scene_boundary == "SHIFTED",
+                        MemoryMessage.scene_summary_claimed_at.is_not(None),
                     )
                     .values(scene_summary_claimed_at=None)
                 )
@@ -193,14 +193,14 @@ class PostgresSceneContextStore:
 
     @staticmethod
     def _stream_filters(current: dict[str, Any]):
-        filters = [MEMORY_MESSAGES.c.end_user_id == current["end_user_id"]]
+        filters = [MemoryMessage.end_user_id == current["end_user_id"]]
         if current["conversation_id"] is not None:
-            filters.append(MEMORY_MESSAGES.c.conversation_id == current["conversation_id"])
+            filters.append(MemoryMessage.conversation_id == current["conversation_id"])
         else:
             filters.extend(
                 (
-                    MEMORY_MESSAGES.c.conversation_id.is_(None),
-                    MEMORY_MESSAGES.c.source == current["source"],
+                    MemoryMessage.conversation_id.is_(None),
+                    MemoryMessage.source == current["source"],
                 )
             )
         return tuple(filters)
