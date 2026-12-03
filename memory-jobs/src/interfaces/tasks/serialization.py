@@ -14,8 +14,8 @@ The key names below are a cross-service contract, not an implementation detail:
 * the scan and pre-warm payloads are operational reports nobody parses, but
   ``status`` and the counters have always been there.
 
-The executor adapter appends the attempt's ``task_id`` after serialization, so
-it is not part of any shape below.
+The executor adapter supplies the attempt's ``task_id`` after serialization
+when the result does not already provide one.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ from src.application.dto import (
 from src.application.emotion.dto import EmotionSuggestionsResult
 from src.application.flush_conversation import FlushSweepReport
 from src.application.forgetting.dto import ForgettingResult
+from src.application.gds_topology import GdsTopologyResult, GdsTopologyScanReport
 from src.application.interest.generate import InterestDistributionResult
 from src.application.jobs.health_ping import HealthReport
 from src.application.jobs.interest_prewarm import PrewarmJobResult
@@ -41,6 +42,35 @@ from src.application.profile_cache.generate import ProfileCacheResult
 from src.application.rag_profile.dto import RAGProfileResult
 from src.application.working_memory.dto import ConversationDetailResult
 from src.extensions import extension_serializers, load_extensions
+
+
+def _gds_topology_scan(report: GdsTopologyScanReport) -> dict[str, Any]:
+    return {
+        "status": "SUCCESS",
+        "dispatched": report.dispatched,
+        "dispatched_user_ids": report.dispatched_user_ids,
+        "skip_inflight": report.skip_inflight,
+    }
+
+
+def _gds_topology(result: GdsTopologyResult) -> dict[str, Any]:
+    return dict(result.values)
+
+
+def _rag_profile(result: RAGProfileResult) -> dict[str, Any]:
+    return {"data": result.data}
+
+
+def _emotion_suggestions(result: EmotionSuggestionsResult) -> dict[str, Any]:
+    return {"data": result.data}
+
+
+def _forgetting(result: ForgettingResult) -> dict[str, Any]:
+    return {"data": result.data}
+
+
+def _conversation_detail(result: ConversationDetailResult) -> dict[str, Any]:
+    return {"data": result.data}
 
 
 def _health(report: HealthReport) -> dict[str, Any]:
@@ -183,10 +213,12 @@ def _flush_sweep(report: FlushSweepReport) -> dict[str, Any]:
 
 
 _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
-    RAGProfileResult: lambda result: {"data": result.data},
-    EmotionSuggestionsResult: lambda result: {"data": result.data},
-    ForgettingResult: lambda result: {"data": result.data},
-    ConversationDetailResult: lambda result: {"data": result.data},
+    GdsTopologyScanReport: _gds_topology_scan,
+    GdsTopologyResult: _gds_topology,
+    RAGProfileResult: _rag_profile,
+    EmotionSuggestionsResult: _emotion_suggestions,
+    ForgettingResult: _forgetting,
+    ConversationDetailResult: _conversation_detail,
     HealthReport: _health,
     ScanReport: _scan,
     FanOutReport: _fan_out,

@@ -161,8 +161,8 @@ def _verify_startup_dependencies(**_: object) -> None:
     """Probe dependencies once per worker, whatever pool it runs.
 
     ``worker_process_init`` is only dispatched by fork-based pools, so the
-    startup probe cannot live there: with ``--pool=threads`` (the image and k8s
-    default) the worker itself is the only process and the probe would never
+    startup probe cannot live there: in ``--pool=threads`` deployments
+    the worker itself is the only process and the probe would never
     run. ``worker_ready`` fires in the process that owns the worker; raising
     here aborts startup, which is the fail-fast this switch promises.
     """

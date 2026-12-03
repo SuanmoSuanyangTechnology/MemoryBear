@@ -133,7 +133,7 @@ celery_app.conf.update(
         'app.tasks.scan_reflection_retry': {'queue': 'periodic_tasks'},
         'app.tasks.regenerate_memory_cache': {'queue': 'periodic_tasks'},
 
-        # GDS 拓扑分数：scan 在 periodic 扫描，计算在 memory_heavy 执行
+        # GDS 旧入口保留，用于处理切换前已经派发的扫描和计算消息。
         'app.tasks.scan_gds_topology_score': {'queue': 'periodic_tasks'},
         'app.tasks.do_gds_topology_score': {'queue': 'memory_heavy_tasks'},
 
@@ -372,11 +372,13 @@ beat_schedule_config = {
         "schedule": reflection_retry_schedule,
         "args": (),
     },
-    "run-gds-topology-score": {
-        "task": "app.tasks.scan_gds_topology_score",
-        "schedule": gds_topology_scan_schedule,
-        "args": (),
-    },
+    # GDS 定时扫描已交给 memory-jobs Beat；保留旧配置供回退使用。
+    # 两个旧任务及其路由仍注册，允许已有消息正常收尾。
+    # "run-gds-topology-score": {
+    #     "task": "app.tasks.scan_gds_topology_score",
+    #     "schedule": gds_topology_scan_schedule,
+    #     "args": (),
+    # },
     # "scan-idle-conversations": {
     #     "task": "app.tasks.scan_idle_conversations",
     #     "schedule": 3600.0,

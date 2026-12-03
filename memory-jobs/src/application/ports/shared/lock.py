@@ -1,4 +1,4 @@
-"""Port for the per-user in-flight lock.
+"""Ports for per-user reservations and exclusive write locks.
 
 The token identifies *one attempt*, not one execution: a retried attempt that
 reuses its token re-enters the lock it already holds, while any other token is
@@ -9,6 +9,12 @@ that produced the token.
 from __future__ import annotations
 
 from typing import Protocol
+
+
+class WriteLock(Protocol):
+    def acquire(self) -> bool: ...
+
+    def release(self) -> None: ...
 
 
 class InflightLock(Protocol):

@@ -176,6 +176,17 @@ class JobsSettings(BaseSettings):
     task_send_sent_event: bool = Field(True, validation_alias="JOBS_TASK_SEND_SENT_EVENT")
     result_expires_seconds: int = Field(3600, ge=0, validation_alias="JOBS_RESULT_EXPIRES")
 
+    # ---------------------------------------------------------- GDS topology
+    gds_topology_scan_interval_minutes: int = Field(
+        60, ge=1, validation_alias="GDS_TOPOLOGY_SCAN_INTERVAL_MINUTES"
+    )
+    gds_topology_active_hours: int = Field(
+        2, ge=1, validation_alias="GDS_TOPOLOGY_ACTIVE_HOURS"
+    )
+    gds_topology_inflight_ttl_sec: int = Field(
+        86400, ge=1, validation_alias="GDS_TOPOLOGY_INFLIGHT_TTL_SEC"
+    )
+
     # ------------------------------------------------- profile cache periodic scan
     #: The scanner dispatches ``memory_jobs.profile_cache.generate`` for users
     #: whose insight/summary cache is stale. Hour/minute and the freshness window

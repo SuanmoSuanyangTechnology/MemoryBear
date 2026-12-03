@@ -12,8 +12,13 @@ from src.application.ports.shared.chat_model_factory import (
 from src.application.ports.shared.clock import (
     Clock,
 )
+from src.application.ports.shared.coordination import (
+    UserCoordination,
+    UserCoordinationProvider,
+)
 from src.application.ports.shared.lock import (
     InflightLock,
+    WriteLock,
 )
 from src.application.ports.shared.prompts import (
     PromptCatalog,
@@ -38,4 +43,7 @@ __all__ = [
     "Repositories",
     "UnitOfWork",
     "UnitPublisher",
+    "UserCoordination",
+    "UserCoordinationProvider",
+    "WriteLock",
 ]

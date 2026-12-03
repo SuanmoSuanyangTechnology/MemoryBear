@@ -34,9 +34,8 @@ class JobsRuntime(DependencyProbe):
         self.settings = settings or get_settings()
         self.postgres = PostgresManager(self.settings)
         self.redis = RedisManager(self.settings)
-        #: Read-only view of the Celery result backend (its own Redis logical
-        #: database). The dispatch-admission sweep reads result metadata from
-        #: here; it is not a dependency of this service's health.
+        #: Shared with GDS reservations/write locks and admission result reads.
+        #: This connection is required for GDS, so dependency probes include it.
         self.result_backend_redis = RedisManager(
             self.settings, url=self.settings.resolved_celery_result_backend
         )
@@ -53,6 +52,7 @@ class JobsRuntime(DependencyProbe):
         checks: dict[str, HealthCheck] = {
             "postgres": self.postgres.ping,
             "redis": self.redis.ping,
+            "result_backend_redis": self.result_backend_redis.ping,
             "elasticsearch": self.elasticsearch.ping,
             "neo4j": self.neo4j.ping,
         }
@@ -88,6 +88,7 @@ class JobsRuntime(DependencyProbe):
         managers = {
             "postgres": self.postgres,
             "redis": self.redis,
+            "result_backend_redis": self.result_backend_redis,
             "elasticsearch": self.elasticsearch,
             "neo4j": self.neo4j,
         }

@@ -40,6 +40,15 @@ class CeleryUnitPublisher(UnitPublisher):
         # the container happened to be built.
         return self._app if self._app is not None else current_app
 
+    def publish_gds_topology(self, *, end_user_id: str, inflight_token: str) -> None:
+        self._sender().send_task(
+            TaskName.GDS_TOPOLOGY_COMPUTE.value,
+            kwargs={"end_user_id": end_user_id, "inflight_token": inflight_token},
+            # The API supplied no priority (Celery's default is 0). Do not
+            # inherit memory-jobs' raised NORMAL=5 or its staggered dispatch.
+            priority=0,
+        )
+
     def publish_profile_cache(
         self,
         *,

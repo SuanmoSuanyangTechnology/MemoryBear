@@ -67,6 +67,14 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
 
     settings = settings or get_settings()
     open_build = (
+        PeriodicTask(
+            key="run-gds-topology-score",
+            task=TaskName.GDS_TOPOLOGY_SCAN.value,
+            schedule=timedelta(minutes=settings.gds_topology_scan_interval_minutes),
+            # Previously enabled unconditionally, with no expires or arguments.
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
         # Nightly sweep for stale insight/summary caches, taken over from the
         # API's ``regenerate-memory-cache`` entry. That entry is still live on
         # this branch, so both scanners fire at the same hour until its removal

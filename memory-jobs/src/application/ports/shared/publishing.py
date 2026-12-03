@@ -23,6 +23,8 @@ class Priority(StrEnum):
 
 
 class UnitPublisher(Protocol):
+    def publish_gds_topology(self, *, end_user_id: str, inflight_token: str) -> None: ...
+
     def publish_profile_cache(
         self,
         *,
