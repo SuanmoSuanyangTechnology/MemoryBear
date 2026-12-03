@@ -1,4 +1,4 @@
-"""Resolve cached model references at the same boundary as the API clients."""
+"""Resolve model references at the same boundary as the API clients."""
 
 from typing import Any
 from uuid import UUID

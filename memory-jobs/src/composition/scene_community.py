@@ -61,9 +61,7 @@ def build_scene_community_wiring(
 ) -> SceneCommunityWiring:
     return SceneCommunityWiring(
         SceneCommunityDependencies(
-            configuration=SqlAlchemySceneCommunityConfiguration(
-                runtime.postgres, runtime.redis.client
-            ),
+            configuration=SqlAlchemySceneCommunityConfiguration(runtime.postgres),
             # API get_thread_safe_sync_redis uses REDIS_DB, not the Celery result DB.
             locks=SceneCommunityRedisLocks(lambda: runtime.redis.client()),
             storage=SceneStorage(

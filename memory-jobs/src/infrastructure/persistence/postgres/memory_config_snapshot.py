@@ -1,8 +1,8 @@
-"""Full JSON snapshot compatible with the API's synchronous memory_config cache.
+"""Complete memory configuration snapshot loaded from PostgreSQL.
 
 The fields, validation and builder mirror api/app/schemas/memory_config_schema.py
-and MemoryConfigService._build_memory_config. Differential tests protect both
-directions of cache sharing without importing the API into this worker.
+and MemoryConfigService._build_memory_config without importing the API into
+this worker.
 """
 
 from datetime import UTC, datetime
@@ -37,7 +37,7 @@ CandidateCommunityLimit = Annotated[int, Field(ge=1, le=8)]
 
 
 class MemoryConfigSnapshot(BaseModel):
-    """Complete configuration value stored under the existing API cache key."""
+    """Immutable configuration value built from the current database rows."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -160,7 +160,7 @@ def build_memory_config_snapshot(
     video_uuid,
     video_name,
 ) -> MemoryConfigSnapshot:
-    """Build the same complete cache value as the API's configuration loader."""
+    """Build the same configuration snapshot as the API's configuration loader."""
     return MemoryConfigSnapshot(
         config_id=memory_config_row.config_id,
         config_name=memory_config_row.config_name,

@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from uuid import UUID
 
-from redis import Redis
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -13,7 +12,6 @@ from src.application.ports.scene_community import (
     SceneCommunityConfig,
     SceneCommunityConfiguration,
 )
-from src.infrastructure.cache.memory_config_cache import MemoryConfigCache
 from src.infrastructure.persistence.postgres.memory_config_snapshot import (
     MemoryConfigSnapshot,
     build_memory_config_snapshot,
@@ -77,9 +75,8 @@ def resolve_scene_model(
 
 
 class SqlAlchemySceneCommunityConfiguration(SceneCommunityConfiguration):
-    def __init__(self, postgres: PostgresManager, client_provider: Callable[[], Redis]) -> None:
+    def __init__(self, postgres: PostgresManager) -> None:
         self._postgres = postgres
-        self._cache = MemoryConfigCache(client_provider)
 
     def resolve_owner(self, end_user_id: str) -> str:
         with self._postgres.session() as session:
@@ -115,7 +112,7 @@ class SqlAlchemySceneCommunityConfiguration(SceneCommunityConfiguration):
             )
             if config_id is None:
                 raise ValueError(f"空间{user.workspace_id}无启用的记忆配置")
-            snapshot = self._cache.load(config_id, lambda: self._load_snapshot(session, config_id))
+            snapshot = self._load_snapshot(session, config_id)
             return SceneCommunityConfig(
                 config_id=snapshot.config_id,
                 tenant_id=snapshot.tenant_id,
