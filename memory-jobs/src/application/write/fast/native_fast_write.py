@@ -353,10 +353,19 @@ class NativeFastWriteExecutor:
                 previous,
                 message_id,
             )
-            self._scene_store.release_summary_claim(
-                end_user_id=request.end_user_id,
-                scene_start_message_id=previous,
-            )
+            # A release failure must not mask the dispatch error: the claim can
+            # still be recovered by the API scanner, but the original cause has
+            # to reach the task log.
+            try:
+                self._scene_store.release_summary_claim(
+                    end_user_id=request.end_user_id,
+                    scene_start_message_id=previous,
+                )
+            except Exception:
+                logger.exception(
+                    "scene summary claim release failed: scene_start=%s",
+                    previous,
+                )
             raise
 
 
