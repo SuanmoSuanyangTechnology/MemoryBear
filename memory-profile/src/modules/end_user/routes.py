@@ -6,9 +6,11 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Request
+from fastapi.responses import JSONResponse
 
+from src.common.errors import BizCode
 from src.common.external_api import external_api
-from src.common.responses import ApiResponse
+from src.common.responses import ApiResponse, error_response
 from src.middleware.auth import MemoryPrincipal
 from src.middleware.identity import require_memory_context
 from src.modules.end_user.handler import EndUserHandler
@@ -27,6 +29,14 @@ ObjectResponse = ApiResponse[dict]
 
 def _handler(request: Request) -> EndUserHandler:
     return EndUserHandler(request.app.state.runtime)
+
+
+def _privacy_response(
+    request: Request, response: ApiResponse[PrivacyModeData]
+) -> ApiResponse[PrivacyModeData] | JSONResponse:
+    if response.code != BizCode.OK:
+        return error_response(request, 200, response)
+    return response
 
 
 @router.post(
@@ -66,8 +76,9 @@ async def set_privacy_mode(
     context: Context,
     end_user_id: UUID,
     body: PrivacyModeBody,
-) -> ApiResponse[PrivacyModeData]:
-    return await _handler(request).set_privacy_mode(context, end_user_id, body.is_privacy_mode)
+) -> ApiResponse[PrivacyModeData] | JSONResponse:
+    response = await _handler(request).set_privacy_mode(context, end_user_id, body.is_privacy_mode)
+    return _privacy_response(request, response)
 
 
 @router.get(
@@ -80,8 +91,9 @@ async def get_privacy_mode(
     request: Request,
     context: Context,
     end_user_id: UUID,
-) -> ApiResponse[PrivacyModeData]:
-    return await _handler(request).get_privacy_mode(context, end_user_id)
+) -> ApiResponse[PrivacyModeData] | JSONResponse:
+    response = await _handler(request).get_privacy_mode(context, end_user_id)
+    return _privacy_response(request, response)
 
 
 __all__ = ["router"]
