@@ -230,9 +230,14 @@ async def _probe_slot(
         return _issue(slot, "verify_failed", detail=str(exc), **issue_context)
 
     if not result.get("valid"):
+        reason = (
+            "quota_exceeded"
+            if result.get("failure_reason") == "quota_exceeded"
+            else "api_verify_failed"
+        )
         return _issue(
             slot,
-            "api_verify_failed",
+            reason,
             detail=result.get("error") or result.get("message"),
             **issue_context,
         )
