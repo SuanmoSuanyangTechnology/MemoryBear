@@ -78,6 +78,11 @@ class ModelConfigSummary(BaseModel):
         return to_timestamp_ms(value)
 
 
+class KnowledgeChunkPolicy(BaseModel):
+    parent_child_mode: bool | None
+    max_file_size: int = Field(ge=1, description="知识库单文件上传大小上限，单位为字节")
+
+
 class KnowledgeBase(BaseModel):
     workspace_id: uuid.UUID | None = None
     created_by: uuid.UUID | None = None

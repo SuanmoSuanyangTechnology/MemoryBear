@@ -69,6 +69,7 @@ from ..schemas.chunk import KnowledgeRetrievalSource
 from ..schemas.common import SERVICE_UNAVAILABLE_RESPONSE, SuccessEnvelope, success
 from ..schemas.file import KBBatchDownloadRequest
 from ..schemas.knowledge import (
+    KnowledgeChunkPolicy,
     KnowledgeCreate,
     KnowledgeUpdate,
     project_public_knowledge_data,
@@ -355,14 +356,14 @@ async def get_knowledge(
 
 @router.get(
     "/{knowledge_id}/chunk-policy",
-    response_model=SuccessEnvelope[dict[str, bool | None]],
+    response_model=SuccessEnvelope[KnowledgeChunkPolicy],
 )
 async def get_knowledge_chunk_policy(
     request: Request,
     knowledge_id: uuid.UUID,
     principal: Annotated[Principal, Depends(get_principal)],
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
-) -> SuccessEnvelope[dict[str, bool | None]]:
+) -> dict[str, Any]:
     async with runtime.database.async_session() as db:
         knowledge = await knowledge_service.get_knowledge(db, knowledge_id, principal)
         if knowledge is None:
@@ -375,7 +376,10 @@ async def get_knowledge_chunk_policy(
         )
     return _success(
         request,
-        {"parent_child_mode": parent_child_mode},
+        KnowledgeChunkPolicy(
+            parent_child_mode=parent_child_mode,
+            max_file_size=runtime.settings.max_file_size,
+        ),
         "Successfully obtained knowledge base chunk policy",
     )
 
