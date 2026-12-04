@@ -10,6 +10,7 @@ import redis
 from typing import TYPE_CHECKING
 
 from src.common.errors import BizCode
+from src.common.redis_cache import invalidate_cache
 from src.common.responses import ApiResponse, failure, success
 from src.i18n import message
 from src.middleware.auth import MemoryPrincipal
@@ -152,6 +153,8 @@ class MemoryStorageHandler:
             payload,
             workspace_id=context.workspace_id,
             tenant_id=context.tenant_id,
+            actor_id=context.actor_id,
+            actor_kind=context.actor_kind,
             language=language,
         )
 
@@ -170,6 +173,8 @@ class MemoryStorageHandler:
             payload,
             workspace_id=context.workspace_id,
             tenant_id=context.tenant_id,
+            actor_id=context.actor_id,
+            actor_kind=context.actor_kind,
             language=language,
         )
 
@@ -363,6 +368,17 @@ class MemoryStorageHandler:
 
             if deleted:
                 api_logger.info(f"节点删除成功: element_id={element_id}, end_user_id={end_user_id}")
+
+                # 手动遗忘改变了该用户的图数据，清掉 graph_data 的缓存，
+                # 否则页面刷新后仍会读到删除前的图（缓存 TTL 内）。
+                # 缓存 key 形如 cache:{prefix}:{end_user_id}:{qualname}:{digest}，
+                # 按 id 维度清理可覆盖不同查询参数组合的条目。
+                try:
+                    await invalidate_cache(
+                        prefix=f"memory_analytics_graph_data:{end_user_id}"
+                    )
+                except Exception as cache_err:
+                    api_logger.warning(f"清理 graph_data 缓存失败（不影响删除结果）: {cache_err}")
 
                 # 同步 memory_count 到 PostgreSQL
                 try:

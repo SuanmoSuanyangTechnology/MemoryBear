@@ -62,6 +62,10 @@ async def list_pages(
         None, description="搜索 Wiki 标题、摘要和正文，不区分大小写的字面包含匹配；"
         "忽略首尾空白，空白不过滤，% 和 _ 按普通字符匹配。",
     ),
+    sort_by: Annotated[
+        Literal["id", "folder_path"],
+        Query(description="排序方式。id 按页面 ID 排序，folder_path 按目录树顺序排序后分页。"),
+    ] = "id",
     page: int = Query(1, ge=1),
     pagesize: int = Query(50, ge=1, le=200),
     limit: int | None = Query(None, ge=1, le=200, include_in_schema=False),
@@ -76,6 +80,7 @@ async def list_pages(
             document_id=document_id if is_manager_request(request) else None,
             keyword=keyword,
             page_types=_types(page_types),
+            sort_by=sort_by,
             page=page,
             pagesize=pagesize,
             legacy=limit is not None and "pagesize" not in request.query_params,

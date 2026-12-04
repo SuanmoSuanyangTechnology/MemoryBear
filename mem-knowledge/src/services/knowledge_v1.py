@@ -16,7 +16,7 @@ from ..errors import KnowledgeError
 from ..errors.model_errors import MODEL_FIELD_ROLES, ModelFailure, model_error
 from ..models.owned import Knowledge, PermissionType
 from ..models.references import Workspace
-from ..parser_configuration import to_api
+from ..parser_configuration import KnowledgeConfiguration, to_api
 from ..parser_configuration.api import create_configuration, patch_configuration
 from ..parser_configuration.legacy import immutable_field
 from ..repositories import knowledge as repository
@@ -286,6 +286,18 @@ async def _search_folder_tree(
     return {"folders": roots}
 
 
+async def selection_to_data(_db: AsyncSession, knowledge: Knowledge) -> dict[str, Any]:
+    """Project the fields consumed by knowledge association controls."""
+    return {
+        "id": str(knowledge.id),
+        "name": knowledge.name,
+        "type": knowledge.type,
+        "doc_num": knowledge.doc_num,
+        "status": knowledge.status,
+        "updated_at": to_timestamp_ms(knowledge.updated_at),
+    }
+
+
 async def list_knowledges(db: AsyncSession, principal: Principal, **query) -> dict[str, Any]:
     if query.get("is_shared") and query.get("parent_id") not in (None, principal.workspace_id):
         raise KnowledgeError.from_code(
@@ -323,6 +335,20 @@ async def list_knowledges(db: AsyncSession, principal: Principal, **query) -> di
             "total": total,
             "hasnext": query["page"] * query["pagesize"] < total,
         },
+    }
+
+
+async def _workspace_multimodal_defaults(
+    db: AsyncSession, config: KnowledgeConfiguration, workspace: Workspace | None,
+) -> dict[str, UUID]:
+    if not config.multimodal_enabled or workspace is None:
+        return {}
+    inherited = config.model_copy()
+    await shared._inherit_workspace_media_models(db, config, inherited, workspace)
+    return {
+        f"{kind}_model_id": model_id
+        for field, kind in shared._WORKSPACE_MEDIA_MODEL_FIELDS.items()
+        if getattr(config, field) is None and (model_id := getattr(inherited, field)) is not None
     }
 
 
@@ -376,6 +402,10 @@ async def create_knowledge(
         await validate_requested_knowledge_model_availability(
             models, principal, runtime.model_runtime
         )
+        if config.multimodal_enabled:
+            workspace = await ReferenceRepository.get_workspace(db, principal.workspace_id)
+            inherited = await _workspace_multimodal_defaults(db, config, workspace)
+            config = patch_configuration(config, {"multimodal": inherited})
     return await repository.create_knowledge_async(db, prepared, configuration=config)
 
 
@@ -459,6 +489,12 @@ async def prepare_update(
         await validate_requested_knowledge_model_availability(
             models, principal, runtime.model_runtime
         )
+        inherited = await _workspace_multimodal_defaults(db, next_config, workspace)
+        if inherited:
+            nested = {
+                **nested,
+                "multimodal": {**nested.get("multimodal", {}), **inherited},
+            }
     return await shared.prepare_knowledge_update(
         db,
         knowledge_id,

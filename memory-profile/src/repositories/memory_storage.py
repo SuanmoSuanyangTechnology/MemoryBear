@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from types import SimpleNamespace
 
 from sqlalchemy import select
 
@@ -13,7 +12,6 @@ from src.storage.outbox.types import OutboxEventInput, OutboxOperation
 from src.storage.outbox.producer import enqueue_events
 from src.storage.custom.end_user_delete import delete_end_user_memory_nodes
 from src.infrastructure.neo4j import Neo4jManager
-from src.models.references.file_metadata_model import FileMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -541,20 +539,6 @@ class MemoryStorageRepository:
             )
             await session.commit()
         return node_count, memory_node_count
-
-    async def metadata(self, file_id, *, workspace_id=None, tenant_id=None, completed_only=True):
-        if file_id is None:
-            return None
-        statement = select(*FileMetadata.__table__.c).where(FileMetadata.id == file_id)
-        if completed_only:
-            statement = statement.where(FileMetadata.status == "completed")
-        if workspace_id is not None:
-            statement = statement.where(FileMetadata.workspace_id == workspace_id)
-        if tenant_id is not None:
-            statement = statement.where(FileMetadata.tenant_id == tenant_id)
-        async with self.postgres.session() as session:
-            row = (await session.execute(statement)).mappings().one_or_none()
-            return SimpleNamespace(**row) if row is not None else None
 
     async def assistant_aliases(self, end_user_id, names):
         try:

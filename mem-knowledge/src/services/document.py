@@ -163,7 +163,8 @@ async def create_document(
     create_data: DocumentCreate,
     principal: Principal,
 ) -> Document:
-    if await knowledge_service.get_knowledge(db, create_data.kb_id, principal) is None:
+    knowledge = await knowledge_service.get_knowledge(db, create_data.kb_id, principal)
+    if knowledge is None:
         raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
     if (
         await file_service.get_file(
@@ -180,6 +181,10 @@ async def create_document(
     except (ValueError, GraphPipelineConfigError) as exc:
         raise KnowledgeError.from_code("KB_DOCUMENT_PARSER_CONFIG_INVALID") from exc
     validate_write_fields(create_data.model_dump(), integers=("file_size",))
+    await db.refresh(knowledge, with_for_update=True)
+    current_knowledge = knowledge_configuration(knowledge)
+    configuration = document_configuration_from_legacy(parser_config, current_knowledge)
+    validate_document_chunk_mode(current_knowledge, configuration)
     payload = create_data.model_copy(
         update={"created_by": principal.actor_id, "parser_config": parser_config}
     )

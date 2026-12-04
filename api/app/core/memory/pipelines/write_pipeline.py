@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional
 
+from app.core.embedding_text_limits import truncate_for_embedding
 from app.core.memory.exceptions import MemoryExtractionBusinessError
 from app.core.memory.storage.outbox.exceptions import OutboxEnqueueError
 from app.core.memory.utils.log.bear_logger import BearLogger
@@ -1279,10 +1280,13 @@ class WritePipeline:
             return
 
         # 生成 original_text 的 embedding（存入节点，供向量检索回溯）
+        # 与存量重算同一口径：超过上限的文本先截断再向量化。
         text_embedding = None
         if self._embedder_client and info["original_text"]:
             try:
-                text_embedding = await self._embedder_client.aembed_query(info["original_text"])
+                text_embedding = await self._embedder_client.aembed_query(
+                    truncate_for_embedding(info["original_text"])
+                )
             except Exception as e:
                 logger.warning(f"[UserSource] 生成 text_embedding 失败（不影响写入）: {e}")
 

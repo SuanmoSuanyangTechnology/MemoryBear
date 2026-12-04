@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -25,9 +26,11 @@ from ..models.owned import Knowledge, KnowledgeType, PermissionType
 from ..models.references import ModelBase, ModelConfig, ModelProvider, ModelType, User
 from ..parser_configuration import KnowledgeConfiguration, to_legacy, to_runtime
 from ..parser_configuration.api import patch_configuration
+from ..parser_configuration.conversion import get_path
 from ..parser_configuration.legacy import update_knowledge_configuration
 from ..rag.knowledge_graph.config import GraphPipeline
 from ..repositories import knowledge as knowledge_repository
+from ..repositories.document import has_documents_by_kb_id_async
 from ..repositories.knowledge_share import (
     get_knowledgeshare_by_id_async,
     get_knowledgeshare_by_target_kb_id_in_source_workspace_async,
@@ -37,6 +40,7 @@ from ..repositories.parser_configuration import (
     knowledge_configuration,
 )
 from ..repositories.reference import ReferenceRepository
+from ..repositories.wiki.deliveries import clear_deliveries_for_knowledge
 from ..utils.datetime_utils import to_timestamp_ms, utcnow_naive
 from .folder_hierarchy import validate_knowledge_hierarchy
 from .knowledge_model_validation import validate_requested_knowledge_models
@@ -143,8 +147,8 @@ def _workspace_media_model_is_compatible(
 
 async def _inherit_workspace_media_models(
     db: AsyncSession,
-    create_data: KnowledgeCreate,
-    knowledge: KnowledgeCreate,
+    create_data: KnowledgeCreate | KnowledgeConfiguration,
+    knowledge: KnowledgeCreate | KnowledgeConfiguration,
     workspace,
 ) -> None:
     pending: dict[str, uuid.UUID] = {}
@@ -344,10 +348,13 @@ async def _build_folder_trees(
     db: AsyncSession,
     items: list[Knowledge],
     workspace_id: uuid.UUID,
+    status: int | None = None,
+    *,
+    project: Callable[[AsyncSession, Knowledge], Awaitable[dict[str, Any]]] = knowledge_to_data,
 ) -> list[dict[str, Any]]:
     folder_ids = [item.id for item in items if item.type == KnowledgeType.FOLDER]
     if not folder_ids:
-        return [await knowledge_to_data(db, item) for item in items]
+        return [await project(db, item) for item in items]
 
     children_by_parent: dict[uuid.UUID, list[Knowledge]] = {}
     pending_parent_ids = list(folder_ids)
@@ -366,6 +373,7 @@ async def _build_folder_trees(
             db,
             current_parent_ids,
             workspace_id,
+            status=status,
         )
         pending_parent_ids = []
         for child in children:
@@ -414,7 +422,7 @@ async def _build_folder_trees(
         item: Knowledge,
         ancestors: set[uuid.UUID],
     ) -> dict[str, Any]:
-        data = await knowledge_to_data(db, item)
+        data = await project(db, item)
         if item.id in folder_counts:
             data["doc_num"] = folder_counts[item.id]
         if item.type == KnowledgeType.FOLDER:
@@ -441,6 +449,7 @@ async def list_knowledges(
     keywords: str | None,
     kb_ids: str | None,
     status: int | None = None,
+    project: Callable[[AsyncSession, Knowledge], Awaitable[dict[str, Any]]] = knowledge_to_data,
 ) -> tuple[int, list[dict[str, Any]]]:
     filters = build_knowledge_list_filters(
         principal,
@@ -457,7 +466,9 @@ async def list_knowledges(
         orderby,
         desc,
     )
-    return total, await _build_folder_trees(db, items, principal.workspace_id)
+    return total, await _build_folder_trees(
+        db, items, principal.workspace_id, status=status, project=project,
+    )
 
 
 async def get_knowledge(
@@ -734,7 +745,7 @@ async def prepare_knowledge_update(
     except KnowledgeError as exc:
         # An old model or Wiki rejection still takes precedence over a write error.
         write_input_error = exc
-    return KnowledgeUpdatePlan(
+    plan = KnowledgeUpdatePlan(
         knowledge_id=knowledge.id,
         update_fields=update_dict,
         delete_vector_index=bool(
@@ -747,6 +758,33 @@ async def prepare_knowledge_update(
         ),
         processing_configuration=processing_configuration,
     )
+    if write_input_error is None and not knowledge.is_folder and (
+        plan.parser_config_update is not None
+        or get_path(processing_configuration or {}, "defaults.chunking.method", None) is not None
+    ):
+        # Keep the check and the knowledge update in the same locked transaction.
+        knowledge = await knowledge_repository.get_knowledge_by_id_in_workspace_async(
+            db, knowledge.id, knowledge.workspace_id, for_update=True,
+        )
+        if knowledge is None:
+            raise _not_found()
+        locked_config = knowledge_configuration(knowledge)
+        if locked_config != current_config:
+            next_config = update_knowledge_configuration(
+                locked_config, update_data.model_dump(exclude_unset=True),
+            )
+            if processing_configuration is not None:
+                next_config = patch_configuration(next_config, processing_configuration)
+        if (
+            next_config.chunk_method != locked_config.chunk_method
+            and {next_config.chunk_method, locked_config.chunk_method} != {"default", "custom"}
+            and (
+                locked_config.chunk_method is not None
+                or await has_documents_by_kb_id_async(db, knowledge.id)
+            )
+        ):
+            raise KnowledgeError.from_code("KB_DOCUMENT_CHUNK_MODE_CHANGE_FORBIDDEN")
+    return plan
 
 
 async def apply_knowledge_update(
@@ -814,6 +852,8 @@ async def apply_knowledge_update(
         if field != "parser_config" and hasattr(knowledge, field):
             setattr(knowledge, field, value)
     knowledge.updated_at = utcnow_naive()
+    if update_fields.get("status") == 2:
+        await clear_deliveries_for_knowledge(db, knowledge.id)
     await db.flush()
     await db.refresh(knowledge)
     outcome = replace(
@@ -896,11 +936,15 @@ async def soft_delete_knowledge(
     knowledge_id: uuid.UUID,
     principal: Principal,
 ) -> KnowledgeMutationOutcome:
-    knowledge = await get_knowledge(db, knowledge_id, principal)
+    knowledge = await knowledge_repository.get_knowledge_by_id_in_workspace_async(
+        db, knowledge_id, principal.workspace_id, for_update=True,
+    )
     if knowledge is None:
         raise _not_found()
     knowledge.status = 2
     knowledge.updated_at = utcnow_naive()
+    # 与 Worker 保持先锁知识库、再操作页面投递的顺序。
+    await clear_deliveries_for_knowledge(db, knowledge.id)
     await db.flush()
     outcome = KnowledgeMutationOutcome(
         response_data=None,

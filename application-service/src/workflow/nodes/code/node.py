@@ -15,6 +15,7 @@ from .config import CodeNodeConfig
 from ....utils.workflow_node_types import HttpErrorHandle
 from ...variable.base_variable import VariableType, DEFAULT_VALUE
 from ....config import current_settings
+from ....errors import BizCode, BusinessException
 from ..http_client import get_sandbox_client
 
 logger = logging.getLogger(__name__)
@@ -175,6 +176,10 @@ class CodeNode(BaseNode):
                 match resp['code']:
                     case 31:
                         raise RuntimeError("Operation not permitted")
+                    case 504:
+                        raise BusinessException(
+                            "Code execution timed out", BizCode.SERVICE_UNAVAILABLE
+                        )
                     case 0:
                         result = self.extract_result(resp["data"]["stdout"])
                         result["branch_signal"] = "SUCCESS"

@@ -139,6 +139,7 @@ class ModelConfig(BaseModel):
     tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False, index=True, comment="租户ID")
     logo = Column(String(255), nullable=True, comment="模型logo图片URL")
     name = Column(String, nullable=False, comment="模型显示名称")
+    display_name = Column(String(255), nullable=True, comment="模型展示名称（空则回退 name）")
     provider = Column(String, nullable=False, comment="供应商", server_default=ModelProvider.COMPOSITE)
     type = Column(String, nullable=False, index=True, comment="模型类型")
     is_composite = Column(Boolean, default=False, server_default="false", nullable=False, comment="是否为组合模型")

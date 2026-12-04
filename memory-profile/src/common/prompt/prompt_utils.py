@@ -4,11 +4,6 @@ from typing import Any as OntologyTypeList
 
 from jinja2 import Environment, FileSystemLoader
 
-from src.common.observability.logging import get_logger
-
-prompt_logger = get_logger("memory.prompts")
-template_logger = get_logger("memory.templates")
-
 # Setup Jinja2 environment
 # Resolve templates from src/prompt/extraction_engine/.
 current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -65,17 +60,6 @@ async def render_statement_extraction_prompt(
         dialogue_context=ctx,
         language=language,
     )
-    # 记录渲染结果到提示日志（与示例日志结构一致）
-    prompt_logger.info("\n=== RENDERED %s PROMPT ===\n%s\n%s\n", ("statement extraction").upper(), rendered_prompt, "=" * 50)
-    # 可选：记录模板渲染信息
-    template_logger.debug("Rendering template: %s with context keys: %s", "extract_statement_temporal.jinja2", list(({
-            "inputs": "chunk",
-            "definitions": "LABEL_DEFINITIONS",
-            "json_schema": "StatementExtractionResponse.schema",
-            "granularity": "int|None",
-            "include_dialogue_context": include_dialogue_context,
-            "dialogue_context_len": (len(ctx) if isinstance(ctx, str) else 0),
-        }).keys()))
 
     return rendered_prompt
 
@@ -95,7 +79,6 @@ async def render_statement_classification_fallback_prompt(
         input_json=json.dumps(input_json, ensure_ascii=False),
         language=language,
     )
-    prompt_logger.info("\n=== RENDERED %s PROMPT ===\n%s\n%s\n", ("statement classification fallback").upper(), rendered_prompt, "=" * 50)
     return rendered_prompt
 
 
@@ -171,19 +154,6 @@ async def render_triplet_extraction_prompt(
         input_json=json.dumps(input_json, ensure_ascii=False) if input_json else "{}",
         has_unsolved_reference=has_unsolved_reference,
     )
-    # 记录渲染结果到提示日志（与示例日志结构一致）
-    prompt_logger.info("\n=== RENDERED %s PROMPT ===\n%s\n%s\n", ("triplet extraction").upper(), rendered_prompt, "=" * 50)
-    # 可选：记录模板渲染信息
-    template_logger.debug("Rendering template: %s with context keys: %s", "extract_triplet.jinja2", list(({
-            "statement": "str",
-            "chunk_content": "str",
-            "json_schema": "TripletExtractionResponse.schema",
-            "predicate_instructions": "PREDICATE_DEFINITIONS",
-            "language": language,
-            "ontology_types": bool(ontology_type_section),
-            "ontology_type_count": len(ontology_type_names),
-            "type_hierarchy_hints_count": len(type_hierarchy_hints),
-        }).keys()))
 
     return rendered_prompt
 
@@ -227,10 +197,6 @@ def render_entity_dedup_prompt(
         language=language,
     )
 
-    # prompt_logger.info("\n=== RENDERED ENTITY DEDUP PROMPT ===")
-    # prompt_logger.info(rendered_prompt)
-    # prompt_logger.info("\n" + "="*50 + "\n")
-
     return rendered_prompt
 
 
@@ -259,13 +225,6 @@ async def render_memory_summary_prompt(  # 只提供给RAG存储使用
         max_words=max_words,
         language=language,
     )
-    prompt_logger.info("\n=== RENDERED %s PROMPT ===\n%s\n%s\n", ("memory summary").upper(), rendered_prompt, "=" * 50)
-    template_logger.debug("Rendering template: %s with context keys: %s", "memory_summary.jinja2", list(({
-            "chunk_texts_len": len(chunk_texts or ""),
-            "max_words": max_words,
-            "json_schema": "MemorySummaryResponse.schema",
-            "language": language,
-        }).keys()))
     return rendered_prompt
 
 
@@ -294,15 +253,6 @@ async def render_emotion_extraction_prompt(
         language=language,
     )
 
-    # 记录渲染结果到提示日志
-    prompt_logger.info("\n=== RENDERED %s PROMPT ===\n%s\n%s\n", ("emotion extraction").upper(), rendered_prompt, "=" * 50)
-    # 可选：记录模板渲染信息
-    template_logger.debug("Rendering template: %s with context keys: %s", "extract_emotion.jinja2", list(({
-            "statement": "str",
-            "extract_keywords": extract_keywords,
-            "enable_subject": enable_subject,
-        }).keys()))
-
     return rendered_prompt
 
 
@@ -319,11 +269,6 @@ async def render_episodic_title_and_type_prompt(content: str, language: str = "z
     """
     template = prompt_env.get_template("episodic_type_classification.jinja2")
     rendered_prompt = template.render(content=content, language=language)
-
-    # 记录渲染结果到提示日志
-    prompt_logger.info("\n=== RENDERED %s PROMPT ===\n%s\n%s\n", ("episodic title and type classification").upper(), rendered_prompt, "=" * 50)
-    # 可选：记录模板渲染信息
-    template_logger.debug("Rendering template: %s with context keys: %s", "episodic_type_classification.jinja2", list(({"content_len": len(content) if content else 0, "language": language}).keys()))
 
     return rendered_prompt
 
@@ -354,10 +299,4 @@ async def render_neo4j_memory_summary_prompt(
         max_words=max_words,
         language=language,
     )
-    prompt_logger.info("\n=== RENDERED %s PROMPT ===\n%s\n%s\n", ("neo4j memory summary (title+type+summary)").upper(), rendered_prompt, "=" * 50)
-    template_logger.debug("Rendering template: %s with context keys: %s", "neo4j_memory_summary.jinja2", list(({
-            "chunk_texts_len": len(chunk_texts or ""),
-            "max_words": max_words,
-            "language": language,
-        }).keys()))
     return rendered_prompt

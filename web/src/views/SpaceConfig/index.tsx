@@ -24,6 +24,7 @@ import {
 } from '@/api/workspaces'
 import RadioGroupCard from '@/components/RadioGroupCard'
 import type { Modality, Model } from '@/views/ModelManagement/types'
+import { getModelDisplayName } from '@/views/ModelManagement/utils'
 import { isPrivateAvailable } from '@/utils/private'
 import ModelSelect from '@/components/ModelSelect'
 import { request } from '@/utils/request'
@@ -133,7 +134,7 @@ const SpaceConfig: FC = () => {
         if (!embeddingChanged) {
           return saveConfig(values)
         }
-        const modelName = customModels.embedding?.find(model => model.id === values.embedding)?.name || values.embedding
+        const modelName = getModelDisplayName(customModels.embedding?.find(model => model.id === values.embedding)) || values.embedding
         modal.confirm({
           width: 540,
           centered: true,
@@ -264,7 +265,7 @@ const SpaceConfig: FC = () => {
                                     }
                                   >
                                     <ModelSelect
-                                      fieldNames={{ label: 'name', value: 'id' }}
+                                      fieldNames={{ label: 'display_name', value: 'id' }}
                                       placeholder={t('common.pleaseSelect')}
                                       isAutoFetch={false}
                                       initialData={customModels[field.name]}
@@ -289,7 +290,7 @@ const SpaceConfig: FC = () => {
                                   name={field.name}
                                 >
                                   <ModelSelect
-                                    fieldNames={{ label: 'name', value: 'id' }}
+                                    fieldNames={{ label: 'display_name', value: 'id' }}
                                     placeholder={t('common.pleaseSelect')}
                                     isAutoFetch={false}
                                     initialData={customModels[field.name]}
@@ -306,7 +307,7 @@ const SpaceConfig: FC = () => {
                           items={[...baseModelFields, ...multimodalModelFields].map(field => ({
                             key: field.name,
                             label: t(`space.${field.label}`),
-                            children: defaultModels[field.name]?.name || '-'
+                            children: getModelDisplayName(defaultModels[field.name]) || '-'
                           }))}
                           size="small"
                           className={styles.descriptions}

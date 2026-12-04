@@ -3,8 +3,41 @@ from __future__ import annotations
 from functools import lru_cache
 from urllib.parse import quote
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Values that shipped in the repository (docs, templates, old code defaults).
+# They are public, so accepting them would make signed file URLs forgeable.
+# Keep this list in sync with the monolith and the other services sharing SECRET_KEY.
+_PLACEHOLDER_SECRET_KEYS = frozenset(
+    {
+        "a_default_secret_key_that_is_long_and_random",
+        "your-secret-key-here",
+        "your-secret-key-here-generate-with-openssl-rand-hex-32",
+    }
+)
+
+
+def _validate_secret_key(value: SecretStr) -> SecretStr:
+    """Return a deployment-unique SECRET_KEY or fail startup."""
+
+    raw = value.get_secret_value().strip()
+    if not raw:
+        raise ValueError(
+            "SECRET_KEY is not set; generate one with `openssl rand -hex 32` "
+            "and configure it for this deployment"
+        )
+    if raw in _PLACEHOLDER_SECRET_KEYS:
+        raise ValueError(
+            "SECRET_KEY is a published placeholder; generate a unique value with "
+            "`openssl rand -hex 32` and rotate any deployment that used it"
+        )
+    if len(raw.encode("utf-8")) < 32:
+        raise ValueError(
+            "SECRET_KEY must be at least 32 bytes; generate one with "
+            "`openssl rand -hex 32`"
+        )
+    return SecretStr(raw)
 
 
 class Settings(BaseSettings):
@@ -43,6 +76,11 @@ class Settings(BaseSettings):
     s3_secret_access_key: SecretStr = SecretStr("")
     s3_bucket_name: str = ""
     s3_endpoint_url: str = ""
+
+    @field_validator("secret_key")
+    @classmethod
+    def validate_secret_key(cls, value: SecretStr) -> SecretStr:
+        return _validate_secret_key(value)
 
     @property
     def database_url_async(self) -> str:

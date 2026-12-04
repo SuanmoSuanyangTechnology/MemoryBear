@@ -21,7 +21,6 @@ from src.models.references import EndUser, Workspace
 from src.models.references.user_model import User
 from src.models.references.workspace_member_model import WorkspaceMember
 
-
 logger = logging.getLogger(__name__)
 _RETENTION_GRACE_PERIOD_DAYS = 3
 _GRACE_PERIOD_UPDATE_BATCH_SIZE = 1000

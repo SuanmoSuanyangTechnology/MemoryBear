@@ -29,8 +29,9 @@ from ..integrations.model.errors import ModelInvokeClientError
 from ..integrations.model.invoke_backend import ref_from_view
 from ..integrations.model.views import is_qwen3_vl_embedding_view
 from ..models.owned import Document
-from ..parser_configuration import to_runtime
+from ..parser_configuration import DocumentConfiguration, to_runtime
 from ..rag.chunk.metadata import merge_parser_metadata
+from ..rag.chunk.token_utils import get_encoder
 from ..rag.models.chunk import DocumentChunk
 from ..rag.retrieval.async_elasticsearch import AsyncChunkStore
 from ..repositories.model_registry import AsyncSQLModelRegistry
@@ -69,6 +70,7 @@ class ChunkDocumentSnapshot:
     file_name: str
     file_created_at: Any
     parent_child_mode: bool
+    configuration: DocumentConfiguration
     parser_config: dict[str, Any]
     embedding_id: uuid.UUID | None
     workspace_id: uuid.UUID
@@ -128,6 +130,7 @@ async def get_chunk_document_snapshot(
         file_name=document.file_name,
         file_created_at=document.created_at,
         parent_child_mode=saved.chunk_method == "parent_child",
+        configuration=saved,
         parser_config=to_runtime(saved),
         embedding_id=knowledge.embedding_id,
         workspace_id=cast(uuid.UUID, knowledge.workspace_id),
@@ -159,6 +162,51 @@ def validate_chunk_create(
     if create_data.chunk_type in {ChunkType.PARENT, ChunkType.CHILD}:
         raise KnowledgeError.from_code(
             "KB_PARENT_CHILD_MODE_DISABLED",
+        )
+
+
+def _count_chunk_tokens(content: str, metadata: dict[str, Any]) -> int:
+    if metadata.get("chunk_type") == ChunkType.QA:
+        content = metadata.get("question") or content
+    return len(get_encoder().encode_ordinary(content))
+
+
+def validate_chunk_length(
+    configuration: DocumentConfiguration,
+    content: str,
+    metadata: dict[str, Any],
+    *,
+    item_number: int | None = None,
+    current: DocumentChunk | None = None,
+) -> None:
+    chunk_type = metadata.get("chunk_type")
+    if chunk_type == ChunkType.PARENT and configuration.parent_chunk_mode == "full-doc":
+        return
+    limit = (
+        configuration.parent_chunk_token_num
+        if chunk_type == ChunkType.PARENT else configuration.chunk_token_num
+    )
+    if current is not None:
+        # 上传切分是软上限，编辑时只要不比原分块更长即允许保存
+        limit = max(limit, _count_chunk_tokens(current.page_content, current.metadata))
+    actual = _count_chunk_tokens(content, metadata)
+    if actual > limit:
+        params = {"actual_tokens": actual, "max_tokens": limit}
+        if item_number is not None:
+            raise KnowledgeError.from_code(
+                "KB_BATCH_CHUNK_TOKEN_LIMIT", params={**params, "item_number": item_number}
+            )
+        raise KnowledgeError.from_code("KB_CHUNK_TOKEN_LIMIT", params=params)
+
+
+def validate_new_chunks(
+    configuration: DocumentConfiguration, items: list[ChunkCreate], *, batch: bool = False,
+) -> None:
+    for number, item in enumerate(items, start=1):
+        validate_chunk_create(configuration.chunk_method == "parent_child", item)
+        validate_chunk_length(
+            configuration, item.chunk_content, item.qa_metadata or item.type_metadata,
+            item_number=number if batch else None,
         )
 
 
@@ -604,4 +652,6 @@ __all__ = [
     "preview_document",
     "update_document_chunk_count",
     "validate_chunk_create",
+    "validate_chunk_length",
+    "validate_new_chunks",
 ]

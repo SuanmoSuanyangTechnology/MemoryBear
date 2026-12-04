@@ -31,6 +31,7 @@ from fastapi.responses import StreamingResponse
 from src.common.responses import ApiResponse, failure, success
 from src.core.application.read.projection import public_memory_dumps
 from src.core.composition import MemoryReadModule, build_memory_read_module
+from src.core.domain.enums import MemorySource, SearchStrategy, StorageType
 from src.core.domain.errors import ReadError, ReadErrorCode
 from src.core.domain.models import (
     ReadContextOverrides,
@@ -44,6 +45,7 @@ from src.i18n import get_request_language
 from src.middleware.auth import MemoryPrincipal
 from src.modules.memory_read.schemas import (
     AppServiceReadBody,
+    PredictionStatementReadBody,
     ReadInternalBody,
     ReadStreamBody,
     ReadSyncBody,
@@ -64,7 +66,7 @@ _SSE_HEADERS = {
 HEARTBEAT_EVENT = "heartbeat"
 
 
-def _principal(context: MemoryPrincipal) -> ReadPrincipal:
+def read_principal(context: MemoryPrincipal) -> ReadPrincipal:
     return ReadPrincipal(
         workspace_id=context.workspace_id,
         tenant_id=context.tenant_id,
@@ -157,13 +159,14 @@ class MemoryReadHandler:
     ) -> ApiResponse[dict[str, Any]]:
         """Run the ``/read/sync`` use case and encode the legacy V1 payload."""
 
-        principal = _principal(context)
+        principal = read_principal(context)
         try:
             command = SyncReadCommand(
                 message=body.message,
                 search_switch=_parse_strategy(body.search_switch),
                 end_user_ids=body.resolved_end_user_ids(),
                 enable_rerank=body.enable_rerank,
+                batch=body.is_batch,
             )
         except ValueError as error:
             return failure(
@@ -215,7 +218,7 @@ class MemoryReadHandler:
         forwarded verbatim.
         """
 
-        principal = _principal(context)
+        principal = read_principal(context)
         try:
             command = SyncReadCommand(
                 message=body.message,
@@ -263,6 +266,55 @@ class MemoryReadHandler:
 
         return success(data=_sync_payload(outcome, public=False))
 
+    async def read_prediction_statements(
+        self,
+        request: Request,
+        context: MemoryPrincipal,
+        body: PredictionStatementReadBody,
+    ) -> ApiResponse[dict[str, Any]]:
+        try:
+            outcome = await self.module(request).read_memory.execute(
+                SyncReadCommand(
+                    message=body.message,
+                    search_switch=SearchStrategy.NORMAL,
+                    end_user_ids=(body.end_user_id,),
+                    enable_rerank=body.enable_rerank,
+                ),
+                read_principal(context),
+                language="zh",
+                overrides=ReadContextOverrides(
+                    config_id=body.config_id,
+                    storage_type=StorageType.NEO4J.value,
+                    draft=True,
+                ),
+                options=ReadOptions(
+                    limit=body.limit,
+                    includes=(MemorySource.STATEMENT.value,),
+                    skip_summary=True,
+                    enable_rerank=body.enable_rerank,
+                ),
+            )
+        except ReadError as error:
+            return _read_failure(error, get_request_language(request))
+
+        assert isinstance(outcome, ReadOutcome)
+        result = outcome.result
+        trace = result.execution_trace
+        return success(data={
+            "statements": [
+                {
+                    "id": item.id,
+                    "score": item.score,
+                    "retrieval_trace": (
+                        item.retrieval_trace.model_dump() if item.retrieval_trace else None
+                    ),
+                }
+                for item in result.memories
+                if item.source == MemorySource.STATEMENT
+            ][:body.limit],
+            "execution_trace": trace.model_dump() if trace is not None else None,
+        })
+
     async def read_app_service(
         self,
         request: Request,
@@ -280,7 +332,7 @@ class MemoryReadHandler:
         """
 
         language = body.language or get_request_language(request)
-        principal = _principal(context)
+        principal = read_principal(context)
 
         try:
             command = SyncReadCommand(
@@ -355,6 +407,7 @@ class MemoryReadHandler:
         body: ReadStreamBody,
         *,
         language: str,
+        timezone: str | None = None,
     ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
         """Yield ``(event_name, data)`` for the streaming read face.
 
@@ -362,7 +415,7 @@ class MemoryReadHandler:
         the connection stays alive without a spurious data event.
         """
 
-        principal = _principal(context)
+        principal = read_principal(context)
         try:
             command = StreamReadCommand(
                 message=body.message,
@@ -371,6 +424,7 @@ class MemoryReadHandler:
                 # Host parity: the validation page keys its Redis history (and
                 # echoes session_id) with the dashless ``uuid.hex`` spelling.
                 session_id=body.session_id.hex,
+                timezone=timezone,
             )
         except ValueError as error:
             logger.warning("memory read stream rejected: %s", error)
@@ -432,10 +486,11 @@ class MemoryReadHandler:
     ) -> StreamingResponse:
         module = self.module(request)
         language = get_request_language(request)
+        timezone = request.headers.get("X-Timezone")
 
         async def stream() -> AsyncIterator[str]:
             async for name, data in self.stream_frames(
-                module, context, body, language=language
+                module, context, body, language=language, timezone=timezone
             ):
                 if name == HEARTBEAT_EVENT:
                     yield ": heartbeat\n\n"
@@ -450,8 +505,6 @@ class MemoryReadHandler:
 
 
 def _parse_strategy(value: Any) -> Any:
-    from src.core.domain.enums import SearchStrategy
-
     return SearchStrategy(str(value))
 
 

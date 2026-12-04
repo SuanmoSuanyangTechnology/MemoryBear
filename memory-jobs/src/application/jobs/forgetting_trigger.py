@@ -7,10 +7,10 @@ from src.application.forgetting.dto import ForgettingResult, TriggerForgettingCo
 from src.application.forgetting.trigger import TriggerForgettingUseCase
 from src.application.jobs.payload import integer, text
 from src.application.jobs.task_scope import task_scope
-from src.application.ports.jobs import JobSpec, ResourceClass
+from src.application.ports.jobs import JobHandler, JobSpec, ResourceClass
 
 
-class TriggerForgettingJob:
+class TriggerForgettingJob(JobHandler):
     spec = JobSpec(resource_class=ResourceClass.LLM_BOUND, retryable=False)
 
     def __init__(self, use_case: TriggerForgettingUseCase) -> None:

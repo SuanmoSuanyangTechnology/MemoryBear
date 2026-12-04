@@ -4,7 +4,9 @@ from error_core.knowledge_upload import INTERNAL_UPLOAD_PREFIX
 from fastapi import APIRouter
 
 from .routes import upload_v2
+from .routes.chunk import public_retrieval_router
 from .routes.chunk import router as chunk_router
+from .routes.chunk_v1 import router as chunk_v1_router
 from .routes.document import download_router as document_download_router
 from .routes.document import router as document_router
 from .routes.document_v1 import router as document_v1_router
@@ -24,6 +26,7 @@ internal_v1_router = APIRouter(prefix=GATEWAY_UPLOAD_PREFIX)
 internal_v1_router.include_router(health_router)
 # 新版 QA 路径要先于旧的 /chunks/{kb_id}/{document_id}/import_qa 匹配。
 internal_v1_router.include_router(upload_v2.gateway_router)
+internal_v1_router.include_router(chunk_v1_router)
 internal_v1_router.include_router(chunk_router)
 internal_v1_router.include_router(document_v1_router)
 internal_v1_router.include_router(document_router)
@@ -39,7 +42,8 @@ internal_v1_router.include_router(wiki_router)
 internal_v1_router.include_router(faq_import_router)
 internal_v1_router.include_router(wiki_faq_router)
 
-internal_upload_router = APIRouter(prefix=INTERNAL_UPLOAD_PREFIX)
-internal_upload_router.include_router(upload_v2.router)
+internal_v2_router = APIRouter(prefix=INTERNAL_UPLOAD_PREFIX)
+internal_v2_router.include_router(upload_v2.router)
+internal_v2_router.include_router(public_retrieval_router)
 
-__all__ = ["internal_upload_router", "internal_v1_router"]
+__all__ = ["internal_v1_router", "internal_v2_router"]

@@ -2,8 +2,10 @@
 
 from contextlib import AbstractContextManager
 
+from src.application.ports.task_cache import TaskCache
 
-class RedisTaskCache:
+
+class RedisTaskCache(TaskCache):
     def __init__(self, redis) -> None:
         self.redis = redis
 

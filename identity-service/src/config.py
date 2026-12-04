@@ -11,6 +11,43 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+# Values that shipped in the repository (docs, templates, old code defaults).
+# They are public, so accepting them would make JWT forgery trivial for anyone
+# who knows an active user id. Keep this list in sync with the monolith and the
+# other services that share SECRET_KEY.
+_PLACEHOLDER_SECRET_KEYS = frozenset(
+    {
+        "a_default_secret_key_that_is_long_and_random",
+        "your-secret-key-here",
+        "your-secret-key-here-generate-with-openssl-rand-hex-32",
+    }
+)
+
+
+def _require_secret_key(raw: str | None) -> str:
+    """Return a deployment-unique SECRET_KEY or fail startup.
+
+    identity-service signs access/refresh JWTs with this value, so a missing,
+    placeholder or low-entropy key must not degrade into a working default.
+    """
+    value = (raw or "").strip()
+    if not value:
+        raise RuntimeError(
+            "SECRET_KEY is not set; generate one with `openssl rand -hex 32` "
+            "and configure it for this deployment"
+        )
+    if value in _PLACEHOLDER_SECRET_KEYS:
+        raise RuntimeError(
+            "SECRET_KEY is a published placeholder; generate a unique value with "
+            "`openssl rand -hex 32` and rotate any deployment that used it"
+        )
+    if len(value.encode("utf-8")) < 32:
+        raise RuntimeError(
+            "SECRET_KEY must be at least 32 bytes; generate one with "
+            "`openssl rand -hex 32`"
+        )
+    return value
+
 
 class Settings:
     # ---- 数据库（PostgreSQL）----
@@ -96,7 +133,7 @@ class Settings:
 
     # ---- JWT / 会话语义（名称、取值、默认值必须与 core/api/app/core/config.py 一致）----
     # 两侧签发/验签、黑名单、单会话键位共享，切流与回滚期间 token 必须双向可用
-    SECRET_KEY: str = os.getenv("SECRET_KEY", "a_default_secret_key_that_is_long_and_random")
+    SECRET_KEY: str = _require_secret_key(os.getenv("SECRET_KEY"))
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30"))
     REFRESH_TOKEN_EXPIRE_DAYS: int = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
@@ -145,18 +182,19 @@ class Settings:
         os.getenv("MODEL_SERVICE_READ_TIMEOUT_SECONDS", "120")
     )
 
-    # ---- 出站老单体（W2-A 过渡回调：在途 reembed job id 与 workspace_models 原子写）----
-    # 回调写单元保持老单体单事务（决策 D1）；密钥两端同名同值，未配置时
-    # PUT 失败关闭（503）、job id 降级 null
-    MONOLITH_BASE_URL: str = os.getenv("MONOLITH_BASE_URL", "http://api:8000")
-    MONOLITH_CONNECT_TIMEOUT_SECONDS: float = float(
-        os.getenv("MONOLITH_CONNECT_TIMEOUT_SECONDS", "5")
+    # ---- 出站 memory-profile（W2-B：reembed 任务登记与在途任务查询）----
+    # 切换模型时 identity 先提交 workspaces 模型列，再调用该服务的 jobs 接口
+    # 登记重算任务；接口不写 workspace，非 2xx 时由调用方回滚列。
+    # 登记接口只做库内操作（解析模型名、落 job 行、派发、缓存失效），30s 足够。
+    MEMORY_PROFILE_BASE_URL: str = os.getenv(
+        "MEMORY_PROFILE_BASE_URL", "http://127.0.0.1:8080"
     )
-    # 覆盖老单体探活预算（LLM_TIMEOUT 默认 120s）
-    MONOLITH_READ_TIMEOUT_SECONDS: float = float(
-        os.getenv("MONOLITH_READ_TIMEOUT_SECONDS", "180")
+    MEMORY_PROFILE_CONNECT_TIMEOUT_SECONDS: float = float(
+        os.getenv("MEMORY_PROFILE_CONNECT_TIMEOUT_SECONDS", "5")
     )
-    IDENTITY_CALLBACK_SECRET: str = os.getenv("IDENTITY_CALLBACK_SECRET", "")
+    MEMORY_PROFILE_READ_TIMEOUT_SECONDS: float = float(
+        os.getenv("MEMORY_PROFILE_READ_TIMEOUT_SECONDS", "30")
+    )
 
     # ---- Celery 生产端（identity 不跑 worker；任务由 notification-service 消费）----
     CELERY_BROKER_URL: str = os.getenv("CELERY_BROKER_URL", "")

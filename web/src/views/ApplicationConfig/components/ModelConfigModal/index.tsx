@@ -16,6 +16,7 @@ import RbSlider from '@/components/RbSlider'
 import ModelSelect from '@/components/ModelSelect'
 import { resetAppModelConfig } from '@/api/application';
 import { configFields, minThinkingBudgetTokens, defaultThinkingBudgetTokens } from './constants'
+import { getModelDisplayName } from '@/views/ModelManagement/utils'
 
 const FormItem = Form.Item;
 
@@ -121,7 +122,7 @@ const ModelConfigModal = forwardRef<ModelConfigModalRef, ModelConfigModalProps>(
       json_output: false,
     }
     if (source === 'chat') {
-      newValues.label = (option as Model | undefined)?.name
+      newValues.label = getModelDisplayName(option as Model | undefined)
     }
     form.setFieldsValue(newValues)
   }

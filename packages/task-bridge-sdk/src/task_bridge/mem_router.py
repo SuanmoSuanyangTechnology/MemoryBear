@@ -40,12 +40,16 @@ class TaskName(StrEnum):
     INTEREST_DISTRIBUTION_INIT_FOR_USERS = "memory_jobs.interest_distribution.init_for_users"
     #: Periodic sweep that dispatches stale profile-cache units.
     PROFILE_CACHE_SCAN = "memory_jobs.profile_cache.scan"
+    GDS_TOPOLOGY_SCAN = "memory_jobs.gds_topology.scan"
+    GDS_TOPOLOGY_COMPUTE = "memory_jobs.gds_topology.compute"
     METADATA_MIGRATION_SCAN = "memory_jobs.metadata_migration.scan"
     METADATA_MIGRATION_DO = "memory_jobs.metadata_migration.do"
     RAG_PROFILE_GENERATE = "memory_jobs.dashboard.rag_profile_generate"
     EMOTION_SUGGESTIONS_GENERATE = "memory_jobs.emotion.suggestions_generate"
     FORGETTING_TRIGGER = "memory_jobs.forgetting.trigger"
     WORKING_MEMORY_DETAIL_GENERATE = "memory_jobs.working_memory.detail_generate"
+    SCENE_COMMUNITY_INCREMENTAL = "memory_jobs.scene_community.incremental"
+    SCENE_COMMUNITY_SCAN_PENDING = "memory_jobs.scene_community.scan_pending"
     #: Dispatch one admitted unit (producer trigger or completion advance).
     ADMISSION_DISPATCH = "memory_jobs.admission.dispatch"
     #: Periodic sweep: expire dead attempts and wake units with queued work.
@@ -62,8 +66,10 @@ class TaskName(StrEnum):
     WRITE_RAG = "memory_jobs.write.rag"
     #: A2 S7a: 1 message -> 1 :Dialogue node (clean + embedding + MERGE).
     WRITE_FAST = "memory_jobs.write.fast"
-    #: Incrementally assign newly extracted entities to communities.
-    COMMUNITY_CLUSTER_INCREMENTAL = "memory_jobs.community.cluster_incremental"
+    #: Fallback write sweep taken over from the API's
+    #: ``app.tasks.flush_conversation``: find conversations whose sliding window
+    #: never filled and admit the pending graph writes.
+    FLUSH_CONVERSATION = "memory_jobs.write.flush_conversation"
 
     #: Layer 2 reflection: periodic sweep that dispatches ``REFLECTION_LAYER2``
     #: for every active user whose ``end_users.reflection_time`` is older than
@@ -125,6 +131,10 @@ class QueueName(StrEnum):
     #: Dispatch-admission queue. Its units only wake a unit or finish an
     #: attempt, so they must not queue behind the work they are admitting.
     MEMORY_ADMISSION = "memory_admission_tasks"
+    #: Lightweight sweep queue. Periodic entries here only enumerate state and
+    #: dispatch other units (the fallback write sweep), so a small dedicated
+    #: worker keeps them from waiting behind LLM-bound memory work.
+    MEMORY_SWEEP = "memory_sweep_tasks"
 
 
 #: Highest priority number the queues are declared with (AMQP
@@ -178,12 +188,23 @@ _PROJECTION_TASKS = frozenset(
     }
 )
 
+#: Dispatch-only sweeps that run on their own queue, apart from the work queue.
+_SWEEP_TASKS = frozenset(
+    {
+        TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
+        TaskName.GDS_TOPOLOGY_SCAN.value,
+        TaskName.FLUSH_CONVERSATION.value,
+    }
+)
+
 
 def _queue_for(task: TaskName) -> str:
     if task.value in _ADMISSION_TASKS:
         return QueueName.MEMORY_ADMISSION.value
     if task.value in _PROJECTION_TASKS:
         return QueueName.MEMORY_PROJECTION.value
+    if task.value in _SWEEP_TASKS:
+        return QueueName.MEMORY_SWEEP.value
     return QueueName.MEMORY_JOBS.value
 
 

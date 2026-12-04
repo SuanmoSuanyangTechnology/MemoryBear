@@ -174,9 +174,14 @@ def _issue_summary_message(issues: list[dict[str, Any]], locale: str) -> str:
 
 
 def _raise_model_config_error(issues: list[dict[str, Any]], locale: str) -> None:
+    code = (
+        BizCode.QUOTA_EXCEEDED
+        if any(issue.get("reason") == "quota_exceeded" for issue in issues)
+        else BizCode.INVALID_PARAMETER
+    )
     raise BusinessException(
         _issue_summary_message(issues, locale),
-        code=BizCode.INVALID_PARAMETER,
+        code=code,
         context={"error_details": {"errors": issues}},
     )
 

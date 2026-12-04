@@ -25,7 +25,7 @@ from src.controllers._errors import error_response
 from src.core.datetime_utils import to_timestamp_ms
 from src.db import get_db
 from src.models.user_model import User
-from src.services import sso_provisioning
+from src.services import sso_provisioning, sso_workspace_provisioning
 from src.services.sso_provisioning import ProvisioningRejected
 
 router = APIRouter()
@@ -78,6 +78,28 @@ class SwitchWorkspaceIn(BaseModel):
 
 class IssueTokensIn(BaseModel):
     user_id: uuid.UUID
+
+
+class CreateSsoWorkspaceIn(BaseModel):
+    tenant_id: uuid.UUID
+    name: str = Field(min_length=1)
+    description: str | None = None
+    storage_type: Literal["neo4j", "rag"] = "neo4j"
+    llm_id: uuid.UUID | None = None
+    embedding_id: uuid.UUID | None = None
+    rerank_id: uuid.UUID | None = None
+
+
+class CreateSsoWorkspaceApiKeyIn(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    type: Literal["agent", "multi_agent", "workflow", "service"] = "service"
+    scopes: list[str] = Field(default_factory=list)
+    resource_id: uuid.UUID | None = None
+    rate_limit: int = Field(50, ge=1, le=1000)
+    daily_request_limit: int = Field(100000, ge=1)
+    description: str | None = Field(default=None, max_length=500)
+    expires_at: int | None = None
+    external_user_id: str | None = None
 
 
 def _rejected(exc: ProvisioningRejected):
@@ -193,6 +215,52 @@ def remove_member(
     except ProvisioningRejected as exc:
         return _rejected(exc)
     return {"removed": True}
+
+
+@router.post("/internal/sso/workspaces")
+def create_sso_workspace(body: CreateSsoWorkspaceIn, db: Session = Depends(get_db)):
+    try:
+        return sso_workspace_provisioning.create_workspace_for_sso(
+            db,
+            tenant_id=body.tenant_id,
+            name=body.name,
+            description=body.description,
+            storage_type=body.storage_type,
+            llm_id=body.llm_id,
+            embedding_id=body.embedding_id,
+            rerank_id=body.rerank_id,
+        )
+    except ProvisioningRejected as exc:
+        return _rejected(exc)
+
+
+@router.delete("/internal/sso/workspaces/{workspace_id}")
+def delete_sso_workspace(
+    workspace_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+    db: Session = Depends(get_db),
+):
+    try:
+        return sso_workspace_provisioning.delete_created_workspace(
+            db, tenant_id=tenant_id, workspace_id=workspace_id
+        )
+    except ProvisioningRejected as exc:
+        return _rejected(exc)
+
+
+@router.post("/internal/sso/workspaces/{workspace_id}/api-keys")
+def create_sso_workspace_api_key(
+    workspace_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+    body: CreateSsoWorkspaceApiKeyIn,
+    db: Session = Depends(get_db),
+):
+    try:
+        return sso_workspace_provisioning.create_workspace_api_key(
+            db, tenant_id=tenant_id, workspace_id=workspace_id, payload=body.model_dump()
+        )
+    except ProvisioningRejected as exc:
+        return _rejected(exc)
 
 
 @router.post("/internal/sso/users/{user_id}/switch-workspace")

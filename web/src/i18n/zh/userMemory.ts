@@ -328,6 +328,9 @@ export const userMemory = {
       normal: '常规',
       userTag: '用户标签',
       noTags: '暂无标签',
+      privacyMode: '隐私模式',
+      privacyModeTitle: '该用户已开启隐私模式',
+      privacyModeDesc: '记忆不显示，暂不可查看',
 
       memoryActivity: '记忆活动',
       memoryActivitySubtitle: '记忆读写与引擎处理记录',

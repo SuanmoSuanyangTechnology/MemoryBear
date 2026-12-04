@@ -7,6 +7,8 @@ import re
 from collections import Counter, defaultdict
 from datetime import datetime
 from enum import Enum
+from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from uuid import UUID
 
@@ -24,9 +26,6 @@ if TYPE_CHECKING:
     from src.runtime import ProfileRuntime
 
 import asyncio
-import base64
-import json
-import os
 import time
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -34,6 +33,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from src.common.llm_error_utils import ClassifiedLLMError, classify_llm_error
 from src.common.sse_utils import format_sse_message
 from src.i18n import t
+from src.infrastructure.file_service import FileServiceError
 from src.services.multimodal_service import MultimodalService
 from src.schemas.memory_storage import FileInput, FileType, ModelInfo, PilotRunInput, TransferMethod, TrialRunChatInput, WriteMessageItem
 from src.schemas.memory_config import ConfigurationError, MemoryConfig
@@ -957,7 +957,10 @@ class MemoryStorageService:
             self.runtime, config_id, workspace_id, tenant_id, include_runtime_views=include_runtime_views
         )
 
-    async def pilot_run_stream(self, payload: PilotRunInput, language: str = "zh", *, workspace_id, tenant_id) -> AsyncGenerator[str, None]:
+    async def pilot_run_stream(
+        self, payload: PilotRunInput, language: str = "zh", *, workspace_id, tenant_id,
+        actor_id: UUID, actor_kind: str,
+    ) -> AsyncGenerator[str, None]:
         """
         流式执行试运行，产生 SSE 格式的进度事件
 
@@ -981,8 +984,6 @@ class MemoryStorageService:
             ValueError: 当配置无效或参数缺失时
             RuntimeError: 当管线执行失败时
         """
-        from src.bootstrap import get_settings
-
         try:
             # 发出初始进度事件
             yield format_sse_message("starting", {
@@ -1042,18 +1043,20 @@ class MemoryStorageService:
                     logger.info(
                         f"[PILOT_RUN_STREAM] Calling run_pilot_extraction with messages count: {len(messages)}"
                     )
-                    await self._run_pilot_extraction(
+                    extracted_result = await self._run_pilot_extraction(
                         memory_config=memory_config,
                         messages=messages,
                         llm_client=llm_client,
                         progress_callback=progress_callback,
                         language=language,
                         model_views=views,
+                        actor_id=actor_id,
+                        actor_kind=actor_kind,
                     )
                     logger.info("[PILOT_RUN_STREAM] pipeline_main completed")
 
-                    # 标记管线完成
-                    await progress_queue.put(("__PIPELINE_COMPLETE__", "", None))
+                    # 标记管线完成并随队传回内存结果
+                    await progress_queue.put(("__PIPELINE_COMPLETE__", "", extracted_result))
                 except Exception as e:
                     # 将异常放入队列
                     await progress_queue.put(("__PIPELINE_ERROR__", str(e), None))
@@ -1062,6 +1065,7 @@ class MemoryStorageService:
             pipeline_task = asyncio.create_task(run_pipeline())
 
             # 步骤 4: 从队列中读取进度事件并发出
+            extracted_result: dict[str, Any] = {}
             while True:
                 try:
                     # 等待进度事件，设置超时以检测客户端断开
@@ -1072,6 +1076,7 @@ class MemoryStorageService:
 
                     # 检查特殊标记
                     if stage == "__PIPELINE_COMPLETE__":
+                        extracted_result = data or {}
                         break
                     elif stage == "__PIPELINE_ERROR__":
                         raise RuntimeError(message)
@@ -1093,25 +1098,13 @@ class MemoryStorageService:
                     # 超时，继续等待（这允许检测客户端断开）
                     continue
 
-            # 等待管线任务完成
             await pipeline_task
 
-            # 步骤 5: 读取提取结果
-            settings = get_settings()
-            result_path = settings.get_memory_output_path("extracted_result.json")
-            if not os.path.isfile(result_path):
-                raise FileNotFoundError(f"试运行完成，但未找到提取结果文件: {result_path}")
-
-            with open(result_path, "r", encoding="utf-8") as rf:
-                extracted_result = json.load(rf)
-
-            # 步骤 6: 组装结果（试运行不做额外覆盖率后处理）
             result_data = {
                 "config_id": cid,
                 "time_log": None,
                 "extracted_result": extracted_result,
             }
-
             yield format_sse_message("result", result_data)
 
             # 步骤 7: 发出完成事件
@@ -1212,50 +1205,16 @@ class MemoryStorageService:
             text = f"[附件 {position}：类型={file_type}，名称={file_name}]"
         return {"type": "text", "text": text}
 
-    @staticmethod
-    def _replace_local_media_url(
-            parts: list[dict[str, Any]],
-            content: bytes,
-            mime_type: str,
-    ) -> None:
-        """将 URL 型多模态 part 中的本地地址替换为 Base64 Data URL。"""
-        data_url: str | None = None
-
-        def get_data_url() -> str:
-            nonlocal data_url
-            if data_url is None:
-                encoded = base64.b64encode(content).decode("ascii")
-                data_url = f"data:{mime_type};base64,{encoded}"
-            return data_url
-
-        for part in parts:
-            if not isinstance(part, dict):
-                continue
-            part_type = part.get("type")
-            if part_type == "image_url" and isinstance(part.get("image_url"), dict):
-                part["image_url"]["url"] = get_data_url()
-            elif part_type == "image" and isinstance(part.get("image"), str):
-                part["image"] = get_data_url()
-            elif part_type == "audio_url" and isinstance(part.get("audio_url"), dict):
-                part["audio_url"]["url"] = get_data_url()
-            elif part_type == "audio" and isinstance(part.get("audio"), str):
-                part["audio"] = get_data_url()
-            elif part_type == "video_url" and isinstance(part.get("video_url"), dict):
-                part["video_url"]["url"] = get_data_url()
-            elif part_type == "video" and isinstance(part.get("video"), str):
-                part["video"] = get_data_url()
-
     async def _process_trial_run_files(
-            cls,
+            self,
             files,
             multimodal_service,
             workspace_id: uuid.UUID,
-            tenant_id: uuid.UUID,
             input_modalities,
             language: str,
     ) -> list[dict[str, Any]]:
         """按请求顺序处理附件，对模型不支持的类型生成可见文本提示。"""
-        normalized_modalities = cls._normalize_modalities(input_modalities)
+        normalized_modalities = self._normalize_modalities(input_modalities)
         required_modalities = {
             FileType.IMAGE: "image",
             FileType.AUDIO: "audio",
@@ -1265,41 +1224,35 @@ class MemoryStorageService:
         for position, file in enumerate(files or [], start=1):
             required = required_modalities.get(file.type)
             if required and required not in normalized_modalities:
-                processed_parts.append(cls._file_marker_part(file, position, language))
-                processed_parts.append(cls._unsupported_file_part(file.type, language))
+                processed_parts.append(self._file_marker_part(file, position, language))
+                processed_parts.append(self._unsupported_file_part(file.type, language))
                 continue
 
-            local_media: tuple[bytes, str] | None = None
-            if file.transfer_method == TransferMethod.LOCAL_FILE:
+            is_uploaded_file = file.transfer_method == TransferMethod.LOCAL_FILE
+            if is_uploaded_file:
                 try:
-                    content, mime_type = await cls._load_trial_run_local_file(
-                        file,
-                        workspace_id,
-                        tenant_id,
-                    )
-                    if file.type in {FileType.IMAGE, FileType.AUDIO, FileType.VIDEO}:
-                        local_media = (content, mime_type)
-                except asyncio.CancelledError:
-                    raise
+                    if file.type in {FileType.IMAGE, FileType.VIDEO}:
+                        file = await multimodal_service.resolve_uploaded_file_url(
+                            file,
+                            workspace_id,
+                            get_permanent_url=self.runtime.file_service.get_permanent_url,
+                        )
+                    else:
+                        file = await multimodal_service.resolve_uploaded_file_url(file, workspace_id)
                 except Exception:
                     logger.error(
-                        "[TRIAL_RUN_CHAT_STREAM] Failed to load local attachment: file_id=%s",
+                        "[TRIAL_RUN_CHAT_STREAM] Failed to resolve attachment URL: file_id=%s",
                         file.upload_file_id,
                         exc_info=True,
                     )
-                    processed_parts.append(cls._file_marker_part(file, position, language))
-                    processed_parts.append(cls._local_file_error_part(language))
+                    processed_parts.append(self._file_marker_part(file, position, language))
+                    processed_parts.append(self._local_file_error_part(language))
                     continue
 
             parts = await multimodal_service.process_files(
-                [file],
-                workspace_id=workspace_id,
-                document_image_recognition=False,
-                include_processing_errors=True,
+                [file], workspace_id=workspace_id, use_resolved_url=is_uploaded_file
             )
-            if local_media:
-                cls._replace_local_media_url(parts, *local_media)
-            processed_parts.append(cls._file_marker_part(file, position, language))
+            processed_parts.append(self._file_marker_part(file, position, language))
             processed_parts.extend(parts)
         return processed_parts
 
@@ -1383,21 +1336,38 @@ class MemoryStorageService:
             file,
             workspace_id: uuid.UUID,
             tenant_id: uuid.UUID,
+            *,
+            actor_id: UUID,
+            actor_kind: str,
     ) -> tuple[bytes, str]:
-        """校验本地附件归属并从配置的存储后端读取原始字节。"""
+        """Check attachment ownership before fetching bytes through file-service."""
         import magic
 
-        metadata = await self.repository.metadata(
-            file.upload_file_id, workspace_id=workspace_id, tenant_id=tenant_id
-        )
-        if metadata is None:
+        try:
+            metadata = await self.runtime.file_service.get_metadata(
+                file.upload_file_id,
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                actor_id=actor_id,
+                actor_kind=actor_kind,
+            )
+        except FileServiceError as exc:
+            if exc.status_code == 404:
+                raise ValueError("local attachment is unavailable in the current workspace") from exc
+            raise
+        if metadata.get("status") != "completed":
             raise ValueError("local attachment is unavailable in the current workspace")
-        file_key = metadata.file_key
-        metadata_content_type = metadata.content_type
-        metadata_file_ext = metadata.file_ext
-        metadata_file_name = metadata.file_name
+        metadata_content_type = metadata.get("content_type")
+        metadata_file_ext = metadata.get("file_ext")
+        metadata_file_name = metadata.get("file_name")
 
-        content = await self.runtime.attachment_storage.backend.download(file_key)
+        content = await self.runtime.file_service.download(
+            file.upload_file_id,
+            workspace_id=workspace_id,
+            tenant_id=tenant_id,
+            actor_id=actor_id,
+            actor_kind=actor_kind,
+        )
         if not content:
             raise ValueError("local attachment is empty")
 
@@ -1420,6 +1390,9 @@ class MemoryStorageService:
             language: str = "zh",
             workspace_id: uuid.UUID | None = None,
             tenant_id: uuid.UUID | None = None,
+            *,
+            actor_id: UUID,
+            actor_kind: str,
     ) -> AsyncGenerator[str, None]:
         """按附件类型分别解析，再由文本模型合并生成流式回答。"""
         from src.services.model_config import ModelConfigService, ModelConfigurationError
@@ -1521,6 +1494,20 @@ class MemoryStorageService:
 
             config_workspace_id = memory_config.workspace_id
             config_tenant_id = memory_config.tenant_id
+            download_attachment = partial(
+                self.runtime.file_service.download,
+                workspace_id=config_workspace_id,
+                tenant_id=config_tenant_id,
+                actor_id=actor_id,
+                actor_kind=actor_kind,
+            )
+            get_attachment_metadata = partial(
+                self.runtime.file_service.get_metadata,
+                workspace_id=config_workspace_id,
+                tenant_id=config_tenant_id,
+                actor_id=actor_id,
+                actor_kind=actor_kind,
+            )
 
             final_model_info = final_runtime
 
@@ -1547,12 +1534,17 @@ class MemoryStorageService:
 
                 model_info = runtime
                 # 附件在进入试运行前已经完成输入校验，加载与格式化异常不在这里转换为 LLM 错误。
-                multimodal_service = MultimodalService(self.repository, model_info, attachment_storage=self.runtime.attachment_storage)
+                multimodal_service = MultimodalService(
+                    model_info,
+                    attachment_storage=self.runtime.attachment_storage,
+                    download_attachment=download_attachment,
+                    get_attachment_metadata=get_attachment_metadata,
+                    get_attachment_url=self.runtime.file_service.get_url,
+                )
                 parts = await self._process_trial_run_files(
                     [ref["file"] for ref in refs],
                     multimodal_service,
                     config_workspace_id,
-                    config_tenant_id,
                     model_info.input_modalities,
                     language,
                 )
@@ -1611,15 +1603,29 @@ class MemoryStorageService:
                 refs = attachment_groups[FileType.DOCUMENT]
                 documents: list[str] = []
                 # 文档字节在短会话关闭后下载和解析，避免长时间占用连接。
-                multimodal_service = MultimodalService(None, final_model_info, attachment_storage=self.runtime.attachment_storage)
+                multimodal_service = MultimodalService(
+                    final_model_info,
+                    attachment_storage=self.runtime.attachment_storage,
+                    download_attachment=download_attachment,
+                    get_attachment_metadata=get_attachment_metadata,
+                    get_attachment_url=self.runtime.file_service.get_url,
+                )
                 for ref in refs:
                     file = ref["file"]
                     if file.transfer_method == TransferMethod.LOCAL_FILE:
-                        await self._load_trial_run_local_file(
-                            file,
-                            config_workspace_id,
-                            config_tenant_id,
-                        )
+                        try:
+                            file = await multimodal_service.resolve_uploaded_file_url(
+                                file, config_workspace_id
+                            )
+                        except Exception:
+                            logger.error(
+                                "[TRIAL_RUN_CHAT_STREAM] Failed to resolve document URL: file_id=%s",
+                                file.upload_file_id,
+                                exc_info=True,
+                            )
+                            error = self._local_file_error_part(language)
+                            documents.append(f"{attachment_label(ref)}\n{error['text']}")
+                            continue
                     text = await multimodal_service.extract_document_text(file)
                     documents.append(f"{attachment_label(ref)}\n{text}")
                 return {"text": "\n\n".join(documents), "tokens": 0}
@@ -1763,8 +1769,9 @@ class MemoryStorageService:
                 "message": "Configuration loading failed" if language == "en" else "配置读取失败",
             })
 
-    async def _pilot_snapshots(self, messages, config, views):
-        from pathlib import Path
+    async def _pilot_snapshots(
+        self, messages, config, views, *, actor_id: UUID, actor_kind: str
+    ):
         from types import SimpleNamespace
         from urllib.parse import unquote, urlparse
 
@@ -1773,7 +1780,27 @@ class MemoryStorageService:
 
         from src.common.prompt.prompt_utils import prompt_env
 
-        async def one(index, message, file):
+        download_attachment = partial(
+            self.runtime.file_service.download,
+            workspace_id=config.workspace_id,
+            tenant_id=config.tenant_id,
+            actor_id=actor_id,
+            actor_kind=actor_kind,
+        )
+        get_attachment_metadata = partial(
+            self.runtime.file_service.get_metadata,
+            workspace_id=config.workspace_id,
+            tenant_id=config.tenant_id,
+            actor_id=actor_id,
+            actor_kind=actor_kind,
+        )
+
+        async def one(index, file_index, message, file):
+            failure = {
+                "message_index": index,
+                "file_index": file_index,
+                "file_type": file.type.value,
+            }
             try:
                 model_id = {
                     FileType.IMAGE: config.vision_model_id,
@@ -1783,17 +1810,34 @@ class MemoryStorageService:
                 }.get(file.type)
                 view = views.get(model_id)
                 if view is None:
-                    return None
+                    return None, {**failure, "code": "ATTACHMENT_MODEL_UNAVAILABLE"}
                 file = file.model_copy(deep=True)
-                media = MultimodalService(self.repository, view, attachment_storage=self.runtime.attachment_storage)
-                if file.transfer_method == TransferMethod.LOCAL_FILE:
+                media = MultimodalService(
+                    view,
+                    attachment_storage=self.runtime.attachment_storage,
+                    download_attachment=download_attachment,
+                    get_attachment_metadata=get_attachment_metadata,
+                    get_attachment_url=self.runtime.file_service.get_url,
+                )
+                is_uploaded = file.transfer_method == TransferMethod.LOCAL_FILE
+                use_video_url = is_uploaded and file.type == FileType.VIDEO
+                processing_file = file
+                if use_video_url:
+                    processing_file = await media.resolve_uploaded_file_url(file, config.workspace_id)
+                    file.url = await media.get_file_url(file)
+                    file.name = processing_file.name
+                elif is_uploaded:
                     await self._load_trial_run_local_file(
-                        file, config.workspace_id, config.tenant_id
+                        file, config.workspace_id, config.tenant_id,
+                        actor_id=actor_id, actor_kind=actor_kind,
                     )
                     file.url = await media.get_file_url(file)
-                parts = await media.process_files([file], workspace_id=config.workspace_id)
+                parts = await media.process_files(
+                    [processing_file], workspace_id=config.workspace_id,
+                    include_processing_errors=False, use_resolved_url=use_video_url,
+                )
                 if not parts:
-                    return None
+                    return None, {**failure, "code": "ATTACHMENT_PROCESSING_FAILED"}
                 prompt = prompt_env.get_template("perceptual_summary_system.jinja2").render(
                     file_type=file.type,
                     language=langid.classify(message.content)[0] if message.content else "zh",
@@ -1863,23 +1907,26 @@ class MemoryStorageService:
                         "modalities": modalities,
                     },
                 )
-                return index, snapshot, file.type.value, file.url
+                return (index, snapshot, file.type.value, file.url), None
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.warning(
                     "Pilot attachment processing failed: message_index=%s", index, exc_info=True
                 )
-                return None
+                return None, {**failure, "code": "ATTACHMENT_PROCESSING_FAILED"}
 
         tasks = [
-            one(index, message, file)
+            one(index, file_index, message, file)
             for index, message in enumerate(messages)
             if message.role == "user"
-            for file in message.files or []
+            for file_index, file in enumerate(message.files or [])
         ]
         results = await asyncio.gather(*tasks)
-        return [result for result in results if result is not None]
+        return (
+            [snapshot for snapshot, _ in results if snapshot is not None],
+            [failure for _, failure in results if failure is not None],
+        )
 
 
 
@@ -2042,14 +2089,16 @@ class MemoryStorageService:
         language: str = "zh",
         *,
         model_views=None,
-    ) -> None:
+        actor_id: UUID,
+        actor_kind: str,
+    ) -> dict[str, Any]:
         """执行试运行模式的知识提取流水线（v0.3.13 QA 消息格式）。
 
         流程：
         1. 文件 URL 解析 + 感知记忆内存快照（persist=False）
         2. 构建 DialogData → 语义剪枝 → 语义分块
         3. 调用 PilotWritePipeline 执行萃取链路
-        4. 将萃取结果写入输出文件，并注入 perceptual 字段 / 移除 disambiguation
+        4. 在内存中直接组装并返回最终结果（含 perceptual 字段），不读写磁盘文件
 
         Args:
             memory_config: 从数据库加载的内存配置对象
@@ -2062,7 +2111,7 @@ class MemoryStorageService:
         from src.common.observability.logging import get_logger
         from src.schemas.message_models import ConversationContext, ConversationMessage, DialogData
         from src.storage_services.extraction_engine.pipeline_help import (
-            _write_extracted_result_summary, export_test_input_doc,
+            build_extracted_result_summary,
         )
 
         timing_logger = get_logger("memory.timing")
@@ -2078,11 +2127,17 @@ class MemoryStorageService:
             step_start = time.time()
             await emit("perceptual_extract", "开始提取感知记忆", None)
 
-            perceptual_snapshots = await self._pilot_snapshots(messages, memory_config, model_views or {})
+            perceptual_snapshots, attachment_errors = await self._pilot_snapshots(
+                messages, memory_config, model_views or {},
+                actor_id=actor_id, actor_kind=actor_kind,
+            )
 
             await emit(
                 "perceptual_result", "感知记忆结果",
-                {"perceptual_nodes": _collect_perceptual_nodes_data(perceptual_snapshots)},
+                {
+                    "perceptual_nodes": _collect_perceptual_nodes_data(perceptual_snapshots),
+                    "attachment_errors": attachment_errors,
+                },
             )
             await emit("perceptual_complete", "感知记忆提取完成", {"count": len(perceptual_snapshots)})
             timing_logger.info("✓ %s: %.2fs", "Perceptual Snapshot Generation", time.time() - step_start)
@@ -2168,25 +2223,17 @@ class MemoryStorageService:
 
             timing_logger.info("✓ %s: %.2fs", "Extraction Pipeline", time.time() - step_start)
 
-            # ── 步骤 4: 输出结果文件 ──────────────────────────────────────────
+            # ── 步骤 4: 内存组装最终结果（不读写磁盘） ─────────────────────────
             await emit("generating_results", "正在生成结果...", None)
 
             graph = pilot_result.graph
-            get_settings().ensure_memory_output_dir()
-            export_test_input_doc(
-                entity_nodes=graph.entity_nodes,
-                statement_entity_edges=graph.stmt_entity_edges,
-                entity_entity_edges=graph.entity_entity_edges,
-            )
-            _save_triplets_from_dialogs(
-                dialog_data_list=pilot_result.dialog_data_list,
-                output_path=get_settings().get_memory_output_path("extracted_triplets.txt"),
-            )
-            _write_extracted_result_summary(
+            extracted_result = build_extracted_result_summary(
                 chunk_nodes=graph.chunk_nodes,
-                pipeline_output_dir=get_settings().get_memory_output_path(),
+                entity_nodes=graph.entity_nodes,
+                dialog_data_list=pilot_result.dialog_data_list,
+                dedup_details=pilot_result.dedup.dedup_details,
+                perceptual_summary=_build_perceptual_summary(perceptual_snapshots),
             )
-            _patch_extracted_result_json(_build_perceptual_summary(perceptual_snapshots))
 
             logger.info("Pilot run completed: stop after layer-1 dedup (no Neo4j write)")
 
@@ -2198,6 +2245,7 @@ class MemoryStorageService:
         timing_logger.info("✓ %s: %.2fs", "TOTAL PILOT RUN TIME", total_time)
         logger.info(f"=== Pilot Run Completed: {utcnow_naive().strftime('%Y-%m-%d %H:%M:%S')} ===")
         logger.info(f"Pilot run complete. Total time: {total_time:.2f}s")
+        return extracted_result
 
     def _convert_emotion_types(self, obj: Any) -> Any:
         """
@@ -2274,7 +2322,7 @@ class MemoryStorageService:
             
             # 如果created_at是字符串格式，尝试格式化
             if isinstance(created_at, str):
-                formatted_created_at = self._format_datetime(created_at)
+                formatted_created_at = self._format_interaction_datetime(created_at)
             emotion_type = record.get('emotion_type')
             emotion_intensity = record.get('emotion_intensity')
             if emotion_type !=None:
@@ -2419,42 +2467,6 @@ async def _noop_progress(stage: str, message: str, data: Optional[dict] = None) 
     """空回调，用于 progress_callback 为 None 时的兜底。"""
 
 
-def _save_triplets_from_dialogs(dialog_data_list: list[DialogData], output_path: str) -> None:
-    """Write triplet/entity text report compatible with pipeline_help parsers."""
-    all_triplets: list = []
-    all_entities: list = []
-
-    for dialog in dialog_data_list:
-        for chunk in getattr(dialog, "chunks", []) or []:
-            for statement in getattr(chunk, "statements", []) or []:
-                triplet_info = getattr(statement, "triplet_extraction_info", None)
-                if not triplet_info:
-                    continue
-                all_triplets.extend(getattr(triplet_info, "triplets", []) or [])
-                all_entities.extend(getattr(triplet_info, "entities", []) or [])
-
-    with open(output_path, "w", encoding="utf-8") as f:
-        f.write(f"=== EXTRACTED TRIPLETS ({len(all_triplets)} total) ===\n\n")
-        for i, triplet in enumerate(all_triplets, 1):
-            f.write(f"Triplet {i}:\n")
-            f.write(f"  Subject: {triplet.subject_name} (ID: {triplet.subject_id})\n")
-            f.write(f"  Predicate: {triplet.predicate}\n")
-            f.write(f"  Object: {triplet.object_name} (ID: {triplet.object_id})\n")
-            value = getattr(triplet, "value", None)
-            if value:
-                f.write(f"  Value: {value}\n")
-            f.write("\n")
-
-        f.write(f"\n=== EXTRACTED ENTITIES ({len(all_entities)} total) ===\n\n")
-        for i, entity in enumerate(all_entities, 1):
-            f.write(f"Entity {i}:\n")
-            f.write(f"  ID: {entity.entity_idx}\n")
-            f.write(f"  Name: {entity.name}\n")
-            f.write(f"  Type: {entity.type}\n")
-            f.write(f"  Description: {entity.description}\n")
-            f.write("\n")
-
-
 def _collect_perceptual_nodes_data(snapshots: list[PerceptualEntry]) -> list[dict]:
     """构造 perceptual_result 事件 data.perceptual_nodes。无快照时返回 []。"""
     result: list[dict] = []
@@ -2483,23 +2495,6 @@ def _build_perceptual_summary(snapshots: list[PerceptualEntry]) -> dict:
         ],
         "samples": _collect_perceptual_nodes_data(snapshots),
     }
-
-
-def _patch_extracted_result_json(perceptual_summary: dict) -> None:
-    """注入 perceptual 字段并移除 disambiguation 字段"""
-    result_path = get_settings().get_memory_output_path("extracted_result.json")
-    if not os.path.isfile(result_path):
-        logger.warning(f"[PILOT_RUN] extracted_result.json 不存在，跳过 patch: {result_path}")
-        return
-    try:
-        with open(result_path, "r", encoding="utf-8") as rf:
-            data = json.load(rf)
-        data["perceptual"] = perceptual_summary
-        data.pop("disambiguation", None)
-        with open(result_path, "w", encoding="utf-8") as wf:
-            json.dump(data, wf, ensure_ascii=False, indent=2)
-    except Exception as e:
-        logger.error(f"[PILOT_RUN] patch extracted_result.json 失败: {e}", exc_info=True)
 
 
 async def _run_pruning(

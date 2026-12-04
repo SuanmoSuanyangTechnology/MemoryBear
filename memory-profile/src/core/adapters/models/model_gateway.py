@@ -61,6 +61,12 @@ from redbear_model import Modality, ModelProfile
 
 from src.core.domain.errors import ModelUnavailableError
 from src.core.domain.models import ReadContext
+from src.core.domain.ports import (
+    EmbeddingClient,
+    ModelGateway,
+    MultimodalFormatter,
+    RerankClient,
+)
 from src.repositories.model_config import ModelConfigRepository
 
 if TYPE_CHECKING:  # pragma: no cover - type-only imports
@@ -124,7 +130,7 @@ _EXTENSION_FAMILIES = {
 # ────────────────────────────────────────────────────────────────
 
 
-class _EmbeddingAdapter:
+class _EmbeddingAdapter(EmbeddingClient):
     """``aembed_query`` over the embedding family of model-service."""
 
     def __init__(
@@ -144,7 +150,7 @@ class _EmbeddingAdapter:
         return vectors[0] if vectors else []
 
 
-class _RerankAdapter:
+class _RerankAdapter(RerankClient):
     """``compress_documents`` over the rerank family of model-service.
 
     Mirrors the host's ``RedBearRerank._compressed``: a new ``Document`` per
@@ -211,7 +217,7 @@ def _document_text(document: Any) -> str:
 # ────────────────────────────────────────────────────────────────
 
 
-class MultimodalFormatterAdapter:
+class MultimodalFormatterAdapter(MultimodalFormatter):
     """Turn remote-URL file inputs into provider-native chat content blocks."""
 
     def __init__(self, model_view: Mapping[str, Any]) -> None:
@@ -728,7 +734,7 @@ def _runtime_model_view(row: Mapping[str, Any], tenant_id: UUID) -> dict[str, An
 # ────────────────────────────────────────────────────────────────
 
 
-class ProfileModelGateway:
+class ProfileModelGateway(ModelGateway):
     """``ModelGateway`` port implementation over :class:`ModelServiceManager`."""
 
     def __init__(

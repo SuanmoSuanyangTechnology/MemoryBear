@@ -31,7 +31,7 @@ Celery 的 prefork/pool 与 asyncio 事件循环天然冲突：worker 进程 for
 | Neo4j | `neo4j.GraphDatabase.driver`（sync） | `src/infrastructure/neo4j.py` |
 
 所有客户端都是线程安全的，因此 `--pool=threads` 与 `--pool=prefork` 都可以直接使用；
-本服务统一用 `--pool=threads` 启动（镜像 CMD 与 `deploy/k8s/worker.yaml` 一致）。
+默认 Worker 使用 `--pool=threads --concurrency=100`，各队列沿用已有的进程池配置。
 `scripts/check_sync_only.py` 会在 CI 中拦截 async 驱动和跨服务 import。
 
 ## 目录结构
@@ -80,7 +80,7 @@ uv sync
 cp .env.example .env        # 或直接复用仓库根目录 .env 中的共享基础设施配置
 ```
 
-启动 worker（线程池）：
+启动默认工作队列 worker（线程池）：
 
 ```bash
 uv run celery -A src.entry:celery_app worker \
@@ -89,23 +89,9 @@ uv run celery -A src.entry:celery_app worker \
   --hostname=memory-jobs@%h
 ```
 
-`--concurrency` 就是线程数。任务绝大部分时间在等 LLM / Neo4j / PostgreSQL，同步客户端
-阻塞的只是当前线程，因此一个进程内挂住上百个等待中的任务是正常的。镜像 CMD 与
-`deploy/k8s/worker.yaml` 使用同一组参数（`--pool=threads --concurrency=100`），
-改并发只需改这两处之一或直接在编排层覆盖 `command`。
-
-两点约束：
-
-- **threads 池不支持超时**：Celery 的线程池会丢弃 `time_limit` / `soft_time_limit`，
-  任务的截止时间只能由下游客户端的超时兜住（`MODEL_SERVICE_INVOKE_*_TIMEOUT`、
-  `ELASTICSEARCH_REQUEST_TIMEOUT`、`NEO4J_*_TIMEOUT`、`JOBS_REDIS_*_TIMEOUT`）。
-  `JOBS_TASK_TIME_LIMIT` 仍需保留：Redis broker 下 `visibility_timeout` 由它推导，
-  硬超时失效时这条线决定了消息多久后被重投（`acks_late` 下会重复执行）；RabbitMQ 在
-  连接断开时立即重投，不看这个值。
-- **连接池要能覆盖并发**：所有线程共享一个进程的 `PostgresManager` /
-  `ElasticsearchManager` / Neo4j driver。`--concurrency` 调高时同步调高
-  `JOBS_DATABASE_POOL_SIZE` + `JOBS_DATABASE_MAX_OVERFLOW`、`NEO4J_MAX_POOL_SIZE`，
-  否则线程会在池上排队直到 `JOBS_DATABASE_POOL_TIMEOUT_SECONDS`。
+`--concurrency` 是线程数，镜像默认 100，可按部署资源调整。
+各队列沿用已有的池类型与并发配置。threads 池中的实际等待受下游客户端的
+连接与请求超时控制，Celery 的 `time_limit` / `soft_time_limit` 在 threads 池中不生效。
 
 启动周期性调度（**全局单副本**）：
 
@@ -130,21 +116,31 @@ uv run python -m src.healthcheck
 
 ## 队列
 
-`memory_jobs_tasks` 是本服务唯一的队列：所有任务都路由到这里，只有 memory-jobs
-worker 消费它，因此 API 的 worker 不会收到自己没注册的 task 名。memory-profile
-的投递端也指向这个队列。
+本服务拥有多个队列，按职责分开部署，避免周期扫描或协调单元排在它们服务的任务后面：
+
+| 队列 | 用途 | 建议池 |
+|------|------|--------|
+| `memory_jobs_tasks` | 默认工作队列（生成 / 工作空间派发 / 周期扫描 / GDS 计算 / 场景社区增量计算） | threads |
+| `memory_admission_tasks` | 调度准入：唤醒单元、发布工作单元、收尾 attempt | threads（高并发） |
+| `memory_projection_tasks` | storage-outbox 投影 / 清理 | threads（小并发） |
+| `memory_sweep_tasks` | 周期扫描与派发（兜底写入、GDS scan、场景社区 scan） | threads（小并发） |
+| `metadata_migration_tasks` | 元数据迁移执行 | threads |
+| `prompt_workbench_tasks` | 企业版 prompt-workbench 执行 | threads（独立池） |
 
 任务名、队列名与 `task name -> queue` 表不在这里硬编码，而是来自共享契约
 `task-bridge-sdk[mem-router]` 的 `task_bridge.mem_router`（`TaskName` /
 `QueueName` / `TASK_ROUTES`）：memory-jobs 用它注册任务和渲染 `task_routes`，
 memory-profile 用同一份表投递，改一边不改另一边会在测试里直接失败。
 
+**部署要求**：每个队列都需要自己的 worker，通过 `--queues=<queue>` 指定（同一镜像可
+启动多个 Deployment）。带 `x-max-priority` 的队列必须由消费它的 worker 声明；新增队列
+而没有任何 worker 消费时，被路由到它的消息只会在 broker 里堆积。
+
 下表其余队列名与 `api/app/celery_app.py` 保持一致，仅作为 API 的队列名镜像保留
 （仅在本文记录），本服务不再向它们投递：
 
 | 队列 | 用途 | 建议池 |
 |------|------|--------|
-| `memory_jobs_tasks` | **本服务全部任务**（生成 / 工作空间派发 / 周期扫描） | threads |
 | `memory_tasks` | 常规记忆读写（IO 密集） | threads |
 | `memory_fast_tasks` | 快速写入，独立避免阻塞 | threads |
 | `memory_heavy_tasks` | 生成类（LLM 等待）/ 重任务 | threads（等待）或 prefork（CPU 密集） |
@@ -155,9 +151,17 @@ memory-profile 用同一份表投递，改一边不改另一边会在测试里�
 | `reflection_tasks` | 反思执行 | prefork |
 | `workflow_trigger_tasks` | 工作流触发 | prefork |
 
-同一镜像可启动多个 Deployment，每个只消费一个队列（见 `deploy/k8s/worker.yaml` 的
-`args`）。默认队列由 `JOBS_TASK_DEFAULT_QUEUE` 控制，默认值取自共享契约里的
+同一镜像可启动多个 worker，每个只消费一个队列（通过 `--queues` 指定）。默认队列由
+`JOBS_TASK_DEFAULT_QUEUE` 控制，默认值取自共享契约里的
 `QueueName.MEMORY_JOBS`。
+
+场景社区扫描需要部署消费 `memory_sweep_tasks` 的 worker，例如：
+
+```bash
+uv run celery -A src.entry:celery_app worker \
+  --loglevel=INFO --pool=threads --concurrency=4 \
+  --queues=memory_sweep_tasks --hostname=memory-sweep@%h
+```
 
 ## 任务优先级
 
@@ -299,7 +303,7 @@ PeriodicTask(
 - `JOBS_HEALTHCHECK_TIMEOUT_SECONDS` 只约束探针请求（默认 3s），不影响任务的正常超时与重试。
 - **企业版服务（可选）**：企业版表（本体场景名等）由闭源 `memory-enterprise` 服务持有，
   包含表定义与迁移；本服务只通过 HTTP 读取，不接触企业 schema。
-  `MEMORY_ENTERPRISE_BASE_URL` 指向该服务（例：`http://memory-enterprise:8083`），
+  `MEMORY_ENTERPRISE_BASE_URL` 指向该服务（例：`http://memory-enterprise:8080`），
   `MEMORY_ENTERPRISE_TIMEOUT_SECONDS` 默认 3s。调用携带共享 token
   `MEMORY_INTERNAL_TOKEN`（`X-Internal-Token`），租户通过 `X-Tenant-Id` 传递；
   服务端只返回该租户可见的场景（自有场景 + 系统默认场景）；租户为空的 workspace
@@ -345,3 +349,57 @@ docker build -f memory-jobs/Dockerfile -t harbor.rboa.redbearai.com/rb/memory-jo
 - 两者都通过 `envFrom` 注入共享基础设施配置，探针使用 `python -m src.healthcheck`。
 - `memory_jobs_tasks` 必须以 `x-max-priority=9` 声明。升级前先删掉旧队列、再按
   worker → memory-profile → API 的顺序发布（见「任务优先级」）。
+
+
+## GDS 拓扑分数迁移
+
+`memory_jobs.gds_topology.scan` 默认每 60 分钟运行一次，无过期时间、无参数；
+`memory_jobs.gds_topology.compute` 由扫描立即逐用户派发。扫描使用
+`memory_sweep_tasks`，计算使用 `memory_jobs_tasks`。两者提前确认、零自动重试，
+保留 JSON 结果（默认 3600 秒）。
+保留扫描 3600/3000 秒、计算 600/540 秒的 Celery 超时配置；threads 池中的实际
+等待受下游客户端超时控制。两者消息优先级为原 API 的默认 0，无错峰或延迟。
+原环境变量 `GDS_TOPOLOGY_SCAN_INTERVAL_MINUTES`、`GDS_TOPOLOGY_ACTIVE_HOURS`、
+`GDS_TOPOLOGY_INFLIGHT_TTL_SEC` 继续生效，默认分别为 60、2、86400，最小值均为 1。
+部署已有覆盖值时必须原样传给新 Beat 和 Worker。
+
+扫描按原 PG 条件以 500 个 ID 分页，用 `gds_topology:inflight:{end_user_id}` 去重。
+计算核对 token 后，用结果后端 Redis 上的 `memory_write:{end_user_id}` 公平写锁
+（600 秒租期、30 秒等待、自动续期）保护 Neo4j 建图、算分、清图及 PG Outbox 入队。
+扫描占位、token 读取、公平写锁和最终 Lua 删除共用 runtime 的
+`result_backend_redis`，连接地址取 `resolved_celery_result_backend`。
+显式配置 `CELERY_RESULT_BACKEND` 时，GDS 使用该地址；默认由业务 Redis URL 和
+`REDIS_DB_CELERY_BACKEND`（默认 DB 4）生成。该连接参与依赖探测、连接池快照，
+由 runtime 懒初始化、fork 后重置并关闭。
+
+三条自动提交 Cypher 与 API 原实现逐字一致。GDS 专用 WRITE session 不传 database，
+沿用旧 API 连接账号的默认库；其他任务仍遵守 `NEO4J_DATABASE`。
+两服务必须使用相同的 `NEO4J_URI / NEO4J_USERNAME / NEO4J_PASSWORD`。
+图快照校验通过才为每个节点登记独立 UUID 的 upsert；PG 失败抛
+`OutboxEnqueueError(primary_committed=True)`，携带本批 event_ids 和安全错误原因。
+释放用户写锁后才尽力写 MEMORY_VALUE / VALUE_EVALUATED 展示记录，最后按 token
+原子释放在途键。ES 继续由既有 Outbox 投影异步更新，排序和遗忘逻辑保持原样。
+
+Celery 扫描入口只接受零个业务参数；计算入口为
+`compute(end_user_id, inflight_token=None)`，兼容位置和关键字参数。
+缺少必填参数、多余参数、重复传值在调用 handler 前抛 `TypeError`；显式空用户 ID
+仍抛 `ValueError("end_user_id is required")`。适配层统一补充结果中缺失的 `task_id`，
+扫描及提前跳过的结果也包含本次任务 ID。
+图中空串及纯空格 ID 仍参与算分，清图后、Outbox 入队前通过 Pydantic 字段校验抛出
+`ValidationError`（`node_id`），不会被包装为 `OutboxEnqueueError`；有内容的 ID 保留首尾空格。
+
+### 切换与回退
+
+1. 先部署含新 task-bridge 契约和两个注册项的 Worker，暂不启动新版 Beat；
+   核对结果后端 Redis 地址与 API 锁连接指向同一实例和库，以及 PG、Neo4j 账号默认库
+   和 GDS 权限。覆盖默认及自定义 Redis 库，并实际验证新旧进程的占位去重和用户写锁。
+   核对各队列沿用已有的池类型与并发配置，并验证 Redis、PostgreSQL 和 Neo4j
+   的连接与请求超时配置。
+2. 停止 API Beat 的 `run-gds-topology-score` 投递，随后启动新版 memory-jobs Beat。
+   不停止其他周期条目。API 仍保留两个旧 GDS 任务、路由和配置，以接收旧扫描及其派生计算。
+3. 按 `app.tasks.scan_gds_topology_score`、`app.tasks.do_gds_topology_score` 检查
+   待执行、预取和执行中消息全部收尾；不要清空共享队列或删除用户锁。
+   至少确认一次新扫描到 Neo4j、Outbox、ES 和 PG 展示的完整链路后，才考虑另行清理兼容入口。
+   本次迁移保留旧 API 任务代码；旧入口的删除不包含在本次变更中。其他 API 队列照常服务。
+4. 回退时先确认 API Worker 可以处理两个旧任务名，停止新 GDS Beat 条目，再恢复旧 API 排期；
+   新扫描及其派生计算仍由新 Worker 收尾，然后撤新入口。已写分数及 Outbox 保留。

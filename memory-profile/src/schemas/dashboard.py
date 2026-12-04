@@ -16,6 +16,7 @@ class PageInfo(BaseModel):
 
 class EndUserItem(BaseModel):
     end_user_id: str
+    is_privacy_mode: bool
     end_user: dict[str, Any]
     tags: list[str]
     memory_num: dict[str, int | float]

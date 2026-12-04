@@ -1,6 +1,6 @@
-"""The three memory-write entry points, with the API's behaviour.
+"""The memory-write entry points, with the API's behaviour.
 
-``POST /memory/write`` (the API-key face) and the two application-service
+``POST /memory/write``, the MCP write tool, and the two application-service
 callbacks (``ingest-workflow`` / ``ingest-agent``) used to run inside the
 monolith. This service owns the HTTP side now; the pipelines themselves stay
 with the API's workers, so every entry point reproduces the API's own
@@ -30,9 +30,10 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
+from task_bridge.mem_admission import AdmissionRejected
 
 from src.common.datetime_utils import ensure_dialog_at, parse_iso_to_utc_naive
 from src.common.errors import BizCode, ProfileError
@@ -51,11 +52,15 @@ from src.repositories.memory_messages_write import (
 )
 from src.runtime import ProfileRuntime
 
+if TYPE_CHECKING:
+    from src.services.end_user_merge import IdentityStamp
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_STORAGE_TYPE = "neo4j"
 
-#: The three `memory_messages.source` values this service writes.
+#: The `memory_messages.source` values used for standalone and conversation writes.
+SOURCE_MCP = "mcp"
 SOURCE_AGENT = "agent"
 SOURCE_SERVICE_API = "service_api"
 SOURCE_WORKFLOW = "workflow"
@@ -159,8 +164,12 @@ def _rag_memory_id(end_user_id: str, id_time: str, role: str, content: str) -> s
     )
 
 
+class RagWriteRateLimited(Exception):
+    """MCP reports a refused RAG write as a skipped message."""
+
+
 class MemoryWriteService:
-    """Serve the three write faces on top of the API's own task contract."""
+    """Serve the write faces on top of the API's own task contract."""
 
     def __init__(self, runtime: ProfileRuntime) -> None:
         # Deferred imports keep the port wiring substitutable in tests, the
@@ -254,7 +263,7 @@ class MemoryWriteService:
                     msg=_MSG_RAG_DONE, data=dict(identity_data) if identity_data else {}
                 )
 
-            task_ids = await self._dispatch_api_service(
+            task_ids = await self._dispatch_standalone_graph(
                 messages=messages,
                 end_user_id=effective_end_user_id,
                 config_id=str(config_id) if config_id else "",
@@ -262,6 +271,7 @@ class MemoryWriteService:
                 tenant_id=tenant_id,
                 language=language,
                 storage_type=storage_type,
+                source=SOURCE_SERVICE_API,
             )
         except ValueError as exc:
             # Empty messages / bad role: a caller problem, never 10001, or the
@@ -330,8 +340,6 @@ class MemoryWriteService:
             raw_messages=messages,
             written=written,
             storage_type=storage_type,
-            app_id=None,
-            require_app_gate=False,
             end_user_id=end_user_id,
             config_id=config_id,
             workspace_id=str(workspace_id),
@@ -429,7 +437,46 @@ class MemoryWriteService:
 
     # ── dispatch: API-style immediate fan-out ────────────────────────────
 
-    async def _dispatch_api_service(
+    async def write_mcp(
+        self,
+        *,
+        message: str,
+        end_user_id: str,
+        config_id: str,
+        workspace_id: uuid.UUID,
+        tenant_id: uuid.UUID,
+        language: str,
+    ) -> str:
+        messages = [
+            {"role": "user", "content": message, "dialog_at": datetime.now(UTC).isoformat()}
+        ]
+        storage_type = (
+            await self._configs.workspace_storage_type(workspace_id) or DEFAULT_STORAGE_TYPE
+        )
+        if _is_rag_storage(storage_type):
+            try:
+                ids = await self._dispatch_rag(
+                    messages=messages,
+                    end_user_id=end_user_id,
+                    config_id=config_id,
+                    source=SOURCE_MCP,
+                )
+            except AdmissionRejected as exc:
+                raise RagWriteRateLimited from exc
+        else:
+            ids = await self._dispatch_standalone_graph(
+                messages=messages,
+                end_user_id=end_user_id,
+                config_id=config_id,
+                workspace_id=str(workspace_id),
+                tenant_id=tenant_id,
+                language=language,
+                storage_type=storage_type,
+                source=SOURCE_MCP,
+            )
+        return ids[0] if ids else ""
+
+    async def _dispatch_standalone_graph(
         self,
         *,
         messages: Sequence[Mapping[str, Any]],
@@ -439,6 +486,7 @@ class MemoryWriteService:
         tenant_id: uuid.UUID,
         language: str,
         storage_type: str,
+        source: str,
     ) -> list[str]:
         """Write the batch, then dispatch one graph task per user message.
 
@@ -454,7 +502,7 @@ class MemoryWriteService:
                 conversation_id=None,
                 messages=messages,
                 end_user_id=end_user_id,
-                source=SOURCE_SERVICE_API,
+                source=source,
             )
             await session.commit()
         if not written:
@@ -489,7 +537,7 @@ class MemoryWriteService:
                     conversation_id="",
                     language=language,
                     skip_cursor_advance=True,
-                    source=SOURCE_SERVICE_API,
+                    source=source,
                 )
             )
             # Fast write stays isolated: a failure here never removes the graph
@@ -505,7 +553,7 @@ class MemoryWriteService:
                 workspace_id=workspace_id,
                 conversation_id="",
                 language=language,
-                source=SOURCE_SERVICE_API,
+                source=source,
             )
         return task_ids
 
@@ -883,15 +931,17 @@ class MemoryWriteService:
     ) -> tuple[str, str, bool] | None:
         """Confirm the caller's subject and merge it into an existing one.
 
-        Ordering follows the API: the identity columns are stamped on the
-        current row *before* the merge, so a source that is about to be
-        soft-deleted keeps the feature string that answers "which subject was
-        this moved under". The advisory lock cannot span the merge either way —
-        the merged transaction commits repeatedly and releases it — exactly as
-        the API documents on its own identity lock.
+        The no-merge branch stamps and commits here. The merge branch does NOT:
+        the identity columns are written inside the merge-intent transaction and
+        roll back with it, exactly like the API's ``flush`` before
+        ``_merge_end_users_locked``. Committing the stamp first would leave a
+        source "confirmed" after a failed merge, and the write fast path
+        (same features + confirmed) would then never retry the merge.
         """
 
         clean = identity_features.strip()
+
+        from src.services.end_user_merge import IdentityStamp
 
         async with self._runtime.postgres.session() as session:
             await session.execute(
@@ -904,13 +954,24 @@ class MemoryWriteService:
                 await session.commit()
                 return str(end_user_id), "confirmed", False
 
-            await _stamp_identity(session, end_user_id, clean, "confirmed")
-            await session.commit()
-
-        await self._merge_end_users(source=end_user_id, target=candidate_id)
+        await self._merge_end_users(
+            source=end_user_id,
+            target=candidate_id,
+            identity=IdentityStamp(
+                workspace_id=workspace_id,
+                end_user_id=end_user_id,
+                identity_features=clean,
+            ),
+        )
         return str(candidate_id), "confirmed", True
 
-    async def _merge_end_users(self, *, source: uuid.UUID, target: uuid.UUID) -> None:
+    async def _merge_end_users(
+        self,
+        *,
+        source: uuid.UUID,
+        target: uuid.UUID,
+        identity: IdentityStamp | None = None,
+    ) -> None:
         """Run the ported merge (PG intent, graph, RAG, metadata, reflection)."""
 
         from src.infrastructure.forget_candidates import ForgetCandidateRefresher
@@ -940,7 +1001,10 @@ class MemoryWriteService:
                 model_service=self._runtime.model_service,
                 settings=self._runtime.settings,
             ),
-            scene_names=build_scene_name_resolver(self._runtime.postgres),
+            scene_names=build_scene_name_resolver(
+                self._runtime.postgres, self._runtime.memory_enterprise
+            ),
+            config_resolver=self._resolve_reflection_config,
             refresh_forget_candidates=ForgetCandidateRefresher(
                 postgres=self._runtime.postgres,
                 neo4j=self._runtime.neo4j,
@@ -948,7 +1012,19 @@ class MemoryWriteService:
                 limits=self._runtime.quota.effective_limits,
             ),
         )
-        await service.merge({source}, target)
+        await service.merge({source}, target, identity=identity)
+
+    async def _resolve_reflection_config(self, end_user_id: uuid.UUID):
+        """The merged target's workspace active config (API parity).
+
+        A write-triggered merge must dispatch the same Layer2 reflection as an
+        explicit merge; without this resolver the merge service skips it.
+        """
+
+        target = await self._end_users.write_target(str(end_user_id))
+        if target is None:
+            return None
+        return await self._configs.active_config_id(target["workspace_id"])
 
     # ── shared helpers ───────────────────────────────────────────────────
 
@@ -962,6 +1038,12 @@ class MemoryWriteService:
         id that resolves nowhere is a caller error there (the validation helper
         raises), so it raises here too; an *absent* id is legal for the agent
         callback and stays ``None``.
+
+        ``write_target`` deliberately ignores the workspace boundary (it is the
+        host's own id lookup), so the boundary is applied here on the resolved
+        row — exactly like ``write_api`` and the host's ``write_server_async``.
+        Without it, a callback carrying another workspace's end-user id would
+        write memory into that end user.
         """
 
         end_user_id = str(raw_end_user_id or "")
@@ -974,6 +1056,13 @@ class MemoryWriteService:
         if target is None:
             raise ProfileError(
                 BizCode.USER_NOT_FOUND, _MSG_END_USER_NOT_FOUND, detail="end_user not found"
+            )
+        if str(target["workspace_id"]) != str(workspace_id):
+            raise ProfileError(
+                BizCode.PERMISSION_DENIED,
+                _MSG_WORKSPACE_MISMATCH,
+                detail="workspace mismatch",
+                status_code=403,
             )
         return str(target["id"])
 

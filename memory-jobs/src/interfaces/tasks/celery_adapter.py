@@ -7,12 +7,13 @@ a new job needs no Celery code — add the handler and its registry entry.
 
 The adapter also owns the transport envelope: a handler returns an application
 result object, ``serialization`` renders the wire shape, and the task adds
-``task_id`` (the attempt's identity) before answering.
+``task_id`` when the result does not already provide one.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from inspect import Parameter, signature
 from typing import Any
 
 from celery import shared_task
@@ -54,18 +55,26 @@ def _task_options(spec: JobSpec) -> dict[str, Any]:
 
 
 def _job_runner(registration: JobRegistration) -> Callable[..., dict[str, Any]]:
-    """The generic task body: build the handler, run it, add the envelope."""
+    """Bind the registered payload before building a handler or doing any I/O."""
 
-    def run(self: JobTask, **payload: Any) -> dict[str, Any]:
+    def run(self: JobTask, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        payload = registration.bind_payload(*args, **kwargs)
         handler = registration.build()
-        response = serialize(
-            handler.handle(payload, attempt_token=str(self.request.id or ""))
-        )
+        response = serialize(handler.handle(payload, attempt_token=str(self.request.id or "")))
         # The admission dispatch report names the *work* task it published;
         # keep that id instead of overwriting it with this attempt's own.
         response.setdefault("task_id", self.request.id)
         return response
 
+    # Celery derives its producer-side argument checker from this signature.
+    # Worker calls bind through the same callable before any handler is built.
+    payload_signature = signature(registration.bind_payload)
+    run.__signature__ = payload_signature.replace(
+        parameters=[
+            Parameter("self", Parameter.POSITIONAL_ONLY),
+            *payload_signature.parameters.values(),
+        ]
+    )
     # The wire name is explicit; a readable function name only helps traces.
     run.__name__ = registration.name.replace(".", "_")
     run.__qualname__ = run.__name__
@@ -74,12 +83,13 @@ def _job_runner(registration: JobRegistration) -> Callable[..., dict[str, Any]]:
 
 
 def _register(registration: JobRegistration) -> Any:
-    return shared_task(
-        name=registration.name, **_task_options(registration.spec)
-    )(_job_runner(registration))
+    options = _task_options(registration.spec)
+    if registration.time_limit is not None:
+        options["time_limit"] = registration.time_limit
+    if registration.soft_time_limit is not None:
+        options["soft_time_limit"] = registration.soft_time_limit
+    return shared_task(name=registration.name, **options)(_job_runner(registration))
 
 
 #: Every registered job as a Celery task, keyed by its wire name.
-TASKS: dict[str, Any] = {
-    registration.name: _register(registration) for registration in get_jobs()
-}
+TASKS: dict[str, Any] = {registration.name: _register(registration) for registration in get_jobs()}

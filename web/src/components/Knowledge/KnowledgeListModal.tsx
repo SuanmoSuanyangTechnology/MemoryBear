@@ -7,10 +7,9 @@ import { forwardRef, useImperativeHandle, useState, useCallback, type Key, useEf
 import { Form, Flex, Tree, Spin } from 'antd';
 import { useTranslation } from 'react-i18next';
 
-import type { KnowledgeModalRef, KnowledgeBase } from './types'
-import type { KnowledgeBaseListItem } from '@/views/KnowledgeBase/types'
+import type { KnowledgeModalRef, KnowledgeBase, KnowledgeBaseListItem } from './types'
 import RbModal from '@/components/RbModal'
-import { getKnowledgeBaseList } from '@/api/knowledgeBase'
+import { getKnowledgeBaseSelectionV1 } from '@/api/knowledgeBaseV1'
 import SearchInput from '@/components/SearchInput'
 import Empty from '@/components/Empty'
 
@@ -43,30 +42,8 @@ const KnowledgeListModal = forwardRef<KnowledgeModalRef, KnowledgeModalProps>(({
   const [form] = Form.useForm()
   const keywords = Form.useWatch('keywords', form)
 
-  // Load root list (first page)
-  const loadRootList = useCallback(() => {
-    setLoading(true)
-    getKnowledgeBaseList({
-      keywords,
-      page: 1,
-      pagesize: 50,
-      orderby: 'created_at',
-      desc: true,
-      status: 1
-    })
-      .then(res => {
-        const items = (res as { items: KnowledgeBaseListItem[] }).items || []
-        const newNodes = items.map(item => transformToTreeNode(item))
-        
-        setTreeData(newNodes)
-      })
-      .finally(() => {
-        setLoading(false)
-      })
-  }, [keywords])
-
   // Transform item to tree node
-  const transformToTreeNode = (item: KnowledgeBaseListItem): TreeNode => {
+  const transformToTreeNode = useCallback((item: KnowledgeBaseListItem): TreeNode => {
     const node: TreeNode = {
       key: item.id,
       title: (
@@ -84,7 +61,29 @@ const KnowledgeListModal = forwardRef<KnowledgeModalRef, KnowledgeModalProps>(({
       node.children = item.children.map(child => transformToTreeNode(child))
     }
     return node
-  }
+  }, [t])
+  // Load root list (first page)
+  const loadRootList = useCallback(() => {
+    setLoading(true)
+    getKnowledgeBaseSelectionV1({
+      keywords,
+      page: 1,
+      pagesize: 50,
+      orderby: 'created_at',
+      desc: true,
+      status: 1
+    })
+      .then(res => {
+        const items = res.items || []
+        const newNodes = items.map(item => transformToTreeNode(item))
+        
+        setTreeData(newNodes)
+      })
+      .finally(() => {
+        setLoading(false)
+      })
+  }, [keywords, transformToTreeNode])
+
 
   // Reset selections when keywords change
   useEffect(() => {
@@ -94,7 +93,7 @@ const KnowledgeListModal = forwardRef<KnowledgeModalRef, KnowledgeModalProps>(({
       setExpandedKeys([])
       loadRootList()
     }
-  }, [keywords, visible])
+  }, [keywords, visible, loadRootList])
 
   const handleClose = () => {
     setVisible(false);

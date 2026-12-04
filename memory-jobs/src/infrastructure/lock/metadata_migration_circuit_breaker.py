@@ -8,10 +8,14 @@ from collections.abc import Callable
 from redis import Redis
 from task_bridge.metadata_migration import metadata_migration_circuit_breaker_key
 
+from src.application.ports.shared.lock import (
+    MetadataMigrationCircuitBreaker as MetadataMigrationCircuitBreakerPort,
+)
+
 logger = logging.getLogger(__name__)
 
 
-class MetadataMigrationCircuitBreaker:
+class MetadataMigrationCircuitBreaker(MetadataMigrationCircuitBreakerPort):
     """Pause a workspace after a model-availability failure.
 
     Redis failures degrade open: a breaker outage must not block migration work.

@@ -15,15 +15,17 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 
 import grpc
+from error_core.codes import BizCode
 from fastapi import Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response
 from memorybear.application.v1 import chat_pb2, chat_pb2_grpc
 from memorybear_grpc.client import CLIENT_FRAMES, STREAM_CANCELLED, ChannelPool
 from memorybear_grpc.errors import http_status_for_grpc, parse_error_trailers
 from memorybear_grpc.metadata import traceparent_trace_id
 
 from .circuit import CircuitBreaker
-from .forward import TargetRoute
+from .envelope import fail_envelope
+from .forward import GuardedStreamingResponse, TargetRoute
 from .metrics import (
     gateway_circuit_breaker_state,
     gateway_forward_requests_total,
@@ -153,12 +155,18 @@ class GrpcForwarder:
     async def forward(self, request: Request, route: TargetRoute) -> Response:
         if not route.grpc_method:
             return JSONResponse(
-                status_code=500, content={"detail": "grpc route misconfigured"}
+                status_code=500,
+                content=fail_envelope(
+                    request, BizCode.INTERNAL_ERROR, "grpc route misconfigured"
+                ),
             )
         # The breaker gates new calls only; established streams are unaffected.
         if self._circuit.is_open():
             gateway_circuit_breaker_state.labels(target=route.service).set(1)
-            return JSONResponse(status_code=502, content={"detail": "circuit open"})
+            return JSONResponse(
+                status_code=502,
+                content=fail_envelope(request, BizCode.SERVICE_UNAVAILABLE, "circuit open"),
+            )
         gateway_circuit_breaker_state.labels(target=route.service).set(0)
         body = await request.body()
         target = route.grpc_target or self._default_target
@@ -176,15 +184,16 @@ class GrpcForwarder:
         try:
             first = await call.read()
         except grpc.aio.AioRpcError as exc:
-            return self._pre_stream_failure(route, exc)
+            return self._pre_stream_failure(request, route, exc)
         if first is grpc.aio.EOF:
             call.cancel()
-            return self._transport_failure(route, "connect", 502, "upstream unavailable")
+            return self._transport_failure(request, route, "connect", 502, "upstream unavailable")
         if first.seq != 0:
             call.cancel()
             logger.warning("grpc chat stream started at seq=%s", first.seq)
             return JSONResponse(
-                status_code=502, content={"detail": "upstream protocol error"}
+                status_code=502,
+                content=fail_envelope(request, BizCode.INTERNAL_ERROR, "upstream protocol error"),
             )
         kind = first.WhichOneof("payload")
         if kind == "result":
@@ -201,11 +210,12 @@ class GrpcForwarder:
             call.cancel()
             logger.warning("grpc chat stream started with an unknown frame: %s", kind)
             return JSONResponse(
-                status_code=502, content={"detail": "upstream protocol error"}
+                status_code=502,
+                content=fail_envelope(request, BizCode.INTERNAL_ERROR, "upstream protocol error"),
             )
         CLIENT_FRAMES.labels(route.service, "event").inc()
         self._answered(route, 200)
-        return await self._stream_response(route, call, first.event)
+        return await self._stream_response(request, route, call, first.event)
 
     def _answered(self, route: TargetRoute, status: int) -> None:
         gateway_forward_requests_total.labels(
@@ -214,16 +224,19 @@ class GrpcForwarder:
         self._circuit.record_success()
 
     def _transport_failure(
-        self, route: TargetRoute, error_type: str, status: int, detail: str
+        self, request: Request, route: TargetRoute, error_type: str, status: int, detail: str
     ) -> Response:
         gateway_upstream_errors_total.labels(
             target=route.service, error_type=error_type
         ).inc()
         self._circuit.record_failure()
-        return JSONResponse(status_code=status, content={"detail": detail})
+        return JSONResponse(
+            status_code=status,
+            content=fail_envelope(request, BizCode.SERVICE_UNAVAILABLE, detail),
+        )
 
     def _pre_stream_failure(
-        self, route: TargetRoute, exc: grpc.aio.AioRpcError
+        self, request: Request, route: TargetRoute, exc: grpc.aio.AioRpcError
     ) -> Response:
         trailers = exc.trailing_metadata() or ()
         parsed = parse_error_trailers(trailers)
@@ -246,20 +259,26 @@ class GrpcForwarder:
             self._answered(route, 499)
             return Response(status_code=499)
         if exc.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
-            return self._transport_failure(route, "timeout", 504, "upstream timeout")
+            return self._transport_failure(request, route, "timeout", 504, "upstream timeout")
         if exc.code() == grpc.StatusCode.UNAVAILABLE:
-            return self._transport_failure(route, "connect", 502, "upstream unavailable")
+            return self._transport_failure(request, route, "connect", 502, "upstream unavailable")
         status = http_status_for_grpc(exc.code())
         self._answered(route, status)
         logger.warning("grpc chat call failed before the first frame: %s", exc.code().name)
-        return JSONResponse(status_code=status, content={"detail": "upstream error"})
+        return JSONResponse(
+            status_code=status,
+            content=fail_envelope(request, BizCode.INTERNAL_ERROR, "upstream error"),
+        )
 
     async def _stream_response(
-        self, route: TargetRoute, call, first: chat_pb2.EventFrame
+        self, request: Request, route: TargetRoute, call, first: chat_pb2.EventFrame
     ) -> Response:
-        if not await self._gate.acquire():
+        if not self._gate.acquire():
             call.cancel()
-            return JSONResponse(status_code=503, content={"detail": "too many streams"})
+            return JSONResponse(
+                status_code=503,
+                content=fail_envelope(request, BizCode.SERVICE_UNAVAILABLE, "too many streams"),
+            )
         queue: asyncio.Queue = asyncio.Queue(maxsize=_QUEUE_MAXSIZE)
         pump = asyncio.create_task(self._pump(call, queue, route.service, next_seq=1))
         released = False
@@ -276,7 +295,7 @@ class GrpcForwarder:
                     await pump
                 call.cancel()
             finally:
-                await self._gate.release()
+                self._gate.release()
 
         async def body_iter() -> AsyncIterator[bytes]:
             try:
@@ -317,7 +336,7 @@ class GrpcForwarder:
             finally:
                 await shutdown()
 
-        return StreamingResponse(
+        return GuardedStreamingResponse(
             _SSEStream(body_iter(), shutdown),
             status_code=200,
             media_type="text/event-stream",

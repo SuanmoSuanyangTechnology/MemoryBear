@@ -4,7 +4,7 @@
 Checks executed constructs only (AST; docstrings, comments and dead string literals are ignored):
 
 1. **No host package imports**: ``import app`` / ``from app... import ...`` inside ``src/``
-2. **Raw SQL**: literals passed to ``text()`` / ``sa_text()`` are scanned for
+2. **Raw SQL**: literals passed to sqlalchemy's ``text()`` factory are scanned for
    ``INSERT INTO`` / ``MERGE INTO`` / ``UPDATE`` / ``DELETE FROM``. The target must be in
    ``SERVICE_WRITE_TABLES``; dynamically assembled targets fail closed
 3. **SQLAlchemy Core DML**: ``insert`` / ``update`` / ``delete`` (including
@@ -122,6 +122,7 @@ class _FileIndex:
     def __init__(self, tree: ast.AST):
         self.class_imports: dict[str, str] = {}
         self.sa_ops: dict[str, str] = {}
+        self.sa_text_names: set[str] = set()
         self.sa_modules: set[str] = set()
         self.values: dict[str, ast.expr] = {}
         for node in ast.walk(tree):
@@ -132,6 +133,8 @@ class _FileIndex:
                         self.class_imports[local] = alias.name
                     if "sqlalchemy" in node.module and alias.name in SA_DML_OPS:
                         self.sa_ops[local] = alias.name
+                    if "sqlalchemy" in node.module and alias.name == "text":
+                        self.sa_text_names.add(local)
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     if "sqlalchemy" in alias.name:
@@ -201,10 +204,26 @@ def _literal_sql(expr: ast.expr | None, index: _FileIndex, depth: int = 0) -> st
     return None
 
 
+def _root_name(expr: ast.expr) -> str | None:
+    while isinstance(expr, ast.Attribute):
+        expr = expr.value
+    return expr.id if isinstance(expr, ast.Name) else None
+
+
+def _is_sql_text_call(func: ast.expr, index: _FileIndex) -> bool:
+    """sqlalchemy's text() factory only; same-named methods are unrelated calls."""
+
+    if isinstance(func, ast.Name):
+        return func.id in index.sa_text_names
+    if isinstance(func, ast.Attribute) and func.attr == "text":
+        return _root_name(func.value) in index.sa_modules
+    return False
+
+
 def _raw_sql_hits(tree: ast.AST, index: _FileIndex) -> list[tuple[int, str]]:
     hits: list[tuple[int, str]] = []
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or _func_name(node.func) not in {"text", "sa_text"}:
+        if not isinstance(node, ast.Call) or not _is_sql_text_call(node.func, index):
             continue
         if not node.args:
             continue

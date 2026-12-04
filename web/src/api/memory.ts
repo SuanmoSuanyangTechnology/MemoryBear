@@ -1,5 +1,5 @@
 import { request } from '@/utils/request'
-import type { ActivityQuery, ActivityResponse, ActivityStatisticsResponse, ActivityCompositionResponse } from '@/views/Home/types'
+import type { ActivityStatisticsResponse, ActivityCompositionResponse } from '@/views/Home/types'
 import type { AxiosRequestConfig } from 'axios'
 import type {
   MemoryFormData,

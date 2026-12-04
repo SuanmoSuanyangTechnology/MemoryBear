@@ -15,6 +15,7 @@ import Empty from '@/components/Empty'
 import Tag from '@/components/Tag'
 import { getModelNewList } from '@/api/models'
 import ModelStatusTag from '@/components/ModelSelect/ModelStatusTag';
+import { getModelDisplayName } from '../../utils';
 
 /**
  * Component props
@@ -115,7 +116,7 @@ const ModelImplement: FC<ModelImplementProps> = ({ type, value, onChange }) => {
               <Flex key={index} align="center" justify="space-between" className="rb:bg-gray-100 rb:rounded-lg rb:p-3!">
                 <Flex gap={8} align="center">
                   <div className="rb:font-medium">
-                    {item.model_name}
+                    {getModelDisplayName(filterModel) || item.model_name}
                   </div>
                   <Tag>{String(item.provider).charAt(0).toUpperCase() + String(item.provider).slice(1)}</Tag>
                   {filterModel && <ModelStatusTag model={filterModel as unknown as Model} />}

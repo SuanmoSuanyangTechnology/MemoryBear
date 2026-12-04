@@ -14,8 +14,8 @@ The key names below are a cross-service contract, not an implementation detail:
 * the scan and pre-warm payloads are operational reports nobody parses, but
   ``status`` and the counters have always been there.
 
-The executor adapter appends the attempt's ``task_id`` after serialization, so
-it is not part of any shape below.
+The executor adapter supplies the attempt's ``task_id`` after serialization
+when the result does not already provide one.
 """
 
 from __future__ import annotations
@@ -30,7 +30,9 @@ from src.application.dto import (
     ScanReport,
 )
 from src.application.emotion.dto import EmotionSuggestionsResult
+from src.application.flush_conversation import FlushSweepReport
 from src.application.forgetting.dto import ForgettingResult
+from src.application.gds_topology import GdsTopologyResult, GdsTopologyScanReport
 from src.application.interest.generate import InterestDistributionResult
 from src.application.jobs.health_ping import HealthReport
 from src.application.jobs.interest_prewarm import PrewarmJobResult
@@ -38,8 +40,38 @@ from src.application.ports.admission.admission import DispatchReport, RecoverRep
 from src.application.ports.outbox.outbox import CleanupReport, ProjectionReport
 from src.application.profile_cache.generate import ProfileCacheResult
 from src.application.rag_profile.dto import RAGProfileResult
+from src.application.scene_community.dto import SceneCommunityResult, SceneCommunityScanReport
 from src.application.working_memory.dto import ConversationDetailResult
 from src.extensions import extension_serializers, load_extensions
+
+
+def _gds_topology_scan(report: GdsTopologyScanReport) -> dict[str, Any]:
+    return {
+        "status": "SUCCESS",
+        "dispatched": report.dispatched,
+        "dispatched_user_ids": report.dispatched_user_ids,
+        "skip_inflight": report.skip_inflight,
+    }
+
+
+def _gds_topology(result: GdsTopologyResult) -> dict[str, Any]:
+    return dict(result.values)
+
+
+def _rag_profile(result: RAGProfileResult) -> dict[str, Any]:
+    return {"data": result.data}
+
+
+def _emotion_suggestions(result: EmotionSuggestionsResult) -> dict[str, Any]:
+    return {"data": result.data}
+
+
+def _forgetting(result: ForgettingResult) -> dict[str, Any]:
+    return {"data": result.data}
+
+
+def _conversation_detail(result: ConversationDetailResult) -> dict[str, Any]:
+    return {"data": result.data}
 
 
 def _health(report: HealthReport) -> dict[str, Any]:
@@ -165,11 +197,44 @@ def _outbox_cleanup(report: CleanupReport) -> dict[str, Any]:
     }
 
 
+def _flush_sweep(report: FlushSweepReport) -> dict[str, Any]:
+    return {
+        "status": "SUCCESS",
+        "candidates": report.candidates,
+        "conversations": report.conversations,
+        "dispatched": report.dispatched,
+        "skipped_active": report.skipped_active,
+        "skipped_non_user": report.skipped_non_user,
+        "check_failed": report.check_failed,
+        "abandoned": report.abandoned,
+        "rejected": report.rejected,
+        "failed": report.failed,
+        "elapsed_seconds": round(float(report.elapsed_seconds), 3),
+    }
+
+
+def _scene_community(result: SceneCommunityResult) -> dict[str, Any]:
+    return dict(result.data)
+
+
+def _scene_community_scan(report: SceneCommunityScanReport) -> dict[str, Any]:
+    return {
+        "pages": report.pages,
+        "candidates": report.candidates,
+        "skipped": report.skipped,
+        "dispatched": report.dispatched,
+        "dispatch_failed": report.dispatch_failed,
+        "skipped_due_to_lock": report.skipped_due_to_lock,
+    }
+
+
 _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
-    RAGProfileResult: lambda result: {"data": result.data},
-    EmotionSuggestionsResult: lambda result: {"data": result.data},
-    ForgettingResult: lambda result: {"data": result.data},
-    ConversationDetailResult: lambda result: {"data": result.data},
+    GdsTopologyScanReport: _gds_topology_scan,
+    GdsTopologyResult: _gds_topology,
+    RAGProfileResult: _rag_profile,
+    EmotionSuggestionsResult: _emotion_suggestions,
+    ForgettingResult: _forgetting,
+    ConversationDetailResult: _conversation_detail,
     HealthReport: _health,
     ScanReport: _scan,
     FanOutReport: _fan_out,
@@ -182,6 +247,9 @@ _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
     RecoverReport: _admission_recover,
     ProjectionReport: _outbox_projection,
     CleanupReport: _outbox_cleanup,
+    FlushSweepReport: _flush_sweep,
+    SceneCommunityResult: _scene_community,
+    SceneCommunityScanReport: _scene_community_scan,
     **extension_serializers(load_extensions()),
 }
 

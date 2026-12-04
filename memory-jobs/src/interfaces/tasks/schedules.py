@@ -67,6 +67,14 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
 
     settings = settings or get_settings()
     open_build = (
+        PeriodicTask(
+            key="run-gds-topology-score",
+            task=TaskName.GDS_TOPOLOGY_SCAN.value,
+            schedule=timedelta(minutes=settings.gds_topology_scan_interval_minutes),
+            # Previously enabled unconditionally, with no expires or arguments.
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
         # Nightly sweep for stale insight/summary caches, taken over from the
         # API's ``regenerate-memory-cache`` entry. That entry is still live on
         # this branch, so both scanners fire at the same hour until its removal
@@ -87,6 +95,17 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             priority=TaskPriority.BACKGROUND,
         ),
         PeriodicTask(
+            key="scene-community-scan-pending",
+            task=TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
+            schedule=crontab(
+                hour=settings.scene_community_scan_hour_utc,
+                minute=settings.scene_community_scan_minute_utc,
+            ),
+            enabled=settings.scene_community_scan_enabled,
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        PeriodicTask(
             key="metadata-migration-scan",
             task=TaskName.METADATA_MIGRATION_SCAN.value,
             schedule=timedelta(minutes=settings.metadata_migration_interval_minutes),
@@ -104,6 +123,21 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             expires=settings.admission_recover_interval_seconds * 2,
             # The dispatch units must not queue behind the work they wake.
             queue=QueueName.MEMORY_ADMISSION.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        # Fallback write sweep, taken over from the API's ``flush-conversation``
+        # beat entry. It only enumerates conversations whose write cursor is
+        # behind and admits their graph writes through the dispatch admission;
+        # the admitted units keep running on the API's worker, so this entry
+        # gets its own light queue instead of the LLM-bound work queue.
+        PeriodicTask(
+            key="flush-conversation",
+            task=TaskName.FLUSH_CONVERSATION.value,
+            schedule=settings.flush_conversation_interval_seconds,
+            enabled=settings.flush_conversation_enabled,
+            # The next run re-enumerates everything; a backlog entry is stale.
+            expires=settings.flush_conversation_expires_seconds,
+            queue=QueueName.MEMORY_SWEEP.value,
             priority=TaskPriority.BACKGROUND,
         ),
         # Storage-outbox projection, taken over from the API's
@@ -146,8 +180,4 @@ def build_beat_schedule(settings: JobsSettings | None = None) -> dict[str, dict[
     """Render the enabled declarations into ``celery_app.conf.beat_schedule``."""
 
     settings = settings or get_settings()
-    return {
-        entry.key: entry.celery_entry()
-        for entry in periodic_tasks(settings)
-        if entry.enabled
-    }
+    return {entry.key: entry.celery_entry() for entry in periodic_tasks(settings) if entry.enabled}

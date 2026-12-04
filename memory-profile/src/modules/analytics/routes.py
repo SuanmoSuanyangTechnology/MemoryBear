@@ -7,6 +7,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body, Depends, Query, Request
 
 from src.common.external_api import external_api
+from src.common.memory_privacy import check_memory_privacy
 from src.common.responses import ApiResponse
 from src.i18n import get_request_language
 from src.middleware.auth import MemoryPrincipal
@@ -40,6 +41,7 @@ def _handler(request: Request) -> AnalyticsHandler:
 
 @router.get("/memory_insight", response_model=ApiResponse[MemoryInsightData])
 @external_api
+@check_memory_privacy
 async def memory_insight(
         request: Request,
         context: Context,
@@ -52,6 +54,7 @@ async def memory_insight(
 
 @router.get("/user_summary", response_model=ApiResponse[UserSummaryData])
 @external_api
+@check_memory_privacy
 async def user_summary(
         request: Request,
         context: Context,
@@ -62,6 +65,7 @@ async def user_summary(
 
 @router.get("/node_statistics", response_model=ApiResponse[list[MemoryTypeStatistic]])
 @external_api
+@check_memory_privacy
 async def node_statistics(
         request: Request,
         context: Context,
@@ -82,6 +86,7 @@ async def workspace_statistics(
 
 @router.get("/graph_data", response_model=ApiResponse[GraphDataResponse])
 @external_api
+@check_memory_privacy(resolve_merged=True)
 async def graph_data(
         request: Request,
         context: Context,
@@ -134,6 +139,7 @@ async def scene_community_graph(
 
 
 @router.get("/user_profile", response_model=ObjectApiResponse)
+@check_memory_privacy(resolve_merged=True)
 async def user_profile(
         request: Request,
         context: Context,
@@ -148,6 +154,7 @@ async def user_profile(
 
 @router.get("/interest_distribution", response_model=ApiResponse[list[InterestItem]])
 @external_api
+@check_memory_privacy
 async def interest_distribution(
         request: Request,
         context: Context,

@@ -204,7 +204,11 @@ class OutboxRepository:
         不能吃掉之后可能重建该节点的状态事件，只收敛 delete 行。
         """
 
-        if claim.queue_tip <= 0:
+        # 领取时已保证同节点没有更早的可见 pending 行；queue_tip 等于自身
+        # sequence 说明领取瞬间没有其他排队行。此时下面的 UPDATE 只会匹配
+        # 已经变成 processing 的这一行本身（不满足 status='pending'），必然
+        # 0 行，直接跳过这次往返。
+        if claim.queue_tip <= claim.sequence:
             return 0
         scope = [
             events.c.label == claim.label,

@@ -88,7 +88,7 @@ RUN --mount=type=cache,id=mem_uv,target=/root/.cache/uv,sharing=locked \
         sed -i 's|pypi.tuna.tsinghua.edu.cn|pypi.org|g' uv.lock; \
     fi; \
     uv lock && \
-    uv sync --locked --no-dev
+    uv sync --locked --no-dev --no-editable
 
 ENV PATH=/code/.venv/bin:$PATH
 

@@ -15,7 +15,7 @@ import { getModelNewList } from '@/api/models'
 import PageEmpty from '@/components/Empty/PageEmpty';
 import { formatDateTime } from '@/utils/format';
 import Tag from '@/components/Tag'
-import { formatModelType } from './utils'
+import { formatModelType, getModelDisplayName } from './utils'
 
 /**
  * Group model list component
@@ -68,10 +68,10 @@ const Group = forwardRef <BaseRef,{ query: any; handleEdit: (data: ModelListItem
               <RbCard
                 key={item.id}
                 avatarUrl={item.logo}
-                avatarText={item.name[0]}
+                avatarText={getModelDisplayName(item)[0]}
                 title={<Flex vertical gap={6}>
-                  <Tooltip title={item.name}>
-                    <div className="rb:wrap-break-word rb:line-clamp-1">{item.name}</div>
+                  <Tooltip title={getModelDisplayName(item)}>
+                    <div className="rb:wrap-break-word rb:line-clamp-1">{getModelDisplayName(item)}</div>
                   </Tooltip>
                   <Space>
                     <Tag color={item.is_available ? 'success' : 'error'}>{item.is_available ? t(`common.statusEnabled`) : t(`common.statusDisabled`)}</Tag>

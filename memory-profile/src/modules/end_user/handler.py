@@ -1,4 +1,4 @@
-"""Transport handlers for the two end-user callbacks.
+"""Transport handlers for end-user callbacks and privacy mode.
 
 Responsibilities only: resolve the caller's workspace, map the validated body
 onto the use cases, and keep the host's envelope and business codes. All data
@@ -9,16 +9,23 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from uuid import UUID
 
 from src.common.errors import BizCode
 from src.common.responses import ApiResponse, failure, success
-from src.middleware.auth import MemoryPrincipal
-from src.modules.end_user.schemas import DomainInfoBody, InfoUpdateBody
+from src.middleware.auth import SOURCE_EXTERNAL, MemoryPrincipal
+from src.modules.end_user.schemas import DomainInfoBody, InfoUpdateBody, PrivacyModeData
 from src.repositories.end_user_info import EndUserInfoReadRepository
 from src.repositories.end_user_info_mutation import EndUserInfoMutationRepository
+from src.repositories.end_user_privacy import EndUserPrivacyRepository
+from src.repositories.end_user_privacy_read import EndUserPrivacyReadRepository
 from src.repositories.outbox import OutboxRepository
 from src.runtime import ProfileRuntime
-from src.services.end_user_domain import project_domains, resolve_scene_names
+from src.services.end_user_domain import (
+    project_domains,
+    resolve_field_labels,
+    resolve_scene_names,
+)
 from src.services.end_user_info import (
     EndUserInfoInvalidIdError,
     EndUserInfoNotFoundError,
@@ -29,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 
 class EndUserHandler:
-    """Serve the application-service end-user callbacks for one request."""
+    """Handle end-user requests."""
 
     def __init__(self, runtime: ProfileRuntime) -> None:
         self.runtime = runtime
@@ -111,6 +118,43 @@ class EndUserHandler:
             )
         return success(data=data, msg="更新成功")
 
+    async def set_privacy_mode(
+        self, context: MemoryPrincipal, end_user_id: UUID, is_privacy_mode: bool
+    ) -> ApiResponse[PrivacyModeData]:
+        if context.source != SOURCE_EXTERNAL or context.actor_kind != "apikey":
+            return failure(BizCode.FORBIDDEN, "该接口仅支持 API Key 调用")
+
+        stored_mode = await EndUserPrivacyRepository(self.runtime.postgres).set_privacy_mode(
+            tenant_id=context.tenant_id,
+            workspace_id=context.workspace_id,
+            end_user_id=end_user_id,
+            is_privacy_mode=is_privacy_mode,
+        )
+        if stored_mode is None:
+            return failure(BizCode.USER_NOT_FOUND, "终端用户不存在或不可访问")
+
+        return ApiResponse[PrivacyModeData](
+            data=PrivacyModeData(is_privacy_mode=stored_mode)
+        )
+
+    async def get_privacy_mode(
+        self, context: MemoryPrincipal, end_user_id: UUID
+    ) -> ApiResponse[PrivacyModeData]:
+        if context.source != SOURCE_EXTERNAL or context.actor_kind != "apikey":
+            return failure(BizCode.FORBIDDEN, "该接口仅支持 API Key 调用")
+
+        stored_mode = await EndUserPrivacyReadRepository(self.runtime.postgres).get_privacy_mode(
+            tenant_id=context.tenant_id,
+            workspace_id=context.workspace_id,
+            end_user_id=end_user_id,
+        )
+        if stored_mode is None:
+            return failure(BizCode.USER_NOT_FOUND, "终端用户不存在或不可访问")
+
+        return ApiResponse[PrivacyModeData](
+            data=PrivacyModeData(is_privacy_mode=stored_mode)
+        )
+
     # ── wiring ───────────────────────────────────────────────────
 
     async def _resolve(
@@ -118,10 +162,8 @@ class EndUserHandler:
     ) -> tuple[Any, Any] | None:
         """``(merged target id, workspace id)`` or ``None`` outside this workspace."""
 
-        import uuid
-
         try:
-            parsed = uuid.UUID(str(end_user_id))
+            parsed = UUID(str(end_user_id))
         except (ValueError, AttributeError, TypeError):
             return None
         resolved = await self._reads.get_active_or_merged_end_user(parsed)
@@ -137,7 +179,6 @@ class EndUserHandler:
         enterprise = self.runtime.memory_enterprise
         if not getattr(enterprise, "enabled", False):
             return None
-        from uuid import UUID
 
         async def _lookup(_workspace_id: UUID, scene_ids: list[str]) -> dict[str, str]:
             tenant_id = await self._tenant_id(workspace_id)

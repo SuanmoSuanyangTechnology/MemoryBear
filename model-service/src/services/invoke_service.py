@@ -47,7 +47,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from error_core.supplier import ChannelFailure, ProviderFailure
-from langchain_core.messages import AIMessageChunk, BaseMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from redbear_model import (
     AudioTaskStatus,
     AudioTranscriptionRequest,
@@ -773,6 +773,10 @@ async def _invoke_llm(
     """
     runtime = RedBearLLM(_with_llm_params(resolved, params), client_pool=client_pool)
     message = await _bound_runtime(runtime, params).ainvoke(messages)
+    if isinstance(message, str):
+        # BaseLLM 语义（如 provider=ollama 的 OllamaLLM）非流式返回裸文本，
+        # 归一为文本消息后走同一 dump 口径；否则 message.content 触发 AttributeError
+        message = AIMessage(content=message)
     return {
         "content": message.content,
         "tool_calls": _tool_calls_dump(message),

@@ -128,10 +128,17 @@ async def _stream_remote_file(
         async for chunk in stream:
             yield chunk
 
+    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"}
+    # Declare the object length so CL-sensitive consumers (model media fetch,
+    # downloaders) can use the URL. Legacy rows may store 0: keep chunked
+    # then, a wrong length would truncate the download.
+    if file_metadata.file_size:
+        headers["Content-Length"] = str(file_metadata.file_size)
+
     return StreamingResponse(
         _body(),
         media_type=content_type,
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"},
+        headers=headers,
     )
 
 
@@ -376,7 +383,9 @@ async def get_file_url(
                 msg="Permanent file URL generated successfully",
             )
 
-        if isinstance(storage, LocalStorage):
+        # MinIO is intranet-only plain HTTP: hand out a gateway URL the
+        # backend streams instead of an unreachable presigned direct link.
+        if isinstance(storage, (LocalStorage, MinIOStorage)):
             url = generate_signed_url(str(file_id), expires)
         else:
             url = await storage_service.get_file_url(
@@ -413,7 +422,9 @@ async def get_permanent_file_url(
     storage = storage_service.storage
 
     try:
-        if isinstance(storage, LocalStorage):
+        # Same as /url: MinIO permanent URLs are intranet-only, so use the
+        # gateway permanent route that streams the object through the backend.
+        if isinstance(storage, (LocalStorage, MinIOStorage)):
             url = _permanent_local_url(file_id)
         else:
             url = await storage.get_permanent_url(file_key)

@@ -37,24 +37,18 @@ from .model_profile_view import normalize_type, write_columns
 logger = logging.getLogger(__name__)
 
 
-def _upstream_type_resolver(upstream_model_id: Any) -> Callable[[str], str]:
+def _upstream_type_resolver() -> Callable[[str], str]:
     """上游 ``billing_type`` → 宿主类型归一（交扩展回调，见 enterprise_loader 协议）。
 
-    缺省与存量 ``chat``（含大小写）归 llm；未知类型拒绝导入（值错误 + 引导文案），
-    不做静默降级。
+    仅 embedding / rerank 按实际类型落库；其余取值（含缺省、存量 chat、usage/omni/
+    per_call 等）一律归 llm，平台控制台可事后手工修正类型。
     """
 
     def resolve(value: str) -> str:
         candidate = str(value or "").strip().lower()
-        if not candidate:
-            return ModelType.LLM.value
-        try:
-            return ModelType(candidate).value
-        except ValueError as exc:
-            raise ValueError(
-                f"上游模型类型不受支持: model={upstream_model_id} billing_type={candidate!r}，"
-                f"仅支持 {', '.join(item.value for item in ModelType)}（chat 归 llm）"
-            ) from exc
+        if candidate in (ModelType.EMBEDDING.value, ModelType.RERANK.value):
+            return candidate
+        return ModelType.LLM.value
 
     return resolve
 
@@ -305,7 +299,7 @@ class PlatformModelService:
             row = semantics.build_model_row(
                 detail,
                 tenant_id=tenant_id,
-                normalize_type=_upstream_type_resolver(detail.get("id")),
+                normalize_type=_upstream_type_resolver(),
             )
         except ValueError as exc:
             raise BusinessException(str(exc), BizCode.INVALID_PARAMETER) from exc

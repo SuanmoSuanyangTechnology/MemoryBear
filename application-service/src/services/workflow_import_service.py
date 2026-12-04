@@ -86,6 +86,7 @@ class WorkflowImportService:
             name: str,
             description: str | None,
             redis_client: Any,
+            tenant_id: uuid.UUID | None = None,
     ) -> App:
         config = get_import_config(redis_client, temp_id)
         if config is None:
@@ -109,7 +110,11 @@ class WorkflowImportService:
                     features=config.get("features", {}),
                     workflow_type=config.get("workflow_type", "workflow")
                 )
-            )
+            ),
+            # Without the importer's tenant the model-reference gate queries without
+            # a tenant filter and accepts another tenant's private model, storing a
+            # reference this tenant cannot use.
+            tenant_id=tenant_id,
         )
 
         return app

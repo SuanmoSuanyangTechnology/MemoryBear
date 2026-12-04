@@ -15,7 +15,7 @@ import RbCard from '@/components/RbCard'
 import { getModelPlaza, addModelPlaza } from '@/api/models'
 import PageEmpty from '@/components/Empty/PageEmpty';
 import Tag from '@/components/Tag';
-import { getLogoUrl, formatModelType } from './utils'
+import { getLogoUrl, formatModelType, getModelDisplayName } from './utils'
 
 /**
  * Model square component
@@ -43,7 +43,7 @@ const ModelSquare = forwardRef <BaseRef, { query: any; }>(({ query }, ref) => {
   const handleAdd = (item: ModelPlazaItem) => {
     addModelPlaza(item.id)
       .then(() => {
-        message.success(`${item.name}${t('modelNew.addSuccess')}`)
+        message.success(`${getModelDisplayName(item)}${t('modelNew.addSuccess')}`)
         getList()
       })
   }
@@ -78,12 +78,12 @@ const ModelSquare = forwardRef <BaseRef, { query: any; }>(({ query }, ref) => {
                   <RbCard
                     key={item.id}
                     avatarUrl={getLogoUrl(item.logo)}
-                    avatarText={item.name[0]}
+                    avatarText={getModelDisplayName(item)[0]}
                     title={
                       <Flex justify="space-between" gap={16}>
                         <Flex vertical gap={6}>
-                          <Tooltip title={item.name}>
-                            <div className="rb:wrap-break-word rb:line-clamp-1">{item.name}</div>
+                          <Tooltip title={getModelDisplayName(item)}>
+                            <div className="rb:wrap-break-word rb:line-clamp-1">{getModelDisplayName(item)}</div>
                           </Tooltip>
                           <Space size={8} className="rb:mt-1!">
                             <Tag>{formatModelType(item.type)}</Tag>

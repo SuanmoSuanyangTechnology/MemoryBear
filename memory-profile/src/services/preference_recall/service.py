@@ -535,17 +535,32 @@ class PreferenceRecallService:
         config_id = await self.configs.active_config_id(principal.workspace_id)
         if config_id is None:
             raise RuntimeError("workspace has no active memory configuration")
+        return str(end_user_id), await self.authorized_config(principal, config_id)
+
+    async def authorized_config(
+        self, principal: MemoryPrincipal, config_id: uuid.UUID
+    ) -> ReadConfig:
         config = await self.configs.load_config(config_id)
         if config is None:
             raise RuntimeError("workspace memory configuration not found")
         if config.workspace_id != principal.workspace_id or config.tenant_id != principal.tenant_id:
             raise ProfileError(BizCode.PERMISSION_DENIED, "无权访问该偏好资源")
-        return str(end_user_id), config
+        return config
 
     async def recall(
         self, principal: MemoryPrincipal, other_id: str, request: PreferenceRecallRequest
     ) -> PreferenceRecallResult:
         end_user_id, config = await self._resolve(principal, other_id)
+        return await self.recall_resolved(end_user_id, config, request)
+
+    async def recall_resolved(
+        self, end_user_id: str, config: ReadConfig, request: PreferenceRecallRequest
+    ) -> PreferenceRecallResult:
+        """Recall preferences for a user resolved in the authorized workspace.
+
+        Callers must obtain config through authorized_config and resolve
+        end_user_id within that same workspace.
+        """
         if config.llm_model_id is None:
             raise RuntimeError("workspace LLM configuration not found")
         model = await self.runtime.model_service.chat_model(config.llm_model_id, config.tenant_id)
@@ -555,7 +570,7 @@ class PreferenceRecallService:
             limits=PreferenceRecallLimits.from_settings(self.runtime.settings),
         )
         preferences = await service.recall(
-            workspace_id=principal.workspace_id, end_user_id=end_user_id, request=request
+            workspace_id=config.workspace_id, end_user_id=end_user_id, request=request
         )
         return PreferenceRecallResult(preferences=preferences, count=len(preferences))
 

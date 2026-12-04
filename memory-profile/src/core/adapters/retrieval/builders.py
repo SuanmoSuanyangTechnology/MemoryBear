@@ -9,6 +9,7 @@ host applies (``min(score * 1.1, 1)``).
 
 from __future__ import annotations
 
+from src.common.datetime_utils import normalize_to_iso_z
 from src.core.adapters.retrieval.metadata import (
     drop_deleted_scene_entries,
     normalize_new_metadata,
@@ -38,6 +39,11 @@ class BaseBuilder:
     def id(self) -> str:
         return self.record.get("id")
 
+    @property
+    def created_at(self) -> str:
+        """The node creation time as an ISO-8601 UTC string ("" when absent)."""
+        return normalize_to_iso_z(self.record.get("created_at"))
+
 
 class ChunkBuilder(BaseBuilder):
     @property
@@ -45,6 +51,7 @@ class ChunkBuilder(BaseBuilder):
         return {
             "id": self.record.get("id"),
             "content": self.record.get("content"),
+            "created_at": self.created_at,
             "kw_score": self.record.get("kw_score", 0.0),
             "emb_score": self.record.get("embedding_score", 0.0),
         }
@@ -52,9 +59,12 @@ class ChunkBuilder(BaseBuilder):
     @property
     def content(self) -> str:
         parts = ["<chunk>\n"]
-        value = self.record.get("content", "")
-        if value:
-            parts.append(f"<content>{value}</content>\n")
+        for tag, value in (
+            ("created_at", self.created_at),
+            ("content", self.record.get("content", "")),
+        ):
+            if value:
+                parts.append(f"<{tag}>{value}</{tag}>\n")
         parts.append("</chunk>\n")
         return "".join(parts)
 
@@ -65,6 +75,7 @@ class StatementBuilder(BaseBuilder):
         return {
             "id": self.record.get("id"),
             "content": self.record.get("statement"),
+            "created_at": self.created_at,
             "kw_score": self.record.get("kw_score", 0.0),
             "emb_score": self.record.get("embedding_score", 0.0),
             "chunk_id": self.record.get("chunk_id", ""),
@@ -73,9 +84,12 @@ class StatementBuilder(BaseBuilder):
     @property
     def content(self) -> str:
         parts = ["<statement>\n"]
-        value = self.record.get("statement", "")
-        if value:
-            parts.append(f"<content>{value}</content>\n")
+        for tag, value in (
+            ("created_at", self.created_at),
+            ("content", self.record.get("statement", "")),
+        ):
+            if value:
+                parts.append(f"<{tag}>{value}</{tag}>\n")
         parts.append("</statement>\n")
         return "".join(parts)
 
@@ -93,6 +107,7 @@ class EntityBuilder(BaseBuilder):
             "description": self.record.get("description"),
             "description_summary": self.record.get("description_summary"),
             "event_timeline": self.record.get("event_timeline"),
+            "created_at": self.created_at,
             "kw_score": self.record.get("kw_score", 0.0),
             "emb_score": self.record.get("embedding_score", 0.0),
         }
@@ -109,6 +124,7 @@ class EntityBuilder(BaseBuilder):
                 + (self.record.get("description_summary", "") or ""),
             ),
             ("event_timeline", self.record.get("event_timeline") or ""),
+            ("created_at", self.created_at),
         ]
         for tag, value in fields:
             if value:
@@ -123,6 +139,7 @@ class SummaryBuilder(BaseBuilder):
         return {
             "id": self.record.get("id"),
             "content": self.record.get("content"),
+            "created_at": self.created_at,
             "kw_score": self.record.get("kw_score", 0.0),
             "emb_score": self.record.get("embedding_score", 0.0),
             "chunk_ids": self.record.get("chunk_ids", []),
@@ -131,9 +148,12 @@ class SummaryBuilder(BaseBuilder):
     @property
     def content(self) -> str:
         parts = ["<summary>\n"]
-        value = self.record.get("content", "")
-        if value:
-            parts.append(f"<content>{value}</content>\n")
+        for tag, value in (
+            ("created_at", self.created_at),
+            ("content", self.record.get("content", "")),
+        ):
+            if value:
+                parts.append(f"<{tag}>{value}</{tag}>\n")
         parts.append("</summary>\n")
         return "".join(parts)
 
@@ -150,7 +170,7 @@ class PerceptualBuilder(BaseBuilder):
             "topic": self.record.get("topic", ""),
             "domain": self.record.get("domain", ""),
             "keywords": self.record.get("keywords", []),
-            "created_at": str(self.record.get("created_at", "")),
+            "created_at": self.created_at,
             "file_type": self.record.get("file_type", ""),
             "kw_score": self.record.get("kw_score", 0.0),
             "emb_score": self.record.get("embedding_score", 0.0),
@@ -167,6 +187,7 @@ class PerceptualBuilder(BaseBuilder):
             ("domain", self.record.get("domain", "")),
             ("keywords", self.record.get("keywords", [])),
             ("file-type", self.record.get("file_type", "")),
+            ("created_at", self.created_at),
         ]
         for tag, value in fields:
             if value:
@@ -205,6 +226,7 @@ class DialogueBuilder(BaseBuilder):
         return {
             "id": self.record.get("id"),
             "content": self.record.get("content"),
+            "created_at": self.created_at,
             "kw_score": self.record.get("kw_score", 0.0),
             "emb_score": self.record.get("embedding_score", 0.0),
         }
@@ -212,9 +234,12 @@ class DialogueBuilder(BaseBuilder):
     @property
     def content(self) -> str:
         parts = ["<dialogue>\n"]
-        value = self.record.get("content", "")
-        if value:
-            parts.append(f"<content>{value}</content>\n")
+        for tag, value in (
+            ("created_at", self.created_at),
+            ("content", self.record.get("content", "")),
+        ):
+            if value:
+                parts.append(f"<{tag}>{value}</{tag}>\n")
         parts.append("</dialogue>\n")
         return "".join(parts)
 

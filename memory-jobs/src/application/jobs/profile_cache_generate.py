@@ -20,7 +20,7 @@ from src.application.jobs.payload import (
     text,
     workspace_id_from,
 )
-from src.application.ports.jobs import JobSpec, ResourceClass
+from src.application.ports.jobs import JobHandler, JobSpec, ResourceClass
 from src.application.profile_cache.generate import (
     GenerateProfileCacheCommand,
     GenerateProfileCacheUseCase,
@@ -30,7 +30,7 @@ from src.application.profile_cache.generate import (
 logger = logging.getLogger(__name__)
 
 
-class GenerateProfileCacheJob:
+class GenerateProfileCacheJob(JobHandler):
     """Generate and persist one user's insight and/or summary cache."""
 
     spec = JobSpec(resource_class=ResourceClass.LLM_BOUND)

@@ -59,7 +59,7 @@ from ..repositories.workflow_repository import WorkflowConfigRepository
 from ..schemas import app_schema, workflow_schema
 from ..utils.app_config_utils import model_parameters_to_dict
 from ..utils.datetime_utils import utcnow_naive
-from ..utils.model_config_refs import config_ref_ids
+from ..utils.model_config_refs import config_ref_ids, invalid_config_refs
 from ..utils.workflow_template_loader import load_workflow_template
 from ..utils.workflow_validator import WorkflowValidator
 from .agent_config_converter import AgentConfigConverter
@@ -69,7 +69,12 @@ from .agent_config_references import (
 )
 from .asset_release_resolver import AssetReleaseResolver
 from .category_service import CategoryService
-from .model_ref_gate import assert_refs_publishable, raise_model_unavailable, resolve_invoke_ref
+from .model_ref_gate import (
+    assert_refs_publishable,
+    assert_workflow_model_refs,
+    raise_model_unavailable,
+    resolve_invoke_ref,
+)
 from .multi_agent_release_resolver import (
     POLICY_CURRENT,
     POLICY_PINNED,
@@ -467,7 +472,8 @@ class AppService:
             self,
             app_id: uuid.UUID,
             data,
-            now: datetime.datetime
+            now: datetime.datetime,
+            tenant_id: uuid.UUID | None = None,
     ):
         workflow_service = WorkflowService(self.db)
         config_dict = workflow_service._prepare_workflow_config_dict(
@@ -485,6 +491,19 @@ class AppService:
         config_dict["nodes"] = workflow_service.refresh_agent_tool_names(
             app_id, config_dict["nodes"]
         )
+        # Create shares the same draft-structure gate as the editor. Omitting the
+        # configuration still creates an empty app, but an explicit configuration
+        # must never be reduced to an incomplete workflow row.
+        is_valid, errors = WorkflowValidator.validate(config_dict)
+        if not is_valid:
+            raise BusinessException(
+                f"工作流配置无效: {'; '.join(errors)}",
+                BizCode.INVALID_PARAMETER,
+            )
+        # A node's `config` is a free-form dict, so a bad model reference (a display
+        # name, a base-model id, a deleted config id) used to be stored and published
+        # untouched and only failed when the node ran. Reject it at create time.
+        assert_workflow_model_refs(self.db, config_dict["nodes"], tenant_id)
         workflow_cfg = WorkflowConfig(
             id=uuid.uuid4(),
             app_id=app_id,
@@ -495,6 +514,7 @@ class AppService:
             execution_config=config_dict["execution_config"],
             features=config_dict["features"],
             triggers=config_dict["triggers"],
+            workflow_type=config_dict["workflow_type"],
             is_active=True,
             created_at=now,
             updated_at=now
@@ -571,7 +591,9 @@ class AppService:
 
     def _load_ontology_map(
             self,
-            app_ids: list[uuid.UUID]
+            app_ids: list[uuid.UUID],
+            tenant_id: uuid.UUID | None = None,
+            workspace_id: uuid.UUID | None = None,
     ) -> dict[uuid.UUID, dict] | None:
         """Batch-load the effective ontology (ontology sub-object) per app.
 
@@ -596,10 +618,14 @@ class AppService:
                 # serialization queries fail.
                 with self.db.begin_nested():
                     return binder.load_app_ontology_batch(self.db, app_ids)
-            # Remote binder (memory-domain callback): never hold a transaction
-            # across the HTTP call. Callers serialize rows before reaching here.
+            # Remote binder (memory-enterprise): never hold a transaction across
+            # the HTTP call. Callers serialize rows before reaching here. The
+            # bindings are tenant-scoped, so the tenant resolves from the
+            # workspace before the transaction ends.
+            if tenant_id is None and workspace_id is not None:
+                tenant_id = cross_domain_read.get_workspace_tenant_id(self.db, workspace_id)
             self.db.rollback()
-            return binder.load_app_ontology_batch(self.db, app_ids)
+            return binder.load_app_ontology_batch(self.db, app_ids, tenant_id)
         except Exception as e:
             logger.error("应用本体聚合失败", extra={"error": str(e)}, exc_info=True)
             return None
@@ -712,7 +738,8 @@ class AppService:
     def to_schemas_with_ontology(
             self,
             apps: list[App],
-            current_workspace_id: uuid.UUID
+            current_workspace_id: uuid.UUID,
+            tenant_id: uuid.UUID | None = None,
     ) -> list[app_schema.App]:
         """Batch-convert apps to schemas and fill the effective ontology.
 
@@ -727,7 +754,9 @@ class AppService:
             self._convert_to_schema(a, current_workspace_id, None, context)
             for a in apps
         ]
-        ontology_map = self._load_ontology_map(app_ids)
+        ontology_map = self._load_ontology_map(
+            app_ids, tenant_id, current_workspace_id,
+        )
         if ontology_map is not None:
             # A remote binder ends the transaction, which expires the ORM rows;
             # read the pre-captured ids so the fill loop issues no refresh queries.
@@ -740,10 +769,13 @@ class AppService:
     def to_schema_with_ontology(
             self,
             app: App,
-            current_workspace_id: uuid.UUID
+            current_workspace_id: uuid.UUID,
+            tenant_id: uuid.UUID | None = None,
     ) -> app_schema.App:
         """Convert a single app to a schema and fill the effective ontology."""
-        return self.to_schemas_with_ontology([app], current_workspace_id)[0]
+        return self.to_schemas_with_ontology(
+            [app], current_workspace_id, tenant_id,
+        )[0]
 
     def _convert_to_schema(
             self,
@@ -970,7 +1002,9 @@ class AppService:
                     if isinstance(data.workflow_config, dict)
                     else data.workflow_config
                 )
-                self._create_workflow_config(app.id, wf_data, now)
+                self._create_workflow_config(
+                    app.id, wf_data, now, tenant_id=tenant_id
+                )
 
             # Optional ontology binding: the in-process binder writes it in the
             # same transaction as the app and its config; the remote binder can
@@ -1045,10 +1079,10 @@ class AppService:
             tenant_id: uuid.UUID | None,
             ontology_id: uuid.UUID,
     ) -> None:
-        """Bind after the local commit; soft-delete the app when the callback fails.
+        """Bind after the local commit; soft-delete the app when the call fails.
 
-        The monolith business code is passed through to the client (validation
-        codes like 4000/3001); transport failures surface as 10003.
+        The business code is passed through to the client (validation codes
+        like 4000/3001); transport failures surface as 10003.
         """
         try:
             binder.bind_app(app.id, tenant_id, ontology_id)
@@ -1125,13 +1159,15 @@ class AppService:
             self,
             *,
             app_id: uuid.UUID,
-            workspace_id: uuid.UUID | None = None
+            workspace_id: uuid.UUID | None = None,
+            tenant_id: uuid.UUID | None = None,
     ) -> None:
         """Delete an app.
 
         Args:
             app_id: App ID
             workspace_id: Workspace ID (for permission checks)
+            tenant_id: Acting tenant (for the tenant-scoped ontology unbind)
 
         Raises:
             ResourceNotFoundException: When the app does not exist
@@ -1203,18 +1239,20 @@ class AppService:
             .returning(ToolConfig.id)
         ).all())
 
-        # Bindings belong to the memory domain: only the remote callback binder
-        # can unbind them, after the local commit (no remote call inside a
+        # Bindings belong to the memory domain: only the remote binder can
+        # unbind them, after the local commit (no remote call inside a
         # transaction). The in-process binder lives in the monolith and runs its
         # own delete path, so this service never sees one.
         binder = get_plugin(ONTOLOGY_BINDING_PLUGIN)
         remote_unbind = binder is not None and not getattr(binder, "uses_local_db", True)
+        if remote_unbind and tenant_id is None:
+            tenant_id = cross_domain_read.get_workspace_tenant_id(self.db, app.workspace_id)
 
         self.db.commit()
 
         if remote_unbind:
             self._unbind_ontology_remote(
-                binder, app, share_ids, installation_ids, workflow_tool_ids
+                binder, app, tenant_id, share_ids, installation_ids, workflow_tool_ids
             )
 
         logger.info(
@@ -1230,6 +1268,7 @@ class AppService:
             self,
             binder: Any,
             app: App,
+            tenant_id: uuid.UUID | None,
             share_ids: list[uuid.UUID],
             installation_ids: list[uuid.UUID],
             workflow_tool_ids: list[uuid.UUID],
@@ -1243,7 +1282,7 @@ class AppService:
         the caller as a whole-delete failure it can retry.
         """
         try:
-            binder.unbind_app(app.id)
+            binder.unbind_app(app.id, tenant_id)
         except OntologyUpstreamError as exc:
             self._compensate_failed_delete(
                 app, share_ids, installation_ids, workflow_tool_ids
@@ -1839,6 +1878,7 @@ class AppService:
             ontology_status: str = "all",
             field_search: str | None = None,
             orchestration_mode: str | None = None,
+            tenant_id: uuid.UUID | None = None,
     ) -> tuple[list[App], int]:
         """List apps in a workspace (paginated).
 
@@ -1937,8 +1977,8 @@ class AppService:
                 )
             )
         # Ontology filter: the local binder supplies SQL predicates (premium
-        # tables); the remote binder filters candidate ids over the monolith
-        # callback channel after the scope query. Without a plugin the
+        # tables); the remote binder filters candidate ids through
+        # memory-enterprise after the scope query. Without a plugin the
         # ontology parameters have no effect (community behavior).
         field_search = field_search.strip() if field_search else None
         ontology_filter = (ontology_status and ontology_status != "all") or field_search
@@ -1994,16 +2034,19 @@ class AppService:
             scope = and_(scope, *filters)
 
         if ontology_filter:
-            # Candidate ids under the non-ontology scope; the monolith returns
-            # the subset matching the ontology filter. End the transaction
-            # before the HTTP call (no remote calls inside a transaction).
+            # Candidate ids under the non-ontology scope; memory-enterprise
+            # returns the subset matching the ontology filter. The match is
+            # tenant-scoped, so the tenant resolves from the workspace before
+            # the transaction ends (no remote calls inside a transaction).
             candidates = list(
                 self.db.scalars(select(App.id).where(scope)).all()
             )
+            if tenant_id is None:
+                tenant_id = cross_domain_read.get_workspace_tenant_id(self.db, workspace_id)
             self.db.rollback()
             try:
                 matched = ontology_binder.filter_app_ids(
-                    candidates, ontology_status, field_search
+                    candidates, ontology_status, field_search, tenant_id
                 )
             except Exception as e:
                 logger.error("本体筛选回调失败", extra={"error": str(e)}, exc_info=True)
@@ -2476,6 +2519,11 @@ class AppService:
         config_dict["nodes"] = workflow_service.refresh_agent_tool_names(
             app_id, config_dict["nodes"], workflow_cfg.nodes if workflow_cfg else None
         )
+        # Format-only on save: a malformed value can only be a typo and answers
+        # immediately, while a well-formed id that has since been disabled or
+        # deleted must not block an unrelated edit (availability stays a publish
+        # gate, like agent tool references).
+        assert_workflow_model_refs(None, config_dict["nodes"])
         is_valid, errors = WorkflowValidator.validate(config_dict)
         if not is_valid:
             raise BusinessException(
@@ -2715,6 +2763,7 @@ class AppService:
             usage_examples: list[str] | None = None,
             setup_steps: str | None = None,
             categories: list[str] | None = None,
+            enforce_metadata: bool = True,
     ) -> AppRelease:
         """Publish an app (creates an immutable snapshot).
 
@@ -2725,6 +2774,10 @@ class AppService:
             release_notes: Release notes
             name: Title
             icon: Icon
+            enforce_metadata: When False (SSO buffering period only) the
+                icon/usage_examples/setup_steps presence checks are skipped;
+                the upper bounds still apply. Remove the parameter once the
+                metadata becomes mandatory in v0.5.9.
 
         Returns:
             AppRelease: The release object
@@ -2740,22 +2793,31 @@ class AppService:
         # Check app ownership
         self._validate_workspace_access(app, workspace_id)
 
-        # 图标与前端保持一致，都是必填：服务层再挡一次，避免内部调用绕过 schema。
+        # The icon is mandatory from the front-end's perspective: enforce it again
+        # in the service layer so internal callers cannot bypass the schema check.
+        # `enforce_metadata=False` is for the SSO open API only: icon /
+        # usage_examples / setup_steps stay advisory through the 4-week buffering
+        # window and become mandatory in v0.5.9 (drop the SSO-side False argument
+        # then; this function needs no further change).
         icon = (icon or "").strip()
-        if not icon:
+        if enforce_metadata and not icon:
             raise BusinessException("发布必须选择自定义图标", BizCode.INVALID_PARAMETER)
 
         # 按应用类型校验并归一化发布元数据，避免开放 API 绕过前端规则。
         workflow_types = (AppType.WORKFLOW, AppType.PURE_WORKFLOW)
         if app.type in workflow_types:
             setup_steps = (setup_steps or "").strip()
-            if not setup_steps:
+            if enforce_metadata and not setup_steps:
                 raise BusinessException("工作流发布必须填写设置步骤", BizCode.INVALID_PARAMETER)
             if len(setup_steps) > app_schema.SETUP_STEPS_MAX_CHARS:
                 raise BusinessException(
                     f"设置步骤最多 {app_schema.SETUP_STEPS_MAX_CHARS} 字",
                     BizCode.INVALID_PARAMETER,
                 )
+            # During the buffering window an omitted value is stored as NULL
+            # rather than an empty string, matching the pre-mandatory snapshot
+            # shape.
+            setup_steps = setup_steps or None
             usage_examples = []
         else:
             usage_examples = [
@@ -2763,10 +2825,14 @@ class AppService:
                 for item in (usage_examples or [])
                 if isinstance(item, str) and item.strip()
             ]
-            if not (
-                app_schema.USAGE_EXAMPLES_MIN_ITEMS
-                <= len(usage_examples)
-                <= app_schema.USAGE_EXAMPLES_MAX_ITEMS
+            if len(usage_examples) > app_schema.USAGE_EXAMPLES_MAX_ITEMS:
+                raise BusinessException(
+                    f"使用示例最多 {app_schema.USAGE_EXAMPLES_MAX_ITEMS} 条",
+                    BizCode.INVALID_PARAMETER,
+                )
+            if (
+                enforce_metadata
+                and len(usage_examples) < app_schema.USAGE_EXAMPLES_MIN_ITEMS
             ):
                 raise BusinessException(
                     "Agent 或集群发布必须填写 "
@@ -3317,6 +3383,15 @@ class AppService:
         Reference surface = the default model column plus model_id/reranker_id in
         the snapshot JSON (invalid UUID references are skipped).
         """
+        # `config_ref_ids` skips values that are not UUIDs, so a snapshot carrying
+        # `model_id: "some-name"` would otherwise publish and only break at run time.
+        malformed = invalid_config_refs(config)
+        if malformed:
+            raise BusinessException(
+                "配置中的模型引用不是合法的模型配置 ID："
+                + "；".join(f"{path} 取值为 {raw!r}" for path, raw in malformed),
+                BizCode.INVALID_PARAMETER,
+            )
         assert_refs_publishable(self.db, config_ref_ids(config, default_model_config_id))
 
     def _get_next_version(self, app_id: uuid.UUID) -> int:

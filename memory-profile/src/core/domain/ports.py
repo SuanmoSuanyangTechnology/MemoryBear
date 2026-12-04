@@ -290,11 +290,23 @@ class PromptRenderer(Protocol):
 
 
 class SessionHistoryPort(Protocol):
-    """Conversation history for the streaming (validation) read."""
+    """Conversation history for the streaming (validation) read.
 
-    async def history(self, session_id: str) -> list[dict[str, str]]: ...
+    ``end_user_id`` scopes the session to the authenticated host so a caller
+    cannot replay another user's session by presenting its UUID.
+    """
 
-    async def append(self, session_id: str, messages: Sequence[Mapping[str, str]]) -> None: ...
+    async def history(
+        self, session_id: str, *, end_user_id: str
+    ) -> list[dict[str, str]]: ...
+
+    async def append(
+        self,
+        session_id: str,
+        messages: Sequence[Mapping[str, str]],
+        *,
+        end_user_id: str,
+    ) -> None: ...
 
 
 class ReadSideEffectsPort(Protocol):
@@ -340,7 +352,13 @@ class AnswerGenerator(Protocol):
     """Final answer generation over the retrieval result."""
 
     async def summarize(
-        self, *, ctx: ReadContext, query: str, result: ReadResult
+        self,
+        *,
+        ctx: ReadContext,
+        query: str,
+        result: ReadResult,
+        history: Sequence[Mapping[str, str]] = (),
+        timezone: str | None = None,
     ) -> str: ...
 
     async def community_answer(

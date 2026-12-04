@@ -75,6 +75,15 @@
           "in": "header",
           "required": false
         },
+        "header:timezone_header": {
+          "annotation": "str | None",
+          "constraints": [
+            "alias=X-Timezone"
+          ],
+          "default": null,
+          "in": "header",
+          "required": false
+        },
         "query:end_time": {
           "annotation": "int | None",
           "constraints": [],
@@ -123,11 +132,11 @@
           "required": false
         },
         "query:timezone": {
-          "annotation": "str",
+          "annotation": "str | None",
           "constraints": [],
           "default": null,
           "in": "query",
-          "required": true
+          "required": false
         }
       },
       "response": {
@@ -378,6 +387,15 @@
           "in": "header",
           "required": false
         },
+        "header:timezone_header": {
+          "annotation": "str | None",
+          "constraints": [
+            "alias=X-Timezone"
+          ],
+          "default": null,
+          "in": "header",
+          "required": false
+        },
         "query:end_time": {
           "annotation": "int | None",
           "constraints": [],
@@ -419,11 +437,11 @@
           "required": false
         },
         "query:timezone": {
-          "annotation": "str",
+          "annotation": "str | None",
           "constraints": [],
           "default": null,
           "in": "query",
-          "required": true
+          "required": false
         }
       },
       "response": {
@@ -7273,6 +7291,13 @@
           "default": null,
           "in": "query",
           "required": false
+        },
+        "query:include_privacy_mode": {
+          "annotation": "bool",
+          "constraints": [],
+          "default": true,
+          "in": "query",
+          "required": false
         }
       },
       "response": {
@@ -7302,6 +7327,12 @@
                   },
                   "end_user_id": {
                     "annotation": "str",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "is_privacy_mode": {
+                    "annotation": "bool",
                     "constraints": [],
                     "default": null,
                     "required": true
@@ -8641,6 +8672,140 @@
             "constraints": []
           }
         }
+      }
+    },
+    "PUT /internal/v1/end-user/{end_user_id}/privacy-mode": {
+      "endpoint": "set_privacy_mode",
+      "parameters": {
+        "body:body": {
+          "annotation": "src.modules.end_user.schemas.PrivacyModeBody",
+          "config": {
+            "extra": "forbid"
+          },
+          "constraints": [],
+          "default": null,
+          "fields": {
+            "is_privacy_mode": {
+              "annotation": "bool",
+              "constraints": [
+                "Strict(strict=True)"
+              ],
+              "default": null,
+              "required": true
+            }
+          },
+          "in": "body",
+          "required": true
+        },
+        "path:end_user_id": {
+          "annotation": "uuid.UUID",
+          "constraints": [],
+          "default": null,
+          "in": "path",
+          "required": true
+        }
+      },
+      "response": {
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "constraints": [],
+            "default": 0,
+            "required": false
+          },
+          "data": {
+            "annotation": "src.modules.end_user.schemas.PrivacyModeData",
+            "constraints": [],
+            "default": null,
+            "fields": {
+              "is_privacy_mode": {
+                "annotation": "bool",
+                "constraints": [],
+                "default": null,
+                "required": true
+              }
+            },
+            "required": true
+          },
+          "error": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "",
+            "required": false
+          },
+          "msg": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "OK",
+            "required": false
+          },
+          "time": {
+            "annotation": "int",
+            "constraints": [],
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "required": false
+          }
+        },
+        "model": "src.common.responses.ApiResponse[PrivacyModeData]",
+        "status_code": 200
+      }
+    },
+    "GET /internal/v1/end-user/{end_user_id}/privacy-mode": {
+      "endpoint": "get_privacy_mode",
+      "parameters": {
+        "path:end_user_id": {
+          "annotation": "uuid.UUID",
+          "constraints": [],
+          "default": null,
+          "in": "path",
+          "required": true
+        }
+      },
+      "response": {
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "constraints": [],
+            "default": 0,
+            "required": false
+          },
+          "data": {
+            "annotation": "src.modules.end_user.schemas.PrivacyModeData",
+            "constraints": [],
+            "default": null,
+            "fields": {
+              "is_privacy_mode": {
+                "annotation": "bool",
+                "constraints": [],
+                "default": null,
+                "required": true
+              }
+            },
+            "required": true
+          },
+          "error": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "",
+            "required": false
+          },
+          "msg": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "OK",
+            "required": false
+          },
+          "time": {
+            "annotation": "int",
+            "constraints": [],
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "required": false
+          }
+        },
+        "model": "src.common.responses.ApiResponse[PrivacyModeData]",
+        "status_code": 200
       }
     }
   },

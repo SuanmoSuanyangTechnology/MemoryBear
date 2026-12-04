@@ -8,6 +8,39 @@ from urllib.parse import quote_plus
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
+# Values that shipped in the repository (docs, templates, old code defaults).
+# They are public, so accepting them would make share-token forgery trivial.
+# Keep this list in sync with the monolith and the other services sharing SECRET_KEY.
+_PLACEHOLDER_SECRET_KEYS = frozenset(
+    {
+        "a_default_secret_key_that_is_long_and_random",
+        "your-secret-key-here",
+        "your-secret-key-here-generate-with-openssl-rand-hex-32",
+    }
+)
+
+
+def _validate_secret_key(value: SecretStr) -> SecretStr:
+    """Return a deployment-unique SECRET_KEY or fail startup."""
+
+    raw = value.get_secret_value().strip()
+    if not raw:
+        raise ValueError(
+            "SECRET_KEY is not set; generate one with `openssl rand -hex 32` "
+            "and configure it for this deployment"
+        )
+    if raw in _PLACEHOLDER_SECRET_KEYS:
+        raise ValueError(
+            "SECRET_KEY is a published placeholder; generate a unique value with "
+            "`openssl rand -hex 32` and rotate any deployment that used it"
+        )
+    if len(raw.encode("utf-8")) < 32:
+        raise ValueError(
+            "SECRET_KEY must be at least 32 bytes; generate one with "
+            "`openssl rand -hex 32`"
+        )
+    return SecretStr(raw)
+
 
 class AppServiceSettings(BaseSettings):
     """Immutable settings constructed only from the bootstrap merge."""
@@ -395,24 +428,6 @@ class AppServiceSettings(BaseSettings):
         default="", validation_alias="MCP_TEST_ALLOWED_CIDRS"
     )
 
-    # Monolith upstream channel (coexistence period): cross-domain writes and
-    # memory/context-engine operations are forwarded to the monolith's
-    # internal callback endpoints over the internal network, authenticated
-    # with a dedicated shared secret (no platform credential involved). Unset
-    # or unreachable upstreams fail the forward closed.
-    application_service_upstream_base_url: str | None = Field(
-        default=None,
-        validation_alias="APPLICATION_SERVICE_UPSTREAM_BASE_URL",
-    )
-    application_service_callback_secret: SecretStr = Field(
-        default=SecretStr(""),
-        validation_alias="APPLICATION_SERVICE_CALLBACK_SECRET",
-    )
-    application_service_upstream_timeout_seconds: float = Field(
-        default=30.0,
-        gt=0,
-        validation_alias="APPLICATION_SERVICE_UPSTREAM_TIMEOUT_SECONDS",
-    )
     # East-west write face of memory-profile (end-user merge). The merge owns
     # the memory write locks and every derived memory artifact, so it must run
     # there; same env names and defaults as the monolith's outbound client. An
@@ -432,6 +447,29 @@ class AppServiceSettings(BaseSettings):
     )
     memory_profile_write_timeout_seconds: float = Field(
         default=600.0, gt=0, validation_alias="MEMORY_PROFILE_WRITE_TIMEOUT_SECONDS"
+    )
+    # East-west face of memory-enterprise (ontology bindings + emotion reply
+    # policies). Community deployments run without this service; an empty base
+    # URL keeps the enterprise plugins unregistered and the open-source
+    # defaults in effect. The scoped token is the only credential this service
+    # holds: memory-enterprise admits it on the app-service routes and nowhere
+    # else.
+    memory_enterprise_base_url: str = Field(
+        default="",
+        validation_alias="MEMORY_ENTERPRISE_BASE_URL",
+    )
+    memory_enterprise_application_service_token: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias="MEMORY_ENTERPRISE_APPLICATION_SERVICE_TOKEN",
+    )
+    memory_enterprise_connect_timeout_seconds: float = Field(
+        default=5.0, gt=0, validation_alias="MEMORY_ENTERPRISE_CONNECT_TIMEOUT_SECONDS"
+    )
+    memory_enterprise_read_timeout_seconds: float = Field(
+        default=30.0, gt=0, validation_alias="MEMORY_ENTERPRISE_READ_TIMEOUT_SECONDS"
+    )
+    memory_enterprise_write_timeout_seconds: float = Field(
+        default=30.0, gt=0, validation_alias="MEMORY_ENTERPRISE_WRITE_TIMEOUT_SECONDS"
     )
     # East-west direct dependency on model-service (annotation embeddings),
     # never routed through the gateway; same env name as the monolith's
@@ -681,8 +719,10 @@ class AppServiceSettings(BaseSettings):
     # Object storage backend (host parity): local filesystem, MinIO, Aliyun OSS
     # or S3. Files land in the deployment's existing storage so the monolith
     # and this service read the same objects during the coexistence period.
+    # Share tokens are signed with the deployment SECRET_KEY, so there is no
+    # default: a public fallback would make them forgeable.
     secret_key: SecretStr = Field(
-        default=SecretStr("a_default_secret_key_that_is_long_and_random"),
+        default=SecretStr(""),
         validation_alias="SECRET_KEY",
     )
     # A non-default absolute value is the local storage root (share it between
@@ -727,6 +767,11 @@ class AppServiceSettings(BaseSettings):
 
         del cls, settings_cls, env_settings, dotenv_settings, file_secret_settings
         return (init_settings,)
+
+    @field_validator("secret_key")
+    @classmethod
+    def validate_secret_key(cls, value: SecretStr) -> SecretStr:
+        return _validate_secret_key(value)
 
     @field_validator("application_service_log_level")
     @classmethod

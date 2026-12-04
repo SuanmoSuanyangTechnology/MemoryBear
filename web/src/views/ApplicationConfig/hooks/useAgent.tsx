@@ -20,7 +20,7 @@ import { getModelList } from '@/api/models';
 import { saveAgentConfig, getApplicationConfig } from '@/api/application'
 import { getMemoryConfigList } from '@/api/memory'
 import type { Memory } from '@/views/MemoryManagement/types'
-import { getListLogoUrl } from '@/views/ModelManagement/utils';
+import { getListLogoUrl, getModelDisplayName } from '@/views/ModelManagement/utils';
 import Tag from '@/components/Tag'
 import { appendMissingOpeningStatementVariables, buildAgentSaveParams, extractPromptVariables, buildVariablesFromNames, findInvalidVariables } from './agentHelpers'
 import { useOpeningStatementSync } from './useOpeningStatementSync'
@@ -142,7 +142,7 @@ export function useAgent(
         model_parameters: {...rest}
       })
       if (default_model_config_id === values?.default_model_config_id) {
-        const label = defaultModel?.id === default_model_config_id && defaultModel?.name ? defaultModel.name : vo.label || ''
+        const label = defaultModel?.id === default_model_config_id && getModelDisplayName(defaultModel) ? getModelDisplayName(defaultModel) : vo.label || ''
         setChatList([{
           label: label,
           model_config_id: default_model_config_id,
@@ -234,7 +234,7 @@ export function useAgent(
 
       if (filterValue?.is_available) {
         setChatList([{
-          label: filterValue?.name || '',
+          label: getModelDisplayName(filterValue as Model | undefined) || '',
           model_config_id: filterValue?.id,
           model_parameters: {...(values?.model_parameters || {})} as unknown as ModelConfig,
           list: []

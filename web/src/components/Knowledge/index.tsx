@@ -23,7 +23,8 @@ import KnowledgeListModal from './KnowledgeListModal'
 import KnowledgeConfigModal from './KnowledgeConfigModal'
 import KnowledgeGlobalConfigModal from './KnowledgeGlobalConfigModal'
 import Tag from '@/components/Tag'
-import { getKnowledgeBaseList } from '@/api/knowledgeBase'
+import { getKnowledgeBaseSelectionV1 } from '@/api/knowledgeBaseV1'
+import type { V1KnowledgeListItem } from '@/views/KnowledgeBase/typesV1';
 import Card from '@/views/ApplicationConfig/components/Card';
 import knowledgeEmpty from '@/assets/images/application/knowledgeEmpty.svg'
 import Empty from '@/components/Empty'
@@ -56,15 +57,15 @@ const Knowledge: FC<KnowledgeProps> = ({
 
       const basesWithoutName = knowledge_bases.filter(base => !base.name)
       if (basesWithoutName.length > 0) {
-        getKnowledgeBaseList({ kb_ids: basesWithoutName.map(vo => vo.kb_id).join(',') }).then(res => {
+        getKnowledgeBaseSelectionV1({ kb_ids: basesWithoutName.map(vo => vo.kb_id).join(',') }).then(res => {
           const fullBases = knowledge_bases.map(base => {
             if (!base.name) {
-              const fullBase = (res as { items:  KnowledgeBase[]}).items.find((item: any) => item.id === base.kb_id)
+              const fullBase = (res as { items:  V1KnowledgeListItem[]}).items.find((item: any) => item.id === base.kb_id)
               return fullBase ? { ...fullBase, ...base, config: base } : base
             }
             return base
           })
-          setKnowledgeList(fullBases)
+          setKnowledgeList(fullBases as KnowledgeBase[])
         }).catch(() => {
           setKnowledgeList(knowledge_bases)
         })

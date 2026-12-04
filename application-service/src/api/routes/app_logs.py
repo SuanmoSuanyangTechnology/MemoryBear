@@ -18,9 +18,10 @@ from sqlalchemy.orm import Session
 
 from ...errors import BizCode, BusinessException
 from ...guards.workspace_access import require_workspace_access
+from ...integrations.file_service import get_sync_file_service_client
 from ...memory.retrieval_trace.tool_steps import hydrate_message_meta
 from ...models.app_model import AppType
-from ...models.file_metadata_model import FileMetadata
+from ...repositories.tool_repository import ToolRepository
 from ...schemas.app_log_schema import (
     AppLogConversationDetail,
     AppLogMessage,
@@ -217,8 +218,8 @@ def get_app_log_detail(
         msg_list = []
         message_times = log_service.get_agent_message_times(conversation_id, messages)
 
-        # Collect local file ids and resolve them to accessible URLs in one
-        # batch (locally persisted files only store upload_file_id).
+        # Collect local file ids and resolve them to accessible URLs via one
+        # file-service batch metadata call (local rows store upload_file_id).
         local_file_ids = set()
         for m in messages:
             if isinstance(m.meta_data, dict) and "files" in m.meta_data:
@@ -230,14 +231,20 @@ def get_app_log_detail(
                             continue
         local_file_url_map = {}
         if local_file_ids:
-            completed_files = db.query(FileMetadata).filter(
-                FileMetadata.id.in_(local_file_ids),
-                FileMetadata.workspace_id == workspace_id,
-                FileMetadata.status == "completed",
-            ).all()
-            local_file_url_map = {
-                str(f.id): build_permanent_file_url(f.id) for f in completed_files
-            }
+            tenant_id = ToolRepository.get_tenant_id_by_workspace_id(
+                db, str(workspace_id)
+            )
+            if tenant_id is not None:
+                records = get_sync_file_service_client().get_metadata_batch(
+                    tenant_id=tenant_id,
+                    workspace_id=workspace_id,
+                    file_ids=list(local_file_ids),
+                    completed_only=True,
+                )
+                local_file_url_map = {
+                    record.file_id: build_permanent_file_url(record.file_id)
+                    for record in records
+                }
 
         for m in messages:
             files = []
