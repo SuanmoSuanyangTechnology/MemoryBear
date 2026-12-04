@@ -259,6 +259,7 @@ def _model_summary(
     return ModelConfigSummary(
         id=model.id,
         name=model.name,
+        display_name=model.display_name,
         type=model.type,
         logo=model.logo,
         description=model.description,

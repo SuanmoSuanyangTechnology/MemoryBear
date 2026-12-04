@@ -79,6 +79,9 @@ class ModelConfig(ReferenceBase):
     tenant_id = Column(UUID(as_uuid=True), nullable=False, index=True, comment="tenant id")
     logo = Column(String(255), nullable=True, comment="model logo URL")
     name = Column(String, nullable=False, comment="display name")
+    display_name = Column(
+        String(255), nullable=True, comment="display alias, falls back to name"
+    )
     provider = Column(
         String,
         nullable=False,
