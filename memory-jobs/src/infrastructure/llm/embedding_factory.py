@@ -11,7 +11,9 @@ class ModelServiceEmbeddingFactory:
     """Turn a resolved configuration into a blocking embedding model.
 
     Structurally satisfies the ``EmbeddingModelFactory`` protocol; an explicit
-    inheritance would only change ``isinstance`` semantics.
+    inheritance would only change ``isinstance`` semantics. The returned object
+    is the manager's ``LimitedEmbeddingModel``, which owns the document cap —
+    this factory is only the port seam.
     """
 
     def __init__(self, manager: ModelServiceManager) -> None:

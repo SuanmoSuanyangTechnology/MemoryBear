@@ -124,7 +124,7 @@ class FastWriteEmotionClassifier:
                 return None
             if getdel is None:
                 client.delete(key)
-            data = json.loads(raw)
+            data = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
             return EmotionResult(
                 emotion=str(data["emotion"]), emotion_score=float(data["score"])
             )

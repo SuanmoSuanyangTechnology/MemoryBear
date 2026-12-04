@@ -1,13 +1,13 @@
 """Reference definition of the API-owned storage-outbox table.
 
-The producer stays in the API: every Neo4j memory-node mutation appends a row to
-``memory_storage_outbox_events`` in the same business database. This service
-only takes over the consumer side, so it needs a query surface, never DDL.
+The API owns the table and its migrations. This service consumes the rows and,
+for the migrated write paths, produces them through ``PostgresOutboxWriter``;
+the reference mapping here is only a query/write surface, never DDL.
 
 The table is a reference mapping in :mod:`src.models.outbox_model` (no DDL, no
-``create_all``). Column names, types, nullability and database-side defaults
-mirror ``api/app/models/outbox_model.py`` so that a statement written here
-compiles to the SQL the API already runs.
+``create_all``). Column names, types, nullability and defaults mirror
+``api/app/models/outbox_model.py`` so that a statement written here compiles to
+the SQL the API already runs.
 
 Schema knowledge this adapter has to agree on but must not own:
 
@@ -17,14 +17,12 @@ Schema knowledge this adapter has to agree on but must not own:
   keys its per-row skip on that index name (see
   :data:`PROCESSING_NODE_UNIQUE_INDEX`) instead of re-checking the conflict in
   application code.
-* The CHECK constraints are enforced by the migrations: the operation set, the
-  status set, ``attempt_count BETWEEN 0 AND 3``, the claim-state invariant
-  (lease columns all set exactly while processing) and the terminal-time
-  invariant (``processed_at`` xor ``failed_at``). The writer below satisfies
-  them; restating them here would only invite drift.
-* ``created_at``/``updated_at`` are filled by the producer with the API's
-  Python-side ``utcnow_naive`` default, so the database columns carry no server
-  default. This service never inserts a row, hence no Python default either.
+* The CHECK constraints are restated in the reference model for metadata parity
+  with the API. The host's migrations enforce them; this service does not
+  generate DDL, so restating them cannot drift the real schema.
+* ``created_at``/``updated_at`` have Python-side ``utcnow_naive`` defaults in
+  the reference model, matching the API model; ``PostgresOutboxWriter`` also
+  supplies both explicitly when it inserts a row.
 """
 
 from __future__ import annotations
