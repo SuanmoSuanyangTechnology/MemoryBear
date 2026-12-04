@@ -478,7 +478,7 @@ const Chat = forwardRef<ChatRef, ChatProps>(({
   const reportMsg = (vo: ChatItem) => {
     reportModalRef.current?.handleOpen(vo)
   }
-  console.log('chatList', chatList)
+  console.log('chatList', chatList, appType)
   const isWorkflow = appType === 'workflow'
   if (!open) return null
 
@@ -494,7 +494,7 @@ const Chat = forwardRef<ChatRef, ChatProps>(({
       >
         <Flex vertical className="rb:h-full! rb:overflow-hidden">
           <ChatContent
-            classNames="rb:mx-[16px] rb:pt-3! rb:flex-1! rb:min-h-0!"
+            classNames="rb:mx-[16px] rb:pt-3! rb:flex-1! rb:min-h-0! rb:min-w-0! rb:overflow-x-hidden!"
             contentClassNames="rb:max-w-[400px]!'"
             empty={<Empty url={ChatIcon} title={t('application.chatEmpty')} isNeedSubTitle={false} size={[240, 200]} className="rb:h-full" />}
             data={chatList}
@@ -503,7 +503,7 @@ const Chat = forwardRef<ChatRef, ChatProps>(({
             labelFormat={(item) => dayjs(item.created_at).locale('en').format('MMMM D, YYYY [at] h:mm A')}
             // errorDesc={t('application.ReplyException')}
             renderRuntime={(item, index) => {
-              return <Runtime item={item} index={index} source="workflow" />
+              return <Runtime item={item} index={index} source={appType as string} />
             }}
             onSend={handleSend}
             handleInterventionActionClick={handleInterventionActionClick}
