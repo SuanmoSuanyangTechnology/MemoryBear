@@ -306,11 +306,12 @@ const ChatContent: FC<ChatContentProps> = ({
                   <Flex
                     justify={item.role === 'user' ? "end" : "start"}
                     gap={12}
+                    className="rb:max-w-full! rb:overflow-hidden!"
                   >
                     {/* Assistant icon */}
                     {item.role === 'assistant' && assistantIcon}
                     <div
-                      className={item.role === 'assistant' && assistantIcon ? "rb:flex-1" : "rb:w-full!"}
+                      className={clsx("rb:min-w-0!", item.role === 'assistant' && assistantIcon ? "rb:flex-1" : "rb:w-full!")}
                     >
                       {/* Top label (such as timestamp, username, etc.) */}
                       {labelPosition === 'top' &&
@@ -392,9 +393,9 @@ const ChatContent: FC<ChatContentProps> = ({
                         {/* Render message content using Markdown component */}
                         {/* Distinguish rendering for multi-answer responses */}
                         {!hasTimeline && (outputs && outputs?.length > 1
-                          ? <Flex vertical gap={8} align="start">
+                          ? <Flex vertical gap={8} align="start" className="rb:max-w-full! rb:overflow-hidden!">
                             {outputs?.map((output, idx: number) => (
-                              <div key={idx} className="rb:bg-gray-100 rb:rounded-xl rb:px-3 rb:pt-2.5 rb:pb-0.5">
+                              <div key={idx} className="rb:bg-gray-100 rb:rounded-xl rb:px-3 rb:pt-2.5 rb:pb-0.5 rb:overflow-hidden! rb:max-w-full!">
                                 <div className="rb:text-gray-600 rb:text-[12px] rb:mb-3">{t('application.reply')} {idx + 1}</div>
                                 <Markdown
                                   content={formatContent(output)}
