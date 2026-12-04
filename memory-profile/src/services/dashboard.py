@@ -135,7 +135,7 @@ class DashboardService:
             items.append(
                 {
                     "end_user_id": uid,
-                    **({"is_privacy_mode": row["is_privacy_mode"]} if include_privacy_mode else {}),
+                    "is_privacy_mode": row["is_privacy_mode"],
                     "end_user": user,
                     "tags": normalize_tags(row["memory_tags"]),
                     "memory_num": {
