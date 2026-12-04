@@ -5,7 +5,6 @@ import type {
   FolderFormData,
   KnowledgeBase,
   KnowledgeBaseFormData,
-  ListQuery,
   PathQuery,
   KnowledgeBaseDocumentData,
   KnowledgeBaseShareListResponse,
@@ -25,12 +24,6 @@ export type WikiRevisionSummary = Omit<WikiRevision, 'markdown'>;
 // 获取文件地址
 export const getFileUrl = (fileId: string) => {
   return `/files/${fileId}`;
-};
-
-// 知识库列表
-export const getKnowledgeBaseListUrl = '/knowledges/knowledges';
-export const getKnowledgeBaseList = (query?: ListQuery) => {
-  return request.get(getKnowledgeBaseListUrl, query);
 };
 // 更新知识库
 export const updateKnowledgeBase = async (id: string, data: KnowledgeBaseFormData) => {
