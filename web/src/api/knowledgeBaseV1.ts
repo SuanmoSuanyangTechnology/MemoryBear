@@ -16,9 +16,9 @@ export const getKnowledgeBaseListV1 = (query?: V1ListQuery) =>
   request.get<V1KnowledgeListResponse>(getKnowledgeBaseListV1Url, { params: query });
 
 // 查询知识库关联选项
-export const getKnowledgeBaseSelectionV1Url ='/api/knowledges/v1/selection';
+export const getKnowledgeBaseSelectionV1Url ='/knowledges/v1/selection';
 export const getKnowledgeBaseSelectionV1 = (query?: V1ListQuery) =>
-  request.get<V1KnowledgeListResponse>(getKnowledgeBaseSelectionV1Url, { params: query });
+  request.get<V1KnowledgeListResponse>(getKnowledgeBaseSelectionV1Url, query);
 
 /** Get the knowledge base folder tree (normal browsing passes parent_id to return direct subdirectories; search passes keywords to return a pruned tree; the two are mutually exclusive) */
 export const getKnowledgeBaseFolderTreeV1 = (
