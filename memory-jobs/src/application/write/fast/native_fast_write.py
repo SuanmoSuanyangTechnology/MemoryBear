@@ -12,6 +12,7 @@ from typing import Any
 from src.application.ports.shared.embedding_model_factory import EmbeddingModelFactory
 from src.application.write.fast.errors import FastWriteRejected
 from src.application.write.fast.fast_write import (
+    WRITE_STATUS,
     FastWriteMemoryUseCase,
     FastWriteRequest,
     FastWriteResult,
@@ -199,7 +200,7 @@ class NativeFastWriteExecutor:
         # fast pipeline returns ``direct_decision or CONTINUE`` for drops and the
         # task persists it; skipping it here would change the scene turn counts
         # used by later messages.
-        dropped = result.status != "WRITTEN"
+        dropped = result.status != WRITE_STATUS
         decision = result.scene_decision
         if dropped and prepared_scene is not None:
             direct = prepared_scene[0].direct_decision
@@ -231,7 +232,12 @@ class NativeFastWriteExecutor:
             return ""
 
     def _config_settings(self, config_id: str):
-        """Read the config switches once; ``None`` means payload-only wiring."""
+        """Read the config switches once; ``None`` means payload-only wiring.
+
+        A read failure degrades to the payload/defaults for workspace, emotion
+        and scene policy (the same degradation the API applies when the config
+        row is unavailable at admission).
+        """
 
         if self._config_reader is None:
             return None
@@ -242,7 +248,11 @@ class NativeFastWriteExecutor:
             return None
 
     def _config_embedding(self, config_id: str) -> str:
-        """The embedding model the config resolves to *now*, or ``""``."""
+        """The embedding model the config resolves to *now*, or ``""``.
+
+        A read failure returns ``""`` so the caller falls back to the producer's
+        embedding-model snapshot instead of failing the unit.
+        """
 
         if self._config_reader is None:
             return ""

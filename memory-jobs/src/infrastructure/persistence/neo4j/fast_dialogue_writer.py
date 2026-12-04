@@ -86,6 +86,10 @@ class Neo4jFastDialogueWriter:
                 self._sleep(DEADLOCK_BACKOFF_SECONDS * (attempt + 1))
                 continue
             if row is None:
+                logger.warning(
+                    "fast write merge returned no row dialog_id=%s",
+                    dialogue.get("id"),
+                )
                 return None
             if row.get("uuid"):
                 self._project(str(row["uuid"]))
