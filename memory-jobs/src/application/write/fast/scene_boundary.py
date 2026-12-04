@@ -9,6 +9,7 @@ This module keeps the decision rules pure and pushes all SQL to a store port.
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -104,6 +105,13 @@ def resolve_decision(
             "scene continuity degraded message_id=%s error=%s",
             context.current_message_id,
             exc,
+        )
+        return BERT_FAILED_CONTINUE
+    if not isinstance(score, (int, float)) or not math.isfinite(score):
+        logger.warning(
+            "scene continuity returned a non-finite score message_id=%s score=%r",
+            context.current_message_id,
+            score,
         )
         return BERT_FAILED_CONTINUE
     return CONTINUE if score > thresholds.continuity_threshold else SHIFTED
