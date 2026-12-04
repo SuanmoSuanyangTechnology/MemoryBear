@@ -102,8 +102,13 @@ class NativeFastWriteExecutor:
         # tenant, still active) before the pipeline runs. A bad model fails the
         # unit instead of being degraded into a Dialogue without a vector.
         self._validate_embedding_model(memory_config_id, str(embedding_config))
-        embedding_config_id = ModelConfigId(uuid.UUID(str(embedding_config)))
-        tenant = TenantId(uuid.UUID(str(tenant_id)))
+        try:
+            embedding_config_id = ModelConfigId(uuid.UUID(str(embedding_config)))
+            tenant = TenantId(uuid.UUID(str(tenant_id)))
+        except (TypeError, ValueError) as exc:
+            raise FastWriteRejected(
+                "tenant_id and embedding_model_config_id must be UUIDs"
+            ) from exc
         embedding = embedding_factory.embedding_model(
             embedding_config_id,
             tenant,
