@@ -14,6 +14,7 @@ API's unconditional ``RETURN n.id`` would publish a false ``UPSERT``.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -47,10 +48,16 @@ _DIALOGUE_KEYS = (
 
 
 def _previous_state(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize the pre-write state like the API's ``_dialogue_write_state``."""
+    write_mode = row.get("prev_write_mode")
+    emotion = row.get("prev_emotion")
+    score = row.get("prev_emotion_score")
+    if isinstance(score, bool) or not isinstance(score, (int, float)) or math.isnan(score):
+        score = None
     return {
-        "write_mode": row.get("prev_write_mode"),
-        "emotion": row.get("prev_emotion"),
-        "emotion_score": row.get("prev_emotion_score"),
+        "write_mode": write_mode if isinstance(write_mode, str) else None,
+        "emotion": emotion if isinstance(emotion, str) else None,
+        "emotion_score": float(score) if score is not None else None,
     }
 
 
@@ -62,11 +69,11 @@ class Neo4jFastDialogueWriter:
         client_provider: Callable[[], Any],
         *,
         outbox: Callable[[str], None] | None = None,
-        sleep: Callable[[float], None] = time.sleep,
+        sleep: Callable[[float], None] | None = None,
     ) -> None:
         self._client_provider = client_provider
         self._outbox = outbox
-        self._sleep = sleep
+        self._sleep = sleep or time.sleep
 
     def merge(self, dialogue: Mapping[str, Any]) -> dict[str, Any] | None:
         params = {key: dialogue.get(key) for key in _DIALOGUE_KEYS}

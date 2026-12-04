@@ -8,8 +8,9 @@ Mirrors ``api/app/core/memory/storage/outbox/repository.py::_enqueue_many``:
 * after the insert the rows are re-read and compared: an id that already exists
   with different business fields is a caller bug, not a safe replay.
 
-The table definition is the read-side ``OUTBOX_EVENTS`` already used by the
-projection worker, so producer and consumer cannot drift on column names.
+The writer uses the reference ``OutboxEvent`` ORM; it is the same table as the
+projection worker's ``OUTBOX_EVENTS`` (``OutboxEvent.__table__``), so producer
+and consumer cannot drift on column names.
 """
 
 from __future__ import annotations
