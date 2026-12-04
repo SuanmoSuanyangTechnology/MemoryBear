@@ -55,7 +55,7 @@ export const getLogoUrl = (logo?: string) => {
  * @returns Logo URL or undefined
  */
 export const getListLogoUrl = (provider?: string, logo?: string) => {
-  let url = ICONS[provider as keyof typeof ICONS]
+  const url = ICONS[provider as keyof typeof ICONS]
 
   if (url) return url
 
@@ -67,6 +67,15 @@ export const getListLogoUrl = (provider?: string, logo?: string) => {
   }
 
   return ICONS[logo as keyof typeof ICONS] || undefined
+}
+
+/**
+ * Get the model display alias, falling back to the runtime name when it is empty
+ * @param model - Model config with optional display_name
+ * @returns Display name for UI rendering
+ */
+export const getModelDisplayName = (model?: { name?: string | null; display_name?: string | null } | null) => {
+  return model?.display_name || model?.name
 }
 
 export const formatModelType = (type: OptionType['value']) => {
