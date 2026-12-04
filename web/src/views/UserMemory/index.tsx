@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-03 17:53:44 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-11-30 11:06:16
- */
 /**
  * User Memory Page
  * Displays list of end users with their memory statistics and configuration
@@ -122,7 +116,8 @@ export default function UserMemory() {
         }}
         column={3}
         renderItem={(item) => {
-          const { end_user, memory_num, memory_config, tags = [] } = item as Data;
+          const { end_user, memory_num, memory_config, tags = [], is_privacy_mode } = item as Data;
+          const isPrivacyMode = !!is_privacy_mode
           const name = getUserName(item)
           const quotaStatus = formatQuotaStatus(memory_num?.active_count || 0, memory_num?.memory_limit || 0)
           const isShort = end_user?.label === 'short'
@@ -134,88 +129,103 @@ export default function UserMemory() {
 
                 <Tooltip title={name || '-'}><div className={`rb:flex-1 rb:text-ellipsis rb:overflow-hidden rb:whitespace-nowrap`}>{name || '-'}</div></Tooltip>
               </Flex>}
-              extra={<MoreDropdown
-                items={[
-                  {
-                    key: 'detail',
-                    icon: <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/common/eye.svg')]" />,
-                    label: t('userMemory.memorySubject'),
-                    onClick: (info) => {
-                      info.domEvent?.stopPropagation();
-                      memorySubjectDetailModalRef.current?.handleOpen(item);
-                    },
-                  },
-                  {
-                    key: 'delete',
-                    danger: true,
-                    icon: <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/common/delete_red_big.svg')]" />,
-                    label: t('common.delete'),
-                    onClick: (info) => {
-                      info.domEvent?.stopPropagation();
-                      handleDelete(item);
-                    },
-                  },
-                ]}
-              />}
+              extra={isPrivacyMode
+                ? <Flex align="center" gap={4} className="rb:px-2! rb:py-1! rb:bg-gray-100 rb:rounded-md rb:text-gray-600 rb:text-[12px]">
+                    <div className="rb:size-3.5 rb:bg-cover rb:bg-[url('@/assets/images/login/lock.svg')]" />
+                    {t('userMemory.privacyMode')}
+                  </Flex>
+                : <MoreDropdown
+                    items={[
+                      {
+                        key: 'detail',
+                        icon: <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/common/eye.svg')]" />,
+                        label: t('userMemory.memorySubject'),
+                        onClick: (info) => {
+                          info.domEvent?.stopPropagation();
+                          memorySubjectDetailModalRef.current?.handleOpen(item);
+                        },
+                      },
+                      {
+                        key: 'delete',
+                        danger: true,
+                        icon: <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/common/delete_red_big.svg')]" />,
+                        label: t('common.delete'),
+                        onClick: (info) => {
+                          info.domEvent?.stopPropagation();
+                          handleDelete(item);
+                        },
+                      },
+                    ]}
+                  />
+              }
               headerType="border"
               headerClassName="rb:h-[48px]! rb:mx-4!"
-              bodyClassName="rb:py-3! rb:px-4!"
-              className="rb:cursor-pointer rb:h-full!"
-              onClick={() => handleViewDetail(end_user?.id)}
+              bodyClassName={isPrivacyMode ? 'rb:p-4! rb:h-[calc(100%-48px)]! rb:flex! rb:flex-1! rb:flex-col!' : 'rb:py-3! rb:px-4!'}
+              className={`rb:h-full! ${isPrivacyMode ? '' : 'rb:cursor-pointer'}`}
+              onClick={isPrivacyMode ? undefined : () => handleViewDetail(end_user?.id)}
             >
-              <Flex align="center" gap={8} className="rb:mb-3! rb:w-full rb:cursor-pointer" onClick={(e) => handleCopy(e, end_user?.id || '')}>
-                <div className="rb:text-GRAY-600">ID:</div>
-                <Flex align="center" gap={4}>
-                  {end_user?.id || '-'}
-                  <span className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/common/copy_dark.svg')]"></span>
-                </Flex>
-              </Flex>
+              {isPrivacyMode
+                ? <Flex vertical align="center" justify="center" className="rb:flex-1! rb:min-h-60! rb:h-full! rb:bg-gray-100 rb:rounded-lg rb:py-10! rb:px-4! rb:text-center">
+                    <div className="rb:size-6 rb:mb-3 rb:bg-cover rb:bg-[url('@/assets/images/login/lock.svg')]" />
+                    <div className="rb:font-medium rb:text-gray-600">{t('userMemory.privacyModeTitle')}</div>
+                    <div className="rb:text-gray-500 rb:text-[12px] rb:mt-1">{t('userMemory.privacyModeDesc')}</div>
+                  </Flex>
+                : <>
+                  <Flex align="center" gap={8} className="rb:mb-3! rb:w-full rb:cursor-pointer" onClick={(e) => handleCopy(e, end_user?.id || '')}>
+                    <div className="rb:text-gray-600">ID:</div>
+                    <Flex align="center" gap={4}>
+                      {end_user?.id || '-'}
+                      <span className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/common/copy_dark.svg')]"></span>
+                    </Flex>
+                  </Flex>
 
-              {tags.length > 0
-                ? <OverflowTags
-                  items={tags.map((tag: string) => <Tag key={tag} color="default">{tag}</Tag>)}
-                />
-                : <div className="rb:text-gray-600 rb:text-[12px] rb:leading-[22.5px]">{t('userMemory.noTags')}</div>
+                  {tags.length > 0
+                    ? <OverflowTags
+                      items={tags.map((tag: string) => <Tag key={tag} color="default">{tag}</Tag>)}
+                    />
+                    : <div className="rb:text-gray-600 rb:text-[12px] rb:leading-[22.5px]">{t('userMemory.noTags')}</div>
+                  }
+                  <Row className="rb:mt-2!" gutter={[12, 12]}>
+                    <Col span={12}>
+                      <RbStatistic title={t('userMemory.capacity')} value={memory_num?.total || 0} suffix={t('userMemory.memoryNum')} />
+                    </Col>
+                    <Col span={12}>
+                      <RbStatistic title={t('userMemory.memoryType')} value={end_user.label ? t(`userMemory.${end_user.label}TermMemory`) : '-'} />
+                    </Col>
+                    {isShort &&
+                      <Col span={24}>
+                        <RbStatistic title={t('userMemory.expireTime')} value={end_user.expire_time ? formatDateTime(end_user.expire_time) : t('userMemory.neverExpires')} />
+                      </Col>
+                    }
+                  </Row>
+
+                  <Flex align="center" justify="space-between" className="rb:text-gray-600 rb:text-[12px] rb:mt-3!">
+                    <span>{t('userMemory.quota_occupation')}</span>
+                    {quotaStatus !== 'normal' && (
+                      <Tag
+                        color={['overLimit', 'nearLimit'].includes(quotaStatus)
+                          ? 'error'
+                          : quotaStatus === 'warning'
+                          ? 'warning'
+                          : 'processing'}
+                      >{t(`userMemory.${quotaStatus}_simple`)}</Tag>
+                    )}
+                  </Flex>
+                  <StatusProgress
+                    status={quotaStatus}
+                    percent={100 * memory_num?.active_count / memory_num?.memory_limit}
+                  />
+                  <div className="rb:relative rb:z-2 rb:mt-3 rb:bg-gray-100 rb:rounded-lg rb:py-2 rb:px-3 rb:leading-5" onClick={handleViewMemoryConfig}>
+                    <Flex align="center" justify="space-between" className="rb:text-gray-600">
+                      {t('userMemory.memory_config_name')}
+                      <div
+                        className="rb:size-5 rb:cursor-pointer rb:bg-cover rb:bg-[url('@/assets/images/userMemory/arrow_right_dark.svg')]"
+                      ></div>
+                    </Flex>
+                    <div className="rb:font-medium rb:text-gray-800 rb:mt-1">{memory_config?.memory_config_name || '-'}</div>
+                  </div>
+                </>
               }
-              <Row className="rb:mt-2!" gutter={[12, 12]}>
-                <Col span={12}>
-                  <RbStatistic title={t('userMemory.capacity')} value={memory_num?.total || 0} suffix={t('userMemory.memoryNum')} />
-                </Col>
-                <Col span={12}>
-                  <RbStatistic title={t('userMemory.memoryType')} value={end_user.label ? t(`userMemory.${end_user.label}TermMemory`) : '-'} />
-                </Col>
-                {isShort &&
-                  <Col span={24}>
-                    <RbStatistic title={t('userMemory.expireTime')} value={end_user.expire_time ? formatDateTime(end_user.expire_time) : t('userMemory.neverExpires')} />
-                  </Col>
-                }
-              </Row>
-
-              <Flex align="center" justify="space-between" className="rb:text-GRAY-600 rb:text-[12px] rb:mt-3!">
-                <span>{t('userMemory.quota_occupation')}</span>
-                {quotaStatus !== 'normal' && (
-                  <Tag
-                    color={['overLimit', 'nearLimit'].includes(quotaStatus)
-                      ? 'error'
-                      : quotaStatus === 'warning'
-                      ? 'warning'
-                      : 'processing'}
-                  >{t(`userMemory.${quotaStatus}_simple`)}</Tag>
-                )}
-              </Flex>
-              <StatusProgress
-                status={quotaStatus}
-                percent={100 * memory_num?.active_count / memory_num?.memory_limit}
-              />
-              <div className="rb:relative rb:z-2 rb:mt-3 rb:bg-gray-100 rb:rounded-lg rb:py-2 rb:px-3 rb:leading-5" onClick={handleViewMemoryConfig}>
-                <Flex align="center" justify="space-between" className="rb:text-GRAY-600">
-                  {t('userMemory.memory_config_name')}
-                  <div
-                    className="rb:size-5 rb:cursor-pointer rb:bg-cover rb:bg-[url('@/assets/images/userMemory/arrow_right_dark.svg')]"
-                  ></div>
-                </Flex>
-                <div className="rb:font-medium rb:text-[#212332] rb:mt-1">{memory_config?.memory_config_name || '-'}</div>
-              </div>
             </RbCard>
           )
         }}
