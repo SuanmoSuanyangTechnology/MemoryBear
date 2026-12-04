@@ -1340,6 +1340,9 @@ class AppService:
 
             return new_app
 
+        except ResourceNotFoundException:
+            self.db.rollback()
+            raise
         except Exception as e:
             self.db.rollback()
             logger.error(
