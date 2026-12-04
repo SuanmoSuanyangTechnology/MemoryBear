@@ -42,7 +42,12 @@ class FastWriteJob(JobHandler):
             # A transient lookup failure still falls back, like the API.
             try:
                 resolved = self._resolve_target.execute(payload.get("end_user_id"))
-            except IdentityResolutionRejected:
+            except IdentityResolutionRejected as exc:
+                logger.warning(
+                    "fast write rejected end_user_id=%r: %s",
+                    payload.get("end_user_id"),
+                    exc,
+                )
                 raise
             except Exception as exc:  # noqa: BLE001 - transient lookup must not drop a write
                 logger.warning(
