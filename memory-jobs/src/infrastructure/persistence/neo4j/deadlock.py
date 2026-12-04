@@ -15,10 +15,10 @@ DEADLOCK_BACKOFF_SECONDS = 0.1
 def is_deadlock(error: BaseException) -> bool:
     """Whether Neo4j rejected the transaction because of a lock cycle."""
 
-    code = getattr(error, "code", None)
-    if isinstance(code, str) and "DeadlockDetected" in code:
-        return True
     try:
+        code = getattr(error, "code", None)
+        if isinstance(code, str) and "DeadlockDetected" in code:
+            return True
         return "deadlock" in str(error).lower()
     except Exception:  # noqa: BLE001 - never mask the original write failure
         return False

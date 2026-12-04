@@ -81,10 +81,24 @@ class PostgresFastDialogueActivityProjector:
                 snapshot.get("created_at"),
             )
             return False
+        end_user_uuid = self._as_uuid(end_user_id)
+        if end_user_uuid is None:
+            return False
+        workspace_uuid = self._as_uuid(workspace_id)
+        if workspace_id and workspace_uuid is None:
+            # API parity: ``save_fast_dialogue`` rejects an invalid workspace
+            # instead of writing an activity row with a NULL workspace.
+            logger.warning(
+                "fast dialogue activity skipped: invalid workspace_id=%r "
+                "dialogue_id=%s",
+                workspace_id,
+                dialogue_id,
+            )
+            return False
         row = {
             "id": uuid.uuid4(),
-            "end_user_id": self._as_uuid(end_user_id),
-            "workspace_id": self._as_uuid(workspace_id),
+            "end_user_id": end_user_uuid,
+            "workspace_id": workspace_uuid,
             "operation_id": uuid.uuid4(),
             "operation": "WRITE",
             "memory_id": dialogue_id,
@@ -93,8 +107,6 @@ class PostgresFastDialogueActivityProjector:
             "content": content,
             "occurred_at": occurred_at,
         }
-        if row["end_user_id"] is None:
-            return False
         for attempt in range(MAX_ATTEMPTS):
             try:
                 with self._session_factory() as session:
@@ -142,7 +154,10 @@ class PostgresFastDialogueActivityProjector:
 
     @staticmethod
     def _as_datetime(value: Any) -> datetime | None:
-        if isinstance(value, datetime):
+        if hasattr(value, "to_native"):
+            # Neo4j returns ``neo4j.time.DateTime``; the API converts it too.
+            parsed = value.to_native()
+        elif isinstance(value, datetime):
             parsed = value
         elif isinstance(value, str):
             try:

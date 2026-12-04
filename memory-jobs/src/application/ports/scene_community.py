@@ -119,7 +119,7 @@ class SceneCommunityModels(Protocol):
     def chat_model(self, config_id: UUID, tenant_id: UUID) -> ChatModel: ...
 
     def embed_texts(
-        self, config_id: UUID, tenant_id: UUID, texts: list[str]
+        self, embedding_model_id: UUID, tenant_id: UUID, texts: list[str]
     ) -> list[list[float]]: ...
 
 

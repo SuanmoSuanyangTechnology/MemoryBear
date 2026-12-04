@@ -169,7 +169,8 @@ class PostgresSceneContextStore:
                         scene_summary_claimed_at=datetime.now(UTC).replace(tzinfo=None)
                     )
                 )
-        return bool(result.rowcount)
+                claimed = bool(result.rowcount)
+        return claimed
 
     def release_summary_claim(
         self, *, end_user_id: str, scene_start_message_id: str
@@ -192,7 +193,8 @@ class PostgresSceneContextStore:
                     )
                     .values(scene_summary_claimed_at=None)
                 )
-        return bool(result.rowcount)
+                released = bool(result.rowcount)
+        return released
 
     @staticmethod
     def _stream_filters(current: dict[str, Any]):

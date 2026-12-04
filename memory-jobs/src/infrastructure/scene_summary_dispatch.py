@@ -37,10 +37,10 @@ class CelerySceneSummaryDispatcher:
         close_before_message_id: str,
         close_reason: str = "SHIFTED",
     ) -> str:
-        from celery import current_app
-
-        app = self._app if self._app is not None else current_app
         try:
+            from celery import current_app
+
+            app = self._app if self._app is not None else current_app
             result = app.send_task(
                 SCENE_SUMMARY_TASK,
                 kwargs={

@@ -36,6 +36,8 @@ class LimitedEmbeddingModel:
         self._inner = inner
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
         return self._inner.embed_documents(
             [truncate_for_embedding(text) for text in texts]
         )
