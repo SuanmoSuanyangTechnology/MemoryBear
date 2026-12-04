@@ -12,12 +12,12 @@ import { useTranslation } from 'react-i18next';
 
 import { getModelList, getModelInfo } from '@/api/models';
 import type { Query, Model } from '@/views/ModelManagement/types';
-import { getListLogoUrl } from '@/views/ModelManagement/utils';
+import { getListLogoUrl, getModelDisplayName } from '@/views/ModelManagement/utils';
 import ModelAbilityTags from '@/components/ModelAbilityTags';
 import ModelStatusTag from './ModelStatusTag'
 
 /** Extends AntD SelectProps; omits filterOption since it's handled internally */
-type ModelOption = Pick<Model, 'id' | 'name' | 'provider' | 'logo' | 'type' | 'is_deprecated'> & Partial<Pick<Model, 'is_available' | 'input_modalities' | 'output_modalities' | 'features'>>;
+type ModelOption = Pick<Model, 'id' | 'name' | 'display_name' | 'provider' | 'logo' | 'type' | 'is_deprecated'> & Partial<Pick<Model, 'is_available' | 'input_modalities' | 'output_modalities' | 'features'>>;
 
 interface ModelSelectProps<T extends ModelOption = Model> extends SelectProps {
   valueKey?: 'id' | 'name';
@@ -41,6 +41,18 @@ const ModelSelect = <T extends ModelOption = Model,>({ params, inputModality, pl
   const allOptions = useMemo(
     () => [...options, ...initialData],
     [JSON.stringify(options), JSON.stringify(initialData)]
+  );
+
+  // Normalize the label field so antd filtering and tags use the display alias
+  const selectOptions = useMemo(
+    () => allOptions
+      .filter(item => !inputModality || item.input_modalities?.some(value => value === inputModality))
+      .map(item => ({
+        ...item,
+        display_name: getModelDisplayName(item),
+        disabled: (item && typeof item.is_available !== 'undefined' && !item.is_available) || disableDeprecated && item.is_deprecated
+      })),
+    [allOptions, inputModality, disableDeprecated]
   );
   // Fetch active models whenever params change; stringify for stable deep comparison
   useEffect(() => {
@@ -96,7 +108,7 @@ const ModelSelect = <T extends ModelOption = Model,>({ params, inputModality, pl
     return (
       <Flex align="center" gap={8}>
         {logo && <img src={logo} className="rb:size-5 rb:rounded-md" alt={logo} />}
-        <div className={`rb:flex-1 rb:text-ellipsis rb:overflow-hidden rb:whitespace-nowrap ${fontClassName}`}>{item.name}</div>
+        <div className={`rb:flex-1 rb:text-ellipsis rb:overflow-hidden rb:whitespace-nowrap ${fontClassName}`}>{getModelDisplayName(item)}</div>
         <ModelStatusTag model={item as unknown as Model} />
       </Flex>
     );
@@ -140,13 +152,8 @@ const ModelSelect = <T extends ModelOption = Model,>({ params, inputModality, pl
   return (
     <Select
       placeholder={placeholder ?? t('common.pleaseSelect')}
-      options={allOptions.filter(item => !inputModality || item.input_modalities?.some(value => value === inputModality))
-        .map(item => ({
-          ...item,
-          disabled: (item && typeof item.is_available !== 'undefined' && !item.is_available) || disableDeprecated && item.is_deprecated
-        })
-      )}
-      fieldNames={{ label: 'name', value: valueKey }}
+      options={selectOptions}
+      fieldNames={{ label: 'display_name', value: valueKey }}
       // optionFilterProp="name"
       allowClear
       // popupMatchSelectWidth={false}
@@ -159,7 +166,7 @@ const ModelSelect = <T extends ModelOption = Model,>({ params, inputModality, pl
           <Flex vertical gap={8} className={(data.is_deprecated || (data && typeof data.is_available !== 'undefined' && !data.is_available)) ? 'rb:opacity-65' : '' }>
             <Flex align="center" gap={8}>
               {logo && <img src={logo} className="rb:size-5 rb:rounded-md" alt={logo} />}
-              <span className="rb:wrap-break-word rb:line-clamp-1">{data.name as string}</span>
+              <span className="rb:wrap-break-word rb:line-clamp-1">{getModelDisplayName(data as T)}</span>
               <ModelStatusTag model={data as unknown as Model} />
             </Flex>
             <ModelAbilityTags {...(data as Model)} />
