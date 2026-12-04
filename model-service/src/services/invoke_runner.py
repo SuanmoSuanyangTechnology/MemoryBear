@@ -16,6 +16,7 @@ from functools import partial
 from typing import Any
 from uuid import UUID
 
+from observability_core.trace import get_trace_id
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import ModelServiceSettings
@@ -27,7 +28,6 @@ from ..schemas.invoke_schema import (
     LLMInvokeRequest,
     VideoInvokeRequest,
 )
-from ..trace import get_trace_id
 from .invoke_diagnostics import DiagnosticCall, InvokeDiagnostics
 from .invoke_service import InvokeAttribution, InvokeFailure, InvokeOutcome
 

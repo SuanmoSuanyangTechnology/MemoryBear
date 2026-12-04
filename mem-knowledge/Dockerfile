@@ -35,6 +35,7 @@ COPY packages/error-core /code/packages/error-core
 COPY packages/storage-core /code/packages/storage-core
 COPY packages/auth-sdk /code/packages/auth-sdk
 COPY packages/memorybear-grpc /code/packages/memorybear-grpc
+COPY packages/observability-core /code/packages/observability-core
 COPY mem-knowledge/pyproject.toml mem-knowledge/uv.lock /code/mem-knowledge/
 
 WORKDIR /code/mem-knowledge

@@ -24,10 +24,10 @@ from celery.signals import (
     setup_logging as celery_setup_logging,
 )
 from celery.worker.state import active_requests
+from observability_core.logging import setup_logging as setup_knowledge_logging
 
 from ..application.bootstrap import get_settings
 from ..application.runtime import reset_worker_runtime_after_fork, shutdown_worker_runtime_sync
-from ..observability.logging import setup_logging as setup_knowledge_logging
 from . import document, evidence_graph, legacy_compat, qa_import, wiki, wiki_faq, wiki_faq_import
 from .celery_app import celery_app
 from .observability import record_task_prerun, reset_observability_after_fork
@@ -173,7 +173,13 @@ def configure_worker_logging(**kwargs: object) -> None:
     """Install the same redacting formatter used by the Knowledge API."""
 
     del kwargs
-    setup_knowledge_logging(get_settings())
+    setup_knowledge_logging(
+        service_name="mem-knowledge",
+        level=get_settings().kb_log_level,
+        log_format=get_settings().kb_log_format,
+        capture_uvicorn=False,
+        noisy_loggers=("httpx", "httpcore", "elastic_transport"),
+    )
 
 
 @worker_ready.connect

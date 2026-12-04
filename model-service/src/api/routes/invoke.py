@@ -34,6 +34,7 @@ from error_core.codes import BizCode, coerce_code
 from error_core.messages import user_message
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
+from observability_core.trace import TRACE_ID_HEADER, get_trace_id
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...i18n import get_current_locale
@@ -42,7 +43,6 @@ from ...services.invoke_attribution import attribution_from_headers
 from ...services.invoke_emitter import chunk_events, sse_frames, stream_events
 from ...services.invoke_runner import build_invoke_plan, guarded
 from ...services.invoke_service import InvokeFailure, invoke
-from ...trace import TRACE_ID_HEADER, get_trace_id
 from ..dependencies import InvokePrincipal, get_async_db, get_invoke_principal
 from ..schemas.common import fail, success
 

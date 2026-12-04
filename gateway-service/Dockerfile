@@ -23,13 +23,14 @@ RUN if [ "$NEED_MIRROR" = "1" ]; then \
 # package satisfied first (it is not on PyPI).
 COPY packages/auth-sdk /app/packages/auth-sdk
 COPY packages/memorybear-grpc /app/packages/memorybear-grpc
+COPY packages/observability-core /app/packages/observability-core
 COPY gateway-service/pyproject.toml /app/gateway-service/
 COPY gateway-service/src /app/gateway-service/src
 # 路由表默认文件内置进镜像（固定路径 /etc/gateway/routes.json）：裸部署开箱即用；
 # compose/k8s 以 bind-mount / ConfigMap 挂载同一路径覆盖镜像默认
 COPY gateway-service/routes.json /etc/gateway/routes.json
 WORKDIR /app/gateway-service
-RUN pip install --no-cache-dir -e /app/packages/auth-sdk && pip install --no-cache-dir -e /app/packages/memorybear-grpc && pip install --no-cache-dir .
+RUN pip install --no-cache-dir -e /app/packages/auth-sdk && pip install --no-cache-dir -e /app/packages/memorybear-grpc && pip install --no-cache-dir -e /app/packages/observability-core && pip install --no-cache-dir .
 
 EXPOSE 8002
 

@@ -15,6 +15,7 @@ dependencies = [
     "fastapi>=0.119,<1",
     "httpx>=0.28,<1",
     "memorybear-grpc",
+    "observability-core",
     "prometheus-client>=0.21,<1",
     "psycopg[binary]>=3.2,<4",
     "pydantic>=2.12,<3",
@@ -40,6 +41,7 @@ redbear-model = { path = "../packages/redbear-model", editable = true }
 error-core = { path = "../packages/error-core", editable = true }
 auth-sdk = { path = "../packages/auth-sdk", editable = true }
 memorybear-grpc = { path = "../packages/memorybear-grpc", editable = true }
+observability-core = { path = "../packages/observability-core", editable = true }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src"]

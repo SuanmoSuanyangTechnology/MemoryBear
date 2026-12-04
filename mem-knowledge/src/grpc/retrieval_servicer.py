@@ -22,6 +22,13 @@ from memorybear_grpc.metadata import (
     metadata_dict,
     reset_upstream_remaining,
 )
+from observability_core.request_logging import failure_diagnostics
+from observability_core.trace import (
+    get_trace_id,
+    normalize_trace_id,
+    reset_trace_id,
+    set_trace_id,
+)
 from pydantic import ValidationError
 
 from ..api.dependencies import Principal
@@ -33,8 +40,6 @@ from ..api.schemas.knowledge_retrieval import (
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
 from ..errors.i18n import resolve_locale
-from ..observability.request_logging import failure_diagnostics
-from ..observability.trace import get_trace_id, normalize_trace_id, reset_trace_id, set_trace_id
 from ..services.knowledge_retrieval import KnowledgeRetrievalService
 from ..services.knowledge_retrieval_preparation import KnowledgeRetrievalPreparation
 from .envelope import TRACE_ID_TRAILER, abort_with_error, success_body

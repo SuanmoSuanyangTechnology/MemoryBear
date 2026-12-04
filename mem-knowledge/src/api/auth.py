@@ -24,6 +24,8 @@ from dataclasses import dataclass
 import httpx
 from auth_sdk.schema import UserContext
 from fastapi import HTTPException, Request
+from observability_core.request_logging import log_request_failure, safe_failure_detail
+from observability_core.trace import TRACE_ID_HEADER
 from pydantic import ValidationError
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
@@ -32,8 +34,6 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 from ..errors import TRANSIENT_DEPENDENCY_HTTP_STATUSES, KnowledgeError
-from ..observability.request_logging import log_request_failure, safe_failure_detail
-from ..observability.trace import TRACE_ID_HEADER
 from .dependencies import Principal, _principal_from_headers
 from .upload_contract import is_knowledge_upload
 

@@ -169,6 +169,10 @@ class Settings:
         os.getenv("ENABLE_SENSITIVE_DATA_FILTER", "true").lower() == "true"
     )
 
+    # ---- 统一日志（设计 §6）----
+    LOG_LEVEL: str = os.getenv("IDENTITY_SERVICE_LOG_LEVEL", "INFO")
+    LOG_FORMAT: str = os.getenv("IDENTITY_SERVICE_LOG_FORMAT", "text")
+
     # ---- 出站 model-service（空间模型选择校验，Task 8）----
     # read 必须对齐 model-service 探活预算：其 validate 内部按 LLM_TIMEOUT
     # （默认 120s）等真实上游，10s 会把正常慢探活误判为 verify_failed

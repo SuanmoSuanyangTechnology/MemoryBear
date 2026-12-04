@@ -77,7 +77,7 @@ from ..repositories.tool_repository import ToolRepository
 from ..schemas import DraftRunRequest
 from ..schemas.app_schema import FileInput, FileType
 from ..schemas.prompt_schema import PromptMessageRole, render_prompt_message
-from ..trace import get_trace_id
+from observability_core.trace import get_trace_id
 from ..usage_context import bind_usage
 from ..utils.datetime_utils import parse_timestamp_to_utc_naive
 from .annotation_service import AnnotationService

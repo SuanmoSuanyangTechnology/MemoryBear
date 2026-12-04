@@ -32,6 +32,7 @@ from error_core.codes import BizCode
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from memorybear_grpc.metadata import traceparent_trace_id
+from observability_core.trace import TRACE_ID_HEADER, get_trace_id
 from pydantic import BaseModel
 from starlette.convertors import UUIDConvertor
 from starlette.types import Receive, Scope, Send
@@ -318,8 +319,15 @@ class Forwarder:
         internal = getattr(request.state, "internal_token", None)
         for name, value in request.headers.items():
             low = name.lower()
-            if low.startswith("x-") and low not in ("x-api-key", "x-internal-token"):
+            if low.startswith("x-") and low not in (
+                "x-api-key", "x-internal-token", "x-trace-id"
+            ):
                 headers[name] = value
+        # Correlation id for this hop: the middleware-resolved trace (adopted
+        # upstream value or generated), never the raw client header.
+        trace_id = get_trace_id()
+        if trace_id:
+            headers[TRACE_ID_HEADER] = trace_id
         if internal:
             # Enterprise gateway mode: rewrite the internal token as
             # authorization: Bearer <internal token> (the x-internal-token header

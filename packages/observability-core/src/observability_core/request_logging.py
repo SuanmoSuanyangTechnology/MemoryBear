@@ -7,19 +7,37 @@ import json
 import logging
 import time
 import traceback
+from collections.abc import Collection, Sequence
 
-from fastapi import FastAPI, Request
-from fastapi.exceptions import ValidationException
-from pydantic import ValidationError
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
+from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from ..errors import KnowledgeError
-from .logging import redact_for_log
+from .redaction import redact_for_log
 from .trace import TRACE_ID_HEADER, normalize_trace_id
 
-logger = logging.getLogger("src.request_logging")
+try:
+    from fastapi import FastAPI as _FastAPI
+except ImportError:  # pragma: no cover - every host service ships FastAPI
+    _FastAPI = None
+
+logger = logging.getLogger(__name__)
+
+MAX_FAILURE_FIELDS = 20
+MAX_FAILURE_VALUE_LENGTH = 1200
+_SENSITIVE_FIELDS = (
+    "password",
+    "secret",
+    "token",
+    "authorization",
+    "api_key",
+    "api-key",
+    "cookie",
+)
+_VALIDATION_TYPE_NAMES = frozenset(
+    {"ValidationError", "ValidationException", "RequestValidationError", "ResponseValidationError"}
+)
 
 
 def request_route_template(scope: Scope) -> str:
@@ -30,12 +48,6 @@ def request_route_template(scope: Scope) -> str:
     if request_path.startswith("/internal/v1/") and not route_path.startswith("/internal/v1/"):
         return f"/internal/v1{route_path}"
     return route_path
-
-
-DEPENDENCY_FAILURE_RESPONSE_CODE = 10001
-MAX_FAILURE_FIELDS = 20
-MAX_FAILURE_VALUE_LENGTH = 1200
-_SENSITIVE_FIELDS = ("password", "secret", "token", "authorization", "api_key", "api-key", "cookie")
 
 
 def _bounded(value: object) -> str:
@@ -58,7 +70,9 @@ def safe_failure_detail(detail: object, fallback: str) -> str:
 
 def _validation_message(error: dict) -> str:
     if any(
-        marker in str(part).lower() for part in error.get("loc", ()) for marker in _SENSITIVE_FIELDS
+        marker in str(part).lower()
+        for part in error.get("loc", ())
+        for marker in _SENSITIVE_FIELDS
     ):
         return "Invalid sensitive field"
     return _bounded(error.get("msg", "Validation failed"))
@@ -73,6 +87,12 @@ def _validation_summary(errors: list[dict]) -> list[dict]:
         }
         for item in errors[:MAX_FAILURE_FIELDS]
     ]
+
+
+def _is_validation_error(exception: BaseException) -> bool:
+    return type(exception).__name__ in _VALIDATION_TYPE_NAMES and callable(
+        getattr(exception, "errors", None)
+    )
 
 
 def _exception_nodes(exception: BaseException | None) -> list[BaseException]:
@@ -97,7 +117,7 @@ def _exception_nodes(exception: BaseException | None) -> list[BaseException]:
 
 
 def _sensitive_exception(exception: BaseException) -> bool:
-    return isinstance(exception, (ValidationError, ValidationException)) or (
+    return _is_validation_error(exception) or (
         isinstance(exception, HTTPException) and not isinstance(exception.detail, str)
     )
 
@@ -114,14 +134,18 @@ def _safe_exception_chain(nodes: list[BaseException]) -> list[dict]:
                 ]
             ],
         }
-        if isinstance(exception, (ValidationError, ValidationException)):
+        if _is_validation_error(exception):
             errors = exception.errors()
             item["validation_errors"] = _validation_summary(errors)
             item["validation_error_count"] = len(errors)
         elif isinstance(exception, HTTPException):
             item["message"] = safe_failure_detail(exception.detail, "HTTP request failed")
-        elif isinstance(exception, KnowledgeError):
-            item["message"] = exception.code
+        else:
+            # Business exceptions expose their vocabulary through a `code`
+            # attribute; duck-typing keeps this package free of service imports.
+            code = getattr(exception, "code", None)
+            if isinstance(code, (str, int)):
+                item["message"] = str(code)
         # Other context messages may repeat a validation input. Frames and type
         # locate the failure without dumping those values or source/locals.
         result.append(item)
@@ -136,20 +160,18 @@ def failure_diagnostics(
     exception: BaseException | None,
     validation_errors: list[dict] | None = None,
 ) -> tuple[dict, list[BaseException], bool]:
-    """HTTP 与 gRPC 共用异常链和校验详情脱敏，避免日志泄露输入。"""
+    """Shared exception-chain and validation redaction for HTTP and gRPC."""
     context: dict = {}
     if validation_errors is not None:
         context["validation_errors"] = _validation_summary(validation_errors)
         context["validation_error_count"] = len(validation_errors)
     nodes = _exception_nodes(exception)
     chain_truncated = len(nodes) >= MAX_FAILURE_FIELDS
-    frames_truncated = any(
-        _traceback_frame_count(item) > MAX_FAILURE_FIELDS for item in nodes
-    )
+    frames_truncated = any(_traceback_frame_count(item) > MAX_FAILURE_FIELDS for item in nodes)
     sensitive_chain = (
         validation_errors is not None
         or chain_truncated
-        or any(_sensitive_exception(e) for e in nodes)
+        or any(_sensitive_exception(item) for item in nodes)
     )
     bounded_chain = sensitive_chain or frames_truncated
     if chain_truncated:
@@ -161,9 +183,11 @@ def failure_diagnostics(
         response = getattr(node, "response", None)
         if response is None:
             continue
-        details = {"exception_type": type(node).__name__,
-                   "status": getattr(response, "status_code", None),
-                   "code": getattr(node, "error_code", None)}
+        details = {
+            "exception_type": type(node).__name__,
+            "status": getattr(response, "status_code", None),
+            "code": getattr(node, "error_code", None),
+        }
         if hasattr(response, "headers"):
             details["request_id"] = response.headers.get("x-request-id")
             details["trace_id"] = response.headers.get("x-trace-id")
@@ -201,13 +225,14 @@ def log_request_failure(
     retryable: bool | None = None,
     exception: BaseException | None = None,
     validation_errors: list[dict] | None = None,
+    dependency_response_codes: Collection[int] = (),
 ) -> None:
     """Record actionable failure evidence without inspecting HTTP bodies."""
     trace_id = getattr(request.state, "trace_id", None)
     if not trace_id:
         trace_id = normalize_trace_id(request.headers.get(TRACE_ID_HEADER))
         request.state.trace_id = trace_id
-    request.state.knowledge_failure = {
+    request.state.app_failure = {
         "response_code": response_code,
         "error_code": error_code,
         "message": _bounded(message),
@@ -231,7 +256,9 @@ def log_request_failure(
         context["path"] = _bounded(request.url.path)
     diagnostics, nodes, bounded_chain = failure_diagnostics(exception, validation_errors)
     context.update(diagnostics)
-    dependency_failure = status_code >= 500 or response_code == DEPENDENCY_FAILURE_RESPONSE_CODE
+    dependency_failure = status_code >= 500 or (
+        response_code is not None and response_code in dependency_response_codes
+    )
     with_stack = (
         exception is not None and not bounded_chain and (dependency_failure or len(nodes) > 1)
     )
@@ -243,7 +270,7 @@ def log_request_failure(
             exc_info=(type(exception), exception, exception.__traceback__) if with_stack else None,
             extra={"trace_id": trace_id},
         )
-        request.state.knowledge_logged_exception_ids = tuple(id(item) for item in nodes)
+        request.state.app_logged_exception_ids = tuple(id(item) for item in nodes)
     except Exception as error:
         # Logging is observational: a broken custom sink must not replace the
         # intended business response or recursively fail the error handler.
@@ -274,8 +301,24 @@ def _completion_level(status_code: int, completion: str) -> int:
 class RequestLoggingMiddleware:
     """Emit one completion record for each HTTP request."""
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        service_name: str,
+        identity_fields: Sequence[tuple[str, str]] = (),
+    ) -> None:
         self.app = app
+        self.service_name = service_name
+        self.identity_fields = tuple(identity_fields)
+        identity_labels = " ".join(f"{label}=%s" for label, _ in self.identity_fields)
+        self._log_template = (
+            "request_completed service=%s trace_id=%s method=%s route=%s status=%s "
+            "duration_ms=%s response_bytes=%s completion=%s"
+            + (f" {identity_labels}" if identity_labels else "")
+            + " outcome=%s response_code=%s internal_code=%s failure_reason=%s "
+            "log_sink_error=%s transport_diagnostics=%s"
+        )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -309,7 +352,7 @@ class RequestLoggingMiddleware:
             raise
         except Exception as exc:
             completion = "error"
-            reported = scope.get("state", {}).get("knowledge_logged_exception_ids", ())
+            reported = scope.get("state", {}).get("app_logged_exception_ids", ())
             if id(exc) not in reported:
                 unreported_error = exc
             raise
@@ -322,14 +365,13 @@ class RequestLoggingMiddleware:
                 final_status = 0
             duration_ms = max(0, (time.perf_counter_ns() - started_at) // 1_000_000)
             trace_id = _trace_id(scope)
-            failure = scope.get("state", {}).get("knowledge_failure")
+            failure = scope.get("state", {}).get("app_failure")
             transport_nodes = _exception_nodes(unreported_error)
             sensitive_transport = len(transport_nodes) >= MAX_FAILURE_FIELDS or any(
                 _sensitive_exception(item) for item in transport_nodes
             )
             frames_truncated = any(
-                _traceback_frame_count(item) > MAX_FAILURE_FIELDS
-                for item in transport_nodes
+                _traceback_frame_count(item) > MAX_FAILURE_FIELDS for item in transport_nodes
             )
             bounded_transport = sensitive_transport or frames_truncated
             transport_diagnostics = (
@@ -346,11 +388,8 @@ class RequestLoggingMiddleware:
             try:
                 logger.log(
                     level,
-                    "request_completed service=mem-knowledge trace_id=%s method=%s "
-                    "route=%s status=%s duration_ms=%s response_bytes=%s completion=%s "
-                    "actor_id=%s tenant_id=%s workspace_id=%s source=%s "
-                    "outcome=%s response_code=%s internal_code=%s "
-                    "failure_reason=%s log_sink_error=%s transport_diagnostics=%s",
+                    self._log_template,
+                    self.service_name,
                     trace_id,
                     scope.get("method", "<unknown>"),
                     request_route_template(scope),
@@ -358,10 +397,7 @@ class RequestLoggingMiddleware:
                     duration_ms,
                     response_bytes,
                     completion,
-                    headers.get("X-KB-Actor-ID"),
-                    headers.get("X-KB-Tenant-ID"),
-                    headers.get("X-KB-Workspace-ID"),
-                    headers.get("X-KB-Source"),
+                    *(headers.get(header_name) for _, header_name in self.identity_fields),
                     outcome,
                     failure.get("response_code") if failure else None,
                     failure.get("error_code") if failure else None,
@@ -381,17 +417,38 @@ class RequestLoggingMiddleware:
                 pass
 
 
-class RequestLoggingFastAPI(FastAPI):
-    """Place request logging outside FastAPI's complete middleware stack."""
+if _FastAPI is not None:
 
-    def build_middleware_stack(self) -> ASGIApp:
-        return RequestLoggingMiddleware(super().build_middleware_stack())
+    class RequestLoggingFastAPI(_FastAPI):
+        """Place request logging outside FastAPI's complete middleware stack."""
+
+        def __init__(
+            self,
+            *args,
+            request_logging_service: str,
+            request_logging_identity_fields: Sequence[tuple[str, str]] = (),
+            **kwargs,
+        ) -> None:
+            self._request_logging_service = request_logging_service
+            self._request_logging_identity_fields = tuple(request_logging_identity_fields)
+            super().__init__(*args, **kwargs)
+
+        def build_middleware_stack(self) -> ASGIApp:
+            return RequestLoggingMiddleware(
+                super().build_middleware_stack(),
+                service_name=self._request_logging_service,
+                identity_fields=self._request_logging_identity_fields,
+            )
+
+else:  # pragma: no cover
+    RequestLoggingFastAPI = None  # type: ignore[assignment,misc]
 
 
 __all__ = [
     "RequestLoggingFastAPI",
     "RequestLoggingMiddleware",
-    "request_route_template",
+    "failure_diagnostics",
     "log_request_failure",
+    "request_route_template",
     "safe_failure_detail",
 ]

@@ -3,7 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from urllib.parse import quote
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Values that shipped in the repository (docs, templates, old code defaults).
@@ -76,6 +76,8 @@ class Settings(BaseSettings):
     s3_secret_access_key: SecretStr = SecretStr("")
     s3_bucket_name: str = ""
     s3_endpoint_url: str = ""
+    file_service_log_level: str = Field(default="INFO", validation_alias="FILE_SERVICE_LOG_LEVEL")
+    file_service_log_format: str = Field(default="text", validation_alias="FILE_SERVICE_LOG_FORMAT")
 
     @field_validator("secret_key")
     @classmethod

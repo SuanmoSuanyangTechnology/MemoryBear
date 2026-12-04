@@ -37,7 +37,7 @@ from ..i18n import get_current_locale
 from ..integrations.model.errors import ModelInvokeCancelledError
 from ..model_clients import RedBearChatModel
 from ..schemas.model_schema import ModelInfo
-from ..trace import get_trace_id
+from observability_core.trace import get_trace_id
 from .chat_errors import error_frame, error_payload
 from .model_service import ModelConfigService
 from .multi_agent_variable_contract import (

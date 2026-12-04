@@ -16,13 +16,13 @@ from collections.abc import Awaitable, Callable
 from fastapi import HTTPException
 from memorybear_grpc.interceptors import Authenticator
 from memorybear_grpc.request import MetadataRequest
+from observability_core.trace import get_trace_id, normalize_trace_id
 from pydantic import ValidationError
 
 from ..api.auth import KbAuthConfig, _load_gateway_auth
 from ..api.dependencies import Principal, _principal_from_headers
 from ..errors import KnowledgeError
 from ..errors.i18n import resolve_locale
-from ..observability.trace import get_trace_id, normalize_trace_id
 from .envelope import abort_with_status
 
 RETRIEVAL_ACL_PATH = "/internal/v1/chunks/retrieval"

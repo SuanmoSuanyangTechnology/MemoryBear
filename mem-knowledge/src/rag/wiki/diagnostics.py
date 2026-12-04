@@ -7,10 +7,10 @@ import re
 import traceback
 from typing import Any
 
+from observability_core.redaction import redact_for_log
 from pydantic import ValidationError
 from sqlalchemy.exc import StatementError
 
-from ...observability.logging import redact_for_log
 from .config import WikiError
 
 _FRAME_LIMIT = 24

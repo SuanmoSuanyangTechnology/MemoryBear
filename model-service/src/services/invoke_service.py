@@ -48,6 +48,7 @@ from typing import Any
 
 from error_core.supplier import ChannelFailure, ProviderFailure
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from observability_core.trace import get_trace_id
 from redbear_model import (
     AudioTaskStatus,
     AudioTranscriptionRequest,
@@ -115,7 +116,6 @@ from ..schemas.invoke_schema import (
     VideoParams,
 )
 from ..sensitive import SensitiveDataFilter
-from ..trace import get_trace_id
 from .channel_cooldown import CooldownTracker, build_availability_hook
 from .channel_registry import (
     SOURCE,

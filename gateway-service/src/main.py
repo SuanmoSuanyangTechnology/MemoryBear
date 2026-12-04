@@ -15,6 +15,9 @@ from auth_sdk.snapshot import SnapshotReader
 from auth_sdk.token import LocalTokenIssuer, TokenVerifier
 from fastapi import FastAPI
 from memorybear_grpc.client import ChannelPool
+from observability_core.logging import setup_logging
+from observability_core.middleware import TraceIdMiddleware
+from observability_core.request_logging import RequestLoggingMiddleware
 
 from src import config
 from src import redis as gredis
@@ -121,9 +124,19 @@ async def lifespan(app: FastAPI):
             await pool.aclose(grace_s=config.settings.grpc_shutdown_grace_s)
         await gredis.close_redis()
 
+setup_logging(
+    service_name="gateway-service",
+    level=config.settings.gateway_log_level,
+    log_format=config.settings.gateway_log_format,
+)
+
 app = FastAPI(title="gateway-service", lifespan=lifespan)
 app.include_router(router)
 app.add_middleware(GatewayMiddleware, deps_getter=get_deps)
 # Enterprise build: CORS (outermost) -> License -> GatewayMiddleware.
 # Community build: enterprise_ext is absent and this is a no-op.
 install_enterprise_middlewares(app)
+# Trace registered last = outermost: every request carries a trace id, and
+# RequestLoggingMiddleware sits directly inside it so completion records see it.
+app.add_middleware(RequestLoggingMiddleware, service_name="gateway-service")
+app.add_middleware(TraceIdMiddleware)

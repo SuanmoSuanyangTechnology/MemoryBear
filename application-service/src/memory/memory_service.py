@@ -19,6 +19,7 @@ import logging
 import uuid
 from typing import Any
 
+from observability_core.trace import get_trace_id
 from pydantic import BaseModel, Field
 
 from ..db import get_async_db_context
@@ -29,7 +30,6 @@ from ..integrations.memory_profile import (
     get_memory_profile_client,
 )
 from ..repositories.tool_repository import ToolRepository
-from ..trace import get_trace_id
 from .enums import SearchStrategy
 
 logger = logging.getLogger(__name__)
