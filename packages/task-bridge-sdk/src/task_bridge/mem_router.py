@@ -121,6 +121,11 @@ class QueueName(StrEnum):
     #: so no other service's worker ever receives a task name it does not know.
     MEMORY_JOBS = "memory_jobs_tasks"
     METADATA_MIGRATION = "metadata_migration_tasks"
+    #: Fast-write queue. One message -> one :Dialogue; these units are I/O-bound
+    #: and must not queue behind graph extraction / LLM work. The name is
+    #: deliberately different from the API's legacy ``memory_fast_tasks``: the
+    #: API worker still consumes that queue and would reject this task name.
+    MEMORY_FAST = "memory_jobs_fast_tasks"
     #: Storage-outbox projection queue. The scan runs every few seconds and the
     #: projection calls Neo4j/Elasticsearch, so it gets its own worker instead of
     #: competing with memory work for the same threads.
@@ -198,6 +203,11 @@ _SWEEP_TASKS = frozenset(
 )
 
 
+#: Fast writes get their own queue so a burst of single-message units cannot
+#: starve the graph-extraction work (and vice versa).
+_FAST_TASKS = frozenset({TaskName.WRITE_FAST.value})
+
+
 def _queue_for(task: TaskName) -> str:
     if task.value in _ADMISSION_TASKS:
         return QueueName.MEMORY_ADMISSION.value
@@ -205,6 +215,8 @@ def _queue_for(task: TaskName) -> str:
         return QueueName.MEMORY_PROJECTION.value
     if task.value in _SWEEP_TASKS:
         return QueueName.MEMORY_SWEEP.value
+    if task.value in _FAST_TASKS:
+        return QueueName.MEMORY_FAST.value
     return QueueName.MEMORY_JOBS.value
 
 
