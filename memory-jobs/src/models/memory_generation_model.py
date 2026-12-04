@@ -7,10 +7,17 @@ them. The one write this service performs (the generated insight/summary text on
 
 from __future__ import annotations
 
+import uuid
+from datetime import UTC, datetime
+
 from sqlalchemy import Boolean, Column, DateTime, Float, Integer, String
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 
 from src.models.base import Base
+
+
+def _utcnow_naive() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 class MemoryConfigRow(Base):
@@ -72,33 +79,38 @@ class MemoryConfigRow(Base):
 class WorkspaceDefaultModelPreset(Base):
     __tablename__ = "workspace_default_model_presets"
 
-    id = Column(UUID(as_uuid=True), primary_key=True)
-    singleton_key = Column(String, nullable=False)
-    llm_model_config_id = Column(UUID(as_uuid=True), nullable=True)
-    embedding_model_config_id = Column(UUID(as_uuid=True), nullable=True)
-    rerank_model_config_id = Column(UUID(as_uuid=True), nullable=True)
-    vision_model_config_id = Column(UUID(as_uuid=True), nullable=True)
-    audio_model_config_id = Column(UUID(as_uuid=True), nullable=True)
-    video_model_config_id = Column(UUID(as_uuid=True), nullable=True)
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    singleton_key = Column(String, nullable=False, unique=True, default="default")
+    llm_model_config_id = Column(UUID(as_uuid=True), nullable=False)
+    embedding_model_config_id = Column(UUID(as_uuid=True), nullable=False)
+    rerank_model_config_id = Column(UUID(as_uuid=True), nullable=False)
+    vision_model_config_id = Column(UUID(as_uuid=True), nullable=False)
+    audio_model_config_id = Column(UUID(as_uuid=True), nullable=False)
+    video_model_config_id = Column(UUID(as_uuid=True), nullable=False)
+    created_at = Column(DateTime, default=_utcnow_naive)
+    updated_at = Column(DateTime, default=_utcnow_naive, onupdate=_utcnow_naive)
 
 
 class ModelConfig(Base):
     __tablename__ = "model_configs"
 
-    id = Column(UUID(as_uuid=True), primary_key=True)
-    tenant_id = Column(UUID(as_uuid=True), nullable=True)
-    name = Column(String, nullable=True)
-    type = Column(String, nullable=True)
-    provider = Column(String, nullable=True)
-    is_active = Column(Boolean, nullable=True)
-    is_public = Column(Boolean, nullable=True)
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(UUID(as_uuid=True), nullable=False)
+    name = Column(String, nullable=False)
+    type = Column(String, nullable=False)
+    provider = Column(String, nullable=False, server_default="composite")
+    is_active = Column(Boolean, nullable=False, default=True)
+    is_public = Column(Boolean, nullable=False, default=False)
 
 
 class EndUserInfo(Base):
     __tablename__ = "end_user_info"
 
-    id = Column(UUID(as_uuid=True), primary_key=True)
-    end_user_id = Column(UUID(as_uuid=True), nullable=False)
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    end_user_id = Column(UUID(as_uuid=True), nullable=False, index=True, unique=True)
+    other_name = Column(String, nullable=False)
+    aliases = Column(ARRAY(String), nullable=True)
     meta_data = Column(JSONB, nullable=True)
     meta_data_new = Column(JSONB, nullable=True)
-    updated_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=_utcnow_naive)
+    updated_at = Column(DateTime, default=_utcnow_naive, onupdate=_utcnow_naive)

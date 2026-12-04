@@ -8,6 +8,7 @@ from enum import StrEnum
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
+from src.application.ports.outbox.outbox_write import OutboxEnqueueError
 from src.application.ports.shared.chat_model import ChatModel
 
 
@@ -64,15 +65,6 @@ class SceneOutboxEvent:
     id: UUID = field(default_factory=uuid4)
 
 
-class OutboxEnqueueError(RuntimeError):
-    primary_committed = True
-
-    def __init__(self, event_ids: Sequence[UUID], reason: str) -> None:
-        self.event_ids = tuple(event_ids)
-        self.reason = reason
-        super().__init__(f"Primary committed; Outbox enqueue failed ({reason})")
-
-
 class SceneStorageOutboxError(OutboxEnqueueError):
     def __init__(
         self, cause: OutboxEnqueueError, affected_nodes: Sequence[SceneMutationIdentity]
@@ -127,7 +119,7 @@ class SceneCommunityModels(Protocol):
     def chat_model(self, config_id: UUID, tenant_id: UUID) -> ChatModel: ...
 
     def embed_texts(
-        self, config_id: UUID, tenant_id: UUID, texts: list[str]
+        self, embedding_model_id: UUID, tenant_id: UUID, texts: list[str]
     ) -> list[list[float]]: ...
 
 

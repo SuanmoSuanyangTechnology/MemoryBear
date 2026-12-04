@@ -222,6 +222,10 @@ Generation is a later, explicitly scoped extension over the read service:
   (memory-jobs). Without one these endpoints keep the legacy envelope:
   HTTP 200 with `code=10003` (`SERVICE_UNAVAILABLE`) and a localized `msg` —
   the API's `fail()` never changed the HTTP status either.
+- The write entry points now publish fast write to
+  `memory_jobs.write.fast` on `memory_jobs_fast_tasks`; deploy a
+  memory-jobs worker consuming that queue. The graph and RAG write tasks still
+  run on the API's workers (`memory_tasks` / `memory_rag_tasks`).
 - Every submission carries `TaskPriority.INTERACTIVE` — 9 on AMQP, the highest
   level — and the producer declares `memory_jobs_tasks` with the same
   `x-max-priority` as the worker, so a request someone is waiting on is dequeued
