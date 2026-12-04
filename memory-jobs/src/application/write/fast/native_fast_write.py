@@ -126,11 +126,20 @@ class NativeFastWriteExecutor:
         created_at = to_naive_utc(
             str(target.get("dialog_at") or payload.get("dispatch_at") or "")
         ) or datetime.now(UTC).replace(tzinfo=None)
+        raw_content = target.get("content")
+        if raw_content is None:
+            content = ""
+        elif not isinstance(raw_content, str):
+            # The API's `_clean` would fail on a non-string; reject it here
+            # deterministically instead of embedding its repr.
+            raise FastWriteRejected("target_message.content must be a string")
+        else:
+            content = raw_content
         request = FastWriteRequest(
             end_user_id=_text(payload.get("end_user_id"), "end_user_id"),
             config_id=memory_config_id,
             workspace_id=workspace_id,
-            content=str(target.get("content") or ""),
+            content=content,
             message_seq=int(payload.get("message_seq") or target.get("message_seq") or 0),
             source=str(payload.get("source") or ""),
             language=str(payload.get("language") or "zh"),

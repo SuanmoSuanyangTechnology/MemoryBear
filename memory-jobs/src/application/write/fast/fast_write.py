@@ -16,7 +16,7 @@ import logging
 import re
 import uuid
 from collections.abc import Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -149,14 +149,28 @@ class FastWriteMemoryUseCase:
         # API parity: embedding, emotion and the scene BERT call run concurrently;
         # all three complete before the Dialogue is merged.
         with ThreadPoolExecutor(max_workers=3, thread_name_prefix="fast-write") as pool:
-            embedding_future = pool.submit(self._embedding, content)
-            emotion_future = pool.submit(self._emotion, request, content)
-            scene_future = (
-                pool.submit(scene_decision) if scene_decision is not None else None
-            )
-            embedding = embedding_future.result()
-            emotion, emotion_score = emotion_future.result()
-            decision = scene_future.result() if scene_future is not None else None
+            futures = {
+                "embedding": pool.submit(self._embedding, content),
+                "emotion": pool.submit(self._emotion, request, content),
+            }
+            if scene_decision is not None:
+                futures["scene"] = pool.submit(scene_decision)
+            # Wait for all three before reading any result; otherwise a raised
+            # first future would leave the other futures' exceptions unread.
+            wait(futures.values())
+            collected: dict[str, Any] = {}
+            first_error: Exception | None = None
+            for name, future in futures.items():
+                try:
+                    collected[name] = future.result()
+                except Exception as exc:  # noqa: BLE001 - re-raised below
+                    if first_error is None:
+                        first_error = exc
+            if first_error is not None:
+                raise first_error
+            embedding = collected["embedding"]
+            emotion, emotion_score = collected["emotion"]
+            decision = collected.get("scene")
 
         dialog_id = build_dialogue_id(
             request.conversation_id,
