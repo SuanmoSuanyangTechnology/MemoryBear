@@ -70,7 +70,7 @@ class SceneContinuityBertClient:
                 timeout=self._timeout,
             )
         except httpx.HTTPError as exc:
-            raise SceneContinuityError(str(exc)) from exc
+            raise SceneContinuityError(f"{type(exc).__name__}: {exc}") from exc
         if not 200 <= response.status_code < 300:
             raise SceneContinuityError(f"HTTP {response.status_code}")
         try:

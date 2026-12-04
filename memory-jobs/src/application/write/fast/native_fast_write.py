@@ -178,7 +178,7 @@ class NativeFastWriteExecutor:
             context, thresholds = prepared_scene
 
             def decide_scene() -> str | None:
-                predict = (
+                predict_fn = (
                     (
                         lambda history, current: self._scene_predict.predict(
                             history, current
@@ -187,7 +187,9 @@ class NativeFastWriteExecutor:
                     if self._scene_predict is not None
                     else None
                 )
-                return resolve_decision(context, thresholds=thresholds, predict=predict)
+                return resolve_decision(
+                    context, thresholds=thresholds, predict=predict_fn
+                )
 
         result = use_case.execute(
             request,
@@ -288,11 +290,11 @@ class NativeFastWriteExecutor:
         if not raw_config:
             return None
         return SceneThresholds(
-            history_window_size=int(raw_config.get("history_window_size", 10)),
-            idle_timeout_seconds=int(raw_config.get("idle_timeout_seconds", 3600)),
+            history_window_size=int(raw_config.get("history_window_size", 4)),
+            idle_timeout_seconds=int(raw_config.get("idle_timeout_seconds", 86400)),
             max_turns=int(raw_config.get("max_turns", 10)),
-            min_turns=int(raw_config.get("min_turns", 1)),
-            continuity_threshold=float(raw_config.get("threshold", 0.5)),
+            min_turns=int(raw_config.get("min_turns", 2)),
+            continuity_threshold=float(raw_config.get("threshold", 0.8)),
         )
 
     def _prepare_scene(self, request, payload, settings=None):

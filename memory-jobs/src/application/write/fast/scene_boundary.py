@@ -22,11 +22,12 @@ BERT_FAILED_CONTINUE = "BERT_FAILED_CONTINUE"
 
 @dataclass(frozen=True, slots=True)
 class SceneThresholds:
-    history_window_size: int = 10
-    idle_timeout_seconds: int = 3600
+    #: Defaults mirror the API's ``MemoryConfig`` schema.
+    history_window_size: int = 4
+    idle_timeout_seconds: int = 86400
     max_turns: int = 10
-    min_turns: int = 1
-    continuity_threshold: float = 0.5
+    min_turns: int = 2
+    continuity_threshold: float = 0.8
 
 
 @dataclass(frozen=True, slots=True)

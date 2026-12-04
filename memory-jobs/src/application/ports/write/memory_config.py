@@ -50,14 +50,32 @@ class WorkspaceModelSlots(Protocol):
 class MemoryConfigReader(Protocol):
     """Read switches and workspace-owned model slots for one memory config."""
 
-    def settings(self, config_id: str) -> MemoryConfigSettings: ...
+    def settings(self, config_id: str) -> MemoryConfigSettings:
+        """Return switches and scene policy.
 
-    def workspace_models(self, config_id: str) -> WorkspaceModelSlots: ...
+        A missing/invalid config or an unreadable row yields the dataclass
+        defaults, matching the API's config-load degradation.
+        """
+        ...
 
-    def tenant_id(self, config_id: str) -> str | None: ...
+    def workspace_models(self, config_id: str) -> WorkspaceModelSlots:
+        """Return the workspace's model slots.
+
+        A missing config returns all-``None`` slots; the caller falls back to
+        the payload snapshot.
+        """
+        ...
+
+    def tenant_id(self, config_id: str) -> str | None:
+        """Return the config's workspace tenant, or ``None`` when unavailable."""
+        ...
 
     def validate_embedding_model(self, config_id: str, model_id: str) -> None:
-        """Fail unless the model exists for the config's tenant and is active."""
+        """Fail unless the model exists for the config's tenant and is active.
+
+        Raises ``MemoryConfigRejected`` for a deterministic rejection; read
+        errors are wrapped by the adapter and also fail the unit.
+        """
         ...
 
 

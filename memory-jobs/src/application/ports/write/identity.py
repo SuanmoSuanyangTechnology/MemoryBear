@@ -21,7 +21,15 @@ class IdentityResolutionRejected(ValueError):
 
 
 class MergeResolver(Protocol):
-    def resolve(self, origin_id: UUID) -> UUID | None: ...
+    def resolve(self, origin_id: UUID) -> UUID | None:
+        """Return the merge target, or ``None`` when there is no mapping or the
+        target is no longer active.
+
+        ``None`` mirrors the API's write-time resolver: the caller falls back to
+        the origin id. A malformed caller id is rejected by the use case, not
+        reported as ``None`` here.
+        """
+        ...
 
 
 __all__ = ["IdentityResolutionRejected", "MergeResolver"]
