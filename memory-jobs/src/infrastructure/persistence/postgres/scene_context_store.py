@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import sqlalchemy as sa
@@ -164,7 +165,9 @@ class PostgresSceneContextStore:
                         MemoryMessage.scene_boundary == "SHIFTED",
                         MemoryMessage.scene_summary_claimed_at.is_(None),
                     )
-                    .values(scene_summary_claimed_at=sa.func.now())
+                    .values(
+                        scene_summary_claimed_at=datetime.now(UTC).replace(tzinfo=None)
+                    )
                 )
         return bool(result.rowcount)
 

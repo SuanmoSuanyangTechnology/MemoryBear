@@ -1,9 +1,9 @@
 """One fast-write unit executed in memory-jobs.
 
-Ports the API's ``FastWritePipeline`` core: clean -> embedding -> MERGE one
-``:Dialogue`` node. Product semantics stay "1 user message -> 1 Dialogue node,
-no chunking, no extraction"; failures to embed degrade to ``None`` exactly like
-the API path, so the MERGE shape never changes.
+Ports the API's ``FastWritePipeline`` core: clean -> embedding/emotion/scene in
+parallel -> MERGE one ``:Dialogue`` node. Product semantics stay "1 user message
+-> 1 Dialogue node, no chunking, no extraction"; failures to embed degrade to
+``None`` exactly like the API path, so the MERGE shape never changes.
 
 The API's fast task adds scene-boundary prediction, BERT emotion enrichment,
 activity projection and statement-emotion backfill around this core; the
@@ -16,6 +16,7 @@ import logging
 import re
 import uuid
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -131,7 +132,12 @@ class FastWriteMemoryUseCase:
         self._project_activity = project_activity
         self._language = language
 
-    def execute(self, request: FastWriteRequest) -> FastWriteResult:
+    def execute(
+        self,
+        request: FastWriteRequest,
+        *,
+        scene_decision: Callable[[], str | None] | None = None,
+    ) -> FastWriteResult:
         content, drop_reason = self._clean(request.content)
         if drop_reason:
             logger.info(
@@ -142,8 +148,18 @@ class FastWriteMemoryUseCase:
             )
             return FastWriteResult(status=DROPPED_STATUS, drop_reason=drop_reason)
 
-        embedding = self._embedding(content)
-        emotion, emotion_score = self._emotion(request, content)
+        # API parity: embedding, emotion and the scene BERT call run concurrently;
+        # all three complete before the Dialogue is merged.
+        with ThreadPoolExecutor(max_workers=3, thread_name_prefix="fast-write") as pool:
+            embedding_future = pool.submit(self._embedding, content)
+            emotion_future = pool.submit(self._emotion, request, content)
+            scene_future = (
+                pool.submit(scene_decision) if scene_decision is not None else None
+            )
+            embedding = embedding_future.result()
+            emotion, emotion_score = emotion_future.result()
+            decision = scene_future.result() if scene_future is not None else None
+
         dialog_id = build_dialogue_id(
             request.conversation_id,
             request.message_seq,
@@ -169,7 +185,8 @@ class FastWriteMemoryUseCase:
             embedded=embedding is not None,
             emotion_backfilled=backfilled,
             activity_projected=bool(projected),
-            stages=("clean", "embed", "merge"),
+            scene_decision=decision,
+            stages=("clean", "embed", "emotion", "scene", "merge"),
         )
 
     def _backfill(

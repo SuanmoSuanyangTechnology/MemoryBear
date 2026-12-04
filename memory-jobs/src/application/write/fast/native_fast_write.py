@@ -72,6 +72,15 @@ class NativeFastWriteExecutor:
         memory_config_id = _text(
             target.get("config_id") or payload.get("config_id"), "config_id"
         )
+        # API parity: the activity row's workspace comes from the config, not
+        # from the task parameter (MemoryService ignores the latter). The
+        # payload stays as a fallback for payload-only wiring.
+        config_settings = self._config_settings(memory_config_id)
+        workspace_id = str(
+            getattr(config_settings, "workspace_id", None)
+            or payload.get("workspace_id")
+            or ""
+        )
         tenant_id = self._tenant_id(payload, target, memory_config_id)
         # API parity: the fast task loads the config at execution time, so a
         # model swapped while the unit was queued is the one that runs. The
@@ -114,7 +123,7 @@ class NativeFastWriteExecutor:
         request = FastWriteRequest(
             end_user_id=_text(payload.get("end_user_id"), "end_user_id"),
             config_id=memory_config_id,
-            workspace_id=_text(payload.get("workspace_id"), "workspace_id"),
+            workspace_id=workspace_id,
             content=str(target.get("content") or ""),
             message_seq=int(payload.get("message_seq") or target.get("message_seq") or 0),
             source=str(payload.get("source") or ""),
@@ -129,11 +138,11 @@ class NativeFastWriteExecutor:
             memory_message_id=str(
                 target.get("memory_message_id") or payload.get("memory_message_id") or ""
             ),
-            emotion_enabled=self._emotion_enabled(memory_config_id),
+            emotion_enabled=bool(getattr(config_settings, "emotion_enabled", False)),
         )
         # API parity: the scene context is prepared before the pipeline runs, so
         # a scene-store failure fails the unit before Neo4j is touched.
-        prepared_scene = self._prepare_scene(request, payload)
+        prepared_scene = self._prepare_scene(request, payload, config_settings)
         use_case = FastWriteMemoryUseCase(
             embed=embed_one,
             write=self._dialogue_writer.merge,
@@ -165,15 +174,29 @@ class NativeFastWriteExecutor:
             ),
             language=request.language,
         )
-        result = use_case.execute(request)
+        def decide_scene() -> str | None:
+            context, thresholds = prepared_scene  # type: ignore[misc]
+            predict = (
+                (lambda history, current: self._scene_predict.predict(history, current))
+                if self._scene_predict is not None
+                else None
+            )
+            return resolve_decision(context, thresholds=thresholds, predict=predict)
+
+        result = use_case.execute(
+            request,
+            scene_decision=decide_scene if prepared_scene is not None else None,
+        )
         # API parity: a dropped message still records a scene boundary. The API's
         # fast pipeline returns ``direct_decision or CONTINUE`` for drops and the
         # task persists it; skipping it here would change the scene turn counts
         # used by later messages.
         dropped = result.status != "WRITTEN"
-        scene, summary_task_id = self._apply_scene(
-            prepared_scene, request, dropped=dropped
-        )
+        decision = result.scene_decision
+        if dropped and prepared_scene is not None:
+            direct = prepared_scene[0].direct_decision
+            decision = direct if direct is not None else CONTINUE
+        scene, summary_task_id = self._persist_scene(prepared_scene, request, decision)
         # The API returns ``scene_decision`` as-is; a None here already means
         # "no context/decision", so replacing unconditionally cannot lose one.
         result = dataclasses.replace(
@@ -199,16 +222,16 @@ class NativeFastWriteExecutor:
             logger.warning("fast write tenant lookup failed: %s", exc)
             return ""
 
-    def _emotion_enabled(self, config_id: str) -> bool:
-        """Read the emotion switch from the config; a read failure means off."""
+    def _config_settings(self, config_id: str):
+        """Read the config switches once; ``None`` means payload-only wiring."""
 
         if self._config_reader is None:
-            return False
+            return None
         try:
-            return bool(self._config_reader.settings(config_id).emotion_enabled)
-        except Exception as exc:  # noqa: BLE001 - a config read must not fail a write
-            logger.warning("fast write emotion switch read failed: %s", exc)
-            return False
+            return self._config_reader.settings(config_id)
+        except Exception as exc:  # noqa: BLE001 - fall back to the payload
+            logger.warning("fast write config settings read failed: %s", exc)
+            return None
 
     def _config_embedding(self, config_id: str) -> str:
         """The embedding model the config resolves to *now*, or ``""``."""
@@ -238,17 +261,22 @@ class NativeFastWriteExecutor:
             return
         validate(config_id, model_id)
 
-    def _scene_thresholds(self, config_id: str, payload: Mapping[str, Any]):
+    def _scene_thresholds(self, config_id: str, payload: Mapping[str, Any], settings=None):
         """Config-derived thresholds, falling back to the payload in tests."""
 
-        if self._config_reader is not None:
-            settings = self._config_reader.settings(config_id)
+        if settings is not None:
             return SceneThresholds(
-                history_window_size=settings.scene_history_window_size,
-                idle_timeout_seconds=settings.scene_idle_timeout_seconds,
-                max_turns=settings.scene_max_turns,
-                min_turns=settings.scene_min_turns,
-                continuity_threshold=settings.scene_threshold,
+                history_window_size=int(
+                    getattr(settings, "scene_history_window_size", 4)
+                ),
+                idle_timeout_seconds=int(
+                    getattr(settings, "scene_idle_timeout_seconds", 86400)
+                ),
+                max_turns=int(getattr(settings, "scene_max_turns", 10)),
+                min_turns=int(getattr(settings, "scene_min_turns", 2)),
+                continuity_threshold=float(
+                    getattr(settings, "scene_threshold", 0.8)
+                ),
             )
         raw_config = dict(payload.get("scene_config") or {})
         if not raw_config:
@@ -261,7 +289,7 @@ class NativeFastWriteExecutor:
             continuity_threshold=float(raw_config.get("threshold", 0.5)),
         )
 
-    def _prepare_scene(self, request, payload):
+    def _prepare_scene(self, request, payload, settings=None):
         """Load the scene context before the write, like the API task.
 
         A load failure propagates: the API prepares the context outside its
@@ -270,7 +298,7 @@ class NativeFastWriteExecutor:
         """
         if self._scene_store is None:
             return None
-        thresholds = self._scene_thresholds(request.config_id, payload)
+        thresholds = self._scene_thresholds(request.config_id, payload, settings)
         if thresholds is None:
             return None
         message_id = request.memory_message_id
@@ -293,29 +321,15 @@ class NativeFastWriteExecutor:
             thresholds,
         )
 
-    def _apply_scene(self, prepared, request, *, dropped: bool = False):
-        """Decide and persist the scene boundary, then trigger the summary."""
+    def _persist_scene(self, prepared, request, decision):
+        """Persist the already-computed decision, then trigger the summary."""
         if prepared is None:
             return None, None
-        context, thresholds = prepared
-        if dropped:
-            # API parity: a dropped message never calls the BERT branch; it
-            # records the synchronous rule's verdict or ``CONTINUE``. Only a
-            # missing (None) verdict falls back; an empty string is preserved.
-            decision = (
-                context.direct_decision
-                if context.direct_decision is not None
-                else CONTINUE
-            )
-        else:
-            predict = (
-                (lambda history, current: self._scene_predict.predict(history, current))
-                if self._scene_predict is not None
-                else None
-            )
-            decision = resolve_decision(context, thresholds=thresholds, predict=predict)
+        context, _thresholds = prepared
         if not decision:
-            return None, None
+            # API parity: the task persists only a truthy decision, but the
+            # pipeline result keeps whatever value it produced.
+            return decision, None
         # API parity: save/claim failures fail the unit; they are not degraded. The
         # Dialogue is already durable here - the API task also persists the scene
         # decision only after `fast_write` returns.

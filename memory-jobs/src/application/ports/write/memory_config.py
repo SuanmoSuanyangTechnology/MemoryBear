@@ -29,6 +29,8 @@ class MemoryConfigSettings:
     """The subset of ``MemoryConfig`` the fast-write path needs."""
 
     emotion_enabled: bool = False
+    #: The workspace the config belongs to (the API uses this for the activity row).
+    workspace_id: str | None = None
     #: Scene-boundary policy; defaults mirror the API's ``MemoryConfig`` schema.
     scene_threshold: float = 0.8
     scene_history_window_size: int = 4

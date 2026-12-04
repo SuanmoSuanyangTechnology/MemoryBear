@@ -194,6 +194,7 @@ class PostgresMemoryConfigReader:
                 row = session.execute(
                     sa.select(
                         MemoryConfigRow.emotion_enabled,
+                        MemoryConfigRow.workspace_id,
                         MemoryConfigRow.scene_threshold,
                         MemoryConfigRow.scene_history_window_size,
                         MemoryConfigRow.scene_min_turns,
@@ -212,6 +213,9 @@ class PostgresMemoryConfigReader:
             return MemoryConfigSettings()
         return MemoryConfigSettings(
             emotion_enabled=_as_bool(row.emotion_enabled),
+            workspace_id=(
+                str(row.workspace_id) if getattr(row, "workspace_id", None) else None
+            ),
             scene_threshold=_as_float(getattr(row, "scene_threshold", None), 0.8),
             scene_history_window_size=_as_int(
                 getattr(row, "scene_history_window_size", None), 4

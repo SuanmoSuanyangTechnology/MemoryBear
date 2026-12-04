@@ -120,6 +120,8 @@ class Neo4jStatementEmotionBackfill:
                 self._emit_upsert(updated)
             except Exception as exc:  # noqa: BLE001 - ES catches up on the next upsert
                 logger.warning("emotion backfill outbox failed: %s", exc)
+                # API parity: a failed outbox enqueue reports 0 to the caller.
+                return 0
         return len(updated)
 
 
