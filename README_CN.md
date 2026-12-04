@@ -341,6 +341,32 @@ curl -fsS http://localhost:9200/_analyze \
 更换 Elasticsearch 版本时，请使用对应版本的插件。使用原始镜像重新创建容器后，
 请在执行检索前重新安装插件。
 
+**Qdrant（可选）**
+
+MemoryBear 也可以把记忆节点投影到 [Qdrant](https://qdrant.tech/)（1.20 及以上版本），用于向量检索和 BM25 全文检索。
+Elasticsearch 和 Neo4j 仍然是必需的；只有配置了 Qdrant 才会启用。使用 Docker Compose 启动：
+
+```yaml
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.20.3
+    ports:
+      - "6333:6333"   # HTTP API
+      - "6334:6334"   # gRPC API
+    volumes:
+      - ./qdrant_storage:/qdrant/storage
+```
+
+```bash
+docker compose up -d qdrant
+curl -fsS http://localhost:6333/healthz
+```
+
+API 服务和 outbox 投影 worker 首次启动时会为每种记忆节点类型创建一个集合（`<QDRANT_COLLECTION_PREFIX><索引名>`，
+例如 `memory_statement`），并为可过滤字段创建 payload 索引、为全文检索创建带 BM25 评分的文本索引。
+命名向量只能在创建集合时定义：之后若修改 `QDRANT_EMBEDDING_DIMENSIONS`，需要删除这些集合以便重新创建。
+outbox 只投影启用 Qdrant 之后写入的节点，已有记忆不会自动回填。
+
 #### 3.3 配置环境变量
 
 ```bash
@@ -378,6 +404,13 @@ REDIS_DB_CELERY_BACKEND=2
 # Elasticsearch
 ELASTICSEARCH_HOST=127.0.0.1
 ELASTICSEARCH_PORT=9200
+
+# Qdrant（可选）。QDRANT_URL 留空即不启用 Qdrant。
+# 设置 MEMORY_READ_BACKEND=QDRANT 后，向量与全文读取由 Qdrant 提供。
+# QDRANT_URL=http://127.0.0.1:6333
+# QDRANT_API_KEY=
+# QDRANT_EMBEDDING_DIMENSIONS=1024
+MEMORY_READ_BACKEND=ELASTIC
 
 # JWT 密钥（必填）。用 `openssl rand -hex 32` 为每个部署生成唯一值后填入。
 # 为空、使用公开占位值或不足 32 字节时，API 将拒绝启动。

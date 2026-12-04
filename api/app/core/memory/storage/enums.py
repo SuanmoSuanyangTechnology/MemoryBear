@@ -18,6 +18,7 @@ class StorageBackendType(StrEnum):
 class BackendType(StrEnum):
     ELASTIC = 'ELASTIC'
     NEO4J = 'NEO4J'
+    QDRANT = 'QDRANT'
 
 
 class MemoryNodeLabel(StrEnum):
