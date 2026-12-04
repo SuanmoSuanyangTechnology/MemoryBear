@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -58,6 +59,31 @@ class FastWriteEmotionClassifier:
         self._api_key = api_key
         self._model = model
         self._timeout = timeout_seconds
+        # One pooled client for the whole classifier: classify() is called from
+        # the fast-write thread pool, and httpx.Client is thread-safe. A new
+        # client per call would redo TCP/TLS setup on the hot path.
+        self._client: httpx.Client | None = None
+        self._client_lock = threading.Lock()
+
+    def _http(self) -> httpx.Client:
+        client = self._client
+        if client is not None:
+            return client
+        with self._client_lock:
+            if self._client is None:
+                self._client = httpx.Client(
+                    timeout=self._timeout,
+                    limits=httpx.Limits(
+                        max_keepalive_connections=2, max_connections=4
+                    ),
+                    trust_env=False,
+                )
+            return self._client
+
+    def close(self) -> None:
+        client, self._client = self._client, None
+        if client is not None:
+            client.close()
 
     def classify(self, text: str, message_id: str = "") -> EmotionResult | None:
         if not text:
@@ -70,7 +96,7 @@ class FastWriteEmotionClassifier:
             logger.warning("fast write emotion enabled but BERT is unconfigured")
             return None
         try:
-            response = httpx.post(
+            response = self._http().post(
                 self._url,
                 headers={"Authorization": f"Bearer {self._api_key}"},
                 json={"model": self._model, "query": text},

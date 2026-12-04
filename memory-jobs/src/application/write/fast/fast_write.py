@@ -123,14 +123,12 @@ class FastWriteMemoryUseCase:
         classify_emotion: Callable[[str, str], Any] | None = None,
         backfill_emotions: Callable[[str, str, str, Any, Any], int] | None = None,
         project_activity: Callable[[str, str, str], bool] | None = None,
-        language: str = "zh",
     ) -> None:
         self._embed = embed
         self._write = write
         self._classify_emotion = classify_emotion
         self._backfill_emotions = backfill_emotions
         self._project_activity = project_activity
-        self._language = language
 
     def execute(
         self,

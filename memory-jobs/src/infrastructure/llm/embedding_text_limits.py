@@ -37,7 +37,7 @@ class LimitedEmbeddingModel:
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         return self._inner.embed_documents(
-            [truncate_for_embedding(str(text)) for text in texts]
+            [truncate_for_embedding(text) for text in texts]
         )
 
     def embed_query(self, text: str) -> list[float]:

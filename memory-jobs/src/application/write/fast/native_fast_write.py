@@ -172,7 +172,6 @@ class NativeFastWriteExecutor:
                 if self._activity is not None
                 else None
             ),
-            language=request.language,
         )
         def decide_scene() -> str | None:
             context, thresholds = prepared_scene  # type: ignore[misc]

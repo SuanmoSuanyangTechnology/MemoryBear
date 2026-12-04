@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from src.application.ports.shared.embedding_model import EmbeddingModel
-from src.application.ports.shared.embedding_model_factory import EmbeddingModelFactory
 from src.domain.shared.ids import ModelConfigId, TenantId
 from src.infrastructure.model_service import ModelServiceManager
 
 
-class ModelServiceEmbeddingFactory(EmbeddingModelFactory):
-    """Turn a resolved configuration into a blocking embedding model."""
+class ModelServiceEmbeddingFactory:
+    """Turn a resolved configuration into a blocking embedding model.
+
+    Structurally satisfies the ``EmbeddingModelFactory`` protocol; an explicit
+    inheritance would only change ``isinstance`` semantics.
+    """
 
     def __init__(self, manager: ModelServiceManager) -> None:
         self._manager = manager
