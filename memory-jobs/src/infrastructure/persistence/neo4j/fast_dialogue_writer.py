@@ -90,7 +90,7 @@ class Neo4jFastDialogueWriter:
             if row.get("uuid"):
                 self._project(str(row["uuid"]))
             return _previous_state(row)
-        raise AssertionError("unreachable: the retry loop either returns or raises")
+        raise RuntimeError("unreachable: MAX_COMMIT_ATTEMPTS must be positive")
 
     @staticmethod
     def _write(tx: Any, params: Mapping[str, Any]) -> Mapping[str, Any] | None:

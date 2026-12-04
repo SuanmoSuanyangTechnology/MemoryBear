@@ -35,9 +35,6 @@ class SceneContinuityBertClient:
         self._client_lock = threading.Lock()
 
     def _http(self) -> httpx.Client:
-        client = self._client
-        if client is not None:
-            return client
         with self._client_lock:
             if self._client is None:
                 self._client = httpx.Client(
@@ -50,7 +47,8 @@ class SceneContinuityBertClient:
             return self._client
 
     def close(self) -> None:
-        client, self._client = self._client, None
+        with self._client_lock:
+            client, self._client = self._client, None
         if client is not None:
             client.close()
 

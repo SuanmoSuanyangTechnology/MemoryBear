@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Callable
+from types import SimpleNamespace
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -75,17 +76,13 @@ def _workspace_model_row(session, parsed):
             .limit(1)
         ).scalar_one_or_none()
         if preset is not None:
-            return type(
-                "Slots",
-                (),
-                {
-                    "llm": preset.llm_model_config_id,
-                    "embedding": preset.embedding_model_config_id,
-                    "vision": preset.vision_model_config_id,
-                    "audio": preset.audio_model_config_id,
-                    "video": preset.video_model_config_id,
-                },
-            )()
+            return SimpleNamespace(
+                llm=preset.llm_model_config_id,
+                embedding=preset.embedding_model_config_id,
+                vision=preset.vision_model_config_id,
+                audio=preset.audio_model_config_id,
+                video=preset.video_model_config_id,
+            )
     return workspace
 
 
@@ -211,19 +208,28 @@ class PostgresMemoryConfigReader:
             return MemoryConfigSettings()
         if row is None:
             return MemoryConfigSettings()
+        defaults = MemoryConfigSettings()
         return MemoryConfigSettings(
             emotion_enabled=_as_bool(row.emotion_enabled),
             workspace_id=(
                 str(row.workspace_id) if getattr(row, "workspace_id", None) else None
             ),
-            scene_threshold=_as_float(getattr(row, "scene_threshold", None), 0.8),
-            scene_history_window_size=_as_int(
-                getattr(row, "scene_history_window_size", None), 4
+            scene_threshold=_as_float(
+                getattr(row, "scene_threshold", None), defaults.scene_threshold
             ),
-            scene_min_turns=_as_int(getattr(row, "scene_min_turns", None), 2),
-            scene_max_turns=_as_int(getattr(row, "scene_max_turns", None), 10),
+            scene_history_window_size=_as_int(
+                getattr(row, "scene_history_window_size", None),
+                defaults.scene_history_window_size,
+            ),
+            scene_min_turns=_as_int(
+                getattr(row, "scene_min_turns", None), defaults.scene_min_turns
+            ),
+            scene_max_turns=_as_int(
+                getattr(row, "scene_max_turns", None), defaults.scene_max_turns
+            ),
             scene_idle_timeout_seconds=_as_int(
-                getattr(row, "scene_idle_timeout_seconds", None), 86400
+                getattr(row, "scene_idle_timeout_seconds", None),
+                defaults.scene_idle_timeout_seconds,
             ),
         )
 

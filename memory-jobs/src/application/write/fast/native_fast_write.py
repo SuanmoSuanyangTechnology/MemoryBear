@@ -173,14 +173,21 @@ class NativeFastWriteExecutor:
                 else None
             ),
         )
-        def decide_scene() -> str | None:
-            context, thresholds = prepared_scene  # type: ignore[misc]
-            predict = (
-                (lambda history, current: self._scene_predict.predict(history, current))
-                if self._scene_predict is not None
-                else None
-            )
-            return resolve_decision(context, thresholds=thresholds, predict=predict)
+        decide_scene = None
+        if prepared_scene is not None:
+            context, thresholds = prepared_scene
+
+            def decide_scene() -> str | None:
+                predict = (
+                    (
+                        lambda history, current: self._scene_predict.predict(
+                            history, current
+                        )
+                    )
+                    if self._scene_predict is not None
+                    else None
+                )
+                return resolve_decision(context, thresholds=thresholds, predict=predict)
 
         result = use_case.execute(
             request,

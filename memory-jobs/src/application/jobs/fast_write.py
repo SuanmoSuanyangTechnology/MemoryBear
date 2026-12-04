@@ -9,6 +9,7 @@ from typing import Any
 from src.application.ports.jobs import JobHandler, JobSpec, ResourceClass
 from src.application.ports.write.identity import IdentityResolutionRejected
 from src.application.write.fast.fast_write import FastWriteResult
+from src.application.write.resolve_target import ResolveWriteTargetUseCase
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +22,11 @@ class FastWriteJob(JobHandler):
     #: so a crashed worker must not redeliver the unit.
     spec = JobSpec(resource_class=ResourceClass.LLM_BOUND, acks_late=False)
 
-    def __init__(self, run: Callable[[Mapping[str, Any]], Any], resolve_target=None) -> None:
+    def __init__(
+        self,
+        run: Callable[[Mapping[str, Any]], FastWriteResult],
+        resolve_target: ResolveWriteTargetUseCase | None = None,
+    ) -> None:
         self._run = run
         self._resolve_target = resolve_target
 
