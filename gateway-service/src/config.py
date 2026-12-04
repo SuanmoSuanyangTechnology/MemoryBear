@@ -222,6 +222,15 @@ class Settings:
     def gateway_stream_idle_timeout_s(self) -> float:
         return float(os.getenv("GATEWAY_STREAM_IDLE_TIMEOUT_S", "300"))
 
+    # ---- 统一日志（设计 §6）----
+    @property
+    def gateway_log_level(self) -> str:
+        return os.getenv("GATEWAY_LOG_LEVEL", "INFO").strip() or "INFO"
+
+    @property
+    def gateway_log_format(self) -> str:
+        return os.getenv("GATEWAY_LOG_FORMAT", "text").strip() or "text"
+
     # ---- Enterprise middlewares (CORS at the edge, License before auth) ----
     @property
     def enterprise_middlewares_enabled(self) -> bool:

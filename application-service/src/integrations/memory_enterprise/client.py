@@ -18,9 +18,9 @@ from typing import Any
 from uuid import UUID
 
 import httpx
+from observability_core.trace import get_trace_id
 
 from ...config import AppServiceSettings
-from ...trace import get_trace_id
 
 ONTOLOGY_BATCH_PATH = "/internal/v1/apps/ontology-batch"
 ONTOLOGY_FILTER_PATH = "/internal/v1/apps/ontology-filter"

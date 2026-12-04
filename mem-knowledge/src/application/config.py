@@ -388,6 +388,7 @@ class KnowledgeSettings(BaseSettings):
         "faq_worker",
     ] = Field(default="api", validation_alias="KB_PROCESS_ROLE")
     kb_log_level: str = Field(default="INFO", validation_alias="KB_LOG_LEVEL")
+    kb_log_format: str = Field(default="text", validation_alias="KB_LOG_FORMAT")
     kb_db_pool_size: int = Field(
         default=20,
         ge=1,

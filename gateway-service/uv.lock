@@ -284,6 +284,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "memorybear-grpc" },
+    { name = "observability-core" },
     { name = "prometheus-client" },
     { name = "python-dotenv" },
     { name = "python-jose", extra = ["cryptography"] },
@@ -306,6 +307,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.110" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "memorybear-grpc", directory = "../packages/memorybear-grpc" },
+    { name = "observability-core", editable = "../packages/observability-core" },
     { name = "prometheus-client", specifier = ">=0.21,<1" },
     { name = "python-dotenv", specifier = ">=1.0" },
     { name = "python-jose", extras = ["cryptography"], specifier = ">=3.3" },
@@ -465,6 +467,21 @@ dev = [
     { name = "pytest", specifier = ">=9,<10" },
     { name = "pytest-asyncio", specifier = ">=1.3,<2" },
     { name = "ruff", specifier = ">=0.16,<1" },
+]
+
+[[package]]
+name = "observability-core"
+version = "0.1.0"
+source = { editable = "../packages/observability-core" }
+
+[package.metadata]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "fastapi", specifier = ">=0.110" },
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "pytest", specifier = ">=8.0" },
+    { name = "starlette", specifier = ">=0.27" },
 ]
 
 [[package]]

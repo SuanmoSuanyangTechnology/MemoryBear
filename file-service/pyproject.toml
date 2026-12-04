@@ -17,6 +17,7 @@ dependencies = [
     "fastapi>=0.119,<1",
     "httpx>=0.28,<1",
     "minio>=7.2,<8",
+    "observability-core",
     "oss2>=2.19,<3",
     "prometheus-client>=0.21,<1",
     "psycopg[binary]>=3.2,<4",
@@ -35,6 +36,7 @@ dev = ["aiosqlite>=0.21,<1", "httpx>=0.28,<1", "pytest>=9,<10",
 [tool.uv.sources]
 auth-sdk = { path = "../packages/auth-sdk" }
 error-core = { path = "../packages/error-core" }
+observability-core = { path = "../packages/observability-core" }
 
 [tool.ruff.lint.isort]
 known-first-party = ["src"]

@@ -13,6 +13,7 @@ import uuid
 from collections.abc import AsyncGenerator
 from typing import Any
 
+from observability_core.trace import get_trace_id
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -38,7 +39,6 @@ from ..models.multi_agent_model import MultiAgentConfig
 from ..repositories import cross_domain_read
 from ..repositories.multi_agent_repository import MultiAgentConfigRepository
 from ..schemas.multi_agent_schema import MultiAgentConfigUpdate, MultiAgentRunRequest
-from ..trace import get_trace_id
 from .chat_errors import error_frame, error_payload
 from .model_ref_gate import raise_model_unavailable, resolve_invoke_ref
 from .multi_agent_orchestrator import MultiAgentOrchestrator

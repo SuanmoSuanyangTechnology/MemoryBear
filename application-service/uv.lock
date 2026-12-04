@@ -166,6 +166,7 @@ dependencies = [
     { name = "mem-storage-core" },
     { name = "memorybear-grpc" },
     { name = "modelscope" },
+    { name = "observability-core" },
     { name = "olefile" },
     { name = "openpyxl" },
     { name = "orjson" },
@@ -231,6 +232,7 @@ requires-dist = [
     { name = "mem-storage-core", editable = "../packages/storage-core" },
     { name = "memorybear-grpc", editable = "../packages/memorybear-grpc" },
     { name = "modelscope", specifier = "==1.36.1" },
+    { name = "observability-core", editable = "../packages/observability-core" },
     { name = "olefile", specifier = ">=0.47,<1" },
     { name = "openpyxl", specifier = ">=3.1.5,<4" },
     { name = "orjson", specifier = ">=3.11,<4" },
@@ -1385,6 +1387,21 @@ wheels = [
     { url = "https://mirrors.cloud.tencent.com/pypi/packages/6f/c9/47094f597015009f310b8c900def59065ef1ff5a6fe7b51fc65ec58ec2c6/numpy-2.5.4-cp312-cp312-win32.whl", hash = "sha256:9968ab7e49b93ac6e1c3b2239732183152c9150f16308d30b66a372cffe3483c" },
     { url = "https://mirrors.cloud.tencent.com/pypi/packages/12/33/fefe62073dc8acfd0f2b9ed7c003af2f50aa61555e113e6db02b8f79f145/numpy-2.5.4-cp312-cp312-win_amd64.whl", hash = "sha256:a7b1b6353e36a7e50de2973a38d705c88ee93adcf120673cee7f45a4a3fa223a" },
     { url = "https://mirrors.cloud.tencent.com/pypi/packages/1a/07/161270b0c2eec56e4c905f6d6d22e1b836887b2cb189d3f5820aa588e9dd/numpy-2.5.4-cp312-cp312-win_arm64.whl", hash = "sha256:aa1cce2ff3f8d953de38b76bf44602caeb69f101430208f64a10067f7cb4b1d3" },
+]
+
+[[package]]
+name = "observability-core"
+version = "0.1.0"
+source = { editable = "../packages/observability-core" }
+
+[package.metadata]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "fastapi", specifier = ">=0.110" },
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "pytest", specifier = ">=8.0" },
+    { name = "starlette", specifier = ">=0.27" },
 ]
 
 [[package]]

@@ -31,7 +31,7 @@ from src.config import settings
 from src.core.exceptions import BusinessException, I18nException, PermissionDeniedException
 from src.i18n import get_current_locale, get_default_locale, translate
 from src.sensitive import SensitiveDataFilter
-from src.trace import TRACE_ID_HEADER, get_trace_id
+from observability_core.trace import TRACE_ID_HEADER, get_trace_id
 
 logger = logging.getLogger(__name__)
 

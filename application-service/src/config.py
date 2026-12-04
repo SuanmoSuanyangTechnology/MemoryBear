@@ -255,6 +255,10 @@ class AppServiceSettings(BaseSettings):
         default="INFO",
         validation_alias="APPLICATION_SERVICE_LOG_LEVEL",
     )
+    application_service_log_format: str = Field(
+        default="text",
+        validation_alias="APPLICATION_SERVICE_LOG_FORMAT",
+    )
     application_service_db_pool_size: int = Field(
         default=20,
         ge=1,

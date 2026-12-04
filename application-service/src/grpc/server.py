@@ -10,12 +10,12 @@ from memorybear_grpc.interceptors import (
     TraceInterceptor,
 )
 from memorybear_grpc.server import GrpcServer, create_grpc_server
+from observability_core.trace import reset_trace_id, set_trace_id
 
 import grpc
 
 from ..auth import AppAuthConfig
 from ..config import AppServiceSettings
-from ..trace import reset_trace_id, set_trace_id
 from .auth import build_chat_authenticator
 from .chat_servicer import ChatServicer
 

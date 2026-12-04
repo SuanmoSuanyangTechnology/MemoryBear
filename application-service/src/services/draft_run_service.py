@@ -33,7 +33,7 @@ from ..config import current_settings
 from ..errors import BizCode
 from ..errors import BusinessException
 from ..errors import get_current_locale
-from ..trace import get_trace_id
+from observability_core.trace import get_trace_id
 from ..llm_error_handler import classify_multimodal_exception
 from ..model_clients.embedding import RedBearEmbeddings
 from ..usage_context import bind_usage

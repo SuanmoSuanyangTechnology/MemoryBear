@@ -20,6 +20,7 @@ from uuid import UUID
 import httpx
 from error_core.codes import coerce_code
 from memorybear_grpc.client import ChannelPool, SyncChannelPool
+from observability_core.trace import get_trace_id
 from redbear_model.errors import RemoteInvokeError
 from redbear_model.runtime.grpc_remote import (
     GrpcAsyncInvokeTransport,
@@ -36,7 +37,6 @@ from redbear_model.runtime.remote import (
 )
 
 from ...application.config import KnowledgeSettings
-from ...observability.trace import get_trace_id
 from .errors import ModelInvokeProtocolError, ModelInvokeUnavailableError, to_invoke_error
 from .usage_context import get_usage_resource
 

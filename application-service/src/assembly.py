@@ -5,11 +5,12 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+from observability_core.logging import setup_logging
+
 from .bootstrap import get_settings
 from .config import AppServiceSettings, configure_settings
 from .i18n import configure as configure_i18n
 from .i18n import load_catalogs
-from .logging import setup_logging
 from .protocols.market_gateway import DisabledMarketGateway, MarketGateway
 from .runtime import ProcessRuntime, set_process_runtime
 from .sensitive import SensitiveDataFilter
@@ -82,7 +83,11 @@ def assemble_process(settings: AppServiceSettings | None = None) -> AssembledPro
 
     load_catalogs()
     service_settings = settings or get_settings()
-    setup_logging(service_settings)
+    setup_logging(
+        service_name="application-service",
+        level=service_settings.application_service_log_level,
+        log_format=service_settings.application_service_log_format,
+    )
     SensitiveDataFilter.configure(service_settings)
     configure_i18n(service_settings.i18n_default_language)
     configure_settings(service_settings)

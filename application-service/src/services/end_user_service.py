@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
+from observability_core.trace import get_trace_id
 from sqlalchemy.orm import Session
 
 from ..errors import BizCode, BusinessException
@@ -24,7 +25,6 @@ from ..integrations.memory_profile import MemoryProfileClient
 from ..models.end_user_model import EndUser
 from ..repositories.end_user_info_repository import EndUserInfoRepository
 from ..repositories.end_user_repository import EndUserRepository
-from ..trace import get_trace_id
 from ..utils.datetime_utils import to_timestamp_ms, utcnow_naive
 
 logger = logging.getLogger(__name__)

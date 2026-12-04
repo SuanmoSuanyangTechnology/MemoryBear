@@ -17,6 +17,7 @@ from error_core.diagnostics import format_diagnostics
 from error_core.messages import user_message
 from fastapi import APIRouter, Depends, Query, Response, status
 from fastapi.responses import JSONResponse
+from observability_core.trace import get_trace_id
 from sqlalchemy.orm import Session
 
 from ...errors import BizCode, BusinessException
@@ -30,7 +31,6 @@ from ...services.model_impact_service import collect_model_impact
 from ...services.model_profile_view import wire_model_base, wire_model_config
 from ...services.model_quota import check_model_activation_quota, check_model_quota
 from ...services.model_service import ModelBaseService, ModelConfigService
-from ...trace import get_trace_id
 from ..dependencies import (
     InvokePrincipal,
     Principal,

@@ -22,7 +22,7 @@ from .conversation_state_manager import (
 from ..errors import BusinessException, ResourceNotFoundException, get_current_locale
 from ..errors import BizCode
 from ..integrations.model.errors import ModelInvokeCancelledError
-from ..trace import get_trace_id
+from observability_core.trace import get_trace_id
 from .chat_errors import error_frame, error_payload
 from ..utils.datetime_utils import utcnow_naive
 from ..repositories.tool_repository import ToolRepository

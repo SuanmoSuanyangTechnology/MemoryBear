@@ -8,6 +8,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from observability_core.middleware import TraceIdMiddleware
+from observability_core.request_logging import RequestLoggingFastAPI
 
 from .api.error_handlers import register_error_handlers
 from .api.router import internal_v1_router, mount_registered_routers
@@ -25,10 +27,8 @@ from .integrations.sandbox.runtime import (
     close_sandbox_integration,
     initialize_sandbox_integration,
 )
-from .request_logging import RequestLoggingFastAPI
 from .runtime import ProcessRuntime
 from .services.batch_persist_queue import BatchPersistQueue
-from .trace import TraceIdMiddleware
 from .workflow.nodes.http_client import close_http_client, init_http_client
 
 logger = logging.getLogger(__name__)
@@ -149,6 +149,12 @@ def create_app(settings: AppServiceSettings | None = None) -> FastAPI:
         redoc_url=None,
         responses=_LEGACY_ERROR_RESPONSES,
         lifespan=lifespan,
+        request_logging_service="application-service",
+        request_logging_identity_fields=(
+            ("actor_id", "X-App-Actor-ID"),
+            ("tenant_id", "X-App-Tenant-ID"),
+            ("workspace_id", "X-App-Workspace-ID"),
+        ),
     )
     application.state.runtime = runtime
     application.add_middleware(TraceIdMiddleware)

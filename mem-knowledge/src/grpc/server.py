@@ -10,13 +10,13 @@ from memorybear_grpc.interceptors import (
     TraceInterceptor,
 )
 from memorybear_grpc.server import GrpcServer, create_grpc_server
+from observability_core.trace import reset_trace_id, set_trace_id
 
 import grpc
 
 from ..api.auth import KbAuthConfig
 from ..application.config import KnowledgeSettings
 from ..application.runtime import ProcessRuntime
-from ..observability.trace import reset_trace_id, set_trace_id
 from .auth import build_authenticator
 from .retrieval_servicer import KnowledgeRetrievalServicer
 

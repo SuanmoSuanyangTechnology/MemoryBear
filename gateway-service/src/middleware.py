@@ -50,7 +50,6 @@ so request.url.scheme reflects the public scheme, same as the monolith.
 import logging
 import re
 import time
-import uuid
 from dataclasses import dataclass
 
 from auth_sdk.audit import AuditLogger
@@ -59,7 +58,7 @@ from auth_sdk.schema import ApiKeyContext, AuditEvent
 from auth_sdk.snapshot import SnapshotReader
 from auth_sdk.token import LocalTokenIssuer, TokenVerifier
 from fastapi import Request
-from memorybear_grpc.metadata import traceparent_trace_id
+from observability_core.trace import resolve_trace
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
@@ -169,20 +168,12 @@ def _sanitize_headers(headers) -> dict[str, str]:
     }
 
 
-_TRACE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
-
-
 def _resolve_trace_id(request: Request) -> str:
-    """Client trace id (or a valid W3C traceparent) kept for correlation; a
-    generated id otherwise. Locally produced rejections never reach a
-    downstream service, so the gateway must supply the trace itself."""
-    trace_id = (
-        request.headers.get("x-trace-id")
-        or traceparent_trace_id(request.headers.get("traceparent"))
-    )
-    if trace_id and _TRACE_ID_PATTERN.fullmatch(trace_id):
-        return trace_id
-    return uuid.uuid4().hex
+    """Adopt the upstream trace id (or valid traceparent); generate otherwise.
+
+    Locally produced rejections never reach a downstream service, so the
+    gateway must supply the trace itself."""
+    return resolve_trace(request.headers)[0]
 
 
 @dataclass
