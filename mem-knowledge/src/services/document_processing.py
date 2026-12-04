@@ -18,7 +18,7 @@ from typing import Any, cast
 
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 from pypdf import PdfReader
-from redbear_model import QWEN3_VL_EMBEDDING_DIMENSION
+from redbear_model import QWEN3_VL_EMBEDDING_DIMENSION, ModelConfigSnapshot
 
 from ..application.runtime import ProcessRuntime
 from ..errors.mapping import map_model_error
@@ -58,7 +58,7 @@ from ..repositories.parser_configuration import (
 from ..tasks.dispatch import TaskDispatcher
 from ..tasks.observability import BusinessOutcome, TaskRun
 from ..utils.datetime_utils import to_iso_z, to_timestamp_ms, utcnow, utcnow_naive
-from .document_models import resolve_document_models
+from .document_models import load_workspace_media_models, resolve_document_models
 from .document_mutation_guard import (
     DocumentMutationLeaseLost,
     sync_document_mutation_guard,
@@ -138,6 +138,7 @@ class ParseDocumentSnapshot:
     video2text_id: uuid.UUID | None
     rag_enabled: bool = True
     model_sources: dict[str, str | None] = field(default_factory=dict)
+    workspace_media_models: dict[str, ModelConfigSnapshot] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -183,7 +184,10 @@ def _load_snapshot(
         if configuration is None:
             raise ValueError(f"Knowledge configuration {knowledge.id} not found")
         saved = document_configuration(document)
-        models = resolve_document_models(saved, configuration, workspace)
+        workspace_models = load_workspace_media_models(session, saved, configuration, workspace)
+        models = resolve_document_models(
+            saved, configuration, workspace_models=workspace_models,
+        )
         return ParseDocumentSnapshot(
             document_id=document.id,
             knowledge_id=knowledge.id,
@@ -202,6 +206,7 @@ def _load_snapshot(
             video2text_id=models.video,
             rag_enabled=configuration.index_strategy in {"rag", "rag_wiki"},
             model_sources=models.sources,
+            workspace_media_models=workspace_models,
         )
 
 
@@ -329,11 +334,13 @@ def build_document_vision_model(
     model_id = getattr(snapshot, field_name)
     if model_id is None:
         return None
-    try:
-        config = TaskModelFactory(runtime).resolve_view(model_id, snapshot.tenant_id)
-    except Exception as exc:
-        raise map_model_error(exc, model_role=MODEL_FIELD_ROLES[field_name]) from exc
-    if not matches_knowledge_model_field(field_name, config):
+    config = snapshot.workspace_media_models.get(field_name)
+    if config is None:
+        try:
+            config = TaskModelFactory(runtime).resolve_view(model_id, snapshot.tenant_id)
+        except Exception as exc:
+            raise map_model_error(exc, model_role=MODEL_FIELD_ROLES[field_name]) from exc
+    if not matches_knowledge_model_field(field_name, config.profile, config.provider):
         raise model_error(MODEL_FIELD_ROLES[field_name], ModelFailure.CAPABILITY_MISMATCH)
     ref = ref_from_view(config, snapshot.tenant_id, workspace_id=snapshot.workspace_id)
     if field_name == "audio2text_id":

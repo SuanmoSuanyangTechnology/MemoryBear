@@ -27,6 +27,8 @@ const UploadFileModalV1 = forwardRef<UploadFileModalV1Ref, UploadFileModalV1Prop
     fileList,
     isRechunkMode,
     isParentChildMode,
+    maxFileSize,
+    hasInvalidFiles,
     customModels,
     handleOpen,
     handleAddFiles,
@@ -58,6 +60,7 @@ const UploadFileModalV1 = forwardRef<UploadFileModalV1Ref, UploadFileModalV1Prop
         <FileListPanel
           fileList={fileList}
           isRechunkMode={isRechunkMode}
+          maxFileSize={maxFileSize}
           onAddFiles={() => props.onRequestFiles?.()}
           onRemove={handleRemove}
         />
@@ -68,6 +71,7 @@ const UploadFileModalV1 = forwardRef<UploadFileModalV1Ref, UploadFileModalV1Prop
           hasFiles={fileList.length > 0}
           isRechunkMode={isRechunkMode}
           isParentChildMode={isParentChildMode}
+          hasInvalidFiles={hasInvalidFiles}
           loading={loading}
           onClose={handleClose}
           onConfirm={handleConfirm}

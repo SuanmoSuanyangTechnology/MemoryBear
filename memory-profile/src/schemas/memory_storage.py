@@ -153,7 +153,7 @@ class TrialRunChatHistoryMessage(BaseModel):
 
     role: Literal["user", "assistant"] = Field(..., description="消息角色")
     content: str = Field(..., min_length=1, description="文本内容")
-    files: list[FileInput] = Field(
+    files: list[dict[str, Any]] = Field(
         default_factory=list,
         description="历史附件仅为请求格式兼容保留，试运行对话不会解析",
     )

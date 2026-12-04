@@ -49,6 +49,9 @@ import RbAlert from '@/components/RbAlert';
 import Tag from '@/components/Tag'
 import StatusTag from '@/components/StatusTag'
 
+/** Default per-file size limit (100 MB, in bytes) applied when the backend does not return one. */
+const DEFAULT_MAX_FILE_SIZE = 100 * 1024 * 1024;
+
 const toSelectedFiles = (files: File[]): SelectedFile[] =>
   files.map((file, index) => ({
     uid: `${Date.now()}-${index}-${file.name}`,
@@ -75,6 +78,7 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
   const [fileList, setFileList] = useState<SelectedFile[]>([]);
   const [isRechunkMode, setIsRechunkMode] = useState(false);
   const [isParentChildMode, setIsParentChildMode] = useState<boolean | null>(null);
+  const [maxFileSize, setMaxFileSize] = useState<number | null>(DEFAULT_MAX_FILE_SIZE);
   const contextRef = useRef<{ knowledgeBaseId: string; parentId?: string; kbName: string }>({ knowledgeBaseId: '', kbName: '' });
   const rechunkDocumentRef = useRef<string | null>(null);
   const rechunkRequestIdRef = useRef(0);
@@ -271,6 +275,7 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
     setActiveSection('parsing');
     setIsRechunkMode(false);
     setIsParentChildMode(null);
+    setMaxFileSize(DEFAULT_MAX_FILE_SIZE);
     setFileList([]);
     rechunkDocumentRef.current = null;
     form.resetFields();
@@ -281,13 +286,17 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
   const fetchChunkPolicy = (knowledgeBaseId: string, applyDefault = false) => {
     void knowledgesChunkPolicy(knowledgeBaseId)
       .then((response) => {
-        const parentChildMode = (response as { parent_child_mode: boolean }).parent_child_mode;
+        const { parent_child_mode: parentChildMode, max_file_size: maxFileSize } = response;
         setIsParentChildMode(parentChildMode);
+        setMaxFileSize(maxFileSize ?? DEFAULT_MAX_FILE_SIZE);
         if (applyDefault) {
           form.setFieldValue('chunk_strategy', parentChildMode ? 'parent-child' : 'default');
         }
       })
-      .catch(() => setIsParentChildMode(null));
+      .catch(() => {
+        setIsParentChildMode(null);
+        setMaxFileSize(DEFAULT_MAX_FILE_SIZE);
+      });
   };
 
   /** Merge the knowledge base detail's processing config into the upload form; multimodal models fall back to space defaults when disabled. */
@@ -496,6 +505,8 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
       .finally(() => setLoading(false));
   };
 
+  const hasInvalidFiles = fileList.some((item) => maxFileSize != null && item.size > maxFileSize);
+
   return {
     form,
     visible,
@@ -505,6 +516,8 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
     fileList,
     isRechunkMode,
     isParentChildMode,
+    maxFileSize,
+    hasInvalidFiles,
     customModels,
     handleOpen,
     handleAddFiles,
