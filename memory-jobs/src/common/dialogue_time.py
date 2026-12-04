@@ -9,7 +9,10 @@ API's ``ensure_dialog_at``.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
+
+logger = logging.getLogger(__name__)
 
 
 def parse_iso_to_utc_naive(value: str | None) -> datetime | None:
@@ -39,8 +42,12 @@ def ensure_dialog_at(value: str | None, *, now: datetime | None = None) -> str:
             parsed = parse_iso_to_utc_naive(value.strip())
             if parsed is not None:
                 return parsed.replace(tzinfo=UTC).isoformat()
-        except Exception:  # noqa: BLE001 - API parity: any parse failure falls back
-            pass
+        except (TypeError, ValueError) as exc:
+            logger.debug(
+                "Malformed dialog_at %r, falling back to the server clock: %s",
+                value,
+                exc,
+            )
     fallback = now or datetime.now(UTC)
     if fallback.tzinfo is None:
         fallback = fallback.replace(tzinfo=UTC)
@@ -52,7 +59,7 @@ def to_naive_utc(
 ) -> datetime | None:
     """Business timestamp -> naive UTC datetime (the API's stored shape)."""
 
-    if not value and now is None:
+    if not (value and value.strip()) and now is None:
         return None
     normalised = ensure_dialog_at(value, now=now)
     return parse_iso_to_utc_naive(normalised)
