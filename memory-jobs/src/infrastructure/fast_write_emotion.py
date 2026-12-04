@@ -123,8 +123,13 @@ class FastWriteEmotionClassifier:
             if getdel is None:
                 client.delete(key)
             data = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
-            return EmotionResult(
-                emotion=str(data["emotion"]), emotion_score=float(data["score"])
+            # Validate cached values exactly like the HTTP path: a corrupted or
+            # stale cache entry must not bypass the emotion/score checks.
+            return self._parse(
+                {
+                    "top_emotion": data.get("emotion"),
+                    "top_score": data.get("score"),
+                }
             )
         except Exception as exc:  # noqa: BLE001 - a cache read must not fail a write
             logger.warning("fast write emotion cache read failed: %s", exc)
