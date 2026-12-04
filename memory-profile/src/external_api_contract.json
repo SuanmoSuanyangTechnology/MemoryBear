@@ -7332,10 +7332,10 @@
                     "required": true
                   },
                   "is_privacy_mode": {
-                    "annotation": "bool | MISSING",
+                    "annotation": "bool",
                     "constraints": [],
-                    "default": "MISSING",
-                    "required": false
+                    "default": null,
+                    "required": true
                   },
                   "memory_config": {
                     "annotation": "dict[str, str | None]",

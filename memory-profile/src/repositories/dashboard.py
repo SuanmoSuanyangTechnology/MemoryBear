@@ -74,8 +74,7 @@ class DashboardRepository:
             total = int(
                 (await session.scalar(select(func.count()).select_from(base.subquery()))) or 0
             )
-            if include_privacy_mode:
-                base = base.add_columns(EndUser.is_privacy_mode)
+            base = base.add_columns(EndUser.is_privacy_mode)
             rows = (
                 (
                     await session.execute(
