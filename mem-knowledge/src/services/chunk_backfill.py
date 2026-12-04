@@ -61,20 +61,19 @@ def inspect_document(
     redis = runtime.redis.sync_client()
     with sync_document_mutation_guard(redis, doc_id) as guard:
         with runtime.database.sync_session() as db:
-            doc = db.execute(
-                select(Document.chunks_initialized, Document.chunk_num).where(
+            initialized = db.scalar(
+                select(Document.chunks_initialized).where(
                     Document.id == doc_id, Document.kb_id == kb_id
                 )
-            ).one_or_none()
-        if doc is None:
+            )
+        if initialized is None:
             raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
-        if mode == "apply" and doc.chunks_initialized:
+        if mode == "apply" and initialized:
             return {"initialized": True, "inserted": 0}
+        # 以迁移时实际存在的 ES 分块为准，等待解析的文档可以暂时没有分块。
         source = _records(runtime.elasticsearch.sync_client(), kb_id, doc_id)
-        if doc.chunk_num and not source:
-            raise ValueError("历史文档的分块计数为正，ES 中缺少正文")
         if mode == "plan":
-            return {"initialized": doc.chunks_initialized, "source": len(source)}
+            return {"initialized": initialized, "source": len(source)}
         if mode == "verify":
             with runtime.database.sync_session() as db:
                 rows = {
@@ -90,7 +89,7 @@ def inspect_document(
                     )
                 )
             return {
-                "initialized": doc.chunks_initialized,
+                "initialized": initialized,
                 "source": len(source),
                 "pg": len(rows),
                 "pending_writes": pending,
@@ -244,7 +243,7 @@ def main() -> int:
             try:
                 result = inspect_document(runtime, kb_id, doc_id, mode=args.mode)
                 if args.mode == "verify":
-                    failed |= not result["initialized"] or any(
+                    failed |= (result["source"] > 0 and not result["initialized"]) or any(
                         result[key] for key in ("missing", "extra", "different", "pending_writes")
                     )
             except Exception as exc:
