@@ -526,7 +526,16 @@ class Forwarder:
                 ),
             )
         finally:
-            await upstream.aclose()
+            try:
+                await upstream.aclose()
+            except Exception:
+                logger.warning(
+                    "upstream close failed: target=%s %s %s",
+                    route.service,
+                    request.method,
+                    request.url.path,
+                    exc_info=True,
+                )
         return Response(
             content=content,
             status_code=upstream.status_code,

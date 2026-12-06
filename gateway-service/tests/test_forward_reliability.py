@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from unittest.mock import AsyncMock
 
 import httpx
@@ -55,11 +56,13 @@ class _FakeUpstreamResponse:
         headers: dict[str, str] | None = None,
         body: bytes = b'{"ok":true}',
         aread_side_effect: Exception | BaseException | None = None,
+        aclose_side_effect: BaseException | None = None,
     ) -> None:
         self.status_code = status_code
         self.headers = httpx.Headers(headers or {"content-type": "application/json"})
         self._body = body
         self._aread_side_effect = aread_side_effect
+        self._aclose_side_effect = aclose_side_effect
         self.closed = False
 
     async def aread(self) -> bytes:
@@ -69,6 +72,8 @@ class _FakeUpstreamResponse:
 
     async def aclose(self) -> None:
         self.closed = True
+        if self._aclose_side_effect is not None:
+            raise self._aclose_side_effect
 
 
 @pytest.mark.asyncio
@@ -119,6 +124,88 @@ async def test_buffered_response_success_returns_body_and_closes_upstream() -> N
         assert resp.body == b'{"status":"ok"}'
         assert resp.headers["x-request-id"] == "req-1"
         assert upstream.closed is True
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_buffered_response_close_error_does_not_mask_response(caplog) -> None:
+    """upstream.aclose() failure must not mask 200, 502, or 504 buffered responses."""
+    client = httpx.AsyncClient()
+    try:
+        forwarder = Forwarder(client, read_timeout=5.0)
+        with caplog.at_level(logging.WARNING, logger="src.forward"):
+            ok_upstream = _FakeUpstreamResponse(
+                status_code=200,
+                body=b'{"status":"ok"}',
+                aclose_side_effect=RuntimeError("close error on 200"),
+            )
+            ok_resp = await forwarder._buffered_response(
+                _make_request("GET"), _route("kb-close-200"), ok_upstream  # type: ignore[arg-type]
+            )
+            assert ok_resp.status_code == 200
+            assert ok_resp.body == b'{"status":"ok"}'
+            assert ok_upstream.closed is True
+
+            timeout_upstream = _FakeUpstreamResponse(
+                aread_side_effect=TimeoutError(),
+                aclose_side_effect=RuntimeError("close error on 504"),
+            )
+            timeout_resp = await forwarder._buffered_response(
+                _make_request("GET"),
+                _route("kb-close-504"),
+                timeout_upstream,  # type: ignore[arg-type]
+            )
+            assert timeout_resp.status_code == 504
+            assert timeout_upstream.closed is True
+
+            err_upstream = _FakeUpstreamResponse(
+                aread_side_effect=httpx.ReadError("broken pipe"),
+                aclose_side_effect=RuntimeError("close error on 502"),
+            )
+            err_resp = await forwarder._buffered_response(
+                _make_request("GET"), _route("kb-close-502"), err_upstream  # type: ignore[arg-type]
+            )
+            assert err_resp.status_code == 502
+            assert err_upstream.closed is True
+
+        assert sum("upstream close failed" in rec.message for rec in caplog.records) == 3
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_buffered_response_close_error_does_not_mask_cancellation(caplog) -> None:
+    """upstream.aclose() raising during cancellation must still propagate CancelledError."""
+    started = asyncio.Event()
+    never = asyncio.Event()
+
+    class _HangingCloseErrorResponse(_FakeUpstreamResponse):
+        async def aread(self) -> bytes:
+            started.set()
+            await never.wait()
+            return b""
+
+    upstream = _HangingCloseErrorResponse(
+        aclose_side_effect=RuntimeError("close error on cancel")
+    )
+    client = httpx.AsyncClient()
+    try:
+        forwarder = Forwarder(client, read_timeout=5.0)
+        with caplog.at_level(logging.WARNING, logger="src.forward"):
+            task = asyncio.create_task(
+                forwarder._buffered_response(
+                    _make_request("GET"),
+                    _route("kb-close-cancel"),
+                    upstream,  # type: ignore[arg-type]
+                )
+            )
+            await started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert upstream.closed is True
+        assert any("upstream close failed" in rec.message for rec in caplog.records)
     finally:
         await client.aclose()
 
@@ -389,6 +476,213 @@ async def test_lifespan_shutdown_isolates_cleanup_failures(monkeypatch) -> None:
     with pytest.raises(RuntimeError, match="backfill shutdown failed"):
         async with gateway_main.lifespan(test_app):
             pass
+
+    assert events == [
+        "init_redis",
+        "backfill.aclose",
+        "forwarder.aclose",
+        "pool.aclose",
+        "close_redis",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_lifespan_shutdown_times_out_hanging_cleanup_step(monkeypatch, caplog) -> None:
+    """A hanging cleanup step must time out and still run all remaining shutdown steps."""
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+
+    from src import main as gateway_main
+
+    events: list[str] = []
+    never = asyncio.Event()
+
+    async def init_redis():
+        events.append("init_redis")
+
+    async def close_redis():
+        events.append("close_redis")
+
+    class _HangingBackfill:
+        async def aclose(self):
+            events.append("backfill.aclose")
+            await never.wait()
+
+    class _DummyForwarder:
+        async def aclose(self):
+            events.append("forwarder.aclose")
+
+    class _DummyPool:
+        async def aclose(self, grace_s: float = 0.0):
+            events.append("pool.aclose")
+
+    test_app = FastAPI()
+
+    def fake_build_deps():
+        test_app.state.identity_api_key_backfill = _HangingBackfill()
+        test_app.state.forwarder = _DummyForwarder()
+        test_app.state.grpc_pool = _DummyPool()
+        return SimpleNamespace(resolver=SimpleNamespace())
+
+    monkeypatch.setattr(gateway_main, "_SHUTDOWN_STEP_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(gateway_main.gredis, "init_redis", init_redis)
+    monkeypatch.setattr(gateway_main.gredis, "close_redis", close_redis)
+    monkeypatch.setattr(gateway_main, "build_gateway_deps", fake_build_deps)
+    monkeypatch.setattr(gateway_main.config, "active_routes_file", lambda: None)
+
+    async def _run_lifespan() -> None:
+        async with gateway_main.lifespan(test_app):
+            pass
+
+    with (
+        caplog.at_level(logging.WARNING, logger="src.main"),
+        pytest.raises(TimeoutError),
+    ):
+        await asyncio.wait_for(_run_lifespan(), timeout=1.0)
+
+    assert events == [
+        "init_redis",
+        "backfill.aclose",
+        "forwarder.aclose",
+        "pool.aclose",
+        "close_redis",
+    ]
+    assert any(
+        "gateway shutdown step timed out" in rec.message
+        and "identity_api_key_backfill.aclose" in rec.message
+        for rec in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_lifespan_shutdown_times_out_hanging_grpc_pool_and_closes_redis(
+    monkeypatch, caplog
+) -> None:
+    """A hanging grpc_pool.aclose must respect grace_s + step timeout and still close Redis."""
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+
+    from src import main as gateway_main
+
+    events: list[str] = []
+    seen_grace: list[float] = []
+    never = asyncio.Event()
+
+    async def init_redis():
+        events.append("init_redis")
+
+    async def close_redis():
+        events.append("close_redis")
+
+    class _DummyForwarder:
+        async def aclose(self):
+            events.append("forwarder.aclose")
+
+    class _HangingPool:
+        async def aclose(self, grace_s: float = 0.0):
+            seen_grace.append(grace_s)
+            events.append("pool.aclose")
+            await never.wait()
+
+    test_app = FastAPI()
+
+    def fake_build_deps():
+        test_app.state.identity_api_key_backfill = None
+        test_app.state.forwarder = _DummyForwarder()
+        test_app.state.grpc_pool = _HangingPool()
+        return SimpleNamespace(resolver=SimpleNamespace())
+
+    monkeypatch.setenv("GRPC_SHUTDOWN_GRACE_S", "0.05")
+    monkeypatch.setattr(gateway_main, "_SHUTDOWN_STEP_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(gateway_main.gredis, "init_redis", init_redis)
+    monkeypatch.setattr(gateway_main.gredis, "close_redis", close_redis)
+    monkeypatch.setattr(gateway_main, "build_gateway_deps", fake_build_deps)
+    monkeypatch.setattr(gateway_main.config, "active_routes_file", lambda: None)
+
+    async def _run_lifespan() -> None:
+        async with gateway_main.lifespan(test_app):
+            pass
+
+    with (
+        caplog.at_level(logging.WARNING, logger="src.main"),
+        pytest.raises(TimeoutError),
+    ):
+        await asyncio.wait_for(_run_lifespan(), timeout=1.0)
+
+    assert seen_grace == [0.05]
+    assert events == [
+        "init_redis",
+        "forwarder.aclose",
+        "pool.aclose",
+        "close_redis",
+    ]
+    assert any(
+        "gateway shutdown step timed out" in rec.message
+        and "grpc_pool.aclose" in rec.message
+        for rec in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_lifespan_shutdown_preserves_cancellation_over_earlier_error(monkeypatch) -> None:
+    """Cancellation during later shutdown must finish cleanup and re-raise CancelledError."""
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+
+    from src import main as gateway_main
+
+    events: list[str] = []
+    forwarder_started = asyncio.Event()
+    never = asyncio.Event()
+
+    async def init_redis():
+        events.append("init_redis")
+
+    async def close_redis():
+        await asyncio.sleep(0)
+        events.append("close_redis")
+
+    class _FailingBackfill:
+        async def aclose(self):
+            events.append("backfill.aclose")
+            raise RuntimeError("backfill shutdown failed")
+
+    class _CancellableForwarder:
+        async def aclose(self):
+            events.append("forwarder.aclose")
+            forwarder_started.set()
+            await never.wait()
+
+    class _DummyPool:
+        async def aclose(self, grace_s: float = 0.0):
+            await asyncio.sleep(0)
+            events.append("pool.aclose")
+
+    test_app = FastAPI()
+
+    def fake_build_deps():
+        test_app.state.identity_api_key_backfill = _FailingBackfill()
+        test_app.state.forwarder = _CancellableForwarder()
+        test_app.state.grpc_pool = _DummyPool()
+        return SimpleNamespace(resolver=SimpleNamespace())
+
+    monkeypatch.setattr(gateway_main.gredis, "init_redis", init_redis)
+    monkeypatch.setattr(gateway_main.gredis, "close_redis", close_redis)
+    monkeypatch.setattr(gateway_main, "build_gateway_deps", fake_build_deps)
+    monkeypatch.setattr(gateway_main.config, "active_routes_file", lambda: None)
+
+    async def _run_lifespan() -> None:
+        async with gateway_main.lifespan(test_app):
+            pass
+
+    task = asyncio.create_task(_run_lifespan())
+    await forwarder_started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
     assert events == [
         "init_redis",
