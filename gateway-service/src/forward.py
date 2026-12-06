@@ -511,7 +511,6 @@ class Forwarder:
             gateway_upstream_errors_total.labels(
                 target=route.service, error_type="timeout").inc()
             self._circuit_for(route.service).record_failure()
-            await upstream.aclose()
             return JSONResponse(
                 status_code=504,
                 content=fail_envelope(request, BizCode.SERVICE_UNAVAILABLE, "upstream timeout"),
@@ -520,13 +519,23 @@ class Forwarder:
             gateway_upstream_errors_total.labels(
                 target=route.service, error_type="connect").inc()
             self._circuit_for(route.service).record_failure()
-            await upstream.aclose()
             return JSONResponse(
                 status_code=502,
                 content=fail_envelope(
                     request, BizCode.SERVICE_UNAVAILABLE, "upstream unavailable"
                 ),
             )
+        finally:
+            try:
+                await upstream.aclose()
+            except Exception:
+                logger.warning(
+                    "upstream close failed: target=%s %s %s",
+                    route.service,
+                    request.method,
+                    request.url.path,
+                    exc_info=True,
+                )
         return Response(
             content=content,
             status_code=upstream.status_code,
