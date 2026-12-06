@@ -350,8 +350,8 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.20.3
     ports:
-      - "6333:6333"   # HTTP API
-      - "6334:6334"   # gRPC API
+      - "127.0.0.1:6333:6333"   # HTTP API
+      - "127.0.0.1:6334:6334"   # gRPC API
     volumes:
       - ./qdrant_storage:/qdrant/storage
 ```
@@ -360,6 +360,9 @@ services:
 docker compose up -d qdrant
 curl -fsS http://localhost:6333/healthz
 ```
+
+The ports are bound to localhost. Before exposing Qdrant to other hosts, set `QDRANT__SERVICE__API_KEY`
+on the Qdrant server and the same value as `QDRANT_API_KEY` in MemoryBear.
 
 The API service and the outbox projection worker create one collection per memory node type
 (`<QDRANT_COLLECTION_PREFIX><index name>`, e.g. `memory_statement`) on first start, with payload
@@ -408,6 +411,7 @@ ELASTICSEARCH_PORT=9200
 
 # Qdrant (optional). Leave QDRANT_URL empty to disable Qdrant.
 # Set MEMORY_READ_BACKEND=QDRANT to serve vector and full-text reads from Qdrant.
+# Set it on the `api` service only; `memory-profile` accepts only ELASTIC or NEO4J.
 # QDRANT_URL=http://127.0.0.1:6333
 # QDRANT_API_KEY=
 # QDRANT_EMBEDDING_DIMENSIONS=1024

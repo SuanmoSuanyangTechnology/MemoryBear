@@ -217,6 +217,54 @@ def test_filter_compiler_rejects_unsupported_values() -> None:
         compile_qdrant_filter(NodeFilter.eq("payload", {"nested": 1}))
 
 
+@pytest.mark.parametrize("mapped", ["keyword", "text"])
+def test_filter_compiler_rejects_ranges_on_string_fields(mapped: str) -> None:
+    node_filter = NodeFilter.all_of(FilterCondition(field="name", operator=FilterOperator.GT, value="a"))
+
+    with pytest.raises(UnsupportedQueryError, match=f"range on {mapped} field 'name'"):
+        compile_qdrant_filter(node_filter, {"name": mapped}, MemoryNodeType.STATEMENT)
+
+
+def test_filter_compiler_picks_range_type_from_mapping() -> None:
+    types = {"rank": "long", "created_at": "date"}
+    compiled = compile_qdrant_filter(
+        NodeFilter.all_of(
+            FilterCondition(field="rank", operator=FilterOperator.GTE, value=2),
+            FilterCondition(field="created_at", operator=FilterOperator.LT, value="2026-01-01T00:00:00Z"),
+        ),
+        types,
+    )
+
+    assert compiled.must == [
+        models.FieldCondition(key="rank", range=models.Range(gte=2)),
+        models.FieldCondition(
+            key="created_at",
+            range=models.DatetimeRange(lt=datetime(2026, 1, 1, tzinfo=UTC)),
+        ),
+    ]
+    with pytest.raises(ValueError, match="numeric field 'rank'"):
+        compile_qdrant_filter(
+            NodeFilter.all_of(FilterCondition(field="rank", operator=FilterOperator.LT, value="2026-01-01")),
+            types,
+        )
+
+
+def test_filter_compiler_matches_numbers_on_keyword_fields_as_strings() -> None:
+    types = {"id": "keyword"}
+    compiled = compile_qdrant_filter(
+        NodeFilter.all_of(
+            FilterCondition(field="id", value=123),
+            FilterCondition(field="id", operator=FilterOperator.IN, value=(1, "2")),
+        ),
+        types,
+    )
+
+    assert compiled.must == [
+        models.FieldCondition(key="id", match=models.MatchValue(value="123")),
+        models.FieldCondition(key="id", match=models.MatchAny(any=["1", "2"])),
+    ]
+
+
 def test_projection_compiler_fetches_sort_fields_and_skips_virtual_score() -> None:
     projection = NodeProjection(
         fields=(
@@ -445,6 +493,21 @@ async def test_local_update_node_sets_payload_and_vectors(local_client: QdrantCl
 
     missing = await local_client.update_node(TEST_INDEX_LABEL, {"category": "y"}, NodeFilter.eq("id", "none"))
     assert missing.affected_count == 0
+
+
+async def test_local_numeric_id_is_stored_and_matched_as_string(local_client: QdrantClient) -> None:
+    await local_client.save_node(TEST_INDEX_LABEL, {"id": 123, "end_user_id": "u9"})
+
+    record = (await local_client.client.retrieve(
+        get_collection_name(TEST_INDEX_LABEL), [to_point_id(123)],
+    ))[0]
+    assert record.payload["id"] == "123"
+    for value in (123, "123"):
+        assert await ids(local_client, NodeFilter.eq("id", value)) == ["123"]
+        assert await ids(
+            local_client,
+            NodeFilter.all_of(FilterCondition(field="id", operator=FilterOperator.IN, value=(value,))),
+        ) == ["123"]
 
 
 async def test_local_delete_node_draft_and_hard(local_client: QdrantClient) -> None:
@@ -677,6 +740,46 @@ async def test_factory_creates_qdrant_when_url_is_set(
     assert read.name == "ELASTIC"
 
 
+def failing_qdrant_backend():
+    class Unavailable(FakeClient):
+        @classmethod
+        async def create(cls):
+            raise ConnectionError("secret-host:6333 refused")
+
+    return Unavailable
+
+
+async def test_factory_starts_without_qdrant_mirror_when_it_is_down(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_backends: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setitem(BackendFactory.BACKENDS, BackendType.QDRANT, failing_qdrant_backend())
+    monkeypatch.setattr(settings, "QDRANT_URL", "http://qdrant:6333")
+    monkeypatch.setattr(settings, "MEMORY_READ_BACKEND", "ELASTIC")
+
+    factory = await BackendFactory.create()
+
+    assert FakeClient.created == ["ELASTIC", "NEO4J"]
+    assert factory.get_read_client(MemoryNodeType.STATEMENT, StorageBackendType.VECTOR_MAIN_READ).name == "ELASTIC"
+    with pytest.raises(RuntimeError, match="not initialized"):
+        factory.get_client(BackendType.QDRANT)
+    assert "ConnectionError" in caplog.text
+    assert "secret-host" not in caplog.text
+
+
+async def test_factory_fails_fast_when_qdrant_serves_reads_and_is_down(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_backends: None,
+) -> None:
+    monkeypatch.setitem(BackendFactory.BACKENDS, BackendType.QDRANT, failing_qdrant_backend())
+    monkeypatch.setattr(settings, "QDRANT_URL", "http://qdrant:6333")
+    monkeypatch.setattr(settings, "MEMORY_READ_BACKEND", "QDRANT")
+
+    with pytest.raises(ConnectionError):
+        await BackendFactory.create()
+
+
 async def test_factory_routes_reads_to_qdrant_except_elastic_only_labels(
     monkeypatch: pytest.MonkeyPatch,
     fake_backends: None,
@@ -716,18 +819,21 @@ async def test_outbox_mirrors_to_qdrant_after_elasticsearch() -> None:
     source = {"id": "node-1", "statement": "current"}
     neo, es = outbox_clients(source)
     calls: list[str] = []
-    es.save_node.side_effect = lambda *args: calls.append("es")
+    es.save_node.side_effect = lambda *args: calls.append("es save")
+    es.delete_node.side_effect = lambda *args, **kwargs: calls.append("es delete")
     qdrant = Mock(
-        save_node=AsyncMock(side_effect=lambda *args: calls.append("qdrant")),
-        delete_node=AsyncMock(),
+        save_node=AsyncMock(side_effect=lambda *args: calls.append("qdrant save")),
+        delete_node=AsyncMock(side_effect=lambda *args, **kwargs: calls.append("qdrant delete")),
     )
     get_qdrant = AsyncMock(return_value=qdrant)
 
     await project_event(claimed("upsert"), neo, es, check_claim=AsyncMock(), get_qdrant=get_qdrant)
-    assert calls == ["es", "qdrant"]
+    assert calls == ["es save", "qdrant save"]
     qdrant.save_node.assert_awaited_once_with(MemoryNodeType.STATEMENT, source)
 
+    calls.clear()
     await project_event(claimed("delete"), neo, es, check_claim=AsyncMock(), get_qdrant=get_qdrant)
+    assert calls == ["es delete", "qdrant delete"]
     qdrant.delete_node.assert_awaited_once_with(
         MemoryNodeType.STATEMENT,
         NodeFilter.eq("id", "node-1"),
@@ -1147,3 +1253,59 @@ async def test_server_version_1_20_or_newer_is_accepted(version):
     client = Mock(info=AsyncMock(return_value=Mock(version=version)))
 
     await check_server_version(client)
+
+
+async def test_local_update_moves_vector_with_a_filtered_field(local_client: QdrantClient) -> None:
+    """Vector writes still apply when the payload write changes a filtered field."""
+    await seed(local_client)
+    moved = NodeFilter.eq("category", "z")
+
+    await local_client.update_node(
+        TEST_INDEX_LABEL, {"category": "z", "embedding": unit_vector(2)}, NodeFilter.eq("category", "a"),
+    )
+
+    found = await local_client.search_by_embedding(
+        TEST_INDEX_LABEL, moved, unit_vector(2), limit=5, projection=NodeProjection(fields=("id", "score")),
+    )
+    assert {item.data["id"] for item in found.items} == {"n1", "n4"}
+    assert all(item.data["score"] == pytest.approx(1.0) for item in found.items)
+
+
+async def test_local_update_clears_vector_and_fulltext_with_a_filtered_field(local_client: QdrantClient) -> None:
+    await seed(local_client)
+    tenant = NodeFilter.eq("end_user_id", "u1")
+
+    await local_client.update_node(
+        TEST_INDEX_LABEL,
+        {"category": "z", "embedding": None, "content": None, "tags": None},
+        NodeFilter.all_of(FilterCondition(field="id", value="n1"), FilterCondition(field="category", value="a")),
+    )
+
+    found = await local_client.search_by_embedding(
+        TEST_INDEX_LABEL, tenant, unit_vector(0), limit=5, projection=NodeProjection(fields=("id",)),
+    )
+    assert "n1" not in {item.data["id"] for item in found.items}
+    assert (await local_client.search_by_fulltext(TEST_INDEX_LABEL, tenant, "car", limit=5)).total == 1
+    assert await ids(local_client, NodeFilter.eq("category", "z")) == ["n1"]
+
+
+async def test_local_update_vectors_skip_points_outside_the_scrolled_page(local_client: QdrantClient) -> None:
+    await seed(local_client)
+    original_pages = local_client._scroll_pages
+
+    async def pages_without_n4(label, query_filter, with_payload):
+        async for page in original_pages(label, query_filter, with_payload):
+            yield [record for record in page if record.id != to_point_id("n4")]
+
+    local_client._scroll_pages = pages_without_n4
+    category_a = NodeFilter.eq("category", "a")
+    await local_client.update_node(TEST_INDEX_LABEL, {"embedding": unit_vector(2)}, category_a)
+    await local_client.update_node(TEST_INDEX_LABEL, {"embedding": None}, category_a)
+    del local_client._scroll_pages
+
+    found = await local_client.search_by_embedding(
+        TEST_INDEX_LABEL, NodeFilter.eq("end_user_id", "u2"), unit_vector(0), limit=5,
+        projection=NodeProjection(fields=("id", "score")),
+    )
+    assert [item.data["id"] for item in found.items] == ["n4"]
+    assert found.items[0].data["score"] == pytest.approx(1.0)

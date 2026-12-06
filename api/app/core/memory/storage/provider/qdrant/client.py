@@ -147,12 +147,7 @@ def _fulltext_operations(
                 )
             )
             continue
-        if payload:
-            operations.append(
-                models.SetPayloadOperation(
-                    set_payload=models.SetPayload(payload=payload, filter=pinned)
-                )
-            )
+        # Delete first: the payload write may change a field the filter uses.
         operations.append(
             models.DeletePayloadOperation(
                 delete_payload=models.DeletePayload(
@@ -161,6 +156,12 @@ def _fulltext_operations(
                 )
             )
         )
+        if payload:
+            operations.append(
+                models.SetPayloadOperation(
+                    set_payload=models.SetPayload(payload=payload, filter=pinned)
+                )
+            )
     return operations
 
 
@@ -229,7 +230,7 @@ class QdrantClient(BaseClient):
 
     @staticmethod
     def _filter(label: MemoryNodeLabel, node_filter: NodeFilter) -> models.Filter:
-        return compile_qdrant_filter(node_filter, get_field_types(label))
+        return compile_qdrant_filter(node_filter, get_field_types(label), label)
 
     async def _scroll_pages(
             self,
@@ -272,6 +273,8 @@ class QdrantClient(BaseClient):
         node_id = self.verify_input(label, document)
         # A full upsert replaces the point, so cleared vectors simply vanish.
         payload, vectors, _ = self._split(label, document)
+        # ``id`` is keyword-indexed, so store it as a string like Elasticsearch.
+        payload["id"] = str(node_id)
         set_fulltext(label, payload)
         await self._require_client().upsert(
             collection_name=get_collection_name(label),
@@ -301,9 +304,10 @@ class QdrantClient(BaseClient):
 
         Each page is written in one ``batch_update_points`` request. Every
         mutation keeps the original filter next to the page's point ids, so a
-        point that stopped matching after the scroll is left untouched. When a
-        full-text field changes, the payload and the rebuilt ``_fulltext`` of a
-        point are written together in one operation.
+        point that stopped matching after the scroll is left untouched. Vector
+        operations go first, before the payload write can change a filtered
+        field. When a full-text field changes, the payload and the rebuilt
+        ``_fulltext`` of a point are written together in one operation.
         """
         self.verify_label(label)
         properties = normalize_document(label, data)
@@ -317,16 +321,6 @@ class QdrantClient(BaseClient):
             point_ids = [record.id for record in page]
             pinned = _pin(base_filter, point_ids)
             operations: list[models.UpdateOperation] = []
-            if reindex_text:
-                operations.extend(
-                    _fulltext_operations(label, base_filter, page, payload)
-                )
-            elif payload:
-                operations.append(
-                    models.SetPayloadOperation(
-                        set_payload=models.SetPayload(payload=payload, filter=pinned)
-                    )
-                )
             if dense:
                 operations.append(
                     models.UpdateVectorsOperation(
@@ -335,7 +329,7 @@ class QdrantClient(BaseClient):
                                 models.PointVectors(id=point_id, vector=dense)
                                 for point_id in point_ids
                             ],
-                            update_filter=base_filter,
+                            update_filter=pinned,
                         )
                     )
                 )
@@ -346,6 +340,16 @@ class QdrantClient(BaseClient):
                             filter=pinned,
                             vector=sorted(cleared),
                         )
+                    )
+                )
+            if reindex_text:
+                operations.extend(
+                    _fulltext_operations(label, base_filter, page, payload)
+                )
+            elif payload:
+                operations.append(
+                    models.SetPayloadOperation(
+                        set_payload=models.SetPayload(payload=payload, filter=pinned)
                     )
                 )
             if operations:

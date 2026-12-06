@@ -5,6 +5,8 @@ from typing import Any
 
 from qdrant_client import models
 
+from app.core.memory.storage.enums import BackendType, MemoryNodeLabel
+from app.core.memory.storage.exceptions import UnsupportedQueryError
 from app.core.memory.storage.models import (
     FilterCondition,
     FilterLogic,
@@ -19,14 +21,17 @@ _RANGE_KEYS = {
     FilterOperator.LTE: "lte",
 }
 
-# Elasticsearch mapping types that hold integers or dates.
+# Elasticsearch mapping types that hold integers, numbers, dates or strings.
 _INTEGER_TYPES = frozenset({"long", "integer", "short", "byte"})
+_NUMERIC_TYPES = _INTEGER_TYPES | {"float", "double", "half_float", "scaled_float"}
 _DATE_TYPES = frozenset({"date", "date_nanos"})
+_STRING_TYPES = frozenset({"keyword", "text"})
 
 
 def compile_qdrant_filter(
         node_filter: NodeFilter,
         field_types: Mapping[str, str] | None = None,
+        label: MemoryNodeLabel | None = None,
 ) -> models.Filter:
     """Compile a backend-neutral filter into a Qdrant payload filter.
 
@@ -36,9 +41,10 @@ def compile_qdrant_filter(
     ``schema.get_field_types``) so values are compared the way the field is
     stored, not by their Python type: numbers compare by value (``1`` matches
     a stored ``1.0``) unless the field is mapped as an integer, and values of
-    date fields compare as instants whatever their UTC offset.
+    date fields compare as instants whatever their UTC offset. Numbers
+    compared with a keyword field are matched as strings, like Elasticsearch.
     """
-    return _Compiler(field_types or {}).group(node_filter)
+    return _Compiler(field_types or {}, label).group(node_filter)
 
 
 def _is_number(value: Any) -> bool:
@@ -78,8 +84,9 @@ def _has_value(field: str) -> models.Filter:
 
 
 class _Compiler:
-    def __init__(self, field_types: Mapping[str, str]) -> None:
+    def __init__(self, field_types: Mapping[str, str], label: MemoryNodeLabel | None = None) -> None:
         self.field_types = field_types
+        self.label = label
 
     def group(self, node_filter: NodeFilter) -> models.Filter:
         clauses = [
@@ -105,8 +112,22 @@ class _Compiler:
         # be stored a numeric range is needed.
         return _is_integer(value) and self.field_types.get(field) in _INTEGER_TYPES
 
+    def _as_keyword(self, field: str, value: Any) -> Any:
+        if self.field_types.get(field) == "keyword" and _is_number(value):
+            return str(value)
+        return value
+
     def range(self, field: str, bounds: dict[str, Any]) -> models.FieldCondition:
         values = list(bounds.values())
+        mapped = self.field_types.get(field)
+        if mapped in _STRING_TYPES:
+            raise UnsupportedQueryError(
+                BackendType.QDRANT, self.label, f"range on {mapped} field {field!r}"
+            )
+        if mapped in _NUMERIC_TYPES and not all(_is_number(value) for value in values):
+            raise ValueError(
+                f"unsupported Qdrant range value for numeric field {field!r}: {values!r}"
+            )
         if all(_is_number(value) for value in values):
             return models.FieldCondition(key=field, range=models.Range(**bounds))
         if all(isinstance(value, (str, date)) for value in values):
@@ -150,6 +171,11 @@ class _Compiler:
         field = condition.field
         operator = condition.operator
         value = condition.value
+
+        if operator in (FilterOperator.EQ, FilterOperator.NE):
+            value = self._as_keyword(field, value)
+        elif operator in (FilterOperator.IN, FilterOperator.NOT_IN):
+            value = [self._as_keyword(field, item) for item in value]
 
         if operator == FilterOperator.EQ:
             if value is None:

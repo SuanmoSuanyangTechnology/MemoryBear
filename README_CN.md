@@ -351,8 +351,8 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.20.3
     ports:
-      - "6333:6333"   # HTTP API
-      - "6334:6334"   # gRPC API
+      - "127.0.0.1:6333:6333"   # HTTP API
+      - "127.0.0.1:6334:6334"   # gRPC API
     volumes:
       - ./qdrant_storage:/qdrant/storage
 ```
@@ -361,6 +361,9 @@ services:
 docker compose up -d qdrant
 curl -fsS http://localhost:6333/healthz
 ```
+
+端口只绑定到 localhost。若要让其他主机访问 Qdrant，请先在 Qdrant 服务端设置 `QDRANT__SERVICE__API_KEY`，
+并在 MemoryBear 中把 `QDRANT_API_KEY` 设为相同的值。
 
 API 服务和 outbox 投影 worker 首次启动时会为每种记忆节点类型创建一个集合（`<QDRANT_COLLECTION_PREFIX><索引名>`，
 例如 `memory_statement`），并为可过滤字段创建 payload 索引、为全文检索创建带 BM25 评分的文本索引。
@@ -407,6 +410,7 @@ ELASTICSEARCH_PORT=9200
 
 # Qdrant（可选）。QDRANT_URL 留空即不启用 Qdrant。
 # 设置 MEMORY_READ_BACKEND=QDRANT 后，向量与全文读取由 Qdrant 提供。
+# 只在 `api` 服务上设置；`memory-profile` 只接受 ELASTIC 或 NEO4J。
 # QDRANT_URL=http://127.0.0.1:6333
 # QDRANT_API_KEY=
 # QDRANT_EMBEDDING_DIMENSIONS=1024

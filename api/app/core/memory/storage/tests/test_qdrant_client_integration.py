@@ -187,6 +187,22 @@ async def test_crud_fulltext_and_embedding_against_real_qdrant(qdrant: QdrantCli
     assert (await qdrant.get_node(LABEL, tenant)).total == 0
 
 
+async def test_vector_updates_survive_a_filtered_field_change(qdrant: QdrantClient) -> None:
+    old, new = f"user-{uuid4()}", f"user-{uuid4()}"
+    await qdrant.save_node(LABEL, {"id": 7, "end_user_id": old, "statement_embedding": unit_vector(0)})
+    await qdrant.save_node(LABEL, {"id": 8, "end_user_id": old, "statement_embedding": unit_vector(0)})
+
+    await qdrant.update_node(
+        LABEL, {"end_user_id": new, "statement_embedding": unit_vector(1)}, NodeFilter.eq("id", "7"),
+    )
+    await qdrant.update_node(LABEL, {"end_user_id": new, "statement_embedding": None}, NodeFilter.eq("id", 8))
+
+    moved = await qdrant.search_by_embedding(
+        LABEL, NodeFilter.eq("end_user_id", new), unit_vector(1), limit=5, projection=NodeProjection(fields=("id",)),
+    )
+    assert [item.data["id"] for item in moved.items] == ["7"]
+
+
 async def test_create_provisions_one_collection_per_label(monkeypatch: pytest.MonkeyPatch) -> None:
     prefix = f"it_{uuid4().hex[:8]}_"
     monkeypatch.setattr(settings, "QDRANT_COLLECTION_PREFIX", prefix)

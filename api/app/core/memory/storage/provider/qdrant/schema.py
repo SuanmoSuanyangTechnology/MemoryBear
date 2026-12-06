@@ -117,11 +117,13 @@ def get_payload_index_schemas(
 def get_field_types(label: MemoryNodeLabel) -> dict[str, str]:
     """Mapped Elasticsearch field types, used to compile type-aware filters."""
     properties = get_index_definition(label).mappings.get("properties", {})
-    return {
+    types = {
         field: mapping["type"]
         for field, mapping in properties.items()
         if isinstance(mapping, Mapping) and isinstance(mapping.get("type"), str)
     }
+    types.setdefault("id", "keyword")
+    return types
 
 
 SCHEMA_ATTEMPTS = 5

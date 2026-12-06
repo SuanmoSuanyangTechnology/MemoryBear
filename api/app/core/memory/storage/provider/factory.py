@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import ClassVar, Self
 
 from app.core.config import settings
@@ -11,6 +12,8 @@ from app.core.memory.storage.enums import (
     StorageBackendType,
 )
 from app.core.memory.storage.provider.base import BaseClient
+
+logger = logging.getLogger(__name__)
 
 
 class BackendFactory:
@@ -163,7 +166,19 @@ class BackendFactory:
                         raise RuntimeError(
                             f"Backend {backend_type.value} is not registered"
                         )
-                    created[backend_type] = await client_type.create()
+                    try:
+                        created[backend_type] = await client_type.create()
+                    except Exception as exc:
+                        # Qdrant is only a mirror unless it serves reads.
+                        if (
+                            backend_type != BackendType.QDRANT
+                            or self._read_backend == BackendType.QDRANT
+                        ):
+                            raise
+                        logger.warning(
+                            "Qdrant unavailable at startup, continuing without it: %s",
+                            type(exc).__name__,
+                        )
             except BaseException:
                 if created:
                     await asyncio.gather(
