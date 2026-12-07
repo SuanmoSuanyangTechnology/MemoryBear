@@ -37,10 +37,10 @@ const configList = [
   {
     key: 'emotion_min_intensity',
     type: 'decimal',
-    min: 0,
+    min: 0.01,
     max: 1,
     step: 0.05,
-    range: [0, 1],
+    range: [0.01, 1],
   },
   {
     key: 'emotion_extract_keywords',
@@ -84,6 +84,7 @@ const EmotionEngine: React.FC = () => {
         const response = res as ConfigForm
         const initialValues = {
           ...response,
+          emotion_min_intensity: response.emotion_min_intensity ?? 0.01,
         }
         setConfigData(initialValues);
         setIsDefault(response.is_default)

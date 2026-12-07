@@ -181,6 +181,7 @@ export const engine = {
       versionInformation: 'Version information',
       multiplier: 'Order Cycle',
       orderCycle: 'Order Cycle',
+      orderQuantity: 'Order Quantity',
       orderAmount: 'Order Amount',
       personal: {
         type: 'Personal',
