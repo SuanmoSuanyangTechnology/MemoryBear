@@ -6,6 +6,9 @@ injection. Enterprise gateway mode additionally signs an internal token (RS256,
 TTL 120s); direct mode does not. deps are injected via app.state so tests can
 replace them (ASGITransport does not trigger lifespan).
 """
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 
 import httpx
@@ -30,6 +33,9 @@ from src.middleware import GatewayDeps, GatewayMiddleware
 from src.route_reload import RouteFileWatcher
 from src.routes import router
 from src.stream_gate import StreamGate
+
+logger = logging.getLogger(__name__)
+_SHUTDOWN_STEP_TIMEOUT_S = 10.0
 
 
 def build_gateway_deps() -> GatewayDeps:
@@ -111,18 +117,50 @@ async def lifespan(app: FastAPI):
             watcher.start()
         yield
     finally:
+        cleanup_steps: list[tuple[str, Callable[[], Awaitable[object]], float]] = []
         if watcher is not None:
-            await watcher.stop()
+            cleanup_steps.append(("route_watcher.stop", watcher.stop, _SHUTDOWN_STEP_TIMEOUT_S))
         backfill = getattr(app.state, "identity_api_key_backfill", None)
         if backfill is not None:
-            await backfill.aclose()
+            cleanup_steps.append(
+                ("identity_api_key_backfill.aclose", backfill.aclose, _SHUTDOWN_STEP_TIMEOUT_S)
+            )
         forwarder = getattr(app.state, "forwarder", None)
         if forwarder is not None:
-            await forwarder.aclose()
+            cleanup_steps.append(("forwarder.aclose", forwarder.aclose, _SHUTDOWN_STEP_TIMEOUT_S))
         pool = getattr(app.state, "grpc_pool", None)
         if pool is not None:
-            await pool.aclose(grace_s=config.settings.grpc_shutdown_grace_s)
-        await gredis.close_redis()
+            grace_s = config.settings.grpc_shutdown_grace_s
+            cleanup_steps.append((
+                "grpc_pool.aclose",
+                lambda: pool.aclose(grace_s=grace_s),
+                grace_s + _SHUTDOWN_STEP_TIMEOUT_S,
+            ))
+        cleanup_steps.append(("close_redis", gredis.close_redis, _SHUTDOWN_STEP_TIMEOUT_S))
+
+        cancelled: asyncio.CancelledError | None = None
+        first_error: BaseException | None = None
+        for name, step, timeout_s in cleanup_steps:
+            try:
+                await asyncio.wait_for(step(), timeout=timeout_s)
+            except asyncio.CancelledError as exc:
+                if cancelled is None:
+                    cancelled = exc
+            except TimeoutError as exc:
+                logger.warning(
+                    "gateway shutdown step timed out: step=%s timeout_s=%.2f",
+                    name,
+                    timeout_s,
+                )
+                if first_error is None:
+                    first_error = exc
+            except BaseException as exc:
+                if first_error is None:
+                    first_error = exc
+        if cancelled is not None:
+            raise cancelled
+        if first_error is not None:
+            raise first_error
 
 setup_logging(
     service_name="gateway-service",
