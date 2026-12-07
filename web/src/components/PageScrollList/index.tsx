@@ -20,6 +20,12 @@ import PageEmpty from '@/components/Empty/PageEmpty'
 /** Default page size for pagination */
 const PAGE_SIZE = 20;
 
+/** Ignore pagination briefly after container size changes (e.g. toggling DevTools) */
+const RESIZE_GUARD_MS = 300;
+
+/** Stop auto-filling after this many consecutive extra pages */
+const MAX_AUTO_FILL_PAGES = 10;
+
 /** API response structure with pagination metadata */
 interface ApiResponse<T> {
   items?: T[];
@@ -113,15 +119,69 @@ const PageScrollList = forwardRef(<T, Q = Record<string, unknown>>({
   const requestVersionRef = useRef(0);
   const loadingRef = useRef(false);
   const hasMoreRef = useRef(true);
+  const lastResizeAtRef = useRef(0);
+  const sizeRef = useRef({ width: 0, height: 0 });
+  const autoFillTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoFillCountRef = useRef(0);
   const [total, setTotal] = useState(0);
   const onLoadRef = useRef(onLoad);
+  const isResizing = () => Date.now() - lastResizeAtRef.current < RESIZE_GUARD_MS;
+
   useEffect(() => {
     onLoadRef.current = onLoad;
   }, [onLoad]);
 
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+
+    sizeRef.current = { width: el.clientWidth, height: el.clientHeight };
+
+    const resizeObserver = new ResizeObserver(() => {
+      const nextSize = { width: el.clientWidth, height: el.clientHeight };
+      if (
+        nextSize.width === sizeRef.current.width &&
+        nextSize.height === sizeRef.current.height
+      ) {
+        return;
+      }
+
+      sizeRef.current = nextSize;
+      lastResizeAtRef.current = Date.now();
+
+      if (autoFillTimerRef.current) {
+        clearTimeout(autoFillTimerRef.current);
+        autoFillTimerRef.current = null;
+      }
+    });
+
+    resizeObserver.observe(el);
+
+    return () => {
+      resizeObserver.disconnect();
+      if (autoFillTimerRef.current) {
+        clearTimeout(autoFillTimerRef.current);
+        autoFillTimerRef.current = null;
+      }
+    };
+  }, []);
+
   /** Load more data from API with pagination */
-  const loadMoreData = (reset?: boolean) => {
+  const loadMoreData = (reset?: boolean, autoFill = false) => {
     if (loadingRef.current || (!reset && !hasMoreRef.current)) return;
+    if (!reset && isResizing()) return;
+
+    if (reset || !autoFill) {
+      autoFillCountRef.current = 0;
+    } else if (autoFillCountRef.current >= MAX_AUTO_FILL_PAGES) {
+      return;
+    }
+    if (autoFill) autoFillCountRef.current += 1;
+
+    const el = scrollRef.current;
+    const startSize = el
+      ? { width: el.clientWidth, height: el.clientHeight }
+      : null;
     const requestVersion = ++requestVersionRef.current;
     loadingRef.current = true;
     setLoading(true);
@@ -137,10 +197,12 @@ const PageScrollList = forwardRef(<T, Q = Record<string, unknown>>({
         const response = res as ApiResponse<T>;
         const items = response[itemsKey];
         const results = Array.isArray(items) ? items as T[] : Array.isArray(response) ? response as T[] : [];
+        const hasNext = Boolean(response.page?.has_next || response.page?.hasnext);
+        const nextHasMore = results.length > 0 && hasNext;
         pageRef.current = response.page.page + 1;
         setData(prev => reset ? results : [...prev, ...results]);
-        hasMoreRef.current = response.page?.has_next || response.page?.hasnext;
-        setHasMore(response.page?.has_next || response.page?.hasnext);
+        hasMoreRef.current = nextHasMore;
+        setHasMore(nextHasMore);
         const newTotal = response.page?.total || 0;
         setTotal(newTotal);
         onTotalChange?.(newTotal);
@@ -157,12 +219,35 @@ const PageScrollList = forwardRef(<T, Q = Record<string, unknown>>({
         loadingRef.current = false;
         setLoading(false);
         onLoadingChange?.(false);
-        // 内容不足以填满容器时，主动继续加载
-        setTimeout(() => {
+
+        if (autoFillTimerRef.current) {
+          clearTimeout(autoFillTimerRef.current);
+        }
+
+        // 内容不足以填满容器时，主动继续加载；容器尺寸刚变化时不补页，避免 F12 误触发
+        autoFillTimerRef.current = setTimeout(() => {
+          autoFillTimerRef.current = null;
+
           if (requestVersion !== requestVersionRef.current) return;
+          if (isResizing()) return;
+
           const el = scrollRef.current;
-          if (el && hasMoreRef.current && el.scrollHeight <= el.clientHeight) {
-            loadMoreData();
+          if (!el || !hasMoreRef.current) return;
+
+          const currentSize = {
+            width: el.clientWidth,
+            height: el.clientHeight,
+          };
+          if (
+            startSize &&
+            (currentSize.width !== startSize.width ||
+              currentSize.height !== startSize.height)
+          ) {
+            return;
+          }
+
+          if (el.scrollHeight <= el.clientHeight) {
+            loadMoreData(false, true);
           }
         }, 0);
       });
@@ -177,7 +262,13 @@ const PageScrollList = forwardRef(<T, Q = Record<string, unknown>>({
     setHasMore(true);
     setData([]);
     loadMoreData(true);
-    return () => { requestVersionRef.current += 1; };
+    return () => {
+      requestVersionRef.current += 1;
+      if (autoFillTimerRef.current) {
+        clearTimeout(autoFillTimerRef.current);
+        autoFillTimerRef.current = null;
+      }
+    };
   }, [queryKey, url, method, itemsKey]);
 
   return (
