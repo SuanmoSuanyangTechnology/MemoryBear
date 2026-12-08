@@ -110,6 +110,7 @@
     "API_KEY_MISSING": "缺少模型 API Key",
     "PROVIDER_NOT_SUPPORTED": "不支持该模型供应商",
     "LLM_ERROR": "模型调用失败，请稍后重试",
+    "LLM_EMPTY_RESPONSE": "模型未返回内容，可能是输入过长或最大令牌数偏小，请精简输入或调大最大令牌数后重试",
     "EMBEDDING_ERROR": "向量化失败，请稍后重试",
     "UPSTREAM_UNKNOWN": "模型服务返回了未知错误，请稍后重试",
     "FILE_READ_ERROR": "文件读取失败",
