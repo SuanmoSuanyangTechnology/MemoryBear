@@ -53,7 +53,8 @@ _MAX_ONTOLOGY_ATTEMPTS = 3
 
 
 @dataclass(frozen=True)
-class CodingOntology:
+class PreferenceOntology:
+    domain: str
     subjects: tuple[str, ...]
     situation_keys: tuple[str, ...]
     subjects_json: str
@@ -61,29 +62,31 @@ class CodingOntology:
 
 
 @cache
-def _coding_ontology() -> CodingOntology:
+def _load_ontology(domain: str) -> PreferenceOntology:
     payload = json.loads(
         (_ASSET_DIR / "coding_preference_ontology.json").read_text(encoding="utf-8")
     )
     if payload.get("ontology_id") != "preference":
         raise ValueError("Invalid preference ontology_id")
-    if payload.get("deterministic_fields", {}).get("domain") != "coding":
+    if payload.get("deterministic_fields", {}).get("domain") != domain:
         raise ValueError("Invalid preference ontology domain")
-    domain = payload["domains"]["coding"]
-    subjects = tuple(item["key"] for item in domain["subjects"])
-    situations = tuple(item["key"] for item in domain["situation_keys"])
+    definition = payload["domains"][domain]
+    subjects = tuple(item["key"] for item in definition["subjects"])
+    situations = tuple(item["key"] for item in definition["situation_keys"])
     if not subjects or not situations:
         raise ValueError("Preference ontology has incomplete closed sets")
-    return CodingOntology(
+    return PreferenceOntology(
+        domain=domain,
         subjects=subjects,
         situation_keys=situations,
-        subjects_json=json.dumps(domain["subjects"], ensure_ascii=False),
-        situation_keys_json=json.dumps(domain["situation_keys"], ensure_ascii=False),
+        subjects_json=json.dumps(definition["subjects"], ensure_ascii=False),
+        situation_keys_json=json.dumps(definition["situation_keys"], ensure_ascii=False),
     )
 
 
 class PreferencePromptRunner:
-    def __init__(self, llm_client: ProfileChatModel) -> None:
+    def __init__(self, llm_client: ProfileChatModel, ontology: PreferenceOntology) -> None:
+        self.ontology = ontology
         self.llm_client = llm_client
 
     async def route_recall(
@@ -93,7 +96,7 @@ class PreferencePromptRunner:
         context_messages: list[dict[str, str]],
     ) -> list[PreferenceRecallTarget]:
         """Classify a task into validated, closed-set preference buckets."""
-        ontology = _coding_ontology()
+        ontology = self.ontology
         prompt = _P3_TEMPLATE.render(
             current_user_message_json=json.dumps(current_user_message, ensure_ascii=False),
             context_messages_json=json.dumps(context_messages, ensure_ascii=False),
@@ -377,6 +380,7 @@ class _TargetedRecall:
             return []
 
         candidates = await self.storage.query_buckets(
+            domain=self.prompt_runner.ontology.domain,
             end_user_id=end_user_id,
             targets=targets,
         )
@@ -521,7 +525,8 @@ def assemble_full_preferences(
 
 
 class PreferenceRecallService:
-    def __init__(self, runtime: ProfileRuntime) -> None:
+    def __init__(self, runtime: ProfileRuntime, *, domain: str) -> None:
+        self.domain = domain
         self.runtime = runtime
         self.end_users = EndUserRepository(runtime.postgres)
         self.configs = build_config_port(runtime)
@@ -565,7 +570,7 @@ class PreferenceRecallService:
             raise RuntimeError("workspace LLM configuration not found")
         model = await self.runtime.model_service.chat_model(config.llm_model_id, config.tenant_id)
         service = _TargetedRecall(
-            prompt_runner=PreferencePromptRunner(model),
+            prompt_runner=PreferencePromptRunner(model, _load_ontology(self.domain)),
             storage=self.storage,
             limits=PreferenceRecallLimits.from_settings(self.runtime.settings),
         )
@@ -578,7 +583,9 @@ class PreferenceRecallService:
         self, principal: MemoryPrincipal, other_id: str
     ) -> FullPreferenceRecallResult:
         end_user_id, _ = await self._resolve(principal, other_id)
-        candidates, pages = await self.storage.query_all(end_user_id=end_user_id)
+        candidates, pages = await self.storage.query_all(
+            end_user_id=end_user_id, domain=self.domain
+        )
         result = assemble_full_preferences(candidates)
         logger.info(
             "full_preference_recall trace_id=%s workspace_id=%s end_user_id=%s "

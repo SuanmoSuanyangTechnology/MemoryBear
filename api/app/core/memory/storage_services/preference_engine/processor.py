@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import logging
-import uuid
 from collections import defaultdict
-from typing import Any, Optional
+from typing import Any
 
 from app.core.memory.storage.custom.preference import (
     create_preference_if_absent,
@@ -14,7 +13,6 @@ from app.core.memory.storage.custom.preference import (
 )
 from app.repositories.neo4j.neo4j_connector import Neo4jConnector
 
-from .gating import DEFAULT_PREFERENCE_DOMAIN
 from .keyword_gate import match_preference_keywords
 from .models import (
     IdentifiedPreference,
@@ -40,49 +38,12 @@ class PreferenceProcessor:
         end_user_id: str,
         llm_client: Any,
         connector: Neo4jConnector,
-        domain: str = DEFAULT_PREFERENCE_DOMAIN,
+        domain: str,
     ):
         self.memory_config = memory_config
         self.end_user_id = end_user_id
-        self._skip_reason: Optional[str] = None
-        workspace_id = getattr(memory_config, "workspace_id", None)
-
-        if not workspace_id:
-            logger.warning(
-                "[Preference] workspace missing, skip preference task domain=%s", domain
-            )
-            self._skip_reason = "workspace_missing"
-            self.ontology = None
-        else:
-            try:
-                uuid.UUID(str(workspace_id))
-            except (TypeError, ValueError):
-                logger.error(
-                    "[Preference] invalid workspace id, skip preference task: %s",
-                    workspace_id,
-                )
-                self._skip_reason = "invalid_workspace"
-                self.ontology = None
-            else:
-                try:
-                    self.ontology = load_preference_ontology(domain)
-                except Exception as exc:
-                    logger.error(
-                        "[Preference] bundled ontology load failed, skip preference task "
-                        "workspace=%s domain=%s error=%s",
-                        workspace_id,
-                        domain,
-                        exc,
-                        exc_info=True,
-                    )
-                    self._skip_reason = "ontology_unavailable"
-                    self.ontology = None
-
-        self.runner = (
-            None
-            if self._skip_reason
-            else PreferencePromptRunner(llm_client, self.ontology)
-        )
+        self.ontology = load_preference_ontology(domain)
+        self.runner = PreferencePromptRunner(llm_client, self.ontology)
         self.connector = connector
 
     async def run(
@@ -91,8 +52,6 @@ class PreferenceProcessor:
         target_message: dict,
         history_messages: list[dict],
     ) -> PreferenceProcessorResult:
-        if self._skip_reason:
-            return PreferenceProcessorResult(status="skipped", reason=self._skip_reason)
         gate = match_preference_keywords(
             target_message.get("content", ""),
             list(getattr(self.memory_config, "preference_custom_keywords", ())),
