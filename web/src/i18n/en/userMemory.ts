@@ -342,6 +342,7 @@ export const userMemory = {
       activityFilterWrite: 'Write',
 
       EXTRACTION: 'Memory Extraction Engine',
+      RETRIEVAL: 'Memory Retrieval Engine',
       CROSS_MODAL: 'Cross-modal Memory Association Engine',
       EMOTION: 'Emotion Engine',
       FORGETTING: 'Forgotten Engine',
