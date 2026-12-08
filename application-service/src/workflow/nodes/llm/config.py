@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ...nodes.base_config import BaseNodeConfig, VariableDefinition
 from ....utils.workflow_node_types import HttpErrorHandle
+from ....utils.model_parameter_defaults import DEFAULT_MAX_TOKENS
 from ...variable.base_variable import VariableType
 from ....schemas.model_enums import ModelFeature, ModelProvider
 
@@ -306,7 +307,7 @@ class LLMNodeConfig(BaseNodeConfig):
     )
 
     max_tokens: int | None = Field(
-        default=8000,
+        default=DEFAULT_MAX_TOKENS,
         ge=1,
         le=32000,
         description="最大生成 token 数"

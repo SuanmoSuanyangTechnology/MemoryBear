@@ -60,6 +60,7 @@ from ..schemas import app_schema, workflow_schema
 from ..utils.app_config_utils import model_parameters_to_dict
 from ..utils.datetime_utils import utcnow_naive
 from ..utils.model_config_refs import config_ref_ids, invalid_config_refs
+from ..utils.model_parameter_defaults import DEFAULT_MAX_TOKENS
 from ..utils.workflow_template_loader import load_workflow_template
 from ..utils.workflow_validator import WorkflowValidator
 from .agent_config_converter import AgentConfigConverter
@@ -2354,7 +2355,7 @@ class AppService:
             default_model_config_id=None,
             model_parameters={
                 "temperature": 0.7,
-                "max_tokens": 8000,
+                "max_tokens": DEFAULT_MAX_TOKENS,
                 "top_p": 1.0,
                 "frequency_penalty": 0.0,
                 "presence_penalty": 0.0,

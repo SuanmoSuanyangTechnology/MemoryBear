@@ -25,6 +25,7 @@ from ..integrations.model.errors import ModelInvokeCancelledError
 from observability_core.trace import get_trace_id
 from .chat_errors import error_frame, error_payload
 from ..utils.datetime_utils import utcnow_naive
+from ..utils.model_parameter_defaults import DEFAULT_MAX_TOKENS
 from ..repositories.tool_repository import ToolRepository
 from .model_service import ModelApiKeyService, ModelConfigService
 from .multi_agent_variable_contract import (
@@ -3000,7 +3001,7 @@ class MultiAgentOrchestrator:
             model_view=model_view,
             provider=model_view.provider or "openai",
             temperature=_get("temperature", 0.7),
-            max_tokens=_get("max_tokens", 4096),
+            max_tokens=_get("max_tokens", DEFAULT_MAX_TOKENS),
             system_prompt=_supervisor_prompt,
             tools=tools,
             streaming=True,
