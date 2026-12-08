@@ -13,6 +13,7 @@ import type { ChatItem } from '@/components/Chat/types'
 import type { FeaturesConfigForm } from '@/views/ApplicationConfig/types'
 import { chatFeatures } from './constants'
 import { formatDateTime } from '@/utils/format'
+import { cookieUtils } from '@/utils/request';
 
 interface DebugChatProps {
   chatList: ChatItem[];
@@ -66,6 +67,12 @@ const DebugChat: FC<DebugChatProps> = ({
         <ChatToolbar
           ref={toolbarRef}
           features={chatFeatures as FeaturesConfigForm}
+          uploadRequestConfig={{
+            headers: {
+              'Content-Type': 'multipart/form-data',
+              Authorization: `Bearer ${ cookieUtils.get('authToken') || ''}`,
+            },
+          }}
           onFilesChange={setFileList}
         />
       </Chat>
