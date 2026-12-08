@@ -71,6 +71,8 @@ class ReflectionPipeline:
 
         # 延迟初始化的客户端
         self._llm_client = None
+        # 写入日志 execution_detail.model 的模型展示名（display_name，空回退 name）
+        self._model_name = ""
 
     async def _lazy_init(self):
         """延迟初始化依赖，避免循环导入和不必要的连接创建"""
@@ -85,11 +87,15 @@ class ReflectionPipeline:
             )
 
             if llm_id:
+                tenant_id = getattr(self.memory_config, "tenant_id", None)
                 async with get_async_db_context() as db:
                     self._llm_client = await ModelClientMixin.get_llm_client_async(
                         db,
                         llm_id,
-                        getattr(self.memory_config, "tenant_id", None),
+                        tenant_id,
+                    )
+                    self._model_name = await self._resolve_model_name(
+                        db, llm_id, tenant_id
                     )
 
         # 构建 embedding_client（用于更名后重新生成 name_embedding）
@@ -108,6 +114,27 @@ class ReflectionPipeline:
                         )
                 except Exception as e:
                     logger.warning(f"构建 embedding_client 失败: {e}")
+
+    @staticmethod
+    async def _resolve_model_name(db, model_id, tenant_id) -> str:
+        """解析反思模型展示名，供日志 execution_detail.model 使用。
+
+        ``RedBearChatModel`` 只持有 ``config_id``、没有 ``model_name``，所以由这里
+        按模型配置 id 查一次 ``display_name``（空回退 ``name``）。查询失败只降级为空串，
+        不影响反思主流程。
+        """
+        from app.repositories.model_repository import ModelConfigRepository
+
+        try:
+            model = await ModelConfigRepository.get_by_id_async(
+                db, model_id, tenant_id=tenant_id
+            )
+        except Exception as e:
+            logger.warning(f"解析反思模型展示名失败: model_id={model_id}, error={e}")
+            return ""
+        if model is None:
+            return ""
+        return model.display_name or model.name or ""
 
     async def run_layer2(self, baseline: str = "HYBRID") -> Dict[str, Any]:
         """Layer 2 离线巡检 — 由高频定时任务调用（如每 10 分钟）
@@ -145,6 +172,7 @@ class ReflectionPipeline:
             llm_client=self._llm_client,
             log_repo_factory=_create_log_repo,
             embedding_client=self._embedding_client,
+            model_name=self._model_name,
         )
 
         try:
@@ -189,6 +217,7 @@ class ReflectionPipeline:
             llm_client=self._llm_client,
             log_repo_factory=_create_log_repo,
             embedding_client=self._embedding_client,
+            model_name=self._model_name,
         )
 
         try:
