@@ -26,6 +26,7 @@ from error_core.envelope import now_ms
 from error_core.messages import user_message
 
 from ..utils.datetime_utils import to_iso_z, utcnow_naive
+from ..utils.model_parameter_defaults import DEFAULT_MAX_TOKENS
 from ..workflow.node_cache import sanitize_json_text
 from ..agent.agent_middleware import AgentMiddleware
 from ..agent.langchain_agent import DEFAULT_AGENT_ROLE_PROMPT, LangChainAgent
