@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import unquote_plus
 
 _URL_CREDENTIAL = re.compile(r"(://)[^\s/?#@]+@")
 _QUERY_PARAMETER = re.compile(r"([?&])([^?&#=\s]+)=([^&#\s\"'<>\\]*)")
-_CREDENTIAL_SUFFIX = re.compile(r"_(?:key|token|secret|password|auth|signature|credential)$")
+_CREDENTIAL_SUFFIX = re.compile(
+    r"_(?:key|token|secret|password|passwd|auth|signature|credential|cookie)$"
+)
 _SECRET_VALUE = re.compile(
     r"""(?ix)
     (\b[a-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key|authorization|cookie)[a-z0-9_-]*\b)
@@ -85,18 +88,66 @@ def redact_for_log(value: object) -> str:
     return _BEARER_VALUE.sub(r"\1 ***", text)
 
 
-def redact_argument(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {
-            key: "***"
-            if any(marker in str(key).lower() for marker in ("password", "secret", "token", "key"))
-            else redact_argument(item)
-            for key, item in value.items()
-        }
-    if isinstance(value, tuple):
-        return tuple(redact_argument(item) for item in value)
-    if isinstance(value, list):
-        return [redact_argument(item) for item in value]
+def _is_sensitive_argument_key(key: str) -> bool:
+    lowered = key.lower()
+    return _is_credential_field(key) or any(
+        marker in lowered for marker in ("password", "secret", "token", "key")
+    )
+
+
+def redact_extra_value(value: Any, *, _seen: set[int] | None = None) -> Any:
+    """Recursively redact structured extra values while preserving JSON primitives."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, (Mapping, list, tuple)):
+        seen = set() if _seen is None else _seen
+        obj_id = id(value)
+        if obj_id in seen:
+            return "<circular>"
+        seen.add(obj_id)
+        try:
+            if isinstance(value, Mapping):
+                return {
+                    key: "***"
+                    if _is_credential_field(str(key))
+                    else redact_extra_value(item, _seen=seen)
+                    for key, item in value.items()
+                }
+            if isinstance(value, list):
+                return [redact_extra_value(item, _seen=seen) for item in value]
+            return tuple(redact_extra_value(item, _seen=seen) for item in value)
+        finally:
+            seen.discard(obj_id)
+    return redact_for_log(value)
+
+
+def redact_extra_field(key: str, value: Any) -> Any:
+    """Redact one structured extra field by credential key name first, then value."""
+    if _is_credential_field(key):
+        return "***"
+    return redact_extra_value(value)
+
+
+def redact_argument(value: Any, *, _seen: set[int] | None = None) -> Any:
+    if isinstance(value, (Mapping, list, tuple)):
+        seen = set() if _seen is None else _seen
+        obj_id = id(value)
+        if obj_id in seen:
+            return "<circular>"
+        seen.add(obj_id)
+        try:
+            if isinstance(value, Mapping):
+                return {
+                    key: "***"
+                    if _is_sensitive_argument_key(str(key))
+                    else redact_argument(item, _seen=seen)
+                    for key, item in value.items()
+                }
+            if isinstance(value, tuple):
+                return tuple(redact_argument(item, _seen=seen) for item in value)
+            return [redact_argument(item, _seen=seen) for item in value]
+        finally:
+            seen.discard(obj_id)
     if isinstance(value, str):
         return redact_for_log(value)
     return value

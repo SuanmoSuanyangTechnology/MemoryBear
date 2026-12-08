@@ -7,10 +7,16 @@ import logging
 import sys
 import threading
 from collections.abc import Collection, Mapping, Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
-from .redaction import _is_credential_field, redact_argument, redact_for_log
+from .redaction import (
+    _is_credential_field,
+    redact_argument,
+    redact_extra_field,
+    redact_extra_value,
+    redact_for_log,
+)
 from .trace import get_trace_id
 
 _HANDLER_MARKER = "_observability_core_handler"
@@ -77,7 +83,7 @@ class TraceIdFilter(logging.Filter):
     """Attach the current trace ID to every log record."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if not hasattr(record, "trace_id"):
+        if not getattr(record, "trace_id", None):
             record.trace_id = get_trace_id()
         return True
 
@@ -99,8 +105,10 @@ class TextFormatter(RedactingFormatter):
         rendered = super().format(record)
         extras = _extra_fields(record)
         if extras:
+            structured = bool(getattr(record, "structured_diagnostic", False))
             suffix = " ".join(
-                f"{key}={redact_for_log(value)}" for key, value in extras.items()
+                f"{key}={value if structured else redact_extra_field(key, value)}"
+                for key, value in extras.items()
             )
             rendered = f"{rendered} {suffix}"
         return rendered
@@ -113,8 +121,9 @@ class JsonFormatter(logging.Formatter):
         self.instance = instance
 
     def format(self, record: logging.LogRecord) -> str:
+        structured = bool(getattr(record, "structured_diagnostic", False))
         payload: dict[str, Any] = {
-            "timestamp": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
+            "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
             "level": record.levelname,
             "service": self.service_name,
             "instance": self.instance,
@@ -122,17 +131,26 @@ class JsonFormatter(logging.Formatter):
             "trace_id": getattr(record, "trace_id", ""),
         }
         extras = _extra_fields(record)
-        payload["event"] = extras.pop("event", "log")
+        event = extras.pop("event", "log")
+        payload["event"] = event if structured else redact_extra_value(event)
         message = record.getMessage()
-        if not getattr(record, "structured_diagnostic", False):
+        if not structured:
             message = redact_for_log(message)
         payload["message"] = message
         for key, value in extras.items():
-            payload[key] = (
-                redact_for_log(value) if not isinstance(value, (int, float, bool)) else value
-            )
+            if key in payload:
+                continue
+            payload[key] = value if structured else redact_extra_field(key, value)
         if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
+            exc_text = record.exc_text or self.formatException(record.exc_info)
+            payload["exception"] = exc_text if structured else redact_for_log(exc_text)
+        elif record.exc_text:
+            payload["exception"] = (
+                record.exc_text if structured else redact_for_log(record.exc_text)
+            )
+        if record.stack_info:
+            stack_text = self.formatStack(record.stack_info)
+            payload["stack_info"] = stack_text if structured else redact_for_log(stack_text)
         return json.dumps(payload, ensure_ascii=False, default=str)
 
 
@@ -144,6 +162,18 @@ def log_diagnostic(
     secrets: Collection[str] = (),
 ) -> None:
     """Redact fields once, then emit a single JSON-encoded diagnostic event."""
+    non_empty_secrets = tuple(
+        sorted(
+            {secret for secret in secrets if isinstance(secret, str) and secret},
+            key=len,
+            reverse=True,
+        )
+    )
+
+    def scrub_text(text: str) -> str:
+        for secret in non_empty_secrets:
+            text = text.replace(secret, "***")
+        return redact_for_log(text)
 
     def clean(value: Any) -> Any:
         if isinstance(value, Mapping):
@@ -154,16 +184,20 @@ def log_diagnostic(
         if isinstance(value, (list, tuple)):
             return [clean(item) for item in value]
         if isinstance(value, str):
-            for secret in secrets:
-                value = value.replace(secret, "***")
-            return redact_for_log(value)
+            return scrub_text(value)
         return value
 
+    raw_trace_id = payload.get("trace_id")
+    trace_id = raw_trace_id if isinstance(raw_trace_id, str) and raw_trace_id else get_trace_id()
     target.log(
         level,
         "%s",
-        json.dumps(clean(payload), ensure_ascii=False, default=str),
-        extra={"structured_diagnostic": True, "trace_id": payload.get("trace_id", "")},
+        json.dumps(
+            clean(payload),
+            ensure_ascii=False,
+            default=lambda obj: scrub_text(str(obj)),
+        ),
+        extra={"structured_diagnostic": True, "trace_id": trace_id},
     )
 
 
@@ -195,7 +229,9 @@ def setup_logging(
     """Install one stdout handler on root; idempotent across repeated calls."""
 
     resolved_level = (
-        level if isinstance(level, int) else getattr(logging, str(level).upper(), logging.INFO)
+        level
+        if isinstance(level, int) and not isinstance(level, bool)
+        else getattr(logging, str(level).strip().upper(), logging.INFO)
     )
     chosen = str(log_format).strip().lower()
     if chosen not in ("text", "json"):
