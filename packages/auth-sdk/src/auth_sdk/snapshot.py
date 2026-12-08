@@ -18,7 +18,12 @@ ApiKeyBackfill = Callable[[str], Awaitable[tuple[ApiKeyContext, datetime | None]
 
 
 class SnapshotUnavailable(Exception):
-    """快照数据不可得（Redis 故障或回源失败）——调用方应 fail-closed。"""
+    """快照数据不可得（Redis 故障或回源失败）——调用方应返回可重试的服务不可用。"""
+
+
+class SnapshotNotFound(Exception):
+    """回源确认凭据不存在（用户已删除）——调用方应按凭据无效拒绝，不重试。
+    独立于 SnapshotUnavailable（不可重试 vs 可重试），避免已删用户触发重试风暴。"""
 
 
 def api_key_hash(api_key: str) -> str:
@@ -64,12 +69,21 @@ class SnapshotReader:
         self._api_key_inflight: dict[str, asyncio.Future] = {}
 
     async def get_user_snapshot(self, user_id: str) -> UserSnapshot:
-        raw = await self._get(f"user:{user_id}", renew=True)   # 命中即续期，快照随会话滑动
+        raw = None
+        try:
+            raw = await self._get(f"user:{user_id}", renew=True)   # 命中即续期，快照随会话滑动
+        except SnapshotUnavailable:
+            # Redis 读失败（超时/断连）：回源可用时走 identity，不可用时保持不可用语义
+            if self._backfill is None:
+                raise
         if raw is not None:
             try:
                 return snapshot_from_json(raw)
-            except (TypeError, ValueError) as exc:  # JSON 解析/字段缺失/时间格式损坏 → 不可用（fail-closed）
-                raise SnapshotUnavailable(f"corrupt snapshot for {user_id}: {exc}") from exc
+            except (TypeError, ValueError) as exc:
+                # 缓存值损坏：回源可用时重建并覆盖，否则视为不可用
+                if self._backfill is None:
+                    raise SnapshotUnavailable(
+                        f"corrupt snapshot for {user_id}: {exc}") from exc
         if self._backfill is None:
             raise SnapshotUnavailable(f"no snapshot and no backfill for {user_id}")
         return await self._singleflight(user_id)
@@ -78,18 +92,32 @@ class SnapshotReader:
         # 不续期：快照生命周期 = 写入时 TTL（identity 按 key 实际有效期设置，见 api_keys.py）。
         # API key 是长期静态凭证，无"访问续期"动作——续期为 24h 会让仍在有效期的 key
         # 在 24h 无访问后 miss（老单体里该 key 依然有效），且永不过期 key 会被续成 24h 错误缩短。
-        raw = await self._get(f"api_key:{api_key_hash(api_key)}")
+        raw = None
+        try:
+            raw = await self._get(f"api_key:{api_key_hash(api_key)}")
+        except SnapshotUnavailable:
+            # Redis read failure: backfill when wired, otherwise stay unavailable
+            if self._api_key_backfill is None:
+                raise
         if raw is not None:
             try:
                 return ApiKeyContext(**json.loads(raw))
             except (TypeError, ValueError) as exc:
-                raise SnapshotUnavailable(f"corrupt api_key snapshot: {exc}") from exc
+                if self._api_key_backfill is None:
+                    raise SnapshotUnavailable(
+                        f"corrupt api_key snapshot: {exc}") from exc
         if self._api_key_backfill is None:
             return None
         # Check the positive snapshot first (above) so a freshly rebuilt key is
         # never shadowed by a negative entry left over from an earlier rejection.
-        if self._api_key_miss_ttl > 0 and await self._get(api_key_miss_key(api_key)) is not None:
-            return None
+        # A failed miss-cache read must not block the backfill (Redis may be
+        # degraded while identity is healthy).
+        try:
+            if (self._api_key_miss_ttl > 0
+                    and await self._get(api_key_miss_key(api_key)) is not None):
+                return None
+        except SnapshotUnavailable:
+            pass
         return await self._singleflight_api_key(api_key)
 
     async def is_token_blacklisted(self, jti: str) -> bool:
@@ -188,7 +216,8 @@ class SnapshotReader:
             try:
                 snap = await self._backfill(user_id)
                 if snap is None:
-                    raise SnapshotUnavailable(f"backfill returned None for {user_id}")
+                    # identity confirmed the user does not exist: invalid, not retryable
+                    raise SnapshotNotFound(f"user not found: {user_id}")
                 await self._set(f"user:{user_id}", snapshot_to_json(snap))
                 future.set_result(snap)
             except asyncio.CancelledError:
@@ -198,6 +227,9 @@ class SnapshotReader:
                 # 警告；exception() 主动取回不影响等待者（await future 仍会抛出该异常）
                 future.exception()
                 raise
+            except SnapshotNotFound as exc:
+                # 回源确认用户不存在：透传给所有等待者，不降级为"不可用"
+                future.set_exception(exc)
             except Exception as exc:
                 # 此处保留宽捕获是有意的：backfill 是外部回调（未来接 identity HTTP 接口），
                 # 任何失败（网络/超时/业务异常）都等价于快照不可得——fail-closed 语义要求全捕获

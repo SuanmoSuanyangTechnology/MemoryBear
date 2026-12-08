@@ -10,8 +10,12 @@ async def init_redis():
     global redis
     # 惰性建连 + 无预热时，首个请求承担建连成本（远程 Redis ~275ms），
     # 超过快照读取的 fail-closed 超时窗口（REDIS_CMD_TIMEOUT_MS）→ 全部 401
-    redis = aioredis.from_url(settings.REDIS_URL, decode_responses=False,
-                              socket_connect_timeout=2.0, socket_timeout=2.0)
+    redis = aioredis.from_url(
+        settings.REDIS_URL, decode_responses=False,
+        socket_connect_timeout=2.0, socket_timeout=2.0,
+        max_connections=settings.redis_max_connections,
+        health_check_interval=settings.redis_health_check_interval_s,
+        client_name=settings.redis_client_name)
     await redis.ping()
 
 async def close_redis():
