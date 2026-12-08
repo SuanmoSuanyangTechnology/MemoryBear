@@ -1,6 +1,6 @@
 import {  useState, forwardRef, useImperativeHandle, useMemo, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useSearchParams, useNavigate } from 'react-router-dom'
+import { useSearchParams, useNavigate, useParams } from 'react-router-dom'
 import { Row, Col, Flex, Space, Skeleton, Button } from 'antd'
 
 import { getRelationshipEvolution, getTimelineMemories } from '@/api/memory'
@@ -39,6 +39,7 @@ interface Timeline {
 const GraphDetail = forwardRef<GraphDetailRef>((_props, ref) => {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const { id } = useParams()
   const [searchParams] = useSearchParams()
   const [vo, setVo] = useState<Node | null>(null)
   const [loading, setLoading] = useState(false)
@@ -95,6 +96,9 @@ const GraphDetail = forwardRef<GraphDetailRef>((_props, ref) => {
       })
       .finally(() => setTimelineLoading(false))
   }
+  const handleGoBack = () => {
+    navigate(`/user-memory/neo4j/${id}`, { replace: true })
+  }
 
   useImperativeHandle(ref, () => ({
     handleOpen,
@@ -113,7 +117,7 @@ const GraphDetail = forwardRef<GraphDetailRef>((_props, ref) => {
             <Button
               className="rb:px-2! rb:gap-0.5!"
               icon={<div className="rb:bg-[url('@/assets/images/workflow/return.svg')] rb:size-4 rb:bg-cover"></div>}
-              onClick={() => navigate(-1)}
+              onClick={handleGoBack}
             >
               {t('common.return')}
             </Button>
