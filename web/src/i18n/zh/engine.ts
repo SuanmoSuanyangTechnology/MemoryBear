@@ -181,6 +181,7 @@ export const engine = {
       versionInformation: '版本信息',
       multiplier: '订购周期',
       orderCycle: '订购周期',
+      period: '周期',
       orderQuantity: '订购份数',
       orderAmount: '订单金额',
       personal: {
