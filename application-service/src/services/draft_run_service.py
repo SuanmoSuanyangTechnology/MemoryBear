@@ -608,7 +608,11 @@ def create_knowledge_retrieval_tool(
 
                 # Collect citation info
                 if citations_collector is not None:
-                    seen_doc_ids = {c.get("document_id") for c in citations_collector}
+                    # Collector holds Citation models, not dicts.
+                    seen_doc_ids = {
+                        c.get("document_id") if isinstance(c, dict) else getattr(c, "document_id", None)
+                        for c in citations_collector
+                    }
                     for chunk in retrieve_chunks_result:
                         meta = chunk.metadata or {}
                         document_id = meta.get("document_id")
