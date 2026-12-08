@@ -2354,7 +2354,7 @@ class AppService:
             default_model_config_id=None,
             model_parameters={
                 "temperature": 0.7,
-                "max_tokens": 2000,
+                "max_tokens": 8000,
                 "top_p": 1.0,
                 "frequency_penalty": 0.0,
                 "presence_penalty": 0.0,

@@ -516,7 +516,7 @@ class AgentNode(BaseNode):
             model_view=model_info,
             provider=model_info.provider or "openai",
             temperature=params.temperature if params.temperature is not None else 0.7,
-            max_tokens=params.max_tokens if params.max_tokens is not None else 2000,
+            max_tokens=params.max_tokens if params.max_tokens is not None else 8000,
             system_prompt=system_prompt or DEFAULT_AGENT_ROLE_PROMPT,
             tools=langchain_tools,
             streaming=stream,

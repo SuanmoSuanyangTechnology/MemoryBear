@@ -26,7 +26,7 @@ class KnowledgeModelCompletionParamsConfig(BaseModel):
     """LLM generation params for the auto mode (mirrors the agent node completion_params)."""
 
     temperature: float | None = Field(default=0.7, ge=0.0, le=2.0, description="Temperature")
-    max_tokens: int | None = Field(default=2000, ge=1, le=32000, description="Max output tokens")
+    max_tokens: int | None = Field(default=8000, ge=1, le=32000, description="Max output tokens")
     top_p: LLMTopPConfig = Field(default_factory=LLMTopPConfig, description="Top-p sampling config")
     top_k: LLMTopKConfig = Field(default_factory=LLMTopKConfig, description="Top-k sampling config")
     seed: LLMSeedConfig = Field(default_factory=LLMSeedConfig, description="Random seed config")

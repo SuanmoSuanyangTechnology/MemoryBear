@@ -54,7 +54,7 @@ class LLMNode(BaseNode):
             "model_id": "uuid",
             "prompt": "Please analyze: {{sys.message}}",
             "temperature": 0.7,
-            "max_tokens": 1000
+            "max_tokens": 8000
         }
     }
     
@@ -74,7 +74,7 @@ class LLMNode(BaseNode):
                 }
             ],
             "temperature": 0.7,
-            "max_tokens": 1000
+            "max_tokens": 8000
         }
     }
     

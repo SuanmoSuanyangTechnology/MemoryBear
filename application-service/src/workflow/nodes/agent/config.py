@@ -96,7 +96,7 @@ class AgentErrorHandleConfig(BaseModel):
 
 class AgentModelCompletionParamsConfig(BaseModel):
     temperature: float | None = Field(default=0.7, ge=0.0, le=2.0, description="Temperature")
-    max_tokens: int | None = Field(default=2000, ge=1, le=32000, description="Max output tokens")
+    max_tokens: int | None = Field(default=8000, ge=1, le=32000, description="Max output tokens")
     top_p: LLMTopPConfig = Field(default_factory=LLMTopPConfig, description="Top-p sampling config")
     top_k: LLMTopKConfig = Field(default_factory=LLMTopKConfig, description="Top-k sampling config")
     seed: LLMSeedConfig = Field(default_factory=LLMSeedConfig, description="Random seed config")
@@ -333,7 +333,7 @@ class AgentNodeConfig(BaseNodeConfig):
                     "model_type": "llm",
                     "completion_params": {
                         "temperature": 0.7,
-                        "max_tokens": 2000,
+                        "max_tokens": 8000,
                     },
                 },
                 "system_prompt": "你是一个专业的研究助手，善于使用工具检索信息后再回答。",

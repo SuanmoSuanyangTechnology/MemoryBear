@@ -3561,10 +3561,13 @@ class MultiAgentOrchestrator:
         if not final_content.strip():
             logger.warning("S9 supervisor_loop：主管未产出正文")
             self._set_merge_mode_actual("loop", "loop 无正文产出")
+            # 上游调用成功但正文为空（模型返回空内容 / 输出预算耗尽在思考上 /
+            # 只调工具未收尾）：与 LLM_ERROR（调用本身失败）分开报码，用户侧文案
+            # 才能指向真实原因，而不是笼统的“模型调用失败”。
             raise BusinessException(
-                "主管循环未产出任何回答（可能已达分派/轮数护栏仍未收尾），请重试或调整"
-                " AGENT_TOOL_CALL_LIMIT；需要确定性编排可改用主管模式（三段式）",
-                BizCode.LLM_ERROR,
+                "主管循环未产出正文：上游返回成功但内容为空"
+                f"（loop_stop_reason={self._loop_stop_reason}）",
+                BizCode.LLM_EMPTY_RESPONSE,
             )
 
     def _resolve_loop_stop_reason(self, loop_error: Optional[BaseException]) -> str:
@@ -3669,9 +3672,9 @@ class MultiAgentOrchestrator:
                 logger.warning("S9 supervisor_loop（非流式）：主管未产出正文")
                 self._set_merge_mode_actual("loop", "loop 无正文产出")
                 raise BusinessException(
-                    "主管循环未产出任何回答（可能已达分派/轮数护栏仍未收尾），请重试或调整"
-                    " AGENT_TOOL_CALL_LIMIT；需要确定性编排可改用主管模式（三段式）",
-                    BizCode.LLM_ERROR,
+                    "主管循环未产出正文：上游返回成功但内容为空"
+                    f"（loop_stop_reason={self._loop_stop_reason}）",
+                    BizCode.LLM_EMPTY_RESPONSE,
                 )
             # Suggested questions / citations / TTS are produced only when the
             # corresponding feature is on (off by default = no new keys)
