@@ -3566,7 +3566,9 @@ class MultiAgentOrchestrator:
             # 才能指向真实原因，而不是笼统的“模型调用失败”。
             raise BusinessException(
                 "主管循环未产出正文：上游返回成功但内容为空"
-                f"（loop_stop_reason={self._loop_stop_reason}）",
+                f"（loop_stop_reason={self._loop_stop_reason}）；"
+                "可能原因：输入过长、模型最大令牌数偏小（输出预算耗尽在思考上），"
+                "或模型只调工具未收尾。请精简输入，或在模型配置中调大最大令牌数后重试",
                 BizCode.LLM_EMPTY_RESPONSE,
             )
 
@@ -3673,7 +3675,9 @@ class MultiAgentOrchestrator:
                 self._set_merge_mode_actual("loop", "loop 无正文产出")
                 raise BusinessException(
                     "主管循环未产出正文：上游返回成功但内容为空"
-                    f"（loop_stop_reason={self._loop_stop_reason}）",
+                    f"（loop_stop_reason={self._loop_stop_reason}）；"
+                    "可能原因：输入过长、模型最大令牌数偏小（输出预算耗尽在思考上），"
+                    "或模型只调工具未收尾。请精简输入，或在模型配置中调大最大令牌数后重试",
                     BizCode.LLM_EMPTY_RESPONSE,
                 )
             # Suggested questions / citations / TTS are produced only when the
