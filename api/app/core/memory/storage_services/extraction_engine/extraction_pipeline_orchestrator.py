@@ -69,6 +69,8 @@ class NewExtractionOrchestrator:
         progress_callback: Optional[
             Callable[[str, str, Optional[Dict[str, Any]]], Awaitable[None]]
         ] = None,
+        llm_model_name: Optional[str] = None,
+        embedding_name: Optional[str] = None,
     ) -> None:
         self.config = config or ExtractionPipelineConfig()
         self.is_pilot_run = is_pilot_run
@@ -86,6 +88,7 @@ class NewExtractionOrchestrator:
             config=self.config,
             is_pilot_run=is_pilot_run,
             progress_callback=progress_callback,
+            llm_model_name=llm_model_name,
         )
 
         # ── Critical (main-line) steps ──
@@ -98,6 +101,7 @@ class NewExtractionOrchestrator:
         self.embedding_step = EmbeddingStep(
             embedder_client=embedder_client,
             is_pilot_run=is_pilot_run,
+            model_name=embedding_name,
         )
 
         # ── Sidecar steps (auto-discovered via @register decorator) ──
