@@ -4,7 +4,10 @@ import { resolve } from 'path'
 import AutoImport from 'unplugin-auto-import/vite'
 import tailwindcss from '@tailwindcss/vite'
 import svgr from 'vite-plugin-svgr';
+import { viteStaticCopy } from 'vite-plugin-static-copy'
 import { virtualMemoryBrickPlugin } from './plugins/virtualMemoryBrick'
+
+const previewDependencies = /\/node_modules\/(?:@open-file-viewer|@aiden0z|prismjs|pdfjs-dist|docx-preview|mammoth|heic2any|hls\.js|ag-psd|utif|emf-converter)\//
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -29,6 +32,10 @@ export default defineConfig({
   },
   plugins: [
     virtualMemoryBrickPlugin({ root: __dirname }),
+    viteStaticCopy({ targets: [
+      { src: 'node_modules/pdfjs-dist/cmaps', dest: 'assets/pdfjs' },
+      { src: 'node_modules/pdfjs-dist/standard_fonts', dest: 'assets/pdfjs' },
+    ] }),
     tailwindcss(),
     react(),
     AutoImport({
@@ -65,6 +72,8 @@ export default defineConfig({
         // 分块策略
         manualChunks: (id) => {
           if (id.includes('node_modules')) {
+            // 预览套件懒加载，Prism 的语言扩展须在 core 初始化之后运行。
+            if (previewDependencies.test(id)) return;
             if (id.includes('react') || id.includes('react-dom')) {
               return 'react-vendor';
             }
@@ -84,7 +93,8 @@ export default defineConfig({
         // 输出文件命名
         chunkFileNames: 'assets/js/[name]-[hash].js',
         entryFileNames: 'assets/js/[name]-[hash].js',
-        assetFileNames: 'assets/[ext]/[name]-[hash].[ext]',
+        assetFileNames: ({ names }) => names.some(name => name.endsWith('.mjs'))
+          ? 'assets/js/[name]-[hash].js' : 'assets/[ext]/[name]-[hash].[ext]',
       },
     },
     // 压缩配置

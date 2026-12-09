@@ -3,6 +3,26 @@ import { faq } from './faq';
 
 export const knowledgeBase = {
     knowledgeBase: {
+      documentDrawer: {
+        chunkCount: '分块数', ready: '已就绪', deleteParent: '删除父块', parentSegment: '父块 {{index}}',
+        metaPartial: '字段值已保存，待移除的字段尚未删除。可再次保存。',
+        fileName: '文件名', fileType: '文件类型', id: '文档 ID', folder: '所在目录', rootFolder: '根目录',
+        basicInfo: '基本信息', sourcePreview: '源文件预览', download: '下载原文件', close: '关闭文档预览',
+        enableDocument: '启用文档', disabled: '停用', toggleError: '文档状态更新失败，请重试。', downloadError: '原文件下载失败，请重试。',
+        chunks: '分块内容', segment: '片段 {{index}}', count: '共 {{count}} 个片段', loadedChunks: '已加载 {{count}} 个片段',
+        add: '新增', addChunk: '新增分块', addChild: '新增子块', editChunk: '编辑分块', editSegment: '编辑片段 {{index}}',
+        deleteChunk: '删除片段 {{index}}', confirmDelete: '确认删除此分块？', search: '搜索分块', noMatches: '没有匹配的片段',
+        noChunks: '暂无分块', more: '加载更多片段', expand: '展开', collapse: '收起', content: '输入分块内容',
+        parent: '父块内容', viewParent: '查看片段 {{index}} 的父块', belongsTo: '片段 {{index}} 所属父块', editParent: '编辑父块',
+        plainText: '文本', qa: '问答', question: '问题', answer: '答案', noMetadata: '暂无元数据',
+        dismiss: '关闭', metadataError: '元数据保存失败，请检查字段值后重试。',
+        pending: '待处理', processing: '处理中', cancelled: '已取消', failed: '处理失败',
+        notReady: '文档处理完成后可查看分块',
+        parentCount: '共 {{count}} 个父块',
+        sourceUnavailable: '原文件不可用',
+        indexing: '搜索索引更新中', indexFailed: '搜索索引更新失败',
+        saveFailed: '未能保存分块',
+      },
       privateWiki,
       faq,
       managementTitle: '知识库管理',

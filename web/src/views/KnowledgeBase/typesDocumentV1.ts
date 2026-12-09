@@ -121,6 +121,7 @@ export interface RechunkData {
 
 export interface V1DocumentsItem {
   parent_id?: string;
+  file_folder?: { id: string; name: string | null } | null;
   /**
    * Chunk Num, number of chunks; required.
    */

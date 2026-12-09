@@ -1,0 +1,57 @@
+.viewer {
+  border: 0;
+  --ofv-bg: #eef1f5;
+  --ofv-accent: #155eef;
+}
+.feedback {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 16px;
+}
+.viewer :global(.ofv-host) {
+  min-height: 0;
+}
+.viewer :global(.ofv-toolbar) {
+  order: 2;
+  justify-content: center;
+  flex: 0 0 42px;
+  min-height: 0;
+  padding: 5px 10px;
+  border-top: 1px solid #e4e7ec;
+  border-bottom: 0;
+}
+/* PDF 的原生页码控件与 SDK 缩放工具并排，各自保留框架的状态与事件。 */
+.viewer :global(.ofv-host:has(.ofv-pdf-page-navigator) .ofv-viewport) {
+  container-type: normal;
+  position: static;
+}
+.viewer :global(.ofv-pdf-viewer) {
+  position: static;
+  background: var(--ofv-bg);
+}
+.viewer :global(.ofv-host:has(.ofv-pdf-page-navigator) .ofv-toolbar) {
+  padding-left: 53%;
+  justify-content: flex-start;
+}
+.viewer :global(.ofv-pdf-page-navigator) {
+  position: absolute;
+  left: 0;
+  bottom: 1px;
+  z-index: 2;
+  width: 52%;
+  height: 40px;
+  justify-content: flex-end;
+  padding: 4px;
+  border: 0;
+  background: transparent;
+}
+.viewer :global(.ofv-pdf-pages) {
+  overscroll-behavior: contain;
+  background: var(--ofv-bg);
+}
+.viewer :global(.ofv-pdf-page-wrapper) {
+  margin-block: 0 16px;
+  border-radius: 4px;
+  box-shadow: 0 2px 8px rgb(16 24 40 / 10%);
+}

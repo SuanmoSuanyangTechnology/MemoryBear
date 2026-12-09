@@ -3,6 +3,26 @@ import { faq } from './faq';
 
 export const knowledgeBase = {
     knowledgeBase: {
+      documentDrawer: {
+        chunkCount: 'Chunk count', ready: 'Ready', deleteParent: 'Delete parent chunk', parentSegment: 'Parent {{index}}',
+        metaPartial: 'Field values were saved. Field removals are still pending. Save again to retry.',
+        fileName: 'File name', fileType: 'File type', id: 'Document ID', folder: 'Folder', rootFolder: 'Root folder',
+        basicInfo: 'Basic information', sourcePreview: 'Source file preview', download: 'Download original', close: 'Close document preview',
+        enableDocument: 'Enable document', disabled: 'Off', toggleError: 'Could not update the document status. Try again.', downloadError: 'Could not download the source file. Try again.',
+        chunks: 'Chunks', segment: 'Chunk {{index}}', count: '{{count}} chunks', loadedChunks: '{{count}} chunks loaded',
+        add: 'Add', addChunk: 'Add chunk', addChild: 'Add child chunk', editChunk: 'Edit chunk', editSegment: 'Edit chunk {{index}}',
+        deleteChunk: 'Delete chunk {{index}}', confirmDelete: 'Delete this chunk?', search: 'Search chunks', noMatches: 'No matching chunks',
+        noChunks: 'No chunks yet', more: 'Load more chunks', expand: 'Expand', collapse: 'Collapse', content: 'Enter chunk content',
+        parent: 'Parent chunk', viewParent: 'View parent of chunk {{index}}', belongsTo: 'Parent of chunk {{index}}', editParent: 'Edit parent',
+        plainText: 'Text', qa: 'Q&A', question: 'Question', answer: 'Answer', noMetadata: 'No metadata',
+        dismiss: 'Close', metadataError: 'Could not save metadata. Check the field values and try again.',
+        pending: 'Pending', processing: 'Processing', cancelled: 'Cancelled', failed: 'Failed',
+        notReady: 'Chunks are available after document processing completes',
+        parentCount: '{{count}} parent chunks',
+        sourceUnavailable: 'Original file is unavailable',
+        indexing: 'Updating search index', indexFailed: 'Search indexing failed',
+        saveFailed: 'Could not save chunk',
+      },
       privateWiki,
       faq,
       managementTitle: 'Knowledge base management',

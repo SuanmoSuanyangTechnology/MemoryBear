@@ -48,8 +48,8 @@ export const getDocumentListV1 = (kbId: string, query?: V1DocumentListQuery) =>
   request.get<V1DocumentListResponse>(getDocumentListV1Url(kbId), query);
 
 /** Document detail, including the processing configuration */
-export const getDocumentDetailV1 = (id: string) =>
-  request.get<V1DocumentsItem>(`/documents/v1/${id}`);
+export const getDocumentDetailV1 = (id: string, signal?: AbortSignal) =>
+  request.get<V1DocumentsItem>(`/documents/v1/${id}`, undefined, { signal });
 
 /** Partially modify the processing configuration only; takes effect after re-chunking */
 export const patchDocumentConfiguration = (id: string, data: V1DocumentPatch) =>
