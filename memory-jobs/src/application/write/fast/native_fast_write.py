@@ -41,6 +41,8 @@ class NativeFastWriteExecutor:
 
     #: API parity: the fast pipeline caps one embedding call at 15 seconds.
     EMBED_TIMEOUT_SECONDS = 15
+    #: API parity: ``FastWritePipeline.SCENE_BOUNDARY_TIMEOUT_SEC``.
+    SCENE_BOUNDARY_TIMEOUT_SECONDS = 5
 
     def __init__(
         self,
@@ -52,6 +54,7 @@ class NativeFastWriteExecutor:
         scene_predict: Any | None = None,
         scene_dispatcher: Any | None = None,
         config_reader: Any | None = None,
+        emotion_total_timeout_seconds: float = 3.0,
     ) -> None:
         self._dialogue_writer = dialogue_writer
         self._emotion = emotion
@@ -63,6 +66,10 @@ class NativeFastWriteExecutor:
         # A queued fast write must see the config as it is now, not a producer
         # snapshot: emotion/scene switches are read here by config_id.
         self._config_reader = config_reader
+        # API parity: the fast task caps the whole emotion branch at
+        # ``FAST_WRITE_EMOTION_TOTAL_TIMEOUT_SECONDS`` (tighter than the HTTP
+        # client timeout), so a slow BERT degrades instead of stalling the unit.
+        self._emotion_total_timeout_seconds = emotion_total_timeout_seconds
 
     def execute(
         self, payload: Mapping[str, Any], *, embedding_factory: EmbeddingModelFactory
@@ -156,8 +163,15 @@ class NativeFastWriteExecutor:
             emotion_enabled=bool(getattr(config_settings, "emotion_enabled", False)),
         )
         # API parity: the scene context is prepared before the pipeline runs, so
-        # a scene-store failure fails the unit before Neo4j is touched.
-        prepared_scene = self._prepare_scene(request, payload, config_settings)
+        # a scene-store failure fails the unit before Neo4j is touched. The API's
+        # fast task only prepares it for a user message
+        # (``target_message["role"] == "user"``); a non-user target must not
+        # touch the scene store.
+        prepared_scene = (
+            self._prepare_scene(request, payload, config_settings)
+            if str(target.get("role") or "") == "user"
+            else None
+        )
         use_case = FastWriteMemoryUseCase(
             embed=embed_one,
             write=self._dialogue_writer.merge,
@@ -187,6 +201,9 @@ class NativeFastWriteExecutor:
                 if self._activity is not None
                 else None
             ),
+            embed_timeout_seconds=self.EMBED_TIMEOUT_SECONDS,
+            emotion_timeout_seconds=self._emotion_total_timeout_seconds,
+            scene_timeout_seconds=self.SCENE_BOUNDARY_TIMEOUT_SECONDS,
         )
         decide_scene = None
         if prepared_scene is not None:

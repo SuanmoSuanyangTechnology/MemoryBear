@@ -259,6 +259,14 @@ class JobsSettings(BaseSettings):
     fast_write_emotion_timeout_seconds: float = Field(
         5.0, gt=0, validation_alias="FAST_WRITE_EMOTION_HTTP_TIMEOUT_SECONDS"
     )
+    #: API parity: the whole emotion branch's wall-clock budget
+    #: (``FAST_WRITE_EMOTION_TOTAL_TIMEOUT_SECONDS``, 3 s by default). This is
+    #: tighter than the HTTP client timeout, so a slow BERT degrades the same way
+    #: it does in the API instead of holding the fast-write unit for the full
+    #: request timeout.
+    fast_write_emotion_total_timeout_seconds: float = Field(
+        3.0, gt=0, validation_alias="FAST_WRITE_EMOTION_TOTAL_TIMEOUT_SECONDS"
+    )
     #: Scene-continuity rerank endpoint; the fast task asks it whether the new
     #: message starts a new scene. Empty means the branch degrades to the
     #: synchronous rules (``BERT_FAILED_CONTINUE``), exactly like the API.

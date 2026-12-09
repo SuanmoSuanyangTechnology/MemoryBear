@@ -36,6 +36,7 @@ dependencies = [
     # Shared Memory labels / Elasticsearch index schema / document
     # normalization with the API (pure Python, no runtime dependencies).
     "memory-storage-schema",
+    "langid>=1.1.6",
 ]
 
 [tool.uv.sources]

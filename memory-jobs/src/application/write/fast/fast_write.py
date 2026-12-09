@@ -14,18 +14,29 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+import time
 import uuid
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
 from src.application.write.dialogue_ids import build_dialogue_id
+from src.application.write.fast.scene_boundary import BERT_FAILED_CONTINUE
 
 logger = logging.getLogger(__name__)
 
 CONTENT_WARN_THRESHOLD = 8_000
+
+#: API parity: the fast pipeline's per-branch wall-clock budgets. Embedding and
+#: scene prediction degrade exactly like the API's ``asyncio.wait_for`` guards;
+#: the emotion budget's configured default lives in ``JobsSettings`` and is
+#: forwarded by the executor.
+EMBED_TIMEOUT_SECONDS = 15.0
+EMOTION_TIMEOUT_SECONDS = 3.0
+SCENE_TIMEOUT_SECONDS = 5.0
 
 #: Punctuation-only content carries no memory and is dropped before embedding.
 _PUNCT_PATTERN = re.compile(
@@ -37,9 +48,42 @@ DROPPED_STATUS = "DROPPED"
 
 NORMAL_WRITE_MODE = "normal"
 
+#: ``langid`` lazily builds its global identifier on the first ``classify``.
+#: The API runs it from a single-threaded worker; this service uses a thread
+#: pool, so the one-time load is serialized instead of letting a burst of
+#: messages each rebuild the model.
+_LANGID_LOCK = threading.Lock()
+
+
+def _ensure_langid_loaded() -> None:
+    import langid.langid as langid_module
+
+    if langid_module.identifier is None:
+        with _LANGID_LOCK:
+            if langid_module.identifier is None:
+                langid_module.load_model()
+
 
 def is_punct_only(text: str) -> bool:
     return bool(_PUNCT_PATTERN.fullmatch(text))
+
+
+def detect_language(text: str, fallback: str) -> str:
+    """API parity: ``langid`` overrides the language only for zh/en.
+
+    The API's ``FastWritePipeline._clean`` updates its pipeline language this
+    way; any other detection result keeps the caller's value. The Dialogue node
+    has no language field, so today this only keeps the request faithful for
+    downstream consumers.
+    """
+
+    if not text:
+        return fallback
+    import langid
+
+    _ensure_langid_loaded()
+    detected = langid.classify(text)[0]
+    return detected if detected in ("zh", "en") else fallback
 
 
 def should_backfill_on_fast_side(
@@ -123,12 +167,18 @@ class FastWriteMemoryUseCase:
         classify_emotion: Callable[[str, str], Any] | None = None,
         backfill_emotions: Callable[[str, str, str, Any, Any], int] | None = None,
         project_activity: Callable[[str, str, str], bool] | None = None,
+        embed_timeout_seconds: float = EMBED_TIMEOUT_SECONDS,
+        emotion_timeout_seconds: float = EMOTION_TIMEOUT_SECONDS,
+        scene_timeout_seconds: float = SCENE_TIMEOUT_SECONDS,
     ) -> None:
         self._embed = embed
         self._write = write
         self._classify_emotion = classify_emotion
         self._backfill_emotions = backfill_emotions
         self._project_activity = project_activity
+        self._embed_timeout = embed_timeout_seconds
+        self._emotion_timeout = emotion_timeout_seconds
+        self._scene_timeout = scene_timeout_seconds
 
     def execute(
         self,
@@ -146,31 +196,41 @@ class FastWriteMemoryUseCase:
             )
             return FastWriteResult(status=DROPPED_STATUS, drop_reason=drop_reason)
 
-        # API parity: embedding, emotion and the scene BERT call run concurrently;
-        # all three complete before the Dialogue is merged.
-        with ThreadPoolExecutor(max_workers=3, thread_name_prefix="fast-write") as pool:
+        # API parity: the API's ``_clean`` also detects zh/en with langid and
+        # updates the pipeline language; any other result keeps the caller's.
+        request = replace(request, language=detect_language(content, request.language))
+
+        # API parity: embedding, emotion and the scene BERT call run concurrently,
+        # each under the API's own wall-clock budget. A branch that exceeds its
+        # budget degrades (embedding -> None, emotion -> (None, None), scene ->
+        # BERT_FAILED_CONTINUE) instead of holding the fast-write unit.
+        started_at = time.monotonic()
+        pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="fast-write")
+        try:
             futures = {
                 "embedding": pool.submit(self._embedding, content),
                 "emotion": pool.submit(self._emotion, request, content),
             }
+            budgets = {
+                "embedding": self._embed_timeout,
+                "emotion": self._emotion_timeout,
+            }
             if scene_decision is not None:
                 futures["scene"] = pool.submit(scene_decision)
-            # Wait for all three before reading any result; otherwise a raised
-            # first future would leave the other futures' exceptions unread.
-            wait(futures.values())
-            collected: dict[str, Any] = {}
-            first_error: Exception | None = None
-            for name, future in futures.items():
-                try:
-                    collected[name] = future.result()
-                except Exception as exc:  # noqa: BLE001 - re-raised below
-                    if first_error is None:
-                        first_error = exc
-            if first_error is not None:
-                raise first_error
-            embedding = collected["embedding"]
-            emotion, emotion_score = collected["emotion"]
-            decision = collected.get("scene")
+                budgets["scene"] = self._scene_timeout
+            collected = self._collect(
+                futures,
+                {name: started_at + budget for name, budget in budgets.items()},
+                budgets,
+                request,
+            )
+        finally:
+            # A timed-out branch keeps running until its own HTTP timeout fires;
+            # waiting for it here would defeat the wall-clock budget.
+            pool.shutdown(wait=False, cancel_futures=True)
+        embedding = collected.get("embedding")
+        emotion, emotion_score = collected.get("emotion", (None, None))
+        decision = collected.get("scene")
 
         dialog_id = build_dialogue_id(
             request.conversation_id,
@@ -200,6 +260,66 @@ class FastWriteMemoryUseCase:
             scene_decision=decision,
             stages=("clean", "embed", "emotion", "scene", "merge"),
         )
+
+    def _collect(
+        self,
+        futures: Mapping[str, Any],
+        deadlines: Mapping[str, float],
+        budgets: Mapping[str, float],
+        request: FastWriteRequest,
+    ) -> dict[str, Any]:
+        """Read every branch, degrading the ones that miss their wall-clock budget.
+
+        This mirrors the API's per-branch ``asyncio.wait_for``: a branch still
+        running at its deadline is abandoned with the API's degradation value,
+        while completed branches (and their real exceptions) are still read, so
+        no future is left with an unread exception.
+        """
+
+        collected: dict[str, Any] = {}
+        first_error: Exception | None = None
+        pending = dict(futures)
+        while pending:
+            now = time.monotonic()
+            for name in [name for name in pending if deadlines[name] <= now]:
+                logger.warning(
+                    "fast write %s timed out, degrading: budget=%.1fs end_user=%s seq=%s",
+                    name,
+                    budgets[name],
+                    request.end_user_id,
+                    request.message_seq,
+                )
+                collected[name] = self._timed_out_result(name)
+                del pending[name]
+            if not pending:
+                break
+            next_deadline = min(deadlines[name] for name in pending)
+            wait(
+                list(pending.values()),
+                timeout=max(0.0, next_deadline - time.monotonic()),
+            )
+            for name, future in list(pending.items()):
+                if not future.done():
+                    continue
+                try:
+                    collected[name] = future.result()
+                except Exception as exc:  # noqa: BLE001 - re-raised after all settle
+                    if first_error is None:
+                        first_error = exc
+                del pending[name]
+        if first_error is not None:
+            raise first_error
+        return collected
+
+    @staticmethod
+    def _timed_out_result(name: str) -> Any:
+        """The API's degradation value for one timed-out branch."""
+
+        if name == "embedding":
+            return None
+        if name == "emotion":
+            return (None, None)
+        return BERT_FAILED_CONTINUE
 
     def _backfill(
         self,
@@ -297,10 +417,14 @@ class FastWriteMemoryUseCase:
 __all__ = [
     "CONTENT_WARN_THRESHOLD",
     "DROPPED_STATUS",
+    "EMBED_TIMEOUT_SECONDS",
+    "EMOTION_TIMEOUT_SECONDS",
     "FastWriteMemoryUseCase",
     "FastWriteRequest",
     "FastWriteResult",
+    "SCENE_TIMEOUT_SECONDS",
     "WRITE_STATUS",
+    "detect_language",
     "is_punct_only",
     "should_backfill_on_fast_side",
 ]

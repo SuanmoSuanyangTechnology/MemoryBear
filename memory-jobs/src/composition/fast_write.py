@@ -158,6 +158,9 @@ def build_fast_write_dependencies(
         # Emotion/scene switches are config-derived; the worker reads them by
         # config_id so a replayed message sees the current setting.
         config_reader=config_reader,
+        # API parity: the emotion branch's wall-clock cap
+        # (``FAST_WRITE_EMOTION_TOTAL_TIMEOUT_SECONDS``), not the HTTP timeout.
+        emotion_total_timeout_seconds=settings.fast_write_emotion_total_timeout_seconds,
     )
     embedding_factory = ModelServiceEmbeddingFactory(runtime.model_service)
 
