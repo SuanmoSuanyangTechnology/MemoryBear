@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, Field, ConfigDict, ValidationError, computed_field, field_serializer, field_validator, model_serializer, model_validator
 
 from ..utils.datetime_utils import to_timestamp_ms
+from ..utils.model_parameter_defaults import DEFAULT_MAX_TOKENS
 from .rerank_schema import RerankMode, RerankWeights
 from .workflow_schema import WorkflowConfigCreate
 
@@ -318,7 +319,7 @@ class MemoryConfig(BaseModel):
 class ModelParameters(BaseModel):
     """Model parameters config"""
     temperature: float = Field(default=0.7, ge=0.0, le=2.0, description="温度参数，控制输出的随机性")
-    max_tokens: int = Field(default=2000, ge=1, le=32000, description="最大生成token数")
+    max_tokens: int = Field(default=DEFAULT_MAX_TOKENS, ge=1, le=32000, description="最大生成token数")
     top_p: float = Field(default=1.0, ge=0.0, le=1.0, description="核采样参数")
     frequency_penalty: float = Field(default=0.0, ge=-2.0, le=2.0, description="频率惩罚")
     presence_penalty: float = Field(default=0.0, ge=-2.0, le=2.0, description="存在惩罚")
