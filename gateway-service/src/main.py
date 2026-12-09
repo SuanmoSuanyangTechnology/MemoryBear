@@ -93,6 +93,7 @@ def build_gateway_deps() -> GatewayDeps:
         reader=SnapshotReader(gredis.redis, backfill=user_backfill,
                               api_key_backfill=backfill,
                               api_key_miss_ttl=config.settings.API_KEY_MISS_CACHE_TTL_SECONDS,
+                              backfill_cooldown_s=config.settings.identity_backfill_cooldown_s,
                               timeout_ms=config.settings.REDIS_CMD_TIMEOUT_MS),
         issuer=LocalTokenIssuer(private_key=config.settings.INTERNAL_ISSUER_PRIVATE_KEY,
                                 kid=config.settings.INTERNAL_ISSUER_KID,

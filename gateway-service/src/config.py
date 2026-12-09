@@ -153,6 +153,19 @@ class Settings:
         os.getenv("IDENTITY_USER_SNAPSHOT_MAX_CONCURRENT", "64"))
 
     @property
+    def identity_backfill_cooldown_s(self) -> float:
+        """Backfill failure cooldown, lazily read (same rationale as the other
+        env-backed switches). While identity/DB are unavailable it stops each
+        miss from re-paying the full backfill timeout, which would turn a short
+        outage into a whole batch of multi-second 503s. Default 5s: covers one
+        worst-case backfill budget while staying inside the client retry window.
+        0 = disabled."""
+        value = float(os.getenv("IDENTITY_BACKFILL_COOLDOWN_S", "5").strip() or "5")
+        if value < 0:
+            raise RuntimeError("IDENTITY_BACKFILL_COOLDOWN_S must be >= 0")
+        return value
+
+    @property
     def audit_stream_key_name(self) -> str:
         """Resolve the deployment-scoped audit stream key (fail-fast).
 
