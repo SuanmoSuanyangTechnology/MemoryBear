@@ -137,7 +137,7 @@ class Settings:
     # ---- API key 快照回源（identity 是凭据权威；空 URL = 关闭回源，miss 即 401）----
     IDENTITY_API_KEY_VERIFY_URL: str = os.getenv("IDENTITY_API_KEY_VERIFY_URL", "").strip()
     IDENTITY_API_KEY_VERIFY_TIMEOUT_MS: int = int(
-        os.getenv("IDENTITY_API_KEY_VERIFY_TIMEOUT_MS", "500"))
+        os.getenv("IDENTITY_API_KEY_VERIFY_TIMEOUT_MS", "1500"))
     # 负缓存 TTL：identity 明确 401 后短期不再回源；0 = 关闭负缓存
     API_KEY_MISS_CACHE_TTL_SECONDS: int = int(
         os.getenv("API_KEY_MISS_CACHE_TTL_SECONDS", "30"))
@@ -147,7 +147,7 @@ class Settings:
     IDENTITY_USER_SNAPSHOT_URL: str = os.getenv(
         "IDENTITY_USER_SNAPSHOT_URL", "").strip()
     IDENTITY_USER_SNAPSHOT_TIMEOUT_MS: int = int(
-        os.getenv("IDENTITY_USER_SNAPSHOT_TIMEOUT_MS", "500"))
+        os.getenv("IDENTITY_USER_SNAPSHOT_TIMEOUT_MS", "1500"))
     # 回源并发上限：Redis 整体故障时全体用户同时 miss，防止打垮 identity/DB
     IDENTITY_USER_SNAPSHOT_MAX_CONCURRENT: int = int(
         os.getenv("IDENTITY_USER_SNAPSHOT_MAX_CONCURRENT", "64"))

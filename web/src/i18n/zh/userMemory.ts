@@ -218,6 +218,7 @@ export const userMemory = {
       core_entities: '核心实体',
       communityDetailEmptyDesc: '点击左侧图表中的社区查看详情',
       communityLoadingTip: '社区图谱生成中',
+      relationshipLoadingTip: '关系网络加载中',
       assistant: 'AI 助手',
       totalRagMemory: '记忆总数',
       reflectMemory: '反思日志',
