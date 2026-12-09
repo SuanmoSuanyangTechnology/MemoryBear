@@ -176,6 +176,14 @@ class JobsSettings(BaseSettings):
     task_send_sent_event: bool = Field(True, validation_alias="JOBS_TASK_SEND_SENT_EVENT")
     result_expires_seconds: int = Field(3600, ge=0, validation_alias="JOBS_RESULT_EXPIRES")
 
+    # ---------------------------------------------------------- Scene summary
+    scene_summary_scan_enabled: bool = Field(
+        True, validation_alias="JOBS_SCENE_SUMMARY_SCAN_ENABLED"
+    )
+    memory_message_max_content_chars: int = Field(
+        12000, ge=1, validation_alias="MEMORY_MESSAGE_MAX_CONTENT_CHARS"
+    )
+
     # ---------------------------------------------------------- GDS topology
     gds_topology_scan_interval_minutes: int = Field(
         60, ge=1, validation_alias="GDS_TOPOLOGY_SCAN_INTERVAL_MINUTES"

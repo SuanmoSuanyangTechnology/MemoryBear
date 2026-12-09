@@ -403,3 +403,41 @@ Celery 扫描入口只接受零个业务参数；计算入口为
    本次迁移保留旧 API 任务代码；旧入口的删除不包含在本次变更中。其他 API 队列照常服务。
 4. 回退时先确认 API Worker 可以处理两个旧任务名，停止新 GDS Beat 条目，再恢复旧 API 排期；
    新扫描及其派生计算仍由新 Worker 收尾，然后撤新入口。已写分数及 Outbox 保留。
+
+## 场景摘要与静默扫描迁移
+
+| 任务 | 队列 | 触发 |
+|---|---|---|
+| `memory_jobs.scene_summary.generate` | `memory_jobs_tasks` | API 场景切换或静默扫描派发 |
+| `memory_jobs.scene_summary.scan_idle` | `memory_sweep_tasks` | memory-jobs Beat 每 300 秒，消息 55 秒后过期 |
+
+扫描及其派发的静默摘要使用 BACKGROUND 优先级；场景切换触发的摘要使用 NORMAL。
+
+沿用场景社区的 Job / UseCase / ports / infrastructure / composition 分层和具名结果序列化。
+模型能力提取为 `ports/shared/scene_models.py` 的 `SceneModels`，实现显式继承协议；
+场景摘要与场景社区复用模型适配器、配置快照加载器、Neo4j 场景存储和 Outbox。
+摘要按消息携带的 `config_id` 每次直接查询 PostgreSQL，不新增配置缓存，也不切换到
+当前工作空间的其他配置。P1V 提示词、资格判断、消息区间和最小内容长度判断保持原样。
+
+静默扫描保留会话/source 两类 stream 的 keyset 分页、默认候选 100 / 分页 200 /
+扫描预算 2000，PG 原子领取和派发失败时的领取释放。它使用 `result_backend_redis`
+保存原来的 token 锁和游标（锁 300 秒、游标 30 天）；Redis 不可用时保留有界 PG 扫描
+降级。五分钟是检查频率，静默判定仍取配置的 `scene_idle_timeout_seconds`。
+
+同一场景摘要采用幂等 MERGE；已存在时不重新调用模型，重发投影事件并检查社区阈值。
+摘要及其 Outbox 成功写入后，尽力写入 `SCENE_SUMMARY` 展示事件，保持原有来源版本
+和 UUIDv5 去重键。达到 `batch_trigger_count` 时通过共享 publisher 派发已经迁移的
+`memory_jobs.scene_community.incremental`，不再派发 API 旧社区任务。
+
+执行策略采用当前场景社区的 JobSpec：生成 LLM_BOUND（900/840 秒，晚确认），扫描
+BULK（600/540 秒，提前确认），均不自动重试。API 原摘要任务的“三次自动重试”不搬入
+新任务；模型异常沿用 memory-jobs 模型服务适配器。声明的软硬超时能否中断执行取决于
+Worker pool，threads 中仍需依赖下游客户端超时。业务跳过、Outbox 失败上抛、展示失败
+仅记日志、扫描派发失败释放领取等分支保留各自原任务语义。
+
+`JOBS_SCENE_SUMMARY_SCAN_ENABLED` 默认 true，可关闭新 Beat 条目；
+`MEMORY_MESSAGE_MAX_CONTENT_CHARS` 沿用 API 名称和 12000 的默认值。
+API 停用 `scan-scene-summary-idle` Beat 条目，保留旧生成/扫描任务函数及其路由。
+切换时先部署支持新任务名的 Worker，再更新 API 派发和 Beat；API 场景边界判断继续
+运行，场景切换后的摘要派发已改为共享 SDK 的新任务名。原入口中未消费的旧消息仍由
+API Worker 收尾，旧扫描的后续摘要亦通过新任务名派发。

@@ -23,6 +23,8 @@ class Priority(StrEnum):
 
 
 class UnitPublisher(Protocol):
+    def publish_scene_summary(self, *, payload: dict[str, object], priority: Priority) -> str: ...
+
     def publish_gds_topology(self, *, end_user_id: str, inflight_token: str) -> None: ...
 
     def publish_profile_cache(
@@ -60,5 +62,9 @@ class UnitPublisher(Protocol):
     ) -> None: ...
 
     def publish_scene_community(
-        self, *, end_user_id: str, trigger: str, priority: Priority,
+        self,
+        *,
+        end_user_id: str,
+        trigger: str,
+        priority: Priority,
     ) -> str: ...

@@ -8,8 +8,6 @@ from enum import StrEnum
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
-from src.application.ports.shared.chat_model import ChatModel
-
 
 @dataclass(frozen=True, slots=True)
 class SceneCommunityConfig:
@@ -117,18 +115,6 @@ class SceneCommunityStorage(Protocol):
         communities: Sequence[dict[str, Any]],
         assignments: Sequence[dict[str, Any]],
     ) -> list[SceneMutationIdentity]: ...
-
-
-class SceneCommunityModels(Protocol):
-    def validate_models(
-        self, llm_model_id: UUID, embedding_model_id: UUID, tenant_id: UUID
-    ) -> None: ...
-
-    def chat_model(self, config_id: UUID, tenant_id: UUID) -> ChatModel: ...
-
-    def embed_texts(
-        self, config_id: UUID, tenant_id: UUID, texts: list[str]
-    ) -> list[list[float]]: ...
 
 
 class SceneCommunityResources(Protocol):

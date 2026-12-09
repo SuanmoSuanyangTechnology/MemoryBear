@@ -3305,7 +3305,7 @@ def fast_write_message_task(
                 db.commit()
             if summary_claimed:
                 try:
-                    async_result = generate_scene_summary.apply_async(
+                    async_result = _dispatch_scene_summary(
                         kwargs={
                             "end_user_id": resolved_end_user_id,
                             "config_id": config_id,
@@ -7706,6 +7706,27 @@ _SCENE_IDLE_SCAN_LOCK_TTL_SECONDS = 300
 _SCENE_IDLE_SCAN_CURSOR_TTL_SECONDS = 86400 * 30
 
 
+def _dispatch_scene_summary(*, kwargs):
+    """Publish scene-summary work through the shared memory-jobs contract."""
+    return celery_app.send_task(
+        TaskName.SCENE_SUMMARY_GENERATE.value,
+        kwargs=kwargs,
+        queue=QueueName.MEMORY_JOBS.value,
+        priority=int(
+            TaskPriority.BACKGROUND
+            if kwargs.get("close_reason") == "IDLE_TIMEOUT"
+            else TaskPriority.NORMAL
+        ),
+        declare=[
+            Queue(
+                QueueName.MEMORY_JOBS.value,
+                queue_arguments={"x-max-priority": MAX_PRIORITY},
+            )
+        ],
+        retry=True,
+    )
+
+
 def _dispatch_scene_community_incremental(end_user_id: str, trigger: str = "threshold"):
     """Publish to the shared memory-jobs contract, including legacy task continuations."""
     return celery_app.send_task(
@@ -8149,7 +8170,7 @@ def scan_scene_summary_idle(
         dispatch_failed = 0
         for candidate in claimed:
             try:
-                async_result = generate_scene_summary.apply_async(
+                async_result = _dispatch_scene_summary(
                     kwargs={
                         "end_user_id": candidate["end_user_id"],
                         "config_id": candidate["config_id"],

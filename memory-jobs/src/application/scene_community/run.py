@@ -11,12 +11,12 @@ from src.application.ports.scene_community import (
     SceneCommunityConfiguration,
     SceneCommunityDisplay,
     SceneCommunityLocks,
-    SceneCommunityModels,
     SceneCommunityResources,
     SceneCommunityStorage,
     SceneLock,
 )
 from src.application.ports.shared.publishing import Priority, UnitPublisher
+from src.application.ports.shared.scene_models import SceneModels
 from src.application.scene_community.dto import SceneCommunityResult
 from src.application.scene_community.incremental import SceneCommunityIncrementalService
 
@@ -30,7 +30,7 @@ class RunSceneCommunityIncrementalUseCase:
         configuration: SceneCommunityConfiguration,
         locks: SceneCommunityLocks,
         storage: SceneCommunityStorage,
-        models: SceneCommunityModels,
+        models: SceneModels,
         resources: SceneCommunityResources,
         display: SceneCommunityDisplay,
         publisher: UnitPublisher,

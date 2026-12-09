@@ -19,12 +19,12 @@ from pydantic import ValidationError
 from src.application.ports.scene_community import (
     OutboxOperation,
     SceneCommunityConfig,
-    SceneCommunityModels,
     SceneCommunityOntology,
     SceneCommunityResources,
     SceneCommunityStorage,
     SceneStorageOutboxError,
 )
+from src.application.ports.shared.scene_models import SceneModels
 from src.application.scene_community.schemas import (
     CommunityBoundarySummaryOutput,
     CommunityJudgeOutput,
@@ -81,7 +81,7 @@ class SceneCommunityIncrementalService:
         *,
         writer: SceneCommunityStorage,
         memory_config: SceneCommunityConfig,
-        models: SceneCommunityModels,
+        models: SceneModels,
         resources: SceneCommunityResources,
     ) -> None:
         self.writer = writer

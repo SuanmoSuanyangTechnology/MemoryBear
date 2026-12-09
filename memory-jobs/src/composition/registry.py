@@ -32,6 +32,7 @@ from src.composition.outbox import build_outbox_wiring
 from src.composition.profile_cache import build_profile_cache_wiring
 from src.composition.rag_profile import build_rag_profile_wiring
 from src.composition.scene_community import build_scene_community_wiring
+from src.composition.scene_summary import build_scene_summary_wiring
 from src.composition.shared import SharedDependencies
 from src.composition.working_memory import build_working_memory_wiring
 from src.extensions import extension_domains, load_extensions
@@ -60,6 +61,7 @@ MODULES: tuple[DomainModule, ...] = (
     DomainModule(name="outbox", build=build_outbox_wiring),
     DomainModule(name="flush", build=build_flush_wiring),
     DomainModule(name="scene_community", build=build_scene_community_wiring),
+    DomainModule(name="scene_summary", build=build_scene_summary_wiring),
 )
 
 

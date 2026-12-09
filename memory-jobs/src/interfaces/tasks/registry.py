@@ -42,6 +42,7 @@ from src.application.jobs.scene_community import (
     RunSceneCommunityIncrementalJob,
     ScanSceneCommunityPendingJob,
 )
+from src.application.jobs.scene_summary import GenerateSceneSummaryJob, ScanSceneSummaryIdleJob
 from src.application.ports.jobs import JobHandler, JobSpec
 from src.composition import get_container
 from src.extensions import extension_jobs, load_extensions
@@ -78,6 +79,18 @@ def _container() -> Any:
 
 JOBS: tuple[JobRegistration, ...] = (
     JobRegistration(
+        name=TaskName.SCENE_SUMMARY_GENERATE.value,
+        spec=GenerateSceneSummaryJob.spec,
+        build=lambda: GenerateSceneSummaryJob(get_container().scene_summary.generate()),
+        bind_payload=GenerateSceneSummaryJob.bind_payload,
+    ),
+    JobRegistration(
+        name=TaskName.SCENE_SUMMARY_SCAN_IDLE.value,
+        spec=ScanSceneSummaryIdleJob.spec,
+        build=lambda: ScanSceneSummaryIdleJob(get_container().scene_summary.scan()),
+        bind_payload=ScanSceneSummaryIdleJob.bind_payload,
+    ),
+    JobRegistration(
         name=TaskName.GDS_TOPOLOGY_SCAN.value,
         spec=ScanGdsTopologyJob.spec,
         build=lambda: ScanGdsTopologyJob(get_container().gds_topology.scan()),
@@ -110,9 +123,7 @@ JOBS: tuple[JobRegistration, ...] = (
     JobRegistration(
         name=TaskName.WORKING_MEMORY_DETAIL_GENERATE.value,
         spec=GenerateConversationDetailJob.spec,
-        build=lambda: GenerateConversationDetailJob(
-            get_container().working_memory.generate()
-        ),
+        build=lambda: GenerateConversationDetailJob(get_container().working_memory.generate()),
     ),
     JobRegistration(
         name=TaskName.HEALTH_PING.value,

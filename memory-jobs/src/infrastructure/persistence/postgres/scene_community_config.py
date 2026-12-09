@@ -112,7 +112,7 @@ class SqlAlchemySceneCommunityConfiguration(SceneCommunityConfiguration):
             )
             if config_id is None:
                 raise ValueError(f"空间{user.workspace_id}无启用的记忆配置")
-            snapshot = self._load_snapshot(session, config_id)
+            snapshot = load_scene_config_snapshot(session, config_id)
             return SceneCommunityConfig(
                 config_id=snapshot.config_id,
                 tenant_id=snapshot.tenant_id,
@@ -125,38 +125,39 @@ class SqlAlchemySceneCommunityConfiguration(SceneCommunityConfiguration):
                 ),
             )
 
-    def _load_snapshot(self, session: Session, config_id: UUID) -> MemoryConfigSnapshot:
-        row = session.execute(
-            select(MemoryConfigRow, Workspace)
-            .join(Workspace, Workspace.id == MemoryConfigRow.workspace_id)
-            .where(MemoryConfigRow.config_id == config_id)
-        ).one_or_none()
-        if row is None:
-            raise ValueError(f"记忆配置 {config_id} 不可用")
-        config, workspace = row
-        preset = None
-        if workspace.is_default_config:
-            preset = session.scalar(
-                select(WorkspaceDefaultModelPreset)
-                .where(WorkspaceDefaultModelPreset.singleton_key == "default")
-                .limit(1)
-            )
-        models = {}
-        for slot, preset_column, required in _MODEL_SLOTS:
-            # A present preset replaces even empty optional model slots.
-            raw = getattr(preset, preset_column) if preset is not None else getattr(workspace, slot)
-            models[slot] = resolve_scene_model(
-                session, raw, slot, workspace.tenant_id, required=required
-            )
-        return build_memory_config_snapshot(
-            memory_config_row=config,
-            workspace=workspace,
-            **{
-                field: value
-                for slot, model in models.items()
-                for field, value in (
-                    (f"{slot}_uuid", model.id if model is not None else None),
-                    (f"{slot}_name", model.name if model is not None else None),
-                )
-            },
+
+def load_scene_config_snapshot(session: Session, config_id: UUID) -> MemoryConfigSnapshot:
+    row = session.execute(
+        select(MemoryConfigRow, Workspace)
+        .join(Workspace, Workspace.id == MemoryConfigRow.workspace_id)
+        .where(MemoryConfigRow.config_id == config_id)
+    ).one_or_none()
+    if row is None:
+        raise ValueError(f"记忆配置 {config_id} 不可用")
+    config, workspace = row
+    preset = None
+    if workspace.is_default_config:
+        preset = session.scalar(
+            select(WorkspaceDefaultModelPreset)
+            .where(WorkspaceDefaultModelPreset.singleton_key == "default")
+            .limit(1)
         )
+    models = {}
+    for slot, preset_column, required in _MODEL_SLOTS:
+        # A present preset replaces even empty optional model slots.
+        raw = getattr(preset, preset_column) if preset is not None else getattr(workspace, slot)
+        models[slot] = resolve_scene_model(
+            session, raw, slot, workspace.tenant_id, required=required
+        )
+    return build_memory_config_snapshot(
+        memory_config_row=config,
+        workspace=workspace,
+        **{
+            field: value
+            for slot, model in models.items()
+            for field, value in (
+                (f"{slot}_uuid", model.id if model is not None else None),
+                (f"{slot}_name", model.name if model is not None else None),
+            )
+        },
+    )
