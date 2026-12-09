@@ -3,7 +3,6 @@
 from asyncio import to_thread
 from copy import deepcopy
 from hashlib import sha256
-from os.path import splitext
 from typing import Any, cast
 from uuid import UUID, uuid4
 
@@ -29,6 +28,7 @@ from . import document as shared
 from . import file as file_service
 from . import knowledge as knowledge_service
 from .document_models import DOCUMENT_MEDIA_FIELDS, load_workspace_media_models_async
+from .document_upload_policy import validate_document_upload_extension
 from .knowledge_file_storage import generate_kb_file_key
 from .knowledge_model_validation import (
     validate_requested_knowledge_model_availability,
@@ -185,6 +185,7 @@ async def prepare_upload(
     principal: Principal,
     runtime: ProcessRuntime,
 ) -> file_service.UploadPlan:
+    extension = validate_document_upload_extension(filename)
     knowledge = await require_knowledge(db, kb_id, principal)
     await file_service.require_parent_folder(db, kb_id, parent_id, principal)
     preset = knowledge_configuration(knowledge)
@@ -192,7 +193,6 @@ async def prepare_upload(
     validate_document_chunk_mode(preset, configuration)
     await validate_models(db, configuration, preset, principal, runtime)
     file_id = uuid4()
-    extension = splitext(filename)[1].lower()
     return file_service.UploadPlan(
         file_id=file_id,
         file_key=generate_kb_file_key(kb_id, file_id, extension),
