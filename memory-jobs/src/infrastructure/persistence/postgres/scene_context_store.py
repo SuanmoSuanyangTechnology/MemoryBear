@@ -82,7 +82,10 @@ class PostgresSceneContextStore:
                 MemoryMessage.role == "user",
                 MemoryMessage.should_memorize.is_(True),
                 MemoryMessage.scene_boundary.in_(
-                    ("SHIFTED", "CONTINUE", "BERT_FAILED_CONTINUE")
+                    # LLM_FALLBACK_FAILED_CONTINUE 表示 BERT 与 LLM 兜底都没给出可用
+                    # 判定，两个服务都会写。白名单决定哪些消息算场景历史，漏登记会让
+                    # 这些消息从场景历史里静默消失，后续判定就拿到错的上下文。
+                    ("SHIFTED", "CONTINUE", "BERT_FAILED_CONTINUE", "LLM_FALLBACK_FAILED_CONTINUE")
                 ),
                 sa.func.length(sa.func.trim(MemoryMessage.content)) > 0,
                 before,

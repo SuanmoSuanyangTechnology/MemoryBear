@@ -24,7 +24,7 @@ from datetime import datetime
 from typing import Any
 
 from src.application.write.dialogue_ids import build_dialogue_id
-from src.application.write.fast.scene_boundary import BERT_FAILED_CONTINUE
+from src.application.write.fast.scene_boundary import LLM_FALLBACK_FAILED_CONTINUE
 
 logger = logging.getLogger(__name__)
 
@@ -203,7 +203,7 @@ class FastWriteMemoryUseCase:
         # API parity: embedding, emotion and the scene BERT call run concurrently,
         # each under the API's own wall-clock budget. A branch that exceeds its
         # budget degrades (embedding -> None, emotion -> (None, None), scene ->
-        # BERT_FAILED_CONTINUE) instead of holding the fast-write unit.
+        # LLM_FALLBACK_FAILED_CONTINUE) instead of holding the fast-write unit.
         started_at = time.monotonic()
         pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="fast-write")
         try:
@@ -319,7 +319,13 @@ class FastWriteMemoryUseCase:
             return None
         if name == "emotion":
             return (None, None)
-        return BERT_FAILED_CONTINUE
+        # The scene branch missed its whole wall clock. Its fallback runs inside
+        # that same budget, so the cause is unknown - a hung BERT and a hung
+        # fallback both land here. The API reports this case as the fallback
+        # sentinel too (its fallback starts after the deadline has expired and
+        # gives up at once), so both sides agree instead of blaming BERT, which
+        # may well have answered.
+        return LLM_FALLBACK_FAILED_CONTINUE
 
     def _backfill(
         self,

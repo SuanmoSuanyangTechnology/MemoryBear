@@ -280,6 +280,20 @@ class JobsSettings(BaseSettings):
     scene_continuity_timeout_seconds: float = Field(
         2.0, gt=0, validation_alias="SCENE_CONTINUITY_TIMEOUT_SECONDS"
     )
+    #: Whole scene branch's wall clock: BERT and the LLM fallback share it, so a
+    #: slow scene decision can never stall the fast-write unit.
+    fast_write_scene_total_timeout_seconds: float = Field(
+        5.0, gt=0, validation_alias="FAST_WRITE_SCENE_TOTAL_TIMEOUT_SECONDS"
+    )
+    #: Semantic fallback for a failed scene-continuity call. Bounds one call; the
+    #: total above bounds the fallback as a whole.
+    fast_write_scene_llm_timeout_seconds: float = Field(
+        3.0, gt=0, validation_alias="FAST_WRITE_SCENE_LLM_TIMEOUT_SECONDS"
+    )
+    #: Attempts after the first, shared by call failures and rejected answers.
+    fast_write_scene_llm_max_retries: int = Field(
+        10, ge=0, validation_alias="FAST_WRITE_SCENE_LLM_MAX_RETRIES"
+    )
 
     # ------------------------------------------------------------ model service
     #: 生成类任务走模型服务 invoke 接缝；凭据、渠道选路与 failover 都在模型服务侧。

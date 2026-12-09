@@ -19,6 +19,10 @@ logger = logging.getLogger(__name__)
 CONTINUE = "CONTINUE"
 SHIFTED = "SHIFTED"
 BERT_FAILED_CONTINUE = "BERT_FAILED_CONTINUE"
+#: BERT failed and the LLM fallback could not answer either. Distinct from
+#: ``BERT_FAILED_CONTINUE`` because reusing it points a reader at the wrong
+#: component: the BERT call is only the cause, the missing answer is the fallback's.
+LLM_FALLBACK_FAILED_CONTINUE = "LLM_FALLBACK_FAILED_CONTINUE"
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,11 +85,31 @@ def build_context(
     )
 
 
+def _degrade(
+    context: SceneContext,
+    fallback: Callable[[SceneContext], str] | None,
+) -> str:
+    """Ask the LLM fallback, or keep the API's BERT-only degradation."""
+
+    if fallback is None:
+        return BERT_FAILED_CONTINUE
+    try:
+        return fallback(context)
+    except Exception as exc:  # noqa: BLE001 - a broken fallback must not fail the unit
+        logger.warning(
+            "scene boundary fallback raised message_id=%s error_type=%s",
+            context.current_message_id,
+            type(exc).__name__,
+        )
+        return LLM_FALLBACK_FAILED_CONTINUE
+
+
 def resolve_decision(
     context: SceneContext | None,
     *,
     thresholds: SceneThresholds,
     predict: Callable[[Sequence[str], str], float] | None,
+    fallback: Callable[[SceneContext], str] | None = None,
 ) -> str | None:
     """Return the final boundary decision (``None`` when there is no context)."""
 
@@ -94,32 +118,35 @@ def resolve_decision(
     if context.direct_decision is not None:
         return context.direct_decision
     if predict is None:
-        return BERT_FAILED_CONTINUE
+        # No BERT endpoint configured is an outage like any other, so the
+        # semantic fallback gets the same chance the API gives it.
+        return _degrade(context, fallback)
     try:
         score = predict(context.history_user_messages, context.current_content)
     except Exception as exc:  # noqa: BLE001 - API parity: degrade to CONTINUE
-        # The API logs the degradation (`[FastWrite] Scene continuity degraded`)
-        # so a persistent BERT outage is visible instead of silently pinning
-        # every message to CONTINUE.
+        # The API logs the degradation (`[FastWrite] Scene BERT failed`) so a
+        # persistent BERT outage is visible instead of silently pinning every
+        # message to CONTINUE.
         logger.warning(
-            "scene continuity degraded message_id=%s error=%s",
+            "scene continuity degraded message_id=%s error_type=%s",
             context.current_message_id,
-            exc,
+            type(exc).__name__,
         )
-        return BERT_FAILED_CONTINUE
+        return _degrade(context, fallback)
     if not isinstance(score, (int, float)) or not math.isfinite(score):
         logger.warning(
             "scene continuity returned a non-finite score message_id=%s score=%r",
             context.current_message_id,
             score,
         )
-        return BERT_FAILED_CONTINUE
+        return _degrade(context, fallback)
     return CONTINUE if score > thresholds.continuity_threshold else SHIFTED
 
 
 __all__ = [
     "BERT_FAILED_CONTINUE",
     "CONTINUE",
+    "LLM_FALLBACK_FAILED_CONTINUE",
     "SHIFTED",
     "SceneContext",
     "SceneThresholds",

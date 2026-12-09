@@ -76,3 +76,11 @@ class PromptCatalog(Protocol):
     def conversation_summary_system(self) -> str: ...
 
     def conversation_summary_user(self, language: str, conversation: str) -> str: ...
+
+    def scene_boundary_decision(
+        self,
+        history: list[str],
+        current: str,
+        previous_output: str | None = None,
+        validation_error: str | None = None,
+    ) -> str: ...

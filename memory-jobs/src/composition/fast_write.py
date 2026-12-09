@@ -161,6 +161,13 @@ def build_fast_write_dependencies(
         # API parity: the emotion branch's wall-clock cap
         # (``FAST_WRITE_EMOTION_TOTAL_TIMEOUT_SECONDS``), not the HTTP timeout.
         emotion_total_timeout_seconds=settings.fast_write_emotion_total_timeout_seconds,
+        # The scene fallback reuses the model-service chat seam and the prompt
+        # catalog, so its answer contract matches the API's fallback.
+        chat_models=shared.chat_models,
+        prompts=shared.prompts,
+        scene_llm_timeout_seconds=settings.fast_write_scene_llm_timeout_seconds,
+        scene_total_timeout_seconds=settings.fast_write_scene_total_timeout_seconds,
+        scene_llm_max_retries=settings.fast_write_scene_llm_max_retries,
     )
     embedding_factory = ModelServiceEmbeddingFactory(runtime.model_service)
 

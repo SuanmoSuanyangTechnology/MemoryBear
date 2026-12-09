@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,10 +20,13 @@ from src.application.write.fast.fast_write import (
 )
 from src.application.write.fast.scene_boundary import (
     CONTINUE,
+    LLM_FALLBACK_FAILED_CONTINUE,
+    SceneContext,
     SceneThresholds,
     build_context,
     resolve_decision,
 )
+from src.application.write.fast.scene_llm_fallback import log_gave_up, predict_with_llm
 from src.common.dialogue_time import to_naive_utc
 from src.domain.shared.ids import ModelConfigId, TenantId
 
@@ -55,6 +59,11 @@ class NativeFastWriteExecutor:
         scene_dispatcher: Any | None = None,
         config_reader: Any | None = None,
         emotion_total_timeout_seconds: float = 3.0,
+        chat_models: Any | None = None,
+        prompts: Any | None = None,
+        scene_llm_timeout_seconds: float = 3.0,
+        scene_llm_max_retries: int = 10,
+        scene_total_timeout_seconds: float = 5.0,
     ) -> None:
         self._dialogue_writer = dialogue_writer
         self._emotion = emotion
@@ -70,6 +79,15 @@ class NativeFastWriteExecutor:
         # ``FAST_WRITE_EMOTION_TOTAL_TIMEOUT_SECONDS`` (tighter than the HTTP
         # client timeout), so a slow BERT degrades instead of stalling the unit.
         self._emotion_total_timeout_seconds = emotion_total_timeout_seconds
+        # Scene-boundary LLM fallback: absent wiring keeps the API's BERT-only
+        # degradation, so a deployment without a chat model is unchanged.
+        self._chat_models = chat_models
+        self._prompts = prompts
+        self._scene_llm_timeout_seconds = scene_llm_timeout_seconds
+        self._scene_llm_max_retries = scene_llm_max_retries
+        # API parity: the scene branch's whole wall clock
+        # (``FAST_WRITE_SCENE_TOTAL_TIMEOUT_SECONDS``), not just its own default.
+        self._scene_timeout_seconds = scene_total_timeout_seconds
 
     def execute(
         self, payload: Mapping[str, Any], *, embedding_factory: EmbeddingModelFactory
@@ -203,7 +221,7 @@ class NativeFastWriteExecutor:
             ),
             embed_timeout_seconds=self.EMBED_TIMEOUT_SECONDS,
             emotion_timeout_seconds=self._emotion_total_timeout_seconds,
-            scene_timeout_seconds=self.SCENE_BOUNDARY_TIMEOUT_SECONDS,
+            scene_timeout_seconds=self._scene_timeout_seconds,
         )
         decide_scene = None
         if prepared_scene is not None:
@@ -219,8 +237,19 @@ class NativeFastWriteExecutor:
                     if self._scene_predict is not None
                     else None
                 )
+                # Measured here, not before the use case runs: the branch budget
+                # starts with this closure, so charging it for cleaning and
+                # language detection would hand the fallback less than the API does.
+                fallback_fn = self._scene_fallback(
+                    config_id=memory_config_id,
+                    tenant_id=tenant_id,
+                    scene_started=time.monotonic(),
+                )
                 return resolve_decision(
-                    context, thresholds=thresholds, predict=predict_fn
+                    context,
+                    thresholds=thresholds,
+                    predict=predict_fn,
+                    fallback=fallback_fn,
                 )
 
         result = use_case.execute(
@@ -297,6 +326,27 @@ class NativeFastWriteExecutor:
             return ""
         return str(value).strip() if value else ""
 
+    def _config_llm(self, config_id: str) -> str:
+        """The chat model the config resolves to *now*, or ``""``.
+
+        The id lives in the workspace model slots, not in
+        ``MemoryConfigSettings`` (which carries only the emotion/scene switches and
+        the workspace id), so this mirrors ``_config_embedding``. A read failure
+        returns ``""`` and the fallback stays off instead of failing the unit.
+        """
+
+        if self._config_reader is None:
+            return ""
+        slots = getattr(self._config_reader, "workspace_models", None)
+        if slots is None:
+            return ""
+        try:
+            value = slots(config_id).llm
+        except Exception as exc:  # noqa: BLE001 - the fallback is optional
+            logger.warning("fast write llm slot read failed: %s", exc)
+            return ""
+        return str(value).strip() if value else ""
+
     def _validate_embedding_model(self, config_id: str, model_id: str) -> None:
         """API parity: reject a missing, cross-tenant or inactive model.
 
@@ -309,6 +359,56 @@ class NativeFastWriteExecutor:
         if validate is None:
             return
         validate(config_id, model_id)
+
+    def _scene_fallback(
+        self,
+        *,
+        config_id: str,
+        tenant_id: str,
+        scene_started: float,
+    ) -> Callable[[SceneContext], str] | None:
+        """Build this unit's LLM fallback, or ``None`` when it is not wired.
+
+        The fallback spends what is left of the API's 5 s scene budget
+        (``SCENE_BOUNDARY_TIMEOUT_SECONDS``) and its own configured timeout,
+        whichever ends first - a slow BERT therefore cannot hand the fallback
+        more time than the branch was ever allowed.
+        """
+
+        if self._chat_models is None or self._prompts is None:
+            return None
+        llm_config_id = self._config_llm(config_id)
+        if not llm_config_id or not tenant_id:
+            return None
+        try:
+            model_id = ModelConfigId(uuid.UUID(str(llm_config_id)))
+            tenant = TenantId(uuid.UUID(str(tenant_id)))
+        except (TypeError, ValueError):
+            logger.warning(
+                "scene boundary fallback skipped: invalid llm model/tenant id "
+                "config_id=%s",
+                config_id,
+            )
+            return None
+        scene_deadline = scene_started + self._scene_timeout_seconds
+
+        def fallback(context: SceneContext) -> str:
+            deadline = min(
+                scene_deadline,
+                time.monotonic() + self._scene_llm_timeout_seconds,
+            )
+            return predict_with_llm(
+                context,
+                llm_factory=lambda timeout: self._chat_models.chat_model(
+                    model_id, tenant, timeout_seconds=timeout
+                ),
+                prompts=self._prompts,
+                deadline=deadline,
+                max_retries=self._scene_llm_max_retries,
+                call_timeout_seconds=self._scene_llm_timeout_seconds,
+            )
+
+        return fallback
 
     def _scene_thresholds(self, config_id: str, payload: Mapping[str, Any], settings=None):
         """Config-derived thresholds, falling back to the payload in tests."""
