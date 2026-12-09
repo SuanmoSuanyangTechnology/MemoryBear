@@ -20,7 +20,7 @@ from src import config
 from src import redis as gredis
 from src.forward import Forwarder, StaticTargetResolver
 from src.grpc_forward import GrpcForwarder
-from src.identity_backfill import IdentityApiKeyBackfill
+from src.identity_backfill import IdentityApiKeyBackfill, IdentityUserSnapshotBackfill
 from src.metrics import gateway_route_table_size
 from src.middleware import GatewayDeps, GatewayMiddleware
 from src.route_reload import RouteFileWatcher
@@ -55,6 +55,16 @@ def build_gateway_deps() -> GatewayDeps:
             config.settings.IDENTITY_API_KEY_VERIFY_URL,
             timeout_ms=config.settings.IDENTITY_API_KEY_VERIFY_TIMEOUT_MS)
     app.state.identity_api_key_backfill = backfill
+    # User snapshots rebuild from identity's DB-authoritative endpoint when
+    # Redis misses or fails (decision C, 2026-12-08; supersedes decision #14
+    # "no user backfill"). Shed by a concurrency cap under Redis-wide outages.
+    user_backfill = None
+    if config.settings.IDENTITY_USER_SNAPSHOT_URL:
+        user_backfill = IdentityUserSnapshotBackfill(
+            config.settings.IDENTITY_USER_SNAPSHOT_URL,
+            timeout_ms=config.settings.IDENTITY_USER_SNAPSHOT_TIMEOUT_MS,
+            max_concurrent=config.settings.IDENTITY_USER_SNAPSHOT_MAX_CONCURRENT)
+    app.state.identity_user_snapshot_backfill = user_backfill
     app.state.grpc_pool = pool
     app.state.grpc_forwarder = GrpcForwarder(
         pool=pool,
@@ -68,11 +78,12 @@ def build_gateway_deps() -> GatewayDeps:
     )
     return GatewayDeps(
         verifier=TokenVerifier(secret=config.settings.SECRET_KEY),
-        # backfill=None：用户快照 miss 直接 401，不穿透回源 DB（决策 #14 fail-closed）；
-        # 回源能力由未来版本接 identity 的 /internal/user-snapshot 接口补齐
-        reader=SnapshotReader(gredis.redis, backfill=None,
+        # 用户快照 miss/Redis 读失败 → identity 回源（决策 C）；回源未配置或失败 →
+        # SnapshotUnavailable → 503 可重试（不再伪装成 401 触发前端登出风暴）
+        reader=SnapshotReader(gredis.redis, backfill=user_backfill,
                               api_key_backfill=backfill,
                               api_key_miss_ttl=config.settings.API_KEY_MISS_CACHE_TTL_SECONDS,
+                              backfill_cooldown_s=config.settings.identity_backfill_cooldown_s,
                               timeout_ms=config.settings.REDIS_CMD_TIMEOUT_MS),
         issuer=LocalTokenIssuer(private_key=config.settings.INTERNAL_ISSUER_PRIVATE_KEY,
                                 kid=config.settings.INTERNAL_ISSUER_KID,
@@ -112,6 +123,9 @@ async def lifespan(app: FastAPI):
         backfill = getattr(app.state, "identity_api_key_backfill", None)
         if backfill is not None:
             await backfill.aclose()
+        user_backfill = getattr(app.state, "identity_user_snapshot_backfill", None)
+        if user_backfill is not None:
+            await user_backfill.aclose()
         pool = getattr(app.state, "grpc_pool", None)
         if pool is not None:
             await pool.aclose(grace_s=config.settings.grpc_shutdown_grace_s)
