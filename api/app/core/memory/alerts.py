@@ -70,7 +70,8 @@ async def enqueue_memory_extraction_alert_safely(
         }
         try:
             report_params = inspect.signature(reporter.report).parameters
-        except (TypeError, ValueError):
+        except Exception:
+            # 探测失败一律按“不支持新参数”处理，绝不能因此丢掉整条告警
             report_params = {}
         if "model_name" in report_params or any(
             param.kind is inspect.Parameter.VAR_KEYWORD

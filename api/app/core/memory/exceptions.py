@@ -62,7 +62,7 @@ class MemoryExtractionBusinessError(Exception):
         super().__init__(f"{self.code} at {self.stage}")
 
     def with_model_name(self, model_name: Optional[str]) -> "MemoryExtractionBusinessError":
-        """绑定本次任务实际使用的模型配置名称，不改变异常分类。"""
+        """就地绑定本次任务实际使用的模型配置名称（先到先得），不改变异常分类。"""
         if model_name and not self.model_name:
             self.model_name = model_name
         return self
