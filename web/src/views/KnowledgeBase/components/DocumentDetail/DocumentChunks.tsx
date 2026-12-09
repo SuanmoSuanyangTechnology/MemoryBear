@@ -33,7 +33,7 @@ export default function DocumentChunks({ doc, onChanged }: {
   const [parent, setParent] = useState<ParentPreview>()
   const [parentRetries, retryParent] = useState(0)
   const readable = doc.run === 0 && doc.progress === 1
-  const list = useDocumentChunks(doc, input, readable)
+  const list = useDocumentChunks(doc, input, readable, onChanged)
   const parentId = readable ? parent?.id : undefined
   const text = (key: string, opts = {}) => t(`knowledgeBase.documentDrawer.${key}`, opts)
 

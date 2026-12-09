@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { Alert, App, Button, Divider, Drawer, Spin, Switch } from 'antd'
 import {
   CloseOutlined,
@@ -53,7 +53,11 @@ export default function DocumentPreviewDrawer({ knowledgeId, documentId, onClose
   const [revision, setRevision] = useState(0)
   const [toggling, setToggling] = useState(false)
   const [downloading, setDownloading] = useState(false)
-  const reload = () => setRevision((n) => n + 1)
+  const reload = useCallback(() => setRevision((n) => n + 1), [])
+  const onChunksChanged = useCallback(() => {
+    reload()
+    onChanged()
+  }, [reload, onChanged])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -240,13 +244,7 @@ export default function DocumentPreviewDrawer({ knowledgeId, documentId, onClose
               <section className={styles.section}>
                 <DocumentMetadata documentId={documentId} knowledgeBaseId={knowledgeId} />
               </section>
-              <DocumentChunks
-                doc={doc}
-                onChanged={() => {
-                  reload()
-                  onChanged()
-                }}
-              />
+              <DocumentChunks doc={doc} onChanged={onChunksChanged} />
             </aside>
           </div>
         )}
