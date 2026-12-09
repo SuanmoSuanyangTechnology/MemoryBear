@@ -147,7 +147,7 @@ class Settings:
     IDENTITY_USER_SNAPSHOT_URL: str = os.getenv(
         "IDENTITY_USER_SNAPSHOT_URL", "").strip()
     IDENTITY_USER_SNAPSHOT_TIMEOUT_MS: int = int(
-        os.getenv("IDENTITY_USER_SNAPSHOT_TIMEOUT_MS", "500"))
+        os.getenv("IDENTITY_USER_SNAPSHOT_TIMEOUT_MS", "1500"))
     # 回源并发上限：Redis 整体故障时全体用户同时 miss，防止打垮 identity/DB
     IDENTITY_USER_SNAPSHOT_MAX_CONCURRENT: int = int(
         os.getenv("IDENTITY_USER_SNAPSHOT_MAX_CONCURRENT", "64"))
