@@ -51,7 +51,6 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from uuid import UUID
 
 from auth_sdk.audit import AuditLogger
 from auth_sdk.ratelimit import ApiKeyRateLimiter
@@ -307,11 +306,6 @@ class GatewayMiddleware(BaseHTTPMiddleware):
                 else {"detail": result.detail},
                 headers=rejection_headers,
             )
-        ontology_path = "/api/memory/ontology"
-        if request.url.path == ontology_path or request.url.path.startswith(ontology_path + "/"):
-            workspace_error = self._validate_ontology_workspace(request, result.identity_headers)
-            if workspace_error is not None:
-                return workspace_error
         # Termination path: the identity context (UserContext/ApiKeyContext) was
         # written to request.state.identity by the pipeline (/stub echo +
         # downstream consumers); here we only apply headers/state/audit.
@@ -345,24 +339,6 @@ class GatewayMiddleware(BaseHTTPMiddleware):
                     "response_time": round((time.perf_counter() - started) * 1000),
                 },
             ))
-
-    @staticmethod
-    def _validate_ontology_workspace(request: Request, identity_headers: dict[str, str]) -> JSONResponse | None:
-        # Check the client's selection before the identity header rewrite.
-        supplied = request.headers.getlist("x-workspace-id")
-        if not supplied:
-            return None
-        headers = {"X-Trace-Id": _resolve_trace_id(request)}
-        try:
-            if len(supplied) != 1:
-                raise ValueError("multiple workspace headers")
-            requested_workspace = UUID(supplied[0].strip())
-        except ValueError:
-            return JSONResponse(status_code=400, content={"detail": "X-Workspace-Id 格式无效"}, headers=headers)
-        authenticated_workspace = identity_headers.get("x-workspace-id")
-        if authenticated_workspace and str(requested_workspace) == authenticated_workspace.lower():
-            return None
-        return JSONResponse(status_code=403, content={"detail": "请求空间与身份空间不一致"}, headers=headers)
 
     @staticmethod
     def _rewrite_headers(request: Request, added: dict[str, str]) -> None:

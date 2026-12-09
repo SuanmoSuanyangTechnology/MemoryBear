@@ -107,12 +107,12 @@ async def _get_tenant_id_from_kwargs_async(db: AsyncSession, kwargs: dict):
 
 # 按工作空间计量的配额：套餐额度与资源包额度都是「每个工作空间」的上限
 # （与 :func:`_check_quota` 的口径一致），租户总额度需要乘以活跃空间数。
-# ontology_project_quota 为租户级（每租户自定义本体数），不在此列。
 PER_WORKSPACE_QUOTA_KEYS = frozenset({
     "app_quota",
     "knowledge_capacity_quota",
     "memory_engine_quota",
     "end_user_quota",
+    "ontology_project_quota",
 })
 
 # 企业版本体模块注册的本体配额计数器（社区版不存在）
@@ -381,7 +381,7 @@ class QuotaUsageRepository:
         ).count()
 
     def count_ontology_projects(self, tenant_id: UUID, workspace_id: Optional[UUID] = None) -> int:
-        """租户自定义本体数（tenant 级配额，workspace_id 仅为兼容分发签名，忽略）。
+        """统计单个空间或同租户全部活跃空间的自定义本体数。
 
         统计新本体模块的 ontology 表，经 plugin 反向调用；社区版无本体模块返回 0。
         """
@@ -390,7 +390,7 @@ class QuotaUsageRepository:
         counter = get_plugin(ONTOLOGY_QUOTA_PLUGIN)
         if counter is None:
             return 0
-        return counter.count_in_session(self.db, tenant_id)
+        return counter.count_in_session(self.db, tenant_id, workspace_id)
 
     def get_usage_by_quota_type(self, tenant_id: UUID, quota_type: str, workspace_id: Optional[UUID] = None):
         """按配额类型分发，返回当前使用量"""
@@ -1137,8 +1137,7 @@ async def get_quota_usage(db: Session, tenant_id: UUID) -> dict:
     knowledge_effective_limit = effective_workspace_limit("knowledge_capacity_quota")
     memory_effective_limit = effective_workspace_limit("memory_engine_quota")
     end_user_effective_limit = effective_workspace_limit("end_user_quota")
-    # 本体配额为租户级，额度不按活跃空间数折算
-    ontology_limit = quota_config.get("ontology_project_quota")
+    ontology_limit = effective_workspace_limit("ontology_project_quota")
 
     def limit_source(quota_type: str) -> dict:
         """返回额度构成，便于前端区分套餐与资源包贡献。"""
