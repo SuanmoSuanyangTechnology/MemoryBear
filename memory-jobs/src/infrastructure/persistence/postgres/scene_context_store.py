@@ -82,7 +82,10 @@ class PostgresSceneContextStore:
                 MemoryMessage.role == "user",
                 MemoryMessage.should_memorize.is_(True),
                 MemoryMessage.scene_boundary.in_(
-                    ("SHIFTED", "CONTINUE", "BERT_FAILED_CONTINUE")
+                    # LLM_FALLBACK_FAILED_CONTINUE 由 API 侧 LLM 兜底失败时写入；本服务
+                    # 读同一张 memory_messages 表，必须一并接受，否则这些消息会从场景
+                    # 历史里静默消失。
+                    ("SHIFTED", "CONTINUE", "BERT_FAILED_CONTINUE", "LLM_FALLBACK_FAILED_CONTINUE")
                 ),
                 sa.func.length(sa.func.trim(MemoryMessage.content)) > 0,
                 before,
