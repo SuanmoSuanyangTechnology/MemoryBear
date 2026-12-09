@@ -227,6 +227,8 @@ export const detail = {
       billingPeriod: '计费周期',
       monthly: '月',
       yearly: '年',
+      months: '个月',
+      years: '年',
       permanent_free: '永久免费',
       local_deployment: '本地化部署',
       coreValue: '核心价值',

@@ -22,7 +22,7 @@ export interface Query {
 export interface Order {
   id: string;
   order_no: string;
-  from_view: 'platform' | 'tenant_self';
+  from_view: 'platform' | 'tenant_self' | 'system_auto';
   status: 'pending' | 'approved' | 'rejected';
   tenant_id: string;
   user_id: string;
@@ -35,8 +35,9 @@ export interface Order {
   package_snapshot: Package | ResourcePack;
   business_type: 'purchase' | 'renewal' | 'upgrade' | 'recharge' | 'downgrade' | 'free';
   multiplier: number;
+  duration_multiplier?: number;
   payable_amount: string;
-  payment_method: 'bank_transfer' | 'paypal';
+  payment_method: 'bank_transfer' | 'alipay' | 'wechat_pay';
   pay_txn_id: string;
   payer: string;
   pay_time: number;
@@ -68,7 +69,7 @@ export interface GroupOrder {
   status: 'pending' | 'approved' | 'rejected';
   order_count: number;
   payable_amount: string;
-  payment_method: 'bank_transfer' | 'paypal';
+  payment_method: 'bank_transfer' | 'alipay' | 'wechat_pay';
   pay_txn_id: string;
   payer: string;
   pay_time: number;

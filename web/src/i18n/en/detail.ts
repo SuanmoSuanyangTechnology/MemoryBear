@@ -229,6 +229,8 @@ export const detail = {
       billingPeriod: 'Billing Period',
       monthly: 'Monthly',
       yearly: 'Yearly',
+      months: ' months',
+      years: ' years',
       permanent_free: 'Permanent Free',
       local_deployment: 'Local Deployment',
       coreValue: 'Core Value',

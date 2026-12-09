@@ -23,7 +23,7 @@ import type { Order, GroupOrder, OrderDetailRef, Query, OrderItem } from './type
 import OrderDetail from './components/OrderDetail'
 import { orderListUrl } from '@/api/package'
 import { useI18n } from '@/store/locale'
-import type { Package, ResourcePack, ResourcePackTier } from '@/views/Package/types'
+import type { Package, ResourcePack } from '@/views/Package/types'
 import { STATUS, typeMap } from './constant'
 
 const OrderHistory: React.FC = () => {
@@ -105,21 +105,28 @@ const OrderHistory: React.FC = () => {
   const getGroupKeyWithLanguage = useCallback((key: string) => {
     return (language === 'en' ? `${key}_en` : `${key}_zh`) as keyof Package
   }, [language])
+  /** Format a resource-pack order item's content: ×{multiplier}份 · {duration_multiplier}个月/年 */
+  const formatResourcePackItem = (item: Order | OrderItem) => {
+    const snapshot = item.package_snapshot as ResourcePack
+    const tier = snapshot?.tier_snapshot
+    const name = snapshot?.[getGroupKeyWithLanguage('name') as keyof OrderItem['package_snapshot']] || '-'
+    const quota = tier
+      ? Object.keys(tier.quota_grants).map(key => `+${t(`package.${key}`)}: ${tier.quota_grants[key]}`).join(', ')
+      : '-'
+    const multiplier = item.multiplier ?? 1
+    const durationMultiplier = item.duration_multiplier ?? 1
+    const durationText = durationMultiplier > 1 && tier?.billing_cycle
+      ? ` · ${durationMultiplier}${tier.billing_cycle === 'yearly' ? t('package.years') : t('package.months')}`
+      : ''
+    return `${name} (${quota})×${multiplier}${t('package.share')}${durationText}`
+  }
   const getProductName = (data: Order | GroupOrder) => {
     if (!data) return '-'
     if ((data as GroupOrder).orders?.length) {
-      return (data as GroupOrder).orders.map((vo) => {
-        const billing_units = [(vo.package_snapshot as ResourcePack).tier_snapshot].filter(Boolean)?.map((tier: ResourcePackTier) => {
-          return Object.keys(tier.quota_grants).map(vo => `+${t(`package.${vo}`)}: ${tier.quota_grants[vo]}`)
-        }).join(', ') || '-'
-        return `${vo.package_snapshot[getGroupKeyWithLanguage('name') as keyof Order['package_snapshot']]} (${billing_units})×${vo.multiplier ?? 1}`
-      }).join(', ')
+      return (data as GroupOrder).orders.map((vo: OrderItem) => formatResourcePackItem(vo)).join(', ')
     }
     if (((data as Order).package_snapshot as ResourcePack)?.billing_units?.length > 0) {
-        const billing_units = [((data as Order).package_snapshot as ResourcePack).tier_snapshot].filter(Boolean)?.map((tier: ResourcePackTier) => {
-          return Object.keys(tier.quota_grants).map(key => `+${t(`package.${key}`)}: ${tier.quota_grants[key]}`)
-        }).join(', ') || '-'
-        return `${((data as Order).package_snapshot as ResourcePack)[getGroupKeyWithLanguage('name') as keyof OrderItem['package_snapshot']]} (${billing_units})×${(data as Order).multiplier ?? 1}`
+      return formatResourcePackItem(data as Order)
     }
     if ((data as Order).legacy_product_type) {
       return `${t(`pricing.${getProductType((data as Order).legacy_product_type as string)}.type`)}×${(data as Order).multiplier ?? 1}`
