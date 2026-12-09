@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -57,7 +58,8 @@ def snapshot_from_json(raw: bytes) -> UserSnapshot:
 class SnapshotReader:
     def __init__(self, redis, backfill=None, timeout_ms: int = 100, *,
                  api_key_backfill: ApiKeyBackfill | None = None,
-                 api_key_miss_ttl: int = 30):
+                 api_key_miss_ttl: int = 30,
+                 backfill_cooldown_s: float = 0.0):
         self._redis = redis
         self._backfill = backfill          # async (user_id) -> UserSnapshot | None
         self._timeout = timeout_ms / 1000
@@ -67,6 +69,13 @@ class SnapshotReader:
         self._api_key_backfill = api_key_backfill
         self._api_key_miss_ttl = api_key_miss_ttl
         self._api_key_inflight: dict[str, asyncio.Future] = {}
+        # Failed-backfill cooldown: while identity/DB are unavailable, every
+        # miss would otherwise re-pay the full backfill timeout and turn a
+        # short outage into multi-second 503s for the whole request batch.
+        # Each credential path keeps its own deadline; 0 disables.
+        self._backfill_cooldown = max(0.0, backfill_cooldown_s)
+        self._backfill_fail_until = 0.0
+        self._api_key_backfill_fail_until = 0.0
 
     async def get_user_snapshot(self, user_id: str) -> UserSnapshot:
         raw = None
@@ -134,7 +143,9 @@ class SnapshotReader:
                                               timeout=self._timeout)
             return await asyncio.wait_for(self._redis.get(key), timeout=self._timeout)
         except (TimeoutError, RedisError) as exc:  # 连接失败/超时 → 统一不可用
-            raise SnapshotUnavailable(str(exc)) from exc
+            # asyncio.TimeoutError renders as an empty string; keep the class
+            # name so outage logs stay diagnosable.
+            raise SnapshotUnavailable(f"{type(exc).__name__}: {exc}") from exc
 
     async def _set(self, key: str, value: bytes) -> None:
         # 5.3：写缓存失败不影响本次请求（下次回源再写），仅带超时防阻塞
@@ -152,6 +163,9 @@ class SnapshotReader:
         (backfill returns None) is cached — an unavailable identity must stay
         retryable.
         """
+        if self._api_key_backfill_fail_until > time.monotonic():
+            raise SnapshotUnavailable(
+                "api_key backfill cooldown active after recent failure")
         digest = api_key_hash(api_key)
         loop = asyncio.get_running_loop()
         future = self._api_key_inflight.get(digest)
@@ -175,8 +189,12 @@ class SnapshotReader:
             except Exception as exc:
                 # Backfill is a remote call (identity HTTP): any failure means
                 # the snapshot is unobtainable → fail closed.
+                if self._backfill_cooldown > 0:
+                    self._api_key_backfill_fail_until = (
+                        time.monotonic() + self._backfill_cooldown)
                 future.set_exception(
-                    SnapshotUnavailable(f"api_key backfill failed: {exc}"))
+                    SnapshotUnavailable(
+                        f"api_key backfill failed: {type(exc).__name__}: {exc}"))
             finally:
                 self._api_key_inflight.pop(digest, None)
         return await future
@@ -208,6 +226,9 @@ class SnapshotReader:
             pass
 
     async def _singleflight(self, user_id: str) -> UserSnapshot:
+        if self._backfill_fail_until > time.monotonic():
+            raise SnapshotUnavailable(
+                "user backfill cooldown active after recent failure")
         loop = asyncio.get_running_loop()
         future = self._inflight.get(user_id)
         if future is None:
@@ -233,7 +254,11 @@ class SnapshotReader:
             except Exception as exc:
                 # 此处保留宽捕获是有意的：backfill 是外部回调（未来接 identity HTTP 接口），
                 # 任何失败（网络/超时/业务异常）都等价于快照不可得——fail-closed 语义要求全捕获
-                future.set_exception(SnapshotUnavailable(f"backfill failed for {user_id}: {exc}"))
+                if self._backfill_cooldown > 0:
+                    self._backfill_fail_until = (
+                        time.monotonic() + self._backfill_cooldown)
+                future.set_exception(SnapshotUnavailable(
+                    f"backfill failed for {user_id}: {type(exc).__name__}: {exc}"))
             finally:
                 self._inflight.pop(user_id, None)
         return await future

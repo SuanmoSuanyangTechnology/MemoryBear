@@ -28,6 +28,7 @@ from ...engine.variable_pool import VariablePool
 from .config import AgentNodeConfig
 from ..base_node import BaseNode
 from ....utils.workflow_node_types import HttpErrorHandle
+from ....utils.model_parameter_defaults import DEFAULT_MAX_TOKENS
 from ..llm.config import strip_unsupported_llm_params, validate_llm_param_constraints
 from ...variable.base_variable import FileObject, VariableType
 from ....db import get_async_db_context, get_db_read
@@ -516,7 +517,7 @@ class AgentNode(BaseNode):
             model_view=model_info,
             provider=model_info.provider or "openai",
             temperature=params.temperature if params.temperature is not None else 0.7,
-            max_tokens=params.max_tokens if params.max_tokens is not None else 2000,
+            max_tokens=params.max_tokens if params.max_tokens is not None else DEFAULT_MAX_TOKENS,
             system_prompt=system_prompt or DEFAULT_AGENT_ROLE_PROMPT,
             tools=langchain_tools,
             streaming=stream,

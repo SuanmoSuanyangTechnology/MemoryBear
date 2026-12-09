@@ -88,14 +88,14 @@ export default function PermanentMemoryPanel({ userId, onVisibilityChange }: Per
       extra={<Button type="text" loading={loading} onClick={refresh}>{t('explicitDetail.refresh')}</Button>}
       headerType="borderless"
       headerClassName="rb:min-h-[53px]!"
-      bodyClassName="rb:px-4! rb:py-0!"
-      className="rb:w-full!"
+      bodyClassName="rb:px-4! rb:py-0! rb:h-[calc(100%-53px)]!"
+      className="rb:w-full! rb:h-full!"
     >
       {loading
         ? <Skeleton active />
         : facts.length
         ? (
-          <div ref={viewportRef} className="rb:overflow-x-hidden rb:overflow-y-auto rb:[overflow-anchor:none] rb:scrollbar-gutter-stable">
+          <div ref={viewportRef} className="rb:h-full! rb:overflow-x-hidden rb:overflow-y-auto rb:[overflow-anchor:none] rb:scrollbar-gutter-stable">
             <div
               ref={stageRef}
               className="rb:relative rb:w-full"

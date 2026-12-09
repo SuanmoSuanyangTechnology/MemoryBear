@@ -68,7 +68,10 @@ class IdentityUserSnapshotBackfill:
         try:
             resp = await self._client.get(f"{self._url}/{quote(user_id, safe='')}")
         except httpx.HTTPError as exc:
-            raise RuntimeError(f"identity user-snapshot unavailable: {exc}") from exc
+            # httpx timeouts render as an empty string; keep the class name or
+            # outage logs cannot distinguish read/pool/connect failures.
+            raise RuntimeError(
+                f"identity user-snapshot unavailable: {type(exc).__name__}: {exc}") from exc
         finally:
             self._sem.release()
         if resp.status_code == 200:
