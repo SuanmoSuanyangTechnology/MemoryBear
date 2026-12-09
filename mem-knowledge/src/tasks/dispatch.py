@@ -95,7 +95,7 @@ class TaskDispatcher:
             "app.core.rag.tasks.parse_document",
             "app.core.rag.tasks.import_qa_chunks",
         }:
-            from ..services.wiki.source import prepare_source_dispatch
+            from ..services.chunk_batches import batch_identity, register_batch
 
             document_id = (kwargs or {}).get("document_id")
             if document_id is None and args and len(args) > 1:
@@ -103,7 +103,13 @@ class TaskDispatcher:
             if document_id is not None:
                 task_id = task_id or str(uuid.uuid4())
                 try:
-                    prepare_source_dispatch(self._runtime, document_id, task_id)
+                    qa = name.endswith("import_qa_chunks")
+                    append = qa and not (kwargs or {}).get("clear_parse_task")
+                    mode = "append" if append else "replace"
+                    register_batch(
+                        self._runtime, uuid.UUID(str(document_id)),
+                        batch_identity("qa" if qa else "parse", task_id), mode,
+                    )
                 except Exception as exc:
                     if self._classify_preparation_errors:
                         raise TaskNotPublishedError() from exc

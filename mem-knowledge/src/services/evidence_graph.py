@@ -32,7 +32,14 @@ from ..rag.knowledge_graph.index_pipeline import GraphStageCallback, KnowledgeGr
 from ..rag.knowledge_graph.lock import create_knowledge_graph_lock
 from ..rag.knowledge_graph.models import GraphTaskState
 from ..rag.knowledge_graph.runtime import GraphRuntimeDisabled, snapshot_graph_runtime
+from ..repositories.chunk_reads import read_source_chunks
+from ..repositories.chunks import public_documents
 from ..repositories.parser_configuration import knowledge_configuration
+from .chunk_handoffs import acknowledge_handoff, graph_handoff_pending
+
+
+class GraphSourceSuperseded(RuntimeError):
+    pass
 
 
 def _canonical_uuid(value: object, field_name: str) -> str:
@@ -69,7 +76,8 @@ def load_graph_task_state(
                 .scalars()
                 .first()
             )
-            document_active = None if document is None else document.status == 1
+            if document is not None and document.chunks_delete_requested_at is None:
+                document_active = document.status == 1
         active_document_ids: tuple[str, ...] = ()
         if include_active_documents:
             active_document_ids = tuple(
@@ -80,6 +88,7 @@ def load_graph_task_state(
                         Document.kb_id == knowledge_uuid,
                         Document.status == 1,
                         Document.chunk_num > 0,
+                        *public_documents(),
                     )
                     .order_by(Document.id)
                 )
@@ -102,6 +111,8 @@ async def _build_pipeline(
     graph_runtime: Any,
     lock_guard: Any,
     stage_callback: GraphStageCallback | None = None,
+    *,
+    source_batch_id: str | None = None,
 ):
     client = await runtime.elasticsearch.client()
     redis = await runtime.redis.client()
@@ -119,8 +130,18 @@ async def _build_pipeline(
         graph_runtime.entity_types,
         graph_runtime.scene_name,
     )
+    async def load_chunks(kb_id, document_id):
+        chunks = await read_source_chunks(
+            runtime, kb_id, document_id, source_batch=source_batch_id,
+        )
+        # None 表示源仍在处理或已被取代，不能以空正文重建图谱。
+        if chunks is None:
+            raise GraphSourceSuperseded
+        return [{"_source": chunk.model_dump(mode="json", exclude={"vector", "children"})}
+                for chunk in chunks]
+
     return KnowledgeGraphIndexPipeline(
-        store=GraphElasticsearchStore(client),
+        store=GraphElasticsearchStore(client, source_loader=load_chunks),
         extractor=extractor,
         embedding=embedding,
         lock_guard=lock_guard,
@@ -137,6 +158,7 @@ def execute_evidence_document(
     *,
     document_active: bool,
     stage_callback: GraphStageCallback | None = None,
+    source_batch_id: str | None = None,
 ) -> None:
     graph_runtime = snapshot_graph_runtime(runtime, state.knowledge_id)
 
@@ -146,6 +168,7 @@ def execute_evidence_document(
             graph_runtime,
             lock_guard,
             stage_callback,
+            source_batch_id=source_batch_id,
         )
         await pipeline.sync_document(graph_runtime, document_id, document_active)
 
@@ -194,6 +217,7 @@ def process_evidence_document(
     document_id: str,
     *,
     document_deleted: bool = False,
+    source_batch_id: str | None = None,
     on_lock_wait: Callable[[str, int], None] | None = None,
     on_stage: GraphStageCallback | None = None,
 ) -> dict[str, Any]:
@@ -217,6 +241,10 @@ def process_evidence_document(
             return {"status": "skipped", "reason": "graph_disabled"}
         if document_deleted and state.document_active is not None:
             raise GraphDocumentDeletionPending("document deletion has not been committed")
+        if source_batch_id is not None and not graph_handoff_pending(
+            runtime, knowledge_id, document_id, source_batch_id,
+        ):
+            return {"status": "skipped", "reason": "source_superseded"}
         try:
             execute_evidence_document(
                 runtime,
@@ -225,10 +253,15 @@ def process_evidence_document(
                 lock_guard,
                 document_active=(False if document_deleted else bool(state.document_active)),
                 stage_callback=on_stage,
+                source_batch_id=source_batch_id,
             )
+        except GraphSourceSuperseded:
+            return {"status": "skipped", "reason": "source_superseded"}
         except GraphRuntimeDisabled:
             return {"status": "skipped", "reason": "graph_disabled"}
         lock_guard.ensure_valid()
+        if source_batch_id is not None:
+            acknowledge_handoff(runtime, uuid.UUID(document_id), source_batch_id, "graph")
         return {
             "status": "completed",
             "knowledge_id": knowledge_id,

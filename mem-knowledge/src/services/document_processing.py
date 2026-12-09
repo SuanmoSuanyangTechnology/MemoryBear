@@ -8,17 +8,15 @@ import hashlib
 import json
 import logging
 import re
-import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from io import BytesIO
-from threading import Event
 from typing import Any, cast
 
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 from pypdf import PdfReader
-from redbear_model import QWEN3_VL_EMBEDDING_DIMENSION, ModelConfigSnapshot
+from redbear_model import ModelConfigSnapshot
 
 from ..application.runtime import ProcessRuntime
 from ..errors.mapping import map_model_error
@@ -28,9 +26,7 @@ from ..integrations.model.asr_video import (
     VideoUnderstandingChunkModel,
 )
 from ..integrations.model.chat import RedBearChatModel
-from ..integrations.model.embedding import RedBearEmbeddings
 from ..integrations.model.invoke_backend import ref_from_view
-from ..integrations.model.views import is_qwen3_vl_embedding_view
 from ..integrations.model.vision import QWenCV as ImageQWenCV
 from ..models.owned import Document, Knowledge
 from ..models.references import Workspace
@@ -49,28 +45,19 @@ from ..rag.chunk.token_utils import num_tokens_from_string, truncate
 from ..rag.knowledge_graph import GraphPipeline, is_graph_enabled, resolve_graph_pipeline
 from ..rag.models.chunk import DocumentChunk
 from ..rag.models.task_runtime import TaskModelFactory
-from ..rag.vdb.vector_store import TaskVectorStore
+from ..repositories.chunks import BatchSuperseded
 from ..repositories.parser_configuration import (
     ParserConfigurationRepository,
     document_configuration,
     knowledge_configuration,
 )
-from ..tasks.dispatch import TaskDispatcher
 from ..tasks.observability import BusinessOutcome, TaskRun
-from ..utils.datetime_utils import to_iso_z, to_timestamp_ms, utcnow, utcnow_naive
+from ..utils.datetime_utils import to_iso_z, to_timestamp_ms, utcnow
+from .chunk_batches import batch_identity, fail_batch, persist_batch, start_batch
 from .document_models import load_workspace_media_models, resolve_document_models
-from .document_mutation_guard import (
-    DocumentMutationLeaseLost,
-    sync_document_mutation_guard,
-)
-from .document_task_lifecycle import (
-    DocumentTaskAborted,
-    cleanup_interrupted_task_vectors,
-    ensure_document_active,
-)
+from .document_task_lifecycle import DocumentTaskAborted, ensure_document_active
 from .knowledge_file_storage import KnowledgeFileStorage
 from .knowledge_model_validation import matches_knowledge_model_field
-from .multimodal_image import StorageImageResolver
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +131,6 @@ class ParseDocumentSnapshot:
 @dataclass(frozen=True)
 class ParseDocumentPreflight:
     vision_model: Any
-    vector_store: TaskVectorStore
     chat_model: Any
     auto_questions_topn: int
 
@@ -208,44 +194,6 @@ def _load_snapshot(
             model_sources=models.sources,
             workspace_media_models=workspace_models,
         )
-
-
-def _mark_running(
-    runtime: ProcessRuntime,
-    document_id: uuid.UUID,
-    progress_lines: list[str],
-) -> None:
-    progress_lines.append(f"{_progress_ts()} Start to parse.")
-
-    def mark_running(document: Document) -> None:
-        document.progress = 0.0
-        document.progress_msg = _progress_message(progress_lines)
-        document.process_begin_at = utcnow_naive()
-        document.process_duration = 0.0
-        document.run = 1
-
-    if not _update_document(runtime, document_id, mark_running):
-        raise ValueError(f"Document {document_id} not found")
-
-
-def _update_document(
-    runtime: ProcessRuntime,
-    document_id: uuid.UUID,
-    updater,
-) -> bool:
-    with runtime.database.sync_session() as session:
-        document = session.get(Document, document_id)
-        if document is None:
-            logger.warning(
-                "Document missing while updating parse state: document=%s",
-                document_id,
-            )
-            return False
-        from .wiki.source import apply_source_update
-
-        apply_source_update(session, document, updater)
-        session.commit()
-        return True
 
 
 def _clear_parse_state(runtime: ProcessRuntime, document_id: object) -> None:
@@ -378,36 +326,8 @@ def _preflight_document(
         )
 
     vision_model = build_document_vision_model(runtime, snapshot, file_key)
-    embeddings = None
-    structured_multimodal = False
-    if snapshot.rag_enabled:
-        if snapshot.embedding_id is None:
-            raise ValueError(f"embedding_id config error: {snapshot.knowledge_id}")
-        embedding_config = factory.resolve_embedding(snapshot.embedding_id, snapshot.tenant_id)
-        structured_multimodal = is_qwen3_vl_embedding_view(embedding_config)
-        embeddings = RedBearEmbeddings.for_invoke_ref(
-            ref_from_view(embedding_config, snapshot.tenant_id),
-            pool=runtime.model_runtime,
-            multimodal=structured_multimodal,
-        )
-    vector_store = TaskVectorStore(
-        runtime.elasticsearch.sync_client(),
-        snapshot.knowledge_id,
-        embeddings,
-        vectorize=snapshot.rag_enabled,
-        structured_multimodal=structured_multimodal,
-        image_resolver=(
-            StorageImageResolver(runtime, snapshot.knowledge_id)
-            if structured_multimodal
-            else None
-        ),
-        embedding_dimension=(
-            QWEN3_VL_EMBEDDING_DIMENSION if structured_multimodal else None
-        ),
-    )
     return ParseDocumentPreflight(
         vision_model=vision_model,
-        vector_store=vector_store,
         chat_model=chat_model,
         auto_questions_topn=auto_questions_topn,
     )
@@ -467,15 +387,6 @@ def _prioritize_vectorized_chunks(chunks: list[DocumentChunk]) -> list[DocumentC
     vectorized = [chunk for chunk in chunks if _chunk_requires_vector(chunk)]
     non_vectorized = [chunk for chunk in chunks if not _chunk_requires_vector(chunk)]
     return vectorized + non_vectorized
-
-
-def _pop_vectorized_bootstrap_batch(
-    batches: list[list[DocumentChunk]],
-) -> tuple[int | None, list[DocumentChunk] | None]:
-    for index, batch in enumerate(batches):
-        if any(_chunk_requires_vector(chunk) for chunk in batch):
-            return index, batches.pop(index)
-    return None, None
 
 
 def _parent_child_chunks(
@@ -715,97 +626,6 @@ def _normal_chunks(
     return chunks
 
 
-def _write_chunks_with_retry(
-    runtime: ProcessRuntime,
-    vector_store: TaskVectorStore,
-    batches: list[list[DocumentChunk]],
-    document_id: uuid.UUID,
-    write_started: Event | None = None,
-    *,
-    source_task_id: str | None = None,
-) -> None:
-    batch_errors: dict[int, Exception] = {}
-    total_batches = len(batches)
-
-    def write(batch_index: int, chunks: list[DocumentChunk]) -> None:
-        def prepare_and_write() -> None:
-            if _should_abort(runtime, document_id, source_task_id=source_task_id):
-                raise _ParseAborted
-            prepared = vector_store.prepare_chunks(chunks)
-            with sync_document_mutation_guard(
-                runtime.redis.sync_client(), document_id
-            ) as guard:
-                if _should_abort(runtime, document_id, source_task_id=source_task_id):
-                    raise _ParseAborted
-                guard.ensure_owned()
-                if write_started is not None:
-                    write_started.set()
-                vector_store.write_prepared_batches([prepared])
-                guard.ensure_owned()
-
-        try:
-            prepare_and_write()
-        except (_ParseAborted, DocumentMutationLeaseLost):
-            raise
-        except Exception as exc:  # noqa: BLE001 - exactly one retry is required.
-            logger.warning(
-                "Document vector batch failed; retrying: batch=%s error_type=%s",
-                batch_index,
-                type(exc).__name__,
-            )
-            try:
-                prepare_and_write()
-            except (_ParseAborted, DocumentMutationLeaseLost):
-                raise
-            except Exception as retry_exc:  # noqa: BLE001 - aggregate batch failures.
-                logger.error(
-                    "Document vector batch retry failed: batch=%s error_type=%s",
-                    batch_index,
-                    type(retry_exc).__name__,
-                )
-                batch_errors[batch_index] = retry_exc
-
-    bootstrap_index, bootstrap_batch = _pop_vectorized_bootstrap_batch(batches)
-    if bootstrap_batch is not None and bootstrap_index is not None:
-        write(bootstrap_index, bootstrap_batch)
-        if bootstrap_index in batch_errors:
-            error = batch_errors[bootstrap_index]
-            raise RuntimeError(
-                "Embedding failed for "
-                f"{len(batch_errors)}/{total_batches} batch(es). "
-                f"batch {bootstrap_index}: {type(error).__name__}: {error}"
-            )
-
-    with ThreadPoolExecutor(max_workers=runtime.settings.embedding_max_workers) as executor:
-        futures = [executor.submit(write, index, chunks) for index, chunks in enumerate(batches)]
-        interrupted = []
-        for future in futures:
-            try:
-                future.result()
-            except (_ParseAborted, DocumentMutationLeaseLost) as exc:
-                interrupted.append(exc)
-    # Wait for every batch before cleanup, including when cancellation and
-    # lease loss occur concurrently. Do not let an abort hide a possible late write.
-    for exc in interrupted:
-        if isinstance(exc, DocumentMutationLeaseLost):
-            raise exc
-    if interrupted:
-        raise interrupted[0]
-    if batch_errors:
-        details = "; ".join(
-            f"batch {index}: {type(error).__name__}: {error}"
-            for index, error in sorted(batch_errors.items())
-        )
-        raise RuntimeError(
-            f"Embedding failed for {len(batch_errors)}/{total_batches} batch(es). {details}"
-        )
-
-
-def _dispatcher(runtime: ProcessRuntime) -> TaskDispatcher:
-    configured = getattr(runtime, "task_dispatcher", None)
-    return configured if configured is not None else TaskDispatcher(runtime=runtime)
-
-
 def _current_graph_config(
     runtime: ProcessRuntime,
     knowledge_id: uuid.UUID,
@@ -813,41 +633,6 @@ def _current_graph_config(
     with runtime.database.sync_session() as session:
         knowledge = session.get(Knowledge, knowledge_id)
         return to_runtime(knowledge_configuration(knowledge)) if knowledge is not None else None
-
-
-def _dispatch_graph(
-    runtime: ProcessRuntime,
-    snapshot: ParseDocumentSnapshot,
-    progress_lines: list[str],
-) -> None:
-    graph_config = _current_graph_config(runtime, snapshot.knowledge_id)
-    if graph_config is None or not is_graph_enabled(graph_config):
-        return
-    pipeline = resolve_graph_pipeline(graph_config)
-    if pipeline is GraphPipeline.LEGACY:
-        logger.warning(
-            "Legacy graph document sync removed; skipping: knowledge=%s document=%s",
-            snapshot.knowledge_id,
-            snapshot.document_id,
-        )
-        return
-    if _should_abort(runtime, snapshot.document_id):
-        raise _ParseAborted
-    progress_lines.append(f"{_progress_ts()} Knowledge graph enabled, dispatching async task.")
-    _update_document(
-        runtime,
-        snapshot.document_id,
-        lambda document: setattr(
-            document,
-            "progress_msg",
-            _progress_message(progress_lines),
-        ),
-    )
-    _dispatcher(runtime).send_sync(
-        "app.core.rag.tasks.sync_evidence_graph_document",
-        args=[str(snapshot.knowledge_id), str(snapshot.document_id)],
-        queue="graphrag_tasks",
-    )
 
 
 def process_document(
@@ -858,17 +643,21 @@ def process_document(
     *,
     run: TaskRun,
 ) -> str:
-    """Parse, vectorize, and persist one document with legacy task semantics."""
+    """解析文档并提交 PG，ES 及下游交接由持久批次驱动。"""
 
     progress_lines = [f"{_progress_ts()} Task has been received."]
-    started_at = time.time()
     document_label = file_name or str(document_id)
     normalized_document_id: uuid.UUID | None = None
     all_chunks: list[DocumentChunk] = []
-    write_started = Event()
-    completion_persisted = False
+    batch = batch_identity("parse", run.context.task_id)
     try:
         normalized_document_id = uuid.UUID(str(document_id))
+        started = start_batch(
+            runtime, normalized_document_id, batch, "replace", _progress_message(progress_lines)
+        )
+        if started is None:
+            run.finish(BusinessOutcome.SUCCESS)
+            return "Document source already committed."
         with run.stage("load_snapshot"):
             snapshot = _load_snapshot(
                 runtime,
@@ -886,14 +675,6 @@ def process_document(
                                        ("video", snapshot.video2text_id))
             }),
         )
-        from .wiki.source import begin_source, finish_source
-
-        wiki_source = begin_source(runtime, normalized_document_id, run.context.task_id)
-        if wiki_source and wiki_source["source_ready"]:
-            finish_source(runtime, normalized_document_id, run.context.task_id)
-            run.finish(BusinessOutcome.SUCCESS)
-            return "Source already committed; Wiki handoff recovered."
-        _mark_running(runtime, normalized_document_id, progress_lines)
         with run.stage("preflight"):
             preflight = _preflight_document(runtime, snapshot, file_key)
         if _should_abort(runtime, normalized_document_id):
@@ -914,12 +695,7 @@ def process_document(
                 f"{_progress_ts()} parse document '{document_label}' failed: page limit exceeded"
             )
 
-            def mark_page_limit_failed(document: Document) -> None:
-                document.progress = -1.0
-                document.run = 0
-                document.progress_msg = _progress_message(progress_lines)
-
-            _update_document(runtime, normalized_document_id, mark_page_limit_failed)
+            fail_batch(runtime, normalized_document_id, batch, _progress_message(progress_lines))
             run.finish(
                 BusinessOutcome.FAILURE,
                 error_code="KB_DOC_PAGE_LIMIT_EXCEEDED",
@@ -970,165 +746,45 @@ def process_document(
             parent_id_map = {}
         progress_lines.append(f"{_progress_ts()} Finish parsing.")
 
-        def mark_parsed(document: Document) -> None:
-            document.progress = 0.8
-            document.progress_msg = _progress_message(progress_lines)
-
-        with run.stage("persist_document"):
-            _update_document(runtime, normalized_document_id, mark_parsed)
         if _should_abort(runtime, normalized_document_id):
             raise _ParseAborted
-
         total_chunks = len(child_result)
         progress_lines.append(f"{_progress_ts()} Generate {total_chunks} chunks.")
-        if total_chunks == 0:
-            logger.warning(
-                "Document parser returned no chunks; vectorization skipped: document=%s",
-                normalized_document_id,
-            )
-            progress_lines.append(f"{_progress_ts()} No chunks generated, skipping vectorization.")
-        else:
-            vector_store = preflight.vector_store
-            with run.stage("delete_old_vectors"):
-                with sync_document_mutation_guard(
-                    runtime.redis.sync_client(), normalized_document_id
-                ) as guard:
-                    if _should_abort(runtime, normalized_document_id):
-                        raise _ParseAborted
-                    guard.ensure_owned()
-                    vector_store.delete_by_metadata_field(
-                        "document_id",
-                        str(normalized_document_id),
+        with run.stage("prepare_chunks"):
+            if not total_chunks:
+                all_chunks = []
+            elif snapshot.parent_child_mode:
+                all_chunks = _parent_child_chunks(snapshot, child_result, parent_result, parent_id_map)
+            elif preflight.auto_questions_topn:
+                with run.stage("generate_qa"):
+                    all_chunks = _auto_qa_chunks(
+                        runtime, snapshot, preflight.chat_model, child_result,
+                        preflight.auto_questions_topn, snapshot.parser_config.get("qa_prompt"),
                     )
-                    guard.ensure_owned()
-            with run.stage("prepare_chunks"):
-                if snapshot.parent_child_mode:
-                    all_chunks = _parent_child_chunks(
-                        snapshot,
-                        child_result,
-                        parent_result,
-                        parent_id_map,
-                    )
-                    progress_lines.append(
-                        f"{_progress_ts()} Parent-child mode: {len(parent_result)} parent "
-                        f"chunks + {len(child_result)} child chunks prepared."
-                    )
-                elif preflight.auto_questions_topn:
-                    with run.stage("generate_qa"):
-                        all_chunks = _auto_qa_chunks(
-                            runtime,
-                            snapshot,
-                            preflight.chat_model,
-                            child_result,
-                            preflight.auto_questions_topn,
-                            snapshot.parser_config.get("qa_prompt"),
-                        )
-                    qa_count = sum(
-                        chunk.metadata.get("chunk_type") == "qa" for chunk in all_chunks
-                    )
-                    progress_lines.append(
-                        f"{_progress_ts()} QA pairs generated for {total_chunks} chunks "
-                        f"(workers={runtime.settings.auto_questions_max_workers})."
-                    )
-                    progress_lines.append(
-                        f"{_progress_ts()} QA mode: {total_chunks} source chunks + "
-                        f"{qa_count} QA chunks prepared."
-                    )
-                else:
-                    all_chunks = _normal_chunks(snapshot, child_result)
-            batch_size = runtime.settings.embedding_batch_size
-            batches = [
-                all_chunks[start : start + batch_size]
-                for start in range(0, len(all_chunks), batch_size)
-            ]
-            total_batches = len(batches)
-            with run.stage("embedding" if snapshot.rag_enabled else "write_elasticsearch"):
-                _write_chunks_with_retry(
-                    runtime, vector_store, batches, normalized_document_id, write_started,
-                    source_task_id=run.context.task_id,
-                )
-            if _should_abort(runtime, normalized_document_id):
-                raise _ParseAborted
-            action = "embedded" if snapshot.rag_enabled else "indexed without vectors"
-            progress_lines.append(
-                f"{_progress_ts()} All {total_batches} batches {action} "
-                f"(workers={runtime.settings.embedding_max_workers})."
-            )
-
-            def mark_vectorized(document: Document) -> None:
-                document.chunk_num = total_chunks
-                document.progress = 1.0
-                document.progress_msg = _progress_message(progress_lines)
-                document.process_duration = time.time() - started_at
-                document.run = 0
-
-            with run.stage("persist_document"):
-                _update_document(runtime, normalized_document_id, mark_vectorized)
-
-        progress_lines.append(f"{_progress_ts()} Indexing done.")
-        process_duration = time.time() - started_at
-        progress_lines.append(f"{_progress_ts()} Task done ({process_duration}s).")
-
-        def mark_done(document: Document) -> None:
-            document.chunk_num = total_chunks
-            document.progress = 1.0
-            document.process_duration = process_duration
-            document.progress_msg = _progress_message(progress_lines)
-            document.run = 0
-
-        with run.stage("persist_document"):
-            completion_persisted = _update_document(runtime, normalized_document_id, mark_done)
+            else:
+                all_chunks = _normal_chunks(snapshot, child_result)
         if _should_abort(runtime, normalized_document_id):
             raise _ParseAborted
-        with run.stage("dispatch_graph"):
-            _dispatch_graph(runtime, snapshot, progress_lines)
-        finish_source(
-            runtime, normalized_document_id, run.context.task_id,
-            expected_chunk_ids=[str(chunk.metadata["doc_id"]) for chunk in all_chunks],
-            replace_source=True,
-        )
-        logger.info(
-            "Document parsing completed: document=%s duration=%.1f chunks=%s",
-            normalized_document_id,
-            process_duration,
-            total_chunks,
-        )
+        handoffs = ["wiki"] if started.wiki else []
+        graph_config = _current_graph_config(runtime, snapshot.knowledge_id)
+        if (
+            graph_config is not None and is_graph_enabled(graph_config)
+            and resolve_graph_pipeline(graph_config) is GraphPipeline.EVIDENCE
+        ):
+            handoffs.append("graph")
+        progress_lines.append(f"{_progress_ts()} 分块已生成，等待索引。")
+        with run.stage("persist_chunks"):
+            persist_batch(runtime, normalized_document_id, batch, all_chunks,
+                          message=_progress_message(progress_lines), handoffs=handoffs)
         run.finish(
             BusinessOutcome.SUCCESS,
             counts={"chunks": total_chunks},
         )
-        return f"parse document '{snapshot.source_file_name}' processed successfully."
+        return f"parse document '{snapshot.source_file_name}' stored successfully."
     except Exception as exc:  # noqa: BLE001 - task returns a legacy failure string.
         from ..rag.wiki.config import WikiSuperseded
-        from .wiki.source import WikiHandoffPending
 
-        if isinstance(exc, (WikiHandoffPending, WikiSuperseded)):
-            raise
-        aborted = isinstance(exc, _ParseAborted)
-        if (
-            isinstance(exc, (DocumentMutationLeaseLost, _ParseAborted))
-            and normalized_document_id is not None
-            and write_started.is_set()
-        ):
-            try:
-                cleanup_interrupted_task_vectors(
-                    runtime, snapshot.knowledge_id, normalized_document_id,
-                    # A surviving document already accounts for finalized
-                    # output. Only remove it if the document itself is gone.
-                    (
-                        [] if completion_persisted
-                        else [str(chunk.metadata["doc_id"]) for chunk in all_chunks]
-                    ),
-                )
-            except Exception as cleanup_exc:
-                logger.warning(
-                    "Late document vector cleanup failed: document=%s error_type=%s",
-                    normalized_document_id,
-                    type(cleanup_exc).__name__,
-                )
-                if aborted:
-                    aborted = False
-                    exc = RuntimeError("Document cancellation cleanup failed")
+        aborted = isinstance(exc, (_ParseAborted, BatchSuperseded, WikiSuperseded))
         if aborted:
             logger.info("Document parsing aborted: document=%s", normalized_document_id)
             run.finish(
@@ -1143,17 +799,12 @@ def process_document(
             type(exc).__name__,
         )
         progress_lines.append(
-            f"{_progress_ts()} Failed to vectorize and import the parsed document:{exc}"
+            f"{_progress_ts()} 生成分块失败。{type(exc).__name__}"
         )
         if normalized_document_id is not None:
             try:
 
-                def mark_failed(document: Document) -> None:
-                    document.progress = -1.0
-                    document.progress_msg = _progress_message(progress_lines)
-                    document.run = 0
-
-                _update_document(runtime, normalized_document_id, mark_failed)
+                fail_batch(runtime, normalized_document_id, batch, _progress_message(progress_lines))
             except Exception as state_exc:  # noqa: BLE001 - preserve task result.
                 logger.warning(
                     "Failed to persist parse failure state: document=%s error_type=%s",

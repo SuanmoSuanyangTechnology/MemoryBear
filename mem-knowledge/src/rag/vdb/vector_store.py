@@ -201,7 +201,7 @@ class TaskVectorStore:
                 ),
                 None,
             )
-            self._create_collection(sample)
+            self.create_collection(sample)
         for batch in batches:
             if batch.actions:
                 bulk(self._client, list(batch.actions))
@@ -298,7 +298,7 @@ class TaskVectorStore:
         if len(embedded) != expected:
             raise RuntimeError("Embedding result count does not match input count")
 
-    def _create_collection(self, sample: list[float] | None) -> None:
+    def create_collection(self, sample: list[float] | None) -> None:
         dimensions = (
             len(sample)
             if sample is not None

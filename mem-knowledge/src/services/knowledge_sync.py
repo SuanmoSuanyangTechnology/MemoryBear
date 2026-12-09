@@ -31,7 +31,6 @@ from ..rag.integrations.feishu.models import FileInfo
 from ..rag.integrations.web import WebCrawler
 from ..rag.integrations.yuque import YuqueAPIClient
 from ..rag.integrations.yuque.models import YuqueDocInfo
-from ..rag.vdb.vector_store import TaskVectorStore
 from ..repositories.parser_configuration import (
     ParserConfigurationRepository,
     knowledge_configuration,
@@ -460,18 +459,8 @@ def _delete_stale_records(
     runtime: ProcessRuntime,
     stale_files: tuple[_StaleFileSnapshot, ...],
 ) -> None:
-    from ..repositories.wiki.state import withdraw
-    from .wiki.execution import publish_pages
-
-    cleanup: dict[str, list[str | dict[str, str]]] = {}
-    with runtime.database.sync_session() as session:
+    with runtime.database.sync_session() as session, session.begin():
         for stale in stale_files:
-            if stale.document_id is not None:
-                document = session.get(Document, stale.document_id)
-                if document is not None:
-                    pages = withdraw(session, document.kb_id, document.id, hard_delete=True)
-                    cleanup.setdefault(str(document.kb_id), []).extend(pages)
-                    session.delete(document)
             for derived in stale.derived_files:
                 record = session.get(File, derived.id)
                 if record is not None:
@@ -479,13 +468,6 @@ def _delete_stale_records(
             record = session.get(File, stale.file.id)
             if record is not None:
                 session.delete(record)
-        session.commit()
-    for kb_id, page_ids in cleanup.items():
-        try:
-            publish_pages(runtime, kb_id, page_ids)
-        except Exception as exc:
-            logger.error("Wiki cleanup dispatch failed kb_id=%s page_ids=%s error_type=%s",
-                         kb_id, sorted(page_ids), type(exc).__name__)
 
 
 def _delete_stale_files(
@@ -497,13 +479,15 @@ def _delete_stale_files(
     if not stale_files:
         return 0
     storage = KnowledgeFileStorage(runtime.storage)
-    vector_store = TaskVectorStore(runtime.elasticsearch.sync_client(), kb_id, None)
+    from .chunk_document_deletion import request_deletion
+
+    with runtime.database.sync_session() as db, db.begin():
+        for stale in sorted(stale_files, key=lambda item: str(item.document_id)):
+            if stale.document_id is not None:
+                request_deletion(db, kb_id, stale.document_id)
     for stale in stale_files:
         if stale.document_id is not None:
-            vector_store.delete_by_metadata_field(
-                "document_id",
-                str(stale.document_id),
-            )
+            continue
         for record in (*stale.derived_files, stale.file):
             if record.file_key:
                 try:
@@ -525,7 +509,7 @@ def _delete_stale_files(
         )
         if legacy_path.exists():
             legacy_path.unlink()
-    _delete_stale_records(runtime, stale_files)
+    _delete_stale_records(runtime, [item for item in stale_files if item.document_id is None])
     return len(stale_files)
 
 

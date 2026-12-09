@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from itertools import batched
 from typing import Any
 
 from ..models.chunk import DocumentChunk
@@ -35,13 +36,27 @@ def build_filter_clauses(
     *,
     require_vector: bool,
 ) -> list[dict[str, Any]]:
-    filters: list[dict[str, Any]] = [{"term": {"metadata.status": 1}}]
+    filters: list[dict[str, Any]] = [
+        {"term": {"metadata.status": 1}},
+        {"bool": {"must_not": [
+            {"term": {"projection_deleted": True}},
+            {"terms": {"chunk_type": ["parent", "source"]}},
+            {"terms": {"metadata.chunk_type": ["parent", "source"]}},
+        ]}},
+    ]
     if require_vector:
         filters.append({"exists": {"field": Field.VECTOR.value}})
     if file_names_filter:
         filters.append({"terms": {"metadata.file_name": list(file_names_filter)}})
     if document_ids_include is not None:
-        filters.append({"terms": {Field.DOCUMENT_ID.value: list(document_ids_include)}})
+        allowed = [
+            {"terms": {Field.DOCUMENT_ID.value: list(ids)}}
+            for ids in batched(document_ids_include, 10_000)
+        ]
+        filters.append(
+            {"bool": {"should": allowed, "minimum_should_match": 1}} if allowed
+            else {"match_none": {}}
+        )
     return filters
 
 

@@ -34,8 +34,8 @@ def ensure_document_active(runtime: ProcessRuntime, document_id: uuid.UUID, *,
 
     with runtime.database.sync_session() as session:
         document = session.get(Document, document_id)
-        if document is None:
-            raise DocumentTaskAborted(f"Document no longer exists: {document_id}")
+        if document is None or document.chunks_delete_requested_at is not None or document.run == 2:
+            raise DocumentTaskAborted(f"Document no longer exists or was cancelled: {document_id}")
         from ..tasks.observability import current_parent_task_id
 
         wiki_state = session.get(WikiDocumentState, document_id)

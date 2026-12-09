@@ -94,12 +94,14 @@ async def get_document(
     document_id: uuid.UUID,
     principal: Principal,
     kb_id: uuid.UUID | None = None,
+    *, include_deleting: bool = False,
 ) -> Document | None:
     return await document_repository.get_document_by_id_in_workspace_async(
         db,
         document_id,
         principal.workspace_id,
         kb_id,
+        include_deleting=include_deleting,
     )
 
 
@@ -282,6 +284,9 @@ async def apply_document_update(
         .with_for_update().execution_options(populate_existing=True)
     )).scalar_one()
     await db.refresh(document, with_for_update=True)
+    if document.chunks_delete_requested_at is not None:
+        raise _not_found()
+    status_before = document.status
     parser_config = plan.update_fields.get("parser_config")
     if parser_config is not None:
         current_knowledge = knowledge_configuration(knowledge)
@@ -315,9 +320,24 @@ async def apply_document_update(
     wiki_delivery = None
     if plan.update_fields.get("run") == 2:
         from ..repositories.wiki.state import cancel
+        from .chunk_batches import cancel_batch
+
+        await db.run_sync(cancel_batch, document)
 
         wiki_pages = await db.run_sync(lambda session: cancel(session, knowledge.id, document.id))
-    elif plan.status_changed:
+    if document.status != status_before:
+        from ..models.owned import Chunk
+        from ..repositories.chunks import chunk_rows, revise
+
+        for row in await db.scalars(chunk_rows(document.id).where(
+            Chunk.deleted.is_(False),
+        ).order_by(Chunk.chunk_id).with_for_update()):
+            desired = int(document.status == 1 and row.is_enabled)
+            if row.status != desired:
+                row.status = desired
+                needs_es = row.chunk_type not in {"parent", "source"} or bool(row.es_issued_slots)
+                revise(row, needs_es=needs_es)
+    if document.status != status_before and plan.update_fields.get("run") != 2:
         from ..application.bootstrap import get_settings
         from ..repositories.wiki.state import reenable, withdraw
 
@@ -336,29 +356,11 @@ async def apply_document_update(
         raise
 
 
-async def change_document_status(
-    client: Any,
-    knowledge_id: uuid.UUID,
-    document_id: uuid.UUID,
-    status: int,
-) -> int:
-    result = await client.update_by_query(
-        index=collection_name_for_knowledge(knowledge_id),
-        body={
-            "script": {
-                "source": "ctx._source.metadata.status = params.new_status",
-                "params": {"new_status": status},
-            },
-            "query": {"term": {"metadata.document_id": str(document_id)}},
-        },
-    )
-    return int(result.get("updated", 0))
-
-
 async def delete_document_search_data(
     client: Any,
     knowledge_id: uuid.UUID,
     document_id: uuid.UUID,
+    *, keep_projection_markers: bool = False,
 ) -> int:
     index = collection_name_for_knowledge(knowledge_id)
     if not await client.indices.exists(index=index):
@@ -366,9 +368,12 @@ async def delete_document_search_data(
     refresh_result = await client.indices.refresh(index=index)
     if refresh_result.get("_shards", {}).get("failed", 0):
         raise KnowledgeError.from_code("KB_SEARCH_UNAVAILABLE", http_status_override=500)
+    query = {"bool": {"filter": [{"term": {"metadata.document_id": str(document_id)}}]}}
+    if keep_projection_markers:
+        query["bool"]["must_not"] = [{"term": {"projection_deleted": True}}]
     result = await client.delete_by_query(
         index=index,
-        query={"term": {"metadata.document_id": str(document_id)}},
+        query=query,
         refresh=True,
         conflicts="abort",
         wait_for_completion=True,
@@ -599,13 +604,18 @@ async def prepare_document_deletion(
     document_id: uuid.UUID,
     principal: Principal,
 ) -> DocumentDeletionSnapshot:
-    document = await get_document(db, document_id, principal)
+    document = await get_document(db, document_id, principal, include_deleting=True)
     if document is None:
         raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
     knowledge = await knowledge_service.get_knowledge(db, document.kb_id, principal)
     if knowledge is None:
         raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
+    return await build_document_deletion_snapshot(db, document, knowledge)
 
+
+async def build_document_deletion_snapshot(
+    db: AsyncSession, document: Document, knowledge: Knowledge
+) -> DocumentDeletionSnapshot:
     file_result = await db.execute(
         select(File).where(File.id == document.file_id, File.kb_id == document.kb_id)
     )
@@ -652,6 +662,15 @@ async def delete_document_records(
                 KnowledgeMetadataBinding.document_id == snapshot.document_id
             )
         )
+        from ..models.owned import Chunk
+        from ..repositories.chunks import outstanding
+
+        if await db.scalar(select(Chunk.chunk_id).where(
+            Chunk.document_id == snapshot.document_id, outstanding(),
+        ).limit(1)):
+            raise KnowledgeError.from_code("KB_SEARCH_UNAVAILABLE", http_status_override=503)
+        # ES 的高版本删除标记继续拦截已发出但尚未抵达的旧写入。
+        await db.execute(delete(Chunk).where(Chunk.document_id == snapshot.document_id))
         await db.execute(delete(Document).where(Document.id == snapshot.document_id))
         await db.commit()
         return wiki_pages
@@ -773,7 +792,6 @@ __all__ = [
     "ParseDispatchResult",
     "ParseDocumentSnapshot",
     "apply_document_update",
-    "change_document_status",
     "claim_and_dispatch_parse",
     "create_document",
     "delete_document_records",

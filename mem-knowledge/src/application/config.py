@@ -430,6 +430,7 @@ class KnowledgeSettings(BaseSettings):
         "wiki_map_worker",
         "wiki_reduce_worker",
         "faq_worker",
+        "chunk_indexer",
     ] = Field(default="api", validation_alias="KB_PROCESS_ROLE")
     kb_log_level: str = Field(default="INFO", validation_alias="KB_LOG_LEVEL")
     kb_log_format: str = Field(default="text", validation_alias="KB_LOG_FORMAT")
@@ -622,6 +623,29 @@ class KnowledgeSettings(BaseSettings):
         ge=1,
         validation_alias="MAX_FILE_SIZE",
     )
+    kb_chunk_pg_write_batch_size: int = Field(
+        default=100, ge=1, validation_alias="KB_CHUNK_PG_WRITE_BATCH_SIZE"
+    )
+    kb_chunk_es_fetch_size: int = Field(
+        default=10, ge=1, validation_alias="KB_CHUNK_ES_FETCH_SIZE"
+    )
+    kb_chunk_es_scan_interval_seconds: float = Field(
+        default=1, gt=0, validation_alias="KB_CHUNK_ES_SCAN_INTERVAL_SECONDS"
+    )
+    kb_chunk_es_lease_seconds: int = Field(
+        default=120, ge=2, validation_alias="KB_CHUNK_ES_LEASE_SECONDS"
+    )
+    kb_chunk_es_lease_renew_interval_seconds: float = Field(
+        default=30, gt=0, validation_alias="KB_CHUNK_ES_LEASE_RENEW_INTERVAL_SECONDS"
+    )
+    kb_chunk_es_max_attempts: int = Field(
+        default=3, ge=1, validation_alias="KB_CHUNK_ES_MAX_ATTEMPTS"
+    )
+    kb_chunk_legacy_wait_seconds: float = Field(
+        default=30, gt=0, validation_alias="KB_CHUNK_LEGACY_WAIT_SECONDS"
+    )
+    kb_chunk_read_from_es: bool = Field(default=False, validation_alias="KB_CHUNK_READ_FROM_ES")
+
     max_chunk_batch_size: int = Field(
         default=8,
         ge=1,

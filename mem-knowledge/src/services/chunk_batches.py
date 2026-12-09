@@ -1,0 +1,318 @@
+"""解析、重解析与 QA 导入共用的 PG 批次生命周期。"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, replace
+from itertools import batched
+
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.orm import Session
+
+from ..application.runtime import ProcessRuntime
+from ..models.owned import Chunk, Document, Knowledge
+from ..rag.models.chunk import DocumentChunk
+from ..repositories.chunks import (
+    BatchSuperseded,
+    ChunkData,
+    InvalidChunk,
+    check_relations,
+    chunk_rows,
+    document_for_update,
+    insert_chunk,
+    outstanding,
+    retire,
+    settle_count,
+)
+from ..utils.datetime_utils import utcnow_naive
+
+
+def batch_identity(kind: str, task_id: str) -> str:
+    return f"{kind}:{task_id}"
+
+
+def _set_batch(document: Document, batch: str, mode: str) -> None:
+    document.active_batch_id = batch
+    document.active_batch_mode = mode
+    document.active_batch_sealed_at = None
+    document.active_batch_handoffs = []
+    document.pending_handoffs = []
+    document.progress = 0.0
+    document.run = 0
+    document.process_duration = 0.0
+
+
+def _retire_batch_rows(db: Session, document: Document, batch: str) -> None:
+    for row in db.scalars(
+        chunk_rows(document.id)
+        .where(Chunk.batch_id == batch, Chunk.deleted.is_(False))
+        .order_by(Chunk.chunk_id)
+        .with_for_update()
+    ):
+        if retire(row) and row.index_status == "not_required":
+            settle_count(document, row)
+
+
+def register_batch(runtime: ProcessRuntime, document_id: uuid.UUID, batch: str, mode: str) -> None:
+    """先登记任务 ID，再允许发布。重试发布同一 ID 不清空已写数据。"""
+    with runtime.database.sync_session() as db, db.begin():
+        document = document_for_update(db, document_id)
+        if document is None or document.chunks_delete_requested_at is not None:
+            raise BatchSuperseded
+        if batch in {document.active_batch_id, document.last_completed_batch_id}:
+            return
+        if document.active_batch_id and mode == "append":
+            _retire_batch_rows(db, document, document.active_batch_id)
+        _set_batch(document, batch, mode)
+
+
+@dataclass(frozen=True)
+class BatchStart:
+    wiki: bool
+
+
+def start_batch(
+    runtime: ProcessRuntime, document_id: uuid.UUID, batch: str, mode: str, message: str
+) -> BatchStart | None:
+    from .wiki.source import _source_start
+
+    with runtime.database.sync_session() as db, db.begin():
+        kb_id = db.scalar(select(Document.kb_id).where(Document.id == document_id))
+        if kb_id is None or db.get(Knowledge, kb_id, with_for_update=True) is None:
+            raise BatchSuperseded
+        document = document_for_update(db, document_id)
+        if document is None or document.chunks_delete_requested_at is not None or document.run == 2:
+            raise BatchSuperseded
+        if document.last_completed_batch_id == batch:
+            return None
+        if document.active_batch_id is None:
+            # 升级前已入队的任务由原任务 ID 接管尚未完成的文档。
+            if document.last_completed_batch_id is not None or document.progress == 1:
+                raise BatchSuperseded
+            _set_batch(document, batch, mode)
+        if document.active_batch_id != batch:
+            raise BatchSuperseded
+        if document.active_batch_sealed_at is not None:
+            return None
+        db.flush()
+        # Wiki 创建轮次会重置文档状态。持有相同批次锁，先建立轮次再置 run=1。
+        wiki = _source_start(db, document_id, batch.split(":", 1)[1], replace=True)
+        if document.run != 1:
+            document.process_begin_at = utcnow_naive()
+            document.run = 1
+            document.progress_msg = message
+        return BatchStart(wiki=wiki is not None)
+
+
+def _check_batch(document: Document | None, batch: str) -> Document:
+    if (
+        document is None
+        or document.active_batch_id != batch
+        or document.run != 1
+        or document.chunks_delete_requested_at is not None
+        or document.active_batch_sealed_at is not None
+    ):
+        raise BatchSuperseded
+    return document
+
+
+def _stable_chunks(
+    document_id: uuid.UUID, batch: str, chunks: list[DocumentChunk]
+) -> list[ChunkData]:
+    ids = {
+        chunk.metadata["doc_id"]: uuid.uuid5(
+            document_id, f"{batch}:{position}:{chunk.metadata.get('chunk_type')}"
+        ).hex
+        for position, chunk in enumerate(chunks)
+    }
+    if len(ids) != len(chunks):
+        raise InvalidChunk("chunk_id")
+    result = []
+    for chunk in chunks:
+        metadata = dict(chunk.metadata)
+        metadata["doc_id"] = ids[metadata["doc_id"]]
+        for field in ("parent_id", "source_chunk_id"):
+            if ref := metadata.get(field):
+                if ref not in ids:
+                    raise InvalidChunk(field)
+                metadata[field] = ids[ref]
+        result.append(
+            ChunkData.from_document_chunk(chunk.model_copy(update={"metadata": metadata}))
+        )
+    return result
+
+
+def persist_batch(
+    runtime: ProcessRuntime,
+    document_id: uuid.UUID,
+    batch: str,
+    chunks: list[DocumentChunk],
+    *,
+    message: str,
+    handoffs: list[str],
+) -> None:
+    records = _stable_chunks(document_id, batch, chunks)
+    # 关系目标先落库，因此前几个事务里的引用也始终有效。
+    records.sort(key=lambda row: (not row.pg_only, row.sort_id, row.chunk_id))
+    for page in batched(records, runtime.settings.kb_chunk_pg_write_batch_size):
+        with runtime.database.sync_session() as db, db.begin():
+            document = _check_batch(document_for_update(db, document_id), batch)
+            base = 0
+            if document.active_batch_mode == "append":
+                base = (
+                    db.scalar(
+                        select(func.max(Chunk.sort_id)).where(
+                            Chunk.document_id == document_id,
+                            Chunk.batch_id.is_distinct_from(batch),
+                            Chunk.deleted.is_(False),
+                        )
+                    )
+                    or 0
+                )
+            known = {
+                row.chunk_id: row
+                for row in db.scalars(
+                    chunk_rows(document_id).where(
+                        Chunk.chunk_id.in_([data.chunk_id for data in page])
+                    )
+                )
+            }
+            for data in page:
+                value = replace(
+                    data,
+                    sort_id=data.sort_id + base,
+                    status=int(document.status == 1 and data.is_enabled),
+                )
+                if row := known.get(data.chunk_id):
+                    if row.deleted or row.batch_id != batch or ChunkData.from_row(row) != value:
+                        raise InvalidChunk("batch_replay")
+                else:
+                    check_relations(db, document, value)
+                    insert_chunk(db, document, value, batch=batch)
+                # 同一页内的子块/QA 可能引用刚写入的 PG 专属块。
+                if value.pg_only:
+                    db.flush()
+    with runtime.database.sync_session() as db, db.begin():
+        document = _check_batch(document_for_update(db, document_id), batch)
+        actual = set(
+            db.scalars(
+                select(Chunk.chunk_id).where(
+                    Chunk.document_id == document_id,
+                    Chunk.batch_id == batch,
+                    Chunk.deleted.is_(False),
+                )
+            )
+        )
+        if actual != {data.chunk_id for data in records}:
+            raise InvalidChunk("batch_replay")
+        if document.active_batch_mode == "replace":
+            for row in db.scalars(
+                chunk_rows(document_id)
+                .where(
+                    Chunk.batch_id.is_distinct_from(batch),
+                    Chunk.deleted.is_(False),
+                )
+                .order_by(Chunk.chunk_id)
+                .with_for_update()
+            ):
+                retire(row)
+        document.chunks_initialized = True
+        document.active_batch_sealed_at = utcnow_naive()
+        document.active_batch_handoffs = handoffs
+        document.progress = 0.8
+        document.progress_msg = message
+        db.flush()
+        complete_batch(db, document)
+
+
+def fail_batch(runtime: ProcessRuntime, document_id: uuid.UUID, batch: str, message: str) -> None:
+    with runtime.database.sync_session() as db, db.begin():
+        document = document_for_update(db, document_id)
+        if (
+            document is not None
+            and document.active_batch_id == batch
+            and document.run != 2
+            and document.active_batch_sealed_at is None
+            and document.chunks_delete_requested_at is None
+        ):
+            document.run = 0
+            document.progress = -1.0
+            document.progress_msg = message.replace("\x00", "")
+
+
+def cancel_batch(db: Session, document: Document) -> None:
+    if document.active_batch_id:
+        _retire_batch_rows(db, document, document.active_batch_id)
+        document.active_batch_id = None
+        document.active_batch_mode = None
+        document.active_batch_sealed_at = None
+        document.active_batch_handoffs = []
+    document.pending_handoffs = []
+
+
+def complete_batch(db: Session, document: Document) -> None:
+    batch = document.active_batch_id
+    if (
+        batch is None
+        or document.active_batch_sealed_at is None
+        or document.run != 1
+        or document.chunks_delete_requested_at is not None
+    ):
+        return
+    statuses = set(
+        db.scalars(
+            select(Chunk.index_status)
+            .distinct()
+            .where(
+                Chunk.document_id == document.id,
+                or_(Chunk.batch_id == batch, Chunk.deleted),
+                outstanding(),
+            )
+        )
+    )
+    if "failed" in statuses:
+        document.run = 0
+        document.progress = -1.0
+        document.progress_msg += "\n存在索引失败的分块。"
+        return
+    if statuses:
+        return
+    target_rows = (
+        Chunk.document_id == document.id,
+        Chunk.batch_id == batch,
+        Chunk.deleted.is_(False),
+        Chunk.chunk_type.is_distinct_from("parent"),
+        or_(Chunk.chunk_type.is_distinct_from("qa"), Chunk.source_chunk_id.is_(None)),
+    )
+    if document.active_batch_mode == "replace":
+        db.execute(
+            update(Chunk)
+            .where(
+                Chunk.document_id == document.id,
+                Chunk.counted_in_document,
+                or_(Chunk.batch_id.is_distinct_from(batch), Chunk.deleted),
+            )
+            .values(counted_in_document=False)
+        )
+        document.chunk_num = db.scalar(select(func.count()).select_from(Chunk).where(*target_rows))
+    else:
+        extra = db.scalar(
+            select(func.count())
+            .select_from(Chunk)
+            .where(*target_rows, Chunk.counted_in_document.is_(False))
+        )
+        document.chunk_num = (document.chunk_num or 0) + extra
+    db.execute(update(Chunk).where(*target_rows).values(counted_in_document=True))
+    document.pending_handoffs = document.active_batch_handoffs
+    document.chunks_handoff_retry_at = None
+    document.active_batch_handoffs = []
+    document.last_completed_batch_id = batch
+    document.active_batch_id = None
+    document.active_batch_mode = None
+    document.active_batch_sealed_at = None
+    document.run = 0
+    if not any(sink.startswith("wiki") for sink in document.pending_handoffs):
+        document.progress = 1.0
+    if document.process_begin_at is not None:
+        document.process_duration = (utcnow_naive() - document.process_begin_at).total_seconds()
+    document.progress_msg += "\n分块写入完成。"

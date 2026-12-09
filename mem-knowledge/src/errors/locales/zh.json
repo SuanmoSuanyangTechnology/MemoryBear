@@ -46,6 +46,7 @@
   "KB_CHILD_PARENT_ID_REQUIRED": "创建子块时必须提供父块 ID。",
   "KB_CHUNK_BATCH_LIMIT": "批量创建的块数量超过上限 {max_count}。",
   "KB_CHUNK_NOT_FOUND": "块不存在或无权访问。",
+  "KB_CHUNK_FIELD_INVALID": "分块字段 {field_name} 无效。",
   "KB_DOCUMENT_CHUNK_MODE_CHANGE_FORBIDDEN": "当前文档不允许变更分块模式。",
   "KB_DOCUMENT_NOT_FOUND": "文档不存在或无权访问。",
   "KB_DOCUMENT_PARSER_CONFIG_INVALID": "文档解析配置无效，请检查后重试。",

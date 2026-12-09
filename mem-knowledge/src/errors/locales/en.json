@@ -46,6 +46,7 @@
   "KB_CHILD_PARENT_ID_REQUIRED": "A parent chunk ID is required when creating a child chunk.",
   "KB_CHUNK_BATCH_LIMIT": "The chunk batch exceeds the limit of {max_count}.",
   "KB_CHUNK_NOT_FOUND": "The chunk does not exist or is not accessible.",
+  "KB_CHUNK_FIELD_INVALID": "Invalid chunk field {field_name}.",
   "KB_DOCUMENT_CHUNK_MODE_CHANGE_FORBIDDEN": "The chunking mode cannot be changed for this document.",
   "KB_DOCUMENT_NOT_FOUND": "The document does not exist or is not accessible.",
   "KB_DOCUMENT_PARSER_CONFIG_INVALID": "The document parser configuration is invalid. Check it and retry.",

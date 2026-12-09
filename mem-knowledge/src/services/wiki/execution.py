@@ -167,13 +167,13 @@ def extract_document(
     }
 
 
-def load_sources(runtime, delivery, snapshot):
+def load_sources(runtime, delivery, _snapshot):
     return runtime.run_async(
         lambda: read_sources(
             runtime,
             delivery["kb_id"],
             delivery["document_id"],
-            expect_index=bool(snapshot["chunk_count"]),
+            delivery=delivery,
         )
     )
 

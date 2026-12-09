@@ -27,6 +27,8 @@ RUN if [ "$NEED_MIRROR" = "1" ]; then \
 
 RUN if [ "$NEED_MIRROR" = "1" ]; then \
         pip3 install --no-cache-dir uv==0.10.11; \
+    elif [ "${KB_PROCESS_ROLE}" = "chunk_indexer" ]; then \
+        python -m src.tasks.chunk_indexer --check live; \
     else \
         pip install --no-cache-dir --index-url "${PYPI_INDEX_URL}" uv==0.10.11; \
     fi

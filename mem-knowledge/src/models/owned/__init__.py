@@ -1,6 +1,7 @@
 """Writable Knowledge-owned ORM models."""
 
 from ...parser_configuration.schema import validate_schema
+from .chunk import Chunk
 from .document import Document
 from .file import FILE_ROLE_DERIVED_IMAGE, FILE_ROLE_SOURCE, File, UploadFingerprint
 from .knowledge import Knowledge, KnowledgeType, ParserType, PermissionType
@@ -19,6 +20,7 @@ from .wiki_faq import WikiFAQ, WikiFAQGenerationJob, WikiPageVersion
 from .wiki_faq_import import WikiFAQImportJob
 
 __all__ = [
+    "Chunk",
     "WikiFAQImportJob",
     "WikiFAQ",
     "WikiFAQGenerationJob",

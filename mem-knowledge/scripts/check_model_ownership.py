@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 EXPECTED_OWNED_TABLES = {
+    "chunks",
     "knowledge_parser_configs",
     "document_parser_configs",
     "knowledge_upload_fingerprints",
