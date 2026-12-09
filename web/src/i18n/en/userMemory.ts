@@ -217,6 +217,7 @@ export const userMemory = {
       core_entities: 'Core Entities',
       communityDetailEmptyDesc: 'Click on a community in the chart on the left to view details',
       communityLoadingTip: 'Generating community graph',
+      relationshipLoadingTip: 'Loading relationship network',
       assistant: 'AI Assistant',
       totalRagMemory: 'Total number of memories',
       reflectMemory: 'Reflect Memory',
