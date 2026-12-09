@@ -65,6 +65,7 @@ class StepContext:
     config: Any
     is_pilot_run: bool = False
     progress_callback: Any | None = None
+    llm_model_name: str | None = None
 
 
 class ExtractionStep(ABC, Generic[InputT, OutputT]):
@@ -227,6 +228,8 @@ class ExtractionStep(ABC, Generic[InputT, OutputT]):
         """
         if self.is_critical:
             logger.error("Critical step '%s' failed after retries: %s", self.name, error)
+            if isinstance(error, MemoryExtractionBusinessError):
+                error.with_model_name(self.context.llm_model_name)
             raise error
         logger.warning(
             "Sidecar step '%s' failed, returning default output: %s",

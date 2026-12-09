@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 
 from app.plugins import get_plugin
@@ -58,16 +59,27 @@ async def enqueue_memory_extraction_alert_safely(
             )
             return False
 
+        report_kwargs = {
+            "workspace_id": workspace_id,
+            "end_user_id": end_user_id,
+            "operation_id": memory_message_id,
+            "error_code": error.code,
+            "stage": error.stage,
+            "impact": error.impact,
+            "model_type": error.model_type,
+        }
+        try:
+            report_params = inspect.signature(reporter.report).parameters
+        except (TypeError, ValueError):
+            report_params = {}
+        if "model_name" in report_params or any(
+            param.kind is inspect.Parameter.VAR_KEYWORD
+            for param in report_params.values()
+        ):
+            report_kwargs["model_name"] = getattr(error, "model_name", None)
+
         result = await asyncio.wait_for(
-            reporter.report(
-                workspace_id=workspace_id,
-                end_user_id=end_user_id,
-                operation_id=memory_message_id,
-                error_code=error.code,
-                stage=error.stage,
-                impact=error.impact,
-                model_type=error.model_type,
-            ),
+            reporter.report(**report_kwargs),
             timeout=_ALERT_ENQUEUE_TIMEOUT_SECONDS,
         )
         logger.info(
