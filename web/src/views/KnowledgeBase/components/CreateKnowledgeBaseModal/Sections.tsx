@@ -386,7 +386,7 @@ const ParsingSection = ({ active }: SectionProps) => {
   );
 };
 
-const ChunkSection = ({ active, isParentChildMode }: SectionProps & { isParentChildMode: boolean | null }) => {
+const ChunkSection = ({ active, isParentChildMode, onChunkMethodChange }: SectionProps & { isParentChildMode: boolean | null; onChunkMethodChange?: (method: string) => void }) => {
   const { t } = useTranslation();
   const form = Form.useFormInstance<CreateKbFormValues>();
   const chunkMethod = Form.useWatch(pc('defaults.chunking.method'), form) || 'default';
@@ -403,6 +403,7 @@ const ChunkSection = ({ active, isParentChildMode }: SectionProps & { isParentCh
         className={horizontalClassNames}
       >
         <Select
+          onChange={onChunkMethodChange}
           options={[
             { value: 'default', label: t('knowledgeBase.createModal.default'), disabled: isParentChildMode === true },
             { value: 'parent_child', label: t('knowledgeBase.createModal.parentChild'), disabled: isParentChildMode === false },
