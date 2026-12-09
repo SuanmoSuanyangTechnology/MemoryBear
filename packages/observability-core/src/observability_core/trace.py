@@ -13,7 +13,7 @@ _TRACE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _TRACEPARENT_PATTERN = re.compile(
     r"^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$"
 )
-_TRACEPARENT_FUTURE_SUFFIX_PATTERN = re.compile(r"^[A-Za-z0-9._:-]+$")
+_TRACEPARENT_FUTURE_SUFFIX_PATTERN = re.compile(r"^[\x21-\x7e]+$")
 _MAX_TRACEPARENT_LENGTH = 256
 _ZERO_TRACE_ID = "0" * 32
 _ZERO_SPAN_ID = "0" * 16

@@ -300,3 +300,114 @@ def test_sensitive_data_filter_redacts_mapping_interpolation_and_circular_refs()
     circular["self"] = circular
     redacted = redact_argument(circular)
     assert redacted == {"password": "***", "self": "<circular>"}
+
+
+def test_caller_structured_diagnostic_extra_cannot_bypass_redaction() -> None:
+    for fmt_name, formatter in (
+        ("json", JsonFormatter(service_name="gateway-service")),
+        ("text", TextFormatter()),
+    ):
+        stream = io.StringIO()
+        logger = logging.getLogger(f"test.spoof.{fmt_name}")
+        logger.handlers.clear()
+        logger.propagate = False
+        logger.setLevel(logging.INFO)
+        handler = logging.StreamHandler(stream)
+        handler.setFormatter(formatter)
+        handler.addFilter(SensitiveDataFilter())
+        handler.addFilter(TraceIdFilter())
+        logger.addHandler(handler)
+        try:
+            logger.info(
+                "connect api_key=sk-msg-secret",
+                extra={
+                    "structured_diagnostic": True,
+                    "api_key": "sk-extra-secret",
+                    "headers": {"Authorization": "Bearer spoofed-jwt"},
+                },
+            )
+        finally:
+            logger.removeHandler(handler)
+            handler.close()
+
+        output = stream.getvalue()
+        assert "sk-msg-secret" not in output
+        assert "sk-extra-secret" not in output
+        assert "spoofed-jwt" not in output
+
+
+def test_log_diagnostic_scrubs_secret_trace_id_in_envelope_and_payload() -> None:
+    stream = io.StringIO()
+    diag_logger = logging.getLogger("test.diagnostic.secret_trace")
+    diag_logger.handlers.clear()
+    diag_logger.propagate = False
+    diag_logger.setLevel(logging.INFO)
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(JsonFormatter(service_name="model-service"))
+    handler.addFilter(SensitiveDataFilter())
+    handler.addFilter(TraceIdFilter())
+    diag_logger.addHandler(handler)
+
+    try:
+        log_diagnostic(
+            diag_logger,
+            logging.WARNING,
+            {"event": "provider_failed", "trace_id": "sk-trace-secret"},
+            secrets=("sk-trace-secret",),
+        )
+    finally:
+        diag_logger.removeHandler(handler)
+        handler.close()
+
+    envelope = json.loads(stream.getvalue().strip())
+    assert envelope["trace_id"] == "***"
+    body = json.loads(envelope["message"])
+    assert body["trace_id"] == "***"
+
+
+def test_formatters_redact_bare_auth_proxy_and_compound_credential_fields() -> None:
+    extras = {
+        "trace_id": "trace-1",
+        "auth": "raw-auth-secret",
+        "proxy-authorization": "raw-proxy-dash",
+        "proxy_authorization": "raw-proxy-underscore",
+        "authorization_header": "raw-auth-header",
+        "client_secret_value": "raw-client-secret",
+        "x_api_key_header": "raw-api-key-header",
+        "api_key_id": "ak-public-id-42",
+        "secret_id": "sec-public-1",
+        "token_count": 5,
+        "auth_method": "oauth2",
+    }
+
+    json_payload = json.loads(
+        JsonFormatter(service_name="gateway-service").format(_make_record("auth", extra=extras))
+    )
+    for key in (
+        "auth",
+        "proxy-authorization",
+        "proxy_authorization",
+        "authorization_header",
+        "client_secret_value",
+        "x_api_key_header",
+    ):
+        assert json_payload[key] == "***", key
+    assert json_payload["api_key_id"] == "ak-public-id-42"
+    assert json_payload["secret_id"] == "sec-public-1"
+    assert json_payload["token_count"] == 5
+    assert json_payload["auth_method"] == "oauth2"
+
+    text_rendered = TextFormatter().format(_make_record("auth", extra=extras))
+    for secret in (
+        "raw-auth-secret",
+        "raw-proxy-dash",
+        "raw-proxy-underscore",
+        "raw-auth-header",
+        "raw-client-secret",
+        "raw-api-key-header",
+    ):
+        assert secret not in text_rendered
+    assert "api_key_id=ak-public-id-42" in text_rendered
+    assert "secret_id=sec-public-1" in text_rendered
+    assert "token_count=5" in text_rendered
+    assert "auth_method=oauth2" in text_rendered

@@ -10,7 +10,7 @@ from urllib.parse import unquote_plus
 _URL_CREDENTIAL = re.compile(r"(://)[^\s/?#@]+@")
 _QUERY_PARAMETER = re.compile(r"([?&])([^?&#=\s]+)=([^&#\s\"'<>\\]*)")
 _CREDENTIAL_SUFFIX = re.compile(
-    r"_(?:key|token|secret|password|passwd|auth|signature|credential|cookie)$"
+    r"_(?:key|token|secret|password|passwd|auth|authorization|signature|credential|credentials|cookie)$"
 )
 _SECRET_VALUE = re.compile(
     r"""(?ix)
@@ -29,6 +29,7 @@ _ASSIGNED_CREDENTIAL = re.compile(
 _BEARER_VALUE = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+")
 _CREDENTIAL_FIELDS = frozenset(
     {
+        "auth",
         "password",
         "passwd",
         "secret",
@@ -45,18 +46,102 @@ _CREDENTIAL_FIELDS = frozenset(
         "signature",
         "sig",
         "credential",
+        "credentials",
         "x_amz_signature",
         "x_amz_credential",
         "x_goog_signature",
         "x_goog_credential",
     }
 )
+_COMPOUND_CREDENTIAL_TERMS = frozenset(
+    {
+        "auth",
+        "authorization",
+        "password",
+        "passwd",
+        "passwords",
+        "secret",
+        "secrets",
+        "token",
+        "tokens",
+        "cookie",
+        "cookies",
+        "signature",
+        "signatures",
+        "credential",
+        "credentials",
+        "apikey",
+    }
+)
+_NON_SECRET_SUFFIXES = frozenset(
+    {
+        "id",
+        "ids",
+        "name",
+        "names",
+        "type",
+        "types",
+        "kind",
+        "mode",
+        "scheme",
+        "method",
+        "algorithm",
+        "alg",
+        "format",
+        "status",
+        "state",
+        "count",
+        "counts",
+        "length",
+        "size",
+        "ttl",
+        "expires",
+        "expiry",
+        "expired",
+        "expiration",
+        "created",
+        "updated",
+        "at",
+        "ms",
+        "sec",
+        "seconds",
+        "enabled",
+        "disabled",
+        "valid",
+        "verified",
+        "required",
+        "present",
+        "missing",
+        "configured",
+        "source",
+        "provider",
+        "scope",
+        "scopes",
+        "prefix",
+        "hint",
+        "label",
+        "version",
+        "arn",
+        "path",
+        "dir",
+        "file",
+        "index",
+        "idx",
+    }
+)
 
 
 def _is_credential_field(key: str) -> bool:
     normalized = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", unquote_plus(key))
-    normalized = normalized.lower().replace("-", "_")
-    return normalized in _CREDENTIAL_FIELDS or _CREDENTIAL_SUFFIX.search(normalized) is not None
+    normalized = re.sub(r"[^a-z0-9]+", "_", normalized.lower()).strip("_")
+    if normalized in _CREDENTIAL_FIELDS or _CREDENTIAL_SUFFIX.search(normalized) is not None:
+        return True
+    tokens = [token for token in normalized.split("_") if token]
+    if not tokens or tokens[-1] in _NON_SECRET_SUFFIXES:
+        return False
+    if any(token in _COMPOUND_CREDENTIAL_TERMS for token in tokens):
+        return True
+    return ("api", "key") in zip(tokens, tokens[1:], strict=False)
 
 
 def redact_for_log(value: object) -> str:

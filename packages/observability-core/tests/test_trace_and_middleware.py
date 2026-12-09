@@ -50,10 +50,17 @@ def test_resolve_trace_supports_case_insensitive_plain_dict_headers() -> None:
 def test_traceparent_rejects_control_chars_and_malformed_future_version_suffixes() -> None:
     future_valid = f"01-{VALID_TRACE_ID}-00f067aa0ba902b7-01-extra-01"
     assert traceparent_trace_id(future_valid) == VALID_TRACE_ID
+    future_visible_punct = f"01-{VALID_TRACE_ID}-00f067aa0ba902b7-01-~extra!1;k=v"
+    assert traceparent_trace_id(future_visible_punct) == VALID_TRACE_ID
+    assert resolve_trace({"traceparent": future_visible_punct}) == (
+        VALID_TRACE_ID,
+        future_visible_punct,
+    )
     assert traceparent_trace_id(f"01-{VALID_TRACE_ID}-00f067aa0ba902b7-01-") is None
     assert (
         traceparent_trace_id(f"01-{VALID_TRACE_ID}-00f067aa0ba902b7-01-\r\nX-Injected: 1") is None
     )
+    assert traceparent_trace_id(f"01-{VALID_TRACE_ID}-00f067aa0ba902b7-01-del\x7f") is None
     assert traceparent_trace_id(f"01-{VALID_TRACE_ID}-00f067aa0ba902b7-01-has space") is None
     assert traceparent_trace_id(f"01-{VALID_TRACE_ID}-00f067aa0ba902b7-01-" + "a" * 300) is None
     assert traceparent_trace_id(f"00-{VALID_TRACE_ID}-00f067aa0ba902b7-01-extra") is None
