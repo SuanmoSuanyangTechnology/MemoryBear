@@ -5,14 +5,40 @@ from __future__ import annotations
 import logging
 import uuid
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from ..api.query_validation import execute_list_page
 from ..api.schemas.file import FileCreate
 from ..models.owned import File, Knowledge
 
 logger = logging.getLogger(__name__)
+
+
+async def get_document_folder(
+    db: AsyncSession, kb_id: uuid.UUID, file_id: uuid.UUID,
+) -> dict[str, str | None] | None:
+    """在同知识库范围内取原文件所在目录。"""
+    row_folder = aliased(File)
+    row = (
+        await db.execute(
+            select(File.parent_id, row_folder.file_name)
+            .outerjoin(
+                row_folder,
+                and_(
+                    row_folder.id == File.parent_id, row_folder.kb_id == kb_id,
+                    row_folder.file_ext == "folder",
+                ),
+            )
+            .where(File.id == file_id, File.kb_id == kb_id)
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    if row.parent_id is None or row.parent_id == kb_id:
+        return {"id": str(kb_id), "name": None}
+    return {"id": str(row.parent_id), "name": row.file_name} if row.file_name else None
 
 
 async def get_files_paginated_async(

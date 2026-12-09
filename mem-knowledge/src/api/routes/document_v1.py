@@ -7,10 +7,11 @@ from fastapi import APIRouter, Depends, Request
 
 from ...application.runtime import ProcessRuntime
 from ...errors import KnowledgeError
+from ...repositories.file import get_document_folder
 from ...services import document_v1 as service
-from ..dependencies import Principal, get_principal, get_runtime, get_source
-from ..permission_dependencies import KNOWLEDGE_READ, require_knowledge_action
+from ..dependencies import Principal, get_principal, get_runtime, get_source, is_manager_request
 from ..error_handlers import request_locale
+from ..permission_dependencies import KNOWLEDGE_READ, require_knowledge_action
 from ..schemas.common import SuccessEnvelope, success
 from ..schemas.document_v1 import RechunkData
 from .knowledge_v1 import check_query
@@ -35,11 +36,11 @@ async def get_document(
 ) -> dict[str, Any]:
     check_query(request, set())
     async with runtime.database.async_session() as db:
-        return success(
-            service.document_to_data(
-                await service.get_document(db, document_id, principal),
-            )
-        )
+        document = await service.get_document(db, document_id, principal)
+        data = service.document_to_data(document)
+        if is_manager_request(request):
+            data["file_folder"] = await get_document_folder(db, document.kb_id, document.file_id)
+        return success(data)
 
 
 @router.post(

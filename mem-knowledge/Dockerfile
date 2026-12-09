@@ -27,8 +27,6 @@ RUN if [ "$NEED_MIRROR" = "1" ]; then \
 
 RUN if [ "$NEED_MIRROR" = "1" ]; then \
         pip3 install --no-cache-dir uv==0.10.11; \
-    elif [ "${KB_PROCESS_ROLE}" = "chunk_indexer" ]; then \
-        python -m src.tasks.chunk_indexer --check live; \
     else \
         pip install --no-cache-dir --index-url "${PYPI_INDEX_URL}" uv==0.10.11; \
     fi
@@ -122,6 +120,8 @@ EXPOSE 8080 9090
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD if [ "${KB_PROCESS_ROLE:-api}" = "api" ]; then \
         python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/internal/v1/health/live', timeout=3).read()"; \
+    elif [ "${KB_PROCESS_ROLE}" = "chunk_indexer" ]; then \
+        python -m src.tasks.chunk_indexer --check live; \
     else \
         python -m src.tasks.worker_health live; \
     fi
