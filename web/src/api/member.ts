@@ -20,6 +20,17 @@ export const deleteMember = (id: string) => {
 export const updateMember = (values: { id: string, role: string }) => {
   return request.put(`/workspaces/members`, [values])
 }
+// Add member to workspace (existing user_id, or create account via `user`)
+export const addWorkspaceMember = (
+  workspace_id: string,
+  data: {
+    user_id?: string;
+    user?: { email: string; username?: string; password?: string };
+    role: 'manager' | 'member';
+  }
+) => {
+  return request.post(`/workspaces/${workspace_id}/members`, data)
+}
 // Validate invite token
 export const validateInviteToken = (token: string) => {
   return request.get(`/workspaces/invites/validate/${token}`)

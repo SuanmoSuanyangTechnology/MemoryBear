@@ -14,6 +14,18 @@ export const getUsers = () => {
 }
 // User list
 export const getUserListUrl = '/users/superusers'
+// User detail
+export const getUserDetail = (user_id: string) => {
+  return request.get(`/users/${user_id}`)
+}
+// User's workspace permissions (list of { workspace_id, name, role })
+export const getUserWorkspaces = (user_id: string) => {
+  return request.get(`/users/${user_id}/workspaces`)
+}
+// Assign a workspace to an existing user
+export const assignWorkspace = (user_id: string, data: { workspace_id: string; role: 'manager' | 'member' }) => {
+  return request.post(`/users/${user_id}/workspaces`, data)
+}
 // Login
 export const loginUrl = '/token'
 export const login = (data: { email: string; password: string; invite?: string; username?: string }) => {
