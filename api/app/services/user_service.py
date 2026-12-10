@@ -336,6 +336,9 @@ def get_user(db: Session, user_id: uuid.UUID, current_user: User) -> User:
         # 详情读用不过滤 is_active 的查询：用户详情里承载「启用/禁用」按钮，
         # 若按 is_active 过滤，账号一停用就查不到、也点不到启用（死锁）。
         db_user = user_repository.get_user_by_id_regardless_active(db, user_id=user_id)
+        if db_user is not None and db_user.tenant is not None and not db_user.tenant.is_active:
+            # 租户被停用时仍按不存在处理，与 get_user_by_id 的口径一致
+            db_user = None
         if not db_user:
             business_logger.warning(f"用户不存在: {user_id}")
             raise BusinessException("用户不存在", code=BizCode.USER_NOT_FOUND)
