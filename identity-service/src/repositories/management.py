@@ -43,7 +43,7 @@ def get_user_by_id_including_inactive(
     跨租户泄露。
     """
 
-    user = db.execute(select(User).where(User.id == user_id)).scalars().first()
+    user = get_user_by_id_regardless_active(db, user_id)
     if user is None:
         return None
     tenant = db.get(Tenants, user.tenant_id)
