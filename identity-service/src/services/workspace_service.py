@@ -90,6 +90,89 @@ def _require_member(
     return workspace
 
 
+def list_user_workspaces(
+    db: Session, user_id: uuid.UUID, actor: User
+) -> list[dict[str, Any]]:
+    """用户在哪些空间、各是什么角色。
+
+    只给「用户详情 → 空间权限」用：调用方必须是本租户的租户超管，或查询自己。
+    """
+
+    target = db.get(User, user_id)
+    if target is None or target.tenant_id != actor.tenant_id:
+        raise BusinessException("用户不存在", code=BizCode.USER_NOT_FOUND)
+    if not actor.is_superuser and actor.id != user_id:
+        raise _denied(
+            f"用户 {actor.username} 没有查看用户 {user_id} 空间权限的权限",
+            BizCode.WORKSPACE_ACCESS_DENIED,
+        )
+
+    rows = workspace_repository.get_user_workspace_memberships(db, user_id)
+    return [
+        {
+            "member_id": str(member.id),
+            "workspace_id": str(workspace.id),
+            "name": workspace.name,
+            "role": member.role,
+        }
+        for workspace, member in rows
+    ]
+
+
+def assign_user_workspace(
+    db: Session,
+    user_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    role: str,
+    actor: User,
+) -> dict[str, Any]:
+    """给既有租户用户追加一个空间（用户详情 → 分配空间）。
+
+    权限：租户超管可分配 manager / member；空间 manager 只能分配 member。
+    """
+
+    target = db.get(User, user_id)
+    if target is None or target.tenant_id != actor.tenant_id:
+        raise BusinessException("用户不存在", code=BizCode.USER_NOT_FOUND)
+
+    if role not in (WorkspaceRole.manager, WorkspaceRole.member):
+        raise BusinessException("空间角色不合法", code=BizCode.INVALID_PARAMETER)
+    if not actor.is_superuser and role != WorkspaceRole.member:
+        raise _denied(
+            f"用户 {actor.username} 只能分配空间成员",
+            BizCode.WORKSPACE_ACCESS_DENIED,
+        )
+
+    workspace = _require_admin(db, workspace_id, actor)
+    if workspace.tenant_id != actor.tenant_id:
+        raise BusinessException("Workspace not found", code=BizCode.WORKSPACE_NOT_FOUND)
+
+    existing = workspace_repository.get_active_membership(db, user_id, workspace_id)
+    if existing is not None:
+        raise BusinessException(
+            "该用户已在此空间中", code=BizCode.INVALID_PARAMETER
+        )
+
+    member = workspace_repository.add_member_to_workspace(
+        db, user_id=user_id, workspace_id=workspace.id, role=role
+    )
+    db.commit()
+    notify_user_sync(str(user_id))
+    logger.info(
+        "用户 %s 被 %s 加入空间 %s，角色 %s",
+        user_id,
+        actor.username,
+        workspace.id,
+        role,
+    )
+    return {
+        "member_id": str(member.id),
+        "workspace_id": str(workspace.id),
+        "name": workspace.name,
+        "role": member.role,
+    }
+
+
 def _require_admin(db: Session, workspace_id: uuid.UUID, user: User) -> Workspace:
     workspace = _workspace_or_not_found(db, workspace_id)
     if user.is_superuser:

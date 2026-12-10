@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from src.models.tenant_model import Tenants
@@ -179,24 +179,46 @@ def get_tenant_users_page(
     size: int,
     is_active: bool | None = None,
     is_superuser: bool | None = None,
+    keyword: str | None = None,
+    workspace_id: uuid.UUID | None = None,
+    unassigned_only: bool = False,
 ) -> tuple[list[User], int]:
-    """One page of a tenant's users plus the filtered total."""
+    """One page of a tenant's users plus the filtered total。
+
+    ``keyword`` 同时匹配用户名和邮箱；``workspace_id`` 限定在某个空间的成员里，
+    ``unassigned_only`` 取"没有加入任何空间"的用户（原型里的「未分配空间」）。
+    """
 
     conditions = [User.tenant_id == tenant_id]
     if is_active is not None:
         conditions.append(User.is_active.is_(is_active))
     if is_superuser is not None:
         conditions.append(User.is_superuser.is_(is_superuser))
-    total = db.execute(
-        select(func.count()).select_from(User).where(*conditions)
-    ).scalar_one()
-    stmt = (
-        select(User)
-        .where(*conditions)
-        .order_by(User.created_at.asc())
-        .offset((page - 1) * size)
-        .limit(size)
+    if keyword:
+        pattern = f"%{keyword.strip()}%"
+        conditions.append(
+            or_(User.username.ilike(pattern), User.email.ilike(pattern))
+        )
+
+    stmt = select(User).where(*conditions)
+    count_stmt = select(func.count()).select_from(User).where(*conditions)
+    member_exists = select(WorkspaceMember.id).where(
+        WorkspaceMember.user_id == User.id,
+        WorkspaceMember.is_active.is_(True),
     )
+    if workspace_id is not None:
+        stmt = stmt.where(
+            member_exists.where(WorkspaceMember.workspace_id == workspace_id).exists()
+        )
+        count_stmt = count_stmt.where(
+            member_exists.where(WorkspaceMember.workspace_id == workspace_id).exists()
+        )
+    elif unassigned_only:
+        stmt = stmt.where(~member_exists.exists())
+        count_stmt = count_stmt.where(~member_exists.exists())
+
+    total = db.execute(count_stmt).scalar_one()
+    stmt = stmt.order_by(User.created_at.asc()).offset((page - 1) * size).limit(size)
     return list(db.execute(stmt).scalars().all()), total
 
 

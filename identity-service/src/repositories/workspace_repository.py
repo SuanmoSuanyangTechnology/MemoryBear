@@ -64,6 +64,71 @@ def add_member_to_workspace(
     return member
 
 
+def get_user_workspace_memberships(
+    db: Session, user_id: uuid.UUID
+) -> list[tuple[Workspace, WorkspaceMember]]:
+    """用户的全部有效空间成员关系（空间 + 角色），供用户详情的「空间权限」用。"""
+
+    stmt = (
+        select(Workspace, WorkspaceMember)
+        .join(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
+        .where(
+            WorkspaceMember.user_id == user_id,
+            WorkspaceMember.is_active.is_(True),
+            Workspace.is_active.is_(True),
+        )
+        .order_by(Workspace.updated_at.desc())
+    )
+    return list(db.execute(stmt).all())
+
+
+def get_active_membership(
+    db: Session, user_id: uuid.UUID, workspace_id: uuid.UUID
+) -> WorkspaceMember | None:
+    """指定用户在指定空间下的有效成员关系；没有返回 None。"""
+
+    return (
+        db.execute(
+            select(WorkspaceMember).where(
+                WorkspaceMember.user_id == user_id,
+                WorkspaceMember.workspace_id == workspace_id,
+                WorkspaceMember.is_active.is_(True),
+            )
+        )
+        .scalars()
+        .first()
+    )
+
+
+def get_memberships_for_users(
+    db: Session, user_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, list[dict[str, str]]]:
+    """批量取多个用户的空间成员关系，供用户列表展示「角色 / 空间权限」。"""
+
+    if not user_ids:
+        return {}
+    stmt = (
+        select(
+            WorkspaceMember.user_id,
+            Workspace.id,
+            Workspace.name,
+            WorkspaceMember.role,
+        )
+        .join(Workspace, Workspace.id == WorkspaceMember.workspace_id)
+        .where(
+            WorkspaceMember.user_id.in_(user_ids),
+            WorkspaceMember.is_active.is_(True),
+            Workspace.is_active.is_(True),
+        )
+    )
+    grouped: dict[uuid.UUID, list[dict[str, str]]] = {}
+    for user_id, workspace_id, name, role in db.execute(stmt).all():
+        grouped.setdefault(user_id, []).append(
+            {"workspace_id": str(workspace_id), "name": name, "role": role}
+        )
+    return grouped
+
+
 def get_invite_by_token_hash(db: Session, token_hash: str) -> WorkspaceInvite | None:
     return (
         db.execute(
