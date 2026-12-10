@@ -651,35 +651,47 @@ def update_workspace_member_roles(
         ) from exc
 
 
-def delete_workspace_member(
-    db: Session, workspace_id: uuid.UUID, member_id: uuid.UUID, user: User
-) -> None:
-    logger.info(
-        "用户 %s 请求删除工作空间 %s 的成员 %s", user.username, workspace_id, member_id
-    )
-    _require_admin(db, workspace_id, user)
-    pair = workspace_repository.get_member_by_id(db, member_id)
+def delete_workspace_member(db: Session, member_id: uuid.UUID, user: User) -> None:
+    """移除空间成员。
+
+    workspace 取自目标成员行，与调用者当前停在哪个空间无关：用户详情里的「移除」
+    针对的是该用户被移除的那个空间。授权仍按目标空间判：租户超管可跨空间移除，
+    空间 manager 只能移除自己空间里的成员。
+
+    幂等：成员行已停用（重复点击、已移出）或账号已停用时直接返回成功。
+    """
+
+    logger.info("用户 %s 请求移除空间成员 %s", user.username, member_id)
+    pair = workspace_repository.get_member_row_by_id(db, member_id)
     if pair is None:
         raise BusinessException(
-            f"工作空间成员 {member_id} 不存在", code=BizCode.WORKSPACE_NOT_FOUND
+            f"工作空间成员 {member_id} 不存在", code=BizCode.NOT_FOUND
         )
     workspace_member, deleted_user = pair
-    if workspace_member.workspace_id != workspace_id:
+    if deleted_user.tenant_id != user.tenant_id:
+        # 跨租户按不存在处理，不泄露成员存在性
         raise BusinessException(
-            f"工作空间成员 {member_id} 不存在于工作空间 {workspace_id}",
-            code=BizCode.WORKSPACE_NOT_FOUND,
+            f"工作空间成员 {member_id} 不存在", code=BizCode.NOT_FOUND
         )
+
+    workspace_id = workspace_member.workspace_id
+    _require_admin(db, workspace_id, user)
+
+    if not workspace_member.is_active:
+        logger.info(
+            "空间成员 %s 已是停用状态，移除按幂等处理: 用户 %s",
+            member_id,
+            user.username,
+        )
+        return
 
     try:
         workspace_member.is_active = False
         deleted_user.current_workspace_id = None
 
-        if not deleted_user.is_superuser:
-            remaining = workspace_repository.count_user_active_memberships_excluding(
-                db, deleted_user.id, workspace_id
-            )
-            if remaining == 0:
-                deleted_user.is_active = False
+        # 不因「没有空间了」连带停用账号：无空间是产品支持的正常状态（登录后落到
+        # 租户首页、用户列表按「未分配空间」筛选、详情展示「暂未分配空间」）。
+        # 停用是管理员对账号的显式处置，交给停用接口，不在这里隐式发生。
 
         db.commit()
         logger.info(

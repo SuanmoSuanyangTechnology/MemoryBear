@@ -33,6 +33,25 @@ def get_user_by_id(db: Session, user_id: uuid.UUID | str) -> User | None:
     return user
 
 
+def get_user_by_id_including_inactive(
+    db: Session, user_id: uuid.UUID | str
+) -> User | None:
+    """User lookup that keeps disabled accounts visible (management detail view).
+
+    用户详情里同时承载「启用/禁用」按钮，若详情按 is_active 过滤，账号一停用就
+    再也查不到、也点不到启用。租户仍要求有效：租户被停用时按不存在处理，避免
+    跨租户泄露。
+    """
+
+    user = db.execute(select(User).where(User.id == user_id)).scalars().first()
+    if user is None:
+        return None
+    tenant = db.get(Tenants, user.tenant_id)
+    if tenant is not None and not tenant.is_active:
+        return None
+    return user
+
+
 def get_tenant_by_id(db: Session, tenant_id: uuid.UUID) -> Tenants | None:
     return db.get(Tenants, tenant_id)
 
@@ -218,7 +237,13 @@ def get_tenant_users_page(
         count_stmt = count_stmt.where(~member_exists.exists())
 
     total = db.execute(count_stmt).scalar_one()
-    stmt = stmt.order_by(User.created_at.asc()).offset((page - 1) * size).limit(size)
+    # 最新在前：用户管理页刚建完账号要能立刻在第一页看到。id 作次级键，
+    # 同一秒创建的多行翻页顺序保持稳定。
+    stmt = (
+        stmt.order_by(User.created_at.desc(), User.id)
+        .offset((page - 1) * size)
+        .limit(size)
+    )
     return list(db.execute(stmt).scalars().all()), total
 
 

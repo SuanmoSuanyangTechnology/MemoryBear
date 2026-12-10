@@ -1146,39 +1146,40 @@ def switch_workspace(
 
 async def delete_workspace_member(
         db: Session,
-        workspace_id: uuid.UUID,
         member_id: uuid.UUID,
         user: User,
 ):
-    """删除工作空间成员"""
-    business_logger.debug(f"用户 {user.username} 请求删除工作空间 {workspace_id} 的成员 {member_id}")
-    _check_workspace_admin_permission(db, workspace_id, user)
-    workspace_member = workspace_repository.get_member_by_id(db=db, member_id=member_id)
-    if not workspace_member:
-        raise BusinessException(f"工作空间成员 {member_id} 不存在", BizCode.WORKSPACE_NOT_FOUND)
+    """移除空间成员。
 
-    if workspace_member.workspace_id != workspace_id:
-        raise BusinessException(f"工作空间成员 {member_id} 不存在于工作空间 {workspace_id}",
-                                BizCode.WORKSPACE_NOT_FOUND)
+    workspace 取自目标成员行，与调用者当前停在哪个空间无关：用户详情里的「移除」
+    针对的是该用户被移除的那个空间。授权在服务层按目标空间判定。
+
+    幂等：成员行已停用（重复点击、已移出）直接返回成功。
+    """
+    business_logger.debug(f"用户 {user.username} 请求移除空间成员 {member_id}")
+    workspace_member = workspace_repository.get_member_row_by_id(db=db, member_id=member_id)
+    if not workspace_member:
+        raise BusinessException(f"工作空间成员 {member_id} 不存在", BizCode.NOT_FOUND)
+
+    deleted_user = workspace_member.user
+    if deleted_user is None or deleted_user.tenant_id != user.tenant_id:
+        # 跨租户按不存在处理，不泄露成员存在性
+        raise BusinessException(f"工作空间成员 {member_id} 不存在", BizCode.NOT_FOUND)
+
+    workspace_id = workspace_member.workspace_id
+    _check_workspace_admin_permission(db, workspace_id, user)
+
+    if not workspace_member.is_active:
+        business_logger.info(f"空间成员 {member_id} 已是停用状态，移除按幂等处理: 用户 {user.username}")
+        return
 
     try:
-        deleted_user = workspace_member.user
         workspace_member.is_active = False
         deleted_user.current_workspace_id = None
 
-        # 若被删除成员不是超级管理员且没有其他可用工作空间，则禁用该用户
-        if not deleted_user.is_superuser:
-            remaining = (
-                db.query(WorkspaceMember)
-                .filter(
-                    WorkspaceMember.user_id == deleted_user.id,
-                    WorkspaceMember.workspace_id != workspace_id,
-                    WorkspaceMember.is_active.is_(True),
-                )
-                .count()
-            )
-            if remaining == 0:
-                deleted_user.is_active = False
+        # 不因「没有空间了」连带停用账号：无空间是产品支持的正常状态（登录后落到
+        # 租户首页、用户列表按「未分配空间」筛选、详情展示「暂未分配空间」）。
+        # 停用是管理员对账号的显式处置，交给停用接口，不在这里隐式发生。
 
         db.commit()
         business_logger.info(f"用户 {user.username} 成功删除工作空间 {workspace_id} 的成员 {member_id}")
