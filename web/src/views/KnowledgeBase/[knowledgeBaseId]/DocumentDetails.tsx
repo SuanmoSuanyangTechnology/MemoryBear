@@ -5,8 +5,7 @@ import { Button, Spin, message, Switch, App, Divider, Flex } from 'antd';
 import copy from 'copy-to-clipboard'
 
 import { useBreadcrumbManager, type BreadcrumbPath } from '@/hooks/useBreadcrumbManager';
-import { getDocumentChunkList, downloadFile, updateDocument } from '@/api/knowledgeBase';
-import { createDocumentChunkV1, updateDocumentChunkV1 } from '@/api/knowledgeBaseV1';
+import { getDocumentChunkList, downloadFile, updateDocument, updateDocumentChunk, createDocumentChunk } from '@/api/knowledgeBase';
 import { getDocumentDetailV1 } from '@/api/knowledgeBaseDocument'
 import type { RecallTestData } from '@/views/KnowledgeBase/types';
 import type { V1DocumentsItem } from '@/views/KnowledgeBase/typesDocumentV1';
@@ -291,7 +290,7 @@ const DocumentDetails: FC = () => {
     try {
       if (chunkId) {
         // Edit mode: Update existing chunk
-        const response = await updateDocumentChunkV1(knowledgeBaseId || '', documentId, chunkId, { content });
+        const response = await updateDocumentChunk(knowledgeBaseId || '', documentId, chunkId, { content });
 
         // Handle both regular chunks and child chunks
         setChunkList(prev => prev.map(item => {
@@ -332,7 +331,7 @@ const DocumentDetails: FC = () => {
         return true;
       } else {
         // Insert mode: Create new chunk
-        await createDocumentChunkV1(knowledgeBaseId || '', documentId, {
+        await createDocumentChunk(knowledgeBaseId || '', documentId, {
           content,
           chunk_type: parentChunkId ? 'child' : isParentChildMode ? 'parent' : undefined,
           parent_id: parentChunkId

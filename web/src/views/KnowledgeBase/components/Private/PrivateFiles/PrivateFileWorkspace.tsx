@@ -15,6 +15,7 @@ import type { MenuProps, UploadProps } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import type { UploadRef } from 'antd/es/upload/Upload';
 import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router-dom';
 import clsx from 'clsx';
 
 import {
@@ -39,7 +40,6 @@ import RelatedWikiDrawer, { type RelatedWikiDrawerRef } from './RelatedWikiDrawe
 import CreateFolderModal from '../../CreateFolderModal';
 import UploadFileModalV1, { type UploadFileModalV1Ref } from '../../UploadFileModalV1';
 import type { V1DocumentListQuery, V1DocumentsItem } from '../../../typesDocumentV1'
-import DocumentDetailDrawer, { type DocumentDetailDrawerRef } from './DocumentDetailDrawer';
 
 export interface PrivateFileWorkspaceRef {
   refreshTable: () => void;
@@ -78,8 +78,10 @@ interface PrivateFileWorkspaceProps {
 const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWorkspaceProps>(({
   knowledgeBase,
   knowledgeBaseId,
+  parentId,
   folder,
   folderPath,
+  knowledgeBaseFolderPath,
   query,
   setQuery,
   directoryCollapsed,
@@ -90,8 +92,8 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
 }, ref) => {
   const { t } = useTranslation();
   const { modal, message: messageApi } = App.useApp();
+  const navigate = useNavigate();
   const tableRef = useRef<TableRef>(null);
-  const documentDetailDrawerRef = useRef<DocumentDetailDrawerRef>(null);
   const relatedWikiDrawerRef = useRef<RelatedWikiDrawerRef>(null);
   const createFolderModalRef = useRef<CreateFolderModalRef>(null);
   const uploadFileModalRef = useRef<UploadFileModalV1Ref>(null);
@@ -254,7 +256,18 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
             />
             <span
               className="rb:min-w-0 rb:cursor-pointer rb:truncate rb:font-medium rb:text-gray-900 rb:hover:underline"
-              onClick={() => documentDetailDrawerRef.current?.handleOpen(record, folderPath)}
+              onClick={() => record.id && navigate(`/knowledge-base/${knowledgeBaseId}/DocumentDetails`, {
+                state: {
+                  documentId: record.id,
+                  parentId: parentId || knowledgeBaseId,
+                  breadcrumbPath: {
+                    knowledgeBaseFolderPath,
+                    knowledgeBase: { id: knowledgeBase.id, name: knowledgeBase.name, type: 'knowledgeBase' },
+                    documentFolderPath: folderPath,
+                    document: { id: record.id, name: record.file_name || '', type: 'record' },
+                  },
+                },
+              })}
             >
               {stripFileNameExtension(record.file_name || text, record.file_ext)}
             </span>
@@ -429,11 +442,6 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
           />
         </div>
       </Flex>
-      <DocumentDetailDrawer
-        ref={documentDetailDrawerRef}
-        knowledgeBaseId={knowledgeBaseId}
-        onStatusChange={refreshTable}
-      />
       <RelatedWikiDrawer
         ref={relatedWikiDrawerRef}
         knowledgeBaseId={knowledgeBaseId}
