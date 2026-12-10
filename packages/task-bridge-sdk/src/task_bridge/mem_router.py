@@ -51,6 +51,8 @@ class TaskName(StrEnum):
     EMOTION_SUGGESTIONS_GENERATE = "memory_jobs.emotion.suggestions_generate"
     FORGETTING_TRIGGER = "memory_jobs.forgetting.trigger"
     WORKING_MEMORY_DETAIL_GENERATE = "memory_jobs.working_memory.detail_generate"
+    SCENE_SUMMARY_GENERATE = "memory_jobs.scene_summary.generate"
+    SCENE_SUMMARY_SCAN_IDLE = "memory_jobs.scene_summary.scan_idle"
     SCENE_COMMUNITY_INCREMENTAL = "memory_jobs.scene_community.incremental"
     SCENE_COMMUNITY_SCAN_PENDING = "memory_jobs.scene_community.scan_pending"
     #: Dispatch one admitted unit (producer trigger or completion advance).
@@ -200,6 +202,7 @@ _PROJECTION_TASKS = frozenset(
 _SWEEP_TASKS = frozenset(
     {
         TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
+        TaskName.SCENE_SUMMARY_SCAN_IDLE.value,
         TaskName.GDS_TOPOLOGY_SCAN.value,
         TaskName.IMPLICIT_EMOTIONS_SCAN.value,
         TaskName.FLUSH_CONVERSATION.value,

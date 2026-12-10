@@ -1146,39 +1146,51 @@ def switch_workspace(
 
 async def delete_workspace_member(
         db: Session,
-        workspace_id: uuid.UUID,
         member_id: uuid.UUID,
         user: User,
 ):
-    """删除工作空间成员"""
-    business_logger.debug(f"用户 {user.username} 请求删除工作空间 {workspace_id} 的成员 {member_id}")
-    _check_workspace_admin_permission(db, workspace_id, user)
-    workspace_member = workspace_repository.get_member_by_id(db=db, member_id=member_id)
-    if not workspace_member:
-        raise BusinessException(f"工作空间成员 {member_id} 不存在", BizCode.WORKSPACE_NOT_FOUND)
+    """移除空间成员。
 
-    if workspace_member.workspace_id != workspace_id:
-        raise BusinessException(f"工作空间成员 {member_id} 不存在于工作空间 {workspace_id}",
-                                BizCode.WORKSPACE_NOT_FOUND)
+    workspace 取自目标成员行，与调用者当前停在哪个空间无关：用户详情里的「移除」
+    针对的是该用户被移除的那个空间。授权在服务层按目标空间判定。
+
+    幂等：成员行已停用（重复点击、已移出）直接返回成功。
+    """
+    business_logger.debug(f"用户 {user.username} 请求移除空间成员 {member_id}")
+    workspace_member = workspace_repository.get_member_row_by_id(db=db, member_id=member_id)
+    if not workspace_member:
+        raise BusinessException(f"工作空间成员 {member_id} 不存在", BizCode.NOT_FOUND)
+
+    deleted_user = workspace_member.user
+    if deleted_user is None or deleted_user.tenant_id != user.tenant_id:
+        # 跨租户按不存在处理，不泄露成员存在性
+        raise BusinessException(f"工作空间成员 {member_id} 不存在", BizCode.NOT_FOUND)
+
+    workspace_id = workspace_member.workspace_id
+    workspace = _check_workspace_admin_permission(db, workspace_id, user)
+    if workspace is not None and workspace.tenant_id != user.tenant_id:
+        # 管理员校验对超管直接放行、不看租户，这里补租户边界：邀请流程只校验邮箱，
+        # 库里可能出现跨租户成员行，超管不能借此跨租户移除。按不存在处理。
+        raise BusinessException(f"工作空间成员 {member_id} 不存在", BizCode.NOT_FOUND)
+
+    if not workspace_member.is_active:
+        business_logger.info(f"空间成员 {member_id} 已是停用状态，移除按幂等处理: 用户 {user.username}")
+        # 幂等重试要能补齐清理：上一次成员关系已提交但踢下线/通知失败时，
+        # 重试只返回成功会让 token 与快照一直停在旧状态。
+        await SessionService.invalidate_all_user_tokens(str(workspace_member.user_id))
+        await notify_user_async(str(workspace_member.user_id))
+        return
 
     try:
-        deleted_user = workspace_member.user
         workspace_member.is_active = False
-        deleted_user.current_workspace_id = None
+        # 只清指向被移除空间的指针：跨空间移除时用户可能仍是别的空间成员，
+        # 无条件清空会把他真正所在空间的上下文一起抹掉。
+        if deleted_user.current_workspace_id == workspace_id:
+            deleted_user.current_workspace_id = None
 
-        # 若被删除成员不是超级管理员且没有其他可用工作空间，则禁用该用户
-        if not deleted_user.is_superuser:
-            remaining = (
-                db.query(WorkspaceMember)
-                .filter(
-                    WorkspaceMember.user_id == deleted_user.id,
-                    WorkspaceMember.workspace_id != workspace_id,
-                    WorkspaceMember.is_active.is_(True),
-                )
-                .count()
-            )
-            if remaining == 0:
-                deleted_user.is_active = False
+        # 不因「没有空间了」连带停用账号：无空间是产品支持的正常状态（登录后落到
+        # 租户首页、用户列表按「未分配空间」筛选、详情展示「暂未分配空间」）。
+        # 停用是管理员对账号的显式处置，交给停用接口，不在这里隐式发生。
 
         db.commit()
         business_logger.info(f"用户 {user.username} 成功删除工作空间 {workspace_id} 的成员 {member_id}")
@@ -1890,16 +1902,40 @@ def revoke_workspace_invite(
 
 def update_workspace_member_roles(
         db: Session,
-        workspace_id: uuid.UUID,
         updates: List[WorkspaceMemberUpdate],
         user: User,
 ) -> List[WorkspaceMember]:
-    """更新工作空间成员角色"""
+    """修改空间成员角色。
+
+    workspace 取自目标成员行，与调用者当前停在哪个空间无关：用户管理页改的是
+    该用户被展示的那个空间的角色。授权按目标空间判定。
+    """
+    if not updates:
+        return []
+
+    resolved = []
+    for upd in updates:
+        member = workspace_repository.get_member_row_by_id(db=db, member_id=upd.id)
+        if not member or not member.is_active:
+            raise BusinessException(f"成员 {upd.id} 不存在", BizCode.NOT_FOUND)
+        target_user = member.user
+        if target_user is None or target_user.tenant_id != user.tenant_id:
+            # 跨租户按不存在处理，不泄露成员存在性
+            raise BusinessException(f"成员 {upd.id} 不存在", BizCode.NOT_FOUND)
+        resolved.append((upd, member, target_user))
+
+    workspace_ids = {m.workspace_id for _, m, _ in resolved}
+    if len(workspace_ids) > 1:
+        raise BusinessException("一次只能修改同一个空间的成员", BizCode.BAD_REQUEST)
+    workspace_id = next(iter(workspace_ids))
+
     business_logger.info(
-        f"更新工作空间成员角色: workspace_id={workspace_id}, 操作者: {user.username}, 更新数量: {len(updates)}")
+        f"更新工作空间成员角色: workspace_id={workspace_id}, 操作者={user.username}, 更新数量={len(updates)}")
 
     # 检查管理员权限
-    _check_workspace_admin_permission(db, workspace_id, user)
+    workspace = _check_workspace_admin_permission(db, workspace_id, user)
+    if workspace is not None and workspace.tenant_id != user.tenant_id:
+        raise BusinessException(f"成员 {updates[0].id} 不存在", BizCode.NOT_FOUND)
 
     # 获取所有当前成员
     all_members = workspace_repository.get_members_by_workspace(db=db, workspace_id=workspace_id)

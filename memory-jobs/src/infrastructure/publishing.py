@@ -133,7 +133,11 @@ class CeleryUnitPublisher(UnitPublisher):
         )
 
     def publish_scene_community(
-        self, *, end_user_id: str, trigger: str, priority: Priority,
+        self,
+        *,
+        end_user_id: str,
+        trigger: str,
+        priority: Priority,
     ) -> str:
         task = self._sender().send_task(
             TaskName.SCENE_COMMUNITY_INCREMENTAL.value,
@@ -141,4 +145,15 @@ class CeleryUnitPublisher(UnitPublisher):
             priority=_TRANSPORT_PRIORITY[priority],
             retry=True,
         )
+        return str(task.id)
+
+    def publish_scene_summary(self, *, payload: dict[str, object], priority: Priority) -> str:
+        task = self._sender().send_task(
+            TaskName.SCENE_SUMMARY_GENERATE.value,
+            kwargs=payload,
+            priority=_TRANSPORT_PRIORITY[priority],
+            retry=True,
+        )
+        if not getattr(task, "id", None):
+            raise RuntimeError("the broker returned no task id for scene summary")
         return str(task.id)
