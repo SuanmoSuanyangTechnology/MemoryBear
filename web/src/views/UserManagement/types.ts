@@ -59,21 +59,17 @@ export interface UserWorkspace {
 }
 
 /**
- * User form data type
+ * Create user request body (POST /users/superuser)
+ * One endpoint serves three roles, decided by `role`:
+ * - tenant_admin (default): create tenant admin, `is_superuser=true`, no workspace_id
+ * - manager / member: create account + write the space member relation, workspace_id required
  */
-export interface CreateModalData {
+export interface CreateUserParams {
+  username: string;
   email: string;
-  username: string;
   password: string;
-}
-
-/**
- * User form data type (duplicate definition)
- */
-export interface CreateModalData {
-  username: string;
-  displayName: string;
-  initialPassword?: string;
+  role?: 'tenant_admin' | 'manager' | 'member' | null;
+  workspace_id?: string | null;
 }
 /**
  * Component exposed methods interface
@@ -124,7 +120,7 @@ export interface CreateUserFormData {
   username: string;
   email: string;
   password: string;
-  role: 'tenant' | 'manager' | 'member';
+  role: 'tenant_admin' | 'manager' | 'member';
   workspace_id?: string;
 }
 

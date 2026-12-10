@@ -1,11 +1,5 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-03 14:00:23 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-04-14 18:36:01
- */
 import { request } from '@/utils/request'
-import type { CreateModalData, ChangeEmailModalForm } from '@/views/UserManagement/types'
+import type { CreateUserParams, ChangeEmailModalForm } from '@/views/UserManagement/types'
 import { cookieUtils } from '@/utils/request'
 
 // User info
@@ -52,8 +46,8 @@ export const deleteUser = (user_id: string) => {
 export const enableUser = (user_id: string) => {
   return request.post(`/users/${user_id}/activate`)
 }
-// Create user
-export const addUser = (data: CreateModalData) => {
+// Create user (tenant admin / space admin / space member)
+export const addUser = (data: CreateUserParams) => {
   return request.post('/users/superuser', data)
 }
 // Logout

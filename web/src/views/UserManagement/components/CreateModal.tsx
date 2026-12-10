@@ -11,11 +11,10 @@ import { forwardRef, useImperativeHandle, useState } from 'react';
 import { Button, Flex, Form, Input, Select, App } from 'antd';
 import { useTranslation } from 'react-i18next';
 
-import type { CreateModalRef, CreateUserFormData, CreateModalData } from '../types';
+import type { CreateModalRef, CreateUserFormData } from '../types';
 import RbDrawer from '@/components/RbDrawer';
 import WorkspaceSelect from '@/components/WorkspaceSelect';
 import { addUser } from '@/api/user';
-import { addWorkspaceMember } from '@/api/member';
 
 interface CreateModalProps {
   refreshTable: () => void;
@@ -50,17 +49,8 @@ const CreateModal = forwardRef<CreateModalRef, CreateModalProps>(({ refreshTable
       .then(() => {
         const values = form.getFieldsValue();
         setLoading(true);
-        // Tenant admin is created via superuser API; other roles create an
-        // account and immediately join the selected space.
-        const request =
-          values.role === 'tenant'
-            ? addUser({ email: values.email, username: values.username, password: values.password } as CreateModalData)
-            : addWorkspaceMember(values.workspace_id as string, {
-                user: { email: values.email, username: values.username, password: values.password },
-                role: values.role,
-              });
 
-        request
+        addUser(values)
           .then(() => {
             setLoading(false);
             refreshTable();
@@ -81,7 +71,7 @@ const CreateModal = forwardRef<CreateModalRef, CreateModalProps>(({ refreshTable
     handleClose,
   }));
 
-  const isTenant = role === 'tenant';
+  const isTenant = role === 'tenant_admin';
 
   const footer = (
     <Flex gap={8} justify="flex-end">
@@ -128,7 +118,7 @@ const CreateModal = forwardRef<CreateModalRef, CreateModalProps>(({ refreshTable
         <Form.Item name="role" label={t('user.role')} rules={[{ required: true, message: t('common.select') }]}>
           <Select
             options={[
-              { value: 'tenant', label: t('user.tenantAdmin') },
+              { value: 'tenant_admin', label: t('user.tenantAdmin') },
               { value: 'manager', label: t('user.spaceAdmin') },
               { value: 'member', label: t('user.spaceMember') },
             ]}
