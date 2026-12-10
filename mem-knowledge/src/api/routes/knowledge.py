@@ -35,6 +35,7 @@ from ...services import file as file_service
 from ...services import graph as graph_service
 from ...services import knowledge as knowledge_service
 from ...services import knowledge_copy as knowledge_copy_service
+from ...services.document_upload_policy import DOCUMENT_UPLOAD_EXTENSIONS
 from ...services.knowledge_commands import (
     dispatch_graph_transition,
     dispatch_reparse_snapshots,
@@ -379,6 +380,7 @@ async def get_knowledge_chunk_policy(
         KnowledgeChunkPolicy(
             parent_child_mode=parent_child_mode,
             max_file_size=runtime.settings.max_file_size,
+            allowed_extensions=[] if knowledge.is_folder else list(DOCUMENT_UPLOAD_EXTENSIONS),
         ),
         "Successfully obtained knowledge base chunk policy",
     )

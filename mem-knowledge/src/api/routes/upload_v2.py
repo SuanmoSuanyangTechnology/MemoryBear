@@ -1,6 +1,5 @@
 """Versioned upload entrypoints. The original upload routes still accept duplicates."""
 
-from os.path import splitext
 from typing import Annotated
 from uuid import UUID
 
@@ -19,6 +18,7 @@ from fastapi.responses import RedirectResponse
 from ...application.runtime import ProcessRuntime
 from ...errors import KnowledgeError
 from ...services import file as file_service
+from ...services.document_upload_policy import validate_document_upload_extension
 from ...services.knowledge_file_storage import KnowledgeFileStorage
 from ...services.qa_import import dispatch_qa_import, prepare_qa_import_resources
 from ...services.upload_deduplication import discard_unpublished_qa_upload, save_new_upload
@@ -81,11 +81,12 @@ async def upload_document(
     await check_workspace_capacity(request, runtime, principal)
     content = await read_upload(file, runtime)
     filename = file.filename or ""
+    extension = validate_document_upload_extension(filename)
     storage = KnowledgeFileStorage(runtime.storage)
     async with runtime.database.async_session() as db:
         plan = await file_service.upload_content(
             db, storage, kb_id=kb_id, parent_id=parent_id, file_name=filename,
-            file_ext=splitext(filename)[1].lower(), content=content,
+            file_ext=extension, content=content,
             content_type=file.content_type, principal=principal, inherit_parser_config=True,
             record_fingerprint=True,
         )
