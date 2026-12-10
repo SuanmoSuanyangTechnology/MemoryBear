@@ -121,7 +121,7 @@ const RetrievalEngine: React.FC = () => {
     })
       .then(() => {
         messageApi.success(t('common.saveSuccess'))
-        setConfigData({ ...configData, ...(values || {}) })
+        getConfigData()
       })
       .finally(() => {
         setLoading(false)
