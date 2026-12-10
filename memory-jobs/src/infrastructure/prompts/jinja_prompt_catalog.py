@@ -129,3 +129,18 @@ class JinjaPromptCatalog(PromptCatalog):
         return render_prompt(
             "conversation_summary_user", language=language, conversation=conversation
         )
+
+    def scene_boundary_decision(
+        self,
+        history: list[str],
+        current: str,
+        previous_output: str | None = None,
+        validation_error: str | None = None,
+    ) -> str:
+        return render_prompt(
+            "scene_boundary_decision_v1",
+            history=history,
+            current=current,
+            previous_output=previous_output,
+            validation_error=validation_error,
+        )

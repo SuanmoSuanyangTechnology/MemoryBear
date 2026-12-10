@@ -121,6 +121,7 @@ uv run python -m src.healthcheck
 | 队列 | 用途 | 建议池 |
 |------|------|--------|
 | `memory_jobs_tasks` | 默认工作队列（生成 / 工作空间派发 / 周期扫描 / GDS 计算 / 场景社区增量计算） | threads |
+| `memory_jobs_fast_tasks` | 快速写入：1 条 user message → 1 个 Dialogue 节点（memory-profile 投递） | threads |
 | `memory_admission_tasks` | 调度准入：唤醒单元、发布工作单元、收尾 attempt | threads（高并发） |
 | `memory_projection_tasks` | storage-outbox 投影 / 清理 | threads（小并发） |
 | `memory_sweep_tasks` | 周期扫描与派发（兜底写入、GDS scan、场景社区 scan） | threads（小并发） |
@@ -142,7 +143,7 @@ memory-profile 用同一份表投递，改一边不改另一边会在测试里�
 | 队列 | 用途 | 建议池 |
 |------|------|--------|
 | `memory_tasks` | 常规记忆读写（IO 密集） | threads |
-| `memory_fast_tasks` | 快速写入，独立避免阻塞 | threads |
+| `memory_fast_tasks` | API 旧版快速写入队列（仅镜像保留；本服务的快速写入已迁到 `memory_jobs_fast_tasks`） | threads |
 | `memory_heavy_tasks` | 生成类（LLM 等待）/ 重任务 | threads（等待）或 prefork（CPU 密集） |
 | `memory_projection` | outbox 投影 | threads |
 | `document_tasks` | 文档解析 | prefork |
@@ -161,6 +162,15 @@ memory-profile 用同一份表投递，改一边不改另一边会在测试里�
 uv run celery -A src.entry:celery_app worker \
   --loglevel=INFO --pool=threads --concurrency=4 \
   --queues=memory_sweep_tasks --hostname=memory-sweep@%h
+```
+
+快速写入需要部署消费 `memory_jobs_fast_tasks` 的 worker；它和 `memory_jobs_tasks`
+分开部署，避免单条消息的 I/O 单元排在图谱抽取/LLM 任务后面：
+
+```bash
+uv run celery -A src.entry:celery_app worker \
+  --loglevel=INFO --pool=threads --concurrency=100 \
+  --queues=memory_jobs_fast_tasks --hostname=memory-fast@%h
 ```
 
 ## 任务优先级

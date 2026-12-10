@@ -245,6 +245,56 @@ class JobsSettings(BaseSettings):
         ),
     )
 
+    # ------------------------------------------------------------- fast write
+    #: BERT rerank endpoint shared by the fast-write emotion branch (same alias
+    #: as the API's ``BERT_URL``). Empty disables the branch: a missing service
+    #: must never be faked as ``neutral``.
+    bert_url: str = Field("", validation_alias="BERT_URL")
+    fast_write_emotion_api_key: str = Field(
+        "", validation_alias="FAST_WRITE_EMOTION_API_KEY"
+    )
+    fast_write_emotion_model: str = Field(
+        "", validation_alias="FAST_WRITE_EMOTION_MODEL"
+    )
+    fast_write_emotion_timeout_seconds: float = Field(
+        5.0, gt=0, validation_alias="FAST_WRITE_EMOTION_HTTP_TIMEOUT_SECONDS"
+    )
+    #: API parity: the whole emotion branch's wall-clock budget
+    #: (``FAST_WRITE_EMOTION_TOTAL_TIMEOUT_SECONDS``, 3 s by default). This is
+    #: tighter than the HTTP client timeout, so a slow BERT degrades the same way
+    #: it does in the API instead of holding the fast-write unit for the full
+    #: request timeout.
+    fast_write_emotion_total_timeout_seconds: float = Field(
+        3.0, gt=0, validation_alias="FAST_WRITE_EMOTION_TOTAL_TIMEOUT_SECONDS"
+    )
+    #: Scene-continuity rerank endpoint; the fast task asks it whether the new
+    #: message starts a new scene. Empty means the branch degrades to the
+    #: synchronous rules (``BERT_FAILED_CONTINUE``), exactly like the API.
+    scene_continuity_url: str = Field("", validation_alias="SCENE_CONTINUITY_URL")
+    scene_continuity_api_key: str = Field(
+        "", validation_alias="SCENE_CONTINUITY_API_KEY"
+    )
+    scene_continuity_model: str = Field(
+        "topic-shift-detector", validation_alias="SCENE_CONTINUITY_MODEL"
+    )
+    scene_continuity_timeout_seconds: float = Field(
+        2.0, gt=0, validation_alias="SCENE_CONTINUITY_TIMEOUT_SECONDS"
+    )
+    #: Whole scene branch's wall clock: BERT and the LLM fallback share it, so a
+    #: slow scene decision can never stall the fast-write unit.
+    fast_write_scene_total_timeout_seconds: float = Field(
+        5.0, gt=0, validation_alias="FAST_WRITE_SCENE_TOTAL_TIMEOUT_SECONDS"
+    )
+    #: Semantic fallback for a failed scene-continuity call. Bounds one call; the
+    #: total above bounds the fallback as a whole.
+    fast_write_scene_llm_timeout_seconds: float = Field(
+        3.0, gt=0, validation_alias="FAST_WRITE_SCENE_LLM_TIMEOUT_SECONDS"
+    )
+    #: Attempts after the first, shared by call failures and rejected answers.
+    fast_write_scene_llm_max_retries: int = Field(
+        10, ge=0, validation_alias="FAST_WRITE_SCENE_LLM_MAX_RETRIES"
+    )
+
     # ------------------------------------------------------------ model service
     #: 生成类任务走模型服务 invoke 接缝；凭据、渠道选路与 failover 都在模型服务侧。
     #: 变量名与 memory-profile 完全一致，两个服务可共用同一份环境变量。
