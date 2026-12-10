@@ -17,6 +17,7 @@ from ..context import (
     ParseResult,
     is_embedded_image_vision_enabled,
 )
+from ..preprocessor import safe_log_target
 from .base import DocumentParser
 from .image_storage import StoredMinerUImageAsset, cleanup_mineru_v3_images, store_mineru_v3_image
 from .mineru_v3_client import MinerUV3Client, MinerUV3Image
@@ -92,7 +93,11 @@ class MinerUV3Parser(DocumentParser):
             if source not in assets:
                 image = images.get(Path(source).name)
                 if image is None:
-                    LOGGER.warning("MinerU 未返回 Markdown 引用的图片")
+                    LOGGER.warning(
+                        "MinerU 未返回 Markdown 引用的图片 document_id=%s source_type=%s",
+                        ctx.kwargs.get("document_id"),
+                        safe_log_target(source),
+                    )
                     assets[source] = None
                 else:
                     assets[source] = self._store_image_asset(ctx, source, image)
@@ -143,9 +148,13 @@ class MinerUV3Parser(DocumentParser):
         image_prefixes = ("images/", "./images/")
         for tag in table.select("td img[src], th img[src]"):
             source = str(tag["src"])
-            if source.startswith(image_prefixes) and (asset := save_image(source)) is not None:
+            if not source.startswith(image_prefixes):
+                continue
+            if (asset := save_image(source)) is not None:
                 tag["src"] = asset.download_url
-                changed = True
+            else:
+                tag.replace_with(str(tag.get("alt") or ""))
+            changed = True
 
         # HTML 表格内的 Markdown 图片需要转换为 img 标签才能在单元格中显示。
         for node in table.find_all(string=IMAGE_PATTERN):
@@ -161,10 +170,13 @@ class MinerUV3Parser(DocumentParser):
                 alt, source = match.groups()
                 if not source.startswith(image_prefixes):
                     continue
+                parts.append(text[end : match.start()])
                 asset = save_image(source)
-                img_src = asset.download_url if asset is not None else source
-                tag = table.new_tag("img", attrs={"src": img_src, "alt": alt})
-                parts.extend([text[end : match.start()], tag])
+                if asset is not None:
+                    tag = table.new_tag("img", attrs={"src": asset.download_url, "alt": alt})
+                    parts.append(tag)
+                else:
+                    parts.append(alt)
                 end = match.end()
             if end:
                 node.replace_with(*parts, text[end:])

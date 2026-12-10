@@ -1,3 +1,4 @@
+import logging
 import uuid
 from copy import deepcopy
 from dataclasses import dataclass
@@ -1337,21 +1338,29 @@ class BlockMerger(ChunkMerger):
                     chunks.append(cell_html)
                     continue
 
-            chunks.extend(
-                self._hard_split_wrapped(
-                    cell.get_text(" ", strip=True),
-                    token_num,
-                    wrap_cell,
-                    strict=True,
+            cell_text = cell.get_text(" ", strip=True)
+            if cell_text or not images:
+                chunks.extend(
+                    self._hard_split_wrapped(cell_text, token_num, wrap_cell, strict=True)
                 )
-            )
             # 长单元格的文字分段后，图片标签仍需完整保留。
             for image in images:
-                img_html = wrap_cell(str(image), is_html=True)
-                if num_tokens_from_string(img_html) > token_num and header_html:
-                    img_html = wrap_cell(str(image), is_html=True, keep_header=False)
-                if num_tokens_from_string(img_html) <= token_num:
+                img_markup = str(image)
+                img_html = wrap_cell(img_markup, is_html=True)
+                img_tokens = num_tokens_from_string(img_html)
+                if img_tokens > token_num and header_html:
+                    img_html = wrap_cell(img_markup, is_html=True, keep_header=False)
+                    img_tokens = num_tokens_from_string(img_html)
+                if img_tokens <= token_num:
                     chunks.append(img_html)
+                else:
+                    logging.getLogger(__name__).warning(
+                        "表格图片超出分块上限 image_tokens=%s token_limit=%s", img_tokens, token_num
+                    )
+        if header_html and not any(header_html in chunk for chunk in chunks):
+            chunks.insert(0, f"<table>{header_html}</table>")
+        if not chunks:
+            chunks.append(self._build_section_table_html(section, "<tr><td></td></tr>"))
         return chunks
 
     @staticmethod
