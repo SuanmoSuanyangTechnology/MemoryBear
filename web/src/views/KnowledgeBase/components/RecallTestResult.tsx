@@ -389,12 +389,14 @@ const RecallTestResult = ({
   if (loadMore && hasMore !== undefined) {
     return (
       <Flex vertical gap={16} className='rb:h-full'>
-        <Flex align="center" justify="start" gap={8}>
-          <span className='rb:text-lg rb:font-medium'>{t('knowledgeBase.recallResult')}</span>
-          <span className='rb:text-gray-500 rb:text-xs rb:pt-0.5'>
-            (<span className='rb:text-[#155EEF]'>{total || data.length}</span> results)
-          </span>
-        </Flex>
+        {!editable &&
+          <Flex align="center" justify="start" gap={8}>
+            <span className='rb:text-lg rb:font-medium'>{t('knowledgeBase.recallResult')}</span>
+            <span className='rb:text-gray-500 rb:text-xs rb:pt-0.5'>
+              (<span className='rb:text-[#155EEF]'>{total || data.length}</span> results)
+            </span>
+          </Flex>
+        }
         <InfiniteScroll
           dataLength={data.length}
           next={loadMore}
@@ -412,12 +414,14 @@ const RecallTestResult = ({
   // Otherwise use normal rendering
   return (
     <Flex vertical gap={16}>
-      <Flex align="center" justify="start" gap={8}>
-        <span className='rb:text-lg rb:font-medium'>{t('knowledgeBase.recallResult')}</span>
-        <span className='rb:text-gray-500 rb:text-xs rb:pt-0.5'>
-          (<span className='rb:text-[#155EEF]'>{data.length}</span> results)
-        </span>
-      </Flex>
+      {!editable &&
+        <Flex align="center" justify="start" gap={8}>
+          <span className='rb:text-lg rb:font-medium'>{t('knowledgeBase.recallResult')}</span>
+          <span className='rb:text-gray-500 rb:text-xs rb:pt-0.5'>
+            (<span className='rb:text-[#155EEF]'>{data.length}</span> results)
+          </span>
+        </Flex>
+      }
       {renderContent()}
     </Flex>
   );

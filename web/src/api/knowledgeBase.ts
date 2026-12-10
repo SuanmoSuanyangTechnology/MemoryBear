@@ -7,24 +7,11 @@ import type {
   KnowledgeBaseFormData,
   PathQuery,
   KnowledgeBaseDocumentData,
-  KnowledgeBaseShareListResponse,
   RecallTestParams,
   RetrievalPolicy,
 } from "@/views/KnowledgeBase/types";
-export interface WikiRevision {
-  version: number;
-  markdown: string;
-  created_at: string;
-  created_by: string;
-}
+import type { V1DocumentsItem } from '@/views/KnowledgeBase/typesDocumentV1';
 
-export type WikiRevisionSummary = Omit<WikiRevision, 'markdown'>;
-
-
-// 获取文件地址
-export const getFileUrl = (fileId: string) => {
-  return `/files/${fileId}`;
-};
 // 更新知识库
 export const updateKnowledgeBase = async (id: string, data: KnowledgeBaseFormData) => {
   const payload: KnowledgeBaseFormData = {
@@ -42,12 +29,6 @@ export const deleteKnowledgeBase = async (id: string) => {
 export const copyKnowledgeBase = (knowledge_id: string, data: { name?: string; }) => {
     return request.post(`/knowledges/${knowledge_id}/copy`, data)
 }       
-
-// 知识库分享 获取分享空间列表
-export const getShareSpaceList = async (id: string) => {
-    const response = await request.get(`/knowledgeshares/${id}/knowledgeshares`);
-    return response as KnowledgeBaseShareListResponse;
-}
 
 // 获取文件夹列表
 export const getFolderList = async (kb_id: string, id: string, query: FolderFormData) => {
@@ -100,51 +81,20 @@ export const downloadFile = async (fileId: string, fileName?: string, original?:
     throw error;
   }
 };
-// 删除文件 文件夹 id
-export const deleteFile = async (id: string) => {
-  const response = await request.delete(`/files/${id}`);
-  return response as any;
-};
-
-// 自定义文档上传并创建
-export const createDocumentAndUpload = async ( data: any, params: PathQuery) => {
-  const response = await request.post(`/files/customtext`, data, { params } );
-  return response as any;
-};
 // web feishu yuque
 export const createSync = async (knowledge_id: string) => {
   const response = await request.post(`/knowledges/${knowledge_id}/sync`);
   return response as any;
 };
-// check feishu
-export const checkFeishuSync = async (params: any) => {
-  const response = await request.get(`/knowledges/check/feishu/auth`, undefined, { params });
-  return response as any;
-};
-// check yuque
-export const checkYuqueSync = async (params: any) => {
-  const response = await request.get(`/knowledges/check/yuque/auth`, undefined, { params });
-  return response as any;
-};
 // 更新文档
 export const updateDocument = async (id: string, data: KnowledgeBaseDocumentData) => {
   const response = await request.put(`/documents/${id}`, data);
-  return response as KnowledgeBaseDocumentData;
+  return response as V1DocumentsItem;
 };
 // 删除文档
 export const deleteDocument = async (id: string) => {
   const response = await request.delete(`/documents/${id}`);
   return response;
-};
-// 文档解析 / 分块
-export const parseDocument = async (id: string, data: any) => {
-  const response = await request.post(`/documents/${id}/chunks`, data);
-  return response as any;
-};
-// 文档分块预览
-export const previewDocumentChunk = async (kb_id:string,id: string) => { // id document_id
-  const response = await request.get(`/chunks/${kb_id}/${id}/previewchunks`);
-  return response as any;
 };
 //文档分块列表
 export const getDocumentChunkList = async (query: PathQuery) => {
@@ -179,18 +129,9 @@ export const getSpaceList = async () => {
   }
   return response as { items: SpaceItem[] };
 };
-// 更新文档块儿
-export const updateDocumentChunk = async (kb_id:string, document_id:string, doc_id:string, data: any) => {
-  const response = await request.put(`/chunks/${kb_id}/${document_id}/${doc_id}`, data);
-  return response as any;
-};
+// 删除文档块儿
 export const deleteDocumentChunk = async (kb_id: string, document_id: string, doc_id: string) => {
   const response = await request.delete(`/chunks/${kb_id}/${document_id}/${doc_id}?force_refresh=true`);
-  return response as any;
-};
-// 文档块儿创建
-export const createDocumentChunk = async (kb_id:string, document_id:string, data: any) => {
-  const response = await request.post(`/chunks/${kb_id}/${document_id}/chunk`, data);
   return response as any;
 };
 // 获取检索模式类型
@@ -208,11 +149,6 @@ export const getKnowledgeGraph = async (kb_id: string) => {
 export const getKnowledgeGraphEntityTypes = async (query: any) => {
   const response = await request.get(`/knowledges/knowledge_graph_entity_types`,query);
   return response ;
-};
-// 知识库图谱重建
-export const rebuildKnowledgeGraph = async (kb_id: string) => {
-  const response = await request.post(`/knowledges/${kb_id}/knowledge_graph`);
-  return response;
 };
 export const batchDownloadFilesByKb = async (kb_id: string, fileName: string, callback: () => void) => {
   const response = await request.downloadFile(`/knowledges/${kb_id}/batch-download`, fileName, undefined, callback);
@@ -249,10 +185,6 @@ export const deleteMetadataField = (kb_id: string, metadata_id: string) => {
 // 获取单个文档元数据
 export const getDocumentMetadata = (document_id: string) => {
   return request.get(`/documents/${document_id}/metadata`);
-}
-// 批量更新文档元数据
-export const batchUpdateDocumentMetadata = (data: Array<{ document_id: string; metadata: Record<string, any>; }>) => {
-  return request.put(`/documents/metadata/batch`, data);
 }
 // 更新单个文档元数据
 export const updateDocumentMetadata = (document_id: string, data: {metadata: Record<string, any>}) => {

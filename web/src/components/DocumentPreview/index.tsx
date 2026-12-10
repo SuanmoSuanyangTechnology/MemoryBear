@@ -148,7 +148,7 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
 
       {/* Markdown preview */}
       {isMarkdownExt(ext) && !error && !loading && (
-        <div className="rb:w-full rb:flex-1 rb:overflow-auto rb:bg-white rb:p-6 rb:rounded rb:border rb:border-gray-200">
+        <div className="rb:w-full rb:flex-1 rb:overflow-auto rb:bg-white">
           <RbMarkdown content={textContent} />
         </div>
       )}
@@ -169,7 +169,7 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
             </div>
           </Flex>
         ) : (
-          <div className="rb:w-full rb:flex-1 rb:overflow-auto rb:bg-white rb:p-6 rb:rounded rb:border rb:border-gray-200">
+          <div className="rb:w-full rb:flex-1 rb:overflow-auto rb:bg-white">
             <div
               className="rb:prose rb:max-w-none"
               dangerouslySetInnerHTML={{ __html: htmlContent }}
@@ -180,7 +180,7 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
 
       {/* Excel/CSV preview */}
       {isExcelExt(ext) && !error && !loading && (
-        <div className="rb:w-full rb:flex-1 rb:overflow-auto rb:bg-white rb:p-4 rb:rounded rb:border rb:border-gray-200">
+        <div className="rb:w-full rb:flex-1 rb:overflow-auto rb:bg-white">
           {csvTruncated && (
             <div className="rb:mb-3 rb:px-3 rb:py-2 rb:bg-yellow-50 rb:border rb:border-yellow-200 rb:rounded rb:text-sm rb:text-yellow-700">
               {t('knowledgeBase.fileTooLargePreview', { MAX_PREVIEW_ROWS })}

@@ -44,3 +44,15 @@ export const patchKnowledgeBaseV1 = (
 /** Get knowledge base configuration options (new-creation defaults, field definitions, combination restrictions, and space default models) */
 export const getKnowledgeConfigurationOptions = () =>
   request.get<V1ConfigurationOptions>('/knowledges/v1/configuration-options');
+
+/** 文档分块创建（v1）: POST /chunks/v1/{kb_id}/{document_id}/chunk */
+export const createDocumentChunkV1 = async (kb_id: string, document_id: string, data: any) => {
+  const response = await request.post(`/chunks/v1/${kb_id}/${document_id}/chunk`, data);
+  return response as any;
+};
+
+/** 更新文档块（v1）: PUT /chunks/v1/{kb_id}/{document_id}/{doc_id} */
+export const updateDocumentChunkV1 = async (kb_id: string, document_id: string, doc_id: string, data: any) => {
+  const response = await request.put(`/chunks/v1/${kb_id}/${document_id}/${doc_id}`, data);
+  return response as any;
+};
