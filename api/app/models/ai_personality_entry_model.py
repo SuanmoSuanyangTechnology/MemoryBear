@@ -16,12 +16,18 @@ class AIPersonalityEntry(Base):
             name="ck_ai_personality_entries_dimension",
         ),
         CheckConstraint("char_length(word) BETWEEN 1 AND 10", name="ck_ai_personality_entries_word_length"),
+        CheckConstraint("status IN ('active', 'pending')", name="ck_ai_personality_entries_status"),
         UniqueConstraint("end_user_id", "dimension", "word", name="uq_ai_personality_entries_user_dimension_word"),
         Index(
             "ix_ai_personality_entries_active_user_dimension",
             "end_user_id",
             "dimension",
-            postgresql_where=text("is_delete = false"),
+            postgresql_where=text("status = 'active' AND is_delete = false"),
+        ),
+        Index(
+            "ix_ai_personality_entries_pending_user",
+            "end_user_id",
+            postgresql_where=text("status = 'pending'"),
         ),
     )
 
@@ -37,5 +43,7 @@ class AIPersonalityEntry(Base):
     user_preferences = Column(JSONB, nullable=False)
     evidence = Column(JSONB, nullable=False)
     source_batch_id = Column(String(128), nullable=False)
+    status = Column(String(16), nullable=False, default="active", server_default=text("'active'"))
+    generated_at = Column(DateTime, nullable=True)
     updated_at = Column(DateTime, nullable=False, default=utcnow_naive, onupdate=utcnow_naive)
     is_delete = Column(Boolean, nullable=False, default=False, server_default=false())
