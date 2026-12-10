@@ -96,6 +96,7 @@
     {"path_prefix": "/api/tools", "service": "application-service", "base_url": "http://application-service:8080", "aud": "application-service"},
     {"path_prefix": "/api/skills", "service": "application-service", "base_url": "http://application-service:8080", "aud": "application-service"},
     {"path_prefix": "/api/prompt", "service": "application-service", "base_url": "http://application-service:8080", "aud": "application-service"},
+    {"path_prefix": "/api/workbench", "service": "prompt-service", "base_url": "http://prompt-service:8080", "aud": "prompt-service"},
     {"path_prefix": "/api/public/share", "service": "application-service", "base_url": "http://application-service:8080", "aud": "application-service"},
     {"path_prefix": "/api/storage/share", "service": "application-service", "base_url": "http://application-service:8080", "aud": "application-service"},
     {"path_prefix": "/api/notifications", "service": "notification-service", "base_url": "http://notification-service:8080", "aud": "notification-service"},

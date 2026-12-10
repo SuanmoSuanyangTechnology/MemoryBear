@@ -307,10 +307,14 @@ class RequestLoggingMiddleware:
         *,
         service_name: str,
         identity_fields: Sequence[tuple[str, str]] = (),
+        skip_paths: Collection[str] = (),
     ) -> None:
         self.app = app
         self.service_name = service_name
         self.identity_fields = tuple(identity_fields)
+        # Exact request paths that are polled by probes (health/liveness) and
+        # would otherwise add a completion record for every interval.
+        self.skip_paths = frozenset(skip_paths)
         identity_labels = " ".join(f"{label}=%s" for label, _ in self.identity_fields)
         self._log_template = (
             "request_completed service=%s trace_id=%s method=%s route=%s status=%s "
@@ -321,7 +325,7 @@ class RequestLoggingMiddleware:
         )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        if scope["type"] != "http" or scope.get("path") in self.skip_paths:
             await self.app(scope, receive, send)
             return
 
@@ -427,10 +431,12 @@ if _FastAPI is not None:
             *args,
             request_logging_service: str,
             request_logging_identity_fields: Sequence[tuple[str, str]] = (),
+            request_logging_skip_paths: Collection[str] = (),
             **kwargs,
         ) -> None:
             self._request_logging_service = request_logging_service
             self._request_logging_identity_fields = tuple(request_logging_identity_fields)
+            self._request_logging_skip_paths = frozenset(request_logging_skip_paths)
             super().__init__(*args, **kwargs)
 
         def build_middleware_stack(self) -> ASGIApp:
@@ -438,6 +444,7 @@ if _FastAPI is not None:
                 super().build_middleware_stack(),
                 service_name=self._request_logging_service,
                 identity_fields=self._request_logging_identity_fields,
+                skip_paths=self._request_logging_skip_paths,
             )
 
 else:  # pragma: no cover
