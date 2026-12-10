@@ -206,6 +206,8 @@ class PostgresReadConfigPort(ReadConfigPort):
             audio_model_name=slots["audio"][1],
             video_model_id=slots["video"][0],
             video_model_name=slots["video"][1],
+            memory_recall_limit=source["memory_recall_limit"],
+            entity_recall_limit=source["entity_recall_limit"],
         )
 
     async def workspace_storage_type(self, workspace_id: UUID) -> str | None:

@@ -421,6 +421,19 @@ class Settings:
     SCENE_CONTINUITY_TIMEOUT_SECONDS: float = max(
         0.1, float(os.getenv("SCENE_CONTINUITY_TIMEOUT_SECONDS", "2.0"))
     )
+    # BERT + LLM 兜底共用的截止时间；BERT 无独立预算，其上限即 SCENE_CONTINUITY_TIMEOUT_SECONDS，
+    # 该值若接近总时长，BERT 会吃掉共享预算使兜底无时间可跑。
+    FAST_WRITE_SCENE_TOTAL_TIMEOUT_SECONDS: float = max(
+        0.1, float(os.getenv("FAST_WRITE_SCENE_TOTAL_TIMEOUT_SECONDS", "5.0"))
+    )
+    FAST_WRITE_SCENE_LLM_TIMEOUT_SECONDS: float = max(
+        0.1, float(os.getenv("FAST_WRITE_SCENE_LLM_TIMEOUT_SECONDS", "3.0"))
+    )
+    # LLM 兜底首次调用之外允许的重试次数；JSON 校验失败与调用抛异常都计入。
+    # 与 LLM_TIMEOUT_SECONDS 是双重上限，谁先到谁生效（实际调用数 = 本值 + 1）。
+    FAST_WRITE_SCENE_LLM_MAX_RETRIES: int = max(
+        0, int(os.getenv("FAST_WRITE_SCENE_LLM_MAX_RETRIES", "10"))
+    )
     # 反思别名归并分类模型；复用 BERT_URL。
     ALIAS_RECOGNITION_API_KEY: str = os.getenv("ALIAS_RECOGNITION_API_KEY", "")
     ALIAS_RECOGNITION_MODEL: str = os.getenv("ALIAS_RECOGNITION_MODEL", "alias-recognition")

@@ -20,6 +20,7 @@ from src.runtime import JobsRuntime, get_runtime
 
 if TYPE_CHECKING:
     from src.composition.admission import AdmissionWiring
+    from src.composition.fast_write import FastWriteWiring
     from src.composition.interest import InterestWiring
     from src.composition.metadata_migration import MetadataMigrationWiring
     from src.composition.outbox import OutboxWiring
@@ -36,6 +37,7 @@ class Container:
         admission: AdmissionWiring
         outbox: OutboxWiring
         metadata_migration: MetadataMigrationWiring
+        fast_write: FastWriteWiring
 
     def __init__(self, runtime: JobsRuntime) -> None:
         shared = build_shared_dependencies(runtime)

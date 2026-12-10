@@ -121,9 +121,10 @@ uv run python -m src.healthcheck
 | 队列 | 用途 | 建议池 |
 |------|------|--------|
 | `memory_jobs_tasks` | 默认工作队列（生成 / 工作空间派发 / 周期扫描 / GDS 计算 / 场景社区增量计算） | threads |
+| `memory_jobs_fast_tasks` | 快速写入：1 条 user message → 1 个 Dialogue 节点（memory-profile 投递） | threads |
 | `memory_admission_tasks` | 调度准入：唤醒单元、发布工作单元、收尾 attempt | threads（高并发） |
 | `memory_projection_tasks` | storage-outbox 投影 / 清理 | threads（小并发） |
-| `memory_sweep_tasks` | 周期扫描与派发（兜底写入、GDS scan、场景社区 scan） | threads（小并发） |
+| `memory_sweep_tasks` | 周期扫描与派发（兜底写入、GDS scan、场景社区 scan、场景摘要静默扫描） | prefork（并发 2） |
 | `metadata_migration_tasks` | 元数据迁移执行 | threads |
 | `prompt_workbench_tasks` | 企业版 prompt-workbench 执行 | threads（独立池） |
 
@@ -142,7 +143,7 @@ memory-profile 用同一份表投递，改一边不改另一边会在测试里�
 | 队列 | 用途 | 建议池 |
 |------|------|--------|
 | `memory_tasks` | 常规记忆读写（IO 密集） | threads |
-| `memory_fast_tasks` | 快速写入，独立避免阻塞 | threads |
+| `memory_fast_tasks` | API 旧版快速写入队列（仅镜像保留；本服务的快速写入已迁到 `memory_jobs_fast_tasks`） | threads |
 | `memory_heavy_tasks` | 生成类（LLM 等待）/ 重任务 | threads（等待）或 prefork（CPU 密集） |
 | `memory_projection` | outbox 投影 | threads |
 | `document_tasks` | 文档解析 | prefork |
@@ -155,12 +156,24 @@ memory-profile 用同一份表投递，改一边不改另一边会在测试里�
 `JOBS_TASK_DEFAULT_QUEUE` 控制，默认值取自共享契约里的
 `QueueName.MEMORY_JOBS`。
 
-场景社区扫描需要部署消费 `memory_sweep_tasks` 的 worker，例如：
+扫描任务由消费 `memory_sweep_tasks` 的独立 worker 执行，沿用原 API
+`periodic_tasks` 的 prefork 池、并发 2、每个子进程最多执行 50 个任务的配置：
 
 ```bash
 uv run celery -A src.entry:celery_app worker \
-  --loglevel=INFO --pool=threads --concurrency=4 \
+  --loglevel=INFO --pool=prefork --concurrency=2 --max-tasks-per-child=50 \
   --queues=memory_sweep_tasks --hostname=memory-sweep@%h
+```
+
+消费该 sweep 队列的所有 worker 均按此配置启动，保持扫描任务的进程级超时能力。
+
+快速写入需要部署消费 `memory_jobs_fast_tasks` 的 worker；它和 `memory_jobs_tasks`
+分开部署，避免单条消息的 I/O 单元排在图谱抽取/LLM 任务后面：
+
+```bash
+uv run celery -A src.entry:celery_app worker \
+  --loglevel=INFO --pool=threads --concurrency=100 \
+  --queues=memory_jobs_fast_tasks --hostname=memory-fast@%h
 ```
 
 ## 任务优先级
@@ -403,3 +416,33 @@ Celery 扫描入口只接受零个业务参数；计算入口为
    本次迁移保留旧 API 任务代码；旧入口的删除不包含在本次变更中。其他 API 队列照常服务。
 4. 回退时先确认 API Worker 可以处理两个旧任务名，停止新 GDS Beat 条目，再恢复旧 API 排期；
    新扫描及其派生计算仍由新 Worker 收尾，然后撤新入口。已写分数及 Outbox 保留。
+# 场景摘要生成与静默扫描
+
+场景摘要使用 `memory_jobs.scene_summary.generate`，进入 `memory_jobs_tasks`。
+fastwrite 的 `CelerySceneSummaryDispatcher`、API 历史 fastwrite 和历史静默扫描
+统一向该契约发布新消息。原 API 摘要任务和静默扫描任务实现保留供存量消息消费。
+
+静默扫描使用 `memory_jobs.scene_summary.scan_idle`，由 memory-jobs Beat 每 300 秒
+派发至 `memory_sweep_tasks`，消息过期时间保留为 55 秒。切换时停用 API 的旧排期；
+`JOBS_SCENE_SUMMARY_SCAN_ENABLED=false` 可关闭新排期，部署过程必须避免两个 Beat 同时扫描。
+先发布新消费者，再切换 fastwrite/API 生产者，最后切换 Beat。回滚时仍须排空新队列存量消息。
+
+摘要保留任意 `Exception` 最多 3 次退避重试；扫描不自动重试；两者均执行后确认，
+保留 3600/3000 秒硬/软超时配置。静默扫描按上面的 sweep 启动命令使用 prefork，
+沿用原 API 周期扫描的进程池配置。摘要工作队列使用 threads，部署时需单独核对其超时行为。
+任务执行策略通过通用 `TaskRetryPolicy` 覆盖声明，未覆盖的已有任务策略不变。
+
+摘要按消息携带的配置 ID 直接读取 PostgreSQL，不新增配置缓存；支持旧数字配置 ID。
+相对 API 的 300 秒配置缓存，新任务会更快观察配置变更。单条消息内容上限仍由
+`MEMORY_MESSAGE_MAX_CONTENT_CHARS` 控制，默认 12000，非正值按 API 规则收敛为 1。
+模型使用现有 shared chat/embedding 工厂，并在摘要适配边界保留 API 模型异常词汇和可读错误信息。
+异常模块路径随服务改变；Celery 对复杂异常的序列化限制仍需要结合结果后端验收。
+
+Redis 扫描锁与游标复用 `result_backend_redis`，保留原 key、300 秒锁 TTL 和 30 天游标 TTL。
+上线前核对它与 API 原连接的 Redis DB 一致。Redis 状态不可用时任务内部降级为有界扫描；
+若启用全局启动依赖检查，Redis 不可用也可能先阻止 Worker 启动。
+PG 原子领取提交后消息发布前崩溃的窗口，以及摘要重试耗尽后领取标记仍保留的限制均未改变。
+执行后确认不能自动回收已提交的领取标记。
+
+摘要的 ELIGIBLE/INACTIVE 数据达到配置阈值后，派发既有社区增量任务；不足阈值的摘要
+仍由既有每日社区扫描处理。重复摘要复用图节点并补发 Outbox/社区任务，展示事件仍为 best effort。

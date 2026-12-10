@@ -1,16 +1,30 @@
-import datetime
-
-from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, Float, Integer, String, Text, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Column,
+    DateTime,
+    Float,
+    Integer,
+    String,
+    Text,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
-from app.db import Base
 from app.core.utils.datetime_utils import utcnow_naive
+from app.db import Base
 
 
 class MemoryConfig(Base):
     """记忆配置表 - 用于存储记忆系统的配置参数"""
     __tablename__ = "memory_config"
     __table_args__ = (
+        CheckConstraint(
+            "memory_recall_limit BETWEEN 5 AND 50", name="ck_memory_config_memory_recall_limit"
+        ),
+        CheckConstraint(
+            "entity_recall_limit BETWEEN 0 AND 10", name="ck_memory_config_entity_recall_limit"
+        ),
         CheckConstraint(
             "personality_anchor_sync_cycle IN ('daily', 'weekly', 'manual')",
             name="ck_memory_config_personality_anchor_cycle",
@@ -61,6 +75,14 @@ class MemoryConfig(Base):
     enable_llm_dedup_blockwise = Column(Boolean, default=True, comment="启用LLM决策去重")
     enable_llm_disambiguation = Column(Boolean, default=True, comment="启用LLM决策消歧")
     deep_retrieval = Column(Boolean, default=True, comment="深度检索开关")
+
+    # 记忆检索引擎配置
+    memory_recall_limit = Column(
+        Integer, server_default=text("10"), nullable=False, comment="召回条数"
+    )
+    entity_recall_limit = Column(
+        Integer, server_default=text("2"), nullable=False, comment="实体召回上限"
+    )
 
     # 阈值配置 (0-1 之间的浮点数)
     t_type_strict = Column(Float, default=0.8, comment="类型严格阈值")

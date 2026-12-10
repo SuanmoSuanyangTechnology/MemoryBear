@@ -64,6 +64,7 @@ from src.core.domain.models import (
     ReadResult,
     RelationItem,
     RetrievalExecutionTrace,
+    apply_entity_quota,
     build_score_trace,
     diagnostic_fusion_score,
     finite_or_none,
@@ -148,35 +149,6 @@ class _BaseSearchSession:
 
     def _content_filters(self) -> dict[str, NodeFilter]:
         return build_content_search_filters(self.includes, self.ctx.end_user_id)
-
-    @staticmethod
-    def _candidate_limit(
-        node_type: str,
-        limit: int,
-        entity_limit: int | None,
-    ) -> int:
-        if node_type == MemorySource.EXTRACTED_ENTITY.value and entity_limit is not None:
-            return min(limit, entity_limit)
-        return limit
-
-    @staticmethod
-    def _apply_entity_quota(
-        memories: list[MemoryItem],
-        entity_limit: int | None,
-    ) -> list[MemoryItem]:
-        """Keep the first ``entity_limit`` entities of the current ranking."""
-
-        if entity_limit is None:
-            return memories
-        kept: list[MemoryItem] = []
-        entity_count = 0
-        for memory in memories:
-            if _source_value(memory.source) == MemorySource.EXTRACTED_ENTITY.value:
-                if entity_count >= entity_limit:
-                    continue
-                entity_count += 1
-            kept.append(memory)
-        return kept
 
     def _apply_source_dedup(
         self, memories: list[MemoryItem]
@@ -460,10 +432,7 @@ class Neo4jSearchSession(_BaseSearchSession, ReadSearchSession):
 
         kw_results = await self._keyword_search(query, limit)
         all_records: list[StorageItem] = []
-        limit_by_type = {
-            node_type: self._candidate_limit(node_type, limit, entity_limit)
-            for node_type in self.includes
-        }
+        limit_by_type = dict.fromkeys(self.includes, limit)
         for record in kw_results.items:
             remaining = limit_by_type.get(record.label)
             if remaining is None:
@@ -515,7 +484,7 @@ class Neo4jSearchSession(_BaseSearchSession, ReadSearchSession):
         dedup_summary: dict[str, Any] = {}
         if apply_source_dedup:
             memories, dedup_summary = self._apply_source_dedup(memories)
-        memories = memories[:limit]
+        memories = apply_entity_quota(memories, entity_limit)[:limit]
 
         return ReadResult(
             memories=memories,
@@ -603,12 +572,16 @@ class Neo4jSearchSession(_BaseSearchSession, ReadSearchSession):
             degraded_reasons.extend(rerank_reasons)
         else:
             memories = self._local_fusion_memories(
-                kw_results, emb_results, query, limit, score_sidecar
+                kw_results,
+                emb_results,
+                query,
+                None if entity_limit is not None else limit,
+                score_sidecar,
             )
             if apply_source_dedup:
                 memories, dedup_summary = self._apply_source_dedup(memories)
             memories.sort(key=lambda item: item.score, reverse=True)
-            memories = memories[:limit]
+            memories = apply_entity_quota(memories, entity_limit)[:limit]
 
         semantic_status = (
             "degraded"
@@ -635,7 +608,7 @@ class Neo4jSearchSession(_BaseSearchSession, ReadSearchSession):
         keyword_results: StorageReadResult,
         embedding_results: StorageReadResult,
         query: str,
-        limit: int,
+        candidate_limit: int | None,
         score_sidecar: dict[tuple[str | None, str], dict[str, Any]],
     ) -> list[MemoryItem]:
         """Local score fusion (no rerank slot configured)."""
@@ -676,9 +649,9 @@ class Neo4jSearchSession(_BaseSearchSession, ReadSearchSession):
         results = sorted(
             combined.values(), key=lambda item: item["content_score"], reverse=True
         )
-        # Note: the host computes a per-type quota here but then truncates
-        # globally, so the quota is intentionally not applied locally.
-        results = results[:limit]
+        # When applying a final entity quota, keep lower-ranked non-entities
+        # available to fill slots freed by the quota.
+        results = results[:candidate_limit]
 
         memories: list[MemoryItem] = []
         for merged in results:
@@ -853,8 +826,7 @@ class Neo4jSearchSession(_BaseSearchSession, ReadSearchSession):
             if memory.retrieval_trace is not None:
                 memory.retrieval_trace.final_score = float(memory.score)
         memories.sort(key=lambda item: item.score, reverse=True)
-        memories = self._apply_entity_quota(memories, entity_limit)
-        memories = memories[:limit]
+        memories = apply_entity_quota(memories, entity_limit)[:limit]
         if rerank_applied:
             logger.info(
                 "[Neo4jSearch] Model rerank applied: %s -> %s memories",

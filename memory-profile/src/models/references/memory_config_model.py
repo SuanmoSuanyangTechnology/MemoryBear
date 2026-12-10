@@ -10,7 +10,7 @@ Column defaults mirror the API model. ORM reads return the stored values.
 
 from __future__ import annotations
 
-from sqlalchemy import Boolean, Column, DateTime, FetchedValue, Float, Integer, String, Text
+from sqlalchemy import Boolean, Column, DateTime, FetchedValue, Float, Integer, String, Text, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from src.models.base import ReadOnlyBase
@@ -58,6 +58,10 @@ class MemoryConfigRow(ReadOnlyBase):
     statement_granularity = Column(Integer, default=2)
     include_dialogue_context = Column(Boolean, default=False)
     max_context = Column(Integer, default=1000)
+
+    # Retrieval engine
+    memory_recall_limit = Column(Integer, server_default=text("10"), nullable=False)
+    entity_recall_limit = Column(Integer, server_default=text("2"), nullable=False)
 
     # Reflection engine
     enable_self_reflexion = Column(Boolean, default=True)

@@ -32,6 +32,7 @@ from src.repositories.memory_config import (
     PREDICTION_COLUMNS,
     PREFERENCE_COLUMNS,
     REFLECTION_COLUMNS,
+    RETRIEVAL_ENGINE_READ_COLUMNS,
     SCENE_COLUMNS,
     SCENE_COMMUNITY_COLUMNS,
     SPATIOTEMPORAL_ANCHOR_COLUMNS,
@@ -53,6 +54,7 @@ from src.schemas.memory_config import (
     SceneConfigData,
     SimpleSceneData,
 )
+from src.schemas.retrieval_engine_config import RetrievalEngineData
 from src.schemas.spatiotemporal_anchor_config import SpatiotemporalAnchorData
 from src.services.memory_config.errors import (
     ConfigNotFoundError,
@@ -110,6 +112,14 @@ class MemoryConfigQueryService:
         if row is None:
             raise ConfigNotFoundError(str(config_id))
         return SpatiotemporalAnchorData.model_validate(row)
+
+    async def retrieval_engine(self, config_id: UUID, workspace_id: UUID) -> RetrievalEngineData:
+        row = await self.repository.get_owned(
+            config_id, workspace_id, columns=RETRIEVAL_ENGINE_READ_COLUMNS
+        )
+        if row is None:
+            raise ConfigNotFoundError(str(config_id))
+        return RetrievalEngineData.model_validate(row)
 
     async def personality_anchor(
         self, config_id: UUID | str, workspace_id: UUID

@@ -4,6 +4,7 @@ import json
 from typing import Annotated, Any, cast
 from uuid import UUID
 
+from error_core.knowledge_upload import UploadFailure
 from fastapi import APIRouter, Depends, Request, UploadFile
 from python_multipart.exceptions import MultipartParseError
 from starlette.datastructures import FormData, Headers
@@ -52,6 +53,7 @@ class ConfigurationMultipartParser(MultiPartParser):
     status_code=201,
     response_model=SuccessEnvelope[UploadAndParseData],
     response_model_exclude_none=True,
+    responses={415: {"description": "不支持的普通文件后缀", "model": UploadFailure}},
     openapi_extra={
         "requestBody": {
             "required": True,
