@@ -20,6 +20,8 @@ from uuid import UUID
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DBAPIError, DisconnectionError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from src.common.errors import BizCode
 from src.common.responses import (
@@ -69,6 +71,11 @@ from src.schemas.memory_config_requests import (
     SceneCommunityUpdateBody,
     SceneSplitDemoBody,
     SceneUpdateBody,
+)
+from src.schemas.retrieval_engine_config import (
+    RetrievalEngineData,
+    RetrievalEngineSettings,
+    RetrievalEngineUpdate,
 )
 from src.schemas.scene_community import (
     CommunityPreviewCaseItem,
@@ -132,6 +139,33 @@ def _duplicate_failure(request: Request, name: str, language: str) -> JSONRespon
     return error_response(request, 400, failure(BizCode.BAD_REQUEST, msg, error))
 
 
+def _retrieval_config_not_found(request: Request) -> JSONResponse:
+    return error_response(
+        request,
+        200,
+        failure(
+            BizCode.MEMORY_CONFIG_NOT_FOUND,
+            translate_request(request, "memory_config.error.not_found_or_denied"),
+        ),
+    )
+
+
+def _retrieval_config_database_error(
+    request: Request, error: Exception, message_key: str
+) -> JSONResponse:
+    logger.exception("Retrieval engine configuration database operation failed")
+    message = translate_request(request, message_key)
+    if isinstance(error, (OSError, DisconnectionError, PoolTimeoutError)):
+        return error_response(request, 503, failure(BizCode.SERVICE_UNAVAILABLE, message))
+    if isinstance(error, DBAPIError):
+        sqlstate = getattr(error.orig, "sqlstate", None) or ""
+        if error.connection_invalidated or sqlstate.startswith("08") or sqlstate in {
+            "53300", "57014", "57P01", "57P02", "57P03",
+        }:
+            return error_response(request, 503, failure(BizCode.SERVICE_UNAVAILABLE, message))
+    return server_error_response(request, message)
+
+
 class MemoryConfigHandler:
     def __init__(self, runtime: ProfileRuntime) -> None:
         self.runtime = runtime
@@ -145,6 +179,19 @@ class MemoryConfigHandler:
         self.scene_demo = SceneSplitDemoService(runtime.scene_continuity)
 
     # ── Reads ────────────────────────────────────────────────────────────
+
+    async def read_retrieval_engine(
+        self, principal: MemoryPrincipal, config_id: UUID, request: Request
+    ) -> ApiResponse[RetrievalEngineData] | JSONResponse:
+        try:
+            data = await self.query.retrieval_engine(config_id, principal.workspace_id)
+        except ConfigNotFoundError:
+            return _retrieval_config_not_found(request)
+        except (DBAPIError, DisconnectionError, PoolTimeoutError, OSError) as error:
+            return _retrieval_config_database_error(
+                request, error, "memory_config.error.query_failed"
+            )
+        return success(data)
 
     async def list_simple_scenes(
         self, principal: MemoryPrincipal, request: Request
@@ -523,6 +570,19 @@ class MemoryConfigHandler:
         return success(data, translate_request(request, "memory_config.success.query"))
 
     # ── Writes ───────────────────────────────────────────────────────────
+
+    async def update_retrieval_engine(
+        self, principal: MemoryPrincipal, body: RetrievalEngineUpdate, request: Request
+    ) -> ApiResponse[RetrievalEngineSettings] | JSONResponse:
+        try:
+            data = await self.mutation.update_retrieval_engine(body, principal.workspace_id)
+        except ConfigNotFoundError:
+            return _retrieval_config_not_found(request)
+        except (DBAPIError, DisconnectionError, PoolTimeoutError, OSError) as error:
+            return _retrieval_config_database_error(
+                request, error, "memory_config.error.update_failed"
+            )
+        return success(data)
 
     async def update_spatiotemporal_anchor(
         self, principal: MemoryPrincipal, body: SpatiotemporalAnchorUpdate, request: Request

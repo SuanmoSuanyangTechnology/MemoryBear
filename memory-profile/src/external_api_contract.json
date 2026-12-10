@@ -8807,6 +8807,191 @@
         "model": "src.common.responses.ApiResponse[PrivacyModeData]",
         "status_code": 200
       }
+    },
+    "GET /internal/v1/memory_config/read_config_retrieval_engine": {
+      "endpoint": "read_config_retrieval_engine",
+      "parameters": {
+        "query:config_id": {
+          "in": "query",
+          "annotation": "uuid.UUID",
+          "required": true,
+          "default": null,
+          "constraints": []
+        }
+      },
+      "response": {
+        "model": "src.common.responses.ApiResponse[RetrievalEngineData]",
+        "status_code": 200,
+        "declared": [
+          "422",
+          "503"
+        ],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "required": false,
+            "default": 0,
+            "constraints": []
+          },
+          "msg": {
+            "annotation": "str",
+            "required": false,
+            "default": "OK",
+            "constraints": []
+          },
+          "data": {
+            "annotation": "src.schemas.retrieval_engine_config.RetrievalEngineData",
+            "required": true,
+            "default": null,
+            "constraints": [],
+            "fields": {
+              "memory_recall_limit": {
+                "annotation": "int",
+                "required": true,
+                "default": null,
+                "constraints": [
+                  "Strict(strict=True)",
+                  "Ge(ge=5)",
+                  "Le(le=50)"
+                ]
+              },
+              "entity_recall_limit": {
+                "annotation": "int",
+                "required": true,
+                "default": null,
+                "constraints": [
+                  "Strict(strict=True)",
+                  "Ge(ge=0)",
+                  "Le(le=10)"
+                ]
+              },
+              "is_default": {
+                "annotation": "bool",
+                "required": true,
+                "default": null,
+                "constraints": []
+              }
+            }
+          },
+          "error": {
+            "annotation": "str",
+            "required": false,
+            "default": "",
+            "constraints": []
+          },
+          "time": {
+            "annotation": "int",
+            "required": false,
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "constraints": []
+          }
+        }
+      }
+    },
+    "POST /internal/v1/memory_config/update_config_retrieval_engine": {
+      "endpoint": "update_config_retrieval_engine",
+      "parameters": {
+        "body:body": {
+          "in": "body",
+          "annotation": "src.schemas.retrieval_engine_config.RetrievalEngineUpdate",
+          "required": true,
+          "default": null,
+          "constraints": [],
+          "fields": {
+            "memory_recall_limit": {
+              "annotation": "int",
+              "required": true,
+              "default": null,
+              "constraints": [
+                "Strict(strict=True)",
+                "Ge(ge=5)",
+                "Le(le=50)"
+              ]
+            },
+            "entity_recall_limit": {
+              "annotation": "int",
+              "required": true,
+              "default": null,
+              "constraints": [
+                "Strict(strict=True)",
+                "Ge(ge=0)",
+                "Le(le=10)"
+              ]
+            },
+            "config_id": {
+              "annotation": "uuid.UUID",
+              "required": true,
+              "default": null,
+              "constraints": []
+            }
+          },
+          "config": {
+            "extra": "forbid"
+          }
+        }
+      },
+      "response": {
+        "model": "src.common.responses.ApiResponse[RetrievalEngineSettings]",
+        "status_code": 200,
+        "declared": [
+          "422",
+          "503"
+        ],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "required": false,
+            "default": 0,
+            "constraints": []
+          },
+          "msg": {
+            "annotation": "str",
+            "required": false,
+            "default": "OK",
+            "constraints": []
+          },
+          "data": {
+            "annotation": "src.schemas.retrieval_engine_config.RetrievalEngineSettings",
+            "required": true,
+            "default": null,
+            "constraints": [],
+            "fields": {
+              "memory_recall_limit": {
+                "annotation": "int",
+                "required": true,
+                "default": null,
+                "constraints": [
+                  "Strict(strict=True)",
+                  "Ge(ge=5)",
+                  "Le(le=50)"
+                ]
+              },
+              "entity_recall_limit": {
+                "annotation": "int",
+                "required": true,
+                "default": null,
+                "constraints": [
+                  "Strict(strict=True)",
+                  "Ge(ge=0)",
+                  "Le(le=10)"
+                ]
+              }
+            }
+          },
+          "error": {
+            "annotation": "str",
+            "required": false,
+            "default": "",
+            "constraints": []
+          },
+          "time": {
+            "annotation": "int",
+            "required": false,
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "constraints": []
+          }
+        }
+      }
     }
   },
   "schema": 1
