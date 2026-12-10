@@ -228,6 +228,22 @@ class MemoryItem(BaseModel):
         return round(value, 2)
 
 
+def apply_entity_quota(memories: list[MemoryItem], entity_limit: int | None) -> list[MemoryItem]:
+    """Keep the first ``entity_limit`` entities in the current ranking."""
+
+    if entity_limit is None:
+        return memories
+    kept: list[MemoryItem] = []
+    entity_count = 0
+    for memory in memories:
+        if memory.source == MemorySource.EXTRACTED_ENTITY:
+            if entity_count >= entity_limit:
+                continue
+            entity_count += 1
+        kept.append(memory)
+    return kept
+
+
 class RelationItem(BaseModel):
     """One extracted entity-to-entity relation."""
 
@@ -378,6 +394,8 @@ class ReadConfig:
     audio_model_name: str | None = None
     video_model_id: UUID | None = None
     video_model_name: str | None = None
+    memory_recall_limit: int = 10
+    entity_recall_limit: int = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -400,7 +418,7 @@ class ReadContext:
 class ReadOptions:
     """Strategy-independent retrieval options."""
 
-    limit: int = 10
+    limit: int | None = None
     includes: tuple[str, ...] | None = None
     skip_summary: bool = False
     enable_rerank: bool = False
@@ -506,6 +524,7 @@ __all__ = [
     "RetrievalType",
     "StreamEvent",
     "StreamReadCommand",
+    "apply_entity_quota",
     "SyncReadCommand",
     "build_relation_content",
     "build_score_trace",

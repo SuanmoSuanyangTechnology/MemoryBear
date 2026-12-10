@@ -48,6 +48,7 @@ from src.schemas.memory_config_requests import (
     SceneCommunityUpdateBody,
     SceneUpdateBody,
 )
+from src.schemas.retrieval_engine_config import RetrievalEngineSettings, RetrievalEngineUpdate
 from src.schemas.spatiotemporal_anchor_config import (
     SpatiotemporalAnchorData,
     SpatiotemporalAnchorUpdate,
@@ -170,6 +171,16 @@ class MemoryConfigMutationService:
         return ConfigCreateResult(affected=1, config_id=str(config_id))
 
     # ── Updates ──────────────────────────────────────────────────────────
+
+    async def update_retrieval_engine(
+        self, body: RetrievalEngineUpdate, workspace_id: UUID
+    ) -> RetrievalEngineSettings:
+        row = await self.mutations.update_retrieval_engine(
+            body.config_id, workspace_id, body.model_dump(exclude={"config_id"})
+        )
+        if row is None:
+            raise ConfigNotFoundError(str(body.config_id))
+        return RetrievalEngineSettings.model_validate(row)
 
     async def update_spatiotemporal_anchor(
         self, body: SpatiotemporalAnchorUpdate, workspace_id: UUID
