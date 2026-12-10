@@ -299,6 +299,23 @@ def get_member_by_id(
     return db.execute(stmt).first()
 
 
+def get_member_row_by_id(
+    db: Session, member_id: uuid.UUID
+) -> tuple[WorkspaceMember, User] | None:
+    """按成员 id 取行，**不**过滤 is_active。
+
+    移除成员要用它：已移出（is_active=False）或账号已被停用的行仍然查得到，
+    才能做幂等判断和「成员不存在」与「空间不存在」的错误区分。
+    """
+
+    stmt = (
+        select(WorkspaceMember, User)
+        .join(User, WorkspaceMember.user_id == User.id)
+        .where(WorkspaceMember.id == member_id)
+    )
+    return db.execute(stmt).first()
+
+
 def update_member_role_by_id(
     db: Session, member_id: uuid.UUID, role: str
 ) -> WorkspaceMember | None:

@@ -40,9 +40,11 @@ dependencies = [
     # normalization with the API (pure Python, no runtime dependencies).
     "memory-storage-schema",
     "langid>=1.1.6",
+    "error-core",
 ]
 
 [tool.uv.sources]
+error-core = { path = "../packages/error-core", editable = true }
 auth-sdk = { path = "../packages/auth-sdk" }
 memorybear-grpc = { path = "../packages/memorybear-grpc" }
 redbear-model = { path = "../packages/redbear-model" }

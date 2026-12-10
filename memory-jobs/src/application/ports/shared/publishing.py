@@ -64,5 +64,11 @@ class UnitPublisher(Protocol):
     ) -> None: ...
 
     def publish_scene_community(
-        self, *, end_user_id: str, trigger: str, priority: Priority,
+        self,
+        *,
+        end_user_id: str,
+        trigger: str,
+        priority: Priority,
     ) -> str: ...
+
+    def publish_scene_summary(self, *, payload: dict[str, object], priority: Priority) -> str: ...

@@ -68,6 +68,15 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
     settings = settings or get_settings()
     open_build = (
         PeriodicTask(
+            key="scan-scene-summary-idle",
+            task=TaskName.SCENE_SUMMARY_SCAN_IDLE.value,
+            schedule=300.0,
+            queue=QueueName.MEMORY_SWEEP.value,
+            enabled=settings.scene_summary_scan_enabled,
+            priority=TaskPriority.BACKGROUND,
+            expires=55,
+        ),
+        PeriodicTask(
             key="run-gds-topology-score",
             task=TaskName.GDS_TOPOLOGY_SCAN.value,
             schedule=timedelta(minutes=settings.gds_topology_scan_interval_minutes),
