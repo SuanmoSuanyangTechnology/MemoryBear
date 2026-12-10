@@ -580,17 +580,51 @@ def get_workspace_members(
 
 def update_workspace_member_roles(
     db: Session,
-    workspace_id: uuid.UUID,
     updates: list[WorkspaceMemberUpdate],
     user: User,
 ) -> list[tuple[WorkspaceMember, User]]:
+    """修改空间成员角色。
+
+    workspace 取自目标成员行，与调用者当前停在哪个空间无关：用户管理页的
+    「修改角色」操作的是该用户被展示的那个空间。授权按目标空间判定。
+    """
+
+    if not updates:
+        return []
+
+    resolved: list[tuple[WorkspaceMemberUpdate, WorkspaceMember, User]] = []
+    for upd in updates:
+        pair = workspace_repository.get_member_row_by_id(db, upd.id)
+        if pair is None:
+            raise BusinessException(
+                f"成员 {upd.id} 不存在", code=BizCode.NOT_FOUND
+            )
+        member, target_user = pair
+        if not member.is_active or target_user.tenant_id != user.tenant_id:
+            # 已移出的成员不能改角色；跨租户按不存在处理，不泄露存在性
+            raise BusinessException(
+                f"成员 {upd.id} 不存在", code=BizCode.NOT_FOUND
+            )
+        resolved.append((upd, member, target_user))
+
+    workspace_ids = {member.workspace_id for _, member, _ in resolved}
+    if len(workspace_ids) > 1:
+        raise BusinessException(
+            "一次只能修改同一个空间的成员", code=BizCode.BAD_REQUEST
+        )
+    workspace_id = next(iter(workspace_ids))
+
     logger.info(
         "更新工作空间成员角色: workspace_id=%s, 操作者=%s, 更新数量=%s",
         workspace_id,
         user.username,
         len(updates),
     )
-    _require_admin(db, workspace_id, user)
+    workspace = _require_admin(db, workspace_id, user)
+    if workspace.tenant_id != user.tenant_id:
+        raise BusinessException(
+            f"成员 {updates[0].id} 不存在", code=BizCode.NOT_FOUND
+        )
 
     pairs = workspace_repository.get_members_by_workspace(db, workspace_id)
     all_members = [member for member, _user in pairs]
