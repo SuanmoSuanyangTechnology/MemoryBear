@@ -293,23 +293,26 @@ def update_workspace_members(
 
 
 @router.delete("/members/{member_id}", response_model=ApiResponse)
-@cur_workspace_access_guard()
 async def delete_workspace_member(
     member_id: uuid.UUID,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     t: Callable = Depends(get_translator)
 ):
-    workspace_id = current_user.current_workspace_id
-    api_logger.info(f"用户 {current_user.username} 请求删除工作空间 {workspace_id} 的成员 {member_id}")
+    """移除空间成员。
+
+    不加 ``cur_workspace_access_guard()``：要移除的成员可能属于调用者当前并未
+    切换到的空间（用户详情里跨空间移除），空间取自成员行，授权在服务层按目标
+    空间判定。
+    """
+    api_logger.info(f"用户 {current_user.username} 请求移除空间成员 {member_id}")
 
     await workspace_service.delete_workspace_member(
         db=db,
-        workspace_id=workspace_id,
         member_id=member_id,
         user=current_user,
     )
-    api_logger.info(f"工作空间成员删除成功 - ID: {workspace_id}, 成员: {member_id}")
+    api_logger.info(f"空间成员移除成功 - 成员: {member_id}")
     return success(msg=t("workspace.members.deleted"))
 
 

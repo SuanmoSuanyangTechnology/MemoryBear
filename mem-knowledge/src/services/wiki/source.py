@@ -10,7 +10,13 @@ from ...parser_configuration import to_runtime
 from ...rag.wiki.config import WikiError, WikiSuperseded, read_wiki_config
 from ...repositories.parser_configuration import knowledge_configuration
 from ...repositories.wiki import state as repository
-from ...repositories.wiki.common import append_log, as_uuid, lock_document, lock_knowledge
+from ...repositories.wiki.common import (
+    append_log,
+    as_uuid,
+    lock_document,
+    lock_knowledge,
+    settle_wiki_failure,
+)
 from ...tasks.observability import current_parent_task_id
 from .runtime import transaction
 
@@ -45,7 +51,7 @@ def _incomplete_source(session, document_id, source_task_id):
     document = session.get(Document, as_uuid(document_id))
     if document is None:
         return
-    knowledge, _ = lock_knowledge(session, document.kb_id)
+    lock_knowledge(session, document.kb_id)
     document, state = lock_document(session, document.kb_id, document.id)
     if state is None:
         return
@@ -58,9 +64,8 @@ def _incomplete_source(session, document_id, source_task_id):
 
     for task in current_tasks(session, state):
         task.status, task.error_code, task.error_stage = "failed", state.error_code, "source"
-    document.run = 0
-    enabled = read_wiki_config(to_runtime(knowledge_configuration(knowledge))).enabled
-    document.progress = -1.0 if enabled else 1.0
+    # 已导入的问答保留导入结果，Wiki 仍要求来源完整。
+    document.run, document.progress = 0, 1.0
     state.last_progress = document.progress
     append_log(
         document, "问答数据未完整导入，Wiki 生成已停止；请完成导入后重新发起 Wiki 处理。"
@@ -178,7 +183,7 @@ def _handoff_failed(session, document_id, task_id):
         and not state.publish_confirmed
         and document.run != 2
     ):
-        document.run, document.progress = 0, -1.0
+        settle_wiki_failure(document, state)
         state.error_code = "WIKI_DISPATCH_FAILED"
         append_log(
             document, "文档来源已就绪，但 Wiki 任务派发重试次数已用尽；请重新发起 Wiki 处理。"
