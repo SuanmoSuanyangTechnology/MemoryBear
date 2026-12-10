@@ -79,7 +79,6 @@ const OrderPayment: React.FC = () => {
     const { pay_time, ...rest } = values
     let submitData: OrderForm = {
       ...rest,
-      multiplier: values.multiplier ?? 1,
       business_type: jumpFrom === 'renewal' ? 'renewal' : jumpFrom === '/upgrade' ? 'upgrade' : 'purchase',
       pay_time: pay_time?.valueOf(),
       package_plan_id: pkg?.id,
@@ -96,6 +95,8 @@ const OrderPayment: React.FC = () => {
           "duration_multiplier": item.tiers[0].duration_multiplier || 1
         }))
       }
+    } else {
+      submitData.multiplier = values.multiplier ?? 1
     }
     submitOrder(submitData)
       .then(() => {

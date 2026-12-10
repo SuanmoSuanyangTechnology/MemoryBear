@@ -115,7 +115,7 @@ const OrderHistory: React.FC = () => {
       : '-'
     const multiplier = item.multiplier ?? 1
     const durationMultiplier = item.duration_multiplier ?? 1
-    const durationText = durationMultiplier > 1 && tier?.billing_cycle
+    const durationText = tier?.billing_cycle
       ? ` · ${durationMultiplier}${tier.billing_cycle === 'yearly' ? t('package.years') : t('package.months')}`
       : ''
     return `${name} (${quota})×${multiplier}${t('package.share')}${durationText}`
