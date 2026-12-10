@@ -70,19 +70,20 @@ class SyncChatModel(RemoteRedBearChatModel):
     """Remote chat model with the blocking ``call_structured`` vocabulary."""
 
     def call_structured(
-        self, input: Any, schema: dict[str, Any] | type, **kwargs: Any
+        self, input: Any, schema: dict[str, Any] | type, *, prompt_only: bool = False, **kwargs: Any
     ) -> Any:
-        """``with_structured_output`` first, repaired-JSON fallback second."""
+        """Parse prompt-defined JSON directly when the caller relies on legacy output."""
 
-        try:
-            chain = self.with_structured_output(schema, **kwargs)
-            result = chain.invoke(input)
-            if result is not None:
-                return result
-        except Exception:
-            logger.warning(
-                "call_structured: with_structured_output failed; falling back to repaired JSON",
-            )
+        if not prompt_only:
+            try:
+                chain = self.with_structured_output(schema, **kwargs)
+                result = chain.invoke(input)
+                if result is not None:
+                    return result
+            except Exception:
+                logger.warning(
+                    "call_structured: with_structured_output failed; falling back to repaired JSON",
+                )
         response = self.invoke(input)
         return response | StructResponse(schema)
 

@@ -95,6 +95,17 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             priority=TaskPriority.BACKGROUND,
         ),
         PeriodicTask(
+            key="scan-implicit-emotions-storage",
+            task=TaskName.IMPLICIT_EMOTIONS_SCAN.value,
+            schedule=crontab(
+                hour=settings.implicit_emotions_update_hour,
+                minute=settings.implicit_emotions_update_minute,
+            ),
+            enabled=settings.implicit_emotions_scan_enabled,
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        PeriodicTask(
             key="scene-community-scan-pending",
             task=TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
             schedule=crontab(

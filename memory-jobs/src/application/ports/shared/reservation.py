@@ -1,0 +1,13 @@
+"""Per-user reservation handed from a sweep to a single worker attempt."""
+
+from typing import Protocol
+
+
+class Reservation(Protocol):
+    def reserve(self, end_user_id: str, token: str) -> bool: ...
+
+    def start(self, end_user_id: str, token: str) -> str | None: ...
+
+    def renew(self, end_user_id: str, token: str) -> bool: ...
+
+    def release(self, end_user_id: str, token: str) -> None: ...

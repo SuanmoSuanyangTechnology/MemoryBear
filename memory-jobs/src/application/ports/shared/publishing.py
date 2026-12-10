@@ -37,6 +37,15 @@ class UnitPublisher(Protocol):
         dispatch_index: int,
     ) -> None: ...
 
+    def publish_implicit_emotions(
+        self,
+        *,
+        end_user_id: str,
+        workspace_id: str | None,
+        inflight_token: str,
+        mode: str,
+    ) -> None: ...
+
     def publish_interest_distribution(
         self,
         *,

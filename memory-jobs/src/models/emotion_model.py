@@ -28,11 +28,13 @@ class EmotionStorage(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     end_user_id = Column(String(255), nullable=False, unique=True)
+    implicit_profile = Column(JSONB, nullable=True)
     emotion_suggestions = Column(JSONB, nullable=True)
     created_at = Column(DateTime, nullable=False, default=_utcnow_naive)
     updated_at = Column(
         DateTime, nullable=False, default=_utcnow_naive, onupdate=_utcnow_naive
     )
+    implicit_generated_at = Column(DateTime, nullable=True)
     emotion_generated_at = Column(DateTime, nullable=True)
 
 
