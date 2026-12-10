@@ -32,7 +32,7 @@ from src.schemas.user_schema import (
     VerifyEmailCodeRequest,
     VerifyPasswordRequest,
 )
-from src.services import enterprise, user_service
+from src.services import enterprise, user_service, workspace_service
 
 router = APIRouter(prefix="/users", tags=["Users"])
 
@@ -118,19 +118,38 @@ def get_current_user_info(
 
 @router.get("/superusers", response_model=ApiResponse)
 def get_tenant_superusers(
-    include_inactive: bool = False,
+    keyword: str | None = None,
+    is_active: bool | None = None,
+    workspace_id: str | None = None,
+    page: int = 1,
+    pagesize: int = 20,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_superuser),
     t: Callable = Depends(get_translator),
 ):
-    """获取当前租户下的超管账号列表（仅超级管理员可访问）"""
-    superusers = user_service.get_tenant_superusers(
-        db=db, current_user=current_user, include_inactive=include_inactive
+    """用户列表（用户管理页，沿用原「获取超管用户列表」接口）。
+
+    在原接口上追加筛选与分页：
+
+    - `keyword`：用户名或邮箱模糊匹配
+    - `is_active`：启用/停用筛选
+    - `workspace_id`：限定某个空间的成员；传 `__unassigned__` 取未分配空间的用户
+    - `page` / `pagesize`：分页，默认 1 / 20
+
+    返回结构从「用户数组」升级为 `{items, page}`，每行附带 `space_summary`
+    供前端渲染「空间管理员 N 个 / 空间成员 M 个」。
+    """
+
+    data = user_service.list_users_for_management(
+        db,
+        current_user,
+        keyword=keyword,
+        is_active=is_active,
+        workspace_id=workspace_id,
+        page=page,
+        pagesize=pagesize,
     )
-    return success(
-        data=[user_schema.User.model_validate(u) for u in superusers],
-        msg=t("users.list.superusers_success"),
-    )
+    return success(data=data, msg=t("users.list.superusers_success"))
 
 
 @router.get("/{user_id}", response_model=ApiResponse)
@@ -146,6 +165,42 @@ def get_user_info_by_id(
         data=user_schema.User.model_validate(result),
         msg=t("users.info.get_success"),
     )
+
+
+@router.get("/{user_id}/workspaces", response_model=ApiResponse)
+def list_user_workspaces(
+    user_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    t: Callable = Depends(get_translator),
+):
+    """用户在哪些空间、各是什么角色（用户详情 → 空间权限）。"""
+
+    data = workspace_service.list_user_workspaces(db, user_id, current_user)
+    return success(data=data, msg=t("common.success"))
+
+
+@router.post("/{user_id}/workspaces", response_model=ApiResponse)
+def assign_user_workspace(
+    user_id: uuid.UUID,
+    payload: user_schema.UserWorkspaceAssign,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    t: Callable = Depends(get_translator),
+):
+    """给既有用户追加一个空间（用户详情 → 分配空间）。
+
+    租户超管可分配 manager / member；空间 manager 只能分配 member。
+    """
+
+    data = workspace_service.assign_user_workspace(
+        db,
+        user_id=user_id,
+        workspace_id=payload.workspace_id,
+        role=payload.role,
+        actor=current_user,
+    )
+    return success(data=data, msg=t("common.success"))
 
 
 @router.put("/change-password", response_model=ApiResponse)
