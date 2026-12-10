@@ -171,7 +171,7 @@ const DocumentMetadata: React.FC<DocumentMetadataProps> = ({ documentId, knowled
     <div className="rb:mb-4">
       <Flex align="center" justify="space-between" className="rb:mb-3!">
         <Flex align="center" gap={8}>
-          <span className="rb:font-medium rb:text-lg">{t('knowledgeBase.metadata.label')}</span>
+          <span className="rb:font-medium">{t('knowledgeBase.metadata.label')}</span>
           <Tooltip title={t('knowledgeBase.metadata.description')}>
             <div className="rb:size-4.5 rb:bg-cover rb:bg-[url('@/assets/images/common/question.svg')] rb:shrink-0"></div>
           </Tooltip>

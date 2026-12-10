@@ -1,0 +1,204 @@
+import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
+import { App, Button, Flex, Spin, Switch } from 'antd';
+import { DownloadOutlined } from '@ant-design/icons';
+import { useTranslation } from 'react-i18next';
+
+import { downloadFile, updateDocument } from '@/api/knowledgeBase';
+import { createDocumentChunkV1, updateDocumentChunkV1 } from '@/api/knowledgeBaseV1';
+import DocumentPreview from '@/components/DocumentPreview';
+import RbDrawer from '@/components/RbDrawer';
+import { getFileIconClassByExtension } from '@/utils/fileIcon';
+import type { BreadcrumbItem } from '@/hooks/useBreadcrumbManager';
+import type { V1DocumentsItem } from '@/views/KnowledgeBase/typesDocumentV1';
+import InsertModal, { type InsertModalRef } from '../../../InsertModal';
+import DocumentInfoSidebar from './DocumentInfoSidebar';
+import useDocumentDetail from './useDocumentDetail';
+
+export interface DocumentDetailDrawerRef {
+  handleOpen: (document: V1DocumentsItem, folderPath?: BreadcrumbItem[]) => void;
+}
+
+interface DocumentDetailDrawerProps {
+  knowledgeBaseId: string;
+  onStatusChange?: () => void;
+}
+
+/** Full-screen detail drawer: file preview on the left, document info/metadata/chunks on the right. */
+const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailDrawerProps>(({
+  knowledgeBaseId,
+  onStatusChange,
+}, ref) => {
+  const { t } = useTranslation();
+  const { message } = App.useApp();
+  const [visible, setVisible] = useState(false);
+  const [activeDocument, setActiveDocument] = useState<V1DocumentsItem | null>(null);
+  const [folderPath, setFolderPath] = useState<BreadcrumbItem[]>([]);
+  const [keywords, setKeywords] = useState<string | undefined>(undefined);
+  const insertModalRef = useRef<InsertModalRef>(null);
+  const documentId = activeDocument?.id;
+
+  useImperativeHandle(ref, () => ({
+    handleOpen: (document, folderPath) => {
+      setActiveDocument(document);
+      setFolderPath(folderPath ?? []);
+      setKeywords(undefined);
+      setVisible(true);
+    },
+  }));
+
+  const {
+    detail,
+    fileUrl,
+    detailLoading,
+    chunks,
+    chunkTotal,
+    chunkHasMore,
+    chunkLoading,
+    setDetail,
+    loadMoreChunks,
+    reloadChunks,
+  } = useDocumentDetail({ documentId, knowledgeBaseId, enabled: visible, keywords });
+
+  const currentDocument = detail ?? activeDocument;
+  const isParentChildMode = Boolean(currentDocument?.parent_child_mode);
+  const parserMode = currentDocument?.processing_configuration?.qa?.questions_per_chunk ?? 0;
+
+  const handleStatusChange = useCallback((checked: boolean) => {
+    if (!documentId) return;
+    updateDocument(documentId, { status: checked ? 1 : 0 })
+      .then((res) => {
+        setDetail(res as V1DocumentsItem)
+        onStatusChange?.();
+      })
+      .catch(() => message.error(t('common.loadFailed')));
+  }, [documentId, message, setDetail, onStatusChange, t]);
+
+  const handleDownload = () => {
+    if (!currentDocument) return;
+    downloadFile(currentDocument.file_id, currentDocument.file_name, currentDocument.parser_id === 'qa');
+  };
+
+  const handleInsert = (parentChunkId?: string) => {
+    if (!documentId) return;
+    insertModalRef.current?.handleOpen(documentId, undefined, undefined, parentChunkId);
+  };
+
+  const handleEditChunk = (item: { page_content?: string; metadata?: { doc_id?: string } }, index: number) => {
+    if (!documentId) return;
+    const chunkId = String(item.metadata?.doc_id || index);
+    insertModalRef.current?.handleOpen(documentId, item.page_content, chunkId);
+  };
+
+  const handleInsertContent = useCallback((_docId: string, content: string | Record<string, string>, chunkId?: string, parentChunkId?: string) => {
+    if (!documentId) return Promise.resolve(false);
+    if (chunkId) {
+      return updateDocumentChunkV1(knowledgeBaseId, documentId, chunkId, { content })
+        .then(() => {
+          reloadChunks();
+          return true;
+        })
+        .catch(() => false);
+    }
+    return createDocumentChunkV1(knowledgeBaseId, documentId, {
+      content,
+      chunk_type: parentChunkId ? 'child' : isParentChildMode ? 'parent' : undefined,
+      parent_id: parentChunkId,
+    })
+      .then(() => {
+        reloadChunks();
+        return true;
+      })
+      .catch(() => false);
+  }, [documentId, isParentChildMode, knowledgeBaseId, reloadChunks]);
+
+  const handleInsertChildChunk = useCallback((parentId: string, content: string) => {
+    if (!documentId) return Promise.reject(new Error('documentId required'));
+    return createDocumentChunkV1(knowledgeBaseId, documentId, {
+      content,
+      chunk_type: 'child',
+      parent_id: parentId,
+    }).then(() => {
+      reloadChunks();
+    });
+  }, [documentId, knowledgeBaseId, reloadChunks]);
+
+  return (
+    <>
+      <RbDrawer
+        open={visible}
+        onClose={() => setVisible(false)}
+        width="calc(100vw - 220px)"
+        title={currentDocument ? (
+          <Flex align="center" justify="space-between" gap={12} className="rb:shrink-0">
+              <Flex align="center" gap={8} className="rb:min-w-0">
+                <div className={['rb:size-5 rb:shrink-0 rb:bg-cover', getFileIconClassByExtension(currentDocument.file_ext, currentDocument.file_name)].join(' ')} />
+                <span className="rb:truncate rb:text-base rb:font-medium">{currentDocument.file_name}</span>
+                
+              </Flex>
+              <Flex align="center" gap={8}>
+                <Switch
+                  checkedChildren={t('common.enable')}
+                  unCheckedChildren={t('common.disable')}
+                  checked={currentDocument.status === 1}
+                  onChange={handleStatusChange}
+                />
+                <Button icon={<DownloadOutlined />} onClick={handleDownload}>
+                  {t('knowledgeBase.downloadOriginalFile')}
+                </Button>
+              </Flex>
+            </Flex>
+        ) : null}
+        className="rb:document-detail-drawer"
+      >
+        {currentDocument && (
+          <Flex className="rb:h-full rb:min-h-0 rb:overflow-hidden">
+            <div className="rb:w-[58%] rb:h-full rb:min-w-0 rb:border-r rb:border-gray-200 rb:bg-gray-100">
+              {detailLoading && (
+                <Flex align="center" justify="center" className="rb:h-full">
+                  <Spin size="large" />
+                </Flex>
+              )}
+              {!detailLoading && fileUrl && (
+                <DocumentPreview
+                  fileUrl={fileUrl}
+                  fileName={currentDocument.file_name}
+                  fileExt={currentDocument.file_ext}
+                  height="100%"
+                />
+              )}
+            </div>
+            <div className="rb:w-[42%] rb:h-full rb:min-w-0">
+              <DocumentInfoSidebar
+                detail={currentDocument}
+                documentId={documentId || ''}
+                knowledgeBaseId={knowledgeBaseId}
+                folderPath={folderPath}
+                chunks={chunks}
+                chunkTotal={chunkTotal}
+                chunkHasMore={chunkHasMore}
+                chunkLoading={chunkLoading}
+                isParentChildMode={isParentChildMode}
+                keywords={keywords}
+                onSearch={setKeywords}
+                onLoadMore={loadMoreChunks}
+                onEditChunk={handleEditChunk}
+                onInsertChunk={handleInsert}
+                onInsertChildChunk={handleInsertChildChunk}
+                refresh={reloadChunks}
+              />
+            </div>
+          </Flex>
+        )}
+      </RbDrawer>
+      <InsertModal
+        ref={insertModalRef}
+        isParentChildMode={isParentChildMode}
+        parserMode={parserMode}
+        onInsert={handleInsertContent}
+        onSuccess={reloadChunks}
+      />
+    </>
+  );
+});
+
+export default DocumentDetailDrawer;
