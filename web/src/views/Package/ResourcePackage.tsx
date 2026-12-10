@@ -37,6 +37,7 @@ const ResourcePackage: FC = () => {
   const [selectedResourcePack, setSelectedResourcePack] = useState<ResourcePack | null>(null);
   const [activeSpecTier, setActiveSpecTier] = useState<ResourcePackTier | null>(null);
   const [quantity, setQuantity] = useState(1);
+  const [durationMultiplier, setDurationMultiplier] = useState(1);
 
   const getResourcePackList = async () => {
     getResourcePacks({page: 1, pagesize: 100})
@@ -68,12 +69,16 @@ const ResourcePackage: FC = () => {
     const current = cart[key];
     setActiveSpecTier(tier);
     setQuantity(current?.tiers?.[0]?.amount || 1);
+    setDurationMultiplier(current?.tiers?.[0]?.duration_multiplier || 1);
   }
 
   const [cart, setCart] = useState<Record<string, ResourcePack>>({});
   const cartItems = useMemo(() => Object.values(cart), [cart]);
   const cartCount = cartItems.reduce((sum, item) => sum + (item.tiers?.[0]?.amount ?? 0), 0);
-  const cartTotal = cartItems.reduce((sum, item) => sum + Number(item.tiers[0].unit_price) * (item.tiers?.[0].amount || 0), 0);
+  const cartTotal = cartItems.reduce((sum, item) => {
+    const tier = item.tiers[0]
+    return sum + Number(tier.unit_price) * (tier.amount || 0) * (tier.duration_multiplier || 1)
+  }, 0);
   // Update cart
   const handleAddToCart = () => {
     if (!selectedResourcePack || !activeSpecTier) return;
@@ -86,6 +91,7 @@ const ResourcePackage: FC = () => {
           tiers: [{
             ...activeSpecTier,
             amount: quantity,
+            duration_multiplier: durationMultiplier,
           }],
         },
       };
@@ -163,6 +169,7 @@ const ResourcePackage: FC = () => {
     if (resource.id === selectedResourcePack?.id) return;
     setSelectedResourcePack(resource);
     setQuantity(1);
+    setDurationMultiplier(1);
   };
 
   const isHasAdd = useMemo(() => {
@@ -174,7 +181,7 @@ const ResourcePackage: FC = () => {
       <Flex justify="space-between" align="start">
         <div>
           <h2 className="rb:text-[18px] rb:font-bold rb:mb-1">{t('package.resourcePackTitle')}</h2>
-          <p className="rb:text-[13px] rb:text-[#5B6167]">{t('package.resourcePackDesc')}</p>
+          <p className="rb:text-[13px] rb:text-gray-600">{t('package.resourcePackDesc')}</p>
         </div>
       </Flex>
 
@@ -198,7 +205,7 @@ const ResourcePackage: FC = () => {
                   className={clsx(
                     'rb:cursor-pointer rb:rounded-[10px] rb:p-3! rb:transition-colors', {
                       'rb:bg-[#155EEF] rb:text-white': active,
-                      'rb:bg-white rb:border rb:border-[#EBEBEB] rb:hover:border-[#155EEF]': !active,
+                      'rb:bg-white rb:border rb:border-gray-200 rb:hover:border-[#155EEF]': !active,
                     },
                   )}
                   onClick={() => handleSelectResourcePack(resource)}
@@ -213,7 +220,7 @@ const ResourcePackage: FC = () => {
                   </Flex>
                   <div className="rb:min-w-0 rb:flex-1">
                     <div className="rb:text-[14px] rb:font-medium rb:truncate">{isZh ? resource.name_zh : resource.name_en}</div>
-                    <div className={clsx('rb:text-[12px] rb:truncate', active ? 'rb:text-white/60' : 'rb:text-[#5B6167]')}>
+                    <div className={clsx('rb:text-[12px] rb:truncate', active ? 'rb:text-white/60' : 'rb:text-gray-600')}>
                       {isZh ? resource.description_zh : resource.description_en}
                     </div>
                   </div>
@@ -239,21 +246,21 @@ const ResourcePackage: FC = () => {
 
         {/* Right configuration area */}
         {selectedResourcePack &&
-          <Flex vertical gap={12} justify="space-between" className="rb:flex-1 rb:min-w-0 rb:min-h-0 rb:overflow-y-auto rb:bg-white rb:rounded-xl rb:border rb:border-[#EBEBEB]">
+          <Flex vertical gap={12} justify="space-between" className="rb:flex-1 rb:min-w-0 rb:min-h-0 rb:overflow-y-auto rb:bg-white rb:rounded-xl rb:border rb:border-gray-200">
             <Flex vertical gap={12}>
               {/* Category title + current available total quota */}
-              <Flex justify="space-between" align="center" className="rb:border-b rb:border-[#EBEBEB] rb:py-3! rb:mx-4!">
+              <Flex justify="space-between" align="center" className="rb:border-b rb:border-gray-200 rb:py-3! rb:mx-4!">
                 <Flex gap={12} align="center">
                   <Flex align="center" justify="center" className="rb:size-9 rb:rounded-lg rb:bg-[#F4F5F7]">
                     <PackageIcon iconKey={getPackage(selectedResourcePack.billing_units[0])?.icon as string} color="#155EEF" />
                   </Flex>
                   <div>
                     <div className="rb:text-[15px] rb:font-bold">{isZh ? selectedResourcePack.name_zh : selectedResourcePack.name_en}</div>
-                    <div className="rb:text-[12px] rb:text-[#5B6167]">{isZh ? selectedResourcePack.description_zh : selectedResourcePack.description_en}</div>
+                    <div className="rb:text-[12px] rb:text-gray-600">{isZh ? selectedResourcePack.description_zh : selectedResourcePack.description_en}</div>
                   </div>
                 </Flex>
                 <div className="rb:rounded-[10px] rb:bg-[#F7F8FA] rb:px-4 rb:py-2">
-                  <div className="rb:text-[12px] rb:text-[#5B6167] rb:mb-0.5">{t('package.currentTotalQuota')}</div>
+                  <div className="rb:text-[12px] rb:text-gray-600 rb:mb-0.5">{t('package.currentTotalQuota')}</div>
                   <div className="rb:text-[16px]">
                     <span className="rb:font-bold rb:font-[MiSans-Bold]">{quotaUsage[selectedResourcePack?.billing_units[0]]?.limit ?? '--'}</span>
                     <span className="rb:font-medium">{t(`package.${getUnit(selectedResourcePack?.billing_units[0])}`)}</span>
@@ -264,7 +271,7 @@ const ResourcePackage: FC = () => {
               {/* Select expansion tier */}
               <Flex align="baseline" gap={8} className="rb:px-3!">
                 <span className="rb:text-[14px] rb:font-medium">{t('package.chooseCategory')}</span>
-                <span className="rb:text-[12px] rb:text-[#5B6167]">{t('package.chooseCategoryDesc')}</span>
+                <span className="rb:text-[12px] rb:text-gray-600">{t('package.chooseCategoryDesc')}</span>
               </Flex>
 
               <div className="rb:px-3! rb:grid rb:grid-cols-3 rb:gap-3">
@@ -275,7 +282,7 @@ const ResourcePackage: FC = () => {
                       key={tier.tier_id}
                       className={clsx(
                         'rb:relative rb:flex-1 rb:cursor-pointer rb:rounded-[10px] rb:px-4 rb:py-3 rb:transition-all',
-                        active ? 'rb:border rb:border-[#155EEF]' : 'rb:border rb:border-[#EBEBEB] rb:hover:border-[#155EEF]',
+                        active ? 'rb:border rb:border-[#155EEF]' : 'rb:border rb:border-gray-200 rb:hover:border-[#155EEF]',
                       )}
                       onClick={() => handleChangeTier(tier)}
                     >
@@ -285,9 +292,9 @@ const ResourcePackage: FC = () => {
                       <div className="rb:text-[18px] rb:font-bold">
                         + {tier.quota_grants?.[selectedResourcePack?.billing_units[0]]} {t(`package.${getUnit(selectedResourcePack?.billing_units[0])}`)}
                       </div>
-                      <div className="rb:text-[12px] rb:text-[#5B6167] rb:mt-1 rb:mb-2">{t('package.perShareQuota')}</div>
+                      <div className="rb:text-[12px] rb:text-gray-600 rb:mt-1 rb:mb-2">{t('package.perShareQuota')}</div>
                       <div className="rb:text-[14px] rb:font-medium">
-                        ¥{tier.unit_price} <span className="rb:text-[12px] rb:text-[#5B6167]">/ {t(`package.${tier.billing_cycle}`)}</span>
+                        ¥{tier.unit_price} <span className="rb:text-[12px] rb:text-gray-600">/ {t(`package.${tier.billing_cycle}`)}</span>
                       </div>
                     </div>
                   );
@@ -295,29 +302,45 @@ const ResourcePackage: FC = () => {
               </div>
             </Flex>
 
-            {/* Quantity + total + add to cart */}
-            <Flex justify="space-between" align="center" className="rb:border-t rb:border-[#EBEBEB] rb:py-3! rb:mx-4!">
+            {/* Quantity + duration + total + add to cart */}
+            <Flex justify="space-between" align="center" className="rb:border-t rb:border-gray-200 rb:py-3! rb:mx-4!">
               <Flex align="center" gap={12}>
-                <span className="rb:text-[13px] rb:text-[#5B6167]">{t('package.buyQuantity')}</span>
-                <InputNumber
-                  min={1}
-                  max={99}
-                  value={quantity}
-                  controls={true}
-                  onChange={val => setQuantity(Number(val) || 1)}
-                  className="rb:w-30"
-                />
+                <Flex align="center" gap={12}>
+                  <span className="rb:text-[13px] rb:text-gray-600">{t('package.buyQuantity')}</span>
+                  <InputNumber
+                    min={1}
+                    max={120}
+                    precision={0}
+                    value={quantity}
+                    controls={true}
+                    onChange={val => setQuantity(Number(val) || 1)}
+                    className="rb:w-30"
+                  />
+                </Flex>
+                <Flex align="center" gap={12}>
+                  <span className="rb:text-[13px] rb:text-gray-600">{t('package.duration')}</span>
+                  <InputNumber
+                    min={1}
+                    max={120}
+                    precision={0}
+                    value={durationMultiplier}
+                    controls={true}
+                    suffix={activeSpecTier ? t(`package.${activeSpecTier.billing_cycle}`) : undefined}
+                    onChange={val => setDurationMultiplier(Number(val) || 1)}
+                    className="rb:w-35"
+                  />
+                </Flex>
               </Flex>
               <Flex align="center" gap={20}>
                 {activeSpecTier &&
                   <div className="rb:text-right">
-                    <div className="rb:text-[12px] rb:text-[#5B6167]">
+                    <div className="rb:text-[12px] rb:text-gray-600">
                       {t('package.addQuota')}
                       {selectedResourcePack?.billing_units.map(key => {
-                        return `${Number(activeSpecTier.quota_grants?.[key] ?? 0) * quantity} ${t(`package.${getUnit(key)}`)}`;
+                        return `${Number(activeSpecTier.quota_grants?.[key] ?? 0) * quantity * durationMultiplier} ${t(`package.${getUnit(key)}`)}`;
                       }).join(' + ')}
                     </div>
-                    <div className="rb:text-[20px] rb:font-bold">¥{(Number(activeSpecTier.unit_price ?? 0) * quantity).toFixed(2)}</div>
+                    <div className="rb:text-[20px] rb:font-bold">¥{(Number(activeSpecTier.unit_price ?? 0) * quantity * durationMultiplier).toFixed(2)}</div>
                   </div>
                 }
                 <Button
@@ -340,12 +363,12 @@ const ResourcePackage: FC = () => {
         className="rb:absolute rb:bottom-0 rb:-left-3 rb:-right-3 rb:h-16 rb:px-5! rb:bg-white"
       >
         <Flex align="center" gap={16} className="rb:cursor-pointer" onClick={() => setCartExpanded(v => !v)}>
-          <div className="rb:text-[13px] rb:text-[#5B6167]">{t('package.cartAddedItems', { count: cartItems.length })}</div>
+          <div className="rb:text-[13px] rb:text-gray-600">{t('package.cartAddedItems', { count: cartItems.length })}</div>
           
           <Flex
             align="center"
             justify="center"
-            className={clsx("rb:p-1! rb:rounded-lg rb:border rb:border-[#EBEBEB] rb:hover:border-[#155EEF]", {
+            className={clsx("rb:p-1! rb:rounded-lg rb:border rb:border-gray-200 rb:hover:border-[#155EEF]", {
               'rb:border-[#155EEF]!': cartExpanded,
             })}
           >
@@ -363,7 +386,7 @@ const ResourcePackage: FC = () => {
           <Button
             type="primary"
             disabled={cartCount < 1}
-            className="rb:h-10! rb:rounded-lg! rb:bg-[#155EEF]! rb:border-0! rb:hover:opacity-80! rb:disabled:bg-[#EBEBEB]!"
+            className="rb:h-10! rb:rounded-lg! rb:bg-[#155EEF]! rb:border-0! rb:hover:opacity-80! rb:disabled:bg-gray-200!"
             onClick={handleCheckout}
           >
             {t('package.goToOrder')}
@@ -373,11 +396,11 @@ const ResourcePackage: FC = () => {
 
       {/* Cart detail popup */}
       {cartPanelOpen && (
-        <div ref={cartPanelRef} className="rb:absolute rb:bottom-16 rb:-left-3 rb:-right-3 rb:bg-white rb:border-b rb:border-[#EBEBEB] rb:p-4">
+        <div ref={cartPanelRef} className="rb:absolute rb:bottom-16 rb:-left-3 rb:-right-3 rb:bg-white rb:border-b rb:border-gray-200 rb:p-4">
           <Flex justify="space-between" align="center" className="rb:pb-3!">
             <span className="rb:text-[14px] rb:font-medium">
               {t('package.cartListTitle')}
-              <span className="rb:text-[12px] rb:text-[#5B6167] rb:ml-2">{t('package.cartAddedItems', { count: cartItems.length })}</span>
+              <span className="rb:text-[12px] rb:text-gray-600 rb:ml-2">{t('package.cartAddedItems', { count: cartItems.length })}</span>
             </span>
 
             <Flex align="center" gap={12}>
@@ -408,7 +431,7 @@ const ResourcePackage: FC = () => {
               return (
                 <Flex key={key} justify="space-between" align="center" gap={12}
                   className={clsx({
-                    'rb:border-t rb:border-[#EBEBEB] rb:pt-3!': index > 0,
+                    'rb:border-t rb:border-gray-200 rb:pt-3!': index > 0,
                   })}
                 >
                   <Flex align="center" gap={10} className="rb:min-w-0 rb:flex-1">
@@ -417,16 +440,18 @@ const ResourcePackage: FC = () => {
                     </Flex>
                     <div className="rb:min-w-0">
                       <div className="rb:text-[13px] rb:truncate">{isZh ? item.name_zh : item.name_en}</div>
-                      <div className="rb:text-[12px] rb:text-[#5B6167]">
+                      <div className="rb:text-[12px] rb:text-gray-600">
                         {item.billing_units.map(key => {
-                          return `+ ${tier.quota_grants[key]} ${t(`package.${getUnit(key)}`)} * ￥${tier.unit_price}/${t(`package.${tier.billing_cycle}`)}`
+                          const shareText = `${tier.amount || 0}${isZh ? '' : ' '}${t('package.share')}`
+                          const durationText = `${tier.duration_multiplier || 1}${isZh ? '' : ' '}${t(`package.${tier.billing_cycle}`)}`
+                          return `+ ${tier.quota_grants[key]} ${t(`package.${getUnit(key)}`)} * ￥${tier.unit_price}/${t(`package.${tier.billing_cycle}`)}· ${shareText} × ${durationText}`
                         }).join(' + ')}
                       </div>
                     </div>
                   </Flex>
                   <InputNumber
                     min={1}
-                    max={99}
+                    max={120}
                     precision={0}
                     size="small"
                     value={tier.amount}
@@ -435,12 +460,12 @@ const ResourcePackage: FC = () => {
                     onChange={val => handleUpdateCartQty(key, val as number | null)}
                   />
                   <span className="rb:w-20 rb:shrink-0 rb:text-right rb:text-[13px] rb:font-medium">
-                    ¥ {(Number(tier.unit_price) * (tier.amount || 0)).toFixed(2)}
+                    ¥ {(Number(tier.unit_price) * (tier.amount || 0) * (tier.duration_multiplier || 1)).toFixed(2)}
                   </span>
                   <Button
                     type="text"
                     size="small"
-                    className="rb:shrink-0 rb:text-[#5B6167]! rb:hover:text-[#F5222D]!"
+                    className="rb:shrink-0 rb:text-gray-600! rb:hover:text-[#F5222D]!"
                     icon={<div className="rb:size-4.5 rb:bg-cover rb:bg-[url('@/assets/images/common/delete_red.svg')]" />}
                     onClick={() => handleRemoveCartItem(key)}
                   />
