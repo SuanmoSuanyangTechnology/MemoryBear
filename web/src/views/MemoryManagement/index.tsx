@@ -141,6 +141,9 @@ const MemoryManagement: React.FC = () => {
       case 'reflectionEngine':
         navigate(`/reflection-engine/${id}`)
         break;
+      case 'retrievalEngine':
+        navigate(`/memory-engine/retrieval-engine/${id}`)
+        break;
     }
   }
 
@@ -202,7 +205,7 @@ const MemoryManagement: React.FC = () => {
                     }
                     <Flex vertical gap={12}>
                       <div className="rb:grid rb:grid-cols-2 rb:gap-x-3 rb:gap-y-2">
-                        {['memoryExtractionEngine', 'forgottenEngine', 'emotionEngine', 'reflectionEngine'].map((key) => (
+                        {['memoryExtractionEngine', 'retrievalEngine', 'forgottenEngine', 'emotionEngine', 'reflectionEngine'].map((key) => (
                           <Flex
                             key={key}
                             align="center"

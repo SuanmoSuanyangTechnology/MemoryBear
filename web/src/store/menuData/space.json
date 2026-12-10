@@ -300,6 +300,19 @@
             "level": 1,
             "sort": 0,
             "subs": null
+          },
+          {
+            "id": 223,
+            "parent": 21,
+            "code": "retrievalEngine",
+            "label": "记忆检索引擎",
+            "i18nKey": "menu.retrievalEngine",
+            "path": "/memory-engine/retrieval-engine/:id",
+            "enable": true,
+            "display": false,
+            "level": 1,
+            "sort": 0,
+            "subs": null
           }
         ]
       },
