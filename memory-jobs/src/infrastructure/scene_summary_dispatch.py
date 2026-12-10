@@ -1,21 +1,17 @@
-"""Dispatch the API's scene-summary task from memory-jobs.
-
-The summary pipeline itself stays an API-owned subsystem (it needs the scene
-community/LLM stack). What moves here is the *trigger*: exactly like the API's
-fast-write task, memory-jobs claims the SHIFTED scene start and enqueues
-``app.core.memory.generate_scene_summary`` on the API's heavy queue. If the
-enqueue fails the claim is released so the API scanner can retry.
-"""
+"""Dispatch scene summary work to the shared memory-jobs contract."""
 
 from __future__ import annotations
 
 import logging
 from typing import Any
 
+from task_bridge.mem_router import QueueName, TaskName
+
 logger = logging.getLogger(__name__)
 
-SCENE_SUMMARY_TASK = "app.core.memory.generate_scene_summary"
-SCENE_SUMMARY_QUEUE = "memory_heavy_tasks"
+
+SCENE_SUMMARY_TASK = TaskName.SCENE_SUMMARY_GENERATE.value
+SCENE_SUMMARY_QUEUE = QueueName.MEMORY_JOBS.value
 
 
 class SceneSummaryDispatchError(RuntimeError):
@@ -23,7 +19,7 @@ class SceneSummaryDispatchError(RuntimeError):
 
 
 class CelerySceneSummaryDispatcher:
-    """Enqueue the API scene-summary task without importing API code."""
+    """Enqueue scene-summary work without importing task modules."""
 
     def __init__(self, app: Any | None = None) -> None:
         self._app = app
@@ -51,8 +47,7 @@ class CelerySceneSummaryDispatcher:
                     "close_reason": close_reason,
                 },
                 queue=SCENE_SUMMARY_QUEUE,
-                # The API supplied no priority (Celery's default is 0). Do not
-                # inherit memory-jobs' raised NORMAL=5 on a foreign queue.
+                # Preserve the original priority instead of inheriting NORMAL=5.
                 priority=0,
             )
         except Exception as exc:
