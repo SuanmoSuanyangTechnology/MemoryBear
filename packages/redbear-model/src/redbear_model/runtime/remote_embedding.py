@@ -34,7 +34,14 @@ from redbear_model.runtime.remote import (
 
 
 class RemoteRedBearEmbeddings(Embeddings):
-    """Blocking/async text embeddings through ``POST /internal/v1/invoke``."""
+    """Blocking/async text embeddings through ``POST /internal/v1/invoke``.
+
+    Blank documents are never sent: the model service rejects a batch that
+    contains one (``input must not contain blank entries``), so a single blank
+    would fail the whole call. Their slots come back as the empty vector, the
+    same "no vector" sentinel ``embed_query`` already returns, so results stay
+    aligned with the input positions.
+    """
 
     def __init__(
         self,
@@ -97,29 +104,72 @@ class RemoteRedBearEmbeddings(Embeddings):
             )
         return [[float(value) for value in vector] for vector in vectors]
 
+    @staticmethod
+    def _non_blank(texts: Sequence[str]) -> tuple[list[str], list[int]]:
+        """Split out the embeddable texts and remember their input positions.
+
+        A blank entry would make the model service reject the whole batch
+        (``input must not contain blank entries``), so blanks are dropped here
+        and their positions keep the scatter aligned with the caller's list.
+        """
+
+        kept: list[str] = []
+        positions: list[int] = []
+        for position, text in enumerate(texts):
+            if text.strip():
+                kept.append(text)
+                positions.append(position)
+        return kept, positions
+
+    @staticmethod
+    def _scatter(
+        vectors: list[list[float]], positions: list[int], size: int
+    ) -> list[list[float]]:
+        """Put provider vectors back at their input positions.
+
+        A position that was not sent keeps the empty vector: the callers in
+        this repository already read a falsy vector as "no embedding"
+        (``embed_query`` returns ``[]`` on the same condition).
+        """
+
+        scattered: list[list[float]] = [[] for _ in range(size)]
+        for vector, position in zip(vectors, positions):
+            scattered[position] = vector
+        return scattered
+
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         items = [str(text) for text in texts]
         if not items:
             return []
+        kept, positions = self._non_blank(items)
+        if not kept:
+            return [[] for _ in items]
         transport = self._invoke_transport(SyncInvokeTransport)
-        data = transport.call(self._request(items), self._invoke_target())
-        return self._vectors(data, expected=len(items))
+        data = transport.call(self._request(kept), self._invoke_target())
+        return self._scatter(
+            self._vectors(data, expected=len(kept)), positions, len(items)
+        )
 
     def embed_query(self, text: str) -> list[float]:
         vectors = self.embed_documents([text])
-        return vectors[0] if vectors else []
+        return vectors[0] if vectors and vectors[0] else []
 
     async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
         items = [str(text) for text in texts]
         if not items:
             return []
+        kept, positions = self._non_blank(items)
+        if not kept:
+            return [[] for _ in items]
         transport = self._invoke_transport(AsyncInvokeTransport)
-        data = await transport.call(self._request(items), self._invoke_target())
-        return self._vectors(data, expected=len(items))
+        data = await transport.call(self._request(kept), self._invoke_target())
+        return self._scatter(
+            self._vectors(data, expected=len(kept)), positions, len(items)
+        )
 
     async def aembed_query(self, text: str) -> list[float]:
         vectors = await self.aembed_documents([text])
-        return vectors[0] if vectors else []
+        return vectors[0] if vectors and vectors[0] else []
 
 
 __all__ = ["RemoteRedBearEmbeddings"]
