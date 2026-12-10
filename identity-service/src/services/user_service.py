@@ -337,7 +337,9 @@ def get_user(db: Session, user_id: uuid.UUID, current_user: User) -> User:
     logger.info("获取用户信息: user_id=%s, 操作者: %s", user_id, current_user.username)
 
     try:
-        db_user = management.get_user_by_id(db, user_id)
+        # 详情读用不过滤 is_active 的查询：用户详情里承载「启用/禁用」按钮，
+        # 若按 is_active 过滤，账号一停用就查不到、也点不到启用（死锁）。
+        db_user = management.get_user_by_id_including_inactive(db, user_id)
         if not db_user:
             logger.warning("用户不存在: %s", user_id)
             raise BusinessException("用户不存在", code=BizCode.USER_NOT_FOUND)
