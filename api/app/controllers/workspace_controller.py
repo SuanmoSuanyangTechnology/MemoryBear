@@ -272,7 +272,6 @@ def get_cur_workspace_members(
 
 
 @router.put("/members", response_model=ApiResponse)
-@cur_workspace_access_guard()
 def update_workspace_members(
 
     updates: List[WorkspaceMemberUpdate],
@@ -280,15 +279,19 @@ def update_workspace_members(
     current_user: User = Depends(get_current_user),
     t: Callable = Depends(get_translator)
 ):
-    workspace_id = current_user.current_workspace_id
-    api_logger.info(f"用户 {current_user.username} 请求更新工作空间 {workspace_id} 的成员角色")
+    """修改空间成员角色。
+
+    不加 ``cur_workspace_access_guard()``：用户管理页改的是该用户被展示的那个
+    空间的角色，可能不是调用者当前所在空间；空间取自目标成员行，授权在服务层
+    按目标空间判定。
+    """
+    api_logger.info(f"用户 {current_user.username} 请求修改空间成员角色，数量: {len(updates)}")
     members = workspace_service.update_workspace_member_roles(
         db=db,
-        workspace_id=workspace_id,
         updates=updates,
         user=current_user,
     )
-    api_logger.info(f"工作空间成员角色更新成功 - ID: {workspace_id}, 数量: {len(members)}")
+    api_logger.info(f"空间成员角色更新成功 - 数量: {len(members)}")
     return success(msg=t("workspace.members.role_updated"))
 
 

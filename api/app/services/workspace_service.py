@@ -1902,16 +1902,40 @@ def revoke_workspace_invite(
 
 def update_workspace_member_roles(
         db: Session,
-        workspace_id: uuid.UUID,
         updates: List[WorkspaceMemberUpdate],
         user: User,
 ) -> List[WorkspaceMember]:
-    """更新工作空间成员角色"""
+    """修改空间成员角色。
+
+    workspace 取自目标成员行，与调用者当前停在哪个空间无关：用户管理页改的是
+    该用户被展示的那个空间的角色。授权按目标空间判定。
+    """
+    if not updates:
+        return []
+
+    resolved = []
+    for upd in updates:
+        member = workspace_repository.get_member_row_by_id(db=db, member_id=upd.id)
+        if not member or not member.is_active:
+            raise BusinessException(f"成员 {upd.id} 不存在", BizCode.NOT_FOUND)
+        target_user = member.user
+        if target_user is None or target_user.tenant_id != user.tenant_id:
+            # 跨租户按不存在处理，不泄露成员存在性
+            raise BusinessException(f"成员 {upd.id} 不存在", BizCode.NOT_FOUND)
+        resolved.append((upd, member, target_user))
+
+    workspace_ids = {m.workspace_id for _, m, _ in resolved}
+    if len(workspace_ids) > 1:
+        raise BusinessException("一次只能修改同一个空间的成员", BizCode.BAD_REQUEST)
+    workspace_id = next(iter(workspace_ids))
+
     business_logger.info(
-        f"更新工作空间成员角色: workspace_id={workspace_id}, 操作者: {user.username}, 更新数量: {len(updates)}")
+        f"更新工作空间成员角色: workspace_id={workspace_id}, 操作者={user.username}, 更新数量={len(updates)}")
 
     # 检查管理员权限
-    _check_workspace_admin_permission(db, workspace_id, user)
+    workspace = _check_workspace_admin_permission(db, workspace_id, user)
+    if workspace is not None and workspace.tenant_id != user.tenant_id:
+        raise BusinessException(f"成员 {updates[0].id} 不存在", BizCode.NOT_FOUND)
 
     # 获取所有当前成员
     all_members = workspace_repository.get_members_by_workspace(db=db, workspace_id=workspace_id)
