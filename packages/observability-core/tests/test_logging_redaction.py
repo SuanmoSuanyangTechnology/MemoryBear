@@ -374,10 +374,19 @@ def test_formatters_redact_bare_auth_proxy_and_compound_credential_fields() -> N
         "authorization_header": "raw-auth-header",
         "client_secret_value": "raw-client-secret",
         "x_api_key_header": "raw-api-key-header",
+        "access_tokens": ["tok-1", "tok-2"],
         "api_key_id": "ak-public-id-42",
         "secret_id": "sec-public-1",
         "token_count": 5,
         "auth_method": "oauth2",
+        "max_tokens": 2048,
+        "prompt_tokens": 120,
+        "completion_tokens": 45,
+        "total_tokens": 165,
+        "token_usage": 165,
+        "tokens_used": 165,
+        "tokens_remaining": 835,
+        "token_limit": 1000,
     }
 
     json_payload = json.loads(
@@ -390,12 +399,21 @@ def test_formatters_redact_bare_auth_proxy_and_compound_credential_fields() -> N
         "authorization_header",
         "client_secret_value",
         "x_api_key_header",
+        "access_tokens",
     ):
         assert json_payload[key] == "***", key
     assert json_payload["api_key_id"] == "ak-public-id-42"
     assert json_payload["secret_id"] == "sec-public-1"
     assert json_payload["token_count"] == 5
     assert json_payload["auth_method"] == "oauth2"
+    assert json_payload["max_tokens"] == 2048
+    assert json_payload["prompt_tokens"] == 120
+    assert json_payload["completion_tokens"] == 45
+    assert json_payload["total_tokens"] == 165
+    assert json_payload["token_usage"] == 165
+    assert json_payload["tokens_used"] == 165
+    assert json_payload["tokens_remaining"] == 835
+    assert json_payload["token_limit"] == 1000
 
     text_rendered = TextFormatter().format(_make_record("auth", extra=extras))
     for secret in (
@@ -405,9 +423,19 @@ def test_formatters_redact_bare_auth_proxy_and_compound_credential_fields() -> N
         "raw-auth-header",
         "raw-client-secret",
         "raw-api-key-header",
+        "tok-1",
+        "tok-2",
     ):
         assert secret not in text_rendered
     assert "api_key_id=ak-public-id-42" in text_rendered
     assert "secret_id=sec-public-1" in text_rendered
     assert "token_count=5" in text_rendered
     assert "auth_method=oauth2" in text_rendered
+    assert "max_tokens=2048" in text_rendered
+    assert "prompt_tokens=120" in text_rendered
+    assert "completion_tokens=45" in text_rendered
+    assert "total_tokens=165" in text_rendered
+    assert "token_usage=165" in text_rendered
+    assert "tokens_used=165" in text_rendered
+    assert "tokens_remaining=835" in text_rendered
+    assert "token_limit=1000" in text_rendered

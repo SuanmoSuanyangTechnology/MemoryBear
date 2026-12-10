@@ -63,7 +63,6 @@ _COMPOUND_CREDENTIAL_TERMS = frozenset(
         "secret",
         "secrets",
         "token",
-        "tokens",
         "cookie",
         "cookies",
         "signature",
@@ -73,6 +72,34 @@ _COMPOUND_CREDENTIAL_TERMS = frozenset(
         "apikey",
     }
 )
+# Plural "tokens" commonly names LLM usage counters (max_tokens, prompt_tokens,
+# completion_tokens), so require an explicit credential qualifier alongside it.
+_TOKEN_CREDENTIAL_QUALIFIERS = frozenset(
+    {
+        "auth",
+        "authentication",
+        "authorization",
+        "access",
+        "refresh",
+        "session",
+        "api",
+        "oauth",
+        "bearer",
+        "csrf",
+        "xsrf",
+        "id",
+        "jwt",
+        "secret",
+        "signing",
+        "encryption",
+        "recovery",
+        "reset",
+        "verification",
+    }
+)
+# Precedence: _NON_SECRET_SUFFIXES wins over compound-term matching below so
+# metadata and usage counters (e.g. token_count, token_usage, token_limit) stay
+# unredacted unless they match _CREDENTIAL_FIELDS or _CREDENTIAL_SUFFIX.
 _NON_SECRET_SUFFIXES = frozenset(
     {
         "id",
@@ -92,6 +119,16 @@ _NON_SECRET_SUFFIXES = frozenset(
         "state",
         "count",
         "counts",
+        "usage",
+        "used",
+        "remaining",
+        "limit",
+        "limits",
+        "budget",
+        "quota",
+        "rate",
+        "total",
+        "sum",
         "length",
         "size",
         "ttl",
@@ -140,6 +177,8 @@ def _is_credential_field(key: str) -> bool:
     if not tokens or tokens[-1] in _NON_SECRET_SUFFIXES:
         return False
     if any(token in _COMPOUND_CREDENTIAL_TERMS for token in tokens):
+        return True
+    if "tokens" in tokens and any(token in _TOKEN_CREDENTIAL_QUALIFIERS for token in tokens):
         return True
     return ("api", "key") in zip(tokens, tokens[1:], strict=False)
 
