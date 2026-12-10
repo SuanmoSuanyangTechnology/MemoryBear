@@ -298,11 +298,7 @@ beat_schedule_config = {
     #     "schedule": crontab(hour=settings.OUTBOX_CLEANUP_HOUR, minute=0),
     #     "options": {"queue": "memory_projection"},
     # },
-    "scan-scene-summary-idle": {
-        "task": "app.tasks.scan_scene_summary_idle",
-        "schedule": 300.0,
-        "options": {"queue": "periodic_tasks", "expires": 55},
-    },
+    # Scene summary idle scanning is scheduled by memory-jobs Beat.
     # SceneCommunity pending scanning is scheduled by memory-jobs Beat.
     # "run-workspace-reflection": {
     #     "task": "app.tasks.workspace_reflection_task",

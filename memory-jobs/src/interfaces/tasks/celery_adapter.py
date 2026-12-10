@@ -88,6 +88,16 @@ def _register(registration: JobRegistration) -> Any:
         options["time_limit"] = registration.time_limit
     if registration.soft_time_limit is not None:
         options["soft_time_limit"] = registration.soft_time_limit
+    if registration.retry_policy is not None:
+        policy = registration.retry_policy
+        options.update(
+            autoretry_for=policy.autoretry_for,
+            max_retries=policy.max_retries,
+            retry_kwargs={"max_retries": policy.max_retries},
+            retry_backoff=policy.backoff,
+            retry_jitter=policy.jitter,
+            retry_backoff_max=policy.backoff_max,
+        )
     return shared_task(name=registration.name, **options)(_job_runner(registration))
 
 

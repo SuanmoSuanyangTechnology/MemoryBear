@@ -223,6 +223,20 @@ class JobsSettings(BaseSettings):
         10800, ge=1, le=7 * 24 * 60 * 60,
         validation_alias="JOBS_METADATA_MIGRATION_CIRCUIT_BREAKER_SECONDS",
     )
+    # ------------------------------------------------ scene summary and idle scan
+    scene_summary_scan_enabled: bool = Field(
+        True, validation_alias="JOBS_SCENE_SUMMARY_SCAN_ENABLED"
+    )
+    memory_message_max_content_chars: int = Field(
+        12000, ge=1, validation_alias="MEMORY_MESSAGE_MAX_CONTENT_CHARS"
+    )
+
+    @field_validator("memory_message_max_content_chars", mode="before")
+    @classmethod
+    def clamp_memory_message_chars(cls, value: object) -> int:
+        # The API clamps non-positive values before constructing its settings.
+        return max(1, int(value))
+
     # ------------------------------------------------ scene community daily scan
     scene_community_scan_enabled: bool = Field(
         True, validation_alias="JOBS_SCENE_COMMUNITY_SCAN_ENABLED"

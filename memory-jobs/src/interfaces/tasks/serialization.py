@@ -41,6 +41,7 @@ from src.application.ports.outbox.outbox import CleanupReport, ProjectionReport
 from src.application.profile_cache.generate import ProfileCacheResult
 from src.application.rag_profile.dto import RAGProfileResult
 from src.application.scene_community.dto import SceneCommunityResult, SceneCommunityScanReport
+from src.application.scene_summary.dto import SceneSummaryResult, SceneSummaryScanReport
 from src.application.working_memory.dto import ConversationDetailResult
 from src.application.write.fast.fast_write import FastWriteResult
 from src.extensions import extension_serializers, load_extensions
@@ -229,6 +230,14 @@ def _scene_community_scan(report: SceneCommunityScanReport) -> dict[str, Any]:
     }
 
 
+def _scene_summary(result: SceneSummaryResult) -> dict[str, Any]:
+    return dict(result.values)
+
+
+def _scene_summary_scan(report: SceneSummaryScanReport) -> dict[str, Any]:
+    return dict(report.values)
+
+
 _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
     GdsTopologyScanReport: _gds_topology_scan,
     GdsTopologyResult: _gds_topology,
@@ -250,6 +259,8 @@ _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
     ProjectionReport: _outbox_projection,
     CleanupReport: _outbox_cleanup,
     FlushSweepReport: _flush_sweep,
+    SceneSummaryResult: _scene_summary,
+    SceneSummaryScanReport: _scene_summary_scan,
     SceneCommunityResult: _scene_community,
     SceneCommunityScanReport: _scene_community_scan,
     **extension_serializers(load_extensions()),
