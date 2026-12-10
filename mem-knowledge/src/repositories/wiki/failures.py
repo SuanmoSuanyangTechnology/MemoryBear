@@ -14,6 +14,7 @@ from .common import (
     lock_documents,
     lock_knowledge,
     settle_progress,
+    settle_wiki_failure,
 )
 
 
@@ -52,7 +53,7 @@ def map_failure(session, delivery, error, settings, *, deferred=False):
             if task.status not in TERMINAL_TASK_STATUSES:
                 task.status, task.error_code, task.error_stage = "failed", error.code, state.stage
                 failed_pages.add(task.page_id)
-        document.run, document.progress = 0, -1.0
+        settle_wiki_failure(document, state)
         session.flush()
         for page_id in sorted(failed_pages, key=str):
             pending = session.scalar(
