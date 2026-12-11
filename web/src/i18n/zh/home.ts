@@ -121,6 +121,7 @@ export const home = {
       ontologySceneTypes: '本体场景类型',
       ontologyConfigureScene: '配置场景',
       prompt: '提示词工程',
+      promptTuning: '提示词调优',
       skills: '技能',
       workbench: '工作台',
       memoryRelated: '记忆中枢',
