@@ -54,6 +54,7 @@ class RedisManager:
                     health_check_interval=30,
                     socket_connect_timeout=5,
                     socket_timeout=10,
+                    protocol=2
                 )
                 self._loop = current_loop
             return self._client

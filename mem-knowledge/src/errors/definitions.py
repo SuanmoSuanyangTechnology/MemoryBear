@@ -391,6 +391,9 @@ _DEFINITIONS = {
         400, False, 8004, "business", {}, "RESOURCE_EXHAUSTED"
     ),
     "KB_UPLOAD_FILE_EMPTY": ErrorDefinition(400, False, 9245, "business", {}, "INVALID_ARGUMENT"),
+    "KB_FILE_FORMAT_UNSUPPORTED": ErrorDefinition(
+        415, False, 9246, "business", {}, "INVALID_ARGUMENT"
+    ),
     "KB_UPLOAD_FILE_SIZE_LIMIT": ErrorDefinition(
         400, False, 8004, "business", {}, "RESOURCE_EXHAUSTED"
     ),

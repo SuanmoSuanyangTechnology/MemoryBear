@@ -23,6 +23,8 @@ import logging
 from dataclasses import dataclass
 
 from fastapi import HTTPException, Request
+from observability_core.request_logging import log_request_failure, safe_failure_detail
+from observability_core.trace import TRACE_ID_HEADER
 from pydantic import ValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
@@ -42,8 +44,6 @@ from .errors import (
     http_status_for,
 )
 from .i18n import resolve_locale, translate
-from .request_logging import log_request_failure, safe_failure_detail
-from .trace import TRACE_ID_HEADER
 
 logger = logging.getLogger(__name__)
 

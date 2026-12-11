@@ -2887,11 +2887,14 @@ def process_rag_memory(
             write_lock = None
 
         async def _run():
+            from app.core.embedding_text_limits import truncate_for_embedding
             from app.core.memory.storage.enums import MemoryNodeType
             from app.core.memory.storage.provider.elasticsearch.client import ElasticClient
 
-            # 3. 向量化（本任务唯一一次模型调用）
-            vector = await embedder.aembed_query(content)
+            # 3. 向量化（本任务唯一一次模型调用）；与存量重算同一口径，
+            #    超长正文先截断到上限再向量化（RAG_MEMORY 写入走 query 接口，
+            #    向量化壳只截断 documents，因此这里显式截断）。
+            vector = await embedder.aembed_query(truncate_for_embedding(content))
 
             # 4. 独立 ES 索引覆盖写（id 即 ES _id）
             client = await ElasticClient.create()
@@ -3302,7 +3305,7 @@ def fast_write_message_task(
                 db.commit()
             if summary_claimed:
                 try:
-                    async_result = generate_scene_summary.apply_async(
+                    async_result = _dispatch_scene_summary(
                         kwargs={
                             "end_user_id": resolved_end_user_id,
                             "config_id": config_id,
@@ -7703,6 +7706,14 @@ _SCENE_IDLE_SCAN_LOCK_TTL_SECONDS = 300
 _SCENE_IDLE_SCAN_CURSOR_TTL_SECONDS = 86400 * 30
 
 
+def _dispatch_scene_summary(*, kwargs):
+    """Publish scene summary work using the shared memory-jobs contract."""
+    return celery_app.send_task(
+        TaskName.SCENE_SUMMARY_GENERATE.value, kwargs=kwargs, queue=QueueName.MEMORY_JOBS.value,
+        priority=0, declare=[Queue(QueueName.MEMORY_JOBS.value, queue_arguments={"x-max-priority": MAX_PRIORITY})], retry=True,
+    )
+
+
 def _dispatch_scene_community_incremental(end_user_id: str, trigger: str = "threshold"):
     """Publish to the shared memory-jobs contract, including legacy task continuations."""
     return celery_app.send_task(
@@ -8146,7 +8157,7 @@ def scan_scene_summary_idle(
         dispatch_failed = 0
         for candidate in claimed:
             try:
-                async_result = generate_scene_summary.apply_async(
+                async_result = _dispatch_scene_summary(
                     kwargs={
                         "end_user_id": candidate["end_user_id"],
                         "config_id": candidate["config_id"],

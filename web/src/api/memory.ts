@@ -1,5 +1,5 @@
 import { request } from '@/utils/request'
-import type { ActivityQuery, ActivityResponse, ActivityStatisticsResponse, ActivityCompositionResponse } from '@/views/Home/types'
+import type { ActivityStatisticsResponse, ActivityCompositionResponse } from '@/views/Home/types'
 import type { AxiosRequestConfig } from 'axios'
 import type {
   MemoryFormData,
@@ -16,6 +16,9 @@ import type {
 import type {
   ConfigForm as SelfReflectionEngineConfig
 } from '@/views/SelfReflectionEngine/types'
+import type {
+  ConfigForm as RetrievalConfig
+} from '@/views/RetrievalEngine/types'
 import type { TestParams } from '@/views/MemoryConversation/types'
 import type { EndUser } from '@/views/UserMemoryDetail/types'
 import type { EpisodicOverviewQuery, EpisodicOverviewData, EpisodicDetailQuery, EpisodicMemoryDetail } from '../views/UserMemoryDetail/pages/EpisodicDetail/types'
@@ -392,6 +395,14 @@ export const getMemoryReflectionConfig = (config_id: string | string) => {
 // Reflection Engine - Update configuration
 export const updateMemoryReflectionConfig = (values: SelfReflectionEngineConfig) => {
   return request.post('/memory_config/update_config_reflection', values)
+}
+// Retrieval Engine - Get configuration
+export const getMemoryRetrievalConfig = (config_id: string) => {
+  return request.get('/memory_config/read_config_retrieval_engine', { config_id })
+}
+// Retrieval Engine - Update configuration
+export const updateMemoryRetrievalConfig = (values: Pick<RetrievalConfig, 'config_id' | 'memory_recall_limit' | 'entity_recall_limit'>) => {
+  return request.post('/memory_config/update_config_retrieval_engine', values)
 }
 // Reflection Engine - Pilot run
 export const pilotRunMemoryReflectionConfig = (values: { config_id: string | string; language_type: string; }) => {

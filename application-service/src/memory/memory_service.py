@@ -19,6 +19,7 @@ import logging
 import uuid
 from typing import Any
 
+from observability_core.trace import get_trace_id
 from pydantic import BaseModel, Field
 
 from ..db import get_async_db_context
@@ -29,7 +30,6 @@ from ..integrations.memory_profile import (
     get_memory_profile_client,
 )
 from ..repositories.tool_repository import ToolRepository
-from ..trace import get_trace_id
 from .enums import SearchStrategy
 
 logger = logging.getLogger(__name__)
@@ -191,7 +191,7 @@ class MemoryService:
             query: str,
             search_switch,
             history: list | None = None,
-            limit: int = 10,
+            limit: int | None = None,
             includes: list | None = None,
             skip_summary: bool = False,
             enable_rerank: bool = False,
@@ -213,7 +213,7 @@ class MemoryService:
                     "search_switch": str(search_switch),
                     "config_id": self._config_id,
                     "history": history or [],
-                    "limit": limit,
+                    **({"limit": limit} if limit is not None else {}),
                     "includes": [str(item) for item in includes] if includes else None,
                     "skip_summary": skip_summary,
                     "enable_rerank": enable_rerank,

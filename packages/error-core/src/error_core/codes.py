@@ -117,6 +117,9 @@ class BizCode(IntEnum):
     LLM_ERROR = 7004
     EMBEDDING_ERROR = 7005
     UPSTREAM_UNKNOWN = 7006
+    # 上游正常返回（HTTP 200）但没有正文：模型返回空内容 / 输出预算耗尽在
+    # 思考上 / 只调工具未收尾。与 LLM_ERROR（调用本身失败）区分，便于归因。
+    LLM_EMPTY_RESPONSE = 7007
 
     # monolith / file parsing (8xxx)
     FILE_READ_ERROR = 8001
@@ -384,6 +387,7 @@ HTTP_MAPPING: dict[BizCode, int] = {
     BizCode.LLM_ERROR: 500,
     BizCode.EMBEDDING_ERROR: 500,
     BizCode.UPSTREAM_UNKNOWN: 502,
+    BizCode.LLM_EMPTY_RESPONSE: 500,
     BizCode.FILE_READ_ERROR: 500,
     BizCode.PARSER_NOT_SUPPORTED: 400,
     BizCode.CHUNKING_FAILED: 500,

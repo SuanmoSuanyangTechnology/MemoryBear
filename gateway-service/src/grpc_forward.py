@@ -22,6 +22,7 @@ from memorybear.application.v1 import chat_pb2, chat_pb2_grpc
 from memorybear_grpc.client import CLIENT_FRAMES, STREAM_CANCELLED, ChannelPool
 from memorybear_grpc.errors import http_status_for_grpc, parse_error_trailers
 from memorybear_grpc.metadata import traceparent_trace_id
+from observability_core.trace import get_trace_id
 
 from .circuit import CircuitBreaker
 from .envelope import fail_envelope
@@ -77,8 +78,11 @@ def _metadata(request: Request) -> tuple[tuple[str, str], ...]:
         values.append(("traceparent", traceparent))
     for name, value in request.headers.items():
         low = name.lower()
-        if low.startswith("x-") and low not in _BLOCKED_HEADERS:
+        if low.startswith("x-") and low not in _BLOCKED_HEADERS and low != "x-trace-id":
             values.append((low, value))
+    trace_id = get_trace_id()
+    if trace_id:
+        values.append(("x-trace-id", trace_id))
     internal = getattr(request.state, "internal_token", None)
     if internal:
         values.append(("authorization", f"Bearer {internal}"))
@@ -185,6 +189,9 @@ class GrpcForwarder:
             first = await call.read()
         except grpc.aio.AioRpcError as exc:
             return self._pre_stream_failure(request, route, exc)
+        except BaseException:
+            call.cancel()
+            raise
         if first is grpc.aio.EOF:
             call.cancel()
             return self._transport_failure(request, route, "connect", 502, "upstream unavailable")

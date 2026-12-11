@@ -406,6 +406,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "minio" },
+    { name = "observability-core" },
     { name = "oss2" },
     { name = "prometheus-client" },
     { name = "psycopg", extra = ["binary"] },
@@ -437,6 +438,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.119,<1" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "minio", specifier = ">=7.2,<8" },
+    { name = "observability-core", directory = "../packages/observability-core" },
     { name = "oss2", specifier = ">=2.19,<3" },
     { name = "prometheus-client", specifier = ">=0.21,<1" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2,<4" },
@@ -609,6 +611,21 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/40/df/6dfc6540f96a74125a11653cce717603fd5b7d0001a8e847b3e54e72d238/minio-7.2.20.tar.gz", hash = "sha256:95898b7a023fbbfde375985aa77e2cd6a0762268db79cf886f002a9ea8e68598", size = 136113, upload-time = "2025-11-27T00:37:15.569Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/3e/9a/b697530a882588a84db616580f2ba5d1d515c815e11c30d219145afeec87/minio-7.2.20-py3-none-any.whl", hash = "sha256:eb33dd2fb80e04c3726a76b13241c6be3c4c46f8d81e1d58e757786f6501897e", size = 93751, upload-time = "2025-11-27T00:37:13.993Z" },
+]
+
+[[package]]
+name = "observability-core"
+version = "0.1.0"
+source = { directory = "../packages/observability-core" }
+
+[package.metadata]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "fastapi", specifier = ">=0.110" },
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "pytest", specifier = ">=8.0" },
+    { name = "starlette", specifier = ">=0.27" },
 ]
 
 [[package]]

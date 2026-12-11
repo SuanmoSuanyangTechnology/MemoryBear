@@ -50,6 +50,7 @@ class MemoryExtractionBusinessError(Exception):
         retryable: bool,
         model_type: Optional[MemoryModelType] = None,
         cause: Optional[Exception] = None,
+        model_name: Optional[str] = None,
     ) -> None:
         self.code = code.value
         self.stage = stage.value
@@ -57,7 +58,14 @@ class MemoryExtractionBusinessError(Exception):
         self.retryable = retryable
         self.model_type = model_type.value if model_type is not None else None
         self.cause = cause
+        self.model_name = model_name
         super().__init__(f"{self.code} at {self.stage}")
+
+    def with_model_name(self, model_name: Optional[str]) -> "MemoryExtractionBusinessError":
+        """就地绑定本次任务实际使用的模型配置名称（先到先得），不改变异常分类。"""
+        if model_name and not self.model_name:
+            self.model_name = model_name
+        return self
 
     @classmethod
     def model_call_failed(

@@ -8,8 +8,8 @@ from collections.abc import Mapping
 from urllib.parse import quote
 
 import httpx
+from observability_core.trace import get_traceparent
 
-from ...trace import get_traceparent
 from .contracts import ModelCallContext
 from .errors import ModelServiceTimeoutError, ModelServiceUnavailableError
 

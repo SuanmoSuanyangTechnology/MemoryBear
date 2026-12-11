@@ -20,6 +20,7 @@ import { getKnowledgeBaseDetailV1 } from '@/api/knowledgeBaseV1';
 import { formatDateTime } from '@/utils/format';
 import { useBreadcrumbManager, type BreadcrumbItem } from '@/hooks/useBreadcrumbManager';
 import Empty from '@/components/Empty'
+import { getModelDisplayName } from '@/views/ModelManagement/utils'
 
 const Share: FC = () => {
   const { t } = useTranslation();
@@ -85,13 +86,19 @@ const Share: FC = () => {
       {
         key: 'embedding_id',
         label: t('knowledgeBase.embedding_id') + ' ' + 'model',
-        value: data.embedding?.name ?? '-',
+        value: getModelDisplayName(data.embedding) || '-',
         icon: kbModelIcon,
       },
       {
         key: 'llm_id',
         label: t('knowledgeBase.llm_id') + ' ' + 'model',
-        value: data.llm?.name ?? '-',
+        value: getModelDisplayName(data.llm) || '-',
+        icon: kbModelIcon,
+      },
+      {
+        key: 'reranker_id',
+        label: t('knowledgeBase.reranker_id') + ' ' + 'model',
+        value: getModelDisplayName(data.reranker) || '-',
         icon: kbModelIcon,
       },
       ...(multimodalEnabled
@@ -99,19 +106,19 @@ const Share: FC = () => {
             {
               key: 'image2text_id',
               label: t('knowledgeBase.image2text_id') + ' ' + 'model',
-              value: data.image2text?.name ?? '-',
+              value: getModelDisplayName(data.image2text) || '-',
               icon: kbModelIcon,
             },
             {
               key: 'audio2text_id',
               label: t('knowledgeBase.audio2text_id') + ' ' + 'model',
-              value: data.audio2text?.name ?? '-',
+              value: getModelDisplayName(data.audio2text) || '-',
               icon: kbModelIcon,
             },
             {
               key: 'video2text_id',
               label: t('knowledgeBase.video2text_id') + ' ' + 'model',
-              value: data.video2text?.name ?? '-',
+              value: getModelDisplayName(data.video2text) || '-',
               icon: kbModelIcon,
             },
           ]

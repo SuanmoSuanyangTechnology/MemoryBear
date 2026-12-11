@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
+from observability_core.trace import get_trace_id
 from pydantic import ValidationError
 from redbear_model.contracts import (
     EmbeddingRequest,
@@ -38,7 +39,6 @@ from redbear_model.contracts import (
 )
 from redbear_model.runtime.remote import InvokeRequest
 
-from ...observability.trace import get_trace_id
 from .errors import ModelInvokeProtocolError
 from .invoke import MODEL_SOURCE_MEM_KNOWLEDGE, ModelCallContext
 from .runtime import ModelInvokeRuntime

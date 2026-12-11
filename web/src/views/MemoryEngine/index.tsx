@@ -10,10 +10,14 @@ import {
 import { request } from '@/utils/request'
 import { handleSSE } from '@/utils/stream'
 import PrivateWrap from '@/components/PrivateWrap'
+import RetrievalEngine from '@/views/RetrievalEngine'
 
 const MemoryEngine: FC = () => {
   const { type } = useParams()
 
+  if (type === 'retrieval-engine') {
+      return <PrivateWrap>{() => <RetrievalEngine />}</PrivateWrap>
+  }
   if (type === 'dynamic-weight-engine') {
       return <PrivateWrap>{() => <DynamicWeightEngine request={request} />}</PrivateWrap>
   }

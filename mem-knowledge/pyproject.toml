@@ -28,6 +28,7 @@ dependencies = [
     "markdown==3.8",
     "mem-storage-core",
     "memorybear-grpc",
+    "observability-core",
     "openpyxl==3.1.5",
     "pillow==12.0.0",
     "psycopg[binary]>=3.2,<4",
@@ -64,6 +65,7 @@ redbear-model = { path = "../packages/redbear-model", editable = true }
 memorybear-grpc = { path = "../packages/memorybear-grpc", editable = true }
 mem-storage-core = { path = "../packages/storage-core", editable = true }
 auth-sdk = { path = "../packages/auth-sdk", editable = true }
+observability-core = { path = "../packages/observability-core", editable = true }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src"]

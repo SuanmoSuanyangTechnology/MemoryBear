@@ -5,7 +5,6 @@ import type {
   FolderFormData,
   KnowledgeBase,
   KnowledgeBaseFormData,
-  ListQuery,
   PathQuery,
   KnowledgeBaseDocumentData,
   KnowledgeBaseShareListResponse,
@@ -25,12 +24,6 @@ export type WikiRevisionSummary = Omit<WikiRevision, 'markdown'>;
 // 获取文件地址
 export const getFileUrl = (fileId: string) => {
   return `/files/${fileId}`;
-};
-
-// 知识库列表
-export const getKnowledgeBaseListUrl = '/knowledges/knowledges';
-export const getKnowledgeBaseList = (query?: ListQuery) => {
-  return request.get(getKnowledgeBaseListUrl, query);
 };
 // 更新知识库
 export const updateKnowledgeBase = async (id: string, data: KnowledgeBaseFormData) => {
@@ -186,18 +179,9 @@ export const getSpaceList = async () => {
   }
   return response as { items: SpaceItem[] };
 };
-// 更新文档块儿
-export const updateDocumentChunk = async (kb_id:string, document_id:string, doc_id:string, data: any) => {
-  const response = await request.put(`/chunks/${kb_id}/${document_id}/${doc_id}`, data);
-  return response as any;
-};
+// 删除文档块儿
 export const deleteDocumentChunk = async (kb_id: string, document_id: string, doc_id: string) => {
   const response = await request.delete(`/chunks/${kb_id}/${document_id}/${doc_id}?force_refresh=true`);
-  return response as any;
-};
-// 文档块儿创建
-export const createDocumentChunk = async (kb_id:string, document_id:string, data: any) => {
-  const response = await request.post(`/chunks/${kb_id}/${document_id}/chunk`, data);
   return response as any;
 };
 // 获取检索模式类型
@@ -231,7 +215,7 @@ export const exportQaByKb = (kb_id: string, file_name: string, callback: () => v
 }
 // 知识库分块模式
 export const knowledgesChunkPolicy = async (kb_id: string) => {
-  return request.get(`/knowledges/${kb_id}/chunk-policy`);
+  return request.get<{ parent_child_mode: boolean | null; max_file_size: number | null; allowed_extensions?: string[] }>(`/knowledges/${kb_id}/chunk-policy`);
 }
 // 启用内置元数据
 export const enableBuiltInMetadata = (kb_id: string, data: { enabled: boolean }) => {

@@ -22,6 +22,7 @@ from src.application.jobs import (
     DispatchAdmissionJob,
     DoMetadataMigrationJob,
     FanOutWorkspaceJob,
+    FastWriteJob,
     FlushConversationJob,
     GenerateInterestDistributionJob,
     GenerateProfileCacheJob,
@@ -42,6 +43,7 @@ from src.application.jobs.scene_community import (
     RunSceneCommunityIncrementalJob,
     ScanSceneCommunityPendingJob,
 )
+from src.application.jobs.scene_summary import GenerateSceneSummaryJob, ScanSceneSummaryIdleJob
 from src.application.ports.jobs import JobHandler, JobSpec
 from src.composition import get_container
 from src.extensions import extension_jobs, load_extensions
@@ -52,6 +54,17 @@ def _keyword_payload(*args: Any, **kwargs: Any) -> dict[str, Any]:
     if args:
         raise TypeError("this job accepts keyword arguments only")
     return kwargs
+
+
+@dataclass(frozen=True, slots=True)
+class TaskRetryPolicy:
+    """Per-registration transport policy; absent means the existing JobSpec defaults."""
+
+    autoretry_for: tuple[type[Exception], ...]
+    max_retries: int
+    backoff: bool = False
+    jitter: bool = True
+    backoff_max: int = 600
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +81,7 @@ class JobRegistration:
     soft_time_limit: int | None = None
     #: The callable's signature defines producer and worker argument binding.
     bind_payload: Callable[..., dict[str, Any]] = _keyword_payload
+    retry_policy: TaskRetryPolicy | None = None
 
 
 def _container() -> Any:
@@ -77,6 +91,24 @@ def _container() -> Any:
 
 
 JOBS: tuple[JobRegistration, ...] = (
+    JobRegistration(
+        name=TaskName.SCENE_SUMMARY_GENERATE.value,
+        spec=GenerateSceneSummaryJob.spec,
+        build=lambda: GenerateSceneSummaryJob(_container().scene_summary.generate()),
+        bind_payload=GenerateSceneSummaryJob.bind_payload,
+        time_limit=3600,
+        soft_time_limit=3000,
+        retry_policy=TaskRetryPolicy((Exception,), 3, backoff=True),
+    ),
+    JobRegistration(
+        name=TaskName.SCENE_SUMMARY_SCAN_IDLE.value,
+        spec=ScanSceneSummaryIdleJob.spec,
+        build=lambda: ScanSceneSummaryIdleJob(_container().scene_summary.scan()),
+        bind_payload=ScanSceneSummaryIdleJob.bind_payload,
+        time_limit=3600,
+        soft_time_limit=3000,
+        retry_policy=TaskRetryPolicy((), 0),
+    ),
     JobRegistration(
         name=TaskName.GDS_TOPOLOGY_SCAN.value,
         spec=ScanGdsTopologyJob.spec,
@@ -110,9 +142,7 @@ JOBS: tuple[JobRegistration, ...] = (
     JobRegistration(
         name=TaskName.WORKING_MEMORY_DETAIL_GENERATE.value,
         spec=GenerateConversationDetailJob.spec,
-        build=lambda: GenerateConversationDetailJob(
-            get_container().working_memory.generate()
-        ),
+        build=lambda: GenerateConversationDetailJob(get_container().working_memory.generate()),
     ),
     JobRegistration(
         name=TaskName.HEALTH_PING.value,
@@ -175,6 +205,14 @@ JOBS: tuple[JobRegistration, ...] = (
         name=TaskName.OUTBOX_CLEANUP.value,
         spec=OutboxCleanupJob.spec,
         build=lambda: OutboxCleanupJob(_container().outbox.cleanup()),
+    ),
+    JobRegistration(
+        name=TaskName.WRITE_FAST.value,
+        spec=FastWriteJob.spec,
+        build=lambda: FastWriteJob(
+            _container().fast_write.run(),
+            resolve_target=_container().fast_write.resolve_target(),
+        ),
     ),
     JobRegistration(
         name=TaskName.FLUSH_CONVERSATION.value,

@@ -24,6 +24,7 @@ from app.controllers.service.mcp_auth_middleware import (
 from app.core.logging_config import get_logger
 from app.core.memory.enums import SearchStrategy
 from app.core.memory.memory_service import MemoryService
+from app.core.memory.storage_services.preference_engine.gating import API_MCP_PREFERENCE_DOMAIN
 from app.core.memory.storage_services.preference_engine.recall_service import (
     PreferenceRecallForbiddenError,
     PreferenceRecallValidationError,
@@ -187,6 +188,7 @@ async def recall_coding_preferences(
 
     try:
         preferences = await execute_preference_recall(
+            domain=API_MCP_PREFERENCE_DOMAIN,
             config_id=config_id,
             workspace_id=workspace_id,
             end_user_id=end_user_id,

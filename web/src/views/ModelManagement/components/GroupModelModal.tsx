@@ -16,7 +16,7 @@ import UploadImages from '@/components/Upload/UploadImages'
 import ModelImplement from './ModelImplement'
 import { getFileLink } from '@/api/fileStorage'
 import { validateSquareImage, stringRegExp } from '@/utils/validator'
-import { formatModelType } from '../utils'
+import { formatModelType, getModelDisplayName } from '../utils'
 
 /**
  * Group model modal component
@@ -112,7 +112,7 @@ const GroupModelModal = forwardRef<GroupModelModalRef, GroupModelModalProps>(({
 
   return (
     <RbModal
-      title={isEdit ? `${model.name} - ${t('modelNew.modelConfiguration')}` : t('modelNew.createGroupModel')}
+      title={isEdit ? `${getModelDisplayName(model)} - ${t('modelNew.modelConfiguration')}` : t('modelNew.createGroupModel')}
       open={visible}
       onCancel={handleClose}
       okText={t(`common.${isEdit ? 'save' : 'create'}`)}

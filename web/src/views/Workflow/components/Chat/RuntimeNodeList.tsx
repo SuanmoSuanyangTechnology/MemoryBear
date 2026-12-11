@@ -111,7 +111,7 @@ const RuntimeNodeList: FC<Props> = ({ source, list, showIcon, outlined, grouped 
                                 onClick={() => handleCopy(typeof data === 'object' && data ? JSON.stringify(data, null, 2) : '{}')}
                               >{t('common.copy')}</Button>
                             </Flex>
-                            <div className="rb:max-h-40 rb:overflow-auto">
+                            <div className="rb:max-h-40 rb:min-w-0! rb:overflow-auto">
                               <CodeBlock
                                 size="small"
                                 value={typeof data === 'object' && data ? JSON.stringify(data, null, 2) : '{}'}
@@ -149,7 +149,7 @@ const RuntimeNodeList: FC<Props> = ({ source, list, showIcon, outlined, grouped 
                     onClick={() => handleCopy(typeof vo.content === 'object' && vo.content?.input ? JSON.stringify(vo.content.input, null, 2) : '{}')}
                   >{t('common.copy')}</Button>
                 </Flex>
-                <div className="rb:max-h-40 rb:overflow-auto">
+                <div className="rb:max-h-40 rb:min-w-0! rb:overflow-auto">
                   <CodeBlock
                     size="small"
                     value={typeof vo.content === 'object' && vo.content?.input ? JSON.stringify(vo.content.input, null, 2) : '{}'}
@@ -227,7 +227,7 @@ const RuntimeNodeList: FC<Props> = ({ source, list, showIcon, outlined, grouped 
                               onClick={() => handleCopy(typeof vo.content === 'object' && vo.content?.[key] ? JSON.stringify(vo.content[key], null, 2) : '{}')}
                             >{t('common.copy')}</Button>
                           </Flex>
-                          <div className="rb:max-h-40 rb:overflow-auto">
+                          <div className="rb:max-h-40 rb:min-w-0! rb:overflow-auto">
                             <CodeBlock
                               size="small"
                               value={typeof vo.content === 'object' && vo.content?.[key] ? JSON.stringify(vo.content[key], null, 2) : '{}'}

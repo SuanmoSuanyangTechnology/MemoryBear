@@ -60,6 +60,7 @@ from ..schemas import app_schema, workflow_schema
 from ..utils.app_config_utils import model_parameters_to_dict
 from ..utils.datetime_utils import utcnow_naive
 from ..utils.model_config_refs import config_ref_ids, invalid_config_refs
+from ..utils.model_parameter_defaults import DEFAULT_MAX_TOKENS
 from ..utils.workflow_template_loader import load_workflow_template
 from ..utils.workflow_validator import WorkflowValidator
 from .agent_config_converter import AgentConfigConverter
@@ -1591,6 +1592,9 @@ class AppService:
 
             return new_app
 
+        except ResourceNotFoundException:
+            self.db.rollback()
+            raise
         except Exception as e:
             self.db.rollback()
             logger.error(
@@ -2351,7 +2355,7 @@ class AppService:
             default_model_config_id=None,
             model_parameters={
                 "temperature": 0.7,
-                "max_tokens": 2000,
+                "max_tokens": DEFAULT_MAX_TOKENS,
                 "top_p": 1.0,
                 "frequency_penalty": 0.0,
                 "presence_penalty": 0.0,
@@ -2760,7 +2764,6 @@ class AppService:
             usage_examples: list[str] | None = None,
             setup_steps: str | None = None,
             categories: list[str] | None = None,
-            enforce_metadata: bool = True,
     ) -> AppRelease:
         """Publish an app (creates an immutable snapshot).
 
@@ -2771,10 +2774,7 @@ class AppService:
             release_notes: Release notes
             name: Title
             icon: Icon
-            enforce_metadata: When False (SSO buffering period only) the
-                icon/usage_examples/setup_steps presence checks are skipped;
-                the upper bounds still apply. Remove the parameter once the
-                metadata becomes mandatory in v0.5.9.
+            categories: Category codes; must exist and be enabled.
 
         Returns:
             AppRelease: The release object
@@ -2792,28 +2792,23 @@ class AppService:
 
         # The icon is mandatory from the front-end's perspective: enforce it again
         # in the service layer so internal callers cannot bypass the schema check.
-        # `enforce_metadata=False` is for the SSO open API only: icon /
-        # usage_examples / setup_steps stay advisory through the 4-week buffering
-        # window and become mandatory in v0.5.9 (drop the SSO-side False argument
-        # then; this function needs no further change).
+        # Metadata (icon / usage_examples / setup_steps / categories) is mandatory
+        # from v0.5.9 on; the former SSO buffering exemption is gone.
         icon = (icon or "").strip()
-        if enforce_metadata and not icon:
+        if not icon:
             raise BusinessException("发布必须选择自定义图标", BizCode.INVALID_PARAMETER)
 
         # 按应用类型校验并归一化发布元数据，避免开放 API 绕过前端规则。
         workflow_types = (AppType.WORKFLOW, AppType.PURE_WORKFLOW)
         if app.type in workflow_types:
             setup_steps = (setup_steps or "").strip()
-            if enforce_metadata and not setup_steps:
+            if not setup_steps:
                 raise BusinessException("工作流发布必须填写设置步骤", BizCode.INVALID_PARAMETER)
             if len(setup_steps) > app_schema.SETUP_STEPS_MAX_CHARS:
                 raise BusinessException(
                     f"设置步骤最多 {app_schema.SETUP_STEPS_MAX_CHARS} 字",
                     BizCode.INVALID_PARAMETER,
                 )
-            # During the buffering window an omitted value is stored as NULL
-            # rather than an empty string, matching the pre-mandatory snapshot
-            # shape.
             setup_steps = setup_steps or None
             usage_examples = []
         else:
@@ -2827,10 +2822,7 @@ class AppService:
                     f"使用示例最多 {app_schema.USAGE_EXAMPLES_MAX_ITEMS} 条",
                     BizCode.INVALID_PARAMETER,
                 )
-            if (
-                enforce_metadata
-                and len(usage_examples) < app_schema.USAGE_EXAMPLES_MIN_ITEMS
-            ):
+            if len(usage_examples) < app_schema.USAGE_EXAMPLES_MIN_ITEMS:
                 raise BusinessException(
                     "Agent 或集群发布必须填写 "
                     f"{app_schema.USAGE_EXAMPLES_MIN_ITEMS}～"

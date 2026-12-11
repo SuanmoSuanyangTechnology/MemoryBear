@@ -47,7 +47,7 @@ async def end_users(
     keyword: str | None = None,
     label: str | None = None,
     workspace_id: UUID | None = None,
-    include_privacy_mode: bool = False,
+    include_privacy_mode: bool = True,
 ):
     response = await _handler(request).dispatch(
         "end_users", context, page, pagesize, keyword, label, workspace_id, include_privacy_mode

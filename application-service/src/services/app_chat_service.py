@@ -77,9 +77,10 @@ from ..repositories.tool_repository import ToolRepository
 from ..schemas import DraftRunRequest
 from ..schemas.app_schema import FileInput, FileType
 from ..schemas.prompt_schema import PromptMessageRole, render_prompt_message
-from ..trace import get_trace_id
+from observability_core.trace import get_trace_id
 from ..usage_context import bind_usage
 from ..utils.datetime_utils import parse_timestamp_to_utc_naive
+from ..utils.model_parameter_defaults import DEFAULT_MAX_TOKENS
 from .annotation_service import AnnotationService
 from .chat_errors import error_frame, error_payload
 from .context_assembler import (
@@ -1109,7 +1110,7 @@ class AppChatService:
             model_view=model_view,
             provider=api_key_obj.provider,
             temperature=model_parameters.get("temperature", 0.7),
-            max_tokens=model_parameters.get("max_tokens", 2000),
+            max_tokens=model_parameters.get("max_tokens", DEFAULT_MAX_TOKENS),
             system_prompt=system_prompt,
             tools=tools,
             executed_tool_names=executed_tool_names,
@@ -1674,7 +1675,7 @@ class AppChatService:
                 model_view=model_view,
                 provider=api_key_obj.provider,
                 temperature=model_parameters.get("temperature", 0.7),
-                max_tokens=model_parameters.get("max_tokens", 2000),
+                max_tokens=model_parameters.get("max_tokens", DEFAULT_MAX_TOKENS),
                 system_prompt=system_prompt,
                 tools=tools,
                 executed_tool_names=executed_tool_names,

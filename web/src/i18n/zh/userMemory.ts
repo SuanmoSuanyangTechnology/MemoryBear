@@ -218,6 +218,7 @@ export const userMemory = {
       core_entities: '核心实体',
       communityDetailEmptyDesc: '点击左侧图表中的社区查看详情',
       communityLoadingTip: '社区图谱生成中',
+      relationshipLoadingTip: '关系网络加载中',
       assistant: 'AI 助手',
       totalRagMemory: '记忆总数',
       reflectMemory: '反思日志',
@@ -328,6 +329,9 @@ export const userMemory = {
       normal: '常规',
       userTag: '用户标签',
       noTags: '暂无标签',
+      privacyMode: '隐私模式',
+      privacyModeTitle: '该用户已开启隐私模式',
+      privacyModeDesc: '记忆不显示，暂不可查看',
 
       memoryActivity: '记忆活动',
       memoryActivitySubtitle: '记忆读写与引擎处理记录',
@@ -340,6 +344,7 @@ export const userMemory = {
       activityFilterWrite: '写入',
 
       EXTRACTION: "记忆萃取引擎",
+      RETRIEVAL: "记忆检索引擎",
       CROSS_MODAL: "跨模态记忆关联联想引擎",
       EMOTION: "情感引擎",
       FORGETTING: "遗忘引擎",

@@ -60,8 +60,7 @@ class FastWritePipeline:
     EMBED_TIMEOUT_SEC = 15
     # 快写情绪分支的总耗时上限（秒），与 HTTPX 网络阶段超时分别配置。
     EMOTION_TIMEOUT_SEC = settings.FAST_WRITE_EMOTION_TOTAL_TIMEOUT_SECONDS
-    # Scene 边界判断分支硬上限（秒），超时按 BERT 失败继续当前 Scene。
-    SCENE_BOUNDARY_TIMEOUT_SEC = 5
+    SCENE_BOUNDARY_TIMEOUT_SEC = settings.FAST_WRITE_SCENE_TOTAL_TIMEOUT_SECONDS
 
     def __init__(self, memory_config: "MemoryConfig", end_user_id: str, language: str = "zh"):
         self.memory_config = memory_config
@@ -199,38 +198,41 @@ class FastWritePipeline:
             SceneContinuityError,
         )
 
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.SCENE_BOUNDARY_TIMEOUT_SEC
+        # BERT 不再单独切一段预算：它由客户端自己的 SCENE_CONTINUITY_TIMEOUT_SECONDS
+        # 约束（超时时客户端抛 SceneContinuityError），这里的 deadline 只是整个
+        # 分支的兜底上限。把 BERT 超时交给它自己的客户端变量，避免两个变量
+        # 约束同一次调用、改了一个看似无效。
+        # 不写「BERT 成功但答案迟到」的分支：timeout_at 到期时会抛 TimeoutError
+        # 并中断 async with，能走到 else 就意味着未超时，那个分支只在 body 完全不
+        # await 时才可达（真实 BERT 必然 await HTTP），属于死代码。
         try:
-            score = await asyncio.wait_for(
-                SceneContinuityBertClient().predict(
-                    scene_context.history_user_messages,
-                    scene_context.current_content,
-                ),
-                timeout=self.SCENE_BOUNDARY_TIMEOUT_SEC,
-            )
-        except asyncio.TimeoutError:
+            async with asyncio.timeout_at(deadline):
+                score = await SceneContinuityBertClient().predict(
+                    scene_context.history_user_messages, scene_context.current_content
+                )
+        except (TimeoutError, SceneContinuityError) as exc:
             logger.warning(
-                "[FastWrite] Scene boundary timed out, degrading: "
-                "message_id=%s timeout=%ss end_user_id=%s",
-                scene_context.current_message_id,
-                self.SCENE_BOUNDARY_TIMEOUT_SEC,
-                self.end_user_id,
+                "[FastWrite] Scene BERT failed: memory_message_id=%s error_type=%s",
+                scene_context.current_message_id, type(exc).__name__,
             )
-            return "BERT_FAILED_CONTINUE"
-        except SceneContinuityError as exc:
-            logger.warning(
-                "[FastWrite] Scene continuity degraded: "
-                "message_id=%s end_user_id=%s error=%s",
-                scene_context.current_message_id,
-                self.end_user_id,
-                exc,
-            )
-            return "BERT_FAILED_CONTINUE"
+        else:
+            return "CONTINUE" if score > self.memory_config.scene_threshold else "SHIFTED"
 
-        return (
-            "CONTINUE"
-            if score > self.memory_config.scene_threshold
-            else "SHIFTED"
-        )
+        from app.core.memory.scene.scene_llm_fallback import predict_with_llm
+
+        llm_deadline = min(deadline, loop.time() + settings.FAST_WRITE_SCENE_LLM_TIMEOUT_SECONDS)
+        try:
+            return await predict_with_llm(scene_context, self.memory_config, llm_deadline)
+        except Exception as exc:
+            logger.warning(
+                "[FastWrite] Scene LLM fallback failed: memory_message_id=%s error_type=%s",
+                scene_context.current_message_id, type(exc).__name__,
+            )
+            # 不沿用 BERT_FAILED_CONTINUE：BERT 失败只是起因，真正没给出可用答案的
+            # 是兜底。两个值并存：旧值仍由历史数据和 memory-jobs（尚无兜底）产出。
+            return "LLM_FALLBACK_FAILED_CONTINUE"
 
     # 以下为本任务范围外的方法占位，后续任务填充实现
     # ──────────────────────────────────────────────
@@ -276,7 +278,7 @@ class FastWritePipeline:
         - text 为空 → 返回 None。
         - 懒加载 embedder：与正路径 WritePipeline 一致，通过 ModelClientMixin.get_embedding_client
           用 memory_config.embedding_model_id / tenant_id 构造，保证向量空间一致。
-        - 完整文本作为 document 单次 aembed_documents（不做前置截断）。
+        - 完整文本作为 document 单次 aembed_documents（超过 5000 字符由向量化壳截断）。
         - 硬上限 EMBED_TIMEOUT_SEC：底层 client 的 max_retries * timeout 可能突破 celery
           任务超时；用 asyncio.wait_for 兜底，超时即视为失败降级。
         - 失败降级：任何异常（含超时）记录 warning 日志（含 text_len）并返回 None，不重试。

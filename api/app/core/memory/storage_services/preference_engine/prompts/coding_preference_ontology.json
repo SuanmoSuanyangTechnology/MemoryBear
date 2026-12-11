@@ -120,7 +120,159 @@
           "description": "终端命令和自动化操作",
           "boundary": "只有命令执行方式相关偏好进入该场景"
         }
-      ]
+      ],
+      "display": {
+        "display_name": {
+          "zh": "Coding · 编码助手",
+          "en": "Coding Assistant"
+        },
+        "note": {
+          "zh": "「通用偏好」仅在 Coding 任务之间适用，不代表跨业务场景共享。当前用户指令与系统约束始终优先。",
+          "en": "\"General\" applies only across Coding tasks, not across business domains; user instructions and system constraints always take precedence."
+        },
+        "subjects": {
+          "language": {
+            "label": {
+              "zh": "产出语言",
+              "en": "Output Language"
+            },
+            "description": {
+              "zh": "回复、注释、提交信息与文档的语言",
+              "en": "Language used in replies, code comments, commit messages, and documentation"
+            }
+          },
+          "response_length": {
+            "label": {
+              "zh": "回复篇幅",
+              "en": "Response Length"
+            },
+            "description": {
+              "zh": "简短或详细、是否保留结尾总结",
+              "en": "Whether replies are brief or detailed, and whether to keep a closing summary"
+            }
+          },
+          "explanation_style": {
+            "label": {
+              "zh": "解释方式",
+              "en": "Explanation Style"
+            },
+            "description": {
+              "zh": "原理深度、示例密度与说明顺序",
+              "en": "Depth of rationale, density of examples, and order of explanation"
+            }
+          },
+          "result_presentation": {
+            "label": {
+              "zh": "结果呈现方式",
+              "en": "Result Presentation"
+            },
+            "description": {
+              "zh": "Markdown、JSON、表格、diff 等",
+              "en": "Markdown, JSON, tables, diffs, code blocks, and validation reports"
+            }
+          },
+          "code_style": {
+            "label": {
+              "zh": "代码风格",
+              "en": "Code Style"
+            },
+            "description": {
+              "zh": "命名、格式、类型标注与注释",
+              "en": "Naming, formatting, type annotations, comments, and docstrings"
+            }
+          },
+          "design_approach": {
+            "label": {
+              "zh": "设计取向",
+              "en": "Design Approach"
+            },
+            "description": {
+              "zh": "架构模式、抽象程度与依赖取舍",
+              "en": "Architecture patterns, level of abstraction, implementation strategy, and dependency trade-offs"
+            }
+          },
+          "change_scope": {
+            "label": {
+              "zh": "修改范围",
+              "en": "Change Scope"
+            },
+            "description": {
+              "zh": "最小修改、重构边界与兼容范围",
+              "en": "Minimal edits, whether to refactor along the way, and compatibility boundaries"
+            }
+          },
+          "action_mode": {
+            "label": {
+              "zh": "行动方式",
+              "en": "Action Mode"
+            },
+            "description": {
+              "zh": "先方案、先确认、查证与验证流程",
+              "en": "Plan first, confirm first, read-only vs direct edits, commit rules, verification requirements, and prohibited actions"
+            }
+          },
+          "tool_choice": {
+            "label": {
+              "zh": "技术与工具选择",
+              "en": "Technology & Tools"
+            },
+            "description": {
+              "zh": "编程语言、框架、库与开发工具",
+              "en": "Programming languages, frameworks, libraries, package managers, test frameworks, formatters, and build tools"
+            }
+          }
+        },
+        "situations": {
+          "global": {
+            "zh": "通用偏好（Coding 内）",
+            "en": "General (within Coding)"
+          },
+          "code_generation": {
+            "zh": "代码生成",
+            "en": "Code Generation"
+          },
+          "code_explanation": {
+            "zh": "代码解释",
+            "en": "Code Explanation"
+          },
+          "design_planning": {
+            "zh": "方案规划",
+            "en": "Design Planning"
+          },
+          "refactoring": {
+            "zh": "代码重构",
+            "en": "Refactoring"
+          },
+          "debugging": {
+            "zh": "故障调试",
+            "en": "Debugging"
+          },
+          "validation": {
+            "zh": "测试与验证",
+            "en": "Testing & Validation"
+          },
+          "code_review": {
+            "zh": "代码审查",
+            "en": "Code Review"
+          },
+          "commit_message": {
+            "zh": "提交信息与操作",
+            "en": "Commit Messages & Operations"
+          },
+          "documentation": {
+            "zh": "文档编写",
+            "en": "Documentation"
+          },
+          "environment_setup": {
+            "zh": "环境搭建",
+            "en": "Environment Setup"
+          },
+          "command_execution": {
+            "zh": "命令执行",
+            "en": "Command Execution"
+          }
+        }
+      }
     }
   },
   "allowed_modes": [

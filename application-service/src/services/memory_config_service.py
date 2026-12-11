@@ -11,6 +11,8 @@ with the upstream error message and code.
 import logging
 import uuid
 
+from observability_core.trace import get_trace_id
+
 from ..errors import BizCode, BusinessException, coerce_code
 from ..integrations.memory_profile import (
     MemoryProfileProtocolError,
@@ -18,7 +20,6 @@ from ..integrations.memory_profile import (
     get_memory_profile_client,
 )
 from ..memory.memory_service import resolve_internal_identity
-from ..trace import get_trace_id
 
 logger = logging.getLogger(__name__)
 

@@ -49,6 +49,7 @@ import {
 } from './messageReducers'
 import { createCompareStreamHandler, createClusterStreamHandler, createRegenerateStreamHandler } from './streamHandlers'
 import { createCompareTimelineStreamHandler } from './compareTimelineStream'
+import { cookieUtils } from '@/utils/request';
 
 /**
  * Component props
@@ -484,6 +485,12 @@ const Chat: FC<ChatProps> = ({
               <ChatToolbar
                 ref={toolbarRef}
                 features={features as FeaturesConfigForm}
+                uploadRequestConfig={{
+                  headers: {
+                    'Content-Type': 'multipart/form-data',
+                    Authorization: `Bearer ${ cookieUtils.get('authToken') || ''}`,
+                  },
+                }}
                 onFilesChange={setFileList}
                 leftExtra={
                   chatVariables && chatVariables.length > 0 ?(

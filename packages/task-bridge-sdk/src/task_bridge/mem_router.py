@@ -48,6 +48,8 @@ class TaskName(StrEnum):
     EMOTION_SUGGESTIONS_GENERATE = "memory_jobs.emotion.suggestions_generate"
     FORGETTING_TRIGGER = "memory_jobs.forgetting.trigger"
     WORKING_MEMORY_DETAIL_GENERATE = "memory_jobs.working_memory.detail_generate"
+    SCENE_SUMMARY_GENERATE = "memory_jobs.scene_summary.generate"
+    SCENE_SUMMARY_SCAN_IDLE = "memory_jobs.scene_summary.scan_idle"
     SCENE_COMMUNITY_INCREMENTAL = "memory_jobs.scene_community.incremental"
     SCENE_COMMUNITY_SCAN_PENDING = "memory_jobs.scene_community.scan_pending"
     #: Dispatch one admitted unit (producer trigger or completion advance).
@@ -121,6 +123,11 @@ class QueueName(StrEnum):
     #: so no other service's worker ever receives a task name it does not know.
     MEMORY_JOBS = "memory_jobs_tasks"
     METADATA_MIGRATION = "metadata_migration_tasks"
+    #: Fast-write queue. One message -> one :Dialogue; these units are I/O-bound
+    #: and must not queue behind graph extraction / LLM work. The name is
+    #: deliberately different from the API's legacy ``memory_fast_tasks``: the
+    #: API worker still consumes that queue and would reject this task name.
+    MEMORY_FAST = "memory_jobs_fast_tasks"
     #: Storage-outbox projection queue. The scan runs every few seconds and the
     #: projection calls Neo4j/Elasticsearch, so it gets its own worker instead of
     #: competing with memory work for the same threads.
@@ -192,10 +199,16 @@ _PROJECTION_TASKS = frozenset(
 _SWEEP_TASKS = frozenset(
     {
         TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
+        TaskName.SCENE_SUMMARY_SCAN_IDLE.value,
         TaskName.GDS_TOPOLOGY_SCAN.value,
         TaskName.FLUSH_CONVERSATION.value,
     }
 )
+
+
+#: Fast writes get their own queue so a burst of single-message units cannot
+#: starve the graph-extraction work (and vice versa).
+_FAST_TASKS = frozenset({TaskName.WRITE_FAST.value})
 
 
 def _queue_for(task: TaskName) -> str:
@@ -205,6 +218,8 @@ def _queue_for(task: TaskName) -> str:
         return QueueName.MEMORY_PROJECTION.value
     if task.value in _SWEEP_TASKS:
         return QueueName.MEMORY_SWEEP.value
+    if task.value in _FAST_TASKS:
+        return QueueName.MEMORY_FAST.value
     return QueueName.MEMORY_JOBS.value
 
 

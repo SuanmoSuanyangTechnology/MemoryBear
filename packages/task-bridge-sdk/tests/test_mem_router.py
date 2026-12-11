@@ -40,4 +40,7 @@ def test_wire_literals_are_pinned() -> None:
     # changing them has to be deliberate in the worker's registry and manifests.
     assert TaskName.PROFILE_CACHE_GENERATE == "memory_jobs.profile_cache.generate"
     assert TaskName.PROFILE_CACHE_SCAN == "memory_jobs.profile_cache.scan"
+    assert TaskName.WRITE_FAST == "memory_jobs.write.fast"
     assert QueueName.MEMORY_JOBS == "memory_jobs_tasks"
+    assert QueueName.MEMORY_FAST == "memory_jobs_fast_tasks"
+    assert TASK_ROUTES[TaskName.WRITE_FAST.value] == QueueName.MEMORY_FAST.value

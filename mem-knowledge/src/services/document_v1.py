@@ -3,7 +3,6 @@
 from asyncio import to_thread
 from copy import deepcopy
 from hashlib import sha256
-from os.path import splitext
 from typing import Any, cast
 from uuid import UUID, uuid4
 
@@ -14,7 +13,6 @@ from ..api.dependencies import Principal
 from ..api.schemas.document_v1 import ProcessingDispatchResult
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
-from ..errors.model_errors import ModelFailure, ModelRole, model_error
 from ..models.owned import Document, Knowledge
 from ..parser_configuration import DocumentConfiguration, Scope, from_api, new_configuration, to_api
 from ..parser_configuration.api import configuration_error
@@ -29,6 +27,8 @@ from ..tasks.dispatch import TaskDispatcher
 from . import document as shared
 from . import file as file_service
 from . import knowledge as knowledge_service
+from .document_models import DOCUMENT_MEDIA_FIELDS, load_workspace_media_models_async
+from .document_upload_policy import validate_document_upload_extension
 from .knowledge_file_storage import generate_kb_file_key
 from .knowledge_model_validation import (
     validate_requested_knowledge_model_availability,
@@ -90,23 +90,21 @@ async def validate_models(
     runtime: ProcessRuntime,
 ) -> None:
     models = {
-        "image2text_id": configuration.vision_model_id,
-        "audio2text_id": configuration.audio_model_id,
-        "video2text_id": configuration.video_model_id,
+        field_name: getattr(configuration, f"{kind}_model_id") or (
+            getattr(knowledge, field_name) if configuration.multimodal_enabled else None
+        )
+        for kind, field_name in DOCUMENT_MEDIA_FIELDS.items()
     }
-    if configuration.multimodal_enabled and models["audio2text_id"] is None:
-        audio_id = knowledge.audio2text_id
-        if audio_id is None:
-            workspace = await ReferenceRepository.get_workspace(db, principal.workspace_id)
-            audio_id = getattr(workspace, "audio", None)
-        if audio_id:
-            try:
-                models["audio2text_id"] = UUID(str(audio_id))
-            except ValueError:
-                raise model_error(
-                    ModelRole.AUDIO_TRANSCRIPTION, ModelFailure.CONFIG_INVALID,
-                ) from None
     await validate_requested_knowledge_models(db, models, principal.tenant_id)
+    if configuration.multimodal_enabled and any(model_id is None for model_id in models.values()):
+        workspace = await ReferenceRepository.get_workspace(db, principal.workspace_id)
+        if workspace is not None:
+            workspace_models = await load_workspace_media_models_async(
+                db, configuration, knowledge, workspace,
+            )
+            models.update({
+                field_name: model.model_config_id for field_name, model in workspace_models.items()
+            })
     await validate_requested_knowledge_model_availability(models, principal, runtime.model_runtime)
 
 
@@ -187,6 +185,7 @@ async def prepare_upload(
     principal: Principal,
     runtime: ProcessRuntime,
 ) -> file_service.UploadPlan:
+    extension = validate_document_upload_extension(filename)
     knowledge = await require_knowledge(db, kb_id, principal)
     await file_service.require_parent_folder(db, kb_id, parent_id, principal)
     preset = knowledge_configuration(knowledge)
@@ -194,7 +193,6 @@ async def prepare_upload(
     validate_document_chunk_mode(preset, configuration)
     await validate_models(db, configuration, preset, principal, runtime)
     file_id = uuid4()
-    extension = splitext(filename)[1].lower()
     return file_service.UploadPlan(
         file_id=file_id,
         file_key=generate_kb_file_key(kb_id, file_id, extension),

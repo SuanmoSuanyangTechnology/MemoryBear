@@ -43,9 +43,9 @@ def _service_unavailable(request: Request, exc: Exception) -> JSONResponse:
 
 
 class PreferenceRecallHandler:
-    def __init__(self, runtime: ProfileRuntime) -> None:
+    def __init__(self, runtime: ProfileRuntime, *, domain: str) -> None:
         self.settings = runtime.settings
-        self.service = PreferenceRecallService(runtime)
+        self.service = PreferenceRecallService(runtime, domain=domain)
 
     async def _parse_payload(self, request: Request) -> PreferenceRecallRequest:
         try:

@@ -101,6 +101,10 @@ celery_app.conf.update(
             queue_arguments={"x-max-priority": settings.task_queue_max_priority},
         ),
         Queue(
+            QueueName.MEMORY_FAST.value,
+            queue_arguments={"x-max-priority": settings.task_queue_max_priority},
+        ),
+        Queue(
             QueueName.MEMORY_ADMISSION.value,
             queue_arguments={"x-max-priority": settings.task_queue_max_priority},
         ),

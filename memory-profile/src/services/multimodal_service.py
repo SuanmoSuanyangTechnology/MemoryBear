@@ -28,8 +28,8 @@ import httpx
 import magic
 import olefile
 import openpyxl
-import PyPDF2
 from docx import Document
+from pypdf import PdfReader
 from redbear_model.contracts import Modality
 
 from src.bootstrap import get_settings
@@ -1119,7 +1119,7 @@ class MultimodalService:
             # 使用 BytesIO 读取 PDF
             text_parts = []
             pdf_file = io.BytesIO(file_content)
-            pdf_reader = PyPDF2.PdfReader(pdf_file)
+            pdf_reader = PdfReader(pdf_file)
             for page in pdf_reader.pages:
                 text_parts.append(page.extract_text())
             return "\n".join(text_parts)

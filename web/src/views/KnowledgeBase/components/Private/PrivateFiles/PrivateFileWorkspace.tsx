@@ -22,6 +22,7 @@ import {
   createSync,
   deleteDocument,
   downloadFile,
+  knowledgesChunkPolicy,
 } from '@/api/knowledgeBase';
 import { getDocumentListV1Url, rechunkDocumentV1 } from '@/api/knowledgeBaseDocument';
 import SearchInput from '@/components/SearchInput';
@@ -45,6 +46,9 @@ export interface PrivateFileWorkspaceRef {
   refreshTable: () => void;
   openCreateFolder: (parentId: string, parentName?: string, parentPath?: string[]) => void;
 }
+
+/** Default allowed file extensions, aligned with the backend chunk-policy list (lowercase, dot-prefixed). */
+const DEFAULT_ALLOWED_EXTENSIONS = ['.pdf', '.doc', '.docx', '.ppt', '.pptx', '.xls', '.xlsx', '.csv', '.txt', '.md', '.markdown', '.htm', '.html', '.json', '.jsonl', '.ldjson', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.mp3', '.wav', '.mp4', '.mov'];
 
 /** Remove the extension only when it actually sits at the end of the file name, so matching substrings elsewhere are kept */
 const stripFileNameExtension = (fileName: string, fileExt?: string): string => {
@@ -100,6 +104,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   const syncTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncStartTimeRef = useRef<number | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [acceptFileTypes, setAcceptFileTypes] = useState<string>(DEFAULT_ALLOWED_EXTENSIONS.join(','));
   const apiUrl = getDocumentListV1Url(knowledgeBaseId);
   const tableQuery = useMemo(() => ({ ...query, include_wiki_count: true }), [query]);
   // Whether the knowledge base index strategy generates Wiki pages; gates the Wiki column.
@@ -110,6 +115,18 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   useEffect(() => {
     refreshTable();
   }, [apiUrl, refreshTable]);
+
+  // Fetch the upload policy once per knowledge base: the file picker accept list follows the backend `allowed_extensions`.
+  useEffect(() => {
+    knowledgesChunkPolicy(knowledgeBaseId)
+      .then((response) => {
+        const allowed = (response as { allowed_extensions?: string[] }).allowed_extensions;
+        if (Array.isArray(allowed) && allowed.length > 0) {
+          setAcceptFileTypes(allowed.join(','));
+        }
+      })
+      .catch(() => undefined);
+  }, [knowledgeBaseId]);
 
   const stopSyncing = useCallback(() => {
     if (syncIntervalRef.current) clearInterval(syncIntervalRef.current);
@@ -414,6 +431,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
                 <Upload
                   ref={uploadRef}
                   multiple
+                  accept={acceptFileTypes}
                   showUploadList={false}
                   beforeUpload={handleBeforeUpload}
                   className="rb:hidden"

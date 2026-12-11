@@ -72,7 +72,7 @@ class Settings:
     # ---- Redis ----
     REDIS_HOST: str = os.getenv("REDIS_HOST", "127.0.0.1")
     REDIS_PORT: int = int(os.getenv("REDIS_PORT", "6379"))
-    REDIS_DB: int = int(os.getenv("REDIS_DB", "1"))
+    REDIS_DB: int = int(os.getenv("REDIS_DB", "0"))
     REDIS_PASSWORD: str | None = os.getenv("REDIS_PASSWORD") or None
     REDIS_URL: str = (
         f"redis://:{quote_plus(REDIS_PASSWORD)}@{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}"
@@ -168,6 +168,10 @@ class Settings:
     ENABLE_SENSITIVE_DATA_FILTER: bool = (
         os.getenv("ENABLE_SENSITIVE_DATA_FILTER", "true").lower() == "true"
     )
+
+    # ---- 统一日志（设计 §6）----
+    LOG_LEVEL: str = os.getenv("IDENTITY_SERVICE_LOG_LEVEL", "INFO")
+    LOG_FORMAT: str = os.getenv("IDENTITY_SERVICE_LOG_FORMAT", "text")
 
     # ---- 出站 model-service（空间模型选择校验，Task 8）----
     # read 必须对齐 model-service 探活预算：其 validate 内部按 LLM_TIMEOUT

@@ -15,6 +15,8 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from mem_storage import StorageError
+from observability_core.request_logging import log_request_failure
+from observability_core.trace import TRACE_ID_HEADER, get_trace_id, normalize_trace_id
 from sqlalchemy.exc import OperationalError
 from starlette.exceptions import HTTPException
 
@@ -22,12 +24,12 @@ from ..errors import KnowledgeError
 from ..errors.i18n import normalize_locale, resolve_locale, translate_legacy
 from ..errors.mapping import map_storage_error
 from ..integrations.model.errors import ModelInvokeProtocolError
-from ..observability.request_logging import log_request_failure
-from ..observability.trace import TRACE_ID_HEADER, get_trace_id, normalize_trace_id
 from ..services.upload_deduplication import DuplicateUploadError
 from .knowledge_capacity import WorkspaceCapacityExceeded
 from .schemas.common import fail
 from .upload_contract import is_knowledge_upload
+
+KB_DEPENDENCY_RESPONSE_CODE = 10001
 
 _HTTP_ERRORS = {
     400: "KB_REQUEST_MALFORMED",
@@ -170,6 +172,7 @@ def render_legacy_business_error(
         request, status_code=error.status_code, response_code=error.response_code,
         error_code=error.code, message=message,
         exception=exception if exception is not None else error,
+        dependency_response_codes=(KB_DEPENDENCY_RESPONSE_CODE,),
     )
     return JSONResponse(
         status_code=error.status_code,
@@ -211,6 +214,7 @@ def render_error(
         retryable=error.retryable,
         exception=exception if exception is not None else error,
         validation_errors=validation_errors,
+        dependency_response_codes=(KB_DEPENDENCY_RESPONSE_CODE,),
     )
     return _response(
         request,
@@ -270,6 +274,7 @@ def render_upload_error(
     log_request_failure(
         request, status_code=status, response_code=code, error_code=cause,
         message=cause, exception=exc, validation_errors=validation_errors,
+        dependency_response_codes=(KB_DEPENDENCY_RESPONSE_CODE,),
     )
     return response
 
@@ -374,7 +379,8 @@ def register_error_handlers(application: FastAPI) -> None:
     async def knowledge_error_handler(request: Request, exc: KnowledgeError):
         if is_knowledge_upload(request):
             status = _UPLOAD_ERROR_STATUSES.get(exc.code, exc.status_code)
-            return render_upload_error(request, exc, status=status, cause=exc.code)
+            code = exc.response_code if exc.code == "KB_FILE_FORMAT_UNSUPPORTED" else None
+            return render_upload_error(request, exc, status=status, cause=exc.code, code=code)
         return render_error(request, exc)
 
     @application.exception_handler(HTTPException)

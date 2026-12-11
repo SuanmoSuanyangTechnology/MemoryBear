@@ -60,6 +60,7 @@ from src.core.domain.models import (
     ReadOptions,
     ReadResult,
     RetrievalExecutionTrace,
+    apply_entity_quota,
 )
 from src.core.domain.ports import (
     ChatClient,
@@ -76,8 +77,25 @@ from src.core.domain.ports import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_RETRIEVAL_LIMIT = 10
-#: API ``quick_retrieval_dedup.QUICK_SEARCH_ENTITY_LIMIT``.
 QUICK_SEARCH_ENTITY_LIMIT = 2
+CONFIGURABLE_RETRIEVAL_STRATEGIES = frozenset(
+    {SearchStrategy.DEEP, SearchStrategy.NORMAL, SearchStrategy.QUICK, SearchStrategy.EXPRESS}
+)
+
+
+def resolve_retrieval_limit(
+    ctx: ReadContext,
+    strategy: SearchStrategy,
+    limit: int | None = None,
+    *,
+    default: int = DEFAULT_RETRIEVAL_LIMIT,
+) -> int:
+    if limit is not None:
+        return limit
+    if strategy in CONFIGURABLE_RETRIEVAL_STRATEGIES and ctx.config is not None:
+        return ctx.config.memory_recall_limit
+    return default
+
 
 _CHAT_CLIENT: type = ChatClient
 
@@ -223,6 +241,7 @@ class ReadPipeline:
         retrieval_operation_id: str | None = None,
     ) -> ReadResult:
         options = options or ReadOptions()
+        limit = resolve_retrieval_limit(self.ctx, search_switch, options.limit)
         history = history or []
         started_at = time.perf_counter()
         self._run_started_at = started_at
@@ -234,12 +253,7 @@ class ReadPipeline:
             if search_switch == SearchStrategy.COMMUNITY
             else process_query(query)
         )
-        if search_switch in {
-            SearchStrategy.DEEP,
-            SearchStrategy.NORMAL,
-            SearchStrategy.QUICK,
-            SearchStrategy.EXPRESS,
-        }:
+        if search_switch in CONFIGURABLE_RETRIEVAL_STRATEGIES:
             self._emit_stage(
                 "query_preprocessed",
                 {
@@ -255,7 +269,7 @@ class ReadPipeline:
                 case SearchStrategy.COMMUNITY:
                     result = await self._community_read(
                         query,
-                        options.limit,
+                        limit,
                         options.enable_rerank,
                         history,
                         options=options,
@@ -264,23 +278,23 @@ class ReadPipeline:
                     result = await self._deep_read(
                         query,
                         history,
-                        options.limit,
+                        limit,
                         options=options,
                     )
                 case SearchStrategy.NORMAL:
                     result = await self._normal_read(
                         query,
                         history,
-                        options.limit,
+                        limit,
                         options=options,
                     )
                 case SearchStrategy.QUICK:
                     result = await self._quick_read(
-                        query, options.limit, options=options
+                        query, limit, options=options
                     )
                 case SearchStrategy.EXPRESS:
                     result = await self._express_read(
-                        query, options.limit, options=options
+                        query, limit, options=options
                     )
                 case SearchStrategy.RECENT:
                     return await self._conv_history()
@@ -322,9 +336,17 @@ class ReadPipeline:
         result.execution_trace.limit = (
             COMMUNITY_DEFAULTS.evidence_top_k
             if search_switch == SearchStrategy.COMMUNITY
-            else options.limit
+            else limit
         )
         return result
+
+    def _entity_recall_limit(self, limit: int) -> int | None:
+        if self.ctx.storage_type != StorageType.NEO4J:
+            return None
+        configured = (
+            self.ctx.config.entity_recall_limit if self.ctx.config else QUICK_SEARCH_ENTITY_LIMIT
+        )
+        return min(configured, limit)
 
     # ── strategy implementations ────────────────────────────────
 
@@ -456,8 +478,9 @@ class ReadPipeline:
             },
         )
         tasks: list[Any] = []
+        entity_limit = self._entity_recall_limit(limit)
         for question in questions:
-            tasks.append(search_service.hybrid_search(question, limit))
+            tasks.append(search_service.hybrid_search(question, limit, entity_limit=entity_limit))
             tasks.append(search_service.relation_search(question))
         all_results = list(await asyncio.gather(*tasks, return_exceptions=True))
         hybrid_results = all_results[::2]
@@ -470,11 +493,6 @@ class ReadPipeline:
             relation_results, "relation", on_error=self._record_retrieval_error
         )
         hybrid_search_res.memories.sort(key=lambda item: item.score, reverse=True)
-        _attach_matched_queries(hybrid_search_res, hybrid_results)
-        hybrid_execution_trace = _merge_execution_traces(
-            hybrid_results, merged_count=len(hybrid_search_res.memories)
-        )
-        relation_res.relations = list(relation_res.relations)
         self._emit_stage(
             "hybrid_searched",
             {
@@ -494,24 +512,27 @@ class ReadPipeline:
             },
         )
 
-        perceptual_memories = [
-            memory
-            for memory in hybrid_search_res.memories
+        results = hybrid_search_res + relation_res
+        merged_memory_count = len(results.memories)
+        results.memories.sort(key=lambda item: item.score, reverse=True)
+        results.memories = apply_entity_quota(results.memories, entity_limit)[:limit]
+        _attach_matched_queries(results, hybrid_results)
+        execution_trace = _merge_execution_traces(
+            hybrid_results, merged_count=len(results.memories)
+        )
+
+        perceptual_memory_count = sum(
+            1 for memory in results.memories
             if _source_value(memory.source) == MemorySource.PERCEPTUAL.value
-        ]
-        perceptual_memory_count = len(perceptual_memories)
-        if perceptual_memories:
+        )
+        if perceptual_memory_count:
             await self._resolve_perceptual_memories(
                 questions,
                 hybrid_results,
-                hybrid_search_res,
+                results,
                 search_service,
             )
 
-        results = hybrid_search_res + relation_res
-        merged_memory_count = len(results.memories)
-        merged_relation_count = len(results.relations)
-        results.memories.sort(key=lambda item: item.score, reverse=True)
         final_items = project_result_items(memory_l0, results, limit=5)
         perceptual_items = [
             item
@@ -531,7 +552,7 @@ class ReadPipeline:
             "results_merged",
             {
                 "memory_count": merged_memory_count,
-                "relation_count": merged_relation_count,
+                "relation_count": len(results.relations),
             },
         )
         self._emit_stage(
@@ -550,7 +571,7 @@ class ReadPipeline:
             "context_prepared", {"memory_count": len(results.memories)}
         )
         combined = memory_l0 + results
-        combined.execution_trace = hybrid_execution_trace
+        combined.execution_trace = execution_trace
         self._emit_stage(
             "result_ready",
             {
@@ -566,13 +587,14 @@ class ReadPipeline:
         self,
         questions: list[str],
         hybrid_results: list[Any],
-        hybrid_search_res: ReadResult,
+        final_result: ReadResult,
         search_service: ReadSearchSession,
     ) -> None:
         """Resolve perceptual file memories for the sub-questions that produced them."""
 
         parse_tasks: list[Any] = []
         type_client_cache: dict[int, tuple[ChatClient, Any] | None] = {}
+        kept_ids = {memory.id for memory in final_result.memories}
 
         async def clients_for_type(perceptual_type: int) -> tuple[ChatClient, Any] | None:
             if perceptual_type not in type_client_cache:
@@ -600,7 +622,8 @@ class ReadPipeline:
             sub_perceptual = [
                 memory
                 for memory in hybrid_results[index].memories
-                if _source_value(memory.source) == MemorySource.PERCEPTUAL.value
+                if memory.id in kept_ids
+                and _source_value(memory.source) == MemorySource.PERCEPTUAL.value
             ]
             if not sub_perceptual:
                 continue
@@ -650,7 +673,7 @@ class ReadPipeline:
             if isinstance(parse_result, Exception):
                 continue
             for memory in parse_result:
-                for existing in hybrid_search_res.memories:
+                for existing in final_result.memories:
                     if existing.id == memory.id:
                         existing.content = memory.content
                         display_content = memory.data.get("_perceptual_display_content")
@@ -690,9 +713,13 @@ class ReadPipeline:
                 "questions": [str(question)[:100] for question in questions[:5]],
             },
         )
+        entity_limit = self._entity_recall_limit(limit)
         all_results = list(
             await asyncio.gather(
-                *(search_service.hybrid_search(question, limit) for question in questions),
+                *(
+                    search_service.hybrid_search(question, limit, entity_limit=entity_limit)
+                    for question in questions
+                ),
                 return_exceptions=True,
             )
         )
@@ -700,6 +727,8 @@ class ReadPipeline:
             all_results, "normal", on_error=self._record_retrieval_error
         )
         results.memories.sort(key=lambda item: item.score, reverse=True)
+        merged_memory_count = len(results.memories)
+        results.memories = apply_entity_quota(results.memories, entity_limit)[:limit]
         _attach_matched_queries(results, all_results)
         results.execution_trace = _merge_execution_traces(
             all_results, merged_count=len(results.memories)
@@ -715,9 +744,8 @@ class ReadPipeline:
         )
         self._emit_stage(
             "results_merged",
-            {"memory_count": len(results.memories), "relation_count": 0},
+            {"memory_count": merged_memory_count, "relation_count": 0},
         )
-        results.memories.sort(key=lambda item: item.score, reverse=True)
         self._emit_stage(
             "results_ranked",
             {"count": len(results.memories), "order": "score_desc"},
@@ -767,7 +795,7 @@ class ReadPipeline:
         express_res = await search_service.keyword_search(
             query,
             limit,
-            entity_limit=QUICK_SEARCH_ENTITY_LIMIT,
+            entity_limit=self._entity_recall_limit(limit),
             apply_source_dedup=True,
         )
         memory_l0 = await meta_task
@@ -791,7 +819,7 @@ class ReadPipeline:
         quick_res = await search_service.hybrid_search(
             query,
             limit,
-            entity_limit=QUICK_SEARCH_ENTITY_LIMIT,
+            entity_limit=self._entity_recall_limit(limit),
             apply_source_dedup=True,
         )
         memory_l0 = await meta_task

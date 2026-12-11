@@ -18,18 +18,18 @@ import httpx
 import json_repair
 from langchain_core.messages import AIMessage
 from memorybear_grpc.client import SyncChannelPool
-from redbear_model.contracts import ModelType
 from redbear_model.runtime.grpc_remote import GrpcSyncInvokeTransport
 from redbear_model.runtime.remote import (
-    InvokeRequest,
     InvokeTarget,
     InvokeTimeouts,
     RemoteRedBearChatModel,
     SyncInvokeTransport,
 )
+from redbear_model.runtime.remote_embedding import RemoteRedBearEmbeddings
 
 from src.common.context import get_task_id
 from src.config import JobsSettings
+from src.infrastructure.llm.embedding_text_limits import LimitedEmbeddingModel
 
 logger = logging.getLogger(__name__)
 
@@ -220,21 +220,28 @@ class ModelServiceManager:
             target=self._target(tenant_id),
         )
 
-    def embed_texts(
-        self, config_id: UUID, tenant_id: UUID, texts: list[str]
-    ) -> list[list[float]]:
-        """Embed a text batch through the embedding family (kept alongside chat)."""
+    def embedding_model(
+        self,
+        config_id: UUID,
+        tenant_id: UUID,
+        *,
+        timeout_seconds: float | None = None,
+    ) -> LimitedEmbeddingModel:
+        """Build an embedding model bound to one configuration and tenant.
 
-        if not texts:
-            return []
-        request = InvokeRequest(
-            config_id=config_id,
-            type=ModelType.EMBEDDING,
-            params={"input": list(texts)},
-            stream=False,
+        The embedding twin of :meth:`chat_model`: both ride the same invoke seam,
+        so neither side ever needs the provider credential. Document inputs are
+        capped at ``EMBEDDING_MAX_TEXT_CHARS`` before they reach the model
+        service; query inputs are not.
+        """
+
+        return LimitedEmbeddingModel(
+            RemoteRedBearEmbeddings(
+                config_id,
+                transport=self._transport(timeout_seconds),
+                target=self._target(tenant_id),
+            )
         )
-        data = self._transport().call(request, self._target(tenant_id))
-        return [[float(value) for value in vector] for vector in data["vectors"]]
 
     def reset_after_fork(self) -> None:
         """Drop a parent-owned pool without closing the parent's sockets."""

@@ -129,7 +129,7 @@ class PreferenceRecallClassification(BaseModel):
 
 
 class RecalledPreference(BaseModel):
-    """The only preference fields exposed to an external Coding Agent."""
+    """The only preference fields exposed to an external caller."""
 
     model_config = ConfigDict(extra="forbid")
 

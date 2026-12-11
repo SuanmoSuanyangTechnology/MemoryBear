@@ -18,7 +18,7 @@ Classes:
     ChunkNode: Node representing a conversation chunk
     ExtractedEntityNode: Node representing an extracted entity
     MemorySummaryNode: Node representing a memory summary
-    PreferenceNode: Node representing a Coding Agent preference bucket
+    PreferenceNode: Node representing a domain-scoped preference bucket
 """
 
 import re
@@ -772,7 +772,7 @@ class UserSourceEntityEdge(Edge):
 
 
 class PreferenceNode(BaseModel):
-    """A persisted Coding Agent preference bucket."""
+    """A persisted domain-scoped preference bucket."""
 
     model_config = ConfigDict(extra="ignore")
 

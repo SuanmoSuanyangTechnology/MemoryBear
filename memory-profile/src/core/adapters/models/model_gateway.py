@@ -520,7 +520,7 @@ def _file_extension(file: Mapping[str, Any]) -> str:
 def _extract_pdf_text(content: bytes) -> str | None:
     reader = _pdf_reader()
     if reader is None:
-        logger.info("perceptual_pdf_parser_missing pypdf/PyPDF2 not installed")
+        logger.info("perceptual_pdf_parser_missing pypdf not installed")
         return None
     try:
         document = reader(io.BytesIO(content))
@@ -534,10 +534,7 @@ def _pdf_reader() -> Any | None:
     try:
         from pypdf import PdfReader  # noqa: PLC0415 - optional dependency
     except ImportError:
-        try:
-            from PyPDF2 import PdfReader  # noqa: PLC0415 - optional dependency
-        except ImportError:
-            return None
+        return None
     return PdfReader
 
 

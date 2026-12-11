@@ -8,7 +8,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from src.schemas.scene_community import SceneValueSummaryOutput
 
-SceneBoundary = Literal["CONTINUE", "SHIFTED", "BERT_FAILED_CONTINUE"]
+SceneBoundary = Literal[
+    "CONTINUE", "SHIFTED", "BERT_FAILED_CONTINUE", "LLM_FALLBACK_FAILED_CONTINUE"
+]
 SceneCloseReason = Literal["SHIFTED", "IDLE_TIMEOUT"]
 SceneDemoPrediction = Literal["CONTINUE", "SHIFTED"]
 SceneShortCircuit = Literal["first_scene", "min_turns", "max_turns"]

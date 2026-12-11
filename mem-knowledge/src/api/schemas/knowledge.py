@@ -55,6 +55,7 @@ class ModelConfigSummary(BaseModel):
 
     id: uuid.UUID
     name: str
+    display_name: str | None = None
     type: ModelType
     logo: str | None = None
     description: str | None = None
@@ -76,6 +77,14 @@ class ModelConfigSummary(BaseModel):
     @field_serializer("created_at", "updated_at", when_used="json")
     def _serialize_time(self, value: datetime.datetime) -> int | None:
         return to_timestamp_ms(value)
+
+
+class KnowledgeChunkPolicy(BaseModel):
+    parent_child_mode: bool | None
+    max_file_size: int = Field(ge=1, description="知识库单文件上传大小上限，单位为字节")
+    allowed_extensions: list[str] = Field(
+        description="普通知识库文件允许上传的小写后缀，含前导点。目录返回空数组。"
+    )
 
 
 class KnowledgeBase(BaseModel):

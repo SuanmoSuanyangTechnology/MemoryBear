@@ -334,6 +334,7 @@ export const knowledgeBase = {
         togglePanel: 'Expand or collapse upload progress',
         uploadingToCount: 'Uploading to {{count}} knowledge bases',
         importFailedTip: 'Some files failed to upload. Retry or refresh to check.',
+        fileSizeExceeded: 'File size exceeds {{size}} limit',
       },
       generalKnowledgeBase: 'General Knowledge Base',
       knowledgeBase: 'Knowledge Base',

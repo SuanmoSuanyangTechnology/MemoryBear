@@ -6,6 +6,9 @@ injection. Enterprise gateway mode additionally signs an internal token (RS256,
 TTL 120s); direct mode does not. deps are injected via app.state so tests can
 replace them (ASGITransport does not trigger lifespan).
 """
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 
 import httpx
@@ -15,18 +18,24 @@ from auth_sdk.snapshot import SnapshotReader
 from auth_sdk.token import LocalTokenIssuer, TokenVerifier
 from fastapi import FastAPI
 from memorybear_grpc.client import ChannelPool
+from observability_core.logging import setup_logging
+from observability_core.middleware import TraceIdMiddleware
+from observability_core.request_logging import RequestLoggingMiddleware
 
 from src import config
 from src import redis as gredis
 from src.enterprise_middlewares import install_enterprise_middlewares
 from src.forward import Forwarder, StaticTargetResolver
 from src.grpc_forward import GrpcForwarder
-from src.identity_backfill import IdentityApiKeyBackfill
+from src.identity_backfill import IdentityApiKeyBackfill, IdentityUserSnapshotBackfill
 from src.metrics import gateway_route_table_size
 from src.middleware import GatewayDeps, GatewayMiddleware
 from src.route_reload import RouteFileWatcher
 from src.routes import router
 from src.stream_gate import StreamGate
+
+logger = logging.getLogger(__name__)
+_SHUTDOWN_STEP_TIMEOUT_S = 10.0
 
 
 def build_gateway_deps() -> GatewayDeps:
@@ -56,6 +65,16 @@ def build_gateway_deps() -> GatewayDeps:
             config.settings.IDENTITY_API_KEY_VERIFY_URL,
             timeout_ms=config.settings.IDENTITY_API_KEY_VERIFY_TIMEOUT_MS)
     app.state.identity_api_key_backfill = backfill
+    # User snapshots rebuild from identity's DB-authoritative endpoint when
+    # Redis misses or fails (decision C, 2026-12-08; supersedes decision #14
+    # "no user backfill"). Shed by a concurrency cap under Redis-wide outages.
+    user_backfill = None
+    if config.settings.IDENTITY_USER_SNAPSHOT_URL:
+        user_backfill = IdentityUserSnapshotBackfill(
+            config.settings.IDENTITY_USER_SNAPSHOT_URL,
+            timeout_ms=config.settings.IDENTITY_USER_SNAPSHOT_TIMEOUT_MS,
+            max_concurrent=config.settings.IDENTITY_USER_SNAPSHOT_MAX_CONCURRENT)
+    app.state.identity_user_snapshot_backfill = user_backfill
     app.state.grpc_pool = pool
     app.state.grpc_forwarder = GrpcForwarder(
         pool=pool,
@@ -69,11 +88,12 @@ def build_gateway_deps() -> GatewayDeps:
     )
     return GatewayDeps(
         verifier=TokenVerifier(secret=config.settings.SECRET_KEY),
-        # backfill=None：用户快照 miss 直接 401，不穿透回源 DB（决策 #14 fail-closed）；
-        # 回源能力由未来版本接 identity 的 /internal/user-snapshot 接口补齐
-        reader=SnapshotReader(gredis.redis, backfill=None,
+        # 用户快照 miss/Redis 读失败 → identity 回源（决策 C）；回源未配置或失败 →
+        # SnapshotUnavailable → 503 可重试（不再伪装成 401 触发前端登出风暴）
+        reader=SnapshotReader(gredis.redis, backfill=user_backfill,
                               api_key_backfill=backfill,
                               api_key_miss_ttl=config.settings.API_KEY_MISS_CACHE_TTL_SECONDS,
+                              backfill_cooldown_s=config.settings.identity_backfill_cooldown_s,
                               timeout_ms=config.settings.REDIS_CMD_TIMEOUT_MS),
         issuer=LocalTokenIssuer(private_key=config.settings.INTERNAL_ISSUER_PRIVATE_KEY,
                                 kid=config.settings.INTERNAL_ISSUER_KID,
@@ -108,18 +128,62 @@ async def lifespan(app: FastAPI):
             watcher.start()
         yield
     finally:
+        cleanup_steps: list[tuple[str, Callable[[], Awaitable[object]], float]] = []
         if watcher is not None:
-            await watcher.stop()
+            cleanup_steps.append(("route_watcher.stop", watcher.stop, _SHUTDOWN_STEP_TIMEOUT_S))
         backfill = getattr(app.state, "identity_api_key_backfill", None)
         if backfill is not None:
-            await backfill.aclose()
+            cleanup_steps.append(
+                ("identity_api_key_backfill.aclose", backfill.aclose, _SHUTDOWN_STEP_TIMEOUT_S)
+            )
+        user_backfill = getattr(app.state, "identity_user_snapshot_backfill", None)
+        if user_backfill is not None:
+            cleanup_steps.append(
+                ("identity_user_snapshot_backfill.aclose", user_backfill.aclose,
+                 _SHUTDOWN_STEP_TIMEOUT_S)
+            )
         forwarder = getattr(app.state, "forwarder", None)
         if forwarder is not None:
-            await forwarder.aclose()
+            cleanup_steps.append(("forwarder.aclose", forwarder.aclose, _SHUTDOWN_STEP_TIMEOUT_S))
         pool = getattr(app.state, "grpc_pool", None)
         if pool is not None:
-            await pool.aclose(grace_s=config.settings.grpc_shutdown_grace_s)
-        await gredis.close_redis()
+            grace_s = config.settings.grpc_shutdown_grace_s
+            cleanup_steps.append((
+                "grpc_pool.aclose",
+                lambda: pool.aclose(grace_s=grace_s),
+                grace_s + _SHUTDOWN_STEP_TIMEOUT_S,
+            ))
+        cleanup_steps.append(("close_redis", gredis.close_redis, _SHUTDOWN_STEP_TIMEOUT_S))
+
+        cancelled: asyncio.CancelledError | None = None
+        first_error: BaseException | None = None
+        for name, step, timeout_s in cleanup_steps:
+            try:
+                await asyncio.wait_for(step(), timeout=timeout_s)
+            except asyncio.CancelledError as exc:
+                if cancelled is None:
+                    cancelled = exc
+            except TimeoutError as exc:
+                logger.warning(
+                    "gateway shutdown step timed out: step=%s timeout_s=%.2f",
+                    name,
+                    timeout_s,
+                )
+                if first_error is None:
+                    first_error = exc
+            except BaseException as exc:
+                if first_error is None:
+                    first_error = exc
+        if cancelled is not None:
+            raise cancelled
+        if first_error is not None:
+            raise first_error
+
+setup_logging(
+    service_name="gateway-service",
+    level=config.settings.gateway_log_level,
+    log_format=config.settings.gateway_log_format,
+)
 
 app = FastAPI(title="gateway-service", lifespan=lifespan)
 app.include_router(router)
@@ -127,3 +191,7 @@ app.add_middleware(GatewayMiddleware, deps_getter=get_deps)
 # Enterprise build: CORS (outermost) -> License -> GatewayMiddleware.
 # Community build: enterprise_ext is absent and this is a no-op.
 install_enterprise_middlewares(app)
+# Trace registered last = outermost: every request carries a trace id, and
+# RequestLoggingMiddleware sits directly inside it so completion records see it.
+app.add_middleware(RequestLoggingMiddleware, service_name="gateway-service")
+app.add_middleware(TraceIdMiddleware)

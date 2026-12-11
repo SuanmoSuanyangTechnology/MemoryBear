@@ -68,7 +68,7 @@ const MemoryConversation: FC = () => {
 
   const selectedId = selected?.end_user?.id || selected?.end_user_id
   const currentName = selected?.end_user?.other_name || selectedId || ''
-  const query = useMemo(() => ({ keyword }), [keyword])
+  const query = useMemo(() => ({ keyword, include_privacy_mode: false }), [keyword])
   const stageKeys = getMemoryStages(search_switch)
   const requestInput = logs[0]?.input
   const currentQuery =
@@ -259,7 +259,7 @@ const MemoryConversation: FC = () => {
             <Flex align="center" justify="space-between" className="rb:text-gray-600 rb:leading-5">
               {t('memoryConversation.currentContext')}
               {selected &&
-                <div className="rb:size-4.5 rb:bg-cover rb:bg-[url('@/assets/images/common/delete_red.svg')]" onClick={handleClearSelection} />
+                <div className="rb:size-4.5 rb:cursor-pointer rb:bg-cover rb:bg-[url('@/assets/images/common/delete_red.svg')]" onClick={handleClearSelection} />
               }
             </Flex>
 

@@ -17,6 +17,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Query
 from fastapi.responses import JSONResponse
+from observability_core.trace import get_trace_id
 from sqlalchemy.orm import Session
 
 from ...errors import BizCode, BusinessException, InternalServerError
@@ -33,7 +34,6 @@ from ...repositories.end_user_info_repository import EndUserInfoRepository
 from ...repositories.end_user_repository import EndUserRepository
 from ...schemas import end_user_info_schema, end_user_schema
 from ...services.end_user_service import EndUserService
-from ...trace import get_trace_id
 from ...utils.datetime_utils import to_timestamp_ms
 from ..dependencies import (
     Principal,

@@ -50,7 +50,6 @@ so request.url.scheme reflects the public scheme, same as the monolith.
 import logging
 import re
 import time
-import uuid
 from dataclasses import dataclass
 
 from auth_sdk.audit import AuditLogger
@@ -59,7 +58,7 @@ from auth_sdk.schema import ApiKeyContext, AuditEvent
 from auth_sdk.snapshot import SnapshotReader
 from auth_sdk.token import LocalTokenIssuer, TokenVerifier
 from fastapi import Request
-from memorybear_grpc.metadata import traceparent_trace_id
+from observability_core.trace import resolve_trace
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
@@ -75,6 +74,7 @@ from .auth_strategy import AuthStrategy, load_strategy
 from .config import settings
 from .forward import TargetResolver
 from .knowledge_routes import public_knowledge_source
+from .metrics import gateway_auth_rejections_total
 
 logger = logging.getLogger(__name__)
 
@@ -169,20 +169,12 @@ def _sanitize_headers(headers) -> dict[str, str]:
     }
 
 
-_TRACE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
-
-
 def _resolve_trace_id(request: Request) -> str:
-    """Client trace id (or a valid W3C traceparent) kept for correlation; a
-    generated id otherwise. Locally produced rejections never reach a
-    downstream service, so the gateway must supply the trace itself."""
-    trace_id = (
-        request.headers.get("x-trace-id")
-        or traceparent_trace_id(request.headers.get("traceparent"))
-    )
-    if trace_id and _TRACE_ID_PATTERN.fullmatch(trace_id):
-        return trace_id
-    return uuid.uuid4().hex
+    """Adopt the upstream trace id (or valid traceparent); generate otherwise.
+
+    Locally produced rejections never reach a downstream service, so the
+    gateway must supply the trace itself."""
+    return resolve_trace(request.headers)[0]
 
 
 @dataclass
@@ -301,10 +293,17 @@ class GatewayMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         result = await strategy.authenticate(request, deps)
         if result.status_code is not None:
-            # Rejection: 401 semantics / 429 rate limit; rate-limit headers ride
-            # the rejection response (api-key semantics preserved). The trace id
-            # is echoed/generated here because these rejections never reach a
-            # downstream service that would add it.
+            # Rejection: 401 invalid credentials / 429 rate limit / 503 backend
+            # unavailable; reject-site reason logging is mandatory — without it
+            # a timeout, a cache miss and an evicted snapshot are indistinguishable
+            # in production. Rate-limit headers ride the rejection response.
+            code = (result.body or {}).get("code")
+            gateway_auth_rejections_total.labels(str(result.status_code), str(code)).inc()
+            logger.warning(
+                "auth rejected: %s %s -> %s (code=%s, detail=%s)",
+                request.method, request.url.path, result.status_code, code, result.detail)
+            # The trace id is echoed/generated here because these rejections
+            # never reach a downstream service that would add it.
             rejection_headers = dict(result.headers or {})
             rejection_headers["X-Trace-Id"] = _resolve_trace_id(request)
             return JSONResponse(

@@ -367,6 +367,25 @@ class WorkspaceRepository:
             db_logger.error(f"查询成员列表失败: member_id={member_id} - {str(e)}")
             raise
 
+    def get_member_row_by_id(self, member_id: uuid.UUID) -> Optional[WorkspaceMember]:
+        """按成员 id 取行，**不**过滤 is_active。
+
+        移除成员要用它：已移出（is_active=False）或账号已停用的行仍然查得到，
+        才能做幂等判断和「成员不存在」与「空间不存在」的错误区分。
+        """
+        db_logger.debug(f"查询成员行: member_id={member_id}")
+        try:
+            return (
+                self.db.query(WorkspaceMember)
+                .join(User, WorkspaceMember.user_id == User.id)
+                .options(joinedload(WorkspaceMember.user), joinedload(WorkspaceMember.workspace))
+                .filter(WorkspaceMember.id == member_id)
+                .first()
+            )
+        except Exception as e:
+            db_logger.error(f"查询成员行失败: member_id={member_id} - {str(e)}")
+            raise
+
     def update_member_role(self, workspace_id: uuid.UUID, user_id: uuid.UUID, role: WorkspaceRole) -> Optional[
         WorkspaceMember]:
         try:
@@ -553,6 +572,12 @@ def get_members_by_workspace(db: Session, workspace_id: uuid.UUID) -> List[Works
 def get_member_by_id(db: Session, member_id: uuid.UUID) -> WorkspaceMember | None:
     repo = WorkspaceRepository(db)
     return repo.get_member_by_id(member_id)
+
+
+def get_member_row_by_id(db: Session, member_id: uuid.UUID) -> WorkspaceMember | None:
+    """按成员 id 取行，不过滤 is_active（移除成员用）。"""
+    repo = WorkspaceRepository(db)
+    return repo.get_member_row_by_id(member_id)
 
 
 def update_member_role_in_workspace(

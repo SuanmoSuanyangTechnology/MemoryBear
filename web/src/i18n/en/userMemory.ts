@@ -217,6 +217,7 @@ export const userMemory = {
       core_entities: 'Core Entities',
       communityDetailEmptyDesc: 'Click on a community in the chart on the left to view details',
       communityLoadingTip: 'Generating community graph',
+      relationshipLoadingTip: 'Loading relationship network',
       assistant: 'AI Assistant',
       totalRagMemory: 'Total number of memories',
       reflectMemory: 'Reflect Memory',
@@ -327,6 +328,9 @@ export const userMemory = {
       normal: 'Normal',
       userTag: 'User Tag',
       noTags: 'No tags',
+      privacyMode: 'Privacy Mode',
+      privacyModeTitle: 'Privacy mode is enabled for this user',
+      privacyModeDesc: 'Memories are hidden and cannot be viewed for now',
 
       memoryActivity: 'Memory Activity',
       memoryActivitySubtitle: 'Memory read, write, and engine processing records',
@@ -339,6 +343,7 @@ export const userMemory = {
       activityFilterWrite: 'Write',
 
       EXTRACTION: 'Memory Extraction Engine',
+      RETRIEVAL: 'Memory Retrieval Engine',
       CROSS_MODAL: 'Cross-modal Memory Association Engine',
       EMOTION: 'Emotion Engine',
       FORGETTING: 'Forgotten Engine',

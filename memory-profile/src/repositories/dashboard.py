@@ -32,9 +32,11 @@ class DashboardRepository:
         keyword: str | None,
         label: str | None,
         rag_counts: dict[str, int] | None,
-        include_privacy_mode: bool = False,
+        include_privacy_mode: bool = True,
     ) -> tuple[list[dict[str, Any]], int]:
         filters = list(active_users_in_workspace(workspace_id))
+        if not include_privacy_mode:
+            filters.append(EndUser.is_privacy_mode.is_(False))
         if rag_counts is None:
             filters.append(EndUser.memory_count > 0)
         else:
@@ -63,6 +65,7 @@ class DashboardRepository:
                 EndUser.write_time,
                 EndUser.identity_features,
                 EndUser.identity_status,
+                EndUser.is_privacy_mode,
                 Workspace.retention_days,
             )
             .outerjoin(Workspace, Workspace.id == EndUser.workspace_id)
@@ -72,8 +75,6 @@ class DashboardRepository:
             total = int(
                 (await session.scalar(select(func.count()).select_from(base.subquery()))) or 0
             )
-            if include_privacy_mode:
-                base = base.add_columns(EndUser.is_privacy_mode)
             rows = (
                 (
                     await session.execute(

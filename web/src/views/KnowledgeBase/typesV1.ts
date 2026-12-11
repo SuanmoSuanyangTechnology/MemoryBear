@@ -12,7 +12,10 @@ export interface V1FolderPathItem {
 
 export interface V1ModelConfigSummary {
   id: string;
+  /** Runtime model name */
   name: string;
+  /** Display alias; falls back to name when empty */
+  display_name?: string;
   type: 'llm' | 'embedding' | 'rerank' | 'image' | 'video' | 'asr';
   logo?: string | null;
   description?: string | null;

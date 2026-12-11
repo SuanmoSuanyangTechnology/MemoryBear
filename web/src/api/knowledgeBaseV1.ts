@@ -15,6 +15,11 @@ export const getKnowledgeBaseListV1Url ='/knowledges/v1';
 export const getKnowledgeBaseListV1 = (query?: V1ListQuery) =>
   request.get<V1KnowledgeListResponse>(getKnowledgeBaseListV1Url, { params: query });
 
+// 查询知识库关联选项
+export const getKnowledgeBaseSelectionV1Url ='/knowledges/v1/selection';
+export const getKnowledgeBaseSelectionV1 = (query?: V1ListQuery) =>
+  request.get<V1KnowledgeListResponse>(getKnowledgeBaseSelectionV1Url, query);
+
 /** Get the knowledge base folder tree (normal browsing passes parent_id to return direct subdirectories; search passes keywords to return a pruned tree; the two are mutually exclusive) */
 export const getKnowledgeBaseFolderTreeV1 = (
   params?: { parent_id?: string; keywords?: string },
@@ -39,3 +44,15 @@ export const patchKnowledgeBaseV1 = (
 /** Get knowledge base configuration options (new-creation defaults, field definitions, combination restrictions, and space default models) */
 export const getKnowledgeConfigurationOptions = () =>
   request.get<V1ConfigurationOptions>('/knowledges/v1/configuration-options');
+
+/** Create a document chunk (v1) */
+export const createDocumentChunkV1 = async (kb_id: string, document_id: string, data: any) => {
+  const response = await request.post(`/chunks/v1/${kb_id}/${document_id}/chunk`, data);
+  return response as any;
+};
+
+/** Update a document chunk (v1) */
+export const updateDocumentChunkV1 = async (kb_id: string, document_id: string, doc_id: string, data: any) => {
+  const response = await request.put(`/chunks/v1/${kb_id}/${document_id}/${doc_id}`, data);
+  return response as any;
+};

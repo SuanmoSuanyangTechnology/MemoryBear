@@ -32,6 +32,7 @@ from error_core.codes import BizCode
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from memorybear_grpc.metadata import traceparent_trace_id
+from observability_core.trace import TRACE_ID_HEADER, get_trace_id
 from pydantic import BaseModel
 from starlette.convertors import UUIDConvertor
 from starlette.types import Receive, Scope, Send
@@ -318,8 +319,15 @@ class Forwarder:
         internal = getattr(request.state, "internal_token", None)
         for name, value in request.headers.items():
             low = name.lower()
-            if low.startswith("x-") and low not in ("x-api-key", "x-internal-token"):
+            if low.startswith("x-") and low not in (
+                "x-api-key", "x-internal-token", "x-trace-id"
+            ):
                 headers[name] = value
+        # Correlation id for this hop: the middleware-resolved trace (adopted
+        # upstream value or generated), never the raw client header.
+        trace_id = get_trace_id()
+        if trace_id:
+            headers[TRACE_ID_HEADER] = trace_id
         if internal:
             # Enterprise gateway mode: rewrite the internal token as
             # authorization: Bearer <internal token> (the x-internal-token header
@@ -503,7 +511,6 @@ class Forwarder:
             gateway_upstream_errors_total.labels(
                 target=route.service, error_type="timeout").inc()
             self._circuit_for(route.service).record_failure()
-            await upstream.aclose()
             return JSONResponse(
                 status_code=504,
                 content=fail_envelope(request, BizCode.SERVICE_UNAVAILABLE, "upstream timeout"),
@@ -512,13 +519,23 @@ class Forwarder:
             gateway_upstream_errors_total.labels(
                 target=route.service, error_type="connect").inc()
             self._circuit_for(route.service).record_failure()
-            await upstream.aclose()
             return JSONResponse(
                 status_code=502,
                 content=fail_envelope(
                     request, BizCode.SERVICE_UNAVAILABLE, "upstream unavailable"
                 ),
             )
+        finally:
+            try:
+                await upstream.aclose()
+            except Exception:
+                logger.warning(
+                    "upstream close failed: target=%s %s %s",
+                    route.service,
+                    request.method,
+                    request.url.path,
+                    exc_info=True,
+                )
         return Response(
             content=content,
             status_code=upstream.status_code,

@@ -12,6 +12,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
+from observability_core.trace import get_trace_id
 from sqlalchemy.orm import Session
 
 from ...db import get_async_db_context, get_db_context
@@ -28,7 +29,6 @@ from ...services.chat_errors import error_frame, error_payload
 from ...services.multi_agent_handoffs import MultiAgentHandoffsService
 from ...services.multi_agent_service import MultiAgentService, default_multi_agent_config
 from ...services.workspace_service import get_workspace_storage_type_without_auth_async
-from ...trace import get_trace_id
 from ...utils.sse_stream import sse_response
 from ..dependencies import Principal, get_principal, get_sync_db
 from ..schemas.common import success

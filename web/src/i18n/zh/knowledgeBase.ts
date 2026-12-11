@@ -327,6 +327,7 @@ export const knowledgeBase = {
         togglePanel: '展开或收起上传进度',
         uploadingToCount: '上传至「{{count}} 个知识库」',
         importFailedTip: '部分文件上传失败，请重试或刷新后查看。',
+        fileSizeExceeded: '文件大小超过 {{size}} 限制',
       },
       generalKnowledgeBase: '通用知识库',
       noDescription: '这个知识库还没有介绍~',

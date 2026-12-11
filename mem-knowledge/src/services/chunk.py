@@ -45,7 +45,7 @@ from ..utils.datetime_utils import to_timestamp_ms
 from . import document as document_service
 from . import file as file_service
 from . import knowledge as knowledge_service
-from .document_models import resolve_document_models
+from .document_models import load_workspace_media_models_async, resolve_document_models
 from .document_processing import (
     ParseDocumentSnapshot,
     build_document_vision_model,
@@ -82,6 +82,7 @@ class ChunkDocumentSnapshot:
     model_sources: dict[str, str | None] = field(default_factory=dict)
     graph_parser_config: dict[str, Any] = field(default_factory=dict)
     file_key: str | None = None
+    workspace_media_models: dict[str, ModelConfigSnapshot] = field(default_factory=dict)
 
 
 async def get_chunk_document_snapshot(
@@ -122,7 +123,10 @@ async def get_chunk_document_snapshot(
     if workspace is None:
         raise ValueError(f"Workspace {knowledge.workspace_id} not found")
     saved = document_configuration(document)
-    models = resolve_document_models(saved, configuration, workspace)
+    workspace_models = await load_workspace_media_models_async(db, saved, configuration, workspace)
+    models = resolve_document_models(
+        saved, configuration, workspace_models=workspace_models,
+    )
     return ChunkDocumentSnapshot(
         knowledge_id=knowledge.id,
         document_id=document.id,
@@ -142,6 +146,7 @@ async def get_chunk_document_snapshot(
         model_sources=models.sources,
         graph_parser_config=to_runtime(configuration),
         file_key=file_key,
+        workspace_media_models=workspace_models,
     )
 
 
@@ -517,6 +522,7 @@ async def preview_document(
         embedding_id=None, llm_id=None, image2text_id=snapshot.image2text_id,
         audio2text_id=snapshot.audio2text_id, video2text_id=snapshot.video2text_id,
         rag_enabled=snapshot.rag_enabled, model_sources=snapshot.model_sources,
+        workspace_media_models=snapshot.workspace_media_models,
     )
 
     def parse():

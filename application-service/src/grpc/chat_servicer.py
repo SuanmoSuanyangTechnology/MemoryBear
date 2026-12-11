@@ -20,6 +20,14 @@ from memorybear.application.v1 import chat_pb2, chat_pb2_grpc
 from memorybear_grpc.interceptors import current_principal
 from memorybear_grpc.metadata import bind_upstream_remaining, reset_upstream_remaining
 from memorybear_grpc.request import MetadataRequest
+from observability_core.trace import (
+    get_trace_id,
+    reset_trace_id,
+    reset_traceparent,
+    resolve_trace,
+    set_trace_id,
+    set_traceparent,
+)
 from pydantic import ValidationError
 
 from ..api.error_handlers import validation_error_content
@@ -39,14 +47,6 @@ from ..services.chat_use_case import (
     chat_events,
     prepare_chat,
     resolve_app_for_chat,
-)
-from ..trace import (
-    get_trace_id,
-    reset_trace_id,
-    reset_traceparent,
-    resolve_trace,
-    set_trace_id,
-    set_traceparent,
 )
 from .auth import APP_CHAT_ACL_METHOD, APP_CHAT_ACL_PATH, AppChatPrincipal
 from .envelope import (

@@ -12,6 +12,9 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from observability_core.logging import setup_logging
+from observability_core.middleware import TraceIdMiddleware
+from observability_core.request_logging import RequestLoggingMiddleware
 
 from src import db
 from src import redis as iredis
@@ -39,7 +42,6 @@ from src.services import (
     workspace_switch_recovery,
 )
 from src.services.enterprise import register_identity_plugins
-from src.trace import TraceIdMiddleware
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +64,7 @@ async def lifespan(app: FastAPI):
     # 自有表（acl_rules/audit_logs）由 alembic 迁移链管理（migrations/），部署时 upgrade head
     # 密钥为注入模式（决策 #15，K8s Secret 管理、不轮换）；
     # key_loader 在 controllers/jwks.py 模块级就位
-    notify_task = asyncio.create_task(notify.subscribe(iredis.redis))
+    notify_task = asyncio.create_task(notify.supervised_subscribe(iredis.redis))
     audit_task = asyncio.create_task(audit_consumer.audit_loop())
     reconcile_task = asyncio.create_task(reconcile.reconcile_loop())
     retention_task = asyncio.create_task(retention.retention_loop())
@@ -87,12 +89,19 @@ async def lifespan(app: FastAPI):
     await db.close_db()
 
 
+setup_logging(
+    service_name="identity-service",
+    level=settings.LOG_LEVEL,
+    log_format=settings.LOG_FORMAT,
+)
+
 app = FastAPI(title="identity-service", lifespan=lifespan)
 
 # Enterprise policy hooks (login anomaly / quota alert / SSO permissions).
 # Community builds have no enterprise_ext package: nothing is registered and
 # alert reporting degrades to a no-op.
 register_identity_plugins()
+app.add_middleware(RequestLoggingMiddleware, service_name="identity-service")
 app.add_middleware(TraceIdMiddleware)
 app.add_middleware(LanguageContextMiddleware)
 app.include_router(jwks.router)

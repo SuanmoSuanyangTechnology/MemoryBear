@@ -9,6 +9,7 @@ import { Form, Input, App, Button, Flex, Space, InputNumber } from 'antd';
 import { useTranslation } from 'react-i18next';
 
 import type { ModelListItem, ProviderModelItem, MultiKeyForm, MultiKeyConfigModalRef, MultiKeyConfigModalProps, Provider } from '../types';
+import { getModelDisplayName } from '../utils';
 import RbModal from '@/components/RbModal'
 import {
   getModelApiKeys, addModelApiKey, deleteModelApiKey, getModelProviderList,
@@ -149,7 +150,7 @@ const MultiKeyConfigModal = forwardRef<MultiKeyConfigModalRef, MultiKeyConfigMod
 
   return (
     <RbModal
-      title={`${(model as ModelListItem).name || (String(currentProvider).charAt(0).toUpperCase() + String(currentProvider).slice(1))} - ${t('modelNew.keyConfig')}`}
+      title={`${getModelDisplayName(model as ModelListItem) || (String(currentProvider).charAt(0).toUpperCase() + String(currentProvider).slice(1))} - ${t('modelNew.keyConfig')}`}
       open={visible}
       onCancel={handleClose}
       footer={null}

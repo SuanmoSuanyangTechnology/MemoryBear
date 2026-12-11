@@ -26,6 +26,7 @@ from error_core.envelope import now_ms
 from error_core.messages import user_message
 
 from ..utils.datetime_utils import to_iso_z, utcnow_naive
+from ..utils.model_parameter_defaults import DEFAULT_MAX_TOKENS
 from ..workflow.node_cache import sanitize_json_text
 from ..agent.agent_middleware import AgentMiddleware
 from ..agent.langchain_agent import DEFAULT_AGENT_ROLE_PROMPT, LangChainAgent
@@ -33,7 +34,7 @@ from ..config import current_settings
 from ..errors import BizCode
 from ..errors import BusinessException
 from ..errors import get_current_locale
-from ..trace import get_trace_id
+from observability_core.trace import get_trace_id
 from ..llm_error_handler import classify_multimodal_exception
 from ..model_clients.embedding import RedBearEmbeddings
 from ..usage_context import bind_usage
@@ -608,7 +609,11 @@ def create_knowledge_retrieval_tool(
 
                 # Collect citation info
                 if citations_collector is not None:
-                    seen_doc_ids = {c.get("document_id") for c in citations_collector}
+                    # Collector holds Citation models, not dicts.
+                    seen_doc_ids = {
+                        c.get("document_id") if isinstance(c, dict) else getattr(c, "document_id", None)
+                        for c in citations_collector
+                    }
                     for chunk in retrieve_chunks_result:
                         meta = chunk.metadata or {}
                         document_id = meta.get("document_id")
@@ -1990,7 +1995,7 @@ class AgentRunService:
                 model_view=model_view,
                 provider=api_key_config.get("provider", "openai"),
                 temperature=effective_params.get("temperature", 0.7),
-                max_tokens=effective_params.get("max_tokens", 2000),
+                max_tokens=effective_params.get("max_tokens", DEFAULT_MAX_TOKENS),
                 system_prompt=system_prompt,
                 tools=tools,
                 executed_tool_names=executed_tool_names,
@@ -2627,7 +2632,7 @@ class AgentRunService:
                 model_view=model_view,
                 provider=api_key_config.get("provider", "openai"),
                 temperature=effective_params.get("temperature", 0.7),
-                max_tokens=effective_params.get("max_tokens", 2000),
+                max_tokens=effective_params.get("max_tokens", DEFAULT_MAX_TOKENS),
                 system_prompt=system_prompt,
                 tools=tools,
                 streaming=True,

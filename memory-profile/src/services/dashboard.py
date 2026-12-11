@@ -70,7 +70,7 @@ class DashboardService:
         keyword: str | None,
         label: str | None,
         workspace_id: UUID | None,
-        include_privacy_mode: bool = False,
+        include_privacy_mode: bool = True,
     ):
         if workspace_id is not None and workspace_id != context.workspace_id:
             raise ProfileError(BizCode.WORKSPACE_ACCESS_DENIED, "工作空间不可访问")
@@ -135,7 +135,7 @@ class DashboardService:
             items.append(
                 {
                     "end_user_id": uid,
-                    **({"is_privacy_mode": row["is_privacy_mode"]} if include_privacy_mode else {}),
+                    "is_privacy_mode": row["is_privacy_mode"],
                     "end_user": user,
                     "tags": normalize_tags(row["memory_tags"]),
                     "memory_num": {

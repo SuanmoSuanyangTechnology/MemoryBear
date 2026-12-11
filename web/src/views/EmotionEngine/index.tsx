@@ -1,17 +1,11 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-03 16:56:54 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-10-30 16:44:25
- */
 /**
  * Emotion Engine Configuration Page
  * Configures emotion analysis settings for memory system
  * Includes model selection, intensity threshold, and feature toggles
  */
 
-import React, { useState, useEffect } from 'react';
-import { Row, Col, Form, Button, App, Space, Flex, Tooltip } from 'antd';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { Row, Col, Form, Button, App, Space, Flex, Tooltip, Select } from 'antd';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
@@ -24,8 +18,8 @@ import LabelWrapper from '@/components/FormItem/LabelWrapper'
 import DescWrapper from '@/components/FormItem/DescWrapper'
 import RbSlider from '@/components/RbSlider';
 import RbAlert from '@/components/RbAlert';
-import ModelSelect from '@/components/ModelSelect';
 import { useI18n } from '@/store/locale'
+import { getListLogoUrl } from '@/views/ModelManagement/utils';
 
 /**
  * Configuration field definitions
@@ -43,10 +37,10 @@ const configList = [
   {
     key: 'emotion_min_intensity',
     type: 'decimal',
-    min: 0,
+    min: 0.01,
     max: 1,
     step: 0.05,
-    range: [0, 1],
+    range: [0.01, 1],
   },
   {
     key: 'emotion_extract_keywords',
@@ -78,14 +72,10 @@ const EmotionEngine: React.FC = () => {
 
   useEffect(() => {
     document.title = [document.title.split(' - ')[0], t('memoryBear')].join(' - ')
-  }, [language])
-
-  useEffect(() => {
-    getConfigData()
-  }, [id])
+  }, [language, t])
 
   /** Fetch emotion engine configuration */
-  const getConfigData = () => {
+  const getConfigData = useCallback(() => {
     if (!id) {
       return
     }
@@ -94,6 +84,7 @@ const EmotionEngine: React.FC = () => {
         const response = res as ConfigForm
         const initialValues = {
           ...response,
+          emotion_min_intensity: response.emotion_min_intensity ?? 0.01,
         }
         setConfigData(initialValues);
         setIsDefault(response.is_default)
@@ -102,7 +93,27 @@ const EmotionEngine: React.FC = () => {
       .catch(() => {
         console.error('Failed to load data');
       })
-  }
+  }, [form, id])
+
+  useEffect(() => {
+    getConfigData()
+  }, [id, getConfigData])
+
+  const modelOptions = useMemo(() => {
+    if (configData.emotion_model_id) {
+      return [{
+        value: configData?.emotion_model_id,
+        label: (
+        <Flex align="center" gap={8}>
+          <img src={getListLogoUrl('speedbear')} className="rb:size-5 rb:rounded-md" />
+          <div className="rb:flex-1 rb:text-ellipsis rb:overflow-hidden rb:whitespace-nowrap">RedBear Memory Emotion</div>
+        </Flex>
+        )
+      }]
+    } else {
+      return []
+    }
+  }, [configData])
   /** Reset form to saved configuration */
   const handleReset = () => {
     form.setFieldsValue(configData);
@@ -154,7 +165,7 @@ const EmotionEngine: React.FC = () => {
               <Flex
                 align="center"
                 justify="space-between"
-                className="rb:cursor-pointer rb:bg-[#F6F6F6] rb:h-8 rb:rounded-lg rb:font-medium rb:leading-5 rb:pl-2! rb:pr-1! rb:hover:shadow-[0px_2px_8px_0px_rgba(23,23,25,0.16)]"
+                className="rb:cursor-pointer rb:bg-gray-100 rb:h-8 rb:rounded-lg rb:font-medium rb:leading-5 rb:pl-2! rb:pr-1! rb:hover:shadow-[0px_2px_8px_0px_rgba(23,23,25,0.16)]"
                 onClick={() => navigate('/space-config')}
               >
                 {t('menu.spaceConfig')}
@@ -163,7 +174,7 @@ const EmotionEngine: React.FC = () => {
               {configList.map(config => {
                 if (config.type === 'decimal') {
                   return (
-                    <div key={config.key} className="rb:bg-[#F6F6F6] rb:rounded-xl rb:p-3">
+                    <div key={config.key} className="rb:bg-gray-100 rb:rounded-xl rb:p-3">
                       <Flex align="center" gap={4} className="rb:text-[14px] rb:font-medium rb:leading-5 rb:mb-2">
                         {t(`emotionEngine.${config.key}`)}
                         <Tooltip title={t(`emotionEngine.${config.key}_desc`)}>
@@ -184,7 +195,7 @@ const EmotionEngine: React.FC = () => {
                           min={config.min}
                           step={config.step}
                           isInput={true}
-                          prefix={<span className="rb:text-[#5B6167]">{t('emotionEngine.currentValue')}:</span>}
+                          prefix={<span className="rb:text-gray-600">{t('emotionEngine.currentValue')}:</span>}
                           inputClassName="rb:w-[155px]!"
                           classNames={isDefault ? { track: 'rb:bg-[#155EEF]! rb:opacity-65' } : {}}
                         />
@@ -194,29 +205,16 @@ const EmotionEngine: React.FC = () => {
                 }
                 if (config.type === 'modelSelect') {
                   return (
-                    <div key={config.key} className="rb:bg-[#F6F6F6] rb:rounded-xl rb:p-3">
-                      <Flex gap={24} align="center" justify="space-between" className="rb:mb-3!">
-                        <LabelWrapper title={t(`emotionEngine.${config.key}`)}>
-                          <DescWrapper desc={t(`emotionEngine.${config.key}_desc`)} className="rb:mt-1" />
-                        </LabelWrapper>
-
-                        <Button
-                          type="link"
-                          disabled={false}
-                          size="small"
-                          className="rb:text-[12px]!"
-                          onClick={() => navigate('/space-config')}
-                        >
-                          {t('menu.spaceConfig')}
-                          <div className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/memory/arrow_right.svg')]" />
-                        </Button>
-                      </Flex>
+                    <div key={config.key} className="rb:bg-gray-100 rb:rounded-xl rb:p-3">
+                      <LabelWrapper title={t(`emotionEngine.${config.key}`)} className="rb:mb-3!">
+                        <DescWrapper desc={t(`emotionEngine.${config.key}_desc`)} className="rb:mt-1" />
+                      </LabelWrapper>
                       <Form.Item
                         name={config.key}
                         className="rb:mb-0!"
                       >
-                        <ModelSelect
-                          params={config.params}
+                        <Select
+                          options={modelOptions}
                           disabled={true}
                         />
                       </Form.Item>
@@ -229,11 +227,11 @@ const EmotionEngine: React.FC = () => {
                     title={t(`emotionEngine.${config.key}`)}
                     name={config.key}
                     desc={<>
-                      {config.hasSubTitle && <div className="rb:mt-1 rb:text-[#5B6167] rb:font-regular rb:leading-4">{t(`emotionEngine.${config.key}_subTitle`)}</div>}
-                      <div className="rb:mt-1  rb:text-[#5B6167] rb:font-regular rb:leading-4">{t(`emotionEngine.${config.key}_desc`)}</div>
+                      {config.hasSubTitle && <div className="rb:mt-1 rb:text-gray-600 rb:font-regular rb:leading-4">{t(`emotionEngine.${config.key}_subTitle`)}</div>}
+                      <div className="rb:mt-1  rb:text-gray-600 rb:font-regular rb:leading-4">{t(`emotionEngine.${config.key}_desc`)}</div>
                     </>}
                     disabled={isDefault || (!values?.emotion_enabled && config.key !== 'emotion_enabled')}
-                    className="rb:bg-[#F6F6F6] rb:rounded-xl rb:p-3!"
+                    className="rb:bg-gray-100 rb:rounded-xl rb:p-3!"
                   />
                 )
               })}
@@ -249,10 +247,10 @@ const EmotionEngine: React.FC = () => {
           className="rb:h-full!"
           bodyClassName="rb:h-[calc(100%-54px)] rb:overflow-y-auto! rb:p-3! rb:pt-0!"
         >
-          <Flex vertical gap={24} className="rb:text-[#212332]">
+          <Flex vertical gap={24} className="rb:text-gray-800">
             <div>
               <div className="rb:font-medium rb:leading-5 rb:px-1 rb:mb-2.5">{t('emotionEngine.question')}</div>
-              <div className="rb:text-[#5B6167] rb:bg-[#F6F6F6] rb:px-3 rb:py-2.5 rb:font-regular rb:leading-5 rb:rounded-xl">
+              <div className="rb:text-gray-600 rb:bg-gray-100 rb:px-3 rb:py-2.5 rb:font-regular rb:leading-5 rb:rounded-xl">
                 {t('emotionEngine.answer')}
               </div>
             </div>
@@ -266,17 +264,17 @@ const EmotionEngine: React.FC = () => {
                     key={key}
                     color={(['orange', 'blue', 'green'] as const)[index] as 'orange' | 'blue' | 'green'}
                   >
-                    <Flex gap={10} vertical className=" rb:text-[#5B6167] rb:text-[14px] rb:font-regular rb:leading-5">
+                    <Flex gap={10} vertical className=" rb:text-gray-600 rb:text-[14px] rb:font-regular rb:leading-5">
                       <Flex align="center" gap={8}>
-                        <span className="rb:font-medium rb:text-[#212332]">{t(`emotionEngine.${key}_title`)}</span>
+                        <span className="rb:font-medium rb:text-gray-800">{t(`emotionEngine.${key}_title`)}</span>
 
-                        <span className={clsx("rb:px-1 rb:rounded-sm rb:text-white rb:leading-4.5", ['rb:bg-[#FF5D34]', 'rb:bg-[#155EEF]', 'rb:bg-[#369F21]'][index])}>
+                        <span className={clsx("rb:px-1 rb:rounded-sm rb:text-white rb:leading-4.5", ['rb:bg-red-500', 'rb:bg-[#155EEF]', 'rb:bg-green-600'][index])}>
                           {t(`emotionEngine.${key}_tag`)}
                         </span>
                       </Flex>
-                      <div><span className="rb:font-medium rb:text-[#212332]">{t('emotionEngine.advantage')}: </span>{t(`emotionEngine.${key}_advantage`)}</div>
-                      <div><span className="rb:font-medium rb:text-[#212332]">{t('emotionEngine.shortcoming')}: </span>{t(`emotionEngine.${key}_shortcoming`)}</div>
-                      <div><span className="rb:font-medium rb:text-[#212332]">{t('emotionEngine.scene')}: </span>{t(`emotionEngine.${key}_scene`)}</div>
+                      <div><span className="rb:font-medium rb:text-gray-800">{t('emotionEngine.advantage')}: </span>{t(`emotionEngine.${key}_advantage`)}</div>
+                      <div><span className="rb:font-medium rb:text-gray-800">{t('emotionEngine.shortcoming')}: </span>{t(`emotionEngine.${key}_shortcoming`)}</div>
+                      <div><span className="rb:font-medium rb:text-gray-800">{t('emotionEngine.scene')}: </span>{t(`emotionEngine.${key}_scene`)}</div>
                     </Flex>
                   </RbAlert>
                 ))}
@@ -287,7 +285,7 @@ const EmotionEngine: React.FC = () => {
               <div className="rb:font-medium rb:leading-5 rb:px-1 rb:mb-2.5">{t('emotionEngine.configSuggest')}</div>
               <Flex gap={10} vertical>
                 {['first', 'customer_service', 'data_analysis', 'risk_warning'].map(key => (
-                  <div key={key} className="rb:bg-[#F6F6F6] rb:px-3 rb:py-2.5 rb:rounded-xl">{t(`emotionEngine.${key}`)}: {t(`emotionEngine.${key}_desc`)}</div>
+                  <div key={key} className="rb:bg-gray-100 rb:px-3 rb:py-2.5 rb:rounded-xl">{t(`emotionEngine.${key}`)}: {t(`emotionEngine.${key}_desc`)}</div>
                 ))}
               </Flex>
             </div>
@@ -295,7 +293,7 @@ const EmotionEngine: React.FC = () => {
             <div>
               <div className="rb:font-medium rb:leading-5 rb:px-1 rb:mb-2.5">{t('emotionEngine.actual_case')}</div>
 
-              <div className="rb:bg-[#F6F6F6] rb:px-3 rb:py-2.5 rb:font-regular rb:leading-5 rb:rounded-xl">
+              <div className="rb:bg-gray-100 rb:px-3 rb:py-2.5 rb:font-regular rb:leading-5 rb:rounded-xl">
                 <div className="rb:mb-2.5">
                   <span className="rb:font-medium">{t('emotionEngine.user_input')}: </span>
                   {t('emotionEngine.user_input_message')}
@@ -309,7 +307,7 @@ const EmotionEngine: React.FC = () => {
                         <span>{t('emotionEngine.confidence')}: {key === 'neutral_emotion' ? 0.85 : key === 'minor_dissatisfaction' ? 0.45 : 0.32}</span>
                       </Flex>
 
-                      <span className={clsx('rb:text-right rb:wrap-break-word rb:flex-1', ['rb:text-[#369F21]', 'rb:text-[#FF5D34]', 'rb:text-[#155EEF]'][index])}>{t(`emotionEngine.${key}_tag`)}</span>
+                      <span className={clsx('rb:text-right rb:wrap-break-word rb:flex-1', ['rb:text-green-600', 'rb:text-red-500', 'rb:text-[#155EEF]'][index])}>{t(`emotionEngine.${key}_tag`)}</span>
                     </Flex>
                   ))}
                 </Flex>

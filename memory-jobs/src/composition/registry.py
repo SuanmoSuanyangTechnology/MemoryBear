@@ -23,6 +23,7 @@ from typing import Any
 
 from src.composition.admission import build_admission_wiring
 from src.composition.emotion import build_emotion_wiring
+from src.composition.fast_write import build_fast_write_wiring
 from src.composition.flush import build_flush_wiring
 from src.composition.forgetting import build_forgetting_wiring
 from src.composition.gds_topology import build_gds_topology_wiring
@@ -32,6 +33,7 @@ from src.composition.outbox import build_outbox_wiring
 from src.composition.profile_cache import build_profile_cache_wiring
 from src.composition.rag_profile import build_rag_profile_wiring
 from src.composition.scene_community import build_scene_community_wiring
+from src.composition.scene_summary import build_scene_summary_wiring
 from src.composition.shared import SharedDependencies
 from src.composition.working_memory import build_working_memory_wiring
 from src.extensions import extension_domains, load_extensions
@@ -58,7 +60,9 @@ MODULES: tuple[DomainModule, ...] = (
     DomainModule(name="interest", build=build_interest_wiring),
     DomainModule(name="admission", build=build_admission_wiring),
     DomainModule(name="outbox", build=build_outbox_wiring),
+    DomainModule(name="fast_write", build=build_fast_write_wiring),
     DomainModule(name="flush", build=build_flush_wiring),
+    DomainModule(name="scene_summary", build=build_scene_summary_wiring),
     DomainModule(name="scene_community", build=build_scene_community_wiring),
 )
 

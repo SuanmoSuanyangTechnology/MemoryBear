@@ -35,10 +35,12 @@ class EmbeddingStep:
         embedder_client: Any,
         is_pilot_run: bool = False,
         batch_size: int = 20,
+        model_name: str | None = None,
     ) -> None:
         self.embedder_client = embedder_client
         self.is_pilot_run = is_pilot_run
         self.batch_size = batch_size
+        self.model_name = model_name
         self._degraded_error: MemoryExtractionBusinessError | None = None
 
     @property
@@ -95,6 +97,8 @@ class EmbeddingStep:
                 else MemoryExtractionBusinessError.embedding_generation_failed(exc)
             )
             if self._degraded_error is None:
+                if isinstance(error, MemoryExtractionBusinessError):
+                    error.with_model_name(self.model_name)
                 self._degraded_error = error
             logger.warning("EmbeddingStep failed, returning empty output: %s", exc)
             return self.get_default_output()

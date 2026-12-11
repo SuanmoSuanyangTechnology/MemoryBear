@@ -21,7 +21,7 @@ from error_core.codes import BizCode
 
 from src.config import settings
 from src.core.exceptions import BusinessException
-from src.trace import get_trace_id
+from observability_core.trace import get_trace_id
 
 logger = logging.getLogger(__name__)
 
