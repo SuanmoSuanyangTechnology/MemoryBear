@@ -1,5 +1,5 @@
 """Aggregate entry point for the app-domain tables: importing this package
-registers all 39 tables plus the FK anchors in `ServiceBase.metadata`.
+registers all 40 tables plus the FK anchors in `ServiceBase.metadata`.
 """
 
 from . import fk_anchors  # noqa: F401  FK anchors for the five cross-domain key targets
@@ -16,6 +16,7 @@ from .app_asset_model import (
     LinkMode,
     ShareMode,
 )
+from .app_dsh_review_model import AppDshReview
 from .app_model import App, AppStatus, AppType, AppVisibility, IconType
 from .app_release_model import AppRelease
 from .appshare_model import AppShare
@@ -99,6 +100,7 @@ __all__ = [
     "AppAnnotationSetting",
     "AppAsset",
     "AppAssetInstallation",
+    "AppDshReview",
     "AppRelease",
     "AppShare",
     "AppStatus",

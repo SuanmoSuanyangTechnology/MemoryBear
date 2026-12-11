@@ -20,13 +20,14 @@ class AppVisibility(StrEnum):
     WORKSPACE = "workspace"
     PUBLIC = "public"
 
-# App type: agent | workflow | pure_workflow | multi_agent
+# App type: agent | workflow | pure_workflow | multi_agent | dsh_agent
 class AppType(StrEnum):
     """App type enum"""
     AGENT = "agent"
     WORKFLOW = "workflow"
     PURE_WORKFLOW = "pure_workflow"
     MULTI_AGENT = "multi_agent"
+    DSH_AGENT = "dsh_agent"
 
 
 # App status: draft | active | archived

@@ -13,6 +13,7 @@ from .routes.assets import assets_v1_router
 from .routes.assets import router as assets_router
 from .routes.conversation_shares import router as conversation_shares_router
 from .routes.draft_run import router as draft_run_router
+from .routes.dsh_agents import router as dsh_agents_router
 from .routes.end_users import router as end_users_router
 from .routes.health import router as health_router
 from .routes.home_page import router as home_page_router
@@ -50,6 +51,7 @@ internal_v1_router.include_router(annotations_v1_router)
 internal_v1_router.include_router(app_logs_router)
 internal_v1_router.include_router(conversation_shares_router)
 internal_v1_router.include_router(draft_run_router)
+internal_v1_router.include_router(dsh_agents_router)
 internal_v1_router.include_router(end_users_router)
 internal_v1_router.include_router(home_page_router)
 internal_v1_router.include_router(human_intervention_router)

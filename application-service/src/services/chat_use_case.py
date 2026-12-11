@@ -24,6 +24,7 @@ from ..db import get_async_db_context
 from ..errors import BizCode, BusinessException, ChatDatabaseBusy, ResourceNotFoundException
 from ..models import App, AppRelease, AppType
 from ..repositories import cross_domain_read
+from ..repositories.tool_repository import ToolRepository
 from ..response_utils import success
 from ..runtime import get_process_runtime
 from ..schemas.app_schema import AppChatRequest
@@ -39,6 +40,7 @@ from .app_chat_service import AppChatService
 from .asset_release_resolver import AsyncAssetReleaseResolver
 from .asset_release_resolver import app_cache_key as _app_cache_key
 from .conversation_service import ConversationService
+from .dsh_agent_chat import complete_dsh_chat, stream_dsh_chat
 from .public_chat_context import (
     _get_or_create_public_end_user_async,
     _prepare_public_memory_context_async,
@@ -60,6 +62,7 @@ class ChatPreparation:
     release_source: str
     storage_type: str
     user_rag_memory_id: str
+    tenant_id: UUID | None = None
 
 
 def require_bound_app_id(app_id: UUID | None) -> UUID:
@@ -162,6 +165,9 @@ def _check_app_config(release: AppRelease) -> None:
     elif release.type in (AppType.WORKFLOW, AppType.PURE_WORKFLOW):
         if not release.config:
             raise BusinessException("工作流应用未配置模型", BizCode.AGENT_CONFIG_MISSING)
+    elif release.type == AppType.DSH_AGENT:
+        if not release.config:
+            raise BusinessException("dsh_agent 应用未配置", BizCode.AGENT_CONFIG_MISSING)
     else:
         raise BusinessException("不支持的应用类型", BizCode.APP_TYPE_NOT_SUPPORTED)
 
@@ -187,6 +193,8 @@ async def prepare_chat(
         app_stub = SimpleNamespace(id=UUID(app_cache["id"]), type=app_cache["type"])
         if app_cache.get("release_id"):
             cached_release_id = UUID(app_cache["release_id"])
+
+    tenant_id: UUID | None = None
 
     async with get_async_db_context() as adb:
         await _acquire_chat_connection(adb)
@@ -244,6 +252,15 @@ async def prepare_chat(
                 "当前应用类型要求必须传入 message", BizCode.INVALID_PARAMETER
             )
 
+        if app_type == AppType.DSH_AGENT:
+            if payload.files:
+                raise BusinessException(
+                    "dsh_agent 应用暂不支持文件上传", BizCode.INVALID_PARAMETER
+                )
+            tenant_id = await ToolRepository.get_tenant_id_by_workspace_id_async(
+                adb, str(workspace_id)
+            )
+
         conversation_id = None
         if app_type != AppType.PURE_WORKFLOW or payload.conversation_id:
             conversation = await ConversationService(adb).create_or_get_conversation_async(
@@ -262,6 +279,10 @@ async def prepare_chat(
             runtime_config = multi_agent_config_4_app_release(active_release)
         elif app_type in (AppType.WORKFLOW, AppType.PURE_WORKFLOW):
             runtime_config = workflow_config_4_app_release(active_release)
+        elif app_type == AppType.DSH_AGENT:
+            # The adapter pulls the composed bundle from the dsh_agents runtime
+            # endpoint; the snapshot is kept only for parity/logging.
+            runtime_config = active_release.config
 
         release_id = active_release.id
 
@@ -284,6 +305,7 @@ async def prepare_chat(
         release_source=release_source,
         storage_type=storage_type,
         user_rag_memory_id=user_rag_memory_id,
+        tenant_id=tenant_id,
     )
 
 
@@ -358,6 +380,11 @@ async def chat_stream(prep: ChatPreparation) -> AsyncIterator[str]:
                     f"event: {event_type}\ndata: "
                     f"{json.dumps(event_data, default=str, ensure_ascii=False)}\n\n"
                 )
+        return
+
+    if prep.app_type == AppType.DSH_AGENT:
+        async for event in stream_dsh_chat(prep):
+            yield event
         return
 
     raise BusinessException(
@@ -454,6 +481,13 @@ async def chat_complete(prep: ChatPreparation) -> dict:
                 release_id=prep.release_id,
             )
         return success(data=result, msg="工作流任务执行成功")
+
+    if prep.app_type == AppType.DSH_AGENT:
+        result = await complete_dsh_chat(prep)
+        return success(
+            data=ChatResponse(**result).model_dump(mode="json"),
+            msg="对话回复生成成功",
+        )
 
     raise BusinessException(
         f"不支持的应用类型: {prep.app_type}", BizCode.APP_TYPE_NOT_SUPPORTED

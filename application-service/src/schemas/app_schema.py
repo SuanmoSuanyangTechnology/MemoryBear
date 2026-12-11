@@ -303,6 +303,10 @@ class AppFeatures(BaseModel):
     web_search: WebSearchConfig = Field(default_factory=WebSearchConfig)
     context_engine: Optional[ContextEngineFeatureConfig] = Field(default=None, description="上下文引擎配置")
     emotion_reply: EmotionReplyConfig = Field( default_factory=EmotionReplyConfig, description="情绪感知回复配置")
+    dsh_review_gate: bool = Field(
+        default=False,
+        description="dsh_agent 发布门槛：草稿配置必须通过评估与人工审核后才能发布",
+    )
 
 
 class ToolOldConfig(BaseModel):
@@ -456,6 +460,7 @@ class AppCreate(BaseModel):
     def _validate_config_matches_app_type(self):
         expected_config = {
             "agent": "agent_config",
+            "dsh_agent": "agent_config",
             "workflow": "workflow_config",
             "pure_workflow": "workflow_config",
             "multi_agent": "multi_agent_config",
@@ -478,7 +483,7 @@ class AppCreate(BaseModel):
     description: Optional[str] = None
     icon: Optional[str] = None
     icon_type: Optional[str] = None
-    type: str = Field(pattern=r"^(agent|workflow|pure_workflow|multi_agent)$")
+    type: str = Field(pattern=r"^(agent|workflow|pure_workflow|multi_agent|dsh_agent)$")
     visibility: Optional[str] = None
     status: Optional[str] = None
     tags: Optional[List[str]] = Field(default_factory=list)

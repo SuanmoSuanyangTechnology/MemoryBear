@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MemoryBear Agent Runtime · Verify UI</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <aside id="sidebar">
+    <section class="panel">
+      <h2>身份头</h2>
+      <label>User <input id="identity-user" value="dev-user" /></label>
+      <label>Tenant <input id="identity-tenant" value="dev-tenant" /></label>
+      <label>Workspace <input id="identity-workspace" value="dev-workspace" /></label>
+      <button id="btn-apply-identity">应用身份</button>
+    </section>
+    <section class="panel">
+      <h2>模型</h2>
+      <select id="model-select"></select>
+      <button id="btn-load-models">刷新模型</button>
+    </section>
+    <section class="panel">
+      <h2>会话</h2>
+      <div class="row">
+        <input id="new-title" placeholder="新会话标题" value="验证会话" />
+        <button id="btn-create">新建</button>
+      </div>
+      <ul id="session-list"></ul>
+    </section>
+  </aside>
+  <main>
+    <header id="session-header">
+      <div class="row">
+        <span id="session-title">未选择会话</span>
+        <span id="session-status" class="badge">-</span>
+      </div>
+      <div class="actions">
+        <button id="btn-cancel" disabled>取消</button>
+        <button id="btn-hibernate" disabled>休眠</button>
+        <button id="btn-wake" disabled>唤醒</button>
+        <button id="btn-files" disabled>文件</button>
+        <button id="btn-delete" class="danger" disabled>删除</button>
+      </div>
+    </header>
+    <section id="transcript"></section>
+    <section id="approval-card" class="card hidden">
+      <h3>需要审批</h3>
+      <pre id="approval-detail"></pre>
+      <input id="approval-feedback" placeholder="反馈（可选）" />
+      <div class="row">
+        <button id="btn-approve">批准</button>
+        <button id="btn-reject" class="danger">拒绝</button>
+      </div>
+    </section>
+    <section id="files-panel" class="card hidden">
+      <h3>会话文件</h3>
+      <ul id="file-list"></ul>
+    </section>
+    <footer id="composer">
+      <div id="attachment-chips"></div>
+      <textarea id="prompt" placeholder="输入任务，Enter 发送，Shift+Enter 换行"></textarea>
+      <div class="row">
+        <label class="btn">添加附件<input id="file-input" type="file" multiple hidden /></label>
+        <button id="btn-send">发送</button>
+      </div>
+    </footer>
+  </main>
+  <div id="error-banner" class="hidden"></div>
+  <script src="./app.js"></script>
+</body>
+</html>

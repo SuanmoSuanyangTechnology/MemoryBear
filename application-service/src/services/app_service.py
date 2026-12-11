@@ -70,6 +70,7 @@ from .agent_config_references import (
 )
 from .asset_release_resolver import AssetReleaseResolver
 from .category_service import CategoryService
+from .dsh_review_gate import assert_dsh_publish_gate, dsh_review_gate_enabled
 from .model_ref_gate import (
     assert_refs_publishable,
     assert_workflow_model_refs,
@@ -975,8 +976,11 @@ class AppService:
                 updated_at=now,
             )
             agent_storage = None
-            if app.type == AppType.AGENT and data.agent_config is not None:
-                agent_storage = self._prepare_agent_config(data.agent_config, workspace_id, tenant_id)
+            supports_agent_config = app.type in (AppType.AGENT, AppType.DSH_AGENT)
+            if supports_agent_config and data.agent_config is not None:
+                agent_storage = self._prepare_agent_config(
+                    data.agent_config, workspace_id, tenant_id
+                )
 
             self.db.add(app)
             self.db.flush()  # Fetch app.id
@@ -2152,7 +2156,7 @@ class AppService:
         # its type through a different error.
         self._validate_app_writable(app, workspace_id)
 
-        if app.type != "agent":
+        if app.type not in (AppType.AGENT, AppType.DSH_AGENT):
             raise BusinessException(
                 "只有 Agent 类型应用支持 Agent 配置",
                 BizCode.APP_TYPE_NOT_SUPPORTED,
@@ -2181,6 +2185,16 @@ class AppService:
         storage_data = self._prepare_agent_config(
             data, app.workspace_id, tenant_id, agent_cfg.tools if agent_cfg else None
         )
+        # Console edits must not silently drop the dsh publish gate: features are
+        # overwritten wholesale, so re-arm the flag unless the payload sets it.
+        if app.type == AppType.DSH_AGENT and dsh_review_gate_enabled(agent_cfg):
+            explicit = data.features is not None and (
+                "dsh_review_gate" in data.features.model_fields_set
+            )
+            if not explicit:
+                features = dict(storage_data.get("features") or {})
+                features["dsh_review_gate"] = True
+                storage_data["features"] = features
         now = utcnow_naive()
 
         if not agent_cfg:
@@ -2269,7 +2283,7 @@ class AppService:
         # its type through a different error.
         self._validate_app_accessible(app, workspace_id)
 
-        if app.type != "agent":
+        if app.type not in (AppType.AGENT, AppType.DSH_AGENT):
             raise BusinessException(
                 "只有 Agent 类型应用支持 Agent 配置",
                 BizCode.APP_TYPE_NOT_SUPPORTED,
@@ -2764,6 +2778,7 @@ class AppService:
             usage_examples: list[str] | None = None,
             setup_steps: str | None = None,
             categories: list[str] | None = None,
+            skip_review_gate: bool = False,
     ) -> AppRelease:
         """Publish an app (creates an immutable snapshot).
 
@@ -2795,7 +2810,7 @@ class AppService:
         # Metadata (icon / usage_examples / setup_steps / categories) is mandatory
         # from v0.5.9 on; the former SSO buffering exemption is gone.
         icon = (icon or "").strip()
-        if not icon:
+        if not icon and not skip_review_gate:
             raise BusinessException("发布必须选择自定义图标", BizCode.INVALID_PARAMETER)
 
         # 按应用类型校验并归一化发布元数据，避免开放 API 绕过前端规则。
@@ -2822,7 +2837,10 @@ class AppService:
                     f"使用示例最多 {app_schema.USAGE_EXAMPLES_MAX_ITEMS} 条",
                     BizCode.INVALID_PARAMETER,
                 )
-            if len(usage_examples) < app_schema.USAGE_EXAMPLES_MIN_ITEMS:
+            if (
+                len(usage_examples) < app_schema.USAGE_EXAMPLES_MIN_ITEMS
+                and not skip_review_gate
+            ):
                 raise BusinessException(
                     "Agent 或集群发布必须填写 "
                     f"{app_schema.USAGE_EXAMPLES_MIN_ITEMS}～"
@@ -2843,7 +2861,7 @@ class AppService:
         config: dict[str, Any] = {}
         default_model_config_id = None
 
-        if app.type == AppType.AGENT:
+        if app.type in (AppType.AGENT, AppType.DSH_AGENT):
             stmt = (
                 select(AgentConfig)
                 .where(AgentConfig.app_id == app_id, AgentConfig.is_active.is_(True))
@@ -2958,6 +2976,11 @@ class AppService:
         # Draft publish gate: reject publishing when a referenced model is
         # disabled or sunset
         self._assert_publishable_models(config, default_model_config_id)
+
+        # dsh_agent review gate: the latest evaluation and human approval must
+        # cover the exact draft being published (opt-in via features).
+        if app.type == AppType.DSH_AGENT and not skip_review_gate:
+            assert_dsh_publish_gate(self.db, app)
 
         # 功能分类必须存在且启用：枚举已删除，只能查 `app_categories`（§4.5）。
         # 放在这里而不是 pydantic validator 里，因为 validator 拿不到 session。

@@ -592,6 +592,27 @@ class AppServiceSettings(BaseSettings):
     model_service_max_keepalive_connections: int = Field(
         default=20, ge=0, validation_alias="MODEL_SERVICE_MAX_KEEPALIVE_CONNECTIONS"
     )
+    # East-west dependency on the agent runtime adapter (dsh_agent chat and
+    # builder plane). Unset or unreachable fails dsh endpoints closed at call
+    # time; community deployments without dsh_agent are unaffected.
+    agent_runtime_base_url: str = Field(
+        default="http://127.0.0.1:8091",
+        validation_alias="AGENT_RUNTIME_BASE_URL",
+    )
+    agent_runtime_connect_timeout_seconds: float = Field(
+        default=5.0, gt=0, validation_alias="AGENT_RUNTIME_CONNECT_TIMEOUT_SECONDS"
+    )
+    agent_runtime_read_timeout_seconds: float = Field(
+        default=120.0, gt=0, validation_alias="AGENT_RUNTIME_READ_TIMEOUT_SECONDS"
+    )
+    # SSE turns stream for the whole model generation; separate read budget.
+    agent_runtime_chat_read_timeout_seconds: float = Field(
+        default=600.0, gt=0, validation_alias="AGENT_RUNTIME_CHAT_READ_TIMEOUT_SECONDS"
+    )
+    # Upper bound for a single non-streamed builder call (test run, judge).
+    agent_runtime_builder_read_timeout_seconds: float = Field(
+        default=300.0, gt=0, validation_alias="AGENT_RUNTIME_BUILDER_READ_TIMEOUT_SECONDS"
+    )
     model_service_invoke_connect_timeout_seconds: float = Field(
         default=5.0, gt=0, validation_alias="MODEL_SERVICE_INVOKE_CONNECT_TIMEOUT_SECONDS"
     )
