@@ -82,7 +82,7 @@ from ..usage_context import bind_usage
 from ..utils.datetime_utils import parse_timestamp_to_utc_naive
 from ..utils.model_parameter_defaults import DEFAULT_MAX_TOKENS
 from .annotation_service import AnnotationService
-from .chat_errors import error_frame, error_payload, legacy_end_error_frame
+from .chat_errors import error_frame, error_payload
 from .context_assembler import (
     ContextEvidence,
     append_external_context_rule,
@@ -2134,10 +2134,7 @@ class AppChatService:
                 ))
             except Exception:
                 pass  # persist failure must not block the error event
-            # Emit the structured frame; the legacy end/error string keeps the
-            # share page working for 2 release cycles.
             yield error_frame(payload)
-            yield legacy_end_error_frame(payload)
 
     @staticmethod
     def _format_sse_chunk(chunk: dict) -> str:
