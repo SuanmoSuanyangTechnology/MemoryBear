@@ -15,7 +15,6 @@
       { "path": "/orders", "element": "OrderHistory" },
       { "path": "/skills", "element": "Skills" },
       { "path": "/account", "element": "Account" },
-      { "path": "/ontology", "element": "Ontology" },
       { "path": "/no-permission", "element": "NoPermission" }
     ]
   },
@@ -43,6 +42,7 @@
       { "path": "/prompt", "element": "Prompt" },
       { "path": "/prompt/history", "element": "PromptHistory" },
       { "path": "/brain-memory", "element": "BrainMemory" },
+      { "path": "/ontology", "element": "Ontology" },
       { "path": "/no-permission", "element": "NoPermission" },
       { "path": "/*", "element": "NotFound" }
     ]

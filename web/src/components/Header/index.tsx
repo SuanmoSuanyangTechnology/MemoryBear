@@ -29,6 +29,7 @@ const resourceTabs = [
   { value: 'apps', iconClass: 'rb:bg-[url("@/assets/images/menuNew/application_gray.svg")]', activeIconClass: 'rb:bg-[url("@/assets/images/menuNew/application.svg")]' },
   { value: 'skills', iconClass: 'rb:bg-[url("@/assets/images/menuNew/skills_gray.svg")]', activeIconClass: 'rb:bg-[url("@/assets/images/menuNew/skills.svg")]' },
   { value: 'tools', iconClass: 'rb:bg-[url("@/assets/images/menuNew/tool_gray.svg")]', activeIconClass: 'rb:bg-[url("@/assets/images/menuNew/tool.svg")]' },
+  { value: 'ontologies', iconClass: 'rb:bg-[url("@/assets/images/menuNew/ontology_gray.svg")]', activeIconClass: 'rb:bg-[url("@/assets/images/menuNew/ontology.svg")]' },
 ] as const;
 
 /**
