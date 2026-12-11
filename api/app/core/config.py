@@ -736,11 +736,11 @@ class Settings:
     ).validate_python(int(os.getenv("EXPIRED_END_USER_SCAN_MINUTE", "0")))
 
     JOBS_IMPLICIT_EMOTIONS_SCAN_ENABLED: bool = TypeAdapter(bool).validate_python(
-        os.getenv("JOBS_IMPLICIT_EMOTIONS_SCAN_ENABLED", "false")
+        os.getenv("JOBS_IMPLICIT_EMOTIONS_SCAN_ENABLED", "true")
     )
     DASHBOARD_IMPLICIT_EMOTIONS_TARGET: Literal["api", "paused", "jobs"] = TypeAdapter(
         Literal["api", "paused", "jobs"]
-    ).validate_python(os.getenv("DASHBOARD_IMPLICIT_EMOTIONS_TARGET", "api"))
+    ).validate_python(os.getenv("DASHBOARD_IMPLICIT_EMOTIONS_TARGET", "jobs"))
     IMPLICIT_EMOTIONS_UPDATE_HOUR: int = int(os.getenv("IMPLICIT_EMOTIONS_UPDATE_HOUR", "2"))
     # implicit_emotions_update: 每天几分执行（分钟，0-59）
     IMPLICIT_EMOTIONS_UPDATE_MINUTE: int = int(os.getenv("IMPLICIT_EMOTIONS_UPDATE_MINUTE", "0"))  

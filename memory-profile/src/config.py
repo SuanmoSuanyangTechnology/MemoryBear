@@ -36,7 +36,7 @@ class ProfileSettings(BaseSettings):
     model_config = ConfigDict(frozen=True, extra="ignore", case_sensitive=False)
 
     dashboard_implicit_emotions_target: Literal["api", "paused", "jobs"] = Field(
-        "api", validation_alias="DASHBOARD_IMPLICIT_EMOTIONS_TARGET"
+        "jobs", validation_alias="DASHBOARD_IMPLICIT_EMOTIONS_TARGET"
     )
     metadata_migration_enabled: bool = Field(
         False, validation_alias="JOBS_METADATA_MIGRATION_ENABLED"
