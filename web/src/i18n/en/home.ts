@@ -121,6 +121,7 @@ export const home = {
       ontologySceneTypes: 'Ontology Scene Types',
       ontologyConfigureScene: 'Configure Scene',
       prompt: 'Prompt Engineering',
+      promptTuning: 'Prompt Tuning',
       skills: 'Skills',
       workbench: 'Workbench',
       memoryRelated: 'Memory Hub',

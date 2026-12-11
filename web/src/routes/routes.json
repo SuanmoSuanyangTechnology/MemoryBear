@@ -42,6 +42,7 @@
       { "path": "/space-config", "element": "SpaceConfig" },
       { "path": "/prompt", "element": "Prompt" },
       { "path": "/prompt/history", "element": "PromptHistory" },
+      { "path": "/prompt-tuning", "element": "PromptTuning" },
       { "path": "/brain-memory", "element": "BrainMemory" },
       { "path": "/no-permission", "element": "NoPermission" },
       { "path": "/*", "element": "NotFound" }

@@ -87,6 +87,21 @@
             "subs": null
           }
         ]
+      },
+      {
+        "id": 15,
+        "parent": 1,
+        "icon": "rb:bg-[url('@/assets/images/menuNew/prompt.svg')]",
+        "active_icon": "rb:bg-[url('@/assets/images/menuNew/prompt_active.svg')]",
+        "code": "promptTuning",
+        "label": "提示词调优",
+        "i18nKey": "menu.promptTuning",
+        "path": "/prompt-tuning",
+        "enable": true,
+        "display": true,
+        "level": 2,
+        "sort": 0,
+        "subs": []
       }
     ]
   },
