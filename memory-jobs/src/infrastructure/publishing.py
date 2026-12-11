@@ -73,6 +73,25 @@ class CeleryUnitPublisher(UnitPublisher):
             priority=_TRANSPORT_PRIORITY[priority],
         )
 
+    def publish_implicit_emotions(
+        self,
+        *,
+        end_user_id: str,
+        workspace_id: str | None,
+        inflight_token: str,
+        mode: str,
+    ) -> None:
+        self._sender().send_task(
+            TaskName.IMPLICIT_EMOTIONS_REFRESH.value,
+            kwargs={
+                "end_user_id": end_user_id,
+                "workspace_id": workspace_id,
+                "inflight_token": inflight_token,
+                "mode": mode,
+            },
+            priority=int(TaskPriority.BACKGROUND),
+        )
+
     def publish_interest_distribution(
         self,
         *,

@@ -45,6 +45,9 @@ class TaskName(StrEnum):
     METADATA_MIGRATION_SCAN = "memory_jobs.metadata_migration.scan"
     METADATA_MIGRATION_DO = "memory_jobs.metadata_migration.do"
     RAG_PROFILE_GENERATE = "memory_jobs.dashboard.rag_profile_generate"
+    IMPLICIT_EMOTIONS_SCAN = "memory_jobs.implicit_emotions.scan"
+    IMPLICIT_EMOTIONS_REFRESH = "memory_jobs.implicit_emotions.refresh"
+    IMPLICIT_EMOTIONS_INIT_FOR_USERS = "memory_jobs.implicit_emotions.init_for_users"
     EMOTION_SUGGESTIONS_GENERATE = "memory_jobs.emotion.suggestions_generate"
     FORGETTING_TRIGGER = "memory_jobs.forgetting.trigger"
     WORKING_MEMORY_DETAIL_GENERATE = "memory_jobs.working_memory.detail_generate"
@@ -201,6 +204,7 @@ _SWEEP_TASKS = frozenset(
         TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
         TaskName.SCENE_SUMMARY_SCAN_IDLE.value,
         TaskName.GDS_TOPOLOGY_SCAN.value,
+        TaskName.IMPLICIT_EMOTIONS_SCAN.value,
         TaskName.FLUSH_CONVERSATION.value,
     }
 )

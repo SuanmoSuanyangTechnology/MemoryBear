@@ -27,6 +27,7 @@ from src.composition.fast_write import build_fast_write_wiring
 from src.composition.flush import build_flush_wiring
 from src.composition.forgetting import build_forgetting_wiring
 from src.composition.gds_topology import build_gds_topology_wiring
+from src.composition.implicit_emotions import build_implicit_emotions_wiring
 from src.composition.interest import build_interest_wiring
 from src.composition.metadata_migration import build_metadata_migration_wiring
 from src.composition.outbox import build_outbox_wiring
@@ -57,6 +58,7 @@ MODULES: tuple[DomainModule, ...] = (
     DomainModule(name="working_memory", build=build_working_memory_wiring),
     DomainModule(name="profile_cache", build=build_profile_cache_wiring),
     DomainModule(name="metadata_migration", build=build_metadata_migration_wiring),
+    DomainModule(name="implicit_emotions", build=build_implicit_emotions_wiring),
     DomainModule(name="interest", build=build_interest_wiring),
     DomainModule(name="admission", build=build_admission_wiring),
     DomainModule(name="outbox", build=build_outbox_wiring),

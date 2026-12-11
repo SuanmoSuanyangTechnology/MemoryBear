@@ -102,6 +102,13 @@ class JinjaPromptCatalog(PromptCatalog):
             language=language,
         )
 
+    def implicit_profile(
+        self, kind: str, summaries: list[dict[str, object]], user_id: str
+    ) -> str:
+        return render_prompt(
+            f"implicit_{kind}_analysis", memory_summaries=summaries, user_id=user_id
+        )
+
     def emotion_suggestions(
         self,
         health_data: dict,

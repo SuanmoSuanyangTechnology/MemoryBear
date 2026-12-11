@@ -62,6 +62,10 @@ class PromptCatalog(Protocol):
         language: str,
     ) -> str: ...
 
+    def implicit_profile(
+        self, kind: str, summaries: list[dict[str, object]], user_id: str
+    ) -> str: ...
+
     def emotion_suggestions(
         self,
         health_data: dict,

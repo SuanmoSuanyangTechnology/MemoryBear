@@ -247,6 +247,16 @@ class JobsSettings(BaseSettings):
     scene_community_scan_minute_utc: int = Field(
         0, ge=0, le=59, validation_alias="JOBS_SCENE_COMMUNITY_SCAN_MINUTE_UTC"
     )
+    implicit_emotions_scan_enabled: bool = Field(
+        True, validation_alias="JOBS_IMPLICIT_EMOTIONS_SCAN_ENABLED"
+    )
+    implicit_emotions_update_hour: int = Field(
+        2, ge=0, le=23, validation_alias="IMPLICIT_EMOTIONS_UPDATE_HOUR"
+    )
+    implicit_emotions_update_minute: int = Field(
+        0, ge=0, le=59, validation_alias="IMPLICIT_EMOTIONS_UPDATE_MINUTE"
+    )
+
     # ------------------------------------------------ interest distribution cache
     #: TTL of the interest-distribution cache the pre-warm units write. Shares
     #: its env name with memory-profile, which writes the same key from the
