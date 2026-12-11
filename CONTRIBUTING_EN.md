@@ -47,12 +47,15 @@ Use a short, descriptive name, for example `feature/english-contributing-guide`.
 
 ### 5. Make your changes and commit
 
-Commit messages follow the [Conventional Commits](https://www.conventionalcommits.org/) format (see [Commit format](#commit-format) below). For example:
+Commit messages follow the [Conventional Commits](https://www.conventionalcommits.org/) format (see [Commit format](#commit-format) below). Check what you changed, add only the files you meant to change, then commit. For example:
 
 ```bash
-git add .
+git status
+git add README.md
 git commit -m "docs(readme): fix broken link in Quick Start"
 ```
+
+Avoid `git add .`: it also adds any other files in the folder that are not in `.gitignore`, such as notes, screenshots or local config files you did not mean to share.
 
 ### 6. Push your branch to your fork
 
@@ -103,14 +106,21 @@ docs(readme): update architecture diagram with generated images
 
 ## Development setup
 
+Run each block from the repository root.
+
+Backend:
+
 ```bash
-# Backend
 cd api
-pip install uv && uv sync
+pip install uv
+uv sync
 source .venv/bin/activate
 pytest  # run the tests
+```
 
-# Frontend
+Frontend:
+
+```bash
 cd web
 npm install
 npm run lint  # lint the code
@@ -121,7 +131,7 @@ On Windows (PowerShell), activate the virtual environment with `.venv\Scripts\Ac
 
 ## Code style
 
-- Python: follow PEP 8, with lines no longer than 120 characters.
+- Python: follow PEP 8, with lines no longer than 120 characters. Many services and packages set a stricter limit (100) in their own `pyproject.toml`; when they do, follow that.
 - TypeScript: code must pass ESLint.
 - Make sure the tests pass before you commit.
 
