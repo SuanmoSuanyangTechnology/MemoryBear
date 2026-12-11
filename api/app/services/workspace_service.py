@@ -1937,44 +1937,21 @@ def update_workspace_member_roles(
     if workspace is not None and workspace.tenant_id != user.tenant_id:
         raise BusinessException(f"成员 {updates[0].id} 不存在", BizCode.NOT_FOUND)
 
-    # 获取所有当前成员
-    all_members = workspace_repository.get_members_by_workspace(db=db, workspace_id=workspace_id)
-    member_map = {m.id: m for m in all_members}
-
     # 验证和业务规则检查
-    update_ids = set()
+    # 待改成员的取值来自上面已解析的成员行（get_member_row_by_id 口径，不过滤
+    # User.is_active）：账号被停用但成员关系还在时，管理员仍应能改他的角色，与
+    # DELETE 成员的口径一致。
+    #
+    # 这里不校验「至少保留一个空间管理员」：PRD 7.4 与 AUTH-05 明确空间管理员可以
+    # 为零（新建空间本就不强制指定管理员），租户管理员始终能进入并治理该空间。
+    target_members = {m.id: m for _, m, _ in resolved}
+
     for upd in updates:
-        # 检查成员是否存在
-        if upd.id not in member_map:
-            raise BusinessException(f"成员 {upd.id} 不存在于工作空间 {workspace_id}",
-                                    BizCode.NOT_FOUND)
-
-        member = member_map[upd.id]
-
-        # 检查成员是否属于该工作空间
-        if member.workspace_id != workspace_id:
-            raise BusinessException(f"成员 {upd.id} 不属于工作空间 {workspace_id}", BizCode.NOT_FOUND)
+        member = target_members[upd.id]
 
         # 不能修改自己的角色
         if member.user_id == user.id:
             raise BusinessException("不能修改自己的角色", BizCode.BAD_REQUEST)
-
-        update_ids.add(upd.id)
-
-    # 检查是否至少保留一个 manager
-    current_managers = [m for m in all_members if m.role == WorkspaceRole.manager]
-    managers_after_update = [
-        m for m in all_members
-        if m.id not in update_ids and m.role == WorkspaceRole.manager
-    ]
-
-    # 添加更新后会成为 manager 的成员
-    for upd in updates:
-        if upd.role == WorkspaceRole.manager:
-            managers_after_update.append(member_map[upd.id])
-
-    if len(managers_after_update) == 0:
-        raise BusinessException("工作空间至少需要一个管理员", BizCode.BAD_REQUEST)
 
     # 执行更新
     try:
@@ -1994,7 +1971,7 @@ def update_workspace_member_roles(
 
         # 决策 #11 修订：workspace 成员变更发通知，identity 重建快照（workspace_id/roles 变化）
         for upd in updates:
-            notify_user_sync(str(member_map[upd.id].user_id))
+            notify_user_sync(str(target_members[upd.id].user_id))
 
         return updated_members
 
