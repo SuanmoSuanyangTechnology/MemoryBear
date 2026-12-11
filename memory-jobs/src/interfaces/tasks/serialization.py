@@ -42,6 +42,7 @@ from src.application.profile_cache.generate import ProfileCacheResult
 from src.application.rag_profile.dto import RAGProfileResult
 from src.application.scene_community.dto import SceneCommunityResult, SceneCommunityScanReport
 from src.application.scene_summary.dto import SceneSummaryResult, SceneSummaryScanReport
+from src.application.shared.background import BackgroundDispatchReport, BackgroundWorkResult
 from src.application.working_memory.dto import ConversationDetailResult
 from src.application.write.fast.fast_write import FastWriteResult
 from src.extensions import extension_serializers, load_extensions
@@ -238,7 +239,23 @@ def _scene_summary_scan(report: SceneSummaryScanReport) -> dict[str, Any]:
     return dict(report.values)
 
 
+def _background_dispatch(report: BackgroundDispatchReport) -> dict[str, Any]:
+    return {
+        "status": "PARTIAL_FAILURE" if report.failed else "SUCCESS",
+        "candidates": report.candidates,
+        "dispatched": report.dispatched,
+        "skip_inflight": report.skip_inflight,
+        "failed": report.failed,
+    }
+
+
+def _background_work(result: BackgroundWorkResult) -> dict[str, Any]:
+    return {"status": result.status, **result.details}
+
+
 _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
+    BackgroundDispatchReport: _background_dispatch,
+    BackgroundWorkResult: _background_work,
     GdsTopologyScanReport: _gds_topology_scan,
     GdsTopologyResult: _gds_topology,
     RAGProfileResult: _rag_profile,

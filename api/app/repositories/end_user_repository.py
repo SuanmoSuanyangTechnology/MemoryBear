@@ -1845,6 +1845,7 @@ class EndUserRepository:
         result = self.db.execute(
             select(
                 metadata_read_expression(EndUserInfo.meta_data, EndUserInfo.meta_data_new),
+                EndUserInfo.meta_data_new.is_(None).label("legacy_metadata"),
                 EndUserInfo.updated_at.label("metadata_updated_at"),
                 EndUser.memory_tags.label("memory_tags"),
                 EndUser.memory_tags_source_fingerprint.label("memory_tags_source_fingerprint"),
@@ -1865,6 +1866,7 @@ class EndUserRepository:
             return None
         return {
             "meta_data": row["meta_data"],
+            "legacy_metadata": row["legacy_metadata"],
             "metadata_updated_at": row["metadata_updated_at"],
             "memory_tags": row["memory_tags"],
             "memory_tags_source_fingerprint": row["memory_tags_source_fingerprint"],

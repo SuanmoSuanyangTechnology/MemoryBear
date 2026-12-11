@@ -40,11 +40,16 @@ class TaskName(StrEnum):
     INTEREST_DISTRIBUTION_INIT_FOR_USERS = "memory_jobs.interest_distribution.init_for_users"
     #: Periodic sweep that dispatches stale profile-cache units.
     PROFILE_CACHE_SCAN = "memory_jobs.profile_cache.scan"
+    USER_TAGS_SCAN = "memory_jobs.user_tags.scan"
+    USER_TAGS_REFRESH = "memory_jobs.user_tags.refresh"
     GDS_TOPOLOGY_SCAN = "memory_jobs.gds_topology.scan"
     GDS_TOPOLOGY_COMPUTE = "memory_jobs.gds_topology.compute"
     METADATA_MIGRATION_SCAN = "memory_jobs.metadata_migration.scan"
     METADATA_MIGRATION_DO = "memory_jobs.metadata_migration.do"
     RAG_PROFILE_GENERATE = "memory_jobs.dashboard.rag_profile_generate"
+    IMPLICIT_EMOTIONS_SCAN = "memory_jobs.implicit_emotions.scan"
+    IMPLICIT_EMOTIONS_REFRESH = "memory_jobs.implicit_emotions.refresh"
+    IMPLICIT_EMOTIONS_INIT_FOR_USERS = "memory_jobs.implicit_emotions.init_for_users"
     EMOTION_SUGGESTIONS_GENERATE = "memory_jobs.emotion.suggestions_generate"
     FORGETTING_TRIGGER = "memory_jobs.forgetting.trigger"
     WORKING_MEMORY_DETAIL_GENERATE = "memory_jobs.working_memory.detail_generate"
@@ -198,9 +203,11 @@ _PROJECTION_TASKS = frozenset(
 #: Dispatch-only sweeps that run on their own queue, apart from the work queue.
 _SWEEP_TASKS = frozenset(
     {
+        TaskName.USER_TAGS_SCAN.value,
         TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
         TaskName.SCENE_SUMMARY_SCAN_IDLE.value,
         TaskName.GDS_TOPOLOGY_SCAN.value,
+        TaskName.IMPLICIT_EMOTIONS_SCAN.value,
         TaskName.FLUSH_CONVERSATION.value,
     }
 )

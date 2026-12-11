@@ -48,6 +48,8 @@ class PromptCatalog(Protocol):
         self, chunk_texts: str, json_schema: dict, max_words: int, language: str
     ) -> str: ...
 
+    def user_card_tags(self, tag_input: dict[str, list[str]]) -> str: ...
+
     def rag_profile_tags(self, chunk: str, language: str) -> str: ...
 
     def rag_profile_domain(self, chunk: str) -> str: ...
@@ -60,6 +62,10 @@ class PromptCatalog(Protocol):
         active_periods: object,
         social_connections: object,
         language: str,
+    ) -> str: ...
+
+    def implicit_profile(
+        self, kind: str, summaries: list[dict[str, object]], user_id: str
     ) -> str: ...
 
     def emotion_suggestions(
