@@ -26,6 +26,7 @@ from ...rag.wiki.config import (
     read_wiki_config,
 )
 from ...rag.wiki.identity import TOPIC_MAP_VERSION
+from ...rag.wiki.progress_errors import failure_message
 from ...repositories.parser_configuration import knowledge_configuration
 from ...utils.datetime_utils import utcnow_naive
 from .common import (
@@ -36,6 +37,7 @@ from .common import (
     lock_knowledge,
     require_round,
     settle_progress,
+    settle_wiki_failure,
     state_delivery,
 )
 
@@ -277,7 +279,13 @@ def admit(
             raise WikiError("WIKI_SOURCE_NOT_READY", retryable=False)
         return None
     if knowledge.llm_id is None:
-        raise WikiError("WIKI_MODEL_REQUIRED", retryable=False)
+        error = WikiError("WIKI_MODEL_REQUIRED", retryable=False)
+        if explicit:
+            raise error
+        state.status, state.error_code, state.error_stage = "failed", error.code, state.stage
+        settle_wiki_failure(document, state)
+        append_log(document, failure_message(error, retry=False, stage=state.stage))
+        return None
     if state.processing_mode == "wiki_only" and document.progress == 1:
         document.progress = 0.0
         state.last_progress = 0.0
@@ -322,7 +330,7 @@ def record_publish_failure(session, delivery, *, terminal=False):
         # Explicit retry republishes the same round instead of duplicating its work.
         state.error_code = "WIKI_DISPATCH_FAILED"
         if terminal:
-            document.run, document.progress = 0, -1.0
+            settle_wiki_failure(document, state)
         append_log(document, "Wiki 任务未能加入处理队列，本次处理未完成，可重新发起 Wiki 处理。")
 
 
@@ -356,7 +364,10 @@ def chunks_changed(session, kb_id, document_id, *, incomplete=False):
     )
     if error_code:
         state.status, state.error_code, state.error_stage = "failed", error_code, "chunk_mutation"
-        document.run, document.progress = 0, -1.0
+        if incomplete:
+            document.run, document.progress = 0, -1.0
+        else:
+            settle_wiki_failure(document, state)
         for task in current_tasks(session, state):
             task.status, task.error_code, task.error_stage = "failed", error_code, "chunk_mutation"
         append_log(document, ("文档内容未完整写入，Wiki 缺少完整来源。" if incomplete else

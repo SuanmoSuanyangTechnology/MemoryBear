@@ -375,12 +375,13 @@ async def get_knowledge_chunk_policy(
         parent_child_mode = (
             None if config.chunk_method is None else config.chunk_method == "parent_child"
         )
+        allowed_extensions = [] if knowledge.is_folder else list(DOCUMENT_UPLOAD_EXTENSIONS)
     return _success(
         request,
         KnowledgeChunkPolicy(
             parent_child_mode=parent_child_mode,
             max_file_size=runtime.settings.max_file_size,
-            allowed_extensions=[] if knowledge.is_folder else list(DOCUMENT_UPLOAD_EXTENSIONS),
+            allowed_extensions=allowed_extensions,
         ),
         "Successfully obtained knowledge base chunk policy",
     )
