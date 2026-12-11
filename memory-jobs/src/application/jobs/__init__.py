@@ -27,6 +27,7 @@ from src.application.jobs.profile_cache_generate_workspace import (
     FanOutWorkspaceJob,
 )
 from src.application.jobs.profile_cache_scan import ScanProfileCachesJob
+from src.application.jobs.rag_write import RagWriteJob
 
 __all__ = [
     "DispatchAdmissionJob",
@@ -39,6 +40,7 @@ __all__ = [
     "OutboxProjectionJob",
     "PingJob",
     "PrewarmInterestDistributionsJob",
+    "RagWriteJob",
     "RecoverAdmissionsJob",
     "ScanProfileCachesJob",
     "DoMetadataMigrationJob",

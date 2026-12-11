@@ -214,8 +214,11 @@ _SWEEP_TASKS = frozenset(
 
 
 #: Fast writes get their own queue so a burst of single-message units cannot
-#: starve the graph-extraction work (and vice versa).
-_FAST_TASKS = frozenset({TaskName.WRITE_FAST.value})
+#: starve the graph-extraction work (and vice versa). The RAG index write is the
+#: same shape (one message, embedding + ES upsert), so it shares that queue.
+_FAST_TASKS = frozenset(
+    {TaskName.WRITE_FAST.value, TaskName.WRITE_RAG.value}
+)
 
 
 def _queue_for(task: TaskName) -> str:

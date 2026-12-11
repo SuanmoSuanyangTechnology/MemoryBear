@@ -41,6 +41,8 @@ def test_wire_literals_are_pinned() -> None:
     assert TaskName.PROFILE_CACHE_GENERATE == "memory_jobs.profile_cache.generate"
     assert TaskName.PROFILE_CACHE_SCAN == "memory_jobs.profile_cache.scan"
     assert TaskName.WRITE_FAST == "memory_jobs.write.fast"
+    assert TaskName.WRITE_RAG == "memory_jobs.write.rag"
     assert QueueName.MEMORY_JOBS == "memory_jobs_tasks"
     assert QueueName.MEMORY_FAST == "memory_jobs_fast_tasks"
     assert TASK_ROUTES[TaskName.WRITE_FAST.value] == QueueName.MEMORY_FAST.value
+    assert TASK_ROUTES[TaskName.WRITE_RAG.value] == QueueName.MEMORY_FAST.value
