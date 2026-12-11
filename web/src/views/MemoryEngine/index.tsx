@@ -16,7 +16,7 @@ const MemoryEngine: FC = () => {
   const { type } = useParams()
 
   if (type === 'retrieval-engine') {
-      return <PrivateWrap>{() => <RetrievalEngine />}</PrivateWrap>
+      return <RetrievalEngine />
   }
   if (type === 'dynamic-weight-engine') {
       return <PrivateWrap>{() => <DynamicWeightEngine request={request} />}</PrivateWrap>
