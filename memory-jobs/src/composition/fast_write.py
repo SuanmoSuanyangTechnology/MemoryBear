@@ -47,7 +47,6 @@ from src.infrastructure.persistence.postgres.scene_context_store import (
     PostgresSceneContextStore,
 )
 from src.infrastructure.scene_continuity_bert import SceneContinuityBertClient
-from src.infrastructure.scene_summary_dispatch import CelerySceneSummaryDispatcher
 from src.runtime import JobsRuntime
 
 logger = logging.getLogger(__name__)
@@ -154,7 +153,7 @@ def build_fast_write_dependencies(
         activity=activity_projector,
         scene_store=PostgresSceneContextStore(session_factory),
         scene_predict=scene_predict,
-        scene_dispatcher=CelerySceneSummaryDispatcher(),
+        scene_summary_publisher=shared.publisher,
         # Emotion/scene switches are config-derived; the worker reads them by
         # config_id so a replayed message sees the current setting.
         config_reader=config_reader,
