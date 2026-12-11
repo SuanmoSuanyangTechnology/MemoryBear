@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import Boolean, Column, DateTime, Integer, String, Text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from src.models.base import Base
 
@@ -23,6 +23,9 @@ class EndUser(Base):
     other_name = Column(String, nullable=False, default="")
     is_active = Column(Boolean, nullable=False, default=True)
     memory_count = Column(Integer, nullable=False, default=0)
+    memory_tags = Column(JSONB, nullable=True)
+    memory_tags_source_fingerprint = Column(String, nullable=True)
+    memory_tags_updated_at = Column(DateTime, nullable=True)
     write_time = Column(DateTime, nullable=True)
     created_at = Column(DateTime, nullable=True, default=_utcnow_naive)
     memory_insight = Column(Text, nullable=True)

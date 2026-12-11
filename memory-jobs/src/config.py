@@ -187,6 +187,12 @@ class JobsSettings(BaseSettings):
         86400, ge=1, validation_alias="GDS_TOPOLOGY_INFLIGHT_TTL_SEC"
     )
 
+    user_tag_scan_enabled: bool = Field(True, validation_alias="JOBS_USER_TAG_SCAN_ENABLED")
+    user_tag_refresh_hour: int = Field(18, ge=0, le=23, validation_alias="USER_TAG_REFRESH_HOUR")
+    user_tag_refresh_minute: int = Field(
+        30, ge=0, le=59, validation_alias="USER_TAG_REFRESH_MINUTE"
+    )
+
     # ------------------------------------------------- profile cache periodic scan
     #: The scanner dispatches ``memory_jobs.profile_cache.generate`` for users
     #: whose insight/summary cache is stale. Hour/minute and the freshness window
@@ -247,6 +253,16 @@ class JobsSettings(BaseSettings):
     scene_community_scan_minute_utc: int = Field(
         0, ge=0, le=59, validation_alias="JOBS_SCENE_COMMUNITY_SCAN_MINUTE_UTC"
     )
+    implicit_emotions_scan_enabled: bool = Field(
+        True, validation_alias="JOBS_IMPLICIT_EMOTIONS_SCAN_ENABLED"
+    )
+    implicit_emotions_update_hour: int = Field(
+        2, ge=0, le=23, validation_alias="IMPLICIT_EMOTIONS_UPDATE_HOUR"
+    )
+    implicit_emotions_update_minute: int = Field(
+        0, ge=0, le=59, validation_alias="IMPLICIT_EMOTIONS_UPDATE_MINUTE"
+    )
+
     # ------------------------------------------------ interest distribution cache
     #: TTL of the interest-distribution cache the pre-warm units write. Shares
     #: its env name with memory-profile, which writes the same key from the

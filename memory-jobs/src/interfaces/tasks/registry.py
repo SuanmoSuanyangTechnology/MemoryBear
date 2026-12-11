@@ -18,6 +18,7 @@ from typing import Any
 
 from task_bridge.mem_router import TaskName
 
+from src.application.jobs.background import ScanBackgroundJob
 from src.application.jobs import (
     DispatchAdmissionJob,
     DoMetadataMigrationJob,
@@ -34,16 +35,22 @@ from src.application.jobs import (
     ScanMetadataMigrationJob,
     ScanProfileCachesJob,
 )
+from src.application.jobs.background import ScanBackgroundJob
 from src.application.jobs.conversation_detail_generate import GenerateConversationDetailJob
 from src.application.jobs.emotion_suggestions_generate import GenerateEmotionSuggestionsJob
 from src.application.jobs.forgetting_trigger import TriggerForgettingJob
 from src.application.jobs.gds_topology import ComputeGdsTopologyJob, ScanGdsTopologyJob
+from src.application.jobs.implicit_emotions import (
+    InitializeImplicitEmotionsJob,
+    RefreshImplicitEmotionsJob,
+)
 from src.application.jobs.rag_profile_generate import GenerateRAGProfileJob
 from src.application.jobs.scene_community import (
     RunSceneCommunityIncrementalJob,
     ScanSceneCommunityPendingJob,
 )
 from src.application.jobs.scene_summary import GenerateSceneSummaryJob, ScanSceneSummaryIdleJob
+from src.application.jobs.user_tags import RefreshUserTagsJob
 from src.application.ports.jobs import JobHandler, JobSpec
 from src.composition import get_container
 from src.extensions import extension_jobs, load_extensions
@@ -152,6 +159,22 @@ JOBS: tuple[JobRegistration, ...] = (
         build=lambda: PingJob(get_runtime()),
     ),
     JobRegistration(
+        name=TaskName.USER_TAGS_SCAN.value,
+        spec=ScanBackgroundJob.spec,
+        build=lambda: ScanBackgroundJob(_container().user_tags.scan),
+        time_limit=600,
+        soft_time_limit=540,
+        bind_payload=ScanBackgroundJob.bind_payload,
+    ),
+    JobRegistration(
+        name=TaskName.USER_TAGS_REFRESH.value,
+        spec=RefreshUserTagsJob.spec,
+        build=lambda: RefreshUserTagsJob(_container().user_tags),
+        time_limit=120,
+        soft_time_limit=90,
+        bind_payload=RefreshUserTagsJob.bind_payload,
+    ),
+    JobRegistration(
         name=TaskName.PROFILE_CACHE_GENERATE.value,
         spec=GenerateProfileCacheJob.spec,
         build=lambda: GenerateProfileCacheJob(_container().profile_cache.generate()),
@@ -175,6 +198,30 @@ JOBS: tuple[JobRegistration, ...] = (
         name=TaskName.METADATA_MIGRATION_DO.value,
         spec=DoMetadataMigrationJob.spec,
         build=lambda: DoMetadataMigrationJob(get_container().metadata_migration.do()),
+    ),
+    JobRegistration(
+        name=TaskName.IMPLICIT_EMOTIONS_SCAN.value,
+        spec=ScanBackgroundJob.spec,
+        build=lambda: ScanBackgroundJob(_container().implicit_emotions.scan),
+        time_limit=300,
+        soft_time_limit=270,
+        bind_payload=ScanBackgroundJob.bind_payload,
+    ),
+    JobRegistration(
+        name=TaskName.IMPLICIT_EMOTIONS_REFRESH.value,
+        spec=RefreshImplicitEmotionsJob.spec,
+        build=lambda: RefreshImplicitEmotionsJob(_container().implicit_emotions),
+        time_limit=600,
+        soft_time_limit=540,
+        bind_payload=RefreshImplicitEmotionsJob.bind_payload,
+    ),
+    JobRegistration(
+        name=TaskName.IMPLICIT_EMOTIONS_INIT_FOR_USERS.value,
+        spec=InitializeImplicitEmotionsJob.spec,
+        build=lambda: InitializeImplicitEmotionsJob(_container().implicit_emotions),
+        time_limit=3600,
+        soft_time_limit=3300,
+        bind_payload=InitializeImplicitEmotionsJob.bind_payload,
     ),
     JobRegistration(
         name=TaskName.INTEREST_DISTRIBUTION_GENERATE.value,
