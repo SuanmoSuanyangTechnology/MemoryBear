@@ -84,6 +84,17 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             queue=QueueName.MEMORY_SWEEP.value,
             priority=TaskPriority.BACKGROUND,
         ),
+        PeriodicTask(
+            key="refresh-user-tags",
+            task=TaskName.USER_TAGS_SCAN.value,
+            schedule=crontab(
+                hour=settings.user_tag_refresh_hour,
+                minute=settings.user_tag_refresh_minute,
+            ),
+            enabled=settings.user_tag_scan_enabled,
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
         # Nightly sweep for stale insight/summary caches, taken over from the
         # API's ``regenerate-memory-cache`` entry. That entry is still live on
         # this branch, so both scanners fire at the same hour until its removal

@@ -265,6 +265,8 @@ workspace_statistics_scan_schedule = crontab(
     hour=settings.WORKSPACE_STATISTICS_SCAN_HOUR,
     minute=settings.WORKSPACE_STATISTICS_SCAN_MINUTE,
 )
+if settings.JOBS_USER_TAG_SCAN_ENABLED:
+    _jobs_owned_schedules.add("refresh-user-tags")
 user_tag_refresh_schedule = crontab(
     hour=settings.USER_TAG_REFRESH_HOUR,
     minute=settings.USER_TAG_REFRESH_MINUTE,

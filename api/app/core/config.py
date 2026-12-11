@@ -695,6 +695,9 @@ class Settings:
     WORKSPACE_STATISTICS_SCAN_MINUTE: int = TypeAdapter(
         Annotated[int, Field(ge=0, le=59, description="workspace statistics scan cron minute [0, 59]")]
     ).validate_python(int(os.getenv("WORKSPACE_STATISTICS_SCAN_MINUTE", "0")))
+    JOBS_USER_TAG_SCAN_ENABLED: bool = TypeAdapter(bool).validate_python(
+        os.getenv("JOBS_USER_TAG_SCAN_ENABLED", "true")
+    )
     # 用户名片 Tag 定时刷新时间（UTC，默认 18:30，北京时间次日 02:30）
     USER_TAG_REFRESH_HOUR: int = TypeAdapter(
         Annotated[int, Field(ge=0, le=23, description="user tag refresh cron hour [0, 23]")]

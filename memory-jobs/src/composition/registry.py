@@ -36,6 +36,7 @@ from src.composition.rag_profile import build_rag_profile_wiring
 from src.composition.scene_community import build_scene_community_wiring
 from src.composition.scene_summary import build_scene_summary_wiring
 from src.composition.shared import SharedDependencies
+from src.composition.user_tags import build_user_tags_wiring
 from src.composition.working_memory import build_working_memory_wiring
 from src.extensions import extension_domains, load_extensions
 from src.runtime import JobsRuntime
@@ -55,6 +56,7 @@ MODULES: tuple[DomainModule, ...] = (
     DomainModule(name="emotion", build=build_emotion_wiring),
     DomainModule(name="forgetting", build=build_forgetting_wiring),
     DomainModule(name="gds_topology", build=build_gds_topology_wiring),
+    DomainModule(name="user_tags", build=build_user_tags_wiring),
     DomainModule(name="working_memory", build=build_working_memory_wiring),
     DomainModule(name="profile_cache", build=build_profile_cache_wiring),
     DomainModule(name="metadata_migration", build=build_metadata_migration_wiring),

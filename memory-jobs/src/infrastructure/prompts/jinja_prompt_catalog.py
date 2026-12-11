@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from src.application.ports.shared.prompts import PromptCatalog
 from src.prompts import (
     render_interest_filter_prompt,
@@ -76,6 +78,12 @@ class JinjaPromptCatalog(PromptCatalog):
             json_schema=json_schema,
             max_words=max_words,
             language=language,
+        )
+
+    def user_card_tags(self, tag_input: dict[str, list[str]]) -> str:
+        return render_prompt(
+            "user_card_tags", input_json=json.dumps(tag_input, ensure_ascii=False),
+            categories=tag_input.keys(),
         )
 
     def rag_profile_tags(self, chunk: str, language: str) -> str:

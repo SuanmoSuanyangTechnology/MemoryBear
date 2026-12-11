@@ -49,6 +49,20 @@ class CeleryUnitPublisher(UnitPublisher):
             priority=0,
         )
 
+    def publish_user_tags(
+        self, *, end_user_id: str, workspace_id: str, inflight_token: str, dispatch_index: int
+    ) -> None:
+        self._sender().send_task(
+            TaskName.USER_TAGS_REFRESH.value,
+            kwargs={
+                "end_user_id": end_user_id,
+                "workspace_id": workspace_id,
+                "inflight_token": inflight_token,
+            },
+            countdown=stagger_delay(dispatch_index),
+            priority=int(TaskPriority.BACKGROUND),
+        )
+
     def publish_profile_cache(
         self,
         *,

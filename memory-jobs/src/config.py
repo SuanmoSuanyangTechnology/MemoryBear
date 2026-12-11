@@ -187,6 +187,12 @@ class JobsSettings(BaseSettings):
         86400, ge=1, validation_alias="GDS_TOPOLOGY_INFLIGHT_TTL_SEC"
     )
 
+    user_tag_scan_enabled: bool = Field(True, validation_alias="JOBS_USER_TAG_SCAN_ENABLED")
+    user_tag_refresh_hour: int = Field(18, ge=0, le=23, validation_alias="USER_TAG_REFRESH_HOUR")
+    user_tag_refresh_minute: int = Field(
+        30, ge=0, le=59, validation_alias="USER_TAG_REFRESH_MINUTE"
+    )
+
     # ------------------------------------------------- profile cache periodic scan
     #: The scanner dispatches ``memory_jobs.profile_cache.generate`` for users
     #: whose insight/summary cache is stale. Hour/minute and the freshness window

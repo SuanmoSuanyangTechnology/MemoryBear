@@ -35,6 +35,7 @@ from src.application.jobs import (
     ScanMetadataMigrationJob,
     ScanProfileCachesJob,
 )
+from src.application.jobs.background import ScanBackgroundJob
 from src.application.jobs.conversation_detail_generate import GenerateConversationDetailJob
 from src.application.jobs.emotion_suggestions_generate import GenerateEmotionSuggestionsJob
 from src.application.jobs.forgetting_trigger import TriggerForgettingJob
@@ -49,6 +50,7 @@ from src.application.jobs.scene_community import (
     ScanSceneCommunityPendingJob,
 )
 from src.application.jobs.scene_summary import GenerateSceneSummaryJob, ScanSceneSummaryIdleJob
+from src.application.jobs.user_tags import RefreshUserTagsJob
 from src.application.ports.jobs import JobHandler, JobSpec
 from src.composition import get_container
 from src.extensions import extension_jobs, load_extensions
@@ -155,6 +157,22 @@ JOBS: tuple[JobRegistration, ...] = (
         # The health job probes infrastructure by definition; the runtime is the
         # probe, and importing it here is the one deliberate exception.
         build=lambda: PingJob(get_runtime()),
+    ),
+    JobRegistration(
+        name=TaskName.USER_TAGS_SCAN.value,
+        spec=ScanBackgroundJob.spec,
+        build=lambda: ScanBackgroundJob(_container().user_tags.scan),
+        time_limit=600,
+        soft_time_limit=540,
+        bind_payload=ScanBackgroundJob.bind_payload,
+    ),
+    JobRegistration(
+        name=TaskName.USER_TAGS_REFRESH.value,
+        spec=RefreshUserTagsJob.spec,
+        build=lambda: RefreshUserTagsJob(_container().user_tags),
+        time_limit=120,
+        soft_time_limit=90,
+        bind_payload=RefreshUserTagsJob.bind_payload,
     ),
     JobRegistration(
         name=TaskName.PROFILE_CACHE_GENERATE.value,
