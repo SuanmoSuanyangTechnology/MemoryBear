@@ -1,6 +1,7 @@
 """Outbox projection clients and source-of-truth checks."""
 
 import asyncio
+import logging
 from collections.abc import Mapping
 
 from elasticsearch import AsyncElasticsearch
@@ -12,12 +13,14 @@ from redis.backoff import NoBackoff
 from app.core.config import settings
 from app.core.memory.storage.enums import MemoryNodeType
 from app.core.memory.storage.models import NodeFilter, StorageReadResult
+from app.core.memory.storage.outbox.exceptions import safe_error
 from app.core.memory.storage.outbox.types import ClaimedEvent, OutboxOperation
 from app.core.memory.storage.provider.elasticsearch.client import ElasticClient
 from app.core.memory.storage.provider.elasticsearch.config import (
     build_elasticsearch_client_config,
 )
 from app.core.memory.storage.provider.elasticsearch.index import ensure_indices
+from app.core.memory.storage.provider.factory import BackendFactory
 from app.core.memory.storage.provider.neo4j.client import Neo4jClient
 from app.core.memory.storage.provider.neo4j.config import build_neo4j_driver_config
 
@@ -25,6 +28,33 @@ from app.core.memory.storage.provider.neo4j.config import build_neo4j_driver_con
 # 仅缓存当前 Celery worker 进程的初始化结果；连接仍由每个批次独立持有，
 # 避免跨 asyncio.run() 创建的事件循环复用异步客户端。
 _indices_ready = False
+_qdrant_collections_ready = False
+
+logger = logging.getLogger(__name__)
+
+
+async def _mirror_to_qdrant(get_qdrant, event: ClaimedEvent, operation) -> None:
+    """Apply one projection write to the optional Qdrant mirror.
+
+    Runs after the Elasticsearch write. The outbox tracks a single status per
+    event, owned by the Elasticsearch projection; Qdrant is a secondary, opt-in
+    mirror, so its initialization and write failures are logged (type and HTTP
+    status only, never the SDK message) and never fail, retry or delay the
+    Elasticsearch projection. The node converges on its next write.
+    """
+    if get_qdrant is None:
+        return
+    try:
+        qdrant = await get_qdrant()
+        if qdrant is not None:
+            await operation(qdrant)
+    except Exception as exc:
+        logger.warning(
+            "Qdrant projection skipped: label=%s operation=%s error=%s",
+            event.label,
+            event.operation,
+            safe_error(exc),
+        )
 
 
 async def project_event(
@@ -33,6 +63,7 @@ async def project_event(
     elastic: ElasticClient,
     *,
     check_claim,
+    get_qdrant=None,
 ) -> None:
     label = MemoryNodeType(event.label)
     operation = OutboxOperation(event.operation)
@@ -42,6 +73,11 @@ async def project_event(
         # 物理删除事件不回读 Neo4j：节点已不存在，直接删除 ES 文档。
         await check_claim()
         await elastic.delete_node(label, node_filter, draft=False)
+        await _mirror_to_qdrant(
+            get_qdrant,
+            event,
+            lambda qdrant: qdrant.delete_node(label, node_filter, draft=False),
+        )
         return
 
     # upsert 与 draft_delete 都以 Neo4j 当前态为准；软删除节点仍然存在，
@@ -67,9 +103,19 @@ async def project_event(
     await check_claim()
     if document is not None:
         await elastic.save_node(label, document)
+        await _mirror_to_qdrant(
+            get_qdrant,
+            event,
+            lambda qdrant: qdrant.save_node(label, document),
+        )
     else:
         # 节点已被物理删除，投影收敛为删除 ES 文档。
         await elastic.delete_node(label, node_filter, draft=False)
+        await _mirror_to_qdrant(
+            get_qdrant,
+            event,
+            lambda qdrant: qdrant.delete_node(label, node_filter, draft=False),
+        )
 
 
 class ProjectionClients:
@@ -79,6 +125,8 @@ class ProjectionClients:
         self.request_timeout = request_timeout
         self.neo4j = None
         self.elastic = None
+        self.qdrant = None
+        self._qdrant_unavailable = False
         self.redis = None
 
     async def __aenter__(self):
@@ -88,12 +136,45 @@ class ProjectionClients:
         # 即使其中一个关闭失败也要关闭另一个；绝不记录原始 SDK 异常。
         closing = [
             client.close()
-            for client in (self.neo4j, self.elastic)
+            for client in (self.neo4j, self.elastic, self.qdrant)
             if client is not None
         ]
         if self.redis is not None:
             closing.append(self.redis.aclose())
         await asyncio.gather(*closing, return_exceptions=True)
+
+    async def _qdrant_projection(self):
+        """Return the optional Qdrant mirror, or None when disabled or down.
+
+        Initialization failures are logged and the mirror is skipped for the
+        rest of this batch; the next batch retries. They never block the
+        Elasticsearch projection.
+        """
+        global _qdrant_collections_ready
+
+        if self._qdrant_unavailable or not BackendFactory.qdrant_enabled():
+            return None
+        if self.qdrant is not None:
+            return self.qdrant
+
+        from app.core.memory.storage.provider.qdrant.client import QdrantClient
+        from app.core.memory.storage.provider.qdrant.schema import ensure_collections
+
+        client = None
+        try:
+            client = QdrantClient()
+            client.client = await client.connect()
+            if not _qdrant_collections_ready:
+                await ensure_collections(client.client, client.dimensions)
+                _qdrant_collections_ready = True
+        except Exception as exc:
+            self._qdrant_unavailable = True
+            logger.warning("Qdrant projection unavailable for this batch: %s", safe_error(exc))
+            if client is not None:
+                await asyncio.gather(client.close(), return_exceptions=True)
+            return None
+        self.qdrant = client
+        return client
 
     async def project(self, event, check_claim):
         global _indices_ready
@@ -144,4 +225,5 @@ class ProjectionClients:
             self.neo4j,
             self.elastic,
             check_claim=check_claim,
+            get_qdrant=self._qdrant_projection,
         )

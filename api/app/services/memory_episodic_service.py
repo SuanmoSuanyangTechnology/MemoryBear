@@ -24,7 +24,9 @@ class MemoryEpisodicService:
         neo4j_client = None
         read_backend = BackendType(settings.MEMORY_READ_BACKEND)
         try:
-            if read_backend == BackendType.ELASTIC:
+            # Scene communities are only projected to Elasticsearch, so every
+            # non-Neo4j read backend (ELASTIC, QDRANT) reads them from there.
+            if read_backend != BackendType.NEO4J:
                 elastic_client = ElasticClient()
                 elastic_client.client = await elastic_client.connect()
             neo4j_client = Neo4jClient()

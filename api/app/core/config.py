@@ -233,8 +233,21 @@ class Settings:
     # 类型已变更的字段检索/写入可能失败；正式环境应保持关闭。
     ES_ALLOW_DOWNGRADE: bool = os.getenv("ES_ALLOW_DOWNGRADE", "false").lower() == "true"
 
+    # Qdrant configuration (optional vector/full-text projection backend).
+    # The Qdrant client is only created when QDRANT_URL is set or MEMORY_READ_BACKEND=QDRANT.
+    # Blank values (as in env.example) fall back to the defaults.
+    QDRANT_URL: str = (os.getenv("QDRANT_URL") or "").strip()
+    QDRANT_API_KEY: str = (os.getenv("QDRANT_API_KEY") or "").strip()
+    QDRANT_TIMEOUT: int = int((os.getenv("QDRANT_TIMEOUT") or "").strip() or "30")
+    QDRANT_GRPC_PORT: int = int((os.getenv("QDRANT_GRPC_PORT") or "").strip() or "6334")
+    QDRANT_PREFER_GRPC: bool = (os.getenv("QDRANT_PREFER_GRPC") or "").strip().lower() == "true"
+    QDRANT_COLLECTION_PREFIX: str = (os.getenv("QDRANT_COLLECTION_PREFIX") or "").strip() or "memory_"
+    # Comma-separated embedding dimensions that get a named dense vector in each collection.
+    # List only the dimensions your embedding models use: every named vector costs storage.
+    QDRANT_EMBEDDING_DIMENSIONS: str = (os.getenv("QDRANT_EMBEDDING_DIMENSIONS") or "").strip() or "1024"
+
     # Memory storage read backend（记忆存储读取后端，BackendFactory.get_read_client 使用）
-    # 可选值: ELASTIC / NEO4J；加载时统一去除空白并转为大写，非法值在工厂初始化时快速失败
+    # 可选值: ELASTIC / NEO4J / QDRANT；加载时统一去除空白并转为大写，非法值在工厂初始化时快速失败
     MEMORY_READ_BACKEND: str = os.getenv("MEMORY_READ_BACKEND", "ELASTIC").strip().upper()
 
     KNOWLEDGE_RETRIEVAL_MAX_WORKERS: int = int(os.getenv("KNOWLEDGE_RETRIEVAL_MAX_WORKERS", "3"))

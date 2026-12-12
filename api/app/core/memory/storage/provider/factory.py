@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import ClassVar, Self
 
 from app.core.config import settings
@@ -11,6 +12,8 @@ from app.core.memory.storage.enums import (
     StorageBackendType,
 )
 from app.core.memory.storage.provider.base import BaseClient
+
+logger = logging.getLogger(__name__)
 
 
 class BackendFactory:
@@ -113,6 +116,33 @@ class BackendFactory:
             )
 
             cls.BACKENDS.setdefault(BackendType.ELASTIC, ElasticClient)
+        if BackendType.QDRANT not in cls.BACKENDS and cls.qdrant_enabled():
+            from app.core.memory.storage.provider.qdrant.client import (
+                QdrantClient,
+            )
+
+            cls.BACKENDS.setdefault(BackendType.QDRANT, QdrantClient)
+
+    @staticmethod
+    def qdrant_enabled() -> bool:
+        # Read settings directly so deployments without Qdrant never import
+        # the provider package or the qdrant-client SDK.
+        return bool(settings.QDRANT_URL) or (
+            settings.MEMORY_READ_BACKEND == BackendType.QDRANT.value
+        )
+
+    @classmethod
+    def _enabled_backends(cls) -> list[BackendType]:
+        """Backends this deployment connects to.
+
+        Elasticsearch and Neo4j are always required. Qdrant is opt-in and only
+        created when ``QDRANT_URL`` is set or ``MEMORY_READ_BACKEND=QDRANT``,
+        so existing deployments never open a Qdrant connection.
+        """
+        backends = [BackendType.ELASTIC, BackendType.NEO4J]
+        if cls.qdrant_enabled():
+            backends.append(BackendType.QDRANT)
+        return backends
 
     async def initialize(self) -> None:
         self._ensure_builtin_backends_registered()
@@ -120,7 +150,11 @@ class BackendFactory:
         self._read_backend = self._resolve_read_backend()
 
         async with self._lock:
-            missing = [kind for kind in BackendType if kind not in self._clients]
+            missing = [
+                kind
+                for kind in self._enabled_backends()
+                if kind not in self._clients
+            ]
             if not missing:
                 return
 
@@ -132,7 +166,19 @@ class BackendFactory:
                         raise RuntimeError(
                             f"Backend {backend_type.value} is not registered"
                         )
-                    created[backend_type] = await client_type.create()
+                    try:
+                        created[backend_type] = await client_type.create()
+                    except Exception as exc:
+                        # Qdrant is only a mirror unless it serves reads.
+                        if (
+                            backend_type != BackendType.QDRANT
+                            or self._read_backend == BackendType.QDRANT
+                        ):
+                            raise
+                        logger.warning(
+                            "Qdrant unavailable at startup, continuing without it: %s",
+                            type(exc).__name__,
+                        )
             except BaseException:
                 if created:
                     await asyncio.gather(

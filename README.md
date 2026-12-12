@@ -339,6 +339,38 @@ curl -fsS http://localhost:9200/_analyze \
 Use the matching plugin version when changing Elasticsearch versions. If you recreate
 the container from the stock image, reinstall the plugin before running searches.
 
+**Qdrant (optional)**
+
+MemoryBear can also project memory nodes into [Qdrant](https://qdrant.tech/) (1.20 or later) for
+vector and BM25 full-text search. Elasticsearch and Neo4j are still required; Qdrant is only used
+when it is configured. Start it with Docker Compose:
+
+```yaml
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.20.3
+    ports:
+      - "127.0.0.1:6333:6333"   # HTTP API
+      - "127.0.0.1:6334:6334"   # gRPC API
+    volumes:
+      - ./qdrant_storage:/qdrant/storage
+```
+
+```bash
+docker compose up -d qdrant
+curl -fsS http://localhost:6333/healthz
+```
+
+The ports are bound to localhost. Before exposing Qdrant to other hosts, set `QDRANT__SERVICE__API_KEY`
+on the Qdrant server and the same value as `QDRANT_API_KEY` in MemoryBear.
+
+The API service and the outbox projection worker create one collection per memory node type
+(`<QDRANT_COLLECTION_PREFIX><index name>`, e.g. `memory_statement`) on first start, with payload
+indexes for the filterable fields and a BM25-scored text index for full-text search. Named vectors
+can only be defined when a collection is created: if you change `QDRANT_EMBEDDING_DIMENSIONS`
+later, delete the collections so they are recreated. The outbox projects nodes written after
+Qdrant is enabled; existing memories are not backfilled automatically.
+
 #### 3.3 Configure Environment Variables
 
 ```bash
@@ -376,6 +408,14 @@ REDIS_DB_CELERY_BACKEND=2
 # Elasticsearch
 ELASTICSEARCH_HOST=127.0.0.1
 ELASTICSEARCH_PORT=9200
+
+# Qdrant (optional). Leave QDRANT_URL empty to disable Qdrant.
+# Set MEMORY_READ_BACKEND=QDRANT to serve vector and full-text reads from Qdrant.
+# Set it on the `api` service only; `memory-profile` accepts only ELASTIC or NEO4J.
+# QDRANT_URL=http://127.0.0.1:6333
+# QDRANT_API_KEY=
+# QDRANT_EMBEDDING_DIMENSIONS=1024
+MEMORY_READ_BACKEND=ELASTIC
 
 # JWT Secret Key (required). Generate a unique value for this deployment
 # with `openssl rand -hex 32` and paste it below. The API refuses to start
