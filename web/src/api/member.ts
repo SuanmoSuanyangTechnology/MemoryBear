@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-03 14:00:01 
- * @Last Modified by:   ZhaoYing 
- * @Last Modified time: 2026-02-03 14:00:01 
- */
 import { request } from '@/utils/request'
 
 // Member list

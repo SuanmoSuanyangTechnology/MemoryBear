@@ -56,6 +56,7 @@ import {
   createWorkflowStreamHandler,
 } from './streamHandlers'
 import { createTimelineAwareStreamHandler } from '@/components/Chat/utils/timelineStream'
+import { cookieUtils } from '@/utils/request';
 
 const TestChat: FC<TestChatProps> = ({
   application,
@@ -499,6 +500,12 @@ const TestChat: FC<TestChatProps> = ({
               <ChatToolbar
                 ref={toolbarRef}
                 features={features}
+                uploadRequestConfig={{
+                  headers: {
+                    'Content-Type': 'multipart/form-data',
+                    Authorization: `Bearer ${ cookieUtils.get('authToken') || ''}`,
+                  },
+                }}
                 onFilesChange={setFileList}
                 onVariablesChange={setVariables}
               />

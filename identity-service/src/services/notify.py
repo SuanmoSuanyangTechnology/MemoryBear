@@ -10,7 +10,6 @@ from auth_sdk.snapshot import SNAPSHOT_TTL, api_key_miss_key_from_hash, snapshot
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import db
@@ -90,8 +89,14 @@ async def subscribe(redis, channel: str | None = None) -> None:
                 try:
                     async with db.get_async_db_context() as session:
                         await handle_invalidation(redis, session, payload)
-                except (KeyError, RedisError, SQLAlchemyError) as exc:  # 单条消息失败不影响订阅循环
-                    logger.warning("invalidation handling failed: %s", exc)
+                except Exception as exc:
+                    # 单条消息失败（DB/Redis/装配异常）不得杀死订阅任务：订阅一死，
+                    # 后续所有快照重建静默丢失，直至进程重启
+                    logger.warning(
+                        "invalidation handling failed: %s: %s",
+                        type(exc).__name__,
+                        exc,
+                    )
         except RedisError as exc:
             # Connection errors and idle-watchdog timeouts both reconnect;
             # CancelledError is a BaseException and is not caught here, so
@@ -106,3 +111,26 @@ async def subscribe(redis, channel: str | None = None) -> None:
             except RedisError:
                 pass
         await asyncio.sleep(1)
+
+
+_RESTART_DELAY_S = 1.0
+
+
+async def supervised_subscribe(redis, channel: str | None = None) -> None:
+    """订阅任务的监督壳。
+
+    subscribe() 只对 RedisError 自愈重连；任何漏网的意外退出都会让快照重建
+    静默停止。此包装记日志并重启；CancelledError 照常向上传播，lifespan 仍可
+    正常停止任务。
+    """
+    while True:
+        try:
+            await subscribe(redis, channel)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception(
+                "invalidation subscription crashed; restarting in %ss",
+                _RESTART_DELAY_S,
+            )
+        await asyncio.sleep(_RESTART_DELAY_S)

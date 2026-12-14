@@ -187,6 +187,12 @@ class JobsSettings(BaseSettings):
         86400, ge=1, validation_alias="GDS_TOPOLOGY_INFLIGHT_TTL_SEC"
     )
 
+    user_tag_scan_enabled: bool = Field(True, validation_alias="JOBS_USER_TAG_SCAN_ENABLED")
+    user_tag_refresh_hour: int = Field(18, ge=0, le=23, validation_alias="USER_TAG_REFRESH_HOUR")
+    user_tag_refresh_minute: int = Field(
+        30, ge=0, le=59, validation_alias="USER_TAG_REFRESH_MINUTE"
+    )
+
     # ------------------------------------------------- profile cache periodic scan
     #: The scanner dispatches ``memory_jobs.profile_cache.generate`` for users
     #: whose insight/summary cache is stale. Hour/minute and the freshness window
@@ -223,6 +229,20 @@ class JobsSettings(BaseSettings):
         10800, ge=1, le=7 * 24 * 60 * 60,
         validation_alias="JOBS_METADATA_MIGRATION_CIRCUIT_BREAKER_SECONDS",
     )
+    # ------------------------------------------------ scene summary and idle scan
+    scene_summary_scan_enabled: bool = Field(
+        True, validation_alias="JOBS_SCENE_SUMMARY_SCAN_ENABLED"
+    )
+    memory_message_max_content_chars: int = Field(
+        12000, ge=1, validation_alias="MEMORY_MESSAGE_MAX_CONTENT_CHARS"
+    )
+
+    @field_validator("memory_message_max_content_chars", mode="before")
+    @classmethod
+    def clamp_memory_message_chars(cls, value: object) -> int:
+        # The API clamps non-positive values before constructing its settings.
+        return max(1, int(value))
+
     # ------------------------------------------------ scene community daily scan
     scene_community_scan_enabled: bool = Field(
         True, validation_alias="JOBS_SCENE_COMMUNITY_SCAN_ENABLED"
@@ -233,6 +253,16 @@ class JobsSettings(BaseSettings):
     scene_community_scan_minute_utc: int = Field(
         0, ge=0, le=59, validation_alias="JOBS_SCENE_COMMUNITY_SCAN_MINUTE_UTC"
     )
+    implicit_emotions_scan_enabled: bool = Field(
+        True, validation_alias="JOBS_IMPLICIT_EMOTIONS_SCAN_ENABLED"
+    )
+    implicit_emotions_update_hour: int = Field(
+        2, ge=0, le=23, validation_alias="IMPLICIT_EMOTIONS_UPDATE_HOUR"
+    )
+    implicit_emotions_update_minute: int = Field(
+        0, ge=0, le=59, validation_alias="IMPLICIT_EMOTIONS_UPDATE_MINUTE"
+    )
+
     # ------------------------------------------------ interest distribution cache
     #: TTL of the interest-distribution cache the pre-warm units write. Shares
     #: its env name with memory-profile, which writes the same key from the
@@ -243,6 +273,56 @@ class JobsSettings(BaseSettings):
         validation_alias=AliasChoices(
             "JOBS_INTEREST_CACHE_EXPIRE_SECONDS", "PROFILE_INTEREST_CACHE_EXPIRE_SECONDS"
         ),
+    )
+
+    # ------------------------------------------------------------- fast write
+    #: BERT rerank endpoint shared by the fast-write emotion branch (same alias
+    #: as the API's ``BERT_URL``). Empty disables the branch: a missing service
+    #: must never be faked as ``neutral``.
+    bert_url: str = Field("", validation_alias="BERT_URL")
+    fast_write_emotion_api_key: str = Field(
+        "", validation_alias="FAST_WRITE_EMOTION_API_KEY"
+    )
+    fast_write_emotion_model: str = Field(
+        "", validation_alias="FAST_WRITE_EMOTION_MODEL"
+    )
+    fast_write_emotion_timeout_seconds: float = Field(
+        5.0, gt=0, validation_alias="FAST_WRITE_EMOTION_HTTP_TIMEOUT_SECONDS"
+    )
+    #: API parity: the whole emotion branch's wall-clock budget
+    #: (``FAST_WRITE_EMOTION_TOTAL_TIMEOUT_SECONDS``, 3 s by default). This is
+    #: tighter than the HTTP client timeout, so a slow BERT degrades the same way
+    #: it does in the API instead of holding the fast-write unit for the full
+    #: request timeout.
+    fast_write_emotion_total_timeout_seconds: float = Field(
+        3.0, gt=0, validation_alias="FAST_WRITE_EMOTION_TOTAL_TIMEOUT_SECONDS"
+    )
+    #: Scene-continuity rerank endpoint; the fast task asks it whether the new
+    #: message starts a new scene. Empty means the branch degrades to the
+    #: synchronous rules (``BERT_FAILED_CONTINUE``), exactly like the API.
+    scene_continuity_url: str = Field("", validation_alias="SCENE_CONTINUITY_URL")
+    scene_continuity_api_key: str = Field(
+        "", validation_alias="SCENE_CONTINUITY_API_KEY"
+    )
+    scene_continuity_model: str = Field(
+        "topic-shift-detector", validation_alias="SCENE_CONTINUITY_MODEL"
+    )
+    scene_continuity_timeout_seconds: float = Field(
+        2.0, gt=0, validation_alias="SCENE_CONTINUITY_TIMEOUT_SECONDS"
+    )
+    #: Whole scene branch's wall clock: BERT and the LLM fallback share it, so a
+    #: slow scene decision can never stall the fast-write unit.
+    fast_write_scene_total_timeout_seconds: float = Field(
+        5.0, gt=0, validation_alias="FAST_WRITE_SCENE_TOTAL_TIMEOUT_SECONDS"
+    )
+    #: Semantic fallback for a failed scene-continuity call. Bounds one call; the
+    #: total above bounds the fallback as a whole.
+    fast_write_scene_llm_timeout_seconds: float = Field(
+        3.0, gt=0, validation_alias="FAST_WRITE_SCENE_LLM_TIMEOUT_SECONDS"
+    )
+    #: Attempts after the first, shared by call failures and rejected answers.
+    fast_write_scene_llm_max_retries: int = Field(
+        10, ge=0, validation_alias="FAST_WRITE_SCENE_LLM_MAX_RETRIES"
     )
 
     # ------------------------------------------------------------ model service

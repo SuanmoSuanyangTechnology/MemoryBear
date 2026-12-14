@@ -259,7 +259,7 @@ const MemoryConversation: FC = () => {
             <Flex align="center" justify="space-between" className="rb:text-gray-600 rb:leading-5">
               {t('memoryConversation.currentContext')}
               {selected &&
-                <div className="rb:size-4.5 rb:bg-cover rb:bg-[url('@/assets/images/common/delete_red.svg')]" onClick={handleClearSelection} />
+                <div className="rb:size-4.5 rb:cursor-pointer rb:bg-cover rb:bg-[url('@/assets/images/common/delete_red.svg')]" onClick={handleClearSelection} />
               }
             </Flex>
 

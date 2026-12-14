@@ -102,6 +102,8 @@ class PilotWritePipeline:
             language=self.language,
             is_pilot_run=True,
             progress_callback=self.progress_callback,
+            llm_model_name=self.memory_config.llm_model_name,
+            embedding_name=self.memory_config.embedding_model_name,
         )
         extracted_dialogs = await orchestrator.run(dialog_data_list)
 

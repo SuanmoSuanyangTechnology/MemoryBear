@@ -126,8 +126,7 @@ def upload_responses(
         responses[402] = {"description": "知识库容量配额不足"}
     elif outer_status == 429:
         responses[429] = {"description": "API Key 触发限流或调用配额"}
-    if qa:
-        responses[415] = {"description": "不支持的 QA 文件格式"}
+    responses[415] = {"description": "不支持的 QA 文件格式" if qa else "不支持的普通文件后缀"}
     for status, definition in responses.items():
         if status != 201:
             definition.setdefault("model", UploadFailure)

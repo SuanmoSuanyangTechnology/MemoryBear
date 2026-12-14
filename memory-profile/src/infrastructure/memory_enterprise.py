@@ -48,6 +48,8 @@ DEFAULT_EMOTION_POLICY_PATH = "/internal/v1/ontology/default-emotion-policies/{e
 #: call is transport only.
 RETRIEVAL_ALERT_PATH = "/internal/v1/notifications/retrieval-alerts"
 
+VALUE_RANKING_PERMANENT_MEMORIES_PATH = "/internal/v1/value-ranking/permanent-memories"
+
 
 def _secret_value(value: object) -> str:
     """Read a plain string or a ``SecretStr`` without importing pydantic here."""
@@ -356,6 +358,44 @@ class MemoryEnterpriseManager:
         if not isinstance(data, dict):
             raise ValueError("memory-enterprise returned an unexpected alert payload")
         return data
+
+    async def list_permanent_memories(
+        self,
+        *,
+        tenant_id: UUID,
+        end_user_id: str,
+        page: int,
+        pagesize: int,
+    ) -> list[dict[str, Any]]:
+        """Fetch enterprise-ranked permanent memories.
+
+        Raises on transport failures, non-zero business codes, or malformed
+        payloads so the caller preserves existing error semantics without
+        silently falling back.
+        """
+
+        headers = self._auth_headers(tenant_id=tenant_id)
+        headers["X-Trace-Id"] = get_trace_id()
+        response = await (await self.client()).get(
+            VALUE_RANKING_PERMANENT_MEMORIES_PATH,
+            params={
+                "end_user_id": end_user_id,
+                "page": page,
+                "pagesize": pagesize,
+            },
+            headers=headers,
+        )
+        response.raise_for_status()
+        payload: Any = response.json()
+        if not isinstance(payload, dict) or payload.get("code") != 0:
+            raise ValueError("memory-enterprise rejected the value-ranking lookup")
+        data = payload.get("data")
+        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise ValueError(
+                "memory-enterprise returned an unexpected value-ranking payload"
+            )
+        return items
 
     async def aclose(self) -> None:
         client, self._client = self._client, None

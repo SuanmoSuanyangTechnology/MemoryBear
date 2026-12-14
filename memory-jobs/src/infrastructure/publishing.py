@@ -49,6 +49,20 @@ class CeleryUnitPublisher(UnitPublisher):
             priority=0,
         )
 
+    def publish_user_tags(
+        self, *, end_user_id: str, workspace_id: str, inflight_token: str, dispatch_index: int
+    ) -> None:
+        self._sender().send_task(
+            TaskName.USER_TAGS_REFRESH.value,
+            kwargs={
+                "end_user_id": end_user_id,
+                "workspace_id": workspace_id,
+                "inflight_token": inflight_token,
+            },
+            countdown=stagger_delay(dispatch_index),
+            priority=int(TaskPriority.BACKGROUND),
+        )
+
     def publish_profile_cache(
         self,
         *,
@@ -71,6 +85,25 @@ class CeleryUnitPublisher(UnitPublisher):
             },
             countdown=stagger_delay(dispatch_index),
             priority=_TRANSPORT_PRIORITY[priority],
+        )
+
+    def publish_implicit_emotions(
+        self,
+        *,
+        end_user_id: str,
+        workspace_id: str | None,
+        inflight_token: str,
+        mode: str,
+    ) -> None:
+        self._sender().send_task(
+            TaskName.IMPLICIT_EMOTIONS_REFRESH.value,
+            kwargs={
+                "end_user_id": end_user_id,
+                "workspace_id": workspace_id,
+                "inflight_token": inflight_token,
+                "mode": mode,
+            },
+            priority=int(TaskPriority.BACKGROUND),
         )
 
     def publish_interest_distribution(
@@ -114,7 +147,11 @@ class CeleryUnitPublisher(UnitPublisher):
         )
 
     def publish_scene_community(
-        self, *, end_user_id: str, trigger: str, priority: Priority,
+        self,
+        *,
+        end_user_id: str,
+        trigger: str,
+        priority: Priority,
     ) -> str:
         task = self._sender().send_task(
             TaskName.SCENE_COMMUNITY_INCREMENTAL.value,
@@ -122,4 +159,15 @@ class CeleryUnitPublisher(UnitPublisher):
             priority=_TRANSPORT_PRIORITY[priority],
             retry=True,
         )
+        return str(task.id)
+
+    def publish_scene_summary(self, *, payload: dict[str, object], priority: Priority) -> str:
+        task = self._sender().send_task(
+            TaskName.SCENE_SUMMARY_GENERATE.value,
+            kwargs=payload,
+            priority=_TRANSPORT_PRIORITY[priority],
+            retry=True,
+        )
+        if not getattr(task, "id", None):
+            raise RuntimeError("the broker returned no task id for scene summary")
         return str(task.id)

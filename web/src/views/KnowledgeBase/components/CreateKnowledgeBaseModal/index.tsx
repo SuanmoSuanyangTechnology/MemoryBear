@@ -91,21 +91,24 @@ const toFormValues = (record: V1KnowledgeListItem, base: V1ProcessingConfigurati
   };
 };
 
-/** Narrow the chunking config by method, keeping only the fields the strategy needs. */
-const buildChunking = (chunking: V1ChunkingConfig | undefined): V1ChunkingConfig => {
-  const method = chunking?.method ?? 'default';
-  if (method === 'custom') {
+/** Build the chunking config for a given method, taking values from the source config with sensible fallbacks. */
+const resolveChunking = (
+  method: V1ChunkingConfig['method'] | undefined,
+  chunking?: V1ChunkingConfig,
+): V1ChunkingConfig => {
+  const m = method ?? chunking?.method ?? 'default';
+  if (m === 'custom') {
     return {
-      method,
+      method: m,
       max_tokens: chunking?.max_tokens ?? 128,
       overlap_tokens: chunking?.overlap_tokens ?? 0,
       delimiters: chunking?.delimiters ?? [],
     };
   }
-  if (method === 'parent_child') {
+  if (m === 'parent_child') {
     const parent = chunking?.parent;
     return {
-      method,
+      method: m,
       max_tokens: chunking?.max_tokens ?? 128,
       delimiters: chunking?.delimiters ?? [],
       parent: {
@@ -117,6 +120,10 @@ const buildChunking = (chunking: V1ChunkingConfig | undefined): V1ChunkingConfig
   }
   return { method: 'default' };
 };
+
+/** Narrow the chunking config by method, keeping only the fields the strategy needs. */
+const buildChunking = (chunking: V1ChunkingConfig | undefined): V1ChunkingConfig =>
+  resolveChunking(undefined, chunking);
 
 /** Form → v1 processing_configuration (only does strategy narrowing: QA mutual exclusion, source filtering, clearing multimodal models, entity filtering). */
 const finalizeProcessingConfiguration = (
@@ -380,6 +387,20 @@ const CreateKnowledgeBaseModal = forwardRef<
       });
   };
 
+  /** When the chunking method changes in edit mode: restore the detail's chunking fields if the selected method matches the detail's, otherwise reset to the configuration-options defaults. */
+  const handleChunkMethodChange = (method: string) => {
+    if (!editing) return;
+    const detailChunking = editing.processing_configuration?.defaults?.chunking;
+    const detailMethod = detailChunking?.method ?? 'default';
+    const source = method === detailMethod
+      ? detailChunking
+      : configurationOptions?.knowledge_defaults?.defaults?.chunking;
+    form.setFieldValue(
+      ['processing_configuration', 'defaults', 'chunking'],
+      resolveChunking(method as V1ChunkingConfig['method'], source),
+    );
+  };
+
   /** Switch embedding model: confirm when editing an existing KB, revert to the original value on cancel. */
   const handleEmbeddingChange = (value?: string) => {
     if (!editing?.id) {
@@ -459,7 +480,7 @@ const CreateKnowledgeBaseModal = forwardRef<
           <BasicSection active={activeSection === 'basic'} editing={isEditing} />
           <ModelsSection active={activeSection === 'models'} customModels={customModels} onEmbeddingChange={handleEmbeddingChange} />
           <ParsingSection active={activeSection === 'parsing'} />
-          <ChunkSection active={activeSection === 'chunk'} isParentChildMode={isParentChildMode} />
+          <ChunkSection active={activeSection === 'chunk'} isParentChildMode={isParentChildMode} onChunkMethodChange={handleChunkMethodChange} />
           <MultimodalSection active={activeSection === 'multimodal'} workspaceModels={configurationOptions?.workspace_models} customModels={customModels} />
           <AdvancedSection
             active={activeSection === 'advanced'}

@@ -6,7 +6,9 @@
 输入说明：
 - identity_background、relationships 中每条为“二级键 | 三级键 | 正文”格式，三级键可能为空。
 - domain_specific_info 中每条为“场景 | 字段 | 正文”格式。
+{% if "core_facts" in categories -%}
 - 其余字段（core_facts、traits、goals、interests）为历史画像短句。
+{% endif -%}
 
 要求：
 1. 只能依据输入内容，不补充输入外信息。
@@ -30,11 +32,11 @@
 7. 不输出用户姓名、年龄、具体人名，以及只有数字的内容。
 8. 最多返回 20 个候选，不需要凑满。
 9. 排序：最能体现这个人个性和特点的放在最前面，学历、职级这类泛化身份信息放后面。前 5 个尽量覆盖不同类型（职业领域、兴趣爱好、生活方式、性格特点、所属圈子），同一类型最多 2 个。
-10. 每项返回 name 和 category；category 为该标签来源的输入字段名，只能是 identity_background、relationships、domain_specific_info、core_facts、traits、goals 或 interests。
+10. 每项返回 name 和 category；category 为该标签来源的输入字段名，只能从 {{ categories | join("、") }} 中选择。
 11. 只返回一个 JSON 对象，不要返回 Markdown、解释或顶层数组。顶层字段必须是 tags，格式严格如下：
 {
   "tags": [
-    {"name": "标签名称", "category": "interests"}
+    {"name": "标签名称", "category": "identity_background"}
   ]
 }
 12. 没有合适候选时返回 {"tags": []}。

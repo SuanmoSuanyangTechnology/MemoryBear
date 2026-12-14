@@ -759,6 +759,15 @@ wheels = [
 ]
 
 [[package]]
+name = "langid"
+version = "1.1.6"
+source = { registry = "https://mirrors.cloud.tencent.com/pypi/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://mirrors.cloud.tencent.com/pypi/packages/ea/4c/0fb7d900d3b0b9c8703be316fbddffecdab23c64e1b46c7a83561d78bd43/langid-1.1.6.tar.gz", hash = "sha256:044bcae1912dab85c33d8e98f2811b8f4ff1213e5e9a9e9510137b84da2cb293" }
+
+[[package]]
 name = "langsmith"
 version = "0.14.12"
 source = { registry = "https://mirrors.cloud.tencent.com/pypi/simple" }
@@ -814,9 +823,11 @@ dependencies = [
     { name = "auth-sdk" },
     { name = "celery" },
     { name = "elasticsearch" },
+    { name = "error-core" },
     { name = "greenlet" },
     { name = "httpx2" },
     { name = "jinja2" },
+    { name = "langid" },
     { name = "memory-storage-schema" },
     { name = "memorybear-grpc" },
     { name = "neo4j" },
@@ -841,9 +852,11 @@ requires-dist = [
     { name = "auth-sdk", directory = "../packages/auth-sdk" },
     { name = "celery", specifier = "==5.7.0" },
     { name = "elasticsearch", specifier = "==8.17.0" },
+    { name = "error-core", editable = "../packages/error-core" },
     { name = "greenlet", specifier = ">=3.1,<4" },
     { name = "httpx2", specifier = "==2.17.1" },
     { name = "jinja2", specifier = "==3.1.6" },
+    { name = "langid", specifier = ">=1.1.6" },
     { name = "memory-storage-schema", directory = "../packages/memory-storage-schema" },
     { name = "memorybear-grpc", directory = "../packages/memorybear-grpc" },
     { name = "neo4j", specifier = "==6.4.0" },

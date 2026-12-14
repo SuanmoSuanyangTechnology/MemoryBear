@@ -130,8 +130,4 @@ def error_frame(payload: dict[str, Any]) -> str:
     return f"event: error\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-def legacy_end_error_frame(payload: dict[str, Any]) -> str:
-    return f"event: end\ndata: {json.dumps({'error': payload['msg']}, ensure_ascii=False)}\n\n"
-
-
-__all__ = ["error_frame", "error_payload", "legacy_end_error_frame"]
+__all__ = ["error_frame", "error_payload"]

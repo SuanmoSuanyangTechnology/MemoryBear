@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 
 from dotenv import load_dotenv
 from pydantic import Field, TypeAdapter
@@ -421,6 +421,19 @@ class Settings:
     SCENE_CONTINUITY_TIMEOUT_SECONDS: float = max(
         0.1, float(os.getenv("SCENE_CONTINUITY_TIMEOUT_SECONDS", "2.0"))
     )
+    # BERT + LLM 兜底共用的截止时间；BERT 无独立预算，其上限即 SCENE_CONTINUITY_TIMEOUT_SECONDS，
+    # 该值若接近总时长，BERT 会吃掉共享预算使兜底无时间可跑。
+    FAST_WRITE_SCENE_TOTAL_TIMEOUT_SECONDS: float = max(
+        0.1, float(os.getenv("FAST_WRITE_SCENE_TOTAL_TIMEOUT_SECONDS", "5.0"))
+    )
+    FAST_WRITE_SCENE_LLM_TIMEOUT_SECONDS: float = max(
+        0.1, float(os.getenv("FAST_WRITE_SCENE_LLM_TIMEOUT_SECONDS", "3.0"))
+    )
+    # LLM 兜底首次调用之外允许的重试次数；JSON 校验失败与调用抛异常都计入。
+    # 与 LLM_TIMEOUT_SECONDS 是双重上限，谁先到谁生效（实际调用数 = 本值 + 1）。
+    FAST_WRITE_SCENE_LLM_MAX_RETRIES: int = max(
+        0, int(os.getenv("FAST_WRITE_SCENE_LLM_MAX_RETRIES", "10"))
+    )
     # 反思别名归并分类模型；复用 BERT_URL。
     ALIAS_RECOGNITION_API_KEY: str = os.getenv("ALIAS_RECOGNITION_API_KEY", "")
     ALIAS_RECOGNITION_MODEL: str = os.getenv("ALIAS_RECOGNITION_MODEL", "alias-recognition")
@@ -682,6 +695,9 @@ class Settings:
     WORKSPACE_STATISTICS_SCAN_MINUTE: int = TypeAdapter(
         Annotated[int, Field(ge=0, le=59, description="workspace statistics scan cron minute [0, 59]")]
     ).validate_python(int(os.getenv("WORKSPACE_STATISTICS_SCAN_MINUTE", "0")))
+    JOBS_USER_TAG_SCAN_ENABLED: bool = TypeAdapter(bool).validate_python(
+        os.getenv("JOBS_USER_TAG_SCAN_ENABLED", "true")
+    )
     # 用户名片 Tag 定时刷新时间（UTC，默认 18:30，北京时间次日 02:30）
     USER_TAG_REFRESH_HOUR: int = TypeAdapter(
         Annotated[int, Field(ge=0, le=23, description="user tag refresh cron hour [0, 23]")]
@@ -722,6 +738,12 @@ class Settings:
         Annotated[int, Field(ge=0, le=59, description="expired end user scan cron minute [0, 59]")]
     ).validate_python(int(os.getenv("EXPIRED_END_USER_SCAN_MINUTE", "0")))
 
+    JOBS_IMPLICIT_EMOTIONS_SCAN_ENABLED: bool = TypeAdapter(bool).validate_python(
+        os.getenv("JOBS_IMPLICIT_EMOTIONS_SCAN_ENABLED", "true")
+    )
+    DASHBOARD_IMPLICIT_EMOTIONS_TARGET: Literal["api", "paused", "jobs"] = TypeAdapter(
+        Literal["api", "paused", "jobs"]
+    ).validate_python(os.getenv("DASHBOARD_IMPLICIT_EMOTIONS_TARGET", "jobs"))
     IMPLICIT_EMOTIONS_UPDATE_HOUR: int = int(os.getenv("IMPLICIT_EMOTIONS_UPDATE_HOUR", "2"))
     # implicit_emotions_update: 每天几分执行（分钟，0-59）
     IMPLICIT_EMOTIONS_UPDATE_MINUTE: int = int(os.getenv("IMPLICIT_EMOTIONS_UPDATE_MINUTE", "0"))  

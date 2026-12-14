@@ -114,6 +114,11 @@ def current_tasks(session, state):
     )
 
 
+def settle_wiki_failure(document: Document, state: WikiDocumentState) -> None:
+    # 来源已经写入时，Wiki 失败只记录到 Wiki 轮次和处理日志。
+    document.run, document.progress = 0, 1.0 if state.source_ready else -1.0
+
+
 def settle_progress(session, document, state):
     """The caller holds the document lock; results, progress and log commit together."""
     if document.run == 2 or state.status == "cancelled":
@@ -126,7 +131,7 @@ def settle_progress(session, document, state):
     finished = counts["succeeded"] + counts["failed"] + counts["skipped"]
     total = len(tasks)
     if state.status == "failed" and state.mapped_version != state.requested_version:
-        document.run, document.progress = 0, -1.0
+        settle_wiki_failure(document, state)
         return
     if not state.plan_ready or state.mapped_version != state.requested_version:
         return
@@ -140,8 +145,10 @@ def settle_progress(session, document, state):
         )
         state.status = "failed" if counts["failed"] else success_status
         state.stage = "complete"
-        document.run = 0
-        document.progress = -1.0 if counts["failed"] else 1.0
+        if counts["failed"]:
+            settle_wiki_failure(document, state)
+        else:
+            document.run, document.progress = 0, 1.0
     else:
         base = 0.8 if state.processing_mode == "source" else 0.2
         document.progress = max(state.last_progress, base + (0.99 - base) * finished / total)

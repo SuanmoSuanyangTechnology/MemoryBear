@@ -1,5 +1,25 @@
 provider: minimax
 models:
+- name: MiniMax-M4
+  type: llm
+  provider: minimax
+  description: MiniMax-M4 multimodal large language model with a 1,000,000 token context window, image input, video input, and required adaptive thinking.
+  is_deprecated: false
+  is_official: true
+  input_modalities:
+  - text
+  - image
+  - video
+  output_modalities:
+  - text
+  features:
+  - thinking_only
+  tags:
+  - large-language-model
+  - multimodal
+  - vision
+  - video
+  - thinking
 - name: MiniMax-M3
   type: llm
   provider: minimax

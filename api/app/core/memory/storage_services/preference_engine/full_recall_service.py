@@ -1,4 +1,4 @@
-"""Complete Elasticsearch snapshot recall and Coding Agent prompt rendering."""
+"""Complete Elasticsearch snapshot recall and historical preference prompt rendering."""
 
 from __future__ import annotations
 
@@ -39,6 +39,13 @@ def _rank(item: FullPreferenceCandidate) -> tuple[float, str, int]:
     return (-item.updated_at.timestamp(), item.document_id, item.item_index)
 
 
+def render_preference_prompt(preferences: list[RecalledPreference]) -> str:
+    if not preferences:
+        return ""
+    lines = [_TAG.sub("&lt;", item.preference_text) for item in preferences]
+    return _TEMPLATE.render(lines=lines)
+
+
 def assemble_full_preferences(
     candidates: list[FullPreferenceCandidate],
 ) -> FullPreferenceRecallResult:
@@ -58,15 +65,10 @@ def assemble_full_preferences(
         RecalledPreference(preference_text=text, updated_at=item.updated_at)
         for text, item in ordered
     ]
-    prompt = ""
-    if preferences:
-        lines = [
-            _TAG.sub("&lt;", item.preference_text)
-            for item in preferences
-        ]
-        prompt = _TEMPLATE.render(lines=lines)
     return FullPreferenceRecallResult(
-        preferences=preferences, count=len(preferences), preference_prompt=prompt
+        preferences=preferences,
+        count=len(preferences),
+        preference_prompt=render_preference_prompt(preferences),
     )
 
 
@@ -99,7 +101,11 @@ def _log_stage(
 
 
 async def execute_full_preference_recall(
-    *, config_id: uuid.UUID, workspace_id: uuid.UUID | str, end_user_id: str
+    *,
+    config_id: uuid.UUID,
+    workspace_id: uuid.UUID | str,
+    end_user_id: str,
+    domain: str,
 ) -> FullPreferenceRecallResult:
     """Resolve workspace ownership, then read ES without a model or write switch."""
     started = time.perf_counter()
@@ -124,7 +130,7 @@ async def execute_full_preference_recall(
         stage = 2
         stage_started = time.perf_counter()
         storage = PreferenceRecallStorage(get_storage_service()._backend_factory)
-        candidates, pages = await storage.query_all(end_user_id=end_user_id)
+        candidates, pages = await storage.query_all(end_user_id=end_user_id, domain=domain)
         pit_complete = True
         _log_stage(
             stage=2, status="completed", request_id=request_id,

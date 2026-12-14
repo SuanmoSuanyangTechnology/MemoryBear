@@ -204,6 +204,7 @@ export const model = {
       configurationName: '配置名称',
       emotionEngine: '情感引擎',
       reflectionEngine: '反思引擎',
+      retrievalEngine: '记忆检索引擎',
       myConfigurations: '我的配置',
       scene: '场景',
       updateTime: '更新时间',

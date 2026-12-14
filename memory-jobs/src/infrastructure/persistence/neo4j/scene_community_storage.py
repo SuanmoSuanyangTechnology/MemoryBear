@@ -23,7 +23,26 @@ from src.application.ports.scene_community import (
     SceneOutboxEvent,
     SceneStorageOutboxError,
 )
+from src.application.ports.scene_summary import SceneSummaryStorage
 from src.infrastructure.neo4j import Neo4jManager
+
+SCENE_SUMMARY_CREATE_IF_ABSENT_WITH_IDENTITY = """
+MERGE (s:SceneSummary {id: $summary.id, end_user_id: $summary.end_user_id})
+ON CREATE SET s = $summary
+RETURN elementId(s) AS element_id,
+       toString(s.id) AS node_id
+"""
+
+SCENE_SUMMARY_IDENTITY = """
+MATCH (s:SceneSummary {id: $scene_summary_id, end_user_id: $end_user_id})
+RETURN elementId(s) AS element_id,
+       toString(s.id) AS node_id
+"""
+
+SCENE_SUMMARY_SOURCE_IDS = """
+MATCH (s:SceneSummary {id: $scene_summary_id, end_user_id: $end_user_id})
+RETURN s.source_message_ids AS source_message_ids
+"""
 
 _PENDING_SCENE = """
 s.community_eligibility = 'ELIGIBLE'
@@ -195,7 +214,7 @@ def _tx_rows(tx: Any, query: str, **parameters: Any) -> list[dict[str, Any]]:
     return [dict(record) for record in statement.data()]
 
 
-class SceneStorage(SceneCommunityStorage):
+class SceneStorage(SceneCommunityStorage, SceneSummaryStorage):
     """Custom graph writer/read boundary for the incremental scene pipeline."""
 
     def __init__(
@@ -381,3 +400,61 @@ class SceneStorage(SceneCommunityStorage):
             identities = session.execute_write(_commit)
         self._publish(identities)
         return identities
+
+    def _validated_write(self, query, validator, **parameters):
+        def execute(tx):
+            return validator(_tx_rows(tx, query, **parameters))
+
+        with self.client.session(access_mode="WRITE") as session:
+            return session.execute_write(execute)
+
+    def create_scene_summary_if_absent(
+        self,
+        summary: dict[str, Any],
+    ) -> SceneMutationIdentity:
+        scene_summary_id = _nonblank(summary.get("id"), "summary.id")
+        _nonblank(summary.get("end_user_id"), "summary.end_user_id")
+        identities = self._validated_write(
+            SCENE_SUMMARY_CREATE_IF_ABSENT_WITH_IDENTITY,
+            lambda rows: _parse_identities(
+                rows,
+                label=SceneNodeLabel.SCENE_SUMMARY,
+                expected_ids={scene_summary_id},
+            ),
+            summary=_local_datetime_properties(summary),
+        )
+        self._publish(identities)
+        return identities[0]
+
+    def republish_scene_summary(
+        self,
+        scene_summary_id: str,
+        end_user_id: str,
+    ) -> None:
+        scene_summary_id = _nonblank(scene_summary_id, "scene_summary_id")
+        end_user_id = _nonblank(end_user_id, "end_user_id")
+        rows = self._read(
+            SCENE_SUMMARY_IDENTITY,
+            scene_summary_id=scene_summary_id,
+            end_user_id=end_user_id,
+        )
+        identities = _parse_identities(
+            rows,
+            label=SceneNodeLabel.SCENE_SUMMARY,
+            expected_ids={scene_summary_id},
+        )
+        self._publish(identities)
+
+    def get_scene_summary_source_ids(
+        self,
+        scene_summary_id: str,
+        end_user_id: str,
+    ) -> list[str] | None:
+        rows = self._read(
+            SCENE_SUMMARY_SOURCE_IDS,
+            scene_summary_id=_nonblank(scene_summary_id, "scene_summary_id"),
+            end_user_id=_nonblank(end_user_id, "end_user_id"),
+        )
+        if not rows:
+            return None
+        return list(rows[0].get("source_message_ids") or [])

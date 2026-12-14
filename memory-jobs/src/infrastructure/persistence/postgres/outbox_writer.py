@@ -8,8 +8,9 @@ Mirrors ``api/app/core/memory/storage/outbox/repository.py::_enqueue_many``:
 * after the insert the rows are re-read and compared: an id that already exists
   with different business fields is a caller bug, not a safe replay.
 
-The table definition is the read-side ``OUTBOX_EVENTS`` already used by the
-projection worker, so producer and consumer cannot drift on column names.
+The writer uses the reference ``OutboxEvent`` ORM; it is the same table as the
+projection worker's ``OUTBOX_EVENTS`` (``OutboxEvent.__table__``), so producer
+and consumer cannot drift on column names.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from src.application.ports.outbox.outbox_write import (
     OutboxWriteError,
     OutboxWriter,
 )
-from src.infrastructure.outbox.model import OUTBOX_EVENTS
+from src.models import OutboxEvent
 
 #: Same chunk size as the API producer.
 INSERT_CHUNK_SIZE = 1000
@@ -59,7 +60,7 @@ class PostgresOutboxWriter(OutboxWriter):
         # without defaults and have to be supplied here.
         now = datetime.now(UTC).replace(tzinfo=None)
         session.execute(
-            pg_insert(OUTBOX_EVENTS)
+            pg_insert(OutboxEvent)
             .values(
                 [
                     {
@@ -73,16 +74,16 @@ class PostgresOutboxWriter(OutboxWriter):
                     for draft in chunk
                 ]
             )
-            .on_conflict_do_nothing(index_elements=[OUTBOX_EVENTS.c.id])
+            .on_conflict_do_nothing(index_elements=[OutboxEvent.id])
         )
         rows = (
             session.execute(
                 sa.select(
-                    OUTBOX_EVENTS.c.id,
-                    OUTBOX_EVENTS.c.label,
-                    OUTBOX_EVENTS.c.node_id,
-                    OUTBOX_EVENTS.c.operation,
-                ).where(OUTBOX_EVENTS.c.id.in_([draft.id for draft in chunk]))
+                    OutboxEvent.id,
+                    OutboxEvent.label,
+                    OutboxEvent.node_id,
+                    OutboxEvent.operation,
+                ).where(OutboxEvent.id.in_([draft.id for draft in chunk]))
             )
             .mappings()
             .all()

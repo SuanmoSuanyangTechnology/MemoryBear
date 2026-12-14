@@ -1,4 +1,4 @@
-"""Exact Elasticsearch reads for Coding Agent preference recall."""
+"""Exact Elasticsearch reads for preference recall."""
 
 from __future__ import annotations
 
@@ -45,6 +45,7 @@ def _search_header() -> dict[str, Any]:
 def _search_body(
     *,
     end_user_id: str,
+    domain: str,
     subject: str,
     situation_key: str,
 ) -> dict[str, Any]:
@@ -56,7 +57,7 @@ def _search_body(
             "bool": {
                 "filter": [
                     {"term": {"end_user_id": end_user_id}},
-                    {"term": {"domain": "coding"}},
+                    {"term": {"domain": domain}},
                     {"term": {"subject": subject}},
                     {"term": {"situation_key": situation_key}},
                     {"term": {"status": "active"}},
@@ -113,6 +114,7 @@ class PreferenceRecallStorage:
         self,
         *,
         end_user_id: str,
+        domain: str,
         targets: Sequence[PreferenceRecallTarget],
     ) -> list[PreferenceRecallCandidate]:
         if not targets:
@@ -129,6 +131,7 @@ class PreferenceRecallStorage:
                     _search_header(),
                     _search_body(
                         end_user_id=end_user_id,
+                        domain=domain,
                         subject=target.subject,
                         situation_key=target.situation_key,
                     ),
@@ -141,6 +144,7 @@ class PreferenceRecallStorage:
                         _search_header(),
                         _search_body(
                             end_user_id=end_user_id,
+                            domain=domain,
                             subject=target.subject,
                             situation_key="global",
                         ),
@@ -185,8 +189,10 @@ class PreferenceRecallStorage:
                 )
         return candidates
 
-    async def query_all(self, *, end_user_id: str) -> tuple[list[FullPreferenceCandidate], int]:
-        """Read the complete active Coding preference PIT snapshot from Elasticsearch."""
+    async def query_all(
+        self, *, end_user_id: str, domain: str
+    ) -> tuple[list[FullPreferenceCandidate], int]:
+        """Read the complete active preference PIT snapshot for one domain."""
         raw_client = self._client.client
         if raw_client is None:
             raise RuntimeError("Elasticsearch client is not connected")
@@ -208,7 +214,7 @@ class PreferenceRecallStorage:
                     "pit": {"id": pit_id, "keep_alive": PIT_KEEP_ALIVE},
                     "query": {"bool": {"filter": [
                         {"term": {"end_user_id": end_user_id}},
-                        {"term": {"domain": "coding"}},
+                        {"term": {"domain": domain}},
                         {"term": {"status": "active"}},
                     ]}},
                     "source_includes": ["id", "situation_key", "preference_text", "updated_at"],

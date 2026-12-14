@@ -8,12 +8,14 @@ can move between modules without touching callers.
 from __future__ import annotations
 
 from src.models.end_user_model import EndUser, EndUserMerge
+from src.models.memory_display_record_model import MemoryDisplayRecord
 from src.models.memory_generation_model import (
     EndUserInfo,
     MemoryConfigRow,
     ModelConfig,
     WorkspaceDefaultModelPreset,
 )
+from src.models.outbox_model import OutboxEvent
 from src.models.workspace_model import Workspace
 
 __all__ = [
@@ -21,11 +23,14 @@ __all__ = [
     "EndUserInfo",
     "EndUserMerge",
     "MemoryConfigRow",
+    "MemoryDisplayRecord",
     "ModelConfig",
+    "OutboxEvent",
     "Workspace",
     "WorkspaceDefaultModelPreset",
 ]
 
 from src.models.conversation_model import Conversation, ConversationDetail, Message
+from src.models.memory_message_model import MemoryMessage
 
-__all__ += ["Conversation", "ConversationDetail", "Message"]
+__all__ += ["Conversation", "ConversationDetail", "MemoryMessage", "Message"]

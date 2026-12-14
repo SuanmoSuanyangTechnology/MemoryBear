@@ -31,6 +31,7 @@ import RemarkBreaks from 'remark-breaks'
 import RemarkRescueImages from './remarkRescueImages'
 import RehypeKatex from 'rehype-katex'
 import RehypeRaw from 'rehype-raw'
+import 'katex/dist/katex.min.css'
 
 import Code from './Code'
 import VideoBlock from './VideoBlock'

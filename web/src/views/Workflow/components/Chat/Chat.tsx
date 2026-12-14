@@ -57,6 +57,7 @@ import {
   applyInterventionResolved,
   buildVersionMessages,
 } from './helpers'
+import { cookieUtils } from '@/utils/request';
 
 interface ChatProps {
   appId: string;
@@ -532,6 +533,12 @@ const Chat = forwardRef<ChatRef, ChatProps>(({
                 <ChatToolbar
                   ref={toolbarCallbackRef}
                   features={features as FeaturesConfigForm}
+                  uploadRequestConfig={{
+                    headers: {
+                      'Content-Type': 'multipart/form-data',
+                      Authorization: `Bearer ${ cookieUtils.get('authToken') || ''}`,
+                    },
+                  }}
                   onFilesChange={setFileList}
                   onVariablesChange={setVariables}
                 />

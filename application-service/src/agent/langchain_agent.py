@@ -34,6 +34,7 @@ from ..config import current_settings
 from ..memory.retrieval_trace.stage_events import is_memory_stage_capture_enabled
 from ..model_clients import RedBearChatModel
 from ..utils.datetime_utils import to_iso_z, utcnow
+from ..utils.model_parameter_defaults import DEFAULT_MAX_TOKENS
 from .prompt_blocks import build_execution_requirements
 
 if TYPE_CHECKING:
@@ -308,7 +309,7 @@ class LangChainAgent:
             model_name: str,
             provider: str = "openai",
             temperature: float = 0.7,
-            max_tokens: int = 2000,
+            max_tokens: int = DEFAULT_MAX_TOKENS,
             system_prompt: Optional[str] = None,
             tools: Optional[Sequence[BaseTool]] = None,
             streaming: bool = False,

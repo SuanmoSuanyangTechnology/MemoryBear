@@ -6,7 +6,7 @@ import re
 from .batching import optional_items, parallel
 from .config import WikiError
 from .model import tokens
-from .pipeline import model_sources, model_topics, validate_markdown
+from .pipeline import model_sources, model_topics, normalize_markdown_breaks, validate_markdown
 from .prompts import TEMPLATES, TEXT_COMMON
 
 SUMMARY_STAGE = "wiki_summary_markdown_v1"
@@ -53,7 +53,7 @@ def summarize_document(model, snapshot, topics, segments, catalog):
             raise ValueError("模型摘要正文为空")
 
     def generate(data):
-        return model.text(SUMMARY_STAGE, data, validate=validate)
+        return normalize_markdown_breaks(model.text(SUMMARY_STAGE, data, validate=validate))
 
     def build(values):
         return {**base, "sources": values}

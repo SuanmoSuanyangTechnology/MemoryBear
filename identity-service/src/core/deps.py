@@ -9,7 +9,10 @@ and are intentionally not ported.
 
 from __future__ import annotations
 
+import inspect
+import typing
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 from functools import wraps
 
@@ -157,6 +160,36 @@ def _check_workspace_access_sync(
     return workspace
 
 
+def _rebind_wrapper_annotations(wrapper: Callable, func: Callable) -> None:
+    """让 ``*from __future__ import annotations*`` 下的注解在包装器上可解析。
+
+    ``functools.wraps`` 只拷贝 ``__wrapped__`` 与 ``__globals__``，函数签名里的
+    注解仍是**字符串**。FastAPI 用 ``func.__globals__`` 求值这些 ForwardRef，而
+    包装器定义在本模块，于是它拿 ``deps`` 的全局变量去解析
+    ``WorkspaceUpdate`` 这类别的模块的类型，解析失败后退化成普通参数——把
+    request body 错当成 query，带 body 的端点直接 422「query.xxx: 字段缺失」。
+    这里把字符串注解按**原函数**的全局变量求值后写回，签名解析即可与未装饰时
+    完全一致。
+    """
+
+    try:
+        hints = typing.get_type_hints(func, globalns=func.__globals__, localns=None)
+        signature = inspect.signature(func)
+    except Exception:  # noqa: BLE001 - 解析不了就保持原状，不阻断启动
+        return
+
+    # 只改 __annotations__ 不够：inspect.signature 默认沿 __wrapped__ 取**原函数**
+    # 的签名，注解仍是字符串。必须给出已解析的 __signature__ 覆盖它。
+    params = [
+        param.replace(annotation=hints.get(name, param.annotation))
+        for name, param in signature.parameters.items()
+    ]
+    return_annotation = hints.get("return", signature.return_annotation)
+    wrapper.__signature__ = signature.replace(
+        parameters=params, return_annotation=return_annotation
+    )
+
+
 def workspace_access_guard(get_workspace_id_from_body: bool = False):
     """Decorator gate for endpoints taking ``workspace_id`` (or a body payload).
 
@@ -188,6 +221,7 @@ def workspace_access_guard(get_workspace_id_from_body: bool = False):
             _check_workspace_access_sync(db, user, workspace_id)
             return func(*args, **kwargs)
 
+        _rebind_wrapper_annotations(_wrapper, func)
         return _wrapper
 
     return _decorator
@@ -213,6 +247,7 @@ def cur_workspace_access_guard():
                     _check_workspace_access_sync(guard_db, user, workspace_id)
             return func(*args, **kwargs)
 
+        _rebind_wrapper_annotations(_wrapper, func)
         return _wrapper
 
     return _decorator

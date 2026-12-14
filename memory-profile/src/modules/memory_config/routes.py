@@ -56,6 +56,11 @@ from src.schemas.memory_config_requests import (
     SceneSplitDemoBody,
     SceneUpdateBody,
 )
+from src.schemas.retrieval_engine_config import (
+    RetrievalEngineData,
+    RetrievalEngineSettings,
+    RetrievalEngineUpdate,
+)
 from src.schemas.scene_community import (
     CommunityPreviewCaseItem,
     CommunityPreviewResult,
@@ -73,6 +78,37 @@ Context = Annotated[MemoryPrincipal, Depends(require_memory_context)]
 
 def _handler(request: Request) -> MemoryConfigHandler:
     return MemoryConfigHandler(request.app.state.runtime)
+
+
+_retrieval_engine_errors = {422: {"model": ApiResponse[dict]}, 503: {"model": ApiResponse[dict]}}
+
+
+@router.get(
+    "/read_config_retrieval_engine",
+    response_model=ApiResponse[RetrievalEngineData],
+    responses=_retrieval_engine_errors,
+)
+@external_api
+async def read_config_retrieval_engine(
+    request: Request,
+    context: Context,
+    config_id: Annotated[UUID, Query()],
+) -> ApiResponse[RetrievalEngineData] | JSONResponse:
+    return await _handler(request).read_retrieval_engine(context, config_id, request)
+
+
+@router.post(
+    "/update_config_retrieval_engine",
+    response_model=ApiResponse[RetrievalEngineSettings],
+    responses=_retrieval_engine_errors,
+)
+@external_api
+async def update_config_retrieval_engine(
+    request: Request,
+    context: Context,
+    body: RetrievalEngineUpdate,
+) -> ApiResponse[RetrievalEngineSettings] | JSONResponse:
+    return await _handler(request).update_retrieval_engine(context, body, request)
 
 
 # ── Reads ────────────────────────────────────────────────────────────────────

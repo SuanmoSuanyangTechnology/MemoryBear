@@ -80,8 +80,9 @@ from ..schemas.prompt_schema import PromptMessageRole, render_prompt_message
 from observability_core.trace import get_trace_id
 from ..usage_context import bind_usage
 from ..utils.datetime_utils import parse_timestamp_to_utc_naive
+from ..utils.model_parameter_defaults import DEFAULT_MAX_TOKENS
 from .annotation_service import AnnotationService
-from .chat_errors import error_frame, error_payload, legacy_end_error_frame
+from .chat_errors import error_frame, error_payload
 from .context_assembler import (
     ContextEvidence,
     append_external_context_rule,
@@ -1109,7 +1110,7 @@ class AppChatService:
             model_view=model_view,
             provider=api_key_obj.provider,
             temperature=model_parameters.get("temperature", 0.7),
-            max_tokens=model_parameters.get("max_tokens", 2000),
+            max_tokens=model_parameters.get("max_tokens", DEFAULT_MAX_TOKENS),
             system_prompt=system_prompt,
             tools=tools,
             executed_tool_names=executed_tool_names,
@@ -1674,7 +1675,7 @@ class AppChatService:
                 model_view=model_view,
                 provider=api_key_obj.provider,
                 temperature=model_parameters.get("temperature", 0.7),
-                max_tokens=model_parameters.get("max_tokens", 2000),
+                max_tokens=model_parameters.get("max_tokens", DEFAULT_MAX_TOKENS),
                 system_prompt=system_prompt,
                 tools=tools,
                 executed_tool_names=executed_tool_names,
@@ -2133,10 +2134,7 @@ class AppChatService:
                 ))
             except Exception:
                 pass  # persist failure must not block the error event
-            # Emit the structured frame; the legacy end/error string keeps the
-            # share page working for 2 release cycles.
             yield error_frame(payload)
-            yield legacy_end_error_frame(payload)
 
     @staticmethod
     def _format_sse_chunk(chunk: dict) -> str:

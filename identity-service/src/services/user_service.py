@@ -27,7 +27,7 @@ from src.invalidation_notify import notify_tenant_sync, notify_user_sync
 from src.models.user_model import User
 from src.models.workspace_model import Workspace
 from src.redis import get_thread_safe_sync_redis
-from src.repositories import management
+from src.repositories import management, workspace_repository
 from src.schemas.user_schema import UserCreate
 from src.services.email_service import send_email
 from src.services.session_service import SessionService
@@ -126,21 +126,48 @@ def create_superuser(db: Session, user: UserCreate, current_user: User) -> User:
                 },
             )
 
+        # 角色决定建什么号：租户管理员只建号，空间管理员/空间成员建号后写入成员关系
+        role = user.role or "tenant_admin"
+        workspace: Workspace | None = None
+        if role != "tenant_admin":
+            workspace = db.get(Workspace, user.workspace_id)
+            if workspace is None or workspace.tenant_id != current_user.tenant_id:
+                logger.warning(
+                    "空间不存在或不属于当前租户: workspace_id=%s, tenant_id=%s",
+                    user.workspace_id,
+                    current_user.tenant_id,
+                )
+                raise BusinessException(
+                    "空间不存在或不属于当前租户",
+                    code=BizCode.NOT_FOUND,
+                    context={"workspace_id": str(user.workspace_id)},
+                )
+
         new_user = management.create_user_row(
             db,
             username=user.username,
             email=user.email,
             hashed_password=get_password_hash(user.password),
             tenant_id=current_user.tenant_id,
-            is_superuser=True,
+            is_superuser=(role == "tenant_admin"),
         )
+        db.flush()
+        if workspace is not None:
+            workspace_repository.add_member_to_workspace(
+                db,
+                user_id=new_user.id,
+                workspace_id=workspace.id,
+                role=role,
+            )
 
         db.commit()
         db.refresh(new_user)
         logger.info(
-            "超级管理员创建成功: %s (ID: %s), 已加入租户: %s",
+            "用户创建成功: %s (ID: %s), 角色: %s, 空间: %s, 已加入租户: %s",
             new_user.username,
             new_user.id,
+            role,
+            workspace.id if workspace else "-",
             current_user.tenant_id,
         )
         return new_user
@@ -310,7 +337,9 @@ def get_user(db: Session, user_id: uuid.UUID, current_user: User) -> User:
     logger.info("获取用户信息: user_id=%s, 操作者: %s", user_id, current_user.username)
 
     try:
-        db_user = management.get_user_by_id(db, user_id)
+        # 详情读用不过滤 is_active 的查询：用户详情里承载「启用/禁用」按钮，
+        # 若按 is_active 过滤，账号一停用就查不到、也点不到启用（死锁）。
+        db_user = management.get_user_by_id_including_inactive(db, user_id)
         if not db_user:
             logger.warning("用户不存在: %s", user_id)
             raise BusinessException("用户不存在", code=BizCode.USER_NOT_FOUND)
@@ -338,6 +367,71 @@ def get_user(db: Session, user_id: uuid.UUID, current_user: User) -> User:
         raise BusinessException(
             f"获取用户信息失败: user_id={user_id} - {exc}", code=BizCode.DB_ERROR
         ) from exc
+
+
+def list_users_for_management(
+    db: Session,
+    current_user: User,
+    *,
+    keyword: str | None = None,
+    is_active: bool | None = None,
+    workspace_id: str | None = None,
+    page: int = 1,
+    pagesize: int = 20,
+) -> dict:
+    """租户用户列表（用户管理页）。
+
+    注意：与下方内部接口用的 ``list_tenant_users`` 是两个函数，不要重名——
+    同名会被后者覆盖，控制器传 keyword 时会直接 TypeError。
+
+    ``workspace_id`` 传 ``__unassigned__`` 表示「未分配空间」；返回每行附带
+    ``space_summary``，前端据此渲染「空间管理员 1 个 / 空间成员 2 个」。
+    """
+
+    if not current_user.is_superuser:
+        raise BusinessException(
+            "只有租户管理员才能查看用户列表", code=BizCode.FORBIDDEN
+        )
+
+    unassigned = workspace_id == "__unassigned__"
+    parsed_workspace: uuid.UUID | None = None
+    if workspace_id and not unassigned:
+        try:
+            parsed_workspace = uuid.UUID(workspace_id)
+        except (TypeError, ValueError):
+            raise BusinessException(
+                "workspace_id 不合法", code=BizCode.INVALID_PARAMETER
+            ) from None
+
+    rows, total = management.get_tenant_users_page(
+        db,
+        current_user.tenant_id,
+        page=page,
+        size=pagesize,
+        is_active=is_active,
+        keyword=keyword,
+        workspace_id=parsed_workspace,
+        unassigned_only=unassigned,
+    )
+    memberships = workspace_repository.get_memberships_for_users(
+        db, [user.id for user in rows]
+    )
+
+    items = []
+    for user in rows:
+        items.append(
+            {
+                "id": str(user.id),
+                "username": user.username,
+                "email": user.email,
+                "is_active": user.is_active,
+                "is_superuser": user.is_superuser,
+                "last_login_at": user.last_login_at,
+                "created_at": user.created_at,
+                "space_summary": memberships.get(user.id, []),
+            }
+        )
+    return {"items": items, "page": {"page": page, "pagesize": pagesize, "total": total}}
 
 
 def get_tenant_superusers(

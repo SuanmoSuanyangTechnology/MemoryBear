@@ -255,6 +255,7 @@ except ImportError:
     _HAS_AI_PERSONALITY = False
 
 # Celery Beat schedule for periodic tasks
+_jobs_owned_schedules: set[str] = set()
 memory_increment_schedule = crontab(hour=settings.MEMORY_INCREMENT_HOUR, minute=settings.MEMORY_INCREMENT_MINUTE)
 memory_cache_regeneration_schedule = crontab(
     hour=settings.MEMORY_CACHE_REGENERATION_HOUR,
@@ -264,6 +265,8 @@ workspace_statistics_scan_schedule = crontab(
     hour=settings.WORKSPACE_STATISTICS_SCAN_HOUR,
     minute=settings.WORKSPACE_STATISTICS_SCAN_MINUTE,
 )
+if settings.JOBS_USER_TAG_SCAN_ENABLED:
+    _jobs_owned_schedules.add("refresh-user-tags")
 user_tag_refresh_schedule = crontab(
     hour=settings.USER_TAG_REFRESH_HOUR,
     minute=settings.USER_TAG_REFRESH_MINUTE,
@@ -273,6 +276,8 @@ forgetting_cycle_schedule = crontab(
     hour=settings.FORGETTING_CYCLE_HOUR,
     minute=settings.FORGETTING_CYCLE_MINUTE,
 )
+if settings.JOBS_IMPLICIT_EMOTIONS_SCAN_ENABLED:
+    _jobs_owned_schedules.add("scan-implicit-emotions-storage")
 implicit_emotions_update_schedule = crontab(
     hour=settings.IMPLICIT_EMOTIONS_UPDATE_HOUR,
     minute=settings.IMPLICIT_EMOTIONS_UPDATE_MINUTE,
@@ -298,11 +303,7 @@ beat_schedule_config = {
     #     "schedule": crontab(hour=settings.OUTBOX_CLEANUP_HOUR, minute=0),
     #     "options": {"queue": "memory_projection"},
     # },
-    "scan-scene-summary-idle": {
-        "task": "app.tasks.scan_scene_summary_idle",
-        "schedule": 300.0,
-        "options": {"queue": "periodic_tasks", "expires": 55},
-    },
+    # Scene summary idle scanning is scheduled by memory-jobs Beat.
     # SceneCommunity pending scanning is scheduled by memory-jobs Beat.
     # "run-workspace-reflection": {
     #     "task": "app.tasks.workspace_reflection_task",
@@ -415,6 +416,10 @@ beat_schedule_config = {
         "options": {"queue": "periodic_tasks", "expires": 270},
     },
 }
+
+
+for _entry in _jobs_owned_schedules:
+    beat_schedule_config.pop(_entry)
 
 
 def _apply_workflow_scan_gate(schedule: dict, enabled: bool) -> dict:

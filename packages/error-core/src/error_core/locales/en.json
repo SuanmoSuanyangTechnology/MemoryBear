@@ -110,6 +110,7 @@
     "API_KEY_MISSING": "Model API key is missing",
     "PROVIDER_NOT_SUPPORTED": "Unsupported model provider",
     "LLM_ERROR": "Model call failed, please try again later",
+    "LLM_EMPTY_RESPONSE": "The model returned no content. The input may be too long or the max token limit too small; shorten the input or raise the max token limit and try again",
     "EMBEDDING_ERROR": "Embedding failed, please try again later",
     "UPSTREAM_UNKNOWN": "The model service returned an unknown error, please try again later",
     "FILE_READ_ERROR": "Failed to read the file",

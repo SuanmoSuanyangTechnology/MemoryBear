@@ -74,6 +74,7 @@ from .auth_strategy import AuthStrategy, load_strategy
 from .config import settings
 from .forward import TargetResolver
 from .knowledge_routes import public_knowledge_source
+from .metrics import gateway_auth_rejections_total
 
 logger = logging.getLogger(__name__)
 
@@ -292,10 +293,17 @@ class GatewayMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         result = await strategy.authenticate(request, deps)
         if result.status_code is not None:
-            # Rejection: 401 semantics / 429 rate limit; rate-limit headers ride
-            # the rejection response (api-key semantics preserved). The trace id
-            # is echoed/generated here because these rejections never reach a
-            # downstream service that would add it.
+            # Rejection: 401 invalid credentials / 429 rate limit / 503 backend
+            # unavailable; reject-site reason logging is mandatory — without it
+            # a timeout, a cache miss and an evicted snapshot are indistinguishable
+            # in production. Rate-limit headers ride the rejection response.
+            code = (result.body or {}).get("code")
+            gateway_auth_rejections_total.labels(str(result.status_code), str(code)).inc()
+            logger.warning(
+                "auth rejected: %s %s -> %s (code=%s, detail=%s)",
+                request.method, request.url.path, result.status_code, code, result.detail)
+            # The trace id is echoed/generated here because these rejections
+            # never reach a downstream service that would add it.
             rejection_headers = dict(result.headers or {})
             rejection_headers["X-Trace-Id"] = _resolve_trace_id(request)
             return JSONResponse(

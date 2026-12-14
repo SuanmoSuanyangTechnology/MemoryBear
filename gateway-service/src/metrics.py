@@ -21,3 +21,17 @@ gateway_unmatched_routes_total = Counter(
     "Requests whose path matched no gateway route entry",
     ("path_prefix",),
 )
+gateway_auth_rejections_total = Counter(
+    "gateway_auth_rejections_total",
+    "Credential rejections by HTTP status and business code",
+    ["status", "code"])
+gateway_auth_unavailable_total = Counter(
+    "gateway_auth_unavailable_total",
+    "Auth rejections caused by backend unavailability (503)",
+    ["strategy", "operation"])
+gateway_blacklist_check_failed_total = Counter(
+    "gateway_blacklist_check_failed_total",
+    "Blacklist checks bypassed while Redis was unavailable (fail-open)")
+gateway_limiter_fail_open_total = Counter(
+    "gateway_limiter_fail_open_total",
+    "API-key quota checks bypassed by RATE_LIMIT_FAIL_MODE=open")

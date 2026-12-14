@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -20,6 +21,7 @@ from .prompts import COMMON, TEMPLATES
 
 logger = logging.getLogger(__name__)
 _MAX_REPAIR_ERROR_CHARS = 1500
+_JSON_CODE_FENCE = re.compile(r"```(?:json)?[ \t]*\r?\n(.*?)```", re.IGNORECASE | re.DOTALL)
 
 
 def tokens(value) -> int:
@@ -62,7 +64,7 @@ class WikiModel:
         )
         self.model_id = str(ref.config_id)
 
-    def _invoke(self, stage, messages, attempt, continuation=0):
+    def _invoke(self, stage, messages, attempt, continuation=0, *, json_output: bool = False):
         from ...tasks.observability import current_parent_task_id
 
         input_size = sum(tokens(m["content"]) for m in messages)
@@ -75,10 +77,11 @@ class WikiModel:
         if self.before_request is not None:
             self.before_request(stage)
         started = time.monotonic()
+        params = {"json_output": True} if json_output else {}
         try:
             response = AIMessageChunk(content="")
             with self.request_slots or nullcontext():
-                for chunk in self.model.stream(messages):
+                for chunk in self.model.stream(messages, **params):
                     if self.check_deadline is not None:
                         self.check_deadline()
                     response += chunk
@@ -121,7 +124,8 @@ class WikiModel:
 
     def _complete(self, stage, system, payload, attempt):
         messages = [{"role": "system", "content": system}, {"role": "user", "content": payload}]
-        content, finish = self._invoke(stage, messages, attempt)
+        # 只约束完整对象，续写需要直接输出被截断的 JSON 尾部。
+        content, finish = self._invoke(stage, messages, attempt, json_output=True)
         result = content
         limit = (getattr(self.settings, "kb_wiki_continuations", 3)
                  if stage in {"wiki_page_original_v2", "wiki_page_reduce_v1"} else 0)
@@ -235,7 +239,9 @@ class WikiModel:
                 })
             content = self._complete(stage, system, payload, attempt)
             try:
-                result = schema.model_validate(json.loads(content))
+                fenced = _JSON_CODE_FENCE.fullmatch(content.strip())
+                json_text = fenced.group(1) if fenced else content
+                result = schema.model_validate(json.loads(json_text))
                 value = result.model_dump()
                 if validate:
                     validate(value)

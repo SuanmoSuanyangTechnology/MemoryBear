@@ -18,7 +18,11 @@ from src.application.ports.gds_topology import (
     GdsGraphProvider,
     MemoryValueEventWriter,
 )
-from src.application.ports.outbox.outbox_write import OutboxEventDraft, OutboxWriteError
+from src.application.ports.outbox.outbox_write import (
+    OutboxEnqueueError,
+    OutboxEventDraft,
+    OutboxWriteError,
+)
 from src.application.ports.shared.coordination import UserCoordinationProvider
 from src.application.ports.shared.publishing import UnitPublisher
 
@@ -51,17 +55,6 @@ class GdsTopologyScanReport:
 @dataclass(frozen=True, slots=True)
 class GdsTopologyResult:
     values: dict[str, Any]
-
-
-class OutboxEnqueueError(RuntimeError):
-    """The graph committed but the independent outbox transaction failed."""
-
-    primary_committed = True
-
-    def __init__(self, event_ids: list[UUID], reason: str) -> None:
-        self.event_ids = tuple(event_ids)
-        self.reason = reason
-        super().__init__(f"Primary committed; Outbox enqueue failed ({reason})")
 
 
 class ScanGdsTopologyUseCase:

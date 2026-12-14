@@ -218,6 +218,7 @@ export const userMemory = {
       core_entities: '核心实体',
       communityDetailEmptyDesc: '点击左侧图表中的社区查看详情',
       communityLoadingTip: '社区图谱生成中',
+      relationshipLoadingTip: '关系网络加载中',
       assistant: 'AI 助手',
       totalRagMemory: '记忆总数',
       reflectMemory: '反思日志',
@@ -343,6 +344,7 @@ export const userMemory = {
       activityFilterWrite: '写入',
 
       EXTRACTION: "记忆萃取引擎",
+      RETRIEVAL: "记忆检索引擎",
       CROSS_MODAL: "跨模态记忆关联联想引擎",
       EMOTION: "情感引擎",
       FORGETTING: "遗忘引擎",
