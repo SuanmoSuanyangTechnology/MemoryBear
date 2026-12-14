@@ -337,7 +337,7 @@ const ResourcePackage: FC = () => {
                     <div className="rb:text-[12px] rb:text-gray-600">
                       {t('package.addQuota')}
                       {selectedResourcePack?.billing_units.map(key => {
-                        return `${Number(activeSpecTier.quota_grants?.[key] ?? 0) * quantity * durationMultiplier} ${t(`package.${getUnit(key)}`)}`;
+                        return `${Number(activeSpecTier.quota_grants?.[key] ?? 0) * quantity} ${t(`package.${getUnit(key)}`)}`;
                       }).join(' + ')}
                     </div>
                     <div className="rb:text-[20px] rb:font-bold">¥{(Number(activeSpecTier.unit_price ?? 0) * quantity * durationMultiplier).toFixed(2)}</div>

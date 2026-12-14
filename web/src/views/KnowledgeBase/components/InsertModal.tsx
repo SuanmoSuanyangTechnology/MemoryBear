@@ -1,5 +1,5 @@
 import { forwardRef, useImperativeHandle, useState } from 'react';
-import { message, Tabs, type TabsProps, Flex } from 'antd';
+import { Tabs, type TabsProps, Flex, App } from 'antd';
 import { useTranslation } from 'react-i18next';
 import RbModal from '@/components/RbModal';
 import RbMarkdown from '@/components/Markdown';
@@ -26,6 +26,7 @@ interface InsertModalProps {
 
 const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, onSuccess, isParentChildMode, parserMode = 0 }, ref) => {
   const { t } = useTranslation();
+  const { message } = App.useApp()
   const [visible, setVisible] = useState(false);
   const [loading, setLoading] = useState(false);
   const [documentId, setDocumentId] = useState<string>('');
@@ -158,19 +159,10 @@ const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, on
           message.success(successMsg);
           handleClose();
           onSuccess?.();
-        } else {
-          const errorMsg = isEditMode
-            ? (t('knowledgeBase.updateFailed'))
-            : (t('knowledgeBase.insertFailed'));
-          message.error(errorMsg);
         }
       }
     } catch (error) {
       console.error('Operation failed:', error);
-      const errorMsg = isEditMode
-        ? (t('knowledgeBase.updateFailed'))
-        : (t('knowledgeBase.insertFailed'));
-      message.error(errorMsg);
     } finally {
       setLoading(false);
     }
