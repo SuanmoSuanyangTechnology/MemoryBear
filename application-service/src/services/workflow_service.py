@@ -11,9 +11,10 @@ from typing import TYPE_CHECKING, Any, Annotated, AsyncGenerator, Optional
 
 import yaml
 from fastapi import Depends
-from sqlalchemy import delete, desc, insert, select, update
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import cast, delete, desc, insert, select, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session, selectinload
 
 from ..utils.datetime_utils import (
     as_utc_aware,
@@ -6731,37 +6732,41 @@ class WorkflowService:
                 normalized.pop()
             return normalized
 
+        # Only the newest terminal execution's id/status is needed up front.
+        # Loading full rows would pull the large input_data/output_data
+        # payloads (tens of MB per row for long conversations) into memory.
+        conv_expr = WorkflowExecution.output_data["variables"]["conv"]
+        terminal_filter = (
+            WorkflowExecution.conversation_id == conversation_id,
+            WorkflowExecution.status.in_(["completed", "cancelled"]),
+        )
         async with get_async_db_context() as db:
-            result = await db.execute(
-                select(WorkflowExecution)
-                .where(
-                    WorkflowExecution.conversation_id == conversation_id,
-                    WorkflowExecution.status.in_(["completed", "cancelled"]),
+            latest_terminal = (
+                await db.execute(
+                    select(WorkflowExecution.execution_id, WorkflowExecution.status)
+                    .where(*terminal_filter)
+                    .order_by(desc(WorkflowExecution.started_at))
+                    .limit(1)
                 )
-                .order_by(desc(WorkflowExecution.started_at))
-                .limit(10)
-            )
-            executions = list(result.scalars().all())
-            latest_terminal = executions[0] if executions else None
-            if (
-                latest_terminal is not None
-                and latest_terminal.status == "completed"
-                and isinstance(latest_terminal.output_data, dict)
-            ):
-                execution_messages = normalize_completed_messages(
-                    latest_terminal.output_data.get("messages", [])
-                )
-                if execution_messages:
-                    snapshot_execution_id = str(latest_terminal.execution_id)
+            ).first()
+            if latest_terminal is not None and latest_terminal[1] == "completed":
+                snapshot_execution_id = str(latest_terminal[0])
 
-            for latest_execution in executions:
-                if not isinstance(latest_execution.output_data, dict):
-                    continue
-                variables = latest_execution.output_data.get("variables", {}) or {}
-                candidate_vars = variables.get("conv", {}) if isinstance(variables, dict) else {}
-                if isinstance(candidate_vars, dict) and candidate_vars:
-                    conv_vars = candidate_vars
-                    break
+            # Conversation variables live in output_data.variables.conv. The
+            # path is projected server-side and empty payloads are skipped, so
+            # the nearest carrying execution is found without guessing a
+            # lookback depth or materialising the large JSON columns.
+            conv_value = (
+                await db.execute(
+                    select(conv_expr)
+                    .where(*terminal_filter)
+                    .where(conv_expr != cast({}, JSONB))
+                    .order_by(desc(WorkflowExecution.started_at))
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if isinstance(conv_value, dict):
+                conv_vars = conv_value
 
             result = await db.execute(
                 select(MessageModel)
@@ -6785,12 +6790,20 @@ class WorkflowService:
                     persisted_execution_id = str(execution_id) if execution_id else None
 
             # workflow_end may fire before BatchPersistQueue commits the messages.
-            # When the latest completed execution has not yet shown up in
-            # assistant.meta_data.execution_id, use its snapshot as the full
-            # history of the current branch; cancelled snapshots do not
-            # participate in the fallback, to avoid treating an intermediate
-            # assistant message as a completed reply.
-            if execution_messages and snapshot_execution_id != persisted_execution_id:
+            # The snapshot is only loaded when the newest completed execution is
+            # not yet visible in assistant.meta_data.execution_id; cancelled
+            # snapshots do not participate in the fallback, to avoid treating an
+            # intermediate assistant message as a completed reply.
+            if snapshot_execution_id and snapshot_execution_id != persisted_execution_id:
+                snapshot_value = (
+                    await db.execute(
+                        select(WorkflowExecution.output_data["messages"]).where(
+                            WorkflowExecution.execution_id == snapshot_execution_id,
+                        )
+                    )
+                ).scalar_one_or_none()
+                execution_messages = normalize_completed_messages(snapshot_value or [])
+            if execution_messages:
                 conv_messages = execution_messages
             else:
                 conv_messages = persisted_messages

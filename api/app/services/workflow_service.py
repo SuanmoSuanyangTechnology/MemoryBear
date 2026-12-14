@@ -11,9 +11,10 @@ from typing import Any, Annotated, Optional
 
 import yaml
 from fastapi import Depends
-from sqlalchemy import desc, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import cast, desc, select, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from app.core.utils.datetime_utils import (
     as_utc_aware,
@@ -6385,37 +6386,38 @@ class WorkflowService:
                 normalized.pop()
             return normalized
 
+        # 只取最新终态执行的 id/status；整行加载会把长会话数十 MB 的
+        # input_data/output_data 一起拉进内存。
+        conv_expr = WorkflowExecution.output_data["variables"]["conv"]
+        terminal_filter = (
+            WorkflowExecution.conversation_id == conversation_id,
+            WorkflowExecution.status.in_(["completed", "cancelled"]),
+        )
         async with get_async_db_context() as db:
-            result = await db.execute(
-                select(WorkflowExecution)
-                .where(
-                    WorkflowExecution.conversation_id == conversation_id,
-                    WorkflowExecution.status.in_(["completed", "cancelled"]),
+            latest_terminal = (
+                await db.execute(
+                    select(WorkflowExecution.execution_id, WorkflowExecution.status)
+                    .where(*terminal_filter)
+                    .order_by(desc(WorkflowExecution.started_at))
+                    .limit(1)
                 )
-                .order_by(desc(WorkflowExecution.started_at))
-                .limit(10)
-            )
-            executions = list(result.scalars().all())
-            latest_terminal = executions[0] if executions else None
-            if (
-                latest_terminal is not None
-                and latest_terminal.status == "completed"
-                and isinstance(latest_terminal.output_data, dict)
-            ):
-                execution_messages = normalize_completed_messages(
-                    latest_terminal.output_data.get("messages", [])
-                )
-                if execution_messages:
-                    snapshot_execution_id = str(latest_terminal.execution_id)
+            ).first()
+            if latest_terminal is not None and latest_terminal[1] == "completed":
+                snapshot_execution_id = str(latest_terminal[0])
 
-            for latest_execution in executions:
-                if not isinstance(latest_execution.output_data, dict):
-                    continue
-                variables = latest_execution.output_data.get("variables", {}) or {}
-                candidate_vars = variables.get("conv", {}) if isinstance(variables, dict) else {}
-                if isinstance(candidate_vars, dict) and candidate_vars:
-                    conv_vars = candidate_vars
-                    break
+            # 会话变量存放在 output_data.variables.conv：服务端投影该路径并
+            # 跳过空载荷，无需猜测回看深度，也不会物化大 JSON 列。
+            conv_value = (
+                await db.execute(
+                    select(conv_expr)
+                    .where(*terminal_filter)
+                    .where(conv_expr != cast({}, JSONB))
+                    .order_by(desc(WorkflowExecution.started_at))
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if isinstance(conv_value, dict):
+                conv_vars = conv_value
 
             result = await db.execute(
                 select(MessageModel)
@@ -6438,10 +6440,19 @@ class WorkflowService:
                     execution_id = latest.meta_data.get("execution_id")
                     persisted_execution_id = str(execution_id) if execution_id else None
 
-            # workflow_end 可能早于 BatchPersistQueue 提交消息。最新 completed 执行尚未
-            # 出现在 assistant.meta_data.execution_id 时，以其快照作为当前分支的完整历史；
+            # workflow_end 可能早于 BatchPersistQueue 提交消息。仅当最新 completed 执行
+            # 尚未出现在 assistant.meta_data.execution_id 时才加载其消息快照；
             # cancelled 快照不参与回退，避免把中间 assistant 当成完成回复。
-            if execution_messages and snapshot_execution_id != persisted_execution_id:
+            if snapshot_execution_id and snapshot_execution_id != persisted_execution_id:
+                snapshot_value = (
+                    await db.execute(
+                        select(WorkflowExecution.output_data["messages"]).where(
+                            WorkflowExecution.execution_id == snapshot_execution_id,
+                        )
+                    )
+                ).scalar_one_or_none()
+                execution_messages = normalize_completed_messages(snapshot_value or [])
+            if execution_messages:
                 conv_messages = execution_messages
             else:
                 conv_messages = persisted_messages
