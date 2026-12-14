@@ -195,6 +195,7 @@ dependencies = [
     { name = "volcengine-python-sdk", extra = ["ark"] },
     { name = "websockets" },
     { name = "xlrd" },
+    { name = "xxhash" },
 ]
 
 [package.dev-dependencies]
@@ -261,6 +262,7 @@ requires-dist = [
     { name = "volcengine-python-sdk", extras = ["ark"], specifier = ">=5.0.19,<6" },
     { name = "websockets", specifier = "==15.0.1" },
     { name = "xlrd", specifier = ">=2.0.2,<3" },
+    { name = "xxhash", specifier = ">=4.0.1,<5" },
 ]
 
 [package.metadata.requires-dev]

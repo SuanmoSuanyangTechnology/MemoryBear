@@ -61,6 +61,7 @@ dependencies = [
     "volcengine-python-sdk[ark]>=5.0.19,<6",
     "websockets==15.0.1",
     "xlrd>=2.0.2,<3",
+    "xxhash>=4.0.1,<5",
 ]
 
 [dependency-groups]
