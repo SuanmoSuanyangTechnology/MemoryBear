@@ -86,10 +86,11 @@ def get_annotation_hit_logs(
     return success(data=PageData(page=meta, items=data))
 
 
-@router.get("", summary="获取标注列表")
+@router.get("/probe-renamed", summary="获取标注列表")
 @cur_workspace_access_guard()
 def list_annotations(
         app_id: uuid.UUID,
+        probe_required: str,
         search: Optional[str] = None,
         page: int = 1,
         pagesize: int = 20,
