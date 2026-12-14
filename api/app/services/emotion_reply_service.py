@@ -37,12 +37,13 @@ async def resolve_emotion_reply(message: str) -> EmotionReplyData:
     if result is None:
         return _log_result(EmotionReplyData(), "emotion_unavailable")
 
-    data = EmotionReplyData(emotion_code=result.emotion, score=result.emotion_score)
+    data = EmotionReplyData(emotion_code=result.emotion, score=result.score)
     try:
         snapshot = await provider.get_default_policy_snapshot()
     except DefaultPolicyLoadError as exc:
         return _log_result(data, exc.fault_type)
 
+    # 默认策略按叶子编码建键（与 ontology_emotion_strategy 一致）；一级只用于展示分组。
     policy = snapshot.policies.get(result.emotion)
     if policy is None:
         return _log_result(data)

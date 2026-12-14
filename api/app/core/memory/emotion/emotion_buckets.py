@@ -17,10 +17,14 @@ import re
 from types import MappingProxyType
 from typing import Literal, Mapping, Optional
 
-EMOTION_CODES: tuple[str, ...] = (
-    "neutral", "joy", "relief", "anxiety", "sadness",
-    "anger", "frustration", "loneliness", "confusion", "hope",
+from redbear_model.emotion.contracts import (
+    LEAF_TO_PRIMARY,
+    LEGACY_EMOTION_ALIASES,
+    V1_EMOTION_CODES,
+    normalize_emotion_leaf,
 )
+
+EMOTION_CODES = V1_EMOTION_CODES
 
 EMOTION_NAMES_ZH: Mapping[str, str] = MappingProxyType({
     "neutral": "中性",
@@ -53,10 +57,7 @@ NEGATIVE_EMOTIONS: frozenset[str] = frozenset({"anxiety", "sadness", "anger", "f
 NEUTRAL_EMOTIONS: frozenset[str] = frozenset({"neutral", "confusion"})
 
 # 旧 6 类中不在 10 类内的值（joy/sadness/anger/neutral 本就在 10 类内），只在读取时映射，不回写存量数据
-LEGACY_EMOTION_MAP: Mapping[str, str] = MappingProxyType({
-    "fear": "anxiety",
-    "surprise": "neutral",
-})
+LEGACY_EMOTION_MAP = LEGACY_EMOTION_ALIASES
 
 _CODE_SET: frozenset[str] = frozenset(EMOTION_CODES)
 
@@ -163,6 +164,26 @@ EMOTION_LEXICON: Mapping[str, Mapping[str, tuple[str, ...]]] = MappingProxyType(
         "zh": ("期待", "希望", "盼望", "憧憬", "但愿", "期盼", "向往", "愿望"),
         "en": ("hope", "hopeful", "looking forward", "look forward", "wish", "can't wait"),
     }),
+    "approval": MappingProxyType({"zh": ('说得对', '认可', '有道理'), "en": ('correct', 'makes sense', 'well done')}),
+    "gratitude": MappingProxyType({"zh": ('谢谢', '感谢', '多亏'), "en": ('thanks', 'thank you', 'grateful')}),
+    "realization": MappingProxyType({"zh": ('恍然大悟', '原来如此', '终于明白'), "en": ('now I understand', 'now I get it')}),
+    "affection": MappingProxyType({"zh": ('喜欢', '很亲切', '想念'), "en": ('fond of', 'love', 'adore')}),
+    "dependency": MappingProxyType({"zh": ('离不开', '只想依赖', '不能没有'), "en": ('cannot live without', 'need you')}),
+    "pride": MappingProxyType({"zh": ('自豪', '骄傲', '我做到了'), "en": ('proud', 'pride', 'I did it')}),
+    "touched": MappingProxyType({"zh": ('感动', '动容', '眼眶红了'), "en": ('moved', 'touched', 'heartwarming')}),
+    "playfulness": MappingProxyType({"zh": ('开个玩笑', '逗你', '哈哈'), "en": ('just kidding', 'teasing', 'joking')}),
+    "caring": MappingProxyType({"zh": ('保重', '照顾好', '多休息'), "en": ('take care', 'rest well', 'hope you are okay')}),
+    "impatience": MappingProxyType({"zh": ('快点', '等不及', '等太久'), "en": ('hurry up', 'impatient', 'taking too long')}),
+    "disappointment": MappingProxyType({"zh": ('失望', '泄气', '落空'), "en": ('disappointed', 'let down')}),
+    "guardedness": MappingProxyType({"zh": ('不放心', '不信任', '隐私'), "en": ('distrust', 'guarded', 'privacy')}),
+    "disapproval": MappingProxyType({"zh": ('不认可', '不同意', '不合理'), "en": ('disagree', 'disapprove', 'unacceptable')}),
+    "disgust": MappingProxyType({"zh": ('恶心', '厌恶', '嫌恶'), "en": ('disgusted', 'repulsive', 'disgusting')}),
+    "guilt": MappingProxyType({"zh": ('愧疚', '内疚', '自责'), "en": ('guilty', 'guilt', 'remorse')}),
+    "embarrassment": MappingProxyType({"zh": ('尴尬', '难堪', '丢脸'), "en": ('embarrassed', 'awkward', 'humiliated')}),
+    "skepticism": MappingProxyType({"zh": ('存疑', '不太可信', '怀疑'), "en": ('skeptical', 'dubious', 'questionable')}),
+    "curiosity": MappingProxyType({"zh": ('好奇', '想深入了解', '有点兴趣'), "en": ('curious', 'intrigued', 'fascinated')}),
+    "gaming": MappingProxyType({"zh": ('来一局', '猜谜', '轮到你'), "en": ('play a game', 'your turn', 'riddle')}),
+    "boredom": MappingProxyType({"zh": ('无聊', '打发时间', '没劲'), "en": ('bored', 'boring', 'kill time')}),
 })
 
 
@@ -188,7 +209,7 @@ def match_emotion_keywords(text: Optional[str], emotion_type: Optional[str], lim
 
     Args:
         text: 原文。
-        emotion_type: 情绪类别（10 类或旧值）。
+        emotion_type: 叶子编码或旧别名。
         limit: 最多返回的关键词数量。
 
     Returns:
@@ -198,7 +219,7 @@ def match_emotion_keywords(text: Optional[str], emotion_type: Optional[str], lim
         return []
     if not isinstance(text, str) or not text:
         return []
-    code = normalize_emotion_type(emotion_type)
+    code = normalize_emotion_leaf(emotion_type)
     if code is None:
         return []
 
@@ -261,8 +282,10 @@ def _check_consistency() -> None:
     codes = set(EMOTION_CODES)
     if len(codes) != len(EMOTION_CODES):
         raise RuntimeError("emotion_buckets inconsistent: duplicate EMOTION_CODES")
-    if not (codes == set(EMOTION_NAMES_ZH) == set(EMOTION_NAMES_EN) == set(EMOTION_LEXICON)):
-        raise RuntimeError("emotion_buckets inconsistent: names/lexicon keys != EMOTION_CODES")
+    if not (codes == set(EMOTION_NAMES_ZH) == set(EMOTION_NAMES_EN)):
+        raise RuntimeError("emotion_buckets inconsistent: names keys != EMOTION_CODES")
+    if set(EMOTION_LEXICON) != set(LEAF_TO_PRIMARY):
+        raise RuntimeError("emotion_buckets inconsistent: lexicon must cover all emotion leaves")
     if (POSITIVE_EMOTIONS & NEGATIVE_EMOTIONS) or (POSITIVE_EMOTIONS & NEUTRAL_EMOTIONS) \
             or (NEGATIVE_EMOTIONS & NEUTRAL_EMOTIONS) \
             or (POSITIVE_EMOTIONS | NEGATIVE_EMOTIONS | NEUTRAL_EMOTIONS) != codes:

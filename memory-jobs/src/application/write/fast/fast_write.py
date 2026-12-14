@@ -38,6 +38,12 @@ EMBED_TIMEOUT_SECONDS = 15.0
 EMOTION_TIMEOUT_SECONDS = 3.0
 SCENE_TIMEOUT_SECONDS = 5.0
 
+#: The classifier enforces the shared emotion budget (GPUStack plus fallback)
+#: itself. This guard only reclaims a branch thread that outlived it - a
+#: blocking fallback call cannot be cancelled - so it must never fire first and
+#: truncate a result the classifier was about to return.
+EMOTION_TIMEOUT_GRACE_SECONDS = 0.5
+
 #: Punctuation-only content carries no memory and is dropped before embedding.
 _PUNCT_PATTERN = re.compile(
     r"^[\s.,!?;:'\"()\[\]{}。，！？；：''""（）【】《》…—-]+$"
@@ -89,6 +95,7 @@ def detect_language(text: str, fallback: str) -> str:
 def should_backfill_on_fast_side(
     previous_write_mode: str | None,
     previous_emotion: object,
+    previous_emotion_score: object,
     emotion: object,
     emotion_score: object,
 ) -> bool:
@@ -97,13 +104,14 @@ def should_backfill_on_fast_side(
     A fast write that arrives after the normal pipeline already wrote the
     Dialogue must not rewrite the content, but it may fill the Statement
     emotions the normal write could not compute — only when the node was
-    ``normal`` before this write, carried no emotion then, and this write
-    produced a real BERT result.
+    ``normal`` before this write, carried no emotion then (the API treats a
+    missing code *or* a missing score as "none"), and this write produced a
+    real classification result.
     """
 
     return (
         previous_write_mode == NORMAL_WRITE_MODE
-        and previous_emotion is None
+        and (previous_emotion is None or previous_emotion_score is None)
         and emotion is not None
         and emotion_score is not None
     )
@@ -169,7 +177,7 @@ class FastWriteMemoryUseCase:
         embed: Callable[[str], list[float] | None],
         write: Callable[[dict[str, Any]], Any],
         classify_emotion: Callable[[str, str], Any] | None = None,
-        backfill_emotions: Callable[[str, str, str, Any, Any], int] | None = None,
+        backfill_emotions: Callable[..., int] | None = None,
         project_activity: Callable[[str, str, str], bool] | None = None,
         embed_timeout_seconds: float = EMBED_TIMEOUT_SECONDS,
         emotion_timeout_seconds: float = EMOTION_TIMEOUT_SECONDS,
@@ -361,13 +369,44 @@ class FastWriteMemoryUseCase:
         state = previous if isinstance(previous, Mapping) else None
         prev_mode = state.get("write_mode") if state else None
         prev_emotion = state.get("emotion") if state else None
+        prev_score = state.get("emotion_score") if state else None
+        if prev_mode != NORMAL_WRITE_MODE:
+            return 0
+        if prev_emotion is not None and prev_score is not None:
+            # API parity: a redelivery reuses the decision already committed on
+            # the Dialogue and only resumes the projections Neo4j marked; it
+            # never rewrites a Statement emotion.
+            return self._run_backfill(
+                request,
+                dialogue,
+                prev_emotion,
+                prev_score,
+                project_only=True,
+            )
         if not should_backfill_on_fast_side(
-            prev_mode, prev_emotion, emotion, emotion_score
+            prev_mode, prev_emotion, prev_score, emotion, emotion_score
         ):
             return 0
+        return self._run_backfill(
+            request, dialogue, emotion, emotion_score, project_only=False
+        )
+
+    def _run_backfill(
+        self,
+        request: FastWriteRequest,
+        dialogue: dict[str, Any],
+        emotion: Any,
+        emotion_score: Any,
+        *,
+        project_only: bool,
+    ) -> int:
         try:
             return self._backfill_emotions(
-                request.end_user_id, dialogue["id"], emotion, emotion_score
+                request.end_user_id,
+                dialogue["id"],
+                emotion,
+                emotion_score,
+                project_only=project_only,
             )
         except Exception as exc:  # noqa: BLE001 - the fast result must survive
             logger.warning("fast write emotion backfill failed: %s", exc)
@@ -451,6 +490,7 @@ __all__ = [
     "CONTENT_WARN_THRESHOLD",
     "DROPPED_STATUS",
     "EMBED_TIMEOUT_SECONDS",
+    "EMOTION_TIMEOUT_GRACE_SECONDS",
     "EMOTION_TIMEOUT_SECONDS",
     "FastWriteMemoryUseCase",
     "FastWriteRequest",

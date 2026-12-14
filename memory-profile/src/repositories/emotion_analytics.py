@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from redbear_model.emotion.contracts import emotion_filter_values
 from sqlalchemy import Date, cast, func, select
 
 from src.common.vocabulary import normalize_emotion_type_or_raw
@@ -35,7 +36,7 @@ class EmotionRepository:
         params: dict[str, Any] = {"end_user_id": end_user_id}
         if emotion_type:
             clauses.append("s.emotion_type IN $emotion_types")
-            params["emotion_types"] = self._aliases(emotion_type)
+            params["emotion_types"] = list(emotion_filter_values(emotion_type))
         if start_date:
             clauses.append(
                 "s.created_at IS NOT NULL AND datetime(s.created_at) >= datetime($start)"
@@ -52,13 +53,6 @@ class EmotionRepository:
                count(s.emotion_intensity) AS intensity_count
         """
         return await self.neo4j.read_query(query, **params)
-
-    @staticmethod
-    def _aliases(value: str) -> list[str]:
-        code = normalize_emotion_type_or_raw(value)
-        return [code] + [
-            old for old, new in {"fear": "anxiety", "surprise": "neutral"}.items() if new == code
-        ]
 
     async def get_emotion_wordcloud(
         self, end_user_id: str, emotion_type: str | None = None, limit: int = 50
@@ -81,7 +75,7 @@ class EmotionRepository:
         rows = await self.neo4j.read_query(
             query,
             end_user_id=end_user_id,
-            emotion_types=self._aliases(emotion_type) if emotion_type else None,
+            emotion_types=list(emotion_filter_values(emotion_type)) if emotion_type else None,
             limit=limit,
         )
         return [

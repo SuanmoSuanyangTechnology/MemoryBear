@@ -14,9 +14,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import time
 import uuid
 from collections.abc import Mapping
+from time import perf_counter
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
 from app.core.config import settings
@@ -25,15 +25,12 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from app.schemas.memory_config_schema import MemoryConfig
+    from redbear_model.emotion.contracts import EmotionDecision, FastWriteEmotionResult
 
 from app.core.memory.models.graph_models import DialogueNode
 from app.core.memory.utils.dialogue_id_utils import build_dialogue_id
 from app.core.memory.utils.log.bear_logger import BearLogger
-from app.core.utils.datetime_utils import (
-    as_utc_aware,
-    ensure_dialog_at,
-    parse_iso_to_utc_naive,
-)
+from app.core.utils.datetime_utils import ensure_dialog_at, parse_iso_to_utc_naive
 
 logger = logging.getLogger(__name__)
 # 与 WritePipeline 共用同一个结构化步骤日志器（同名 logger，输出风格一致）
@@ -322,22 +319,22 @@ class FastWritePipeline:
             )
             return None
 
-    async def _extract_emotion(self, text: str, message_id: str = ""):
-        """Step 2 并行分支 — 复用回复链路缓存，未命中才调 BERT /v1/rerank。
+    async def _extract_emotion(
+        self, text: str, message_id: str = "",
+    ) -> FastWriteEmotionResult | None:
+        """Step 2 并行分支，优先复用回复链路的情绪识别结果。
 
-        - memory_config.emotion_enabled 关闭时跳过情绪判断，DialogueNode 情绪保持为空。
-        - 先按 message_id（= memory_messages.original_message_id = 回复链路的
-          user_message_id）读情绪缓存，**读后即删**（GETDEL）：快写是唯一消费者，
-          命中即复用 emotion + score 并跳过 BERT。
-        - text 为空、或未配置（URL/API_KEY/MODEL 任一缺失）→ 直接返回 None，不发请求、不空等超时。
-        - 已配置时才调用；总耗时受 FAST_WRITE_EMOTION_TOTAL_TIMEOUT_SECONDS 限制，超时/异常一律降级为 None，不重试。
-        - 未命中时自己算出的结果**不回写缓存**（唯一消费者，回写无意义）。
-        - 关键约束：服务故障绝不伪造 neutral；真实中性(emotion='neutral')
-          与服务失败(emotion=None)必须可区分。
+        - 情绪开关关闭或文本为空白时直接返回 ``None``。
+        - 快写用 ``memory_messages.original_message_id``（回复侧的 ``user_message_id``）消费缓存。
+          缓存读后即删，优先使用 ``GETDEL``。命中时直接复用分类和分数。
+        - 缓存未命中时调用 GPUStack。URL、API Key 或模型名缺失时直接返回 ``None``。
+        - GPUStack 超时、不可用或返回无效时，使用当前记忆配置的 LLM 兜底。
+          GPUStack 和 LLM 共用 ``FAST_WRITE_EMOTION_TOTAL_TIMEOUT_SECONDS`` 配置的预算。
+        - 快写自行识别的结果仅用于本次写入。识别失败返回 ``None``，客观中性的编码为 ``neutral``。
         """
         skip_reason = (
-            "emotion_disabled" if not getattr(self.memory_config, "emotion_enabled", True)
-            else "empty_text" if not text else None
+            "emotion_disabled" if not self.memory_config.emotion_enabled
+            else "empty_text" if not text.strip() else None
         )
         if skip_reason:
             logger.debug(
@@ -347,61 +344,46 @@ class FastWritePipeline:
                 self.end_user_id,
             )
             return None
-        # 先读回复链路写入的缓存（读后即删）：命中则跳过 BERT
         if message_id:
             from app.core.memory.emotion.emotion_cache import take_cached_emotion
 
             cached = await take_cached_emotion(message_id)
             if cached is not None:
                 logger.info(
-                    "[FastWrite] emotion cache hit, skip BERT: mid=%s, end_user_id=%s",
+                    "[FastWrite] emotion cache hit: mid=%s, end_user_id=%s",
                     message_id,
                     self.end_user_id,
                 )
                 return cached
-        # 开关已启用但服务参数不全时，说明无法判断情绪；只记录缺失的字段名。
-        missing_settings = [
-            name for name in (
-                "BERT_URL",
-                "FAST_WRITE_EMOTION_API_KEY",
-                "FAST_WRITE_EMOTION_MODEL",
-            ) if not getattr(settings, name)
-        ]
-        if missing_settings:
+
+        from app.core.memory.emotion.emotion_resolver import detect_emotion
+
+        started_at = perf_counter()
+        result = await detect_emotion(text, self.EMOTION_TIMEOUT_SEC, fallback=self._classify_with_llm)
+        if result is None:
             logger.warning(
-                "[FastWrite] emotion enabled but BERT unconfigured: "
-                "config_id=%s, missing=%s, end_user_id=%s",
+                "[FastWrite] emotion unclassified: mid=%s, end_user_id=%s, "
+                "config_id=%s, text_len=%s, elapsed=%.3fs, timeout=%ss",
+                message_id,
+                self.end_user_id,
                 self.memory_config.config_id,
-                ",".join(missing_settings),
-                self.end_user_id,
-            )
-            return None
-        try:
-            from app.services.fast_write_emotion_client import predict as _predict_emotion
-            started_at = time.perf_counter()
-            return await asyncio.wait_for(
-                _predict_emotion(text),
-                timeout=self.EMOTION_TIMEOUT_SEC,
-            )
-        except asyncio.TimeoutError:
-            logger.warning(
-                "[FastWrite] emotion timed out, degrading to None: text_len=%s, "
-                "elapsed=%.3fs, timeout=%ss, end_user_id=%s",
                 len(text),
-                time.perf_counter() - started_at,
+                perf_counter() - started_at,
                 self.EMOTION_TIMEOUT_SEC,
-                self.end_user_id,
             )
-            return None
-        except Exception as e:
-            logger.warning(
-                "[FastWrite] emotion failed, degrading to None: text_len=%s, "
-                "end_user_id=%s, error=%s",
-                len(text),
-                self.end_user_id,
-                e,
+        return result
+
+    async def _classify_with_llm(
+        self, messages: list[tuple[str, str]], schema: type[EmotionDecision],
+    ) -> EmotionDecision:
+        from app.core.memory.pipelines.base_pipeline import ModelClientMixin
+        from app.db import AsyncSessionLocal
+
+        async with AsyncSessionLocal() as db:
+            model = await ModelClientMixin.get_llm_client_async(
+                db, self.memory_config.llm_model_id, self.memory_config.tenant_id,
             )
-            return None
+        return await model.call_structured(messages, schema)
 
     def _build_dialogue_node(
         self,
@@ -411,7 +393,7 @@ class FastWritePipeline:
         message_seq: int,
         source: str,
         created_at: "datetime",
-        emotion_result=None,
+        emotion_result: FastWriteEmotionResult | None = None,
     ) -> DialogueNode:
         """Step 3 — 构造 DialogueNode。
 
@@ -423,7 +405,7 @@ class FastWritePipeline:
         - created_at 为消息真实发生时间（dialog_at → dispatch_at → 当前时间降级结果），
           不再使用 worker 执行时刻，保证可回溯。
         - 固定属性：write_mode="fast"。
-        - emotion/emotion_score 来自并行 BERT 分支（emotion_result）；失败/超时时为 None。
+        - emotion 和 emotion_score 分别保存叶子编码和二级分类置信度。
         """
         dialog_id = build_dialogue_id(
             conversation_id, message_seq, source, self.end_user_id
@@ -440,7 +422,7 @@ class FastWritePipeline:
             config_id=str(self.memory_config.config_id),
             write_mode="fast",
             emotion=emotion_result.emotion if emotion_result else None,
-            emotion_score=emotion_result.emotion_score if emotion_result else None,
+            emotion_score=emotion_result.score if emotion_result else None,
         )
 
     async def _init_storage_service(self) -> None:
@@ -515,47 +497,36 @@ class FastWritePipeline:
                 await asyncio.sleep(0.1 * (attempt + 1))
 
     async def _backfill_statement_emotions_if_superseded(self, node: DialogueNode) -> int:
-        """Step 3 — 握手补写（快写侧）：正写已先落库时，把本次 BERT 情绪补到该 Dialogue 下的 user Statement。
-
-        只在 ``memory_config.emotion_enabled`` 开启（与正写 Step 3.4 同一开关），且
-        ``should_backfill_on_fast_side`` 成立（写入前节点为 normal、当时无情绪、本次情绪成对非空）时执行。
-        补写失败只打 warning，不影响快写结果。
-
-        Args:
-            node: 本次写入的 DialogueNode。
-
-        Returns:
-            实际补写的 Statement 数。
-        """
-        if not getattr(self.memory_config, "emotion_enabled", False):
+        """Apply late classification or resume a pending projection after redelivery."""
+        if not self.memory_config.emotion_enabled:
             return 0
-        try:
-            from app.core.memory.emotion import emotion_inheritance
 
-            if not emotion_inheritance.should_backfill_on_fast_side(
-                self._last_dialogue_write_state, node.emotion, node.emotion_score
-            ):
-                return 0
-            from app.repositories.neo4j.neo4j_connector import Neo4jConnector
+        from app.core.memory.emotion import emotion_inheritance
+        from app.repositories.neo4j.neo4j_connector import Neo4jConnector
 
-            if self._neo4j_connector is None:
-                self._neo4j_connector = Neo4jConnector()
-            return await emotion_inheritance.backfill_statement_emotions(
-                self._neo4j_connector,
-                end_user_id=self.end_user_id,
-                dialogue_id=node.id,
-                emotion=node.emotion,
-                emotion_score=node.emotion_score,
-                source=emotion_inheritance.BACKFILL_SOURCE_FAST_SIDE,
-            )
-        except Exception as exc:
-            logger.warning(
-                "[FastWrite] statement emotion backfill failed: dialogue_id=%s, end_user_id=%s, error=%s",
-                node.id,
-                self.end_user_id,
-                type(exc).__name__,
-            )
+        state = self._last_dialogue_write_state
+        if state is None or state.prev_write_mode != emotion_inheritance.NORMAL_WRITE_MODE:
             return 0
+        emotion, score = node.emotion, node.emotion_score
+        previously_classified = state.prev_emotion is not None and state.prev_emotion_score is not None
+        project_only = previously_classified
+        if previously_classified:
+            # Redelivery reuses the committed decision and only resumes the
+            # projections Neo4j already marked; it never rewrites Statement emotion.
+            emotion, score = state.prev_emotion, state.prev_emotion_score
+        elif not emotion_inheritance.should_backfill_on_fast_side(state, emotion, score):
+            return 0
+        if self._neo4j_connector is None:
+            self._neo4j_connector = Neo4jConnector()
+        return await emotion_inheritance.backfill_statement_emotions(
+            self._neo4j_connector,
+            end_user_id=self.end_user_id,
+            dialogue_id=node.id,
+            emotion=emotion,
+            emotion_score=score,
+            source=emotion_inheritance.BACKFILL_SOURCE_FAST_SIDE,
+            project_only=project_only,
+        )
 
     async def _project_fast_dialogue_activity(self, dialogue_id: str) -> bool:
         """回查一次 Neo4j 权威快照，并尽力投影 Fast 活动到 PG。"""

@@ -297,10 +297,13 @@ class JobsSettings(BaseSettings):
     )
 
     # ------------------------------------------------------------- fast write
-    #: BERT rerank endpoint shared by the fast-write emotion branch (same alias
-    #: as the API's ``BERT_URL``). Empty disables the branch: a missing service
+    #: GPUStack emotion classifier for the fast-write branch: the full
+    #: ``/model/proxy/predict`` path, same env name as the API's
+    #: ``FAST_WRITE_EMOTION_URL``. Empty disables the branch: a missing service
     #: must never be faked as ``neutral``.
-    bert_url: str = Field("", validation_alias="BERT_URL")
+    fast_write_emotion_url: str = Field(
+        "", validation_alias="FAST_WRITE_EMOTION_URL"
+    )
     fast_write_emotion_api_key: str = Field(
         "", validation_alias="FAST_WRITE_EMOTION_API_KEY"
     )

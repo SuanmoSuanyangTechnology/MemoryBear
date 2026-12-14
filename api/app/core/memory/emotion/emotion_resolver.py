@@ -1,7 +1,7 @@
 """回复侧情绪识别 + 情绪→回复策略映射 + 提示词注入。
 职责边界：
 - 只在 App 开关 ``features.emotion_reply.enabled`` 打开时工作。
-- 对当前 user 消息调 BERT（``fast_write_emotion_client.predict``），默认总超时读取
+- 对当前 user 消息调用 GPUStack，默认总超时读取
   ``FAST_WRITE_EMOTION_TOTAL_TIMEOUT_SECONDS``；
   超时/异常/未配置一律降级为 None，绝不影响正常回复。
 - 本模块**永不抛异常**，返回值始终 ≥ base_prompt。
@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 from time import perf_counter
 from typing import Any, Optional
 
+from redbear_model.emotion.contracts import FastWriteEmotionResult
+from redbear_model.emotion.client import EmotionFallback, classify_emotion
+
 from app.core.config import settings
-from app.services.fast_write_emotion_client import FastWriteEmotionResult, VALID_EMOTIONS
 
 logger = logging.getLogger(__name__)
 
@@ -53,51 +54,25 @@ def is_emotion_reply_enabled(features: Any) -> bool:
         return False
 
 
-def _deployment_allows() -> bool:
-    """部署级可用性：情绪服务三项配置齐全才允许调用（未配置=熔断，按失败降级）。"""
-    try:
-        from app.core.config import settings
-
-        return bool(
-            settings.BERT_URL
-            and settings.FAST_WRITE_EMOTION_API_KEY
-            and settings.FAST_WRITE_EMOTION_MODEL
-        )
-    except Exception:
-        return False
-
-
-# 情绪识别：识别当前消息情绪；失败时让回复继续走原提示词。
 async def detect_emotion(
     text: str,
     timeout: Optional[float] = None,
+    *,
+    fallback: EmotionFallback | None = None,
 ) -> Optional[FastWriteEmotionResult]:
-    """调 BERT 情绪服务，默认总超时读取配置，可由 timeout 覆盖；失败/超时/未配置返回 None。"""
-    if not text or not text.strip():
-        logger.debug("[EmotionReply] skipped event=detect reason=empty_message")
+    """Classify the current message using the existing detection timeout."""
+    if not text.strip():
         return None
-    if not _deployment_allows():
+    from app.services.fast_write_emotion_client import predict
+
+    url = settings.FAST_WRITE_EMOTION_URL
+    if not (url and settings.FAST_WRITE_EMOTION_API_KEY and settings.FAST_WRITE_EMOTION_MODEL):
         logger.debug("[EmotionReply] skipped event=detect reason=service_unconfigured")
         return None
     effective_timeout = (
         settings.FAST_WRITE_EMOTION_TOTAL_TIMEOUT_SECONDS if timeout is None else timeout
     )
-    try:
-        from app.services.fast_write_emotion_client import predict as _predict_emotion
-
-        return await asyncio.wait_for(_predict_emotion(text), timeout=effective_timeout)
-    except asyncio.TimeoutError:
-        logger.warning(
-            "[EmotionReply] emotion detect timed out, degrading: text_len=%s, timeout=%ss",
-            len(text), effective_timeout,
-        )
-        return None
-    except Exception as e:
-        logger.warning(
-            "[EmotionReply] emotion detect failed, degrading: text_len=%s, err=%s",
-            len(text), e,
-        )
-        return None
+    return await classify_emotion(predict, text, effective_timeout, fallback=fallback)
 
 
 def start_detection(features: Any, message: str, *, sub_agent: bool = False) -> Optional["asyncio.Task"]:
@@ -229,27 +204,10 @@ async def _apply_detection_inner(
             tenant_id, app_id, (perf_counter() - started) * 1000,
         )
         return base_prompt
-    result: Optional[FastWriteEmotionResult] = None
-    detect_reason = None
-    error_type = "none"
-    try:
-        result = await detection
-    except Exception as e:
-        detect_reason = "task_error"
-        error_type = type(e).__name__
-
-    emotion_code = getattr(result, "emotion", None) if result is not None else None
-    if isinstance(emotion_code, str) and emotion_code in VALID_EMOTIONS:
-        score = getattr(result, "emotion_score", None)
-        safe_score = (
-            f"{score:.3f}"
-            if isinstance(score, (int, float)) and math.isfinite(score) and 0 <= score <= 1
-            else "unavailable"
-        )
-    else:
-        detect_reason = detect_reason or ("invalid_emotion_code" if result is not None else "no_emotion_result")
-        emotion_code = None
-        safe_score = "unavailable"
+    result = await detection
+    emotion_code = result.emotion if result is not None else None
+    score = result.score if result is not None else None
+    safe_score = f"{score:.3f}" if score is not None else "unavailable"
 
     if write_cache and result is not None and message_id:
         from app.core.memory.emotion.emotion_cache import set_cached_emotion
@@ -261,17 +219,19 @@ async def _apply_detection_inner(
     prompt = build_prompt(base_prompt, policy, app_id=app_id, tenant_id=tenant_id)
     elapsed_ms = (perf_counter() - started) * 1000
     if prompt == (base_prompt or ""):
-        reason = detect_reason or ("policy_unavailable" if policy is None else "strategy_not_rendered")
-        failed = reason in ("task_error", "invalid_emotion_code")
-        logger.log(
-            logging.WARNING if failed else logging.INFO,
-            "[EmotionReply] %s event=prompt_injection tenant_id=%s app_id=%s result=unchanged reason=%s emotion_code=%s emotion_score=%s error_type=%s elapsed_ms=%.1f",
-            "failed" if failed else "skipped", tenant_id, app_id, reason,
-            emotion_code, safe_score, error_type, elapsed_ms,
+        reason = (
+            "no_emotion_result" if result is None
+            else "policy_unavailable" if policy is None
+            else "strategy_not_rendered"
+        )
+        logger.info(
+            "[EmotionReply] skipped event=prompt_injection tenant_id=%s app_id=%s "
+            "result=unchanged reason=%s emotion_code=%s secondary_score=%s elapsed_ms=%.1f",
+            tenant_id, app_id, reason, emotion_code, safe_score, elapsed_ms,
         )
     else:
         logger.info(
-            "[EmotionReply] completed event=prompt_injection tenant_id=%s app_id=%s result=applied reason=none emotion_code=%s emotion_score=%s elapsed_ms=%.1f",
+            "[EmotionReply] completed event=prompt_injection tenant_id=%s app_id=%s result=applied reason=none emotion_code=%s secondary_score=%s elapsed_ms=%.1f",
             tenant_id, app_id, emotion_code, safe_score, elapsed_ms,
         )
     return prompt

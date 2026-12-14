@@ -1,26 +1,24 @@
 """Reply-side emotion detection + emotion-to-reply-policy mapping + prompt injection.
 Responsibilities:
 - Works only when the App switch ``features.emotion_reply.enabled`` is on.
-- Calls BERT (``fast_write_emotion_client.predict``) on the current user message with a
-  hard 1s timeout; timeout/exception/missing config all degrade to None and never
-  affect the normal reply.
+- Classifies the current user message within the reply's detection budget.
 - Reply strategies come from the enterprise ``memory.emotion_reply_policy`` provider
   (app-bound ontology via memory-enterprise) when registered, otherwise from the
-  bundled community JSON policy file.
-- This module **never raises**; the return value is always at least base_prompt.
+  bundled leaf-level policy.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import math
-import os
 from time import perf_counter
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
-from ...services.fast_write_emotion_client import _VALID_EMOTIONS, FastWriteEmotionResult
+from redbear_model.emotion.contracts import FastWriteEmotionResult, normalize_emotion_leaf
+from redbear_model.emotion.taxonomy import LEAF_DEFAULT_POLICIES
+from redbear_model.emotion.client import classify_emotion
+
+from ...config import current_settings
 from ..emotion_policy import EMOTION_POLICY_PLUGIN
 
 logger = logging.getLogger(__name__)
@@ -28,10 +26,6 @@ logger = logging.getLogger(__name__)
 # Reply-side hard timeout (seconds): tighter than fast-write's 2s — the reply pipeline
 # runs inside the request path, so it must not delay time-to-first-token
 DETECT_TIMEOUT_SEC = 1.0
-
-# Default ontology policy file (key = default_emotion_policies)
-_POLICY_FILE_NAME = "default_emotion_policy_v1.json"
-_POLICY_ROOT_KEY = "default_emotion_policies"
 
 _FIXED_PRINCIPLES = """## 固定执行原则
 1. 优先完成用户当前请求。
@@ -42,75 +36,6 @@ _FIXED_PRINCIPLES = """## 固定执行原则
 5. 不为了体现关怀而无端增加回复长度。
 6. 不得声称已经执行未实际执行的查询、联系、退款、补偿或其他外部操作。
 7. 不要暴露、复述或解释内部情绪标签、分数、阈值、TTL、BERT、Buffer、测试组、策略资源或实现机制。"""
-
-# Module-level policy cache (None means not loaded yet)
-_policies_cache: Optional[Dict[str, Any]] = None
-
-
-def _policy_file_candidates() -> list[str]:
-    """Candidate policy file paths."""
-    candidates: list[str] = []
-
-    # 1) Locate via the ontology_services package itself (independent of this module's dir depth)
-    try:
-        from .. import ontology_services as _ontology_pkg
-
-        pkg_dir = os.path.dirname(os.path.abspath(_ontology_pkg.__file__))
-        candidates.append(os.path.join(pkg_dir, _POLICY_FILE_NAME))
-    except Exception:
-        pass
-
-    # 2) Fallback to historical delivery locations: api/ontology/ and repo-root ontology/
-    try:
-        app_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__)
-        ))))
-        api_dir = os.path.dirname(app_dir)
-        repo_root = os.path.dirname(os.path.dirname(api_dir))
-        candidates.append(os.path.join(api_dir, "ontology", _POLICY_FILE_NAME))
-        candidates.append(os.path.join(repo_root, "ontology", _POLICY_FILE_NAME))
-    except Exception:
-        pass
-
-    return candidates
-
-
-def load_policies() -> Dict[str, Any]:
-    """Load ``default_emotion_policies`` (module-level cache).
-
-    Missing file / parse failure / unexpected structure -> empty dict, equivalent to
-    "never inject a strategy block".
-    """
-    global _policies_cache
-    if _policies_cache is not None:
-        return _policies_cache
-
-    policies: Dict[str, Any] = {}
-    for path in _policy_file_candidates():
-        try:
-            if not os.path.exists(path):
-                continue
-            with open(path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-            candidate = raw.get(_POLICY_ROOT_KEY) if isinstance(raw, dict) else None
-            if isinstance(candidate, dict) and candidate:
-                policies = candidate
-                logger.info("[EmotionReply] policy loaded: path=%s, size=%s", path, len(policies))
-                break
-        except Exception as e:
-            logger.warning("[EmotionReply] policy load failed: path=%s, err=%s", path, e)
-    if not policies:
-        logger.warning("[EmotionReply] no emotion policy available, strategy block disabled")
-
-    _policies_cache = policies
-    return _policies_cache
-
-
-def reset_policy_cache() -> None:
-    """Clear the policy cache (for tests)."""
-    global _policies_cache
-    _policies_cache = None
-
 
 def is_emotion_reply_enabled(features: Any) -> bool:
     """Read the App switch ``features.emotion_reply.enabled`` (off by default).
@@ -135,66 +60,28 @@ def is_emotion_reply_enabled(features: Any) -> bool:
         return False
 
 
-def _deployment_allows() -> bool:
-    """Deployment-level availability: all three emotion-service settings must be present to call (unset = open circuit, degrade as a failure)."""
-    try:
-        from ...config import current_settings
-
-        return bool(
-            current_settings().fast_write_emotion_url
-            and current_settings().fast_write_emotion_api_key.get_secret_value()
-            and current_settings().fast_write_emotion_model
-        )
-    except Exception:
-        return False
-
-
 async def detect_emotion(
     text: str,
     timeout: Optional[float] = None,
 ) -> Optional[FastWriteEmotionResult]:
-    """Call the BERT emotion service with hard timeout ``timeout`` (default 1s); failure/timeout/missing config all return None."""
-    if not text or not text.strip():
-        logger.debug("[EmotionReply] skipped event=detect reason=empty_message")
+    if not text.strip():
         return None
-    if not _deployment_allows():
+    settings = current_settings()
+    url = settings.fast_write_emotion_url
+    if not (url and settings.fast_write_emotion_api_key.get_secret_value() and settings.fast_write_emotion_model):
         logger.debug("[EmotionReply] skipped event=detect reason=service_unconfigured")
         return None
-    effective_timeout = DETECT_TIMEOUT_SEC if timeout is None else timeout
-    try:
-        from ...services.fast_write_emotion_client import predict as _predict_emotion
 
-        return await asyncio.wait_for(_predict_emotion(text), timeout=effective_timeout)
-    except asyncio.TimeoutError:
-        logger.warning(
-            "[EmotionReply] failed event=detect reason=timeout text_len=%s timeout_s=%s",
-            len(text), effective_timeout,
-        )
-        return None
-    except Exception as e:
-        logger.warning(
-            "[EmotionReply] failed event=detect reason=service_error text_len=%s error_type=%s",
-            len(text), type(e).__name__,
-        )
-        return None
+    from ...services.fast_write_emotion_client import predict
+
+    effective_timeout = DETECT_TIMEOUT_SEC if timeout is None else timeout
+    return await classify_emotion(predict, text, effective_timeout)
 
 
 def _render_items(items: Any) -> str:
     if isinstance(items, (list, tuple)):
         return "、".join(str(i) for i in items if str(i).strip())
     return str(items or "")
-
-
-def _json_policy(emotion: str) -> Optional[dict]:
-    """Community default policy from the bundled JSON (keys: tone/do/avoid)."""
-    policy = load_policies().get(emotion)
-    if not isinstance(policy, dict) or not policy:
-        return None
-    return {
-        "tone": policy.get("tone"),
-        "do_list": policy.get("do"),
-        "avoid_list": policy.get("avoid"),
-    }
 
 
 async def resolve_policy(
@@ -207,14 +94,10 @@ async def resolve_policy(
 ) -> Optional[dict]:
     """Resolve this turn's reply policy as ``{tone, do_list, avoid_list}``.
 
-    With the enterprise provider registered the strategy comes from the app's
-    bound ontology through memory-enterprise; there is no JSON fallback on
-    provider errors because the bundled JSON is the community default, not the
-    enterprise system-default ontology. Without the provider the bundled JSON
-    remains the source.
+    With the enterprise provider registered, use the app's effective ontology.
+    Without the provider, use the bundled leaf policy.
     """
-    emotion = getattr(emotion_result, "emotion", None) if emotion_result else None
-    if not emotion:
+    if emotion_result is None:
         logger.debug(
             "[EmotionReply] skipped event=policy_lookup tenant_id=%s app_id=%s reason=no_valid_emotion",
             tenant_id, app_id,
@@ -223,12 +106,15 @@ async def resolve_policy(
 
     from ...plugins import get_plugin
 
+    emotion = emotion_result.emotion
     provider = get_plugin(EMOTION_POLICY_PLUGIN)
     if provider is None:
-        policy = _json_policy(emotion)
+        leaf = normalize_emotion_leaf(emotion) or "neutral"
+        _, tone, do_list, avoid_list = LEAF_DEFAULT_POLICIES[leaf]
+        policy = {"tone": tone, "do_list": list(do_list), "avoid_list": list(avoid_list)}
         logger.info(
             "[EmotionReply] %s event=policy_lookup tenant_id=%s app_id=%s "
-            "ontology_source=community_json result=%s reason=provider_unavailable",
+            "ontology_source=community_default result=%s reason=provider_unavailable",
             "completed" if policy else "skipped", tenant_id, app_id,
             "hit" if policy else "miss",
         )
@@ -295,25 +181,15 @@ def build_prompt(
         return base
 
 
-def start_detection(features: Any, message: str) -> Optional["asyncio.Task"]:
-    """When the switch is on, start a background emotion-detection task that runs
-    concurrently with prompt/context/multimodal preparation.
-
-    Returning None means the switch is off (the caller need not handle emotion at all).
-    The task itself never raises.
-    """
+def start_detection(
+    features: Any,
+    message: str,
+) -> asyncio.Task[FastWriteEmotionResult | None] | None:
+    """Start classification alongside prompt and context preparation when enabled."""
     if not is_emotion_reply_enabled(features):
         logger.debug("[EmotionReply] skipped event=detect reason=feature_disabled")
         return None
-    try:
-        return asyncio.ensure_future(detect_emotion(message))
-    except Exception as e:
-        logger.warning(
-            "[EmotionReply] failed event=detect_start reason=task_start_error error_type=%s",
-            type(e).__name__,
-        )
-        return None
-
+    return asyncio.create_task(detect_emotion(message))
 
 async def apply_detection(
     base_prompt: str,
@@ -335,29 +211,10 @@ async def apply_detection(
             tenant_id, app_id, (perf_counter() - started) * 1000,
         )
         return base_prompt
-    result: Optional[FastWriteEmotionResult] = None
-    detect_reason = None
-    error_type = "none"
-    try:
-        result = await detection
-    except Exception as e:
-        detect_reason = "task_error"
-        error_type = type(e).__name__
-
-    emotion_code = getattr(result, "emotion", None) if result is not None else None
-    if isinstance(emotion_code, str) and emotion_code in _VALID_EMOTIONS:
-        score = getattr(result, "emotion_score", None)
-        safe_score = (
-            f"{score:.3f}"
-            if isinstance(score, (int, float)) and math.isfinite(score) and 0 <= score <= 1
-            else "unavailable"
-        )
-    else:
-        detect_reason = detect_reason or (
-            "invalid_emotion_code" if result is not None else "no_emotion_result"
-        )
-        emotion_code = None
-        safe_score = "unavailable"
+    result = await detection
+    emotion_code = result.emotion if result is not None else None
+    score = result.score if result is not None else None
+    safe_score = f"{score:.3f}" if score is not None else "unavailable"
 
     if write_cache and result is not None and message_id:
         from .emotion_cache import set_cached_emotion
@@ -371,22 +228,20 @@ async def apply_detection(
     prompt = build_prompt(base_prompt, policy, app_id=app_id, tenant_id=tenant_id)
     elapsed_ms = (perf_counter() - started) * 1000
     if prompt == (base_prompt or ""):
-        reason = detect_reason or (
-            "policy_unavailable" if policy is None else "strategy_not_rendered"
+        reason = (
+            "no_emotion_result" if result is None
+            else "policy_unavailable" if policy is None
+            else "strategy_not_rendered"
         )
-        failed = reason in ("task_error", "invalid_emotion_code")
-        logger.log(
-            logging.WARNING if failed else logging.INFO,
-            "[EmotionReply] %s event=prompt_injection tenant_id=%s app_id=%s "
-            "result=unchanged reason=%s emotion_code=%s emotion_score=%s "
-            "error_type=%s elapsed_ms=%.1f",
-            "failed" if failed else "skipped", tenant_id, app_id, reason,
-            emotion_code, safe_score, error_type, elapsed_ms,
+        logger.info(
+            "[EmotionReply] skipped event=prompt_injection tenant_id=%s app_id=%s "
+            "result=unchanged reason=%s emotion_code=%s secondary_score=%s elapsed_ms=%.1f",
+            tenant_id, app_id, reason, emotion_code, safe_score, elapsed_ms,
         )
     else:
         logger.info(
             "[EmotionReply] completed event=prompt_injection tenant_id=%s app_id=%s "
-            "result=applied reason=none emotion_code=%s emotion_score=%s elapsed_ms=%.1f",
+            "result=applied reason=none emotion_code=%s secondary_score=%s elapsed_ms=%.1f",
             tenant_id, app_id, emotion_code, safe_score, elapsed_ms,
         )
     return prompt

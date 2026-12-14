@@ -13,6 +13,8 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Literal
 
+from redbear_model.emotion.contracts import LEGACY_EMOTION_ALIASES, V1_EMOTION_CODES
+
 #: 图谱支持的 Node_Type 集合（api ``graph_data_constants`` 同值）。
 SUPPORTED_NODE_TYPES: frozenset[str] = frozenset(
     {
@@ -119,16 +121,10 @@ COUNT_KEYS: tuple[str, ...] = (
 
 # ── 情绪归一（T10 emotion 字段）──────────────────────────────────────────────
 #: 10 类情绪 code —— 与 api ``emotion_buckets.EMOTION_CODES`` 同值同序。
-EMOTION_CODES: tuple[str, ...] = (
-    "neutral", "joy", "relief", "anxiety", "sadness",
-    "anger", "frustration", "loneliness", "confusion", "hope",
-)
+EMOTION_CODES = V1_EMOTION_CODES
 
 #: 旧 6 类中不在 10 类内的值，仅读取时映射、不回写存量 —— api ``LEGACY_EMOTION_MAP`` 同值。
-LEGACY_EMOTION_MAP: Mapping[str, str] = MappingProxyType({
-    "fear": "anxiety",
-    "surprise": "neutral",
-})
+LEGACY_EMOTION_MAP = LEGACY_EMOTION_ALIASES
 
 _EMOTION_CODE_SET: frozenset[str] = frozenset(EMOTION_CODES)
 

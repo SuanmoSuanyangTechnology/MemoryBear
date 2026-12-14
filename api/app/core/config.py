@@ -401,7 +401,8 @@ class Settings:
         0.1, float(os.getenv("EXTRACT_PRUNING_REQUEST_TIMEOUT_SECONDS", "60"))
     )
 
-    # Fast Write emotion BERT
+    # Dedicated GPUStack emotion prediction URL.
+    FAST_WRITE_EMOTION_URL: str = os.getenv("FAST_WRITE_EMOTION_URL", "")
     FAST_WRITE_EMOTION_MODEL: str = os.getenv("FAST_WRITE_EMOTION_MODEL", "")
     FAST_WRITE_EMOTION_API_KEY: str = os.getenv("FAST_WRITE_EMOTION_API_KEY", "")
     # HTTPX 网络阶段超时；业务总耗时由调用方单独限制。
