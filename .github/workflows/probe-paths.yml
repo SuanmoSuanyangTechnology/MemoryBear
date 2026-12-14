@@ -1,0 +1,13 @@
+name: probe-paths
+on:
+  pull_request:
+    branches: [ci-probe/base]
+    paths:
+      - 'api/openapi-baseline.json'
+permissions:
+  contents: read
+jobs:
+  paths-only:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'paths-only ran'

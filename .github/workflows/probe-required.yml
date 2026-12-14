@@ -1,0 +1,29 @@
+name: probe-required
+on:
+  pull_request:
+    branches: [ci-probe/base]
+permissions:
+  contents: read
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      touched: ${{ steps.f.outputs.touched }}
+    steps:
+      - id: f
+        run: echo 'touched=false' >> "$GITHUB_OUTPUT"
+  gated:
+    needs: changes
+    if: needs.changes.outputs.touched == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'gated ran'
+  plain:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'plain ran'
+  after-gated:
+    needs: gated
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'after-gated ran'
