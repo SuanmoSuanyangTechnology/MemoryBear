@@ -31,7 +31,7 @@ jobs:
     steps:
       - name: Check review credentials
         env:
-          TOKEN: ${{ secrets.DASHSCOPE_API_KEY }}
+          TOKEN: ${{ secrets.PROBE_ABSENT_KEY }}
         run: |
           if [ -z "$TOKEN" ]; then
             echo "::error title=审查不可用::缺少 DASHSCOPE_API_KEY，AI 代码审查未执行。"
@@ -51,7 +51,7 @@ jobs:
         with:
           # 复用现有的百炼密钥（OpenAI 兼容端点），无需新增 secret
           llm_url: https://dashscope.aliyuncs.com/compatible-mode/v1
-          llm_auth_token: ${{ secrets.DASHSCOPE_API_KEY }}
+          llm_auth_token: ${{ secrets.PROBE_ABSENT_KEY }}
           llm_model: deepseek-v4.1-flash
           llm_use_anthropic: "false"
           language: Chinese
