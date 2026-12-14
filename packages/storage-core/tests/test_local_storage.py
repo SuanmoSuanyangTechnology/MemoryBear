@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
+import stat
+import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -119,6 +122,8 @@ def test_local_storage_rejects_empty_and_control_character_keys(
         "sub\\nested.txt",
         "C:/Windows/win.ini",
         "C:relative.txt",
+        "report.txt:private",
+        "dir/file.txt:ads",
         ".",
         "./file.txt",
         "dir/.",
@@ -205,7 +210,7 @@ def test_upload_atomic_preserves_existing_file_and_cleans_temp_on_failure(
     async def scenario() -> None:
         await storage.upload("docs/report.bin", b"original-good-payload")
 
-        def failing_replace(src: os.PathLike[str] | str, dst: os.PathLike[str] | str) -> None:
+        def failing_replace(*args: object, **kwargs: object) -> None:
             raise OSError("simulated disk full")
 
         monkeypatch.setattr(os, "replace", failing_replace)
@@ -336,5 +341,147 @@ def test_upload_stream_blocks_toctou_symlink_swap_before_commit(tmp_path: Path) 
         assert outside_target.read_bytes() == b"untouched"
         leftovers = [p.name for p in (root / "docs").iterdir() if p.name.startswith(".tmp-")]
         assert leftovers == []
+
+    asyncio.run(scenario())
+
+
+def test_delete_in_root_symlink_removes_link_only_preserving_target(tmp_path: Path) -> None:
+    root = tmp_path / "store"
+    storage = _make_storage(root)
+
+    async def scenario() -> None:
+        await storage.upload("docs/original.txt", b"keep-me")
+        (root / "docs" / "alias.txt").symlink_to(root / "docs" / "original.txt")
+
+        assert await storage.exists("docs/alias.txt") is True
+        assert await storage.download("docs/alias.txt") == b"keep-me"
+        assert await storage.delete("docs/alias.txt") is True
+        assert await storage.exists("docs/alias.txt") is False
+        assert await storage.exists("docs/original.txt") is True
+        assert await storage.download("docs/original.txt") == b"keep-me"
+
+    asyncio.run(scenario())
+
+
+def test_upload_preserves_restrictive_existing_permissions(tmp_path: Path) -> None:
+    root = tmp_path / "store"
+    storage = _make_storage(root)
+
+    async def scenario() -> None:
+        await storage.upload("secrets/key.bin", b"v1")
+        target = root / "secrets" / "key.bin"
+        os.chmod(target, 0o600)
+
+        await storage.upload("secrets/key.bin", b"v2")
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
+        assert await storage.download("secrets/key.bin") == b"v2"
+
+        await storage.upload_stream("secrets/key.bin", _chunks(b"v3"))
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
+        assert await storage.download("secrets/key.bin") == b"v3"
+
+    asyncio.run(scenario())
+
+
+def test_upload_cancellation_during_staging_open_cleans_up_temp_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "store"
+    storage = _make_storage(root)
+    entered = threading.Event()
+    release = threading.Event()
+    real_open_staging = storage._open_staging
+
+    def slow_open_staging(parts: tuple[str, ...], lexical_path: Path):
+        entered.set()
+        release.wait(timeout=5)
+        return real_open_staging(parts, lexical_path)
+
+    monkeypatch.setattr(storage, "_open_staging", slow_open_staging)
+
+    async def scenario() -> None:
+        task = asyncio.create_task(storage.upload("docs/open-cancel.bin", b"payload"))
+        await asyncio.to_thread(entered.wait, 5)
+        task.cancel()
+        release.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        leftovers = (
+            [p.name for p in (root / "docs").iterdir()]
+            if (root / "docs").exists()
+            else []
+        )
+        assert leftovers == []
+
+    asyncio.run(scenario())
+
+
+def test_upload_cancellation_during_commit_does_not_mask_completed_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "store"
+    storage = _make_storage(root)
+    entered = threading.Event()
+    release = threading.Event()
+    real_commit = storage._commit_staging
+
+    def slow_commit(*args: object, **kwargs: object) -> None:
+        entered.set()
+        release.wait(timeout=5)
+        real_commit(*args, **kwargs)
+
+    async def scenario() -> None:
+        await storage.upload("docs/commit-cancel.bin", b"v1")
+        monkeypatch.setattr(storage, "_commit_staging", slow_commit)
+        task = asyncio.create_task(storage.upload("docs/commit-cancel.bin", b"v2"))
+        assert await asyncio.to_thread(entered.wait, 5) is True
+        task.cancel()
+        release.set()
+
+        result_path = await task
+        assert result_path.endswith("docs/commit-cancel.bin")
+        assert await storage.download("docs/commit-cancel.bin") == b"v2"
+        entries = sorted(p.name for p in (root / "docs").iterdir())
+        assert entries == ["commit-cancel.bin"]
+
+    asyncio.run(scenario())
+
+
+def test_upload_enospc_surfaces_staging_space_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "store"
+    storage = _make_storage(root)
+
+    def enospc_replace(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "replace", enospc_replace)
+
+    async def scenario() -> None:
+        with pytest.raises(StorageUploadError, match="insufficient disk space for atomic staging"):
+            await storage.upload("docs/big.bin", b"payload")
+
+    asyncio.run(scenario())
+
+
+def test_parent_dir_symlink_swap_mid_stream_cannot_write_outside_root(tmp_path: Path) -> None:
+    root = tmp_path / "store"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    storage = _make_storage(root)
+
+    async def swapping_parent_stream() -> AsyncIterator[bytes]:
+        yield b"chunk-1"
+        (root / "docs").rename(tmp_path / "docs-moved")
+        (root / "docs").symlink_to(outside, target_is_directory=True)
+        yield b"chunk-2"
+
+    async def scenario() -> None:
+        with pytest.raises(ObjectKeyInvalid):
+            await storage.upload_stream("docs/victim.txt", swapping_parent_stream())
+        assert not (outside / "victim.txt").exists()
 
     asyncio.run(scenario())

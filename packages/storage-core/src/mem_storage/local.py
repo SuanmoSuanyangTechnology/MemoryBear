@@ -3,19 +3,49 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
+import stat
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
 from contextlib import suppress
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
+from typing import Any
 
 import aiofiles
-import aiofiles.os
 
 from .config import LocalStorageConfig
 from .errors import StorageDeleteError, StorageDownloadError, StorageUploadError
 from .interface import StorageBackend
 from .object_keys import ObjectKeyError, ObjectKeyInvalid, ObjectKeyMissing
+
+_SUPPORTS_DIR_FD = (
+    os.open in os.supports_dir_fd
+    and os.stat in os.supports_dir_fd
+    and os.unlink in os.supports_dir_fd
+    and os.replace in os.supports_dir_fd
+    and os.mkdir in os.supports_dir_fd
+    and hasattr(os, "O_NOFOLLOW")
+)
+_SYMLINK_ERRNOS = frozenset(
+    code for code in (errno.ELOOP, getattr(errno, "EMLINK", None)) if code is not None
+)
+_DIR_OPEN_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_DIRECTORY", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
+_FILE_READ_NOFOLLOW_FLAGS = (
+    os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+)
+_STAGING_CREATE_FLAGS = (
+    os.O_WRONLY
+    | os.O_CREAT
+    | os.O_EXCL
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
 
 
 def _parse_local_key_parts(file_key: str) -> tuple[str, ...]:
@@ -28,7 +58,7 @@ def _parse_local_key_parts(file_key: str) -> tuple[str, ...]:
         file_key.startswith("/")
         or file_key.endswith("/")
         or "\\" in file_key
-        or PureWindowsPath(file_key).drive
+        or ":" in file_key
     ):
         raise ObjectKeyInvalid("file_key must be a relative POSIX path under local storage root")
 
@@ -38,10 +68,39 @@ def _parse_local_key_parts(file_key: str) -> tuple[str, ...]:
     return tuple(parts)
 
 
-def _unlink_quietly(path: Path) -> None:
-    """Remove a temporary staging file synchronously without propagating cleanup errors."""
-    with suppress(OSError):
-        path.unlink()
+async def _await_uninterruptible[T](
+    coro: Coroutine[Any, Any, T],
+) -> tuple[T, asyncio.CancelledError | None]:
+    """Run ``coro`` to completion even if cancelled, returning ``(result, cancelled)``."""
+    task = asyncio.ensure_future(coro)
+    cancelled: asyncio.CancelledError | None = None
+    while True:
+        try:
+            result = await asyncio.shield(task)
+            return result, cancelled
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+
+
+def _close_fd_quietly(fd: int | None) -> None:
+    if fd is not None:
+        with suppress(OSError):
+            os.close(fd)
+
+
+def _cleanup_staging(dir_fd: int | None, tmp_name: str, fallback_path: Path | None) -> None:
+    if dir_fd is not None:
+        with suppress(OSError):
+            os.unlink(tmp_name, dir_fd=dir_fd)
+    elif fallback_path is not None:
+        with suppress(OSError):
+            fallback_path.unlink()
+
+
+def _format_upload_error(prefix: str, exc: Exception) -> str:
+    if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+        return f"{prefix}: insufficient disk space for atomic staging file ({exc})"
+    return f"{prefix}: {exc}"
 
 
 class LocalStorage(StorageBackend):
@@ -77,16 +136,196 @@ class LocalStorage(StorageBackend):
     def _path(self, file_key: str) -> Path:
         parts = _parse_local_key_parts(file_key)
         resolved_root = self.root_path.resolve()
-        return self._assert_within_root(resolved_root.joinpath(*parts))
+        lexical = resolved_root.joinpath(*parts)
+        self._assert_within_root(lexical)
+        return lexical
 
-    def _prepare_atomic_parent(self, target_path: Path) -> None:
-        self._assert_within_root(target_path)
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        self._assert_within_root(target_path)
+    def _open_parent_dir_fd(self, dir_parts: tuple[str, ...], *, create: bool) -> int:
+        resolved_root = self.root_path.resolve()
+        root_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+        current_fd = os.open(resolved_root, root_flags)
+        try:
+            for part in dir_parts:
+                try:
+                    next_fd = os.open(part, _DIR_OPEN_FLAGS, dir_fd=current_fd)
+                except FileNotFoundError:
+                    if not create:
+                        raise
+                    try:
+                        os.mkdir(part, dir_fd=current_fd)
+                    except FileExistsError:
+                        pass
+                    try:
+                        next_fd = os.open(part, _DIR_OPEN_FLAGS, dir_fd=current_fd)
+                    except OSError as exc:
+                        if exc.errno in _SYMLINK_ERRNOS:
+                            raise ObjectKeyInvalid(
+                                "file_key traverses a symlink directory"
+                            ) from exc
+                        raise
+                except OSError as exc:
+                    if exc.errno in _SYMLINK_ERRNOS:
+                        raise ObjectKeyInvalid("file_key traverses a symlink directory") from exc
+                    raise
+                os.close(current_fd)
+                current_fd = next_fd
+            return current_fd
+        except BaseException:
+            _close_fd_quietly(current_fd)
+            raise
 
-    def _commit_atomic_file(self, tmp_path: Path, target_path: Path) -> None:
-        self._assert_within_root(target_path)
-        os.replace(tmp_path, target_path)
+    def _inspect_leaf_in_dir(
+        self, dir_fd: int, leaf: str, lexical_path: Path
+    ) -> os.stat_result | None:
+        try:
+            st = os.lstat(leaf, dir_fd=dir_fd)
+        except FileNotFoundError:
+            return None
+        if stat.S_ISLNK(st.st_mode):
+            self._assert_within_root(lexical_path)
+        return st
+
+    def _open_staging(
+        self, parts: tuple[str, ...], lexical_path: Path
+    ) -> tuple[int | None, int, str, Path | None]:
+        leaf = parts[-1]
+        tmp_name = f".tmp-{uuid.uuid4().hex}"
+        if _SUPPORTS_DIR_FD:
+            dir_fd = self._open_parent_dir_fd(parts[:-1], create=True)
+            tmp_fd: int | None = None
+            try:
+                existing = self._inspect_leaf_in_dir(dir_fd, leaf, lexical_path)
+                existing_mode: int | None = None
+                if existing is not None and stat.S_ISREG(existing.st_mode):
+                    existing_mode = stat.S_IMODE(existing.st_mode)
+                open_mode = 0o600 if existing_mode is not None else 0o666
+                tmp_fd = os.open(tmp_name, _STAGING_CREATE_FLAGS, open_mode, dir_fd=dir_fd)
+                if existing_mode is not None:
+                    os.fchmod(tmp_fd, existing_mode)
+                return dir_fd, tmp_fd, tmp_name, None
+            except BaseException:
+                _close_fd_quietly(tmp_fd)
+                _cleanup_staging(dir_fd, tmp_name, None)
+                _close_fd_quietly(dir_fd)
+                raise
+
+        self._assert_within_root(lexical_path)
+        lexical_path.parent.mkdir(parents=True, exist_ok=True)
+        self._assert_within_root(lexical_path)
+        existing_mode = None
+        with suppress(OSError):
+            st = lexical_path.lstat()
+            if stat.S_ISREG(st.st_mode):
+                existing_mode = stat.S_IMODE(st.st_mode)
+        tmp_path = lexical_path.parent / tmp_name
+        open_mode = 0o600 if existing_mode is not None else 0o666
+        tmp_fd = os.open(tmp_path, _STAGING_CREATE_FLAGS, open_mode)
+        try:
+            if existing_mode is not None and hasattr(os, "fchmod"):
+                os.fchmod(tmp_fd, existing_mode)
+            return None, tmp_fd, tmp_name, tmp_path
+        except BaseException:
+            _close_fd_quietly(tmp_fd)
+            _cleanup_staging(None, tmp_name, tmp_path)
+            raise
+
+    def _commit_staging(
+        self,
+        dir_fd: int | None,
+        tmp_name: str,
+        leaf: str,
+        lexical_path: Path,
+        fallback_tmp: Path | None,
+    ) -> None:
+        if dir_fd is not None:
+            self._inspect_leaf_in_dir(dir_fd, leaf, lexical_path)
+            os.replace(tmp_name, leaf, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            return
+        self._assert_within_root(lexical_path)
+        assert fallback_tmp is not None
+        os.replace(fallback_tmp, lexical_path)
+
+    def _open_for_read(self, parts: tuple[str, ...], lexical_path: Path) -> int:
+        leaf = parts[-1]
+        if _SUPPORTS_DIR_FD:
+            dir_fd = self._open_parent_dir_fd(parts[:-1], create=False)
+            try:
+                try:
+                    return os.open(leaf, _FILE_READ_NOFOLLOW_FLAGS, dir_fd=dir_fd)
+                except OSError as exc:
+                    if exc.errno not in _SYMLINK_ERRNOS:
+                        raise
+                # Leaf is a symlink: verify resolved target stays inside root_path
+                # and re-open target through verified parent dir_fd.
+                resolved_target = self._assert_within_root(lexical_path)
+                rel_target = resolved_target.relative_to(self.root_path.resolve())
+                target_parts = rel_target.parts
+                if not target_parts:
+                    raise ObjectKeyInvalid("file_key escapes local storage root")
+                target_dir_fd = self._open_parent_dir_fd(target_parts[:-1], create=False)
+                try:
+                    return os.open(
+                        target_parts[-1], _FILE_READ_NOFOLLOW_FLAGS, dir_fd=target_dir_fd
+                    )
+                except OSError as exc:
+                    if exc.errno in _SYMLINK_ERRNOS:
+                        raise ObjectKeyInvalid("file_key traverses a symlink") from exc
+                    raise
+                finally:
+                    _close_fd_quietly(target_dir_fd)
+            finally:
+                _close_fd_quietly(dir_fd)
+
+        resolved = self._assert_within_root(lexical_path)
+        return os.open(resolved, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+
+    def _delete_sync(self, parts: tuple[str, ...], lexical_path: Path) -> bool:
+        leaf = parts[-1]
+        if _SUPPORTS_DIR_FD:
+            try:
+                dir_fd = self._open_parent_dir_fd(parts[:-1], create=False)
+            except FileNotFoundError:
+                return False
+            try:
+                if self._inspect_leaf_in_dir(dir_fd, leaf, lexical_path) is None:
+                    return False
+                try:
+                    os.unlink(leaf, dir_fd=dir_fd)
+                    return True
+                except FileNotFoundError:
+                    return False
+            finally:
+                _close_fd_quietly(dir_fd)
+
+        self._assert_within_root(lexical_path)
+        try:
+            os.unlink(lexical_path)
+            return True
+        except FileNotFoundError:
+            return False
+
+    def _exists_sync(self, parts: tuple[str, ...], lexical_path: Path) -> bool:
+        leaf = parts[-1]
+        if _SUPPORTS_DIR_FD:
+            try:
+                dir_fd = self._open_parent_dir_fd(parts[:-1], create=False)
+            except FileNotFoundError:
+                return False
+            try:
+                st = self._inspect_leaf_in_dir(dir_fd, leaf, lexical_path)
+                if st is None:
+                    return False
+                if stat.S_ISLNK(st.st_mode):
+                    try:
+                        os.stat(leaf, dir_fd=dir_fd)
+                    except FileNotFoundError:
+                        return False
+                return True
+            finally:
+                _close_fd_quietly(dir_fd)
+
+        self._assert_within_root(lexical_path)
+        return lexical_path.exists()
 
     async def upload(
         self,
@@ -94,31 +333,55 @@ class LocalStorage(StorageBackend):
         content: bytes,
         content_type: str | None = None,
     ) -> str:
-        _parse_local_key_parts(file_key)
+        parts = _parse_local_key_parts(file_key)
         await self._ensure_ready()
-        path = await asyncio.to_thread(self._path, file_key)
-        tmp_path = path.parent / f".tmp-{uuid.uuid4().hex}"
-        replaced = False
+        lexical_path = await asyncio.to_thread(self._path, file_key)
+        dir_fd: int | None = None
+        tmp_fd: int | None = None
+        tmp_name = ""
+        fallback_tmp: Path | None = None
+        committed = False
         try:
-            await asyncio.to_thread(self._prepare_atomic_parent, path)
-            async with aiofiles.open(tmp_path, "xb") as handle:
+            staged, cancelled = await _await_uninterruptible(
+                asyncio.to_thread(self._open_staging, parts, lexical_path)
+            )
+            dir_fd, tmp_fd, tmp_name, fallback_tmp = staged
+            if cancelled is not None:
+                raise cancelled
+
+            owned_fd = tmp_fd
+            tmp_fd = None
+            handle, open_cancelled = await _await_uninterruptible(aiofiles.open(owned_fd, "wb"))
+            try:
+                if open_cancelled is not None:
+                    raise open_cancelled
                 await handle.write(content)
                 await handle.flush()
-            await asyncio.to_thread(self._commit_atomic_file, tmp_path, path)
-            replaced = True
-            return str(path)
+            finally:
+                await _await_uninterruptible(handle.close())
+
+            _, _ = await _await_uninterruptible(
+                asyncio.to_thread(
+                    self._commit_staging, dir_fd, tmp_name, parts[-1], lexical_path, fallback_tmp
+                )
+            )
+            committed = True
+            return str(lexical_path)
         except BaseException as exc:
-            if not replaced:
-                _unlink_quietly(tmp_path)
+            _close_fd_quietly(tmp_fd)
+            if not committed and tmp_name:
+                _cleanup_staging(dir_fd, tmp_name, fallback_tmp)
             if isinstance(exc, (ObjectKeyError, StorageUploadError)):
                 raise
             if isinstance(exc, Exception):
                 raise StorageUploadError(
-                    f"Failed to upload file: {exc}",
+                    _format_upload_error("Failed to upload file", exc),
                     file_key=file_key,
                     cause=exc,
                 ) from exc
             raise
+        finally:
+            _close_fd_quietly(dir_fd)
 
     async def upload_stream(
         self,
@@ -126,46 +389,96 @@ class LocalStorage(StorageBackend):
         stream: AsyncIterator[bytes],
         content_type: str | None = None,
     ) -> int:
-        _parse_local_key_parts(file_key)
+        parts = _parse_local_key_parts(file_key)
         await self._ensure_ready()
-        path = await asyncio.to_thread(self._path, file_key)
-        tmp_path = path.parent / f".tmp-{uuid.uuid4().hex}"
-        replaced = False
+        lexical_path = await asyncio.to_thread(self._path, file_key)
+        dir_fd: int | None = None
+        tmp_fd: int | None = None
+        tmp_name = ""
+        fallback_tmp: Path | None = None
+        committed = False
         try:
-            await asyncio.to_thread(self._prepare_atomic_parent, path)
+            staged, cancelled = await _await_uninterruptible(
+                asyncio.to_thread(self._open_staging, parts, lexical_path)
+            )
+            dir_fd, tmp_fd, tmp_name, fallback_tmp = staged
+            if cancelled is not None:
+                raise cancelled
+
             total = 0
-            async with aiofiles.open(tmp_path, "xb") as handle:
+            owned_fd = tmp_fd
+            tmp_fd = None
+            handle, open_cancelled = await _await_uninterruptible(aiofiles.open(owned_fd, "wb"))
+            try:
+                if open_cancelled is not None:
+                    raise open_cancelled
                 async for chunk in stream:
                     if not chunk:
                         continue
                     await handle.write(chunk)
                     total += len(chunk)
                 await handle.flush()
-            await asyncio.to_thread(self._commit_atomic_file, tmp_path, path)
-            replaced = True
+            finally:
+                await _await_uninterruptible(handle.close())
+
+            _, _ = await _await_uninterruptible(
+                asyncio.to_thread(
+                    self._commit_staging, dir_fd, tmp_name, parts[-1], lexical_path, fallback_tmp
+                )
+            )
+            committed = True
             return total
         except BaseException as exc:
-            if not replaced:
-                _unlink_quietly(tmp_path)
+            _close_fd_quietly(tmp_fd)
+            if not committed and tmp_name:
+                _cleanup_staging(dir_fd, tmp_name, fallback_tmp)
             if isinstance(exc, (ObjectKeyError, StorageUploadError)):
                 raise
             if isinstance(exc, Exception):
                 raise StorageUploadError(
-                    f"Failed to stream upload file: {exc}",
+                    _format_upload_error("Failed to stream upload file", exc),
+                    file_key=file_key,
+                    cause=exc,
+                ) from exc
+            raise
+        finally:
+            _close_fd_quietly(dir_fd)
+
+    async def download(self, file_key: str) -> bytes:
+        parts = _parse_local_key_parts(file_key)
+        await self._ensure_ready()
+        lexical_path = await asyncio.to_thread(self._path, file_key)
+        fd: int | None = None
+        try:
+            fd, cancelled = await _await_uninterruptible(
+                asyncio.to_thread(self._open_for_read, parts, lexical_path)
+            )
+            if cancelled is not None:
+                raise cancelled
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(f"File not found: {file_key}") from exc
+        except ObjectKeyError:
+            raise
+        except BaseException as exc:
+            _close_fd_quietly(fd)
+            if isinstance(exc, Exception):
+                raise StorageDownloadError(
+                    f"Failed to download file: {exc}",
                     file_key=file_key,
                     cause=exc,
                 ) from exc
             raise
 
-    async def download(self, file_key: str) -> bytes:
-        _parse_local_key_parts(file_key)
-        await self._ensure_ready()
-        path = await asyncio.to_thread(self._path, file_key)
-        if not await asyncio.to_thread(path.exists):
-            raise FileNotFoundError(f"File not found: {file_key}")
         try:
-            async with aiofiles.open(path, "rb") as handle:
+            owned_fd = fd
+            fd = None
+            handle, open_cancelled = await _await_uninterruptible(aiofiles.open(owned_fd, "rb"))
+            try:
+                if open_cancelled is not None:
+                    raise open_cancelled
                 return await handle.read()
+            finally:
+                await _await_uninterruptible(handle.close())
         except FileNotFoundError:
             raise
         except Exception as exc:
@@ -180,15 +493,41 @@ class LocalStorage(StorageBackend):
         file_key: str,
         chunk_size: int = 64 * 1024,
     ) -> AsyncIterator[bytes]:
-        _parse_local_key_parts(file_key)
+        parts = _parse_local_key_parts(file_key)
         await self._ensure_ready()
-        path = await asyncio.to_thread(self._path, file_key)
-        if not await asyncio.to_thread(path.exists):
-            raise FileNotFoundError(f"File not found: {file_key}")
+        lexical_path = await asyncio.to_thread(self._path, file_key)
+        fd: int | None = None
         try:
-            async with aiofiles.open(path, "rb") as handle:
+            fd, cancelled = await _await_uninterruptible(
+                asyncio.to_thread(self._open_for_read, parts, lexical_path)
+            )
+            if cancelled is not None:
+                raise cancelled
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(f"File not found: {file_key}") from exc
+        except ObjectKeyError:
+            raise
+        except BaseException as exc:
+            _close_fd_quietly(fd)
+            if isinstance(exc, Exception):
+                raise StorageDownloadError(
+                    f"Failed to stream download file: {exc}",
+                    file_key=file_key,
+                    cause=exc,
+                ) from exc
+            raise
+
+        try:
+            owned_fd = fd
+            fd = None
+            handle, open_cancelled = await _await_uninterruptible(aiofiles.open(owned_fd, "rb"))
+            try:
+                if open_cancelled is not None:
+                    raise open_cancelled
                 while chunk := await handle.read(chunk_size):
                     yield chunk
+            finally:
+                await _await_uninterruptible(handle.close())
         except FileNotFoundError:
             raise
         except Exception as exc:
@@ -199,16 +538,13 @@ class LocalStorage(StorageBackend):
             ) from exc
 
     async def delete(self, file_key: str) -> bool:
-        _parse_local_key_parts(file_key)
+        parts = _parse_local_key_parts(file_key)
         await self._ensure_ready()
-        path = await asyncio.to_thread(self._path, file_key)
-        if not await asyncio.to_thread(path.exists):
-            return False
+        lexical_path = await asyncio.to_thread(self._path, file_key)
         try:
-            await aiofiles.os.remove(path)
-            return True
-        except FileNotFoundError:
-            return False
+            return await asyncio.to_thread(self._delete_sync, parts, lexical_path)
+        except ObjectKeyError:
+            raise
         except Exception as exc:
             raise StorageDeleteError(
                 f"Failed to delete file: {exc}",
@@ -217,10 +553,10 @@ class LocalStorage(StorageBackend):
             ) from exc
 
     async def exists(self, file_key: str) -> bool:
-        _parse_local_key_parts(file_key)
+        parts = _parse_local_key_parts(file_key)
         await self._ensure_ready()
-        path = await asyncio.to_thread(self._path, file_key)
-        return await asyncio.to_thread(path.exists)
+        lexical_path = await asyncio.to_thread(self._path, file_key)
+        return await asyncio.to_thread(self._exists_sync, parts, lexical_path)
 
     async def get_signed_url(
         self,
