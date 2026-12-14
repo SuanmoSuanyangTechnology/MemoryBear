@@ -1,0 +1,340 @@
+from __future__ import annotations
+
+import asyncio
+import os
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import pytest
+from mem_storage import (
+    LocalStorage,
+    LocalStorageConfig,
+    ObjectKeyError,
+    ObjectKeyInvalid,
+    ObjectKeyMissing,
+    StorageUploadError,
+    normalise_object_key,
+)
+
+
+def _make_storage(root: Path) -> LocalStorage:
+    return LocalStorage(LocalStorageConfig(root_path=root))
+
+
+async def _chunks(*items: bytes) -> AsyncIterator[bytes]:
+    for item in items:
+        yield item
+
+
+async def _collect(stream: AsyncIterator[bytes]) -> bytes:
+    out = bytearray()
+    async for chunk in stream:
+        out.extend(chunk)
+    return bytes(out)
+
+
+def test_local_storage_roundtrip_crud_and_streaming(tmp_path: Path) -> None:
+    storage = _make_storage(tmp_path / "store")
+
+    async def scenario() -> None:
+        for key in (
+            "kb/tenant-1/doc.txt",
+            "kb/.hidden",
+            "kb/v1..v2.bin",
+            "kb/my report 1.txt",
+        ):
+            payload = f"content-for-{key}".encode()
+            uploaded_path = await storage.upload(key, payload, content_type="text/plain")
+            assert await asyncio.to_thread(Path(uploaded_path).is_file)
+            assert await storage.exists(key) is True
+            assert await storage.download(key) == payload
+            assert await _collect(storage.download_stream(key, chunk_size=4)) == payload
+            assert await storage.get_signed_url(key) is None
+            assert await storage.delete(key) is True
+            assert await storage.delete(key) is False
+            assert await storage.exists(key) is False
+
+        written = await storage.upload_stream("streams/chunked.bin", _chunks(b"abc", b"", b"defg"))
+        assert written == 7
+        assert await storage.download("streams/chunked.bin") == b"abcdefg"
+
+        empty_written = await storage.upload_stream("streams/empty.bin", _chunks())
+        assert empty_written == 0
+        assert await storage.download("streams/empty.bin") == b""
+
+        with pytest.raises(FileNotFoundError):
+            await storage.download("missing/file.txt")
+        with pytest.raises(FileNotFoundError):
+            await _collect(storage.download_stream("missing/file.txt"))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "bad_key",
+    [
+        "",
+        "\x00",
+        "dir/file\x00.txt",
+        "dir/file\n.txt",
+        "dir/file\r.txt",
+        "dir/file\t.txt",
+        "dir/file\x1f.txt",
+        "dir/file\x7f.txt",
+    ],
+)
+def test_local_storage_rejects_empty_and_control_character_keys(
+    tmp_path: Path, bad_key: str
+) -> None:
+    root = tmp_path / "fresh-store"
+    storage = _make_storage(root)
+
+    async def scenario() -> None:
+        with pytest.raises(ObjectKeyMissing):
+            await storage.upload(bad_key, b"data")
+        with pytest.raises(ObjectKeyMissing):
+            await storage.upload_stream(bad_key, _chunks(b"data"))
+        with pytest.raises(ObjectKeyMissing):
+            await storage.download(bad_key)
+        with pytest.raises(ObjectKeyMissing):
+            await _collect(storage.download_stream(bad_key))
+        with pytest.raises(ObjectKeyMissing):
+            await storage.delete(bad_key)
+        with pytest.raises(ObjectKeyMissing):
+            await storage.exists(bad_key)
+
+    asyncio.run(scenario())
+    assert not root.exists()
+
+
+@pytest.mark.parametrize(
+    "bad_key",
+    [
+        "/etc/passwd",
+        "\\etc\\passwd",
+        "../outside.txt",
+        "sub/../../outside.txt",
+        "sub/../ok.txt",
+        "sub\\..\\outside.txt",
+        "sub\\nested.txt",
+        "C:/Windows/win.ini",
+        "C:relative.txt",
+        ".",
+        "./file.txt",
+        "dir/.",
+        "dir/",
+        "a//b.txt",
+    ],
+)
+def test_local_storage_rejects_absolute_traversal_and_malformed_keys(
+    tmp_path: Path, bad_key: str
+) -> None:
+    root = tmp_path / "store"
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"secret-outside")
+    storage = _make_storage(root)
+
+    async def scenario() -> None:
+        for candidate in (bad_key, str(outside)):
+            with pytest.raises(ObjectKeyInvalid):
+                await storage.upload(candidate, b"overwrite")
+            with pytest.raises(ObjectKeyInvalid):
+                await storage.upload_stream(candidate, _chunks(b"overwrite"))
+            with pytest.raises(ObjectKeyInvalid):
+                await storage.download(candidate)
+            with pytest.raises(ObjectKeyInvalid):
+                await _collect(storage.download_stream(candidate))
+            with pytest.raises(ObjectKeyInvalid):
+                await storage.delete(candidate)
+            with pytest.raises(ObjectKeyInvalid):
+                await storage.exists(candidate)
+
+    asyncio.run(scenario())
+    assert outside.read_bytes() == b"secret-outside"
+
+
+def test_local_storage_rejects_symlink_escapes_and_loops(tmp_path: Path) -> None:
+    root = tmp_path / "store"
+    root.mkdir()
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    outside_secret = outside_dir / "secret.txt"
+    outside_secret.write_bytes(b"top-secret")
+
+    (root / "escape_dir").symlink_to(outside_dir, target_is_directory=True)
+    (root / "escape_file.txt").symlink_to(outside_secret)
+    (root / "dangling_escape.txt").symlink_to(outside_dir / "created.txt")
+    (root / "loop_a").symlink_to(root / "loop_b")
+    (root / "loop_b").symlink_to(root / "loop_a")
+
+    storage = _make_storage(root)
+
+    async def scenario() -> None:
+        for key in (
+            "escape_dir/secret.txt",
+            "escape_dir/new.txt",
+            "escape_file.txt",
+            "dangling_escape.txt",
+            "loop_a",
+        ):
+            with pytest.raises(ObjectKeyInvalid):
+                await storage.upload(key, b"pwned")
+            with pytest.raises(ObjectKeyInvalid):
+                await storage.upload_stream(key, _chunks(b"pwned"))
+            with pytest.raises(ObjectKeyInvalid):
+                await storage.download(key)
+            with pytest.raises(ObjectKeyInvalid):
+                await _collect(storage.download_stream(key))
+            with pytest.raises(ObjectKeyInvalid):
+                await storage.delete(key)
+            with pytest.raises(ObjectKeyInvalid):
+                await storage.exists(key)
+
+    asyncio.run(scenario())
+    assert outside_secret.read_bytes() == b"top-secret"
+    assert not (outside_dir / "new.txt").exists()
+    assert not (outside_dir / "created.txt").exists()
+
+
+def test_upload_atomic_preserves_existing_file_and_cleans_temp_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "store"
+    storage = _make_storage(root)
+
+    async def scenario() -> None:
+        await storage.upload("docs/report.bin", b"original-good-payload")
+
+        def failing_replace(src: os.PathLike[str] | str, dst: os.PathLike[str] | str) -> None:
+            raise OSError("simulated disk full")
+
+        monkeypatch.setattr(os, "replace", failing_replace)
+
+        with pytest.raises(StorageUploadError):
+            await storage.upload("docs/report.bin", b"corrupted-replacement")
+
+        assert await storage.download("docs/report.bin") == b"original-good-payload"
+        entries = sorted(p.name for p in (root / "docs").iterdir())
+        assert entries == ["report.bin"]
+
+    asyncio.run(scenario())
+
+
+def test_upload_stream_atomic_preserves_existing_file_on_stream_error(tmp_path: Path) -> None:
+    root = tmp_path / "store"
+    storage = _make_storage(root)
+
+    async def failing_stream() -> AsyncIterator[bytes]:
+        yield b"partial-v2-chunk"
+        raise RuntimeError("upstream stream reset")
+
+    async def scenario() -> None:
+        await storage.upload("docs/stream.bin", b"stable-v1")
+
+        with pytest.raises(StorageUploadError) as exc_info:
+            await storage.upload_stream("docs/stream.bin", failing_stream())
+        assert isinstance(exc_info.value.cause, RuntimeError)
+
+        assert await storage.download("docs/stream.bin") == b"stable-v1"
+        entries = sorted(p.name for p in (root / "docs").iterdir())
+        assert entries == ["stream.bin"]
+
+    asyncio.run(scenario())
+
+
+def test_upload_stream_atomic_preserves_existing_file_and_cleans_temp_on_cancel(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "store"
+    storage = _make_storage(root)
+
+    async def scenario() -> None:
+        await storage.upload("docs/cancel.bin", b"stable-before-cancel")
+        wrote_first_chunk = asyncio.Event()
+        never_finish = asyncio.Event()
+
+        async def hanging_stream() -> AsyncIterator[bytes]:
+            yield b"half-written-payload"
+            wrote_first_chunk.set()
+            await never_finish.wait()
+
+        task = asyncio.create_task(storage.upload_stream("docs/cancel.bin", hanging_stream()))
+        await wrote_first_chunk.wait()
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert await storage.download("docs/cancel.bin") == b"stable-before-cancel"
+        entries = sorted(p.name for p in (root / "docs").iterdir())
+        assert entries == ["cancel.bin"]
+
+    asyncio.run(scenario())
+
+
+def test_concurrent_uploads_produce_complete_non_interleaved_payload(tmp_path: Path) -> None:
+    root = tmp_path / "store"
+    storage = _make_storage(root)
+    payloads = [bytes([ord("A") + idx]) * 65536 for idx in range(6)]
+
+    async def scenario() -> None:
+        await asyncio.gather(*(storage.upload("shared/blob.bin", body) for body in payloads))
+        final = await storage.download("shared/blob.bin")
+        assert final in payloads
+        entries = sorted(p.name for p in (root / "shared").iterdir())
+        assert entries == ["blob.bin"]
+
+    asyncio.run(scenario())
+
+
+def test_normalise_object_key_contract_and_del_control_char() -> None:
+    assert normalise_object_key("a/b.txt") == "a/b.txt"
+    assert normalise_object_key("/leading/slash.txt") == "leading/slash.txt"
+    assert normalise_object_key("win\\path\\file.txt") == "win/path/file.txt"
+
+    for missing in ("", None, "a\x00b", "a\x1fb", "a\x7fb"):
+        with pytest.raises(ObjectKeyMissing):
+            normalise_object_key(missing)
+
+    for invalid in ("..", "../secret", "a/../../secret", ".", "///"):
+        with pytest.raises(ObjectKeyInvalid):
+            normalise_object_key(invalid)
+
+    assert issubclass(ObjectKeyMissing, ObjectKeyError)
+    assert issubclass(ObjectKeyInvalid, ObjectKeyError)
+    assert issubclass(ObjectKeyError, ValueError)
+
+
+def test_upload_supports_long_filename_without_temp_name_overflow(tmp_path: Path) -> None:
+    root = tmp_path / "store"
+    storage = _make_storage(root)
+    long_key = f"docs/{'a' * 235}.bin"
+
+    async def scenario() -> None:
+        await storage.upload(long_key, b"long-name-ok")
+        assert await storage.download(long_key) == b"long-name-ok"
+
+    asyncio.run(scenario())
+
+
+def test_upload_stream_blocks_toctou_symlink_swap_before_commit(tmp_path: Path) -> None:
+    root = tmp_path / "store"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_target = outside / "victim.txt"
+    outside_target.write_bytes(b"untouched")
+    storage = _make_storage(root)
+
+    async def swapping_stream() -> AsyncIterator[bytes]:
+        yield b"chunk-1"
+        (root / "docs" / "target.txt").symlink_to(outside_target)
+        yield b"chunk-2"
+
+    async def scenario() -> None:
+        with pytest.raises(ObjectKeyInvalid):
+            await storage.upload_stream("docs/target.txt", swapping_stream())
+        assert outside_target.read_bytes() == b"untouched"
+        leftovers = [p.name for p in (root / "docs").iterdir() if p.name.startswith(".tmp-")]
+        assert leftovers == []
+
+    asyncio.run(scenario())
