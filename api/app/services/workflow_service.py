@@ -11,7 +11,7 @@ from typing import Any, Annotated, Optional
 
 import yaml
 from fastapi import Depends
-from sqlalchemy import cast, desc, select, update
+from sqlalchemy import cast, desc, literal, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -5931,25 +5931,54 @@ class WorkflowService:
 
         树状分支模型：user.parent = 前驱 assistant（从哪条回复继续），assistant.parent = 本轮 user。
         沿链回溯得到当前分支的完整上下文，不受同轮其它版本切换影响。
+
+        用单条递归 CTE 一次取全链：长会话可达数百条消息，逐级查询会变成 N+1。
         """
+        if end_msg is None or end_msg.parent_message_id is None:
+            return []
+        rows = self.db.execute(
+            self._ancestor_chain_stmt(end_msg.parent_message_id)
+        ).all()
+        return [{"role": row.role, "content": row.content} for row in rows]
+
+    @staticmethod
+    def _ancestor_chain_stmt(start_parent_id):
+        """构造递归 CTE：按根在前的顺序取全部祖先的 role/content，遇缺失或已删除的
+        parent 即停止。"""
         from app.models import Message as MessageModel
-        chain: list[MessageModel] = []
-        visited: set = set()
-        cur = end_msg
-        while cur is not None and cur.parent_message_id:
-            if cur.id in visited:
-                break  # 防环
-            visited.add(cur.id)
-            parent = self.db.get(MessageModel, cur.parent_message_id)
-            if parent is None or parent.is_deleted:
-                break
-            chain.append(parent)
-            cur = parent
-        chain.reverse()  # 根在前
-        return [
-            {"role": m.role, "content": m.content}
-            for m in chain if m.role in ("user", "assistant")
-        ]
+
+        seed = select(
+            MessageModel.id.label("id"),
+            MessageModel.parent_message_id.label("parent_message_id"),
+            MessageModel.role.label("role"),
+            MessageModel.content.label("content"),
+            literal(1).label("depth"),
+        ).where(
+            MessageModel.id == start_parent_id,
+            MessageModel.is_deleted.is_not(True),
+        )
+        chain = seed.cte("message_ancestors", recursive=True)
+        ancestors = (
+            select(
+                MessageModel.id,
+                MessageModel.parent_message_id,
+                MessageModel.role,
+                MessageModel.content,
+                (chain.c.depth + 1).label("depth"),
+            )
+            .where(
+                MessageModel.is_deleted.is_not(True),
+                # 脏数据成环时的递归上限
+                chain.c.depth < 10000,
+            )
+            .join(chain, MessageModel.id == chain.c.parent_message_id)
+        )
+        full = chain.union_all(ancestors)
+        return (
+            select(full.c.role, full.c.content)
+            .where(full.c.role.in_(("user", "assistant")))
+            .order_by(full.c.depth.desc())
+        )
 
     def _load_branch_chain(self, message_id) -> list:
         """加载 message_id 所在分支的完整线性链（向上祖先 + message_id + 向下子孙）。
@@ -6343,25 +6372,12 @@ class WorkflowService:
         return conv_vars, conv_messages
 
     async def _trace_context_chain_async(self, db: AsyncSession, end_msg) -> list[dict[str, Any]]:
-        from app.models import Message as MessageModel
-
-        chain: list[MessageModel] = []
-        visited: set[uuid.UUID] = set()
-        cur = end_msg
-        while cur is not None and cur.parent_message_id:
-            if cur.id in visited:
-                break
-            visited.add(cur.id)
-            parent = await db.get(MessageModel, cur.parent_message_id)
-            if parent is None or parent.is_deleted:
-                break
-            chain.append(parent)
-            cur = parent
-        chain.reverse()
-        return [
-            {"role": m.role, "content": m.content}
-            for m in chain if m.role in ("user", "assistant")
-        ]
+        if end_msg is None or end_msg.parent_message_id is None:
+            return []
+        rows = (
+            await db.execute(self._ancestor_chain_stmt(end_msg.parent_message_id))
+        ).all()
+        return [{"role": row.role, "content": row.content} for row in rows]
 
     async def _get_history_info_async(self, conversation_id: uuid.UUID) -> tuple[dict, list] | None:
         """读取会话历史，并在消息异步落库期间回退到已完成执行快照。"""

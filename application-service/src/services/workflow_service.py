@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Annotated, AsyncGenerator, Optional
 
 import yaml
 from fastapi import Depends
-from sqlalchemy import cast, delete, desc, insert, select, update
+from sqlalchemy import cast, delete, desc, insert, literal, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, selectinload
@@ -6200,25 +6200,55 @@ class WorkflowService:
         continues from), assistant.parent = this round's user. Walking the chain
         yields the full context of the current branch, unaffected by version
         switches within the same round.
+
+        Loaded with a single recursive CTE instead of one query per ancestor:
+        long conversations can be hundreds of messages deep.
         """
+        if end_msg is None or end_msg.parent_message_id is None:
+            return []
+        rows = self.db.execute(
+            self._ancestor_chain_stmt(end_msg.parent_message_id)
+        ).all()
+        return [{"role": row.role, "content": row.content} for row in rows]
+
+    @staticmethod
+    def _ancestor_chain_stmt(start_parent_id):
+        """Build the recursive CTE selecting role/content of all ancestors,
+        root first, stopping at a missing or deleted parent."""
         from ..models import Message as MessageModel
-        chain: list[MessageModel] = []
-        visited: set = set()
-        cur = end_msg
-        while cur is not None and cur.parent_message_id:
-            if cur.id in visited:
-                break  # Cycle guard
-            visited.add(cur.id)
-            parent = self.db.get(MessageModel, cur.parent_message_id)
-            if parent is None or parent.is_deleted:
-                break
-            chain.append(parent)
-            cur = parent
-        chain.reverse()  # Root first
-        return [
-            {"role": m.role, "content": m.content}
-            for m in chain if m.role in ("user", "assistant")
-        ]
+
+        seed = select(
+            MessageModel.id.label("id"),
+            MessageModel.parent_message_id.label("parent_message_id"),
+            MessageModel.role.label("role"),
+            MessageModel.content.label("content"),
+            literal(1).label("depth"),
+        ).where(
+            MessageModel.id == start_parent_id,
+            MessageModel.is_deleted.is_not(True),
+        )
+        chain = seed.cte("message_ancestors", recursive=True)
+        ancestors = (
+            select(
+                MessageModel.id,
+                MessageModel.parent_message_id,
+                MessageModel.role,
+                MessageModel.content,
+                (chain.c.depth + 1).label("depth"),
+            )
+            .where(
+                MessageModel.is_deleted.is_not(True),
+                # Bounds recursion on corrupt cyclic parent links.
+                chain.c.depth < 10000,
+            )
+            .join(chain, MessageModel.id == chain.c.parent_message_id)
+        )
+        full = chain.union_all(ancestors)
+        return (
+            select(full.c.role, full.c.content)
+            .where(full.c.role.in_(("user", "assistant")))
+            .order_by(full.c.depth.desc())
+        )
 
     def _load_branch_chain(self, message_id) -> list:
         """Load the full linear chain of the branch message_id belongs to
@@ -6687,25 +6717,12 @@ class WorkflowService:
         return conv_vars, conv_messages
 
     async def _trace_context_chain_async(self, db: AsyncSession, end_msg) -> list[dict[str, Any]]:
-        from ..models import Message as MessageModel
-
-        chain: list[MessageModel] = []
-        visited: set[uuid.UUID] = set()
-        cur = end_msg
-        while cur is not None and cur.parent_message_id:
-            if cur.id in visited:
-                break
-            visited.add(cur.id)
-            parent = await db.get(MessageModel, cur.parent_message_id)
-            if parent is None or parent.is_deleted:
-                break
-            chain.append(parent)
-            cur = parent
-        chain.reverse()
-        return [
-            {"role": m.role, "content": m.content}
-            for m in chain if m.role in ("user", "assistant")
-        ]
+        if end_msg is None or end_msg.parent_message_id is None:
+            return []
+        rows = (
+            await db.execute(self._ancestor_chain_stmt(end_msg.parent_message_id))
+        ).all()
+        return [{"role": row.role, "content": row.content} for row in rows]
 
     async def _get_history_info_async(self, conversation_id: uuid.UUID) -> tuple[dict, list] | None:
         """Read conversation history, falling back to the completed-execution
