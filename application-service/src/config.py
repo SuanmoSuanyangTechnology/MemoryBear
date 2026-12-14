@@ -580,8 +580,10 @@ class AppServiceSettings(BaseSettings):
     model_service_pool_timeout_seconds: float = Field(
         default=5.0, gt=0, validation_alias="MODEL_SERVICE_POOL_TIMEOUT_SECONDS"
     )
+    # Workspace model-selection aggregate validation: one probe worst-case is
+    # 130s (connect 10 + read 120) and the service-side deadline is 140s.
     model_service_read_timeout_seconds: float = Field(
-        default=120.0, gt=0, validation_alias="MODEL_SERVICE_READ_TIMEOUT_SECONDS"
+        default=150.0, gt=0, validation_alias="MODEL_SERVICE_READ_TIMEOUT_SECONDS"
     )
     model_service_write_timeout_seconds: float = Field(
         default=60.0, gt=0, validation_alias="MODEL_SERVICE_WRITE_TIMEOUT_SECONDS"

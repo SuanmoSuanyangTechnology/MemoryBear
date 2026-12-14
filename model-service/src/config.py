@@ -84,6 +84,12 @@ class ModelServiceSettings(BaseSettings):
         gt=0,
         validation_alias="MODEL_VALIDATION_CONNECT_TIMEOUT",
     )
+    # 工作空间模型选择聚合校验的绝对总时限（秒）：去重后并发探活共享该 deadline
+    model_validation_total_timeout: float = Field(
+        default=140.0,
+        gt=0,
+        validation_alias="MODEL_VALIDATION_TOTAL_TIMEOUT",
+    )
     llm_max_retries: int = Field(default=2, ge=0, validation_alias="LLM_MAX_RETRIES")
     embedding_batch_size: int = Field(
         default=10,

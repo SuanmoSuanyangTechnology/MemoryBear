@@ -69,6 +69,23 @@ def _degraded(probe_slots: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
     }
 
 
+def _timeout(*, read_timeout: float) -> httpx.Timeout:
+    return httpx.Timeout(
+        connect=settings.MODEL_SERVICE_CONNECT_TIMEOUT_SECONDS,
+        read=read_timeout,
+        write=settings.MODEL_SERVICE_CONNECT_TIMEOUT_SECONDS,
+        pool=settings.MODEL_SERVICE_CONNECT_TIMEOUT_SECONDS,
+    )
+
+
+def _selection_read_timeout(static_check: bool) -> float:
+    """Static selection checks are DB-only; live probes share the aggregate budget."""
+
+    if static_check:
+        return settings.MODEL_SERVICE_META_READ_TIMEOUT_SECONDS
+    return settings.MODEL_SERVICE_READ_TIMEOUT_SECONDS
+
+
 def validate_workspace_model_selection(
     *,
     tenant_id: UUID,
@@ -83,12 +100,7 @@ def validate_workspace_model_selection(
     """Call the model-service selection gate; degrade fail-closed on errors."""
 
     slots = list(probe_slots)
-    timeout = httpx.Timeout(
-        connect=settings.MODEL_SERVICE_CONNECT_TIMEOUT_SECONDS,
-        read=settings.MODEL_SERVICE_READ_TIMEOUT_SECONDS,
-        write=settings.MODEL_SERVICE_CONNECT_TIMEOUT_SECONDS,
-        pool=settings.MODEL_SERVICE_CONNECT_TIMEOUT_SECONDS,
-    )
+    timeout = _timeout(read_timeout=_selection_read_timeout(static_check))
     try:
         with httpx.Client(timeout=timeout, transport=transport) as client:
             response = client.post(
@@ -144,12 +156,7 @@ def _request_data(
     route layer never sees ``httpx`` exceptions.
     """
 
-    timeout = httpx.Timeout(
-        connect=settings.MODEL_SERVICE_CONNECT_TIMEOUT_SECONDS,
-        read=settings.MODEL_SERVICE_READ_TIMEOUT_SECONDS,
-        write=settings.MODEL_SERVICE_CONNECT_TIMEOUT_SECONDS,
-        pool=settings.MODEL_SERVICE_CONNECT_TIMEOUT_SECONDS,
-    )
+    timeout = _timeout(read_timeout=settings.MODEL_SERVICE_META_READ_TIMEOUT_SECONDS)
     try:
         with httpx.Client(timeout=timeout, transport=transport) as client:
             response = client.request(
