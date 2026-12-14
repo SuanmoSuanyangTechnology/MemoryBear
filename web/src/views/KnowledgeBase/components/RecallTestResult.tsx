@@ -268,6 +268,7 @@ const RecallTestResult = ({
                 key={child.metadata?.doc_id || childIndex}
                 gap={8}
                 className="rb:group rb:bg-[#c8ceda33] rb:hover:bg-[rgba(21,94,239,0.25)]"
+                onClick={(e) => handleChildItemClick(e, item, childIndex, index)}
               >
                 <Flex
                   align="center"
