@@ -7,8 +7,9 @@ name = "memory-profile"
 version = "0.1.0"
 description = "Independent MemoryBear profile analytics service"
 readme = "README.md"
-requires-python = ">=3.12,<3.13"
+requires-python = ">=3.14"
 dependencies = [
+    "definitely-not-a-real-package==1.0.0",
     # Match API Agent orchestration; keep its compatible prebuilt implementation.
     "langchain==1.5.2",
     "langgraph-prebuilt==1.1.3",
