@@ -8,6 +8,7 @@ from ...models.owned import Knowledge, WikiPage
 from ...models.owned.wiki import WikiReduceDelivery
 from ...models.references import Workspace
 from ...rag.wiki.config import WikiError, fingerprint
+from ...utils.datetime_utils import to_iso_z
 from . import claims, deliveries
 from .common import lock_knowledge
 
@@ -50,8 +51,8 @@ def _entry(row, settings, now):
         "attempts": row.attempts,
         "cas_used": row.cas_used,
         "compact_used": row.compact_used,
-        "updated_at": row.updated_at.isoformat(),
-        "deadline_at": row.deadline_at.isoformat() if row.deadline_at else None,
+        "updated_at": to_iso_z(row.updated_at),
+        "deadline_at": to_iso_z(row.deadline_at),
         "restart_required": (
             row.attempts >= settings.kb_wiki_failure_attempts
             or (row.deadline_at is not None and row.deadline_at <= now)

@@ -13,6 +13,8 @@ logger = logging.getLogger(__name__)
 
 @contextmanager
 def heartbeat(runtime, renew, identity, max_seconds):
+    if not identity:
+        raise ValueError("Wiki 续租身份不能为空")
     target = identity[0] if isinstance(identity, list) else identity
     expected = len(identity) if isinstance(identity, list) else 1
     labels = " ".join(
@@ -42,3 +44,5 @@ def heartbeat(runtime, renew, identity, max_seconds):
     finally:
         stop.set()
         worker.join(timeout=2)
+        if worker.is_alive():
+            logger.warning("Wiki 续租线程仍在完成数据库调用 %s", labels)

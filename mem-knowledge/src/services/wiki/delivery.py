@@ -38,15 +38,20 @@ def send_page(runtime, message, delay=0, remaining=None, *, confirm=True):
 class PageClaimUnavailable(RuntimeError):
     """领取事务未确认。由 Celery 用原消息身份重试，不计为一次页面执行。"""
 
+    def __init__(self, receipt=None):
+        super().__init__("WIKI_STATE_UNAVAILABLE")
+        self.receipt = receipt
 
-def _claim_transaction(runtime, operation, *args):
+
+def _claim_transaction(runtime, operation, *args, **kwargs):
     try:
-        return transaction(runtime, operation, *args)
+        return transaction(runtime, operation, *args, **kwargs)
     except (InterfaceError, OperationalError, DatabaseTimeoutError) as exc:
-        raise PageClaimUnavailable from exc
+        receipt = kwargs.get("receipt")
+        raise PageClaimUnavailable(receipt.lease if receipt else None) from exc
 
 
-def run_delivery(runtime, message):
+def run_delivery(runtime, message, *, claim_lease=None):
     from ..wiki_faq import publish_pending
 
     settings = runtime.settings
@@ -57,6 +62,9 @@ def run_delivery(runtime, message):
                 page_lease(runtime.redis.sync_client(), message["kb_id"], message["page_id"])
             )
         except WikiDeferred as exc:
+            if claim_lease:
+                # 上次事务可能已经领取。拿到 Redis 租约后才能核对它的回执。
+                raise PageClaimUnavailable(claim_lease) from exc
             successor, delay = _claim_transaction(
                 runtime, deliveries.defer_lock, message, exc, settings
             )
@@ -64,7 +72,17 @@ def run_delivery(runtime, message):
                 send_page(runtime, successor, delay)
             return {"status": "retry_wait" if delay else "failed", "error_code": exc.code}
 
-        seen, deadline = _claim_transaction(runtime, deliveries.claim, message, seconds)
+        receipt = deliveries.ClaimReceipt(claim_lease)
+        try:
+            seen, deadline = _claim_transaction(
+                runtime, deliveries.claim, message, seconds, receipt=receipt,
+            )
+        except deliveries.ClaimExpired:
+            successor = transaction(runtime, deliveries.recover, message, "running", settings)
+            if successor:
+                stack.close()
+                send_page(runtime, successor)
+            raise
         with heartbeat(runtime, deliveries.renew, message, seconds):
             try:
                 result, successor, delay = _run_claimed(runtime, message, seen, deadline, owned)
@@ -141,7 +159,10 @@ def _run_claimed(runtime, message, seen, deadline, owned):
         successor, delay = transaction(
             runtime, deliveries.fail, message, seen, snapshot, error, settings
         )
-        result = {"status": "retry_wait" if delay else "failed", "error_code": error.code}
+        status = "retry_wait" if delay else "failed"
+        if successor and successor["delivery_id"] != message["delivery_id"]:
+            status = "superseded"
+        result = {"status": status, "error_code": error.code}
     return result, successor, delay
 
 

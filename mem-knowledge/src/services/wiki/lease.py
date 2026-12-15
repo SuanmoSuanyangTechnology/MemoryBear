@@ -48,7 +48,11 @@ def _batch_key(kb_id, slot):
 def batch_slot_available(redis, kb_id, max_workers):
     """仅供巡检跳过已满的库。实际并发仍由 map_batch_lease 原子控制。"""
     kb_id = str(uuid.UUID(str(kb_id)))
-    return any(not redis.exists(_batch_key(kb_id, slot)) for slot in range(max_workers))
+    # 同一轮只往返 Redis 一次。非事务管道允许不同槽位对应不同的集群分片。
+    with redis.pipeline(transaction=False) as pipe:
+        for slot in range(max_workers):
+            pipe.exists(_batch_key(kb_id, slot))
+        return not all(pipe.execute())
 
 
 @contextmanager

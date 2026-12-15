@@ -269,13 +269,19 @@ def run_wiki_page_delivery(self, kb_id, page_id, delivery_id, attempt_id):
     with observe_task(context, sinks=[StructuredLogSink()],
                       heartbeat_seconds=runtime.settings.kb_task_heartbeat_seconds) as run:
         try:
-            result = run_delivery(runtime, {"kb_id": kb_id, "page_id": page_id,
-                                            "delivery_id": delivery_id, "attempt_id": attempt_id})
+            headers = self.request.headers or {}
+            result = run_delivery(
+                runtime,
+                {"kb_id": kb_id, "page_id": page_id, "delivery_id": delivery_id,
+                 "attempt_id": attempt_id},
+                claim_lease=headers.get("wiki_claim_lease") if self.request.retries else None,
+            )
         except PageClaimUnavailable as exc:
             # Celery 默认会确认普通执行异常。领取前失败时保留 attempt_id 重试原消息。
             run.finish(BusinessOutcome.RETRY, error_code="WIKI_STATE_UNAVAILABLE")
             raise self.retry(
                 exc=RuntimeError("WIKI_STATE_UNAVAILABLE"),
+                headers={**headers, "wiki_claim_lease": exc.receipt},
                 countdown=min(2 ** min(self.request.retries, 4), 15),
                 max_retries=(
                     3 if runtime.settings.wiki_recovery_enabled(kb_id)
@@ -286,6 +292,9 @@ def run_wiki_page_delivery(self, kb_id, page_id, delivery_id, attempt_id):
             run.finish(BusinessOutcome.SKIPPED)
             return {"status": "superseded"}
         status = (result or {}).get("status")
-        outcome = {"failed": BusinessOutcome.FAILURE, "retry_wait": BusinessOutcome.RETRY}
+        outcome = {
+            "failed": BusinessOutcome.FAILURE, "retry_wait": BusinessOutcome.RETRY,
+            "superseded": BusinessOutcome.SKIPPED,
+        }
         run.finish(outcome.get(status, BusinessOutcome.SUCCESS))
         return result
