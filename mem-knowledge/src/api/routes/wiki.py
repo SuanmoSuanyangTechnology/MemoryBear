@@ -44,7 +44,7 @@ def _types(value):
     values = tuple(part.strip() for part in (value or "").split(",") if part.strip())
     if set(values) - {"summary", "entity", "concept"}:
         raise KnowledgeError.from_code("KB_VALIDATION_ERROR")
-    return values
+    return tuple(sorted(set(values)))
 
 
 def _tracked_read(runtime, operation, scope, key, kwargs):
@@ -113,7 +113,7 @@ async def list_pages(
             read.list_pages,
             _scope(kb_id, principal),
             document_id=document_id if is_manager_request(request) else None,
-            keyword=keyword,
+            keyword=(keyword or "").strip(),
             page_types=_types(page_types),
             sort_by=sort_by,
             page=page,

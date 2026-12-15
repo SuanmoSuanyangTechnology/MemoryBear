@@ -397,6 +397,15 @@ def _tree_cursor_page(session, items, page_query, folder_id, cursor, pagesize):
     }
 
 
+def _count_ancestors(folders, counts, folder, count):
+    """直属数量逐层累计，脏数据中的循环父子关系只访问一次。"""
+    seen = set()
+    while folder in folders and folder not in seen:
+        counts[folder] += count
+        seen.add(folder)
+        folder = folders[folder].parent_id
+
+
 def tree(
     session, scope, *, folder_id=None, page_types=(), page=1, pagesize=50, cursor=None, legacy=False
 ):
@@ -412,11 +421,7 @@ def tree(
     ).all()
     page_count = dict(direct).get(parent_id, 0)
     for folder, count in direct:
-        seen = set()
-        while folder in folders and folder not in seen:
-            counts[folder] += count
-            seen.add(folder)
-            folder = folders[folder].parent_id
+        _count_ancestors(folders, counts, folder, count)
     items = [
         {
             "id": str(folder.id),
@@ -472,11 +477,7 @@ def index(session, scope):
         .group_by(visible.c.page_type, visible.c.folder_id)
     ):
         counts[kind] += count
-        seen = set()
-        while folder in folders and folder not in seen:
-            folder_counts[folder] += count
-            seen.add(folder)
-            folder = folders[folder].parent_id
+        _count_ancestors(folders, folder_counts, folder, count)
     return {
         "counts": dict(counts),
         "total_pages": sum(counts.values()),
@@ -513,7 +514,8 @@ def _expand_layer(frontier, selected, edge_condition, node_limit, edge_limit):
         select(edges.c.source_page_id.label("id")), select(edges.c.target_page_id.label("id"))
     ).cte()
     neighbors = select(ends.c.id).where(ends.c.id.not_in(select(selected.c.id))).cte()
-    capacity = node_limit - select(func.count()).select_from(selected).scalar_subquery()
+    used = select(func.count()).select_from(selected).scalar_subquery()
+    capacity = func.greatest(0, node_limit - used)
     clipped_nodes = select(func.count()).select_from(neighbors).scalar_subquery() > capacity
     added = select(neighbors.c.id).order_by(neighbors.c.id).limit(capacity).cte()
     return select(added.c.id), or_(clipped_edges, clipped_nodes)
