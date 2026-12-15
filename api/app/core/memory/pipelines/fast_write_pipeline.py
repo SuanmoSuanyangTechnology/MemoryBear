@@ -320,7 +320,18 @@ class FastWritePipeline:
                 self._embedder.aembed_documents([text]),
                 timeout=self.EMBED_TIMEOUT_SEC,
             )
-            return embeddings[0] if embeddings else None
+            if not embeddings or not embeddings[0]:
+                logger.warning(
+                    "[FastWrite] embedding returned empty result, degrading to None: "
+                    "text_len=%s, end_user_id=%s",
+                    len(text),
+                    self.end_user_id,
+                )
+                self._record_embedding_degraded(
+                    ValueError("embedding result is empty")
+                )
+                return None
+            return embeddings[0]
         except asyncio.TimeoutError as e:
             logger.warning(
                 "[FastWrite] embedding timed out, degrading to None: text_len=%s, "
@@ -537,6 +548,15 @@ class FastWritePipeline:
                 )
                 return dialogue_ids[0]
             except Exception as e:
+                # 主数据已提交、仅 outbox 入队失败时，仍需让任务层拿到降级错误，
+                # 否则会出现“对话已落库但没有 Embedding 告警”的缺口。
+                from app.core.memory.storage.outbox.exceptions import OutboxEnqueueError
+
+                if isinstance(e, OutboxEnqueueError):
+                    e.embedding_degraded_error = getattr(
+                        self, "_embedding_degraded_error", None
+                    )
+
                 is_deadlock = "deadlock" in str(e).lower()
                 has_next_attempt = attempt < self.NEO4J_MERGE_MAX_RETRY - 1
                 if not is_deadlock or not has_next_attempt:

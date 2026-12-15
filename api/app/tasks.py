@@ -3178,6 +3178,38 @@ def write_message_task(
             _shutdown_loop_gracefully(loop)
 
 
+def _enqueue_fast_write_embedding_alert(
+    loop,
+    error,
+    *,
+    target_message: Optional[dict],
+    workspace_id: str,
+    end_user_id: str,
+    source: str,
+    task_id: str,
+) -> None:
+    """把快写 Embedding 降级错误交给告警桥接；任何异常都不影响任务结果。"""
+    try:
+        from app.core.memory.alerts import enqueue_memory_extraction_alert_safely
+
+        loop.run_until_complete(
+            enqueue_memory_extraction_alert_safely(
+                error=error,
+                memory_message_id=str(
+                    (target_message or {}).get("memory_message_id") or ""
+                ),
+                workspace_id=workspace_id,
+                end_user_id=end_user_id,
+                source=source,
+                task_id=task_id,
+            )
+        )
+    except Exception:
+        logger.exception(
+            "[CELERY FAST WRITE] alert enqueue failed, result unchanged"
+        )
+
+
 @celery_app.task(
     name="app.core.memory.fast_write_message",
     bind=True,
@@ -3293,25 +3325,15 @@ def fast_write_message_task(
             else None
         )
         if degraded_error is not None:
-            try:
-                from app.core.memory.alerts import enqueue_memory_extraction_alert_safely
-
-                loop.run_until_complete(
-                    enqueue_memory_extraction_alert_safely(
-                        error=degraded_error,
-                        memory_message_id=str(
-                            (target_message or {}).get("memory_message_id") or ""
-                        ),
-                        workspace_id=workspace_id,
-                        end_user_id=resolved_end_user_id,
-                        source=source,
-                        task_id=str(self.request.id or ""),
-                    )
-                )
-            except Exception:
-                logger.exception(
-                    "[CELERY FAST WRITE] alert enqueue failed, result unchanged"
-                )
+            _enqueue_fast_write_embedding_alert(
+                loop,
+                degraded_error,
+                target_message=target_message,
+                workspace_id=workspace_id,
+                end_user_id=resolved_end_user_id,
+                source=source,
+                task_id=str(self.request.id or ""),
+            )
 
         scene_context = scene_context_holder.get("context")
         scene_decision = result.get("scene_decision") if isinstance(result, dict) else None
@@ -3378,7 +3400,20 @@ def fast_write_message_task(
             "result": safe_result,
             "task_id": self.request.id,
         }
-    except BaseException:
+    except BaseException as e:
+        # 主数据已提交、仅 outbox 入队失败时，异常上携带了 Embedding 降级错误；
+        # 先上报，再按原逻辑抛出任务失败。
+        degraded_error = getattr(e, "embedding_degraded_error", None)
+        if degraded_error is not None and loop is not None:
+            _enqueue_fast_write_embedding_alert(
+                loop,
+                degraded_error,
+                target_message=target_message,
+                workspace_id=workspace_id,
+                end_user_id=resolved_end_user_id,
+                source=source,
+                task_id=str(self.request.id or ""),
+            )
         elapsed_time = time.time() - start_time
         logger.exception(f"[CELERY FAST WRITE] Failed - elapsed_time={elapsed_time:.2f}s")
         # 异常必须逃出任务函数，Celery backend 才会标记 FAILURE
