@@ -4,6 +4,7 @@ import { OntologyManagement, type OntologyManagementRequest } from '@redbear/mem
 
 import { request, type RawResponseConfig } from '@/utils/request'
 import PrivateWrap from '@/components/PrivateWrap'
+import { useUser } from '@/store/user'
 
 const SCENE_REVISION_HEADER = 'x-scene-revision'
 
@@ -48,6 +49,7 @@ const createOntologyRequest = (): OntologyManagementRequest => ({
 
 const OntologyPage: FC = () => {
   const navigate = useNavigate()
+  const { user } = useUser()
   const ontologyRequest = useMemo(createOntologyRequest, [])
 
   return (
@@ -55,7 +57,14 @@ const OntologyPage: FC = () => {
       {() => (
         <OntologyManagement
           request={ontologyRequest}
-          onOpenResourceCenter={() => navigate('/resources?type=ontologies')}
+          onOpenResourceCenter={user?.role === 'member'
+            ? undefined
+            : () => {
+              // Space members are not allowed to jump to the resource center
+              if (user?.role === 'member') return
+              navigate('/resources?type=ontologies')
+            }
+          }
         />
       )}
     </PrivateWrap>
