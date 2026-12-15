@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -13,6 +14,7 @@ from elasticsearch import BadRequestError
 from redbear_model import QWEN3_VL_EMBEDDING_DIMENSION
 
 from ..application.runtime import ProcessRuntime
+from ..errors import KnowledgeError
 from ..errors.mapping import handle_chunk_embedding_length
 from ..integrations.model.embedding import RedBearEmbeddings
 from ..integrations.model.invoke_backend import ref_from_view
@@ -26,6 +28,7 @@ from ..rag.vdb.snapshot import iter_snapshot, require_complete
 from ..rag.vdb.vector_store import TaskVectorStore, collection_name_for_knowledge
 from ..repositories.chunks import (
     Claim,
+    claim_chunks,
     document_for_update,
     reserve_slots,
     settle_count,
@@ -63,7 +66,9 @@ class IndexProfile:
     key: str
 
 
-def _resolve_profile(runtime: ProcessRuntime, claim: Claim) -> IndexProfile:
+def _resolve_profile(
+    runtime: ProcessRuntime, claim: Claim, *, api_loop: asyncio.AbstractEventLoop | None = None,
+) -> IndexProfile:
     with runtime.database.sync_session() as db:
         document = db.get(Document, claim.document_id)
         knowledge = db.get(Knowledge, claim.knowledge_id)
@@ -112,7 +117,7 @@ def _resolve_profile(runtime: ProcessRuntime, claim: Claim) -> IndexProfile:
             embeddings,
             vectorize=need_model,
             structured_multimodal=multimodal,
-            image_resolver=StorageImageResolver(runtime, claim.knowledge_id)
+            image_resolver=StorageImageResolver(runtime, claim.knowledge_id, api_loop=api_loop)
             if multimodal
             else None,
             embedding_dimension=QWEN3_VL_EMBEDDING_DIMENSION if multimodal else None,
@@ -250,8 +255,10 @@ def _operations(
     return operations, sample
 
 
-def project_claim(runtime: ProcessRuntime, claim: Claim) -> bool:
-    profile = _resolve_profile(runtime, claim)
+def project_claim(
+    runtime: ProcessRuntime, claim: Claim, *, api_loop: asyncio.AbstractEventLoop | None = None,
+) -> bool:
+    profile = _resolve_profile(runtime, claim, api_loop=api_loop)
     desired = _desired_slots(claim, profile)
     with runtime.database.sync_session() as db, db.begin():
         reserved = reserve_slots(db, claim, desired, profile.key)
@@ -306,7 +313,7 @@ def acknowledge(
 ) -> bool:
     with runtime.database.sync_session() as db, db.begin():
         document = document_for_update(db, claim.document_id, claim.knowledge_id)
-        if document is None:
+        if document is None or document.chunks_delete_requested_at is not None:
             return False
         budget = claim.attempts if terminal else runtime.settings.kb_chunk_es_max_attempts
         row = write_receipt(db, claim, error, budget)
@@ -324,3 +331,46 @@ def acknowledge(
             and document.run == 0
             and document.progress == 1
         )
+
+
+def record_failure(runtime: ProcessRuntime, claim: Claim, exc: Exception) -> None:
+    invalid_length = isinstance(exc, KnowledgeError) and exc.code == "KB_CHUNK_MODEL_INPUT_RANGE"
+    detail = str(exc) if isinstance(exc, ProjectionError) else type(exc).__name__
+    if invalid_length:
+        detail = json.dumps({"code": exc.code, "params": dict(exc.params)})
+    # ES 原因可能带用户正文或向量，仅保留诊断字段。
+    logger.error(
+        "索引投影失败 document_id=%s chunk_id=%s revision=%s attempt=%s "
+        "type=%s status=%s trace_id=%s cause=%s",
+        claim.document_id, claim.data.chunk_id, claim.revision, claim.attempts,
+        type(exc).__name__, getattr(exc, "status_code", None),
+        getattr(exc, "request_id", None) or getattr(exc, "trace_id", None), detail,
+        exc_info=not isinstance(exc, ProjectionError),
+    )
+    acknowledge(runtime, claim, detail, terminal=invalid_length)
+
+
+def index_interactive(
+    runtime: ProcessRuntime, document_id: uuid.UUID, key: str, revision: int,
+    loop: asyncio.AbstractEventLoop,
+) -> None:
+    """精确领取用户刚写的修订；已被后台领取就等同一份回执。"""
+    with runtime.database.sync_session() as db, db.begin():
+        claims = claim_chunks(
+            db, 1, runtime.settings.kb_chunk_es_lease_seconds,
+            runtime.settings.kb_chunk_es_max_attempts,
+            target=(document_id, key, revision),
+        )
+    if not claims:
+        return
+    claim = claims[0]
+    try:
+        if not project_claim(runtime, claim, api_loop=loop):
+            return
+    except Exception as exc:
+        record_failure(runtime, claim, exc)
+        return
+    if acknowledge(runtime, claim, None):
+        from .chunk_handoffs import dispatch_manual_graph
+
+        dispatch_manual_graph(runtime, claim.knowledge_id, claim.document_id)

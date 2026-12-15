@@ -132,7 +132,11 @@ class AsyncChunkStore:
                 {
                     "multi_match": {
                         "query": query,
-                        "fields": [Field.CONTENT_KEY.value, Field.VISION_TEXT.value],
+                        "fields": [
+                            Field.CONTENT_KEY.value, Field.VISION_TEXT.value,
+                            Field.QUESTION.value, Field.ANSWER.value,
+                            "metadata.question", "metadata.answer",
+                        ],
                         "analyzer": "ik_max_word",
                     }
                 }

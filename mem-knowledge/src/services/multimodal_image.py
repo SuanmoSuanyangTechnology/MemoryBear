@@ -223,8 +223,12 @@ def prepare_storage_image(
 
 
 class StorageImageResolver:
-    def __init__(self, runtime: ProcessRuntime, knowledge_id: uuid.UUID) -> None:
+    def __init__(
+        self, runtime: ProcessRuntime, knowledge_id: uuid.UUID,
+        *, api_loop: asyncio.AbstractEventLoop | None = None,
+    ) -> None:
         self._runtime = runtime
+        self._api_loop = api_loop
         self._knowledge_id = knowledge_id
 
     def __call__(
@@ -262,9 +266,13 @@ class StorageImageResolver:
             for file_id in normalized_ids
             if file_id in snapshots_by_id
         ]
-        downloaded = self._runtime.run_async(
-            lambda: self._download_all(snapshots)
-        )
+        # 交互请求在工作线程计算向量，异步存储连接仍归请求事件循环所有。
+        if self._api_loop is not None:
+            downloaded = asyncio.run_coroutine_threadsafe(
+                self._download_all(snapshots), self._api_loop
+            ).result(timeout=self._runtime.settings.kb_chunk_legacy_wait_seconds)
+        else:
+            downloaded = self._runtime.run_async(lambda: self._download_all(snapshots))
         result: dict[str, ImageEmbeddingContent] = {}
         for snapshot, content in zip(snapshots, downloaded, strict=True):
             if isinstance(content, BaseException):

@@ -46,7 +46,7 @@ from ..repositories.parser_configuration import (
 from ..repositories.wiki import read as wiki_read
 from ..tasks.dispatch import TaskDispatcher, TaskNotPublishedError
 from ..tasks.state import PARSE_CLAIM_PREFIX
-from ..utils.datetime_utils import to_iso_z, utcnow, utcnow_naive
+from ..utils.datetime_utils import utcnow_naive
 from . import file as file_service
 from . import knowledge as knowledge_service
 from .document_mutation_guard import (
@@ -325,9 +325,9 @@ async def apply_document_update(
         await db.run_sync(cancel_batch, document)
 
         wiki_pages = await db.run_sync(lambda session: cancel(session, knowledge.id, document.id))
-    if document.status != status_before:
+    if "status" in plan.update_fields:
         from ..models.owned import Chunk
-        from ..repositories.chunks import chunk_rows, revise
+        from ..repositories.chunks import chunk_rows, retry_failed, revise
 
         for row in await db.scalars(chunk_rows(document.id).where(
             Chunk.deleted.is_(False),
@@ -337,6 +337,8 @@ async def apply_document_update(
                 row.status = desired
                 needs_es = row.chunk_type not in {"parent", "source"} or bool(row.es_issued_slots)
                 revise(row, needs_es=needs_es)
+            else:
+                retry_failed(row)
     if document.status != status_before and plan.update_fields.get("run") != 2:
         from ..application.bootstrap import get_settings
         from ..repositories.wiki.state import reenable, withdraw
@@ -463,31 +465,6 @@ async def _release_parse_claim(
         await redis.delete(task_key)
 
 
-async def _persist_parse_dispatch_state(
-    runtime: ProcessRuntime,
-    document_id: uuid.UUID,
-    *,
-    state: str,
-) -> None:
-    async with runtime.database.async_session() as db:
-        document = await db.get(Document, document_id)
-        if document is None:
-            raise ValueError(f"Document {document_id} not found while updating dispatch state")
-        timestamp = to_iso_z(utcnow())
-        if state == "queued":
-            document.progress = 0.0
-            document.progress_msg = f"{timestamp} Queued.\n"
-            document.process_duration = 0.0
-            document.run = 0
-        elif state == "failed":
-            document.progress = -1.0
-            document.progress_msg = f"{timestamp} Task dispatch failed.\n"
-            document.run = 0
-        else:
-            raise ValueError(f"Unsupported parse dispatch state: {state}")
-        await db.commit()
-
-
 async def claim_and_dispatch_parse(
     runtime: ProcessRuntime,
     dispatcher: TaskDispatcher,
@@ -525,11 +502,6 @@ async def dispatch_parse_result(
             return result
         result.claim_value = claim_value
         try:
-            await _persist_parse_dispatch_state(
-                runtime,
-                snapshot.document_id,
-                state="queued",
-            )
             result.publication = "unknown"
             try:
                 publish_options: dict[str, Any] = (
@@ -552,7 +524,11 @@ async def dispatch_parse_result(
                         queue="document_tasks",
                         **publish_options,
                     )
-            except TaskNotPublishedError:
+            except KnowledgeError as exc:
+                if not isinstance(exc, TaskNotPublishedError) and exc.code not in {
+                    "KB_CONFLICT", "KB_DOCUMENT_NOT_FOUND",
+                }:
+                    raise
                 result.publication = "not_published"
                 raise
         except Exception:
@@ -561,18 +537,6 @@ async def dispatch_parse_result(
                 # the worker clears it or its lease expires; never auto-resubmit.
                 raise
             await _release_parse_claim(redis, task_key, claim_value)
-            try:
-                await _persist_parse_dispatch_state(
-                    runtime,
-                    snapshot.document_id,
-                    state="failed",
-                )
-            except Exception as state_exc:  # noqa: BLE001 - preserve dispatch failure.
-                logger.warning(
-                    "Failed to persist parse dispatch failure: document=%s error_type=%s",
-                    snapshot.document_id,
-                    type(state_exc).__name__,
-                )
             raise
         result.task_id = _real_parse_task_id(task_id)
         result.claim_value = task_id

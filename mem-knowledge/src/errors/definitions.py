@@ -209,6 +209,9 @@ _DEFINITIONS = {
     "KB_CHUNK_FIELD_INVALID": ErrorDefinition(
         422, False, 9258, "business", {"field_name": str}, "INVALID_ARGUMENT"
     ),
+    "KB_CHUNK_INDEX_UNCONFIRMED": ErrorDefinition(
+        503, True, 9259, "business", {}, "UNAVAILABLE"
+    ),
     "KB_DOCUMENT_CHUNK_MODE_CHANGE_FORBIDDEN": ErrorDefinition(
         400, False, 9404, "business", {}, "FAILED_PRECONDITION"
     ),

@@ -276,9 +276,21 @@ def change_chunk(row: Chunk, data: ChunkData) -> bool:
     return True
 
 
+def retry_failed(row: Chunk) -> bool:
+    """显式重试只恢复本修订，保留曾发出的单元位置和配置指纹。"""
+    if row.index_status != "failed":
+        return False
+    row.index_status = "pending"
+    row.next_index_at = None
+    row.index_attempts = 0
+    row.index_error = None
+    row.updated_at = utcnow_naive()
+    return True
+
+
 def retire(row: Chunk) -> bool:
     if row.deleted:
-        return False
+        return retry_failed(row)
     row.deleted = True
     # 快照迁移的父块/source 仍可能有旧格式 ES 记录。
     revise(
@@ -328,16 +340,29 @@ class Claim:
     issued: tuple[str, ...] = ()
 
 
-def claim_chunks(db: Session, limit: int, lease_seconds: int, max_attempts: int) -> list[Claim]:
+def claim_chunks(
+    db: Session, limit: int, lease_seconds: int, max_attempts: int,
+    *, target: tuple[uuid.UUID, str, int] | None = None,
+) -> list[Claim]:
     now = db.scalar(select(database_now()))
     due = and_(
         Chunk.index_status == "pending",
         or_(Chunk.next_index_at.is_(None), Chunk.next_index_at <= now),
     )
     expired = and_(Chunk.index_status == "indexing", Chunk.lease_expires_at <= now)
+    eligible = select(Document.id).where(
+        Document.id == Chunk.document_id,
+        Document.kb_id == Chunk.knowledge_id,
+        Document.chunks_delete_requested_at.is_(None),
+    ).exists()
+    stmt = select(Chunk).where(eligible, or_(due, expired))
+    if target is not None:
+        doc, key, revision = target
+        stmt = stmt.where(
+            Chunk.document_id == doc, Chunk.chunk_id == key, Chunk.revision == revision
+        )
     rows = db.scalars(
-        select(Chunk)
-        .where(or_(due, expired))
+        stmt
         .order_by(
             func.coalesce(Chunk.next_index_at, Chunk.lease_expires_at, Chunk.updated_at),
             Chunk.document_id,
@@ -372,6 +397,10 @@ def claim_chunks(db: Session, limit: int, lease_seconds: int, max_attempts: int)
 
 def claim_matches(claim: Claim):
     return (
+        select(Document.id).where(
+            Document.id == claim.document_id, Document.kb_id == claim.knowledge_id,
+            Document.chunks_delete_requested_at.is_(None),
+        ).exists(),
         Chunk.document_id == claim.document_id,
         Chunk.chunk_id == claim.data.chunk_id,
         Chunk.revision == claim.revision,

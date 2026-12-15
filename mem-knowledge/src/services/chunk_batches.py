@@ -10,6 +10,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from ..application.runtime import ProcessRuntime
+from ..errors import KnowledgeError
 from ..models.owned import Chunk, Document, Knowledge
 from ..rag.models.chunk import DocumentChunk
 from ..repositories.chunks import (
@@ -24,7 +25,7 @@ from ..repositories.chunks import (
     retire,
     settle_count,
 )
-from ..utils.datetime_utils import utcnow_naive
+from ..utils.datetime_utils import to_iso_z, utcnow, utcnow_naive
 
 
 def batch_identity(kind: str, task_id: str) -> str:
@@ -38,6 +39,7 @@ def _set_batch(document: Document, batch: str, mode: str) -> None:
     document.active_batch_handoffs = []
     document.pending_handoffs = []
     document.progress = 0.0
+    document.progress_msg = f"{to_iso_z(utcnow())} Queued.\n"
     document.run = 0
     document.process_duration = 0.0
 
@@ -53,17 +55,45 @@ def _retire_batch_rows(db: Session, document: Document, batch: str) -> None:
             settle_count(document, row)
 
 
-def register_batch(runtime: ProcessRuntime, document_id: uuid.UUID, batch: str, mode: str) -> None:
+def register_batch(
+    runtime: ProcessRuntime, document_id: uuid.UUID, batch: str, mode: str,
+    *, existing_document: bool = False,
+) -> None:
     """先登记任务 ID，再允许发布。重试发布同一 ID 不清空已写数据。"""
     with runtime.database.sync_session() as db, db.begin():
         document = document_for_update(db, document_id)
         if document is None or document.chunks_delete_requested_at is not None:
-            raise BatchSuperseded
+            raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
         if batch in {document.active_batch_id, document.last_completed_batch_id}:
             return
-        if document.active_batch_id and mode == "append":
-            _retire_batch_rows(db, document, document.active_batch_id)
+        # 先在同一文档锁内判定资格，再写进度。追加不得取消上一批，更不能清掉交接。
+        busy = document.active_batch_id is not None and document.progress >= 0
+        if (
+            busy or document.pending_handoffs or document.run == 1
+            or (mode == "append" and (document.run == 2 or document.active_batch_id))
+            or (existing_document and document.progress != 1)
+        ):
+            raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="document busy")
         _set_batch(document, batch, mode)
+
+
+def dispatch_failed(
+    runtime: ProcessRuntime, document_id: uuid.UUID, batch: str, *, unpublished: bool,
+    restore_ready: bool = False,
+) -> None:
+    """发布失败只能修改自己的排队状态，不干扰先到的 Worker 或后续任务。"""
+    with runtime.database.sync_session() as db, db.begin():
+        document = document_for_update(db, document_id)
+        if (document is None or document.active_batch_id != batch or document.run != 0
+                or document.active_batch_sealed_at or document.chunks_delete_requested_at):
+            return
+        document.progress = -1.0
+        document.progress_msg = f"{to_iso_z(utcnow())} Task dispatch failed.\n"
+        if unpublished:
+            document.active_batch_id = None
+            document.active_batch_mode = None
+            if restore_ready:
+                document.progress = 1.0
 
 
 @dataclass(frozen=True)
@@ -210,7 +240,7 @@ def persist_batch(
                 chunk_rows(document_id)
                 .where(
                     Chunk.batch_id.is_distinct_from(batch),
-                    Chunk.deleted.is_(False),
+                    or_(Chunk.deleted.is_(False), Chunk.index_status == "failed"),
                 )
                 .order_by(Chunk.chunk_id)
                 .with_for_update()

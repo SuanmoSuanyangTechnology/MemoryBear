@@ -91,6 +91,7 @@ class TaskDispatcher:
                 "KB_TASK_QUEUE_CONFIG_INVALID",
                 f"Invalid queue for knowledge task: {name}",
             )
+        registered = None
         if self._runtime is not None and name in {
             "app.core.rag.tasks.parse_document",
             "app.core.rag.tasks.import_qa_chunks",
@@ -106,10 +107,15 @@ class TaskDispatcher:
                     qa = name.endswith("import_qa_chunks")
                     append = qa and not (kwargs or {}).get("clear_parse_task")
                     mode = "append" if append else "replace"
+                    doc_id = uuid.UUID(str(document_id))
+                    batch = batch_identity("qa" if qa else "parse", task_id)
+                    existing = append and (kwargs or {}).get("file_key") is None
                     register_batch(
-                        self._runtime, uuid.UUID(str(document_id)),
-                        batch_identity("qa" if qa else "parse", task_id), mode,
+                        self._runtime, doc_id, batch, mode, existing_document=existing,
                     )
+                    registered = (doc_id, batch, existing)
+                except KnowledgeError:
+                    raise
                 except Exception as exc:
                     if self._classify_preparation_errors:
                         raise TaskNotPublishedError() from exc
@@ -146,23 +152,31 @@ class TaskDispatcher:
                         raise TaskNotPublishedError() from exc
                     send_task_kwargs["producer"] = producer
                 result = self._application.send_task(name, **send_task_kwargs)
-        except KnowledgeError:
-            raise
-        except (TypeError, ValueError) as exc:
-            raise KnowledgeError.from_code("KB_TASK_DISPATCH_CONFIG_INVALID") from exc
+                if not getattr(result, "id", None):
+                    raise KnowledgeError.from_code("KB_TASK_DISPATCH_CONFIG_INVALID")
         except Exception as exc:
+            if registered is not None:
+                from ..services.chunk_batches import dispatch_failed
+
+                doc_id, batch, existing = registered
+                try:
+                    dispatch_failed(
+                        self._runtime, doc_id, batch,
+                        unpublished=isinstance(exc, TaskNotPublishedError),
+                        restore_ready=existing,
+                    )
+                except Exception:
+                    logger.exception("派发故障登记失败 document_id=%s batch=%s", doc_id, batch)
+            if isinstance(exc, KnowledgeError):
+                raise
+            if isinstance(exc, (TypeError, ValueError)):
+                raise KnowledgeError.from_code("KB_TASK_DISPATCH_CONFIG_INVALID") from exc
             raise KnowledgeError.from_code(
                 "KB_TASK_DISPATCH_FAILED",
                 f"Failed to dispatch knowledge task: {name}",
                 http_status_override=503 if isinstance(exc, OperationalError) else 500,
             ) from exc
-        task_id = getattr(result, "id", None)
-        if not task_id:
-            raise KnowledgeError.from_code(
-                "KB_TASK_DISPATCH_CONFIG_INVALID",
-                f"Knowledge task did not return an id: {name}",
-            )
-        return str(task_id)
+        return str(result.id)
 
     async def revoke(self, task_id: str) -> bool:
         """Best-effort revoke compatible with the legacy delete path."""

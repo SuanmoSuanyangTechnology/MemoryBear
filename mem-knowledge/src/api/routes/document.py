@@ -188,7 +188,7 @@ async def update_document(
             await document_service.apply_document_update(db, plan, principal)
         )
         data = document_service.document_to_data(document)
-    if plan.status_changed:
+    if "status" in plan.update_fields:
         from sqlalchemy import select
 
         from ...models.owned import Chunk

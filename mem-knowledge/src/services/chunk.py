@@ -154,6 +154,15 @@ def validate_chunk_create(
     parent_child_mode: bool,
     create_data: ChunkCreate,
 ) -> None:
+    if (
+        (create_data.chunk_type == ChunkType.CHILD and create_data.is_qa)
+        or (create_data.chunk_type != ChunkType.CHILD and create_data.parent_id is not None)
+        or (create_data.is_qa and not create_data.chunk_content.strip())
+    ):
+        raise KnowledgeError.from_code(
+            "KB_CHUNK_FIELD_INVALID", params={"field_name": "chunk_type"},
+            diagnostic="chunk_type: invalid content or parent_id",
+        )
     if parent_child_mode:
         if create_data.chunk_type not in {ChunkType.PARENT, ChunkType.CHILD}:
             raise KnowledgeError.from_code(

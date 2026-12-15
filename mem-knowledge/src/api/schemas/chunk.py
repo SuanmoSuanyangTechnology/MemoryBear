@@ -145,6 +145,8 @@ class ChunkCreate(BaseModel):
                 "question": self.content.question,
                 "answer": self.content.answer,
             }
+        if self.chunk_type == ChunkType.QA:
+            return {"chunk_type": "qa", "question": self.content, "answer": ""}
         return {}
 
     @property
