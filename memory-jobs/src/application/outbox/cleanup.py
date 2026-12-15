@@ -29,11 +29,20 @@ logger = logging.getLogger(__name__)
 #: with a larger cap, at the cost of a longer single task.
 MAX_CLEANUP_ITERATIONS = 500
 
-#: Wall-clock budget of one run: the BULK task's soft time limit
-#: (``celery_adapter.ResourceClass.BULK`` is ``(600, 540)``). Stopping here lets
-#: the task return its counters instead of being killed at the hard limit with a
-#: transaction in flight; the remaining rows keep for the next run.
-MAX_CLEANUP_SECONDS = 540.0
+#: Wall-clock budget of one run. The task registration derives its time limits
+#: from this value (``soft = budget + margin``, ``hard = soft + margin``), so the
+#: budget and the limits cannot drift apart. 1140 s gives a backfill run roughly
+#: twice the window of the BULK class default (600/540) while staying well under
+#: the global ``JOBS_TASK_TIME_LIMIT`` the broker's visibility timeout is derived
+#: from.
+MAX_CLEANUP_SECONDS = 1140.0
+
+#: Headroom between the budget and the task's soft limit, and between the soft
+#: and hard limits. Thread-pool workers cannot interrupt a running thread on the
+#: soft limit, so the budget must leave room for the in-flight round-trip to
+#: finish and the task to return its counters instead of being killed.
+CLEANUP_TIME_MARGIN_SECONDS = 60
+
 
 
 class CleanupOutboxUseCase:
@@ -105,6 +114,7 @@ class CleanupOutboxUseCase:
 
 
 __all__ = [
+    "CLEANUP_TIME_MARGIN_SECONDS",
     "MAX_CLEANUP_ITERATIONS",
     "MAX_CLEANUP_SECONDS",
     "CleanupOutboxUseCase",
