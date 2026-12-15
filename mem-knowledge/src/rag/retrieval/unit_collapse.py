@@ -33,6 +33,7 @@ class UnitCandidate:
     chunk: DocumentChunk
     unit_index: int = 0
     content_revision: int = -1
+    legacy_record: bool = False
 
 
 def _finite(score: float) -> float:

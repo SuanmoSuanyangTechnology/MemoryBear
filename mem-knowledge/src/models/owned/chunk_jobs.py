@@ -1,5 +1,7 @@
 """文档清理与按库重建的持久进度。资源删除后仍保留清理凭据。"""
 
+from enum import StrEnum
+
 from sqlalchemy import Column, DateTime, Index, Integer, String, text
 from sqlalchemy.dialects.postgresql import UUID
 
@@ -32,6 +34,26 @@ class ChunkCleanup(JobLease, KnowledgeBase):
             postgresql_where=text("completed_at IS NULL"),
         ),
     )
+
+
+class KnnStage(StrEnum):
+    """同模型索引迁移复用每库唯一任务行，旧 Worker 只领取 pending。"""
+
+    BUILDING = "knn_building"
+    READY = "knn_ready"
+    SWITCHING = "knn_switching"
+    WATCHING = "knn_watching"
+    REVERTING = "knn_reverting"
+    FAILED = "knn_failed"
+    WATCH_FAILED = "knn_watch_failed"
+    FINISHED = "knn_finished"
+    REVERTED = "knn_reverted"
+    CANCELLED = "knn_cancelled"
+
+
+KNN_FORWARD = (KnnStage.BUILDING, KnnStage.READY, KnnStage.SWITCHING)
+KNN_REVERSE = (KnnStage.WATCHING, KnnStage.REVERTING)
+KNN_BUSY = (*KNN_FORWARD, *KNN_REVERSE, KnnStage.FAILED, KnnStage.WATCH_FAILED)
 
 
 class ChunkIndexBuild(JobLease, KnowledgeBase):

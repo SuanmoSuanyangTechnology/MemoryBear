@@ -794,9 +794,15 @@ class AsyncElasticSearchRetrieval:
         source = hit.get("_source") or {}
         kind_raw = source.get(Field.UNIT_KIND.value)
         chunk_id = source.get(Field.CHUNK_ID.value)
+        metadata = dict(source.get(Field.METADATA_KEY.value) or {})
+        # 早期多模态库以一条向量记录携带原文，迁移后保留原有粒度。
+        legacy = kind_raw is None and not source.get("unit_id")
+        if legacy:
+            kind_raw = RetrievalUnitKind.TEXT.value
+            chunk_id = chunk_id or metadata.get("doc_id")
+            metadata["_index_revision"] = source.get("content_revision", 0)
         if not kind_raw or not chunk_id:
             return None
-        metadata = dict(source.get(Field.METADATA_KEY.value) or {})
         page_content = source.get(Field.CONTENT_KEY.value) or ""
         # Image-chunk text units store vision_text as content for retrieval; the
         # chunk's real markdown body is in metadata.original_page_content.
@@ -808,9 +814,11 @@ class AsyncElasticSearchRetrieval:
             metadata=metadata,
         )
         return UnitCandidate(
-            unit_id=str(source.get(Field.UNIT_ID.value) or ""),
+            unit_id=str(source.get(Field.UNIT_ID.value) or hit.get("_id") or ""),
             chunk_id=str(chunk_id),
-            return_chunk_id=str(source.get(Field.RETURN_CHUNK_ID.value) or chunk_id),
+            return_chunk_id=str(
+                source.get(Field.RETURN_CHUNK_ID.value) or metadata.get("parent_id") or chunk_id
+            ),
             kind=RetrievalUnitKind(kind_raw),
             asset_file_id=source.get(Field.ASSET_FILE_ID.value),
             content=source.get(Field.CONTENT_KEY.value) or "",
@@ -818,6 +826,7 @@ class AsyncElasticSearchRetrieval:
             chunk=chunk,
             unit_index=source.get(Field.UNIT_INDEX.value, 0),
             content_revision=source.get('content_revision', -1),
+            legacy_record=legacy,
         )
 
     async def search_units_by_vector(
@@ -894,6 +903,8 @@ class AsyncElasticSearchRetrieval:
             return []
         by_doc = {}
         for candidate in candidates:
+            if candidate.legacy_record:
+                continue
             doc_id = candidate.chunk.metadata.get("document_id")
             by_doc.setdefault(doc_id, set()).add(candidate.chunk_id)
         filters = [
@@ -928,6 +939,9 @@ class AsyncElasticSearchRetrieval:
                 records[key] = (rev, AsyncChunkStore.hit_to_chunk(hit))
         result: list[UnitCandidate] = []
         for candidate in candidates:
+            if candidate.legacy_record:
+                result.append(candidate)
+                continue
             key = (candidate.chunk.metadata.get("document_id"), candidate.chunk_id)
             entry = records.get(key)
             record = entry[1] if entry else None
@@ -1052,7 +1066,14 @@ class AsyncElasticSearchRetrieval:
                 options.file_names_filter, options.document_ids_include, require_vector=True
             )
         )
-        filters.append({"terms": {identity_field: ids}})
+        if unit_scoring:
+            # 旧版整块向量沿用 ES _id，图文单元使用显式 unit_id。
+            filters.append({"bool": {
+                "should": [{"terms": {identity_field: ids}}, {"ids": {"values": ids}}],
+                "minimum_should_match": 1,
+            }})
+        else:
+            filters.append({"terms": {identity_field: ids}})
         response = await self.client.search(
             index=options.indices,
             size=len(ids),
@@ -1065,7 +1086,7 @@ class AsyncElasticSearchRetrieval:
         for hit in (response.get("hits") or {}).get("hits", []):
             source = hit.get("_source") or {}
             doc_id = str(
-                source.get(identity_field) if unit_scoring
+                (source.get(identity_field) or hit["_id"]) if unit_scoring
                 else (source.get("metadata") or {}).get("doc_id")
             )
             score = float(hit["_score"]) / 2

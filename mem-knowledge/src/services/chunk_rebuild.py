@@ -6,9 +6,11 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import replace
 from datetime import timedelta
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, tuple_
+from sqlalchemy.orm import lazyload
 
 from ..models.owned import Chunk, ChunkCleanup, ChunkIndexBuild, Document, Knowledge
+from ..models.owned.chunk_jobs import KNN_FORWARD, KNN_REVERSE, KnnStage
 from ..rag.vdb.snapshot import require_complete
 from ..rag.vdb.vector_store import collection_name_for_knowledge
 from ..repositories.chunks import (
@@ -21,15 +23,22 @@ from ..repositories.chunks import (
 )
 from ..repositories.parser_configuration import knowledge_configuration
 from .chunk_indexing import ProjectionError, _desired_slots
-from .chunk_projection_batch import prepare_operations, profiles_for_document, write_operations
+from .chunk_projection_batch import (
+    _retire_legacy,
+    prepare_operations,
+    profiles_for_document,
+    write_operations,
+)
+from .knn_vectors import check_search, compare_units, copied_operations, read_units, validate_units
 
 logger = logging.getLogger(__name__)
+WORKER_STAGES = ("pending", *KNN_FORWARD, *KNN_REVERSE)
 
 
 def _due():
     now = database_now()
     return (
-        ChunkIndexBuild.status == "pending",
+        ChunkIndexBuild.status.in_(WORKER_STAGES),
         or_(ChunkIndexBuild.next_at.is_(None), ChunkIndexBuild.next_at <= now),
         or_(ChunkIndexBuild.lease_expires_at.is_(None), ChunkIndexBuild.lease_expires_at <= now),
     )
@@ -54,7 +63,8 @@ def _owned(db, key):
     kb_id, token = key
     return db.scalar(select(ChunkIndexBuild).where(
         ChunkIndexBuild.knowledge_id == kb_id, ChunkIndexBuild.lease_token == token,
-        ChunkIndexBuild.status == "pending", ChunkIndexBuild.lease_expires_at > database_now(),
+        ChunkIndexBuild.status.in_(WORKER_STAGES),
+        ChunkIndexBuild.lease_expires_at > database_now(),
     ).with_for_update())
 
 
@@ -94,6 +104,35 @@ def _target_count(runtime, index):
     return response["count"]
 
 
+def _indexes(job):
+    if job.status in KNN_REVERSE:
+        return job.target_index, job.source_index
+    return job.source_index, job.target_index
+
+
+def _check_active(kb, job):
+    active, _ = _indexes(job)
+    if (kb is None or kb.status == 2 or kb.embedding_id != job.source_embedding_id
+            or (kb.chunk_index_name or collection_name_for_knowledge(kb.id)) != active
+            or knowledge_configuration(kb).index_strategy not in {"rag", "rag_wiki"}):
+        raise ProjectionError("重建期间活动配置已改变")
+    if job.status != "pending" and (kb.status != 1 or kb.embedding_id != job.target_embedding_id):
+        raise ProjectionError("迁移要求知识库启用且模型一致")
+
+
+def _in_flight(db, job):
+    cleanup = select(ChunkCleanup.document_id).where(
+        ChunkCleanup.knowledge_id == job.knowledge_id, ChunkCleanup.completed_at.is_(None)
+    )
+    batches = select(Document.id).where(
+        Document.kb_id == job.knowledge_id, Document.active_batch_id.is_not(None)
+    )
+    pending = _scope(job).where(outstanding())
+    return any(db.scalar(select(stmt.exists())) for stmt in (
+        _remaining(job), pending, cleanup, batches
+    ))
+
+
 def _switch(runtime, key, count):
     # 投影领取后才读取活动配置。已启动的旧投影保持 outstanding，锁内新启动的
     # 投影要等这次切换提交后才能取得配置。这里不做网络调用。
@@ -102,20 +141,8 @@ def _switch(runtime, key, count):
         job = _owned(db, key)
         if job is None:
             return
-        if (kb is None or kb.status == 2 or kb.embedding_id != job.source_embedding_id
-                or (kb.chunk_index_name or collection_name_for_knowledge(kb.id)) != job.source_index
-                or knowledge_configuration(kb).index_strategy not in {"rag", "rag_wiki"}):
-            raise ProjectionError("重建期间活动配置已改变")
-        pending = _scope(job).where(outstanding())
-        cleanup = select(ChunkCleanup.document_id).where(
-            ChunkCleanup.knowledge_id == kb.id, ChunkCleanup.completed_at.is_(None)
-        )
-        batches = select(Document.id).where(
-            Document.kb_id == kb.id, Document.active_batch_id.is_not(None)
-        )
-        if any(db.scalar(select(stmt.exists())) for stmt in (
-            _remaining(job), pending, cleanup, batches
-        )):
+        _check_active(kb, job)
+        if _in_flight(db, job):
             _release(job, wait=True)
             return
         logical = _scope(job).where(
@@ -124,14 +151,22 @@ def _switch(runtime, key, count):
         )
         if db.scalar(select(func.count()).select_from(logical.subquery())) != count:
             raise ProjectionError("目标索引逻辑记录计数不符")
+        if job.status == KnnStage.BUILDING:
+            job.status = KnnStage.READY
+            _release(job, wait=True)
+            return
         kb.embedding_id = job.target_embedding_id
-        kb.chunk_index_name = job.target_index
+        kb.chunk_index_name = _indexes(job)[1]
         kb.updated_at = database_now()
-        job.status = "done"
+        job.status = {
+            "pending": "done",
+            KnnStage.SWITCHING: KnnStage.WATCHING,
+            KnnStage.REVERTING: KnnStage.REVERTED,
+        }[job.status]
         _release(job)
 
 
-def _rows(db, key, claims, *, reserve=False, profiles=None):
+def _rows(db, key, claims, *, reserve=False, profiles=None, copied=None):
     first = claims[0]
     if not lock_projection_source(db, first.knowledge_id, first.document_id):
         return []
@@ -148,11 +183,92 @@ def _rows(db, key, claims, *, reserve=False, profiles=None):
         if row.revision != claim.revision:
             continue
         if reserve:
-            slots = _desired_slots(claim, profiles[row.chunk_id])
+            slots = (
+                _desired_slots(claim, profiles[row.chunk_id])
+                if copied is None else set(copied.get(row.chunk_id, {}))
+            )
             row.es_issued_slots = sorted(slots | set(row.es_issued_slots))
             claim = replace(claim, issued=tuple(row.es_issued_slots))
         result.append((row, claim))
     return result
+
+
+def _verify_vectors(runtime, key, job):
+    """逐页核对最新 PG 正文、两端向量及检索单元，全量检查在切换事务外执行。"""
+    source, target = _indexes(job)
+    client = runtime.elasticsearch.sync_client()
+    cursor = None
+    expected = logical = 0
+    while True:
+        with runtime.database.sync_session() as db:
+            if _owned(db, key) is None:
+                raise ProjectionError("向量对账租约失效")
+            page = _scope(job).add_columns(Document).options(lazyload("*"))
+            if cursor is not None:
+                page = page.where(tuple_(Chunk.document_id, Chunk.chunk_id) > cursor)
+            size = min(50, runtime.settings.kb_chunk_es_fetch_size)
+            rows = db.execute(page.order_by(Chunk.document_id, Chunk.chunk_id).limit(size)).all()
+            if not rows:
+                break
+            groups = {}
+            for row, document in rows:
+                claim = Claim(row.document_id, job.knowledge_id, ChunkData.from_row(row),
+                              row.revision, key[1], 1, row.deleted, False)
+                chunk = claim.data.as_document_chunk(document)
+                groups.setdefault(row.document_id, []).append((claim, chunk))
+                cursor = row.document_id, row.chunk_id
+        for pairs in groups.values():
+            claims = [c for c, _ in pairs]
+            original = read_units(client, source, claims)
+            copied = read_units(client, target, claims)
+            for claim, chunk in pairs:
+                records = original.get(claim.data.chunk_id, {})
+                validate_units(claim, chunk, records)
+                compare_units(records, copied.get(claim.data.chunk_id, {}))
+                expected += len(records)
+                logical += bool(records)
+    check_search(client, source, target, indexed=job.status not in KNN_REVERSE, expected=expected)
+    return logical
+
+
+def _finish_build(runtime, key, job):
+    if job.status == "pending":
+        _switch(runtime, key, _target_count(runtime, job.target_index))
+        return
+    try:
+        count = _verify_vectors(runtime, key, job)
+    except ProjectionError:
+        # 对账在锁外执行。期间产生的新修订应先补齐，不消耗迁移失败次数。
+        with runtime.database.sync_session() as db, db.begin():
+            current = _owned(db, key)
+            if current is not None and _in_flight(db, current):
+                _release(current, wait=True)
+                return
+        raise
+    _switch(runtime, key, count)
+
+
+def _load_vectors(runtime, key, job, claims, profiles):
+    client = runtime.elasticsearch.sync_client()
+    source, destination = _indexes(job)
+    if job.status in KNN_REVERSE and not client.indices.exists(index=destination):
+        raise ProjectionError("回退索引缺失，停止反向同步")
+    try:
+        copied = read_units(client, source, claims)
+        for claim in claims:
+            chunk_id = claim.data.chunk_id
+            profile = profiles[chunk_id]
+            if not (claim.deleted or claim.data.pg_only or profile.multimodal):
+                raise ProjectionError("迁移期间向量模型类型已改变")
+            validate_units(claim, profile.chunk, copied.get(chunk_id, {}))
+        return copied
+    except ProjectionError:
+        with runtime.database.sync_session() as db, db.begin():
+            if len(_rows(db, key, claims)) != len(claims):
+                if current := _owned(db, key):
+                    _release(current, wait=True)
+                return None
+        raise
 
 
 def _project_page(runtime, key):
@@ -160,18 +276,32 @@ def _project_page(runtime, key):
         job = _owned(db, key)
         if job is None:
             return
-        target = job.target_embedding_id, job.target_index
-        doc_id = db.scalar(_remaining(job).with_only_columns(Chunk.document_id)
-                           .order_by(Chunk.document_id).limit(1))
+        copying = job.status != "pending"
+        _, destination = _indexes(job)
+        target = job.target_embedding_id, destination
+        remaining = _remaining(job)
+        if copying:
+            _check_active(db.get(Knowledge, job.knowledge_id), job)
+            # 只有活动索引已经完成本次修订，原向量才可复用。
+            remaining = remaining.where(~outstanding())
+        doc_id = db.scalar(remaining.with_only_columns(Chunk.document_id)
+                          .order_by(Chunk.document_id).limit(1))
         if doc_id is not None:
-            page = _remaining(job).where(Chunk.document_id == doc_id).order_by(Chunk.chunk_id)
+            page = remaining.where(Chunk.document_id == doc_id).order_by(Chunk.chunk_id)
+            fetch = runtime.settings.kb_chunk_es_fetch_size
             claims = [
                 Claim(doc_id, job.knowledge_id, ChunkData.from_row(row), row.revision,
                       job.lease_token, 1, row.deleted, False)
-                for row in db.scalars(page.limit(runtime.settings.kb_chunk_es_fetch_size))
+                for row in db.scalars(page.limit(min(50, fetch) if copying else fetch))
             ]
+        elif copying:
+            if db.scalar(select(_scope(job).where(Chunk.index_status == "failed").exists())):
+                raise ProjectionError("活动索引存在失败修订，需先修复对应分块")
+            if job.status in (KnnStage.READY, KnnStage.WATCHING) or _in_flight(db, job):
+                _release(job, wait=True)
+                return
     if doc_id is None:
-        _switch(runtime, key, _target_count(runtime, target[1]))
+        _finish_build(runtime, key, job)
         return
     profiles = profiles_for_document(runtime, claims, target=target) if claims else {}
     if not profiles:
@@ -179,8 +309,15 @@ def _project_page(runtime, key):
             if job := _owned(db, key):
                 _release(job, wait=True)
         return
+    copied = None
+    if copying:
+        copied = _load_vectors(runtime, key, job, claims, profiles)
+        if copied is None:
+            return
     with runtime.database.sync_session() as db, db.begin():
-        claims = [c for _, c in _rows(db, key, claims, reserve=True, profiles=profiles)]
+        claims = [c for _, c in _rows(
+            db, key, claims, reserve=True, profiles=profiles, copied=copied
+        )]
     if not claims:
         with runtime.database.sync_session() as db, db.begin():
             if job := _owned(db, key):
@@ -191,8 +328,15 @@ def _project_page(runtime, key):
         with runtime.database.sync_session() as db:
             return {row.chunk_id for row, _ in _rows(db, key, claims)}
 
-    ops, sample = prepare_operations(claims, profiles)
+    if copied is None:
+        ops, sample = prepare_operations(claims, profiles)
+    else:
+        ops, sample = copied_operations(claims, profiles, copied)
     errors = write_operations(runtime, profiles[claims[0].data.chunk_id], ops, sample, valid_keys)
+    if copying and job.status in KNN_REVERSE:
+        # 旧索引可能仍用历史 _id。新修订可见后退役同一逻辑块的历史副本。
+        client = runtime.elasticsearch.sync_client()
+        _retire_legacy(client, destination, claims[0], valid_keys() - errors.keys(), errors)
     with runtime.database.sync_session() as db, db.begin():
         rows = _rows(db, key, claims)
         job = _owned(db, key)
@@ -228,7 +372,10 @@ def rebuild_once(runtime):
                     )
             future.result()
     except Exception as exc:
-        logger.warning("目标索引构建失败 knowledge_id=%s cause=%s", key[0], type(exc).__name__)
+        logger.warning(
+            "目标索引构建失败 knowledge_id=%s cause=%s detail=%s",
+            key[0], type(exc).__name__, str(exc)[:256] if isinstance(exc, ProjectionError) else "",
+        )
         with runtime.database.sync_session() as db, db.begin():
             job = _owned(db, key)
             if job is not None:
@@ -236,7 +383,12 @@ def rebuild_once(runtime):
                 job.error_type = type(exc).__name__[:128]
                 job.lease_token = job.lease_expires_at = None
                 if job.attempts >= runtime.settings.kb_chunk_es_max_attempts:
-                    job.status = "failed"
+                    if job.status in KNN_REVERSE:
+                        job.status = KnnStage.WATCH_FAILED
+                    elif job.status in KNN_FORWARD:
+                        job.status = KnnStage.FAILED
+                    else:
+                        job.status = "failed"
                 else:
                     job.next_at = database_now() + timedelta(seconds=min(60, 2 ** job.attempts))
     return True

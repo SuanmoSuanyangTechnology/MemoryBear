@@ -42,6 +42,7 @@ def build_filter_clauses(
         {"term": {"metadata.status": 1}},
         {"bool": {"must_not": [
             {"term": {"projection_deleted": True}},
+            {"term": {"metadata.is_enabled": False}},
             {"terms": {"chunk_type": ["parent", "source"]}},
             {"terms": {"metadata.chunk_type": ["parent", "source"]}},
         ]}},
@@ -125,7 +126,14 @@ def build_unit_filter_clauses(
         require_vector=True,
     )
     if unit_kinds:
-        filters.append({"terms": {Field.UNIT_KIND.value: list(unit_kinds)}})
+        kinds = {"terms": {Field.UNIT_KIND.value: list(unit_kinds)}}
+        if "text" in unit_kinds:
+            # 旧版每块一条，文档本身就是可检索原文。
+            filters.append({"bool": {"should": [
+                kinds, {"bool": {"must_not": [{"exists": {"field": Field.UNIT_KIND.value}}]}},
+            ], "minimum_should_match": 1}})
+        else:
+            filters.append(kinds)
     else:
         filters.append(
             {"bool": {"must_not": [{"term": {Field.UNIT_KIND.value: "chunk_record"}}]}}
