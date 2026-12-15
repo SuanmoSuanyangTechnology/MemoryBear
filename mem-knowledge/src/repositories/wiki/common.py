@@ -54,7 +54,7 @@ def lock_document(session, kb_id, document_id):
     return document, state
 
 
-def lock_documents(session, kb_id, document_ids):
+def lock_documents(session, kb_id, document_ids, *, allow_missing=False):
     ids = {as_uuid(value) for value in document_ids}
     if not ids:
         return {}, {}
@@ -68,13 +68,13 @@ def lock_documents(session, kb_id, document_ids):
             .execution_options(populate_existing=True)
         )
     }
-    if set(documents) != ids:
+    if not allow_missing and set(documents) != ids:
         raise WikiSuperseded("WIKI_DOCUMENT_UNAVAILABLE", retryable=False)
     states = {
         row.document_id: row
         for row in session.scalars(
             select(WikiDocumentState)
-            .where(WikiDocumentState.document_id.in_(ids))
+            .where(WikiDocumentState.document_id.in_(list(documents)))
             .order_by(WikiDocumentState.document_id)
             .with_for_update()
             .execution_options(populate_existing=True)

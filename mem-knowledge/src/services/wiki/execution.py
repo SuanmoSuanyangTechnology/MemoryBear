@@ -36,7 +36,8 @@ def publish_map(runtime, delivery, *, terminal_on_failure=False):
 
     try:
         if runtime.settings.wiki_batch_enabled(delivery["kb_id"]):
-            wake_batch(runtime, delivery["kb_id"])
+            if not wake_batch(runtime, delivery["kb_id"]):
+                return False
         else:
             dispatcher(runtime).send_sync(
                 MAP_TASK,
@@ -51,6 +52,7 @@ def publish_map(runtime, delivery, *, terminal_on_failure=False):
         transaction(runtime, state.record_publish_failure, delivery, terminal=terminal_on_failure)
         raise
     transaction(runtime, state.confirm_publish, delivery)
+    return True
 
 
 def publish_pages(runtime, kb_id, page_ids, *, deadline=None):

@@ -256,11 +256,11 @@ def open_wiki_map_batch(self, kb_id):
         return result
 
 
-@celery_app.task(name="mem_knowledge.tasks.run_wiki_page_delivery")
+@celery_app.task(bind=True, name="mem_knowledge.tasks.run_wiki_page_delivery")
 @bind_usage("kb", "kb_id")
-def run_wiki_page_delivery(kb_id, page_id, delivery_id, attempt_id):
+def run_wiki_page_delivery(self, kb_id, page_id, delivery_id, attempt_id):
     from ..rag.wiki.config import WikiSuperseded
-    from ..services.wiki.delivery import run_delivery
+    from ..services.wiki.delivery import PageClaimUnavailable, run_delivery
 
     runtime = get_worker_runtime()
     context = task_context_from_current_task(
@@ -271,6 +271,17 @@ def run_wiki_page_delivery(kb_id, page_id, delivery_id, attempt_id):
         try:
             result = run_delivery(runtime, {"kb_id": kb_id, "page_id": page_id,
                                             "delivery_id": delivery_id, "attempt_id": attempt_id})
+        except PageClaimUnavailable as exc:
+            # Celery 默认会确认普通执行异常。领取前失败时保留 attempt_id 重试原消息。
+            run.finish(BusinessOutcome.RETRY, error_code="WIKI_STATE_UNAVAILABLE")
+            raise self.retry(
+                exc=RuntimeError("WIKI_STATE_UNAVAILABLE"),
+                countdown=min(2 ** min(self.request.retries, 4), 15),
+                max_retries=(
+                    3 if runtime.settings.wiki_recovery_enabled(kb_id)
+                    else runtime.settings.kb_wiki_defer_attempts
+                ),
+            ) from exc
         except WikiSuperseded:
             run.finish(BusinessOutcome.SKIPPED)
             return {"status": "superseded"}

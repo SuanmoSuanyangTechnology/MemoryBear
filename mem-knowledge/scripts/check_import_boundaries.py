@@ -52,6 +52,7 @@ REQUIRED_RUNTIME_ROOT_MODULES = frozenset(
         "parser_configuration/cli.py",  # Explicit offline/authorized migration entry point.
         "rag/chunk/router.py",
         "tasks/celery_worker.py",
+        "recover_wiki_pages.py",  # 旧页面投递维护命令。
         *AUTHORIZED_TASKS_BY_MODULE,
     }
 )
@@ -67,6 +68,7 @@ RUNTIME_ROOT_MODULES = frozenset(
         "services/wiki/taxonomy.py",  # scripts/replan_wiki_taxonomy.py 的显式运维入口。
         "rag/chunk/router.py",
         "tasks/celery_worker.py",
+        "recover_wiki_pages.py",  # 旧页面投递维护命令。
         *AUTHORIZED_TASKS_BY_MODULE,
     }
 )

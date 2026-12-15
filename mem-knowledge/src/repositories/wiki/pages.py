@@ -254,9 +254,20 @@ def fix_plan(
     planning_revision=None,
 ):
     knowledge, scope = lock_knowledge(session, delivery["kb_id"])
-    parser_config = to_runtime(knowledge_configuration(knowledge))
     document, state = lock_document(session, delivery["kb_id"], delivery["document_id"])
+    return fix_locked_plan(
+        session, knowledge, scope, document, state, delivery, candidates, input_hash,
+        has_text=has_text, document_title=document_title, planning_revision=planning_revision,
+    )
+
+
+def fix_locked_plan(
+    session, knowledge, scope, document, state, delivery, candidates, input_hash, *,
+    has_text, document_title, planning_revision=None,
+):
+    """调用方已按库、文档、状态的顺序锁定本次涉及的全部文档。"""
     require_round(document, state, delivery["requested_version"])
+    parser_config = to_runtime(knowledge_configuration(knowledge))
     if state.plan_ready and state.input_hash != input_hash:
         raise WikiError("WIKI_SOURCE_CHANGED", retryable=False)
     if _can_reuse_plan(state):

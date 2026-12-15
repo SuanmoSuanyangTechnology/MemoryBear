@@ -18,7 +18,7 @@ from ...rag.wiki.identity import topic_identity
 from ...rag.wiki.planning import reconcile, reuse_qualified_legacy_pages, taxonomy
 from ...rag.wiki.resolution import resolve_candidates
 from ...repositories.wiki import claims, deliveries, failures, pages
-from ...repositories.wiki.common import as_uuid, lock_knowledge
+from ...repositories.wiki.common import as_uuid, lock_documents, lock_knowledge
 from . import execution
 from .heartbeat import heartbeat
 from .lease import map_batch_lease, map_lease, taxonomy_lease
@@ -196,19 +196,25 @@ def _plan_topics(runtime, items, context, check_deadline):
 
 
 def _register_plans(session, kb_id, items, revision):
-    lock_knowledge(session, kb_id)
+    knowledge, scope = lock_knowledge(session, kb_id)
     if pages.planning_context(session, as_uuid(kb_id))["revision"] != revision:
         raise WikiDeferred("WIKI_TAXONOMY_CHANGED")
+    # 在建立任何页面或子任务之前，以稳定顺序锁全批文档、再锁状态。
+    # 提取期间被删除的文档单独跳过，不影响同批的其他文档。
+    documents, states = lock_documents(
+        session, kb_id, [doc["document_id"] for doc, _ in items], allow_missing=True,
+    )
     result = {}
     for doc, work in sorted(items, key=lambda item: item[0]["document_id"]):
         try:
             if isinstance(work["plan"], Exception):
                 raise work["plan"]
             with session.begin_nested():
-                row = claims.owned_round(session, doc)
-                result[doc["document_id"]] = pages.fix_plan(
-                    session,
-                    doc,
+                key = as_uuid(doc["document_id"])
+                document = documents.get(key)
+                row = claims.require_owned(session, document, states.get(key), doc)
+                result[doc["document_id"]] = pages.fix_locked_plan(
+                    session, knowledge, scope, document, row, doc,
                     work["draft"]["topics"] if work["draft"] else [],
                     work["input_hash"],
                     has_text=work["has_text"],
@@ -244,12 +250,13 @@ def run_batch(runtime, kb_id):
             runtime, claims.claim, kb_id, settings.kb_wiki_batch_size,
             settings.kb_wiki_batch_max_chunks,
         )
-        if not docs:
+        if docs:
+            result = process_claimed(runtime, kb_id, docs, ensure_batch)
+        else:
             logger.info("Wiki Map 无待领取文档 kb_id=%s", kb_id)
-            return {"documents": 0}
-        result = process_claimed(runtime, kb_id, docs, ensure_batch)
+            result = {"documents": 0}
 
-    # 已到期的其他文档不受失败项的退避影响。未到期的重试由巡检唤醒。
+    # 空批也复查，避免最后一个名额释放前恰好有新文档因满额而暂缓唤醒。
     if transaction(runtime, claims.pending, kb_id):
         wake_batch(runtime, kb_id)
     elif not settings.wiki_recovery_enabled(kb_id):

@@ -2,8 +2,11 @@
 
 import logging
 import math
+from contextlib import ExitStack
 
 from billiard.exceptions import SoftTimeLimitExceeded
+from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as DatabaseTimeoutError
 
 from ...models.owned.wiki import utcnow
 from ...rag.wiki.config import PAGE_QUEUE, PAGE_TASK, WikiDeferred, WikiError, WikiSuperseded
@@ -32,22 +35,55 @@ def send_page(runtime, message, delay=0, remaining=None, *, confirm=True):
         transaction(runtime, deliveries.confirm_sent, [message])
 
 
+class PageClaimUnavailable(RuntimeError):
+    """领取事务未确认。由 Celery 用原消息身份重试，不计为一次页面执行。"""
+
+
+def _claim_transaction(runtime, operation, *args):
+    try:
+        return transaction(runtime, operation, *args)
+    except (InterfaceError, OperationalError, DatabaseTimeoutError) as exc:
+        raise PageClaimUnavailable from exc
+
+
 def run_delivery(runtime, message):
-    seconds = runtime.settings.kb_wiki_page_seconds
-    seen, deadline = transaction(runtime, deliveries.claim, message, seconds)
-    with heartbeat(runtime, deliveries.renew, message, seconds):
-        try:
-            return _run_claimed(runtime, message, seen, deadline)
-        except WikiSuperseded:
-            successor = transaction(runtime, deliveries.superseded, message)
-            if successor:
-                send_page(runtime, successor)
-            raise
-
-
-def _run_claimed(runtime, message, seen, deadline):
     from ..wiki_faq import publish_pending
 
+    settings = runtime.settings
+    seconds = settings.kb_wiki_page_seconds
+    with ExitStack() as stack:
+        try:
+            owned = stack.enter_context(
+                page_lease(runtime.redis.sync_client(), message["kb_id"], message["page_id"])
+            )
+        except WikiDeferred as exc:
+            successor, delay = _claim_transaction(
+                runtime, deliveries.defer_lock, message, exc, settings
+            )
+            if successor and not settings.wiki_recovery_enabled(message["kb_id"]):
+                send_page(runtime, successor, delay)
+            return {"status": "retry_wait" if delay else "failed", "error_code": exc.code}
+
+        seen, deadline = _claim_transaction(runtime, deliveries.claim, message, seconds)
+        with heartbeat(runtime, deliveries.renew, message, seconds):
+            try:
+                result, successor, delay = _run_claimed(runtime, message, seen, deadline, owned)
+            except WikiSuperseded:
+                successor = transaction(runtime, deliveries.superseded, message)
+                if successor:
+                    stack.close()
+                    send_page(runtime, successor)
+                raise
+
+    # 释放当前页 Redis 锁后再通知后继，避免刚发出的尝试争抢上一轮的锁。
+    publish_pending(runtime, message["kb_id"], message["page_id"])
+    if successor and not (delay and settings.wiki_recovery_enabled(message["kb_id"])):
+        remaining = math.ceil((deadline - utcnow()).total_seconds()) - delay if delay else None
+        send_page(runtime, successor, delay, remaining)
+    return result
+
+
+def _run_claimed(runtime, message, seen, deadline, owned):
     settings = runtime.settings
     snapshot = None
 
@@ -64,36 +100,35 @@ def _run_claimed(runtime, message, seen, deadline):
 
     delay = 0
     try:
-        with page_lease(runtime.redis.sync_client(), message["kb_id"], message["page_id"]) as owned:
-            while True:
-                seen, snapshot = transaction(runtime, deliveries.read_attempt, message)
-                check_deadline()
-                model = None
-                if snapshot and snapshot["sources"] and snapshot["page_type"] != "summary":
-                    model = make_model(runtime, snapshot)
-                    model.before_request, model.check_deadline = before_request, check_deadline
-                result = generate_page(model, snapshot) if snapshot else None
-                owned()
-                try:
-                    result, successor = transaction(
-                        runtime, deliveries.commit, message, seen, snapshot, result
-                    )
-                    break
-                except WikiDeferred as exc:
-                    if exc.code not in {
-                        "WIKI_CAS_CONFLICT",
-                        "WIKI_INPUT_CHANGED",
-                        "WIKI_PARTICIPANT_CHANGED",
-                    }:
-                        raise
-                    if not transaction(
-                        runtime, deliveries.retry_cas, message, settings.kb_wiki_cas_retries
-                    ):
-                        raise WikiError("WIKI_CAS_BUDGET_EXHAUSTED", retryable=False) from exc
-                    logger.info("Wiki 页面发生版本冲突，将重新读取素材 kb_id=%s page_id=%s "
-                                "delivery_id=%s attempt_id=%s reason=%s",
-                                message["kb_id"], message["page_id"], message["delivery_id"],
-                                message["attempt_id"], exc.code)
+        while True:
+            seen, snapshot = transaction(runtime, deliveries.read_attempt, message)
+            check_deadline()
+            model = None
+            if snapshot and snapshot["sources"] and snapshot["page_type"] != "summary":
+                model = make_model(runtime, snapshot)
+                model.before_request, model.check_deadline = before_request, check_deadline
+            result = generate_page(model, snapshot) if snapshot else None
+            owned()
+            try:
+                result, successor = transaction(
+                    runtime, deliveries.commit, message, seen, snapshot, result
+                )
+                break
+            except WikiDeferred as exc:
+                if exc.code not in {
+                    "WIKI_CAS_CONFLICT",
+                    "WIKI_INPUT_CHANGED",
+                    "WIKI_PARTICIPANT_CHANGED",
+                }:
+                    raise
+                if not transaction(
+                    runtime, deliveries.retry_cas, message, settings.kb_wiki_cas_retries
+                ):
+                    raise WikiError("WIKI_CAS_BUDGET_EXHAUSTED", retryable=False) from exc
+                logger.info("Wiki 页面发生版本冲突，将重新读取素材 kb_id=%s page_id=%s "
+                            "delivery_id=%s attempt_id=%s reason=%s",
+                            message["kb_id"], message["page_id"], message["delivery_id"],
+                            message["attempt_id"], exc.code)
     except WikiSuperseded:
         raise
     except Exception as exc:
@@ -107,16 +142,7 @@ def _run_claimed(runtime, message, seen, deadline):
             runtime, deliveries.fail, message, seen, snapshot, error, settings
         )
         result = {"status": "retry_wait" if delay else "failed", "error_code": error.code}
-    publish_pending(runtime, message["kb_id"], message["page_id"])
-    if successor:
-        if delay and settings.wiki_recovery_enabled(message["kb_id"]):
-            return result
-        if delay:
-            remaining = math.ceil((deadline - utcnow()).total_seconds()) - delay
-            send_page(runtime, successor, delay, remaining)
-        else:
-            send_page(runtime, successor, 0)
-    return result
+    return result, successor, delay
 
 
 def rerun_page(runtime, kb_id, page_id):
