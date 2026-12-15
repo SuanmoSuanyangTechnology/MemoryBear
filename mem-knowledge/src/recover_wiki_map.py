@@ -16,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .application.bootstrap import get_settings
 from .application.runtime import ProcessRuntime
+from .errors import KnowledgeError
 from .integrations.model.usage_context import bind_usage_context
 from .rag.retrieval.async_elasticsearch import ElasticsearchResponseError
 from .rag.wiki.config import WikiError, fingerprint
@@ -196,9 +197,17 @@ def main(argv=None):
             result = run(runtime, manifest, **args)
         finally:
             runtime.close_sync()
-    except (ValidationError, ValueError, OSError, WikiError, RedisError, SQLAlchemyError) as exc:
+    except (
+        ValidationError,
+        ValueError,
+        OSError,
+        WikiError,
+        KnowledgeError,
+        RedisError,
+        SQLAlchemyError,
+    ) as exc:
         # 失败后重新预览，不凭退出码重试。不要把配置或原始清单输出到控制台。
-        code = exc.code if isinstance(exc, WikiError) else type(exc).__name__
+        code = exc.code if isinstance(exc, (WikiError, KnowledgeError)) else type(exc).__name__
         print(json.dumps({"error": code}), file=sys.stderr)
         return 2
     print(json.dumps(result, ensure_ascii=False))
