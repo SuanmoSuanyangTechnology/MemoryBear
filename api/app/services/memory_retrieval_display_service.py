@@ -23,9 +23,12 @@ from app.repositories.end_user_repository import EndUserRepository
 from app.repositories.memory_display_record_repository import (
     MemoryDisplayRecordRepository,
 )
+from app.services.summary_display import sanitize_summary_display
 
 if TYPE_CHECKING:
-    from app.core.memory.models.community_retrieval_models import CommunityRetrievalTrace
+    from app.core.memory.models.community_retrieval_models import (
+        CommunityRetrievalTrace,
+    )
     from app.core.memory.models.service_models import MemorySearchResult
 
 logger = logging.getLogger(__name__)
@@ -40,6 +43,9 @@ TOPIC_SCOPE_MAX_LENGTH = 100
 MAX_SUMMARY_COUNT = 3
 MAX_ENTITY_COUNT = 3
 MAX_TOPIC_SCOPE_COUNT = 3
+
+# 优先展示本次 LLM 总结的检索模式（与 memory-profile 保持一致）
+_SUMMARY_SEARCH_MODES = frozenset({"deep", "normal"})
 
 _TRUNCATE_SUFFIX = "…"
 _FILE_SUMMARY_TAG_RE = re.compile(
@@ -134,7 +140,7 @@ def build_retrieve_snapshot(
         search_mode: 读取卡片使用的检索模式
 
     Returns:
-        ``{"query": ..., "content": ...}``；没有可展示节点时返回 None。
+        ``{"query": ..., "content": ...}``；没有可展示正文时返回 None。
     """
     if search_mode == "community":
         trace = result.community_trace
@@ -142,6 +148,12 @@ def build_retrieve_snapshot(
             return None
         content = aggregate_display_content(_community_topic_scopes(trace), [], language)
         return {"query": query, "content": content} if content else None
+
+    if search_mode in _SUMMARY_SEARCH_MODES:
+        # 只有本次读取自己的总结才参与：content_str 在失败时仍是原文降级内容。
+        summary_content = sanitize_summary_display(getattr(result, "generated_summary", None))
+        if summary_content:
+            return {"query": query, "content": summary_content}
 
     from app.core.memory.enums import Neo4jNodeType
 

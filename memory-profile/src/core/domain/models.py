@@ -302,6 +302,12 @@ class ReadResult(BaseModel):
     community_trace: CommunityRetrievalTrace | None = Field(default=None, exclude=True)
     execution_trace: RetrievalExecutionTrace | None = Field(default=None, exclude=True)
     dedup_summary: dict[str, Any] = Field(default_factory=dict, exclude=True)
+    #: The model's own retrieval summary for this read, when it was generated and
+    #: parsed. Internal only: the display card prefers it over the node
+    #: aggregation, and it never reaches a response. ``__add__`` starts a new
+    #: result, so the pipeline assigns it after merging — it belongs to this
+    #: read's final summary and is never inherited from L0 or a sub-query.
+    generated_summary: str | None = Field(default=None, exclude=True)
 
     @property
     def content(self) -> str:

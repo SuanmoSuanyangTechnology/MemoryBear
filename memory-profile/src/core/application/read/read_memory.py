@@ -174,11 +174,11 @@ class ReadMemory:
                     memories=result.memories,
                     search_switch=command.search_switch.value,
                 )
-            except Exception:
+            except Exception as error:
                 logger.warning(
-                    "[ReadMemory] short-term memo failed (read unaffected): end_user=%s",
+                    "[ReadMemory] short-term memo failed (read unaffected): end_user=%s error=%s",
                     ctx.end_user_id,
-                    exc_info=True,
+                    type(error).__name__,
                 )
 
         if options.record_display:
@@ -194,12 +194,12 @@ class ReadMemory:
                     query=display_query,
                     result=result,
                 )
-            except Exception:
+            except Exception as error:
                 logger.warning(
                     "[ReadMemory] retrieval display enqueue failed (read unaffected): "
-                    "end_user=%s",
+                    "end_user=%s error=%s",
                     ctx.end_user_id,
-                    exc_info=True,
+                    type(error).__name__,
                 )
 
 

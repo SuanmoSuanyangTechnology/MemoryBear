@@ -142,8 +142,8 @@ class MemoryRetrievalDisplayQueue:
                     _SHUTDOWN_TIMEOUT_SECONDS,
                 )
                 inst._consumer_task.cancel()
-            except Exception:
-                logger.warning("[RetrievalDisplay] consumer 退出异常", exc_info=True)
+            except Exception as error:  # noqa: BLE001 - 关闭时继续处理剩余任务
+                logger.warning("[RetrievalDisplay] consumer 退出异常: %s", type(error).__name__)
 
         if inst._fallback_tasks:
             pending = list(inst._fallback_tasks)
@@ -270,7 +270,7 @@ class MemoryRetrievalDisplayQueue:
             return
 
         rows = [task.to_row() for task in batch]
-        last_error: Exception | None = None
+        last_error: str | None = None
 
         for attempt in range(_MAX_RETRIES):
             try:
@@ -286,15 +286,14 @@ class MemoryRetrievalDisplayQueue:
                 )
                 return
             except Exception as exc:  # noqa: BLE001 - 展示记录失败不反馈到检索
-                last_error = exc
+                last_error = type(exc).__name__
                 if attempt + 1 < _MAX_RETRIES:
                     self._metrics["retried"] += 1
                 logger.warning(
                     "[RetrievalDisplay] PG 写入失败 (attempt %d/%d): %s",
                     attempt + 1,
                     _MAX_RETRIES,
-                    exc,
-                    exc_info=True,
+                    last_error,
                 )
 
         self._metrics["failed"] += len(rows)
