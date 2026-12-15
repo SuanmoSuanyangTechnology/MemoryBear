@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 
 from ...models.owned import Document, Knowledge, WikiDocumentState
 from ...parser_configuration import to_runtime
@@ -86,6 +86,10 @@ def confirm_batch_trigger(session, kb_id, admission_id):
     ).values(
         publish_confirmed=True,
         error_code=func.nullif(WikiDocumentState.error_code, "WIKI_DISPATCH_FAILED"),
+        error_stage=case(
+            (WikiDocumentState.error_code == "WIKI_DISPATCH_FAILED", None),
+            else_=WikiDocumentState.error_stage,
+        ),
     ))
 
 
