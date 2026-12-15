@@ -8851,7 +8851,7 @@
                 "default": null,
                 "constraints": [
                   "Strict(strict=True)",
-                  "Ge(ge=0)",
+                  "Ge(ge=5)",
                   "Le(le=50)"
                 ]
               },
@@ -8861,7 +8861,8 @@
                 "default": null,
                 "constraints": [
                   "Strict(strict=True)",
-                  "Ge(ge=0)"
+                  "Ge(ge=0)",
+                  "Le(le=10)"
                 ]
               },
               "is_default": {
@@ -8903,7 +8904,7 @@
               "default": null,
               "constraints": [
                 "Strict(strict=True)",
-                "Ge(ge=0)",
+                "Ge(ge=5)",
                 "Le(le=50)"
               ]
             },
@@ -8913,7 +8914,8 @@
               "default": null,
               "constraints": [
                 "Strict(strict=True)",
-                "Ge(ge=0)"
+                "Ge(ge=0)",
+                "Le(le=10)"
               ]
             },
             "config_id": {
