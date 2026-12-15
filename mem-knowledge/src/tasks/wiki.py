@@ -243,7 +243,8 @@ def open_wiki_map_batch(self, kb_id):
         received = getattr(self.request, "wiki_received_ms", None)
         if type(received) is int and 0 < received <= int(time.time() * 1000):
             waited = time.time() - received / 1000
-            margin = runtime.settings.kb_wiki_map_ack_seconds - self.time_limit
+            hard_limit = self.time_limit or runtime.settings.wiki_map_hard_limit
+            margin = runtime.settings.kb_wiki_map_ack_seconds - hard_limit
             if waited >= margin - min(30, margin / 2):
                 # 已在消费者端等待过久，保留数据库待办，用新一轮投递重新获得执行预算。
                 _LOGGER.warning("Wiki Map 剩余确认时间不足 kb_id=%s wait_s=%.1f", kb_id, waited)

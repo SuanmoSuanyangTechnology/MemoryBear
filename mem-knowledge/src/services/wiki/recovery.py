@@ -17,16 +17,18 @@ SCAN_SECONDS = 30
 SCAN_LIMIT = 100
 
 
-def sweep_map(runtime, after=None):
+def sweep_map(runtime, after=None, *, stop=None):
     settings = runtime.settings
     expired, ready = transaction(runtime, claims.due_work, settings, after, SCAN_LIMIT)
     # 每个超期轮次独立提交；后面的异常不能回滚已恢复的文档。
     wake = {str(key) for key in ready}
     for doc in expired:
+        if stop is not None and stop.is_set():
+            break
         try:
             retry = transaction(runtime, claims.expire, doc, settings)
             if retry:
-                wake.add(doc["kb_id"])
+                wake.add(str(doc["kb_id"]))
             logger.info(
                 "Wiki Map 复核过期任务 document_id=%s batch_id=%s retry=%s",
                 doc["document_id"],
@@ -38,6 +40,8 @@ def sweep_map(runtime, after=None):
         except Exception:
             logger.exception("Wiki Map 回收失败 document_id=%s", doc["document_id"])
     for kb_id in sorted(wake):
+        if stop is not None and stop.is_set():
+            break
         try:
             if batch_slot_available(
                 runtime.redis.sync_client(),
@@ -50,10 +54,12 @@ def sweep_map(runtime, after=None):
     return ready[-1] if len(ready) == SCAN_LIMIT else None
 
 
-def sweep_pages(runtime):
+def sweep_pages(runtime, *, stop=None):
     settings = runtime.settings
     pending = transaction(runtime, deliveries.due_pages, settings, SCAN_LIMIT)
     for message, status in pending:
+        if stop is not None and stop.is_set():
+            break
         try:
             next_message = transaction(runtime, deliveries.recover, message, status, settings)
             if next_message:
@@ -78,9 +84,9 @@ def _watch(settings, stop):
             started = time.monotonic()
             try:
                 if settings.kb_process_role == "wiki_map_worker":
-                    after = sweep_map(runtime, after)
+                    after = sweep_map(runtime, after, stop=stop)
                 else:
-                    sweep_pages(runtime)
+                    sweep_pages(runtime, stop=stop)
             except Exception:
                 logger.exception("Wiki 巡检失败，下轮重试 role=%s", settings.kb_process_role)
             stop.wait(max(1, SCAN_SECONDS - (time.monotonic() - started)))
@@ -110,5 +116,8 @@ class RecoveryLoop:
         )
         self._thread.start()
 
-    def stop(self):
+    def stop(self, *, wait=False):
         self._stop.set()
+        # 首个停止信号只设置标记，最终退出时才等待独立 runtime 清理。
+        if wait and self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout=2)

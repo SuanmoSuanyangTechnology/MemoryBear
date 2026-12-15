@@ -248,7 +248,7 @@ def handle_worker_shutdown(
     """Remove local health state owned by the exiting worker main process."""
 
     del sender, kwargs
-    _wiki_recovery.stop()
+    _wiki_recovery.stop(wait=True)
     _remove_health_state()
 
 
