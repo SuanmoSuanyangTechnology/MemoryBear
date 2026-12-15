@@ -46,8 +46,9 @@ REQUIRED_RUNTIME_ROOT_MODULES = frozenset(
         "main.py",
         "api/router.py",
         "database_migrations.py",
+        "recover_wiki_map.py",  # 显式维护入口，按清单恢复旧批次。
         "infrastructure/database/migrations.py",
-        "infrastructure/database/migration_policy.py",  # Also loaded by the Alembic CLI outside src.
+        "infrastructure/database/migration_policy.py",  # Also loaded by the Alembic CLI.
         "parser_configuration/cli.py",  # Explicit offline/authorized migration entry point.
         "rag/chunk/router.py",
         "tasks/celery_worker.py",
@@ -59,8 +60,9 @@ RUNTIME_ROOT_MODULES = frozenset(
         "main.py",
         "api/router.py",
         "database_migrations.py",
+        "recover_wiki_map.py",  # 显式维护入口，按清单恢复旧批次。
         "infrastructure/database/migrations.py",
-        "infrastructure/database/migration_policy.py",  # Also loaded by the Alembic CLI outside src.
+        "infrastructure/database/migration_policy.py",  # Also loaded by the Alembic CLI.
         "parser_configuration/cli.py",  # Explicit offline/authorized migration entry point.
         "services/wiki/taxonomy.py",  # scripts/replan_wiki_taxonomy.py 的显式运维入口。
         "rag/chunk/router.py",
