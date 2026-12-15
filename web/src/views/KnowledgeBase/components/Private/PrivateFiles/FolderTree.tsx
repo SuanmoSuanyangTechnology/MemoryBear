@@ -51,6 +51,7 @@ const transformTreeData = (nodes: TreeNodeData[]): DataNode[] =>
       key: node.key,
       title: node.title ?? '',
       icon: renderIcon(node.icon),
+      isLeaf: node.isLeaf,
       children,
     };
   });
@@ -119,12 +120,12 @@ const buildTreeNodes = async (
       continue;
     }
 
-    // Folder node initially doesn't load child nodes, isLeaf set to false indicates possible child nodes
+    // has_children=false → leaf (not expandable, no child request); otherwise lazy-load on expand
     nodes.push({
       key: nodeKey,
       title: getNodeTitle(raw),
       type: isFolder ? 'folder' : (typeof raw?.type === 'string' ? raw.type : normalizeExt(raw?.file_ext) || 'file'),
-      isLeaf: false, // Folder node initially set to false, indicating possible child nodes, load when expanded
+      isLeaf: raw?.has_children === false,
       children: undefined, // Initially don't load child nodes
     });
   }
@@ -217,6 +218,11 @@ const FolderTree: FC<FolderTreeProps> = ({
   const onLoadData = async (node: any) => {
     const { key } = node;
     
+    // Leaf nodes (has_children=false) never trigger child requests
+    if (node.isLeaf) {
+      return Promise.resolve();
+    }
+
     // If child nodes already loaded, don't reload
     if (node.children !== undefined) {
       return Promise.resolve();
@@ -294,7 +300,7 @@ const FolderTree: FC<FolderTreeProps> = ({
           // Find current node
           const targetNode = findNodeInTree(currentTreeData, nodeKey);
           
-          if (targetNode && targetNode.children === undefined) {
+          if (targetNode && targetNode.children === undefined && !targetNode.isLeaf) {
             // If child nodes not loaded, load first
             try {
               console.log(`Auto expand: Loading child nodes of ${nodeKey}`);
