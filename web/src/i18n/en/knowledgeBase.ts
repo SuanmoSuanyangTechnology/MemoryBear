@@ -714,6 +714,7 @@ export const knowledgeBase = {
       imagePreview: 'Image Preview',
       imageRenderFailed: 'Image render failed',
       docFormatNotSupported: '.doc format not supported online preview, please download the file',
+      pptFormatNotSupported: '.ppt format not supported online preview, please download the file',
       fileTooLargePreview: 'File is too large, only preview {{MAX_PREVIEW_ROWS}} rows',
       columnPreview: 'Column',
       pptPreview: 'PPT Preview',
