@@ -88,9 +88,12 @@ const CreateModal = forwardRef<CreateModalRef, CreateModalProps>(({ refreshTable
         <Form.Item
           name="username"
           label={t('user.username')}
-          rules={[{ required: true, message: t('common.pleaseEnter') }]}
+          rules={[
+            { required: true, message: t('common.pleaseEnter') },
+            { max: 50, message: t('user.usernameMaxLength') },
+          ]}
         >
-          <Input placeholder={t('user.usernamePlaceholder')} />
+          <Input placeholder={t('user.usernamePlaceholder')} maxLength={50} />
         </Form.Item>
 
         <Form.Item
