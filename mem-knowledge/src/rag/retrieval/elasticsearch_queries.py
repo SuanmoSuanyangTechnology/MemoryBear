@@ -177,7 +177,13 @@ def _hit_to_chunk(
 ) -> DocumentChunk:
     source = hit.get("_source") or {}
     metadata = dict(source.get(Field.METADATA_KEY.value) or {})
-    chunk_type = source.get(Field.CHUNK_TYPE.value)
+    metadata["_index_revision"] = source.get("content_revision", 0)
+    chunk_type = source.get(Field.CHUNK_TYPE.value) or metadata.get("chunk_type")
+    if chunk_type:
+        metadata["chunk_type"] = chunk_type
+    for name in ("parent_id", "source_chunk_id"):
+        if source.get(name):
+            metadata[name] = source[name]
     page_content = source.get(Field.CONTENT_KEY.value) or ""
     if chunk_type == "qa":
         question = source.get(Field.QUESTION.value, "")

@@ -44,6 +44,8 @@ class Chunk(KnowledgeBase):
 
     revision = Column(BigInteger, nullable=False, server_default="0")
     indexed_revision = Column(BigInteger)
+    target_generation = Column(UUID(as_uuid=True))
+    target_revision = Column(BigInteger)
     index_status = Column(String(16), nullable=False)
     index_attempts = Column(Integer, nullable=False, server_default="0")
     next_index_at = Column(DateTime)

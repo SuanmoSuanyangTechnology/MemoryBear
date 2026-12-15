@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import time
-import uuid
 from functools import partial
 from typing import Any
 
@@ -13,7 +12,7 @@ from ...integrations.model.chat import RedBearChatModel
 from ...integrations.model.embedding import RedBearEmbeddings
 from ...integrations.model.invoke_backend import ref_from_view
 from ...integrations.model.views import is_qwen3_vl_embedding_view
-from ...repositories.chunk_reads import graph_sources, scoped_identity, visible_records
+from ...repositories.chunk_reads import deleting_sources, graph_sources, resolve_references
 from ..knowledge_graph.config import GraphPipeline
 from ..knowledge_graph.elasticsearch_store import GraphElasticsearchStore
 from ..knowledge_graph.models import GraphIndexRuntime, GraphRetrievalRequest
@@ -46,6 +45,9 @@ class GraphRetrievalBridge:
         graph_store = GraphElasticsearchStore(
             client,
             source_hydrator=partial(graph_sources, runtime),
+            excluded_documents=await deleting_sources(
+                runtime, [target.knowledge_id for target in snapshot.targets]
+            ),
         )
         query_plan_cache = GraphQueryPlanCache(runtime.redis.client)
 
@@ -53,40 +55,9 @@ class GraphRetrievalBridge:
             chunks: list[DocumentChunk],
             _index: str,
         ) -> list[DocumentChunk]:
-            has_parent = any(
-                (chunk.metadata or {}).get("chunk_type") == "child"
-                and (chunk.metadata or {}).get("parent_id")
-                for chunk in chunks
-            )
-            if not has_parent:
-                return chunks
             started_at = time.perf_counter()
             try:
-                identities = {}
-                for chunk in chunks:
-                    if chunk.metadata.get("chunk_type") == "child" and chunk.metadata.get(
-                        "parent_id"
-                    ):
-                        key = scoped_identity(
-                            chunk,
-                            uuid.UUID(chunk.metadata["knowledge_id"]),
-                            chunk.metadata["parent_id"],
-                        )
-                        if key is not None:
-                            identities[id(chunk)] = key
-                parents = await visible_records(runtime, set(identities.values()))
-                result, returned = [], set()
-                for chunk in chunks:
-                    key = identities.get(id(chunk))
-                    parent = parents.get(key)
-                    if not parent:
-                        result.append(chunk)
-                    elif key not in returned:
-                        returned.add(key)
-                        entry = parent.model_copy(deep=True)
-                        entry.metadata["score"] = chunk.metadata.get("score")
-                        result.append(entry)
-                return result
+                return await resolve_references(runtime, chunks)
             finally:
                 if snapshot.timings is not None:
                     elapsed_ms = max(

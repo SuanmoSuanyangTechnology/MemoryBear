@@ -68,6 +68,7 @@ class Document(KnowledgeBase):
     pending_handoffs = Column(ARRAY(Text), nullable=False, server_default=text("'{}'::text[]"))
     chunks_handoff_retry_at = Column(DateTime)
     chunks_delete_requested_at = Column(DateTime)
+    graph_source_batch_id = Column(String(128))
     created_at = Column(DateTime, default=utcnow_naive)
     updated_at = Column(DateTime, default=utcnow_naive)
     configuration = relationship(

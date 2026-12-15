@@ -362,9 +362,9 @@ async def delete_document_search_data(
     client: Any,
     knowledge_id: uuid.UUID,
     document_id: uuid.UUID,
-    *, keep_projection_markers: bool = False,
+    *, keep_projection_markers: bool = False, index_name: str | None = None,
 ) -> int:
-    index = collection_name_for_knowledge(knowledge_id)
+    index = index_name or collection_name_for_knowledge(knowledge_id)
     if not await client.indices.exists(index=index):
         return 0
     refresh_result = await client.indices.refresh(index=index)
@@ -567,14 +567,14 @@ async def prepare_document_deletion(
     db: AsyncSession,
     document_id: uuid.UUID,
     principal: Principal,
-) -> DocumentDeletionSnapshot:
+) -> uuid.UUID:
     document = await get_document(db, document_id, principal, include_deleting=True)
     if document is None:
         raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
     knowledge = await knowledge_service.get_knowledge(db, document.kb_id, principal)
     if knowledge is None:
         raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
-    return await build_document_deletion_snapshot(db, document, knowledge)
+    return document.kb_id
 
 
 async def build_document_deletion_snapshot(
@@ -600,6 +600,11 @@ async def build_document_deletion_snapshot(
         )
     )
     files.extend(derived_result.scalars().all())
+    if files:
+        shared = set(await db.scalars(select(Document.file_id).where(
+            Document.id != document.id, Document.file_id.in_([f.id for f in files]),
+        )))
+        files = [f for f in files if f.id not in shared]
     return DocumentDeletionSnapshot(
         document_id=document.id,
         knowledge_id=document.kb_id,
@@ -612,6 +617,7 @@ async def build_document_deletion_snapshot(
 async def delete_document_records(
     db: AsyncSession,
     snapshot: DocumentDeletionSnapshot,
+    *, token: uuid.UUID,
 ) -> list[str | dict[str, str]]:
     try:
         from ..repositories.wiki.state import withdraw
@@ -626,14 +632,22 @@ async def delete_document_records(
                 KnowledgeMetadataBinding.document_id == snapshot.document_id
             )
         )
-        from ..models.owned import Chunk
-        from ..repositories.chunks import outstanding
+        from ..models.owned import Chunk, ChunkCleanup
+        from ..repositories.chunks import database_now
 
-        if await db.scalar(select(Chunk.chunk_id).where(
-            Chunk.document_id == snapshot.document_id, outstanding(),
-        ).limit(1)):
-            raise KnowledgeError.from_code("KB_SEARCH_UNAVAILABLE", http_status_override=503)
-        # ES 的高版本删除标记继续拦截已发出但尚未抵达的旧写入。
+        # 撤下、物理清理和完成确认同一事务；旧执行者不能抢先提交。
+        job = await db.scalar(select(ChunkCleanup).where(
+            ChunkCleanup.document_id == snapshot.document_id,
+            ChunkCleanup.knowledge_id == snapshot.knowledge_id,
+            ChunkCleanup.lease_token == token,
+            ChunkCleanup.completed_at.is_(None),
+            ChunkCleanup.lease_expires_at > database_now(),
+        ).with_for_update())
+        if job is None:
+            raise KnowledgeError.from_code("KB_CONFLICT")
+        job.stage = "done"
+        job.completed_at = utcnow_naive()
+        job.error_type = job.next_at = job.lease_token = job.lease_expires_at = None
         await db.execute(delete(Chunk).where(Chunk.document_id == snapshot.document_id))
         await db.execute(delete(Document).where(Document.id == snapshot.document_id))
         await db.commit()
@@ -668,14 +682,6 @@ async def delete_document_resources(
     try:
         await redis.delete(task_key)
 
-        await dispatch_document_graph_sync(
-            dispatcher,
-            snapshot.knowledge_id,
-            snapshot.document_id,
-            snapshot.parser_config,
-            dispatch_legacy=False,
-            document_deleted=True,
-        )
         async with async_document_mutation_guard(redis, snapshot.document_id) as guard:
             snapshot = await refresh_assets()
             await guard.ensure_owned()

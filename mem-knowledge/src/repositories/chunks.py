@@ -418,7 +418,19 @@ def renew_lease(db: Session, claim: Claim, lease_seconds: int) -> None:
     )
 
 
+def lock_projection_source(db: Session, kb_id: uuid.UUID, doc_id: uuid.UUID) -> bool:
+    # 先锁文档再登记位置。删除事务看到的集合因此包含此前已获准写出的全部物理 ID。
+    return db.scalar(
+        select(Document.id).where(
+            Document.id == doc_id, Document.kb_id == kb_id,
+            Document.chunks_delete_requested_at.is_(None)
+        ).with_for_update(read=True)
+    ) is not None
+
+
 def reserve_slots(db: Session, claim: Claim, desired: set[str], profile: str) -> Claim | None:
+    if not lock_projection_source(db, claim.knowledge_id, claim.document_id):
+        return None
     row = db.scalar(select(Chunk).where(*claim_matches(claim)).with_for_update())
     if row is None or row.lease_expires_at <= db.scalar(select(database_now())):
         return None

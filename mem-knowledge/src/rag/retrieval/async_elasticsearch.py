@@ -821,6 +821,9 @@ class AsyncElasticSearchRetrieval:
         }}
         return await self._search_units(query_body, options, vector=False)
 
+    async def filter_current_units(self, units, index):
+        return units
+
     async def _search_units(self, query, options, *, vector: bool) -> list[UnitCandidate]:
         limit = options.top_k
         while True:
@@ -843,8 +846,11 @@ class AsyncElasticSearchRetrieval:
                 previous = distinct.get(key)
                 if previous is None or previous.content_revision < unit.content_revision:
                     distinct[key] = unit
+            current_units = await self.filter_current_units(
+                list(distinct.values()), options.indices
+            )
             logical = {(unit.chunk.metadata.get("document_id"), unit.return_chunk_id)
-                       for unit in distinct.values()}
+                       for unit in current_units}
             if (
                 len(logical) >= options.top_k or len(hits["hits"]) < limit
                 or limit >= ES_DEFAULT_MAX_RESULT_WINDOW
@@ -852,7 +858,7 @@ class AsyncElasticSearchRetrieval:
                 and float(hits["hits"][-1].get("_score") or 0) / denominator
                 <= options.score_threshold
             ):
-                units = sorted(distinct.values(), key=lambda unit: unit.score, reverse=True)
+                units = sorted(current_units, key=lambda unit: unit.score, reverse=True)
                 return await self._materialize_unit_records(units, options.indices)
             limit = min(ES_DEFAULT_MAX_RESULT_WINDOW, max(limit * 2, limit + 1))
 
@@ -904,10 +910,10 @@ class AsyncElasticSearchRetrieval:
             key = (candidate.chunk.metadata.get("document_id"), candidate.chunk_id)
             entry = records.get(key)
             record = entry[1] if entry else None
-            if record is None:
-                result.append(candidate)
+            if record is None or entry[0] != candidate.content_revision:
                 continue
             chunk = record.model_copy(deep=True)
+            chunk.metadata["_index_revision"] = max(candidate.content_revision, 0)
             chunk.metadata.pop("original_page_content", None)
             chunk.metadata["score"] = candidate.score
             result.append(replace(candidate, chunk=chunk))
@@ -925,7 +931,7 @@ class AsyncElasticSearchRetrieval:
             if scope and key:
                 source_ids[(scope, key)] = (
                     self._parent_matches.get((options.indices, scope, key), set())
-                    if metadata.get("chunk_type") == "parent" else {key}
+                    if metadata.get("chunk_type") in {"parent", "source"} else {key}
                 )
         return await self._score_document_chunks(query_vector, source_ids, options)
 

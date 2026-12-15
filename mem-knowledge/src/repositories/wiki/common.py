@@ -87,6 +87,7 @@ def require_round(document, state, version, *, allow_inactive=False):
     if (
         state is None
         or state.requested_version != version
+        or document.chunks_delete_requested_at is not None
         or document.run == 2
         or state.status in {"cancelled", "failed"}
         or (not allow_inactive and document.status != 1)

@@ -229,16 +229,15 @@ async def delete_document(
     principal: Annotated[Principal, Depends(get_principal)],
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
 ) -> SuccessEnvelope[None]:
-    from ...services.chunk_document_deletion import request_deletion, wait_for_deletion
+    from ...services.chunk_document_deletion import request_deletion
 
     async with runtime.database.async_session() as db:
-        snapshot = await document_service.prepare_document_deletion(db, document_id, principal)
-        await db.run_sync(request_deletion, snapshot.knowledge_id, document_id)
-        await db.commit()
-    await wait_for_deletion(runtime, snapshot.knowledge_id, document_id)
+        async with db.begin():
+            kb_id = await document_service.prepare_document_deletion(db, document_id, principal)
+            await db.run_sync(request_deletion, kb_id, document_id)
     return _success(
         request,
-        msg="The document has been successfully deleted",
+        msg="Document removed from access. Cleanup accepted.",
     )
 
 

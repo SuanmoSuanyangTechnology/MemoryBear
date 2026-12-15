@@ -5,13 +5,13 @@ from __future__ import annotations
 import logging
 import uuid
 
-from sqlalchemy import and_, delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from ..api.query_validation import execute_list_page
 from ..api.schemas.file import FileCreate
-from ..models.owned import File, Knowledge
+from ..models.owned import Document, File, Knowledge
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +41,14 @@ async def get_document_folder(
     return {"id": str(row.parent_id), "name": row.file_name} if row.file_name else None
 
 
+def visible_file():
+    """原件、派生图片和直链共用删除屏障。"""
+    return ~select(Document.id).where(
+        Document.chunks_delete_requested_at.is_not(None),
+        or_(Document.file_id == File.id, Document.id == File.source_document_id),
+    ).correlate(File).exists()
+
+
 async def get_files_paginated_async(
     db: AsyncSession,
     filters: list,
@@ -49,7 +57,7 @@ async def get_files_paginated_async(
     orderby: str | None = None,
     desc: bool = False,
 ) -> tuple[int, list[File]]:
-    stmt = select(File)
+    stmt = select(File).where(visible_file())
     for filter_cond in filters:
         stmt = stmt.where(filter_cond)
     total_result = await db.execute(select(func.count()).select_from(stmt.subquery()))
@@ -91,7 +99,7 @@ async def add_file_async(
 
 
 async def get_file_by_id_async(db: AsyncSession, file_id: uuid.UUID) -> File | None:
-    result = await db.execute(select(File).where(File.id == file_id))
+    result = await db.execute(select(File).where(File.id == file_id, visible_file()))
     return result.scalars().first()
 
 
@@ -106,6 +114,7 @@ async def get_file_by_id_in_workspace_async(
         .join(Knowledge, File.kb_id == Knowledge.id)
         .where(
             File.id == file_id,
+            visible_file(),
             Knowledge.workspace_id == workspace_id,
         )
     )
@@ -119,7 +128,7 @@ async def get_files_by_parent_id_async(
     db: AsyncSession,
     parent_id: uuid.UUID | None,
 ) -> list[File]:
-    stmt = select(File)
+    stmt = select(File).where(visible_file())
     if parent_id:
         stmt = stmt.where(File.parent_id == parent_id)
     result = await db.execute(stmt)

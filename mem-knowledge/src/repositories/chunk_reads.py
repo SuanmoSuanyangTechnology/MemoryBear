@@ -109,17 +109,19 @@ async def visible_records(runtime, identities: set[tuple[uuid.UUID, uuid.UUID, s
             Chunk.deleted.is_(False),
             Chunk.status == 1,
             Chunk.is_enabled.is_(True),
+            or_(Chunk.index_status == "not_required",
+                and_(Chunk.index_status == "done", Chunk.indexed_revision == Chunk.revision)),
             Document.status == 1,
             *public_documents(),
         )
     )
     async with runtime.database.async_session() as db:
-        return {
-            (row.knowledge_id, row.document_id, row.chunk_id): ChunkData.from_row(
-                row
-            ).as_document_chunk(document)
-            for row, document in (await db.execute(stmt)).all()
-        }
+        records = {}
+        for row, document in (await db.execute(stmt)).all():
+            entry = ChunkData.from_row(row).as_document_chunk(document)
+            entry.metadata["_pg_revision"] = row.revision
+            records[(row.knowledge_id, row.document_id, row.chunk_id)] = entry
+        return records
 
 
 def scoped_identity(chunk: DocumentChunk, kb: uuid.UUID, key: str | None = None):
@@ -140,6 +142,8 @@ async def graph_sources(runtime, kb_id, source_chunk_ids, allowed_document_ids, 
             Chunk.deleted.is_(False),
             Chunk.status == 1,
             Chunk.is_enabled.is_(True),
+            or_(Chunk.index_status == "not_required",
+                and_(Chunk.index_status == "done", Chunk.indexed_revision == Chunk.revision)),
             Document.status == 1,
             *public_documents(),
         )
@@ -156,3 +160,61 @@ async def graph_sources(runtime, kb_id, source_chunk_ids, allowed_document_ids, 
             ChunkData.from_row(row).as_document_chunk(document)
             for row, document in (await db.execute(stmt)).all()
         ]
+
+
+def current_hit(chunk, kb, records):
+    row = records.get(scoped_identity(chunk, kb))
+    if row is None:
+        return False
+    revision = chunk.metadata.get("_index_revision", chunk.metadata.get("_pg_revision"))
+    return revision is None or revision == row.metadata["_pg_revision"]
+
+
+def return_reference(chunk):
+    meta = chunk.metadata or {}
+    if meta.get("chunk_type") == "child":
+        return meta.get("parent_id")
+    if meta.get("chunk_type") == "qa":
+        return meta.get("source_chunk_id")
+    return None
+
+
+async def resolve_references(runtime, chunks, on_match=None):
+    """命中子块或自动 QA 后在同库、同文档内回查；独立 QA 保留问答。"""
+    refs = {}
+    for chunk in chunks:
+        ref = return_reference(chunk)
+        if not ref:
+            continue
+        kb = _uuid(chunk.metadata.get("knowledge_id"))
+        if kb and (key := scoped_identity(chunk, kb, ref)):
+            refs[id(chunk)] = key
+            if on_match:
+                on_match(key, chunk)
+    if not refs:
+        return chunks
+    values = await visible_records(runtime, set(refs.values()))
+    result, seen = [], set()
+    for chunk in chunks:
+        key = refs.get(id(chunk))
+        if key is None:
+            if not return_reference(chunk):
+                result.append(chunk)
+            continue
+        ref = values.get(key)
+        kind = "parent" if chunk.metadata.get("chunk_type") == "child" else "source"
+        if key not in seen and ref is not None and ref.metadata.get("chunk_type") == kind:
+            seen.add(key)
+            item = ref.model_copy(deep=True)
+            item.metadata["score"] = chunk.metadata.get("score")
+            result.append(item)
+    return result
+
+
+async def deleting_sources(runtime, knowledge_ids):
+    async with runtime.database.async_session() as db:
+        ids = await db.scalars(select(Document.id).where(
+            Document.kb_id.in_(knowledge_ids),
+            Document.chunks_delete_requested_at.is_not(None),
+        ))
+        return tuple(str(doc_id) for doc_id in ids)

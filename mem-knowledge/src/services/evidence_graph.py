@@ -7,13 +7,13 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from ..integrations.model.chat import RedBearChatModel
 from ..integrations.model.embedding import RedBearEmbeddings
 from ..integrations.model.invoke_backend import ref_from_view
 from ..integrations.model.views import is_qwen3_vl_embedding_view
-from ..models.owned import Document, Knowledge
+from ..models.owned import ChunkCleanup, Document, Knowledge
 from ..parser_configuration import to_runtime
 from ..rag.knowledge_graph.config import (
     GraphDocumentDeletionPending,
@@ -28,18 +28,18 @@ from ..rag.knowledge_graph.elasticsearch_store import (
 )
 from ..rag.knowledge_graph.extraction_cache import GraphExtractionCache
 from ..rag.knowledge_graph.extractor import LLMEntityRelationExtractor
-from ..rag.knowledge_graph.index_pipeline import GraphStageCallback, KnowledgeGraphIndexPipeline
+from ..rag.knowledge_graph.index_pipeline import (
+    GraphSourceSuperseded,
+    GraphStageCallback,
+    KnowledgeGraphIndexPipeline,
+)
 from ..rag.knowledge_graph.lock import create_knowledge_graph_lock
 from ..rag.knowledge_graph.models import GraphTaskState
 from ..rag.knowledge_graph.runtime import GraphRuntimeDisabled, snapshot_graph_runtime
 from ..repositories.chunk_reads import read_source_chunks
-from ..repositories.chunks import public_documents
+from ..repositories.chunks import database_now, public_documents
 from ..repositories.parser_configuration import knowledge_configuration
 from .chunk_handoffs import acknowledge_handoff, graph_handoff_pending
-
-
-class GraphSourceSuperseded(RuntimeError):
-    pass
 
 
 def _canonical_uuid(value: object, field_name: str) -> str:
@@ -140,12 +140,17 @@ async def _build_pipeline(
         return [{"_source": chunk.model_dump(mode="json", exclude={"vector", "children"})}
                 for chunk in chunks]
 
+    async def validate_source(kb_id, document_id, original):
+        if original != await load_chunks(kb_id, document_id):
+            raise GraphSourceSuperseded
+
     return KnowledgeGraphIndexPipeline(
         store=GraphElasticsearchStore(client, source_loader=load_chunks),
         extractor=extractor,
         embedding=embedding,
         lock_guard=lock_guard,
         extraction_cache=GraphExtractionCache(redis),
+        validate_source=validate_source,
         stage_callback=stage_callback,
     )
 
@@ -262,6 +267,15 @@ def process_evidence_document(
         lock_guard.ensure_valid()
         if source_batch_id is not None:
             acknowledge_handoff(runtime, uuid.UUID(document_id), source_batch_id, "graph")
+        if document_deleted:
+            # 仅在图谱写入、关系重算和刷新均成功后确认清理。重复交付幂等。
+            with runtime.database.sync_session() as db, db.begin():
+                db.execute(update(ChunkCleanup).where(
+                    ChunkCleanup.document_id == uuid.UUID(document_id),
+                    ChunkCleanup.knowledge_id == uuid.UUID(knowledge_id),
+                    ChunkCleanup.completed_at.is_(None),
+                    ChunkCleanup.graph_requested_at.is_not(None),
+                ).values(graph_completed_at=database_now(), next_at=None))
         return {
             "status": "completed",
             "knowledge_id": knowledge_id,

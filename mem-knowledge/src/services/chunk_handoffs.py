@@ -73,6 +73,8 @@ def acknowledge_handoff(runtime, document_id: uuid.UUID, batch: str, sink: str) 
     with runtime.database.sync_session() as db, db.begin():
         document = document_for_update(db, document_id)
         if _matching(document, batch, sink):
+            if sink == "graph":
+                document.graph_source_batch_id = batch
             document.pending_handoffs = [key for key in document.pending_handoffs if key != sink]
 
 

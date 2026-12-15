@@ -18,6 +18,7 @@ from ...application.runtime import ProcessRuntime
 from ...errors import KnowledgeError
 from ...infrastructure.streaming import ClosingStreamingResponse
 from ...models.owned import FILE_ROLE_SOURCE, File, Knowledge
+from ...repositories.file import visible_file
 from ...services import file as file_service
 from ...services.document_upload_policy import validate_document_upload_extension
 from ...services.knowledge_file_storage import KnowledgeFileStorage
@@ -330,6 +331,7 @@ async def batch_download_files(
                 File.id.in_(requested_ids),
                 Knowledge.workspace_id == principal.workspace_id,
                 File.file_role == FILE_ROLE_SOURCE,
+                visible_file(),
             )
         )
         files = list(result.scalars().all())

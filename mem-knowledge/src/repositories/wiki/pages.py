@@ -666,7 +666,8 @@ def load_reduce(session, kb_id, page_id, *, redelivered=False, failure_limit=Non
         if not state or task.requested_version != state.requested_version:
             task.status = "superseded"
             continue
-        if state.status == "cancelled" or document.run == 2:
+        if (state.status == "cancelled" or document.run == 2
+                or document.chunks_delete_requested_at is not None):
             task.status = "cancelled"
             continue
         if state.status == "failed":
@@ -714,6 +715,7 @@ def load_reduce(session, kb_id, page_id, *, redelivered=False, failure_limit=Non
         document, state = documents[source.document_id], states[source.document_id]
         if (
             document.status != 1
+            or document.chunks_delete_requested_at is not None
             or state is None
             or not state.source_ready
             or state.mapped_version != state.requested_version
@@ -845,6 +847,7 @@ def commit_reduce(session, snapshot, result):
         doc, state = documents[source["document_id"]], states[source["document_id"]]
         if (
             doc.status != 1
+            or doc.chunks_delete_requested_at is not None
             or not state
             or not state.source_ready
             or state.requested_version != source["version"]
@@ -858,6 +861,7 @@ def commit_reduce(session, snapshot, result):
             or state.requested_version != participant["requested_version"]
             or state.status == "cancelled"
             or doc.run == 2
+            or doc.chunks_delete_requested_at is not None
         ):
             raise WikiDeferred("WIKI_PARTICIPANT_CHANGED")
         task = session.get(WikiDocumentPageTask, as_uuid(participant["subtask_id"]))

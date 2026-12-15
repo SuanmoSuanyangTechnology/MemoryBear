@@ -29,6 +29,8 @@ from ...rag.knowledge_graph.config import (
 )
 from ...rag.knowledge_graph.elasticsearch_store import GraphElasticsearchStore
 from ...rag.retrieval.async_elasticsearch import collection_name_for_knowledge
+from ...repositories.chunk_reads import deleting_sources
+from ...repositories.file import visible_file
 from ...repositories.model_registry import AsyncSQLModelRegistry
 from ...repositories.parser_configuration import AsyncParserConfigurationRepository
 from ...services import file as file_service
@@ -626,7 +628,10 @@ async def get_knowledge_graph(
     try:
         pipeline = resolve_graph_pipeline(snapshot.parser_config)
         store = (
-            GraphElasticsearchStore(await runtime.elasticsearch.client())
+            GraphElasticsearchStore(
+                await runtime.elasticsearch.client(),
+                excluded_documents=await deleting_sources(runtime, [knowledge_id]),
+            )
             if pipeline is GraphPipeline.EVIDENCE
             else None
         )
@@ -794,6 +799,7 @@ async def kb_batch_download(
             select(File).where(
                 File.kb_id == kb_id,
                 File.file_role == FILE_ROLE_SOURCE,
+                visible_file(),
                 File.file_key.is_not(None),
                 File.file_key != "",
             )

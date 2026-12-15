@@ -208,7 +208,7 @@ async def get_document_file_snapshot(
             File.file_key,
         )
         .outerjoin(File, File.id == Document.file_id)
-        .where(Document.id == document_id)
+        .where(Document.id == document_id, Document.chunks_delete_requested_at.is_(None))
     )
     if workspace_id is not None:
         stmt = stmt.join(Knowledge, Knowledge.id == Document.kb_id).where(

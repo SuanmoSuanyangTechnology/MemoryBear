@@ -81,6 +81,7 @@ class Knowledge(KnowledgeBase):
         default="Private",
         comment="permission ID:Private|Share|Memory",
     )
+    chunk_index_name = Column(String(255))
     embedding_id = Column(
         UUID(as_uuid=True),
         ForeignKey(ModelConfig.__table__.c.id, ondelete="SET NULL"),
