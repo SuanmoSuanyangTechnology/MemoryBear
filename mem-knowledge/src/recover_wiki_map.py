@@ -21,7 +21,13 @@ from .rag.retrieval.async_elasticsearch import ElasticsearchResponseError
 from .rag.wiki.config import WikiError, fingerprint
 from .rag.wiki.input import segment_sources
 from .repositories.wiki.claims import batch_prefix
-from .repositories.wiki.repair import RepairManifest, claim_legacy, inspect_manifest, verify_pages
+from .repositories.wiki.repair import (
+    RepairManifest,
+    chunk_signature,
+    claim_legacy,
+    inspect_manifest,
+    verify_pages,
+)
 from .services.wiki import batch, execution, lease
 from .services.wiki.runtime import transaction
 
@@ -66,14 +72,14 @@ def _limit(settings, available, entries):
     )
 
 
-def _verify(runtime, manifest, item, context):
+def _source_proof(runtime, kb_id, document_id, context):
     # 不在 PG 事务中访问 ES，不刷新索引，也不将分块或提示词写进命令输出。
     try:
         sources = runtime.run_async(
             lambda: execution.read_sources(
                 runtime,
-                str(manifest.kb_id),
-                str(item.document_id),
+                str(kb_id),
+                str(document_id),
                 expect_index=True,
                 refresh=False,
             )
@@ -86,7 +92,11 @@ def _verify(runtime, manifest, item, context):
     except (WikiError, OSError, ApiError, TransportError, ElasticsearchResponseError) as exc:
         code = exc.code if isinstance(exc, WikiError) else type(exc).__name__
         return {"result": "source_unavailable", "error_code": code}
-    return transaction(runtime, verify_pages, manifest, item, context, catalog)
+    return {
+        "version": context["version"],
+        "input_hash": context["input_hash"],
+        "catalog": {key: chunk_signature(chunk) for key, chunk in catalog.items()},
+    }
 
 
 def _apply(runtime, manifest, items):
@@ -129,9 +139,17 @@ def run(runtime, manifest, *, document_id=None, batch_id=None, apply=None, verif
         "documents": entries,
     }
     if verify:
+        proofs = {
+            key: _source_proof(runtime, manifest.kb_id, key, context)
+            for key, context in contexts.items()
+        }
         for item, entry in zip(items, entries, strict=True):
-            if item.document_id in contexts:
-                entry.update(_verify(runtime, manifest, item, contexts[item.document_id]))
+            if entry["result"] == "check_output":
+                entry.update(
+                    transaction(
+                        runtime, verify_pages, manifest, item, contexts[item.document_id], proofs
+                    )
+                )
         result["counts"] = dict(Counter(e["result"] for e in entries))
         return result
     if not settings.wiki_recovery_enabled(manifest.kb_id):

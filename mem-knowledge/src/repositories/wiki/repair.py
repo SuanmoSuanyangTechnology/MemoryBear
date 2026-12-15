@@ -4,15 +4,23 @@ from datetime import timedelta
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, NaiveDatetime, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import aliased
 
-from ...models.owned import Document, Knowledge, WikiDocumentState, WikiPage, WikiPageSource
+from ...models.owned import (
+    Document,
+    Knowledge,
+    WikiDocumentPageTask,
+    WikiDocumentState,
+    WikiPage,
+    WikiPageSource,
+)
 from ...models.references import Workspace
 from ...parser_configuration import to_runtime
 from ...rag.wiki.config import (
     UNAVAILABLE_PAGE_CONTENT,
     WikiError,
+    fingerprint,
     generation_config_hash,
     read_wiki_config,
 )
@@ -119,8 +127,13 @@ def _cutoff(session, settings):
     return claims.db_now(session) - timedelta(seconds=seconds + claims.LEASE_SECONDS)
 
 
-def _valid_references(source, catalog=None):
-    """所有发布素材均须能被详情解析。目标文档还应匹配从当前索引重建的原文证据。"""
+def chunk_signature(chunk):
+    """跨文档只保留证据摘要，不在整个清单处理期间保存原文。"""
+    return fingerprint([chunk["chunk_id"], chunk["text"], chunk.get("heading", "")])
+
+
+def _valid_references(source, catalog, *, is_summary):
+    """共享页的每份已发布素材都须能被详情解析，并匹配当前索引中的证据。"""
     try:
         refs = source.chunk_refs
         if not isinstance(refs, list) or not refs:
@@ -137,16 +150,16 @@ def _valid_references(source, catalog=None):
             ):
                 return False
             handles.add(handle)
-            if catalog is not None:
-                current = catalog.get(handle)
-                if not current or any(
-                    chunk.get(key, "") != current.get(key, "")
-                    for key in ("chunk_id", "text", "heading")
-                ):
-                    return False
+            if catalog.get(handle) != chunk_signature(chunk):
+                return False
+        # 主题页只使用原文的子集，文档摘要必须覆盖全部有效分段。
+        if is_summary and handles != catalog.keys():
+            return False
         if not isinstance(source.facts, list) or not isinstance(source.source_context, dict):
             return False
         summary = source.source_context.get("summary")
+        if is_summary and not summary:
+            return False
         if summary is not None:
             require_refs(summary["source_refs"], handles, complete=True)
         reduce_input(
@@ -168,7 +181,7 @@ def _valid_references(source, catalog=None):
     return True
 
 
-def _verified_pages(session, scope, state, catalog):
+def _verified_pages(session, scope, state, proofs):
     expected = {
         t.page_id
         for t in current_tasks(session, state)
@@ -177,10 +190,11 @@ def _verified_pages(session, scope, state, catalog):
     if not expected:
         return 0, 0
     source = aliased(WikiPageSource)
-    rows = session.scalars(
-        select(source)
+    rows = session.execute(
+        select(source, WikiPage.page_type, WikiDocumentState.input_hash)
         .select_from(WikiPage)
         .join(source, source.page_id == WikiPage.id)
+        .join(WikiDocumentState, WikiDocumentState.document_id == source.document_id)
         .where(
             WikiPage.id.in_(expected),
             scoped_pages(scope),
@@ -192,11 +206,19 @@ def _verified_pages(session, scope, state, catalog):
         .execution_options(yield_per=32)
     )
     included, invalid = set(), set()
-    for row in rows:
-        target = row.document_id == state.document_id
-        if target and row.document_wiki_version == state.requested_version:
+    for row, kind, input_hash in rows:
+        if (
+            row.document_id == state.document_id
+            and row.document_wiki_version == state.requested_version
+        ):
             included.add(row.page_id)
-        if not _valid_references(row, catalog if target else None):
+        proof = proofs.get(row.document_id)
+        if (
+            not proof
+            or proof.get("input_hash") != input_hash
+            or proof.get("version") != row.document_wiki_version
+            or not _valid_references(row, proof["catalog"], is_summary=kind == "summary")
+        ):
             invalid.add(row.page_id)
     return len(expected), len(included - invalid)
 
@@ -230,7 +252,7 @@ def _documents(session, manifest, items):
     return {doc.id: (doc, state) for doc, state in rows}
 
 
-def verify_pages(session, manifest, item, context, catalog):
+def verify_pages(session, manifest, item, context, proofs):
     """索引读取结束后重新取得短快照，禁止用已变更轮次的新页面证明旧任务成功。"""
     session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
     _knowledge(session, manifest, lock=False)
@@ -247,12 +269,56 @@ def verify_pages(session, manifest, item, context, catalog):
         return {"result": "round_changed"}
     if not _completed(doc, state, item):
         return {"result": "unverified"}
-    expected, verified = _verified_pages(session, manifest.scope, state, catalog)
+    proof = proofs[item.document_id]
+    if "result" in proof:
+        return proof
+    expected, verified = _verified_pages(session, manifest.scope, state, proofs)
     return {
         "expected_pages": expected,
         "verified_pages": verified,
         "result": "verified" if expected and expected == verified else "check_output",
     }
+
+
+def _shared_inputs(session, scope, contexts, config):
+    """仅补齐目标轮次实际发布的共享来源，按文档去重，不加载无关正文。"""
+    task = WikiDocumentPageTask
+    pages = select(task.page_id).where(
+        task.kb_id == scope["kb_id"],
+        task.status == "succeeded",
+        task.operation == "upsert",
+        tuple_(task.document_id, task.requested_version).in_(
+            [(key, ctx["version"]) for key, ctx in contexts.items()]
+        ),
+    )
+    source = aliased(WikiPageSource)
+    ids = (
+        select(source.document_id)
+        .select_from(WikiPage)
+        .join(source, source.page_id == WikiPage.id)
+        .where(WikiPage.id.in_(pages), scoped_pages(scope), published_source(source))
+    )
+    state = WikiDocumentState
+    for key, title, version, digest in session.execute(
+        select(Document.id, Document.file_name, state.requested_version, state.input_hash)
+        .join(state, state.document_id == Document.id)
+        .where(
+            Document.id.in_(ids),
+            Document.kb_id == scope["kb_id"],
+            Document.status == 1,
+            *(getattr(state, field) == value for field, value in scope.items()),
+        )
+    ):
+        contexts.setdefault(
+            key,
+            {
+                "title": title,
+                "version": version,
+                "input_hash": digest,
+                "language": config.language,
+                "extract_prompt": config.extract_prompt,
+            },
+        )
 
 
 def inspect_manifest(session, manifest, items, settings, *, verify=False):
@@ -285,8 +351,9 @@ def inspect_manifest(session, manifest, items, settings, *, verify=False):
         ):
             entry["result"] = "round_changed"
         elif _completed(doc, state, item):
-            entry["result"] = "unverified"
+            entry["result"] = "check_output"
             contexts[item.document_id] = {
+                "version": state.requested_version,
                 "title": doc.file_name,
                 "input_hash": state.input_hash,
                 "language": config.language,
@@ -294,6 +361,8 @@ def inspect_manifest(session, manifest, items, settings, *, verify=False):
             }
         else:
             entry["result"] = "unverified"
+    if contexts:
+        _shared_inputs(session, manifest.scope, contexts, config)
     return result, contexts
 
 
