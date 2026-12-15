@@ -492,34 +492,43 @@ def index(session, scope):
     }
 
 
-def _neighborhood(visible, center, edge_condition, depth, node_limit, edge_limit):
-    """每层先截边，再从新邻居中按 ID 截点。各层复用同一条查询的可见集合。"""
+def _expand_layer(frontier, selected, edge_condition, node_limit, edge_limit):
+    """扩展一跳。先按边的稳定顺序截边，再从新邻居中按 ID 截点。"""
     link = WikiPageLink
+    incident = or_(
+        link.source_page_id.in_(frontier), link.target_page_id.in_(frontier)
+    )
+    layer = (
+        select(link.source_page_id, link.target_page_id)
+        .where(edge_condition, incident)
+        .order_by(link.source_page_id, link.target_page_id)
+        .limit(edge_limit + 1).cte()
+    )
+    clipped_edges = select(func.count()).select_from(layer).scalar_subquery() > edge_limit
+    edges = (
+        select(layer).order_by(layer.c.source_page_id, layer.c.target_page_id)
+        .limit(edge_limit).cte()
+    )
+    ends = union(
+        select(edges.c.source_page_id.label("id")), select(edges.c.target_page_id.label("id"))
+    ).cte()
+    neighbors = select(ends.c.id).where(ends.c.id.not_in(select(selected.c.id))).cte()
+    capacity = node_limit - select(func.count()).select_from(selected).scalar_subquery()
+    clipped_nodes = select(func.count()).select_from(neighbors).scalar_subquery() > capacity
+    added = select(neighbors.c.id).order_by(neighbors.c.id).limit(capacity).cte()
+    return select(added.c.id), or_(clipped_edges, clipped_nodes)
+
+
+def _neighborhood(visible, center, edge_condition, depth, node_limit, edge_limit):
+    """每一跳只从上一跳新增的节点向外扩展。全部层共享一次可见性计算。"""
     frontier = select(visible.c.id).where(visible.c.id == center)
     selected = frontier.cte()
     clipped = []
     for _ in range(depth):
-        layer = (
-            select(link.source_page_id, link.target_page_id)
-            .where(edge_condition, or_(
-                link.source_page_id.in_(frontier), link.target_page_id.in_(frontier)
-            ))
-            .order_by(link.source_page_id, link.target_page_id)
-            .limit(edge_limit + 1).cte()
+        frontier, truncated = _expand_layer(
+            frontier, selected, edge_condition, node_limit, edge_limit,
         )
-        clipped.append(select(func.count()).select_from(layer).scalar_subquery() > edge_limit)
-        edges = (
-            select(layer).order_by(layer.c.source_page_id, layer.c.target_page_id)
-            .limit(edge_limit).cte()
-        )
-        ends = union(
-            select(edges.c.source_page_id.label("id")), select(edges.c.target_page_id.label("id"))
-        ).cte()
-        neighbors = select(ends.c.id).where(ends.c.id.not_in(select(selected.c.id))).cte()
-        capacity = node_limit - select(func.count()).select_from(selected).scalar_subquery()
-        clipped.append(select(func.count()).select_from(neighbors).scalar_subquery() > capacity)
-        added = select(neighbors.c.id).order_by(neighbors.c.id).limit(capacity).cte()
-        frontier = select(added.c.id)
+        clipped.append(truncated)
         selected = select(selected.c.id).union_all(frontier).cte()
     return select(selected.c.id).order_by(selected.c.id), or_(*clipped)
 
