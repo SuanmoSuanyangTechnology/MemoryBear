@@ -1,5 +1,8 @@
 """Map hands off page messages; Reduce publishes independently under a page lease."""
 
+import logging
+import time
+
 from ...rag.wiki.config import (
     MAP_TASK,
     REDUCE_TASK,
@@ -19,6 +22,8 @@ from ...tasks.dispatch import TaskDispatcher
 from .lease import page_lease, taxonomy_lease
 from .runtime import make_model, transaction
 
+logger = logging.getLogger(__name__)
+
 
 def dispatcher(runtime):
     return getattr(runtime, "task_dispatcher", None) or TaskDispatcher(runtime=runtime)
@@ -27,11 +32,12 @@ def dispatcher(runtime):
 def publish_map(runtime, delivery, *, terminal_on_failure=False):
     if not delivery or not delivery.get("publish", True):
         return
-    from .batch import wake_batch
+    from .wakeup import wake_batch
 
     try:
         if runtime.settings.wiki_batch_enabled(delivery["kb_id"]):
-            wake_batch(runtime, delivery["kb_id"])
+            if not wake_batch(runtime, delivery["kb_id"]):
+                return False
         else:
             dispatcher(runtime).send_sync(
                 MAP_TASK,
@@ -46,26 +52,44 @@ def publish_map(runtime, delivery, *, terminal_on_failure=False):
         transaction(runtime, state.record_publish_failure, delivery, terminal=terminal_on_failure)
         raise
     transaction(runtime, state.confirm_publish, delivery)
+    return True
 
 
-def publish_pages(runtime, kb_id, page_ids):
-    for page_id in page_ids:
-        try:
+def publish_pages(runtime, kb_id, page_ids, *, deadline=None):
+    from ...repositories.wiki import deliveries
+
+    sent = []
+    target = {}
+    try:
+        for page_id in page_ids:
+            target = page_id if isinstance(page_id, dict) else {"page_id": str(page_id)}
             if isinstance(page_id, dict):
                 from .delivery import send_page
 
-                send_page(runtime, page_id)
+                if deadline is not None and time.monotonic() >= deadline:
+                    # 素材和未发送的投递已同事务保存，巡检会补齐剩余通知。
+                    logger.warning("Wiki 页面留待补发 kb_id=%s sent=%s", kb_id, len(sent))
+                    break
+                send_page(runtime, page_id, confirm=False)
+                sent.append(page_id)
                 continue
             dispatcher(runtime).send_sync(
                 REDUCE_TASK,
                 kwargs={"kb_id": str(kb_id), "page_id": str(page_id)},
                 queue=WIKI_QUEUE,
             )
-        except Exception as exc:
-            target = page_id if isinstance(page_id, dict) else {"page_id": str(page_id)}
-            raise WikiError("WIKI_REDUCE_DISPATCH_FAILED", diagnostics={
-                "stage": "reduce_dispatch", "kb_id": str(kb_id), **target,
-            }) from exc
+    except Exception as exc:
+        raise WikiError("WIKI_REDUCE_DISPATCH_FAILED", diagnostics={
+            "stage": "reduce_dispatch", "kb_id": str(kb_id), **target,
+        }) from exc
+    finally:
+        if sent:
+            # 中途退出时可能补发同一 attempt_id，只有首个领取者能从 queued 进入 running。
+            # 后续发布失败时，同样确认已成功发送的部分。确认失败只会提前复查。
+            try:
+                transaction(runtime, deliveries.confirm_sent, sent)
+            except Exception:
+                logger.exception("Wiki 页面发送确认未保存 kb_id=%s sent=%d", kb_id, len(sent))
 
 
 def _pending(session, delivery):
@@ -113,15 +137,18 @@ def prepare_map(runtime, delivery, ensure_owned):
     return extract_document(runtime, snapshot, raw, ensure_owned)
 
 
-def extract_document(runtime, snapshot, raw, ensure_owned, request_slots=None):
+def extract_document(
+    runtime, snapshot, raw, ensure_owned, request_slots=None, *, check_deadline=None,
+):
     segments, catalog, _ = segment_sources(raw, runtime.settings, snapshot)
     input_hash = fingerprint({"title": snapshot["title"], "sources": raw})
     ensure_owned()
     if snapshot.get("reuse_candidate") and snapshot["input_hash"] == input_hash:
         return {"reuse": True, "snapshot": snapshot, "input_hash": input_hash}
     model = make_model(runtime, snapshot) if segments else None
-    if model is not None and request_slots is not None:
+    if model is not None:
         model.request_slots = request_slots
+        model.check_deadline = check_deadline
     fixed = snapshot["plan_ready"] and snapshot["input_hash"] == input_hash
     plan = snapshot["plan"] if fixed else None
     draft = None

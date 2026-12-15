@@ -13,6 +13,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from ..application.worker_defaults import WORKER_HEALTH_STATE_FILE
+
 SCHEMA_VERSION = 1
 DEFAULT_PROC_ROOT = Path("/proc")
 MICROSECONDS_PER_SECOND = 1_000_000
@@ -445,19 +447,36 @@ def evaluate_probe(
     return ProbeResult(probe=probe, ok=True, reason="ok", role=state.role, pid=state.pid)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Run one worker probe and print a compact JSON result."""
+def _probe_settings() -> tuple[str, Path]:
+    role = os.environ.get("KB_PROCESS_ROLE")
+    path = os.environ.get("KB_WORKER_HEALTH_STATE_FILE")
+    # 容器显式提供角色且没有 dotenv 覆盖时，探针无需加载整套服务配置。
+    root = Path(os.environ.get("MEMORYBEAR_ROOT_DIR", Path(__file__).resolve().parents[3]))
+    root = root.expanduser().resolve()
+    service = Path(os.environ.get("KB_SERVICE_DIR", root / "mem-knowledge"))
+    if role in WORKER_ROLES and (path is None or Path(path).is_absolute()) and not (
+        os.environ.get("KB_ENV_FILE") or os.environ.get("MEMORYBEAR_ROOT_ENV_FILE")
+        or (root / ".env").is_file() or (service / ".env").is_file()
+    ):
+        return role, Path(path) if path else WORKER_HEALTH_STATE_FILE
 
     from ..application.bootstrap import get_settings
 
+    settings = get_settings()
+    return settings.kb_process_role, settings.kb_worker_health_state_file
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run one worker probe and print a compact JSON result."""
+
     arguments = list(sys.argv[1:] if argv is None else argv)
     probe = arguments[0] if len(arguments) == 1 else ""
-    settings = get_settings()
-    result = evaluate_probe(
-        probe,
-        state_file=settings.kb_worker_health_state_file,
-        expected_role=settings.kb_process_role,
-    )
+    try:
+        role, state_file = _probe_settings()
+    except (OSError, ValueError):
+        result = _failed_probe(probe, "invalid_worker_settings")
+    else:
+        result = evaluate_probe(probe, state_file=state_file, expected_role=role)
     print(json.dumps(asdict(result), separators=(",", ":")))
     return 0 if result.ok else 1
 

@@ -8,6 +8,7 @@ import time
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as DatabaseTimeoutError
 
+from ..application.bootstrap import get_settings
 from ..application.runtime import get_worker_runtime
 from ..integrations.model.usage_context import bind_usage
 from ..rag.wiki.config import WikiDeferred, WikiError
@@ -223,25 +224,50 @@ def enqueue_unprocessed_wiki_documents(self, kb_id, upper_at_ms):
                 "failed_at_ms": int(time.time() * 1000),
             }
 
-@celery_app.task(name="mem_knowledge.tasks.open_wiki_map_batch")
+@celery_app.task(
+    bind=True,
+    name="mem_knowledge.tasks.open_wiki_map_batch",
+    soft_time_limit=get_settings().wiki_map_soft_limit,
+    time_limit=get_settings().wiki_map_hard_limit,
+)
 @bind_usage("kb", "kb_id")
-def open_wiki_map_batch(kb_id):
+def open_wiki_map_batch(self, kb_id):
     from ..services.wiki.batch import run_batch
+    from ..services.wiki.wakeup import consume_wakeup, wake_batch
 
     runtime = get_worker_runtime()
     context = task_context_from_current_task(role="wiki_map_worker", knowledge_id=kb_id)
     with observe_task(context, sinks=[StructuredLogSink()],
                       heartbeat_seconds=runtime.settings.kb_task_heartbeat_seconds) as run:
+        consume_wakeup(runtime, kb_id, self.request.id)
+        received = getattr(self.request, "wiki_received_ms", None)
+        if type(received) is int and 0 < received <= int(time.time() * 1000):
+            waited = time.time() - received / 1000
+            hard_limit = self.time_limit or runtime.settings.wiki_map_hard_limit
+            margin = runtime.settings.kb_wiki_map_ack_seconds - hard_limit
+            if waited >= margin - min(30, margin / 2):
+                # 已在消费者端等待过久，保留数据库待办，用新一轮投递重新获得执行预算。
+                _LOGGER.warning("Wiki Map 剩余确认时间不足 kb_id=%s wait_s=%.1f", kb_id, waited)
+                wake_batch(runtime, kb_id)
+                run.finish(BusinessOutcome.RETRY)
+                return {"status": "rescheduled"}
         result = run_batch(runtime, kb_id)
-        run.finish(BusinessOutcome.FAILURE if result.get("failed") else BusinessOutcome.SUCCESS)
+        if result.get("failed"):
+            run.finish(BusinessOutcome.FAILURE)
+        elif result.get("retry_wait"):
+            run.finish(BusinessOutcome.RETRY)
+        elif result.get("skipped") == result["documents"]:
+            run.finish(BusinessOutcome.SKIPPED)
+        else:
+            run.finish(BusinessOutcome.SUCCESS)
         return result
 
 
-@celery_app.task(name="mem_knowledge.tasks.run_wiki_page_delivery")
+@celery_app.task(bind=True, name="mem_knowledge.tasks.run_wiki_page_delivery")
 @bind_usage("kb", "kb_id")
-def run_wiki_page_delivery(kb_id, page_id, delivery_id, attempt_id):
+def run_wiki_page_delivery(self, kb_id, page_id, delivery_id, attempt_id):
     from ..rag.wiki.config import WikiSuperseded
-    from ..services.wiki.delivery import run_delivery
+    from ..services.wiki.delivery import PageClaimUnavailable, run_delivery
 
     runtime = get_worker_runtime()
     context = task_context_from_current_task(
@@ -249,13 +275,38 @@ def run_wiki_page_delivery(kb_id, page_id, delivery_id, attempt_id):
     )
     with observe_task(context, sinks=[StructuredLogSink()],
                       heartbeat_seconds=runtime.settings.kb_task_heartbeat_seconds) as run:
+        headers = self.request.headers or {}
         try:
-            result = run_delivery(runtime, {"kb_id": kb_id, "page_id": page_id,
-                                            "delivery_id": delivery_id, "attempt_id": attempt_id})
+            result = run_delivery(
+                runtime,
+                {"kb_id": kb_id, "page_id": page_id, "delivery_id": delivery_id,
+                 "attempt_id": attempt_id},
+                claim_lease=headers.get("wiki_claim_lease") if self.request.retries else None,
+            )
+        except PageClaimUnavailable as exc:
+            # Celery 默认会确认普通执行异常。领取前失败时保留 attempt_id 重试原消息。
+            limit = (
+                3 if runtime.settings.wiki_recovery_enabled(kb_id)
+                else runtime.settings.kb_wiki_defer_attempts
+            )
+            if self.request.retries >= limit:
+                # 仅终结这条消息。未确认的数据库轮次仍由巡检按原身份复核。
+                run.finish(BusinessOutcome.FAILURE, error_code="WIKI_STATE_UNAVAILABLE")
+                raise RuntimeError("WIKI_STATE_UNAVAILABLE") from exc
+            run.finish(BusinessOutcome.RETRY, error_code="WIKI_STATE_UNAVAILABLE")
+            raise self.retry(
+                exc=RuntimeError("WIKI_STATE_UNAVAILABLE"),
+                headers={**headers, "wiki_claim_lease": exc.receipt},
+                countdown=max(exc.retry_after, min(2 ** min(self.request.retries, 4), 15)),
+                max_retries=limit,
+            ) from exc
         except WikiSuperseded:
             run.finish(BusinessOutcome.SKIPPED)
             return {"status": "superseded"}
         status = (result or {}).get("status")
-        outcome = {"failed": BusinessOutcome.FAILURE, "retry_wait": BusinessOutcome.RETRY}
+        outcome = {
+            "failed": BusinessOutcome.FAILURE, "retry_wait": BusinessOutcome.RETRY,
+            "superseded": BusinessOutcome.SKIPPED,
+        }
         run.finish(outcome.get(status, BusinessOutcome.SUCCESS))
         return result

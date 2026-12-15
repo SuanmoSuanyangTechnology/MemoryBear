@@ -30,6 +30,7 @@ _REASONS = {
     "WIKI_REDIS_UNAVAILABLE": "Wiki 任务协调服务暂时不可用",
     "WIKI_STATE_UNAVAILABLE": "无法读取或保存 Wiki 处理状态",
     "WIKI_EXECUTION_FAILED": "Wiki 处理发生异常，详细原因已记录到服务日志",
+    "WIKI_MAP_TIME_EXHAUSTED": "本批 Wiki 文档处理已达到执行时限",
     "WIKI_WORKER_LOSS_EXHAUSTED": "Wiki 处理进程中断，恢复次数已用尽",
     "WIKI_MAP_BUSY": "该文档已有 Wiki 内容提取任务正在处理",
     "WIKI_PAGE_BUSY": "该 Wiki 页面正在被其他任务更新",
