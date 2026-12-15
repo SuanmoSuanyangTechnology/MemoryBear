@@ -82,6 +82,7 @@ def publish_pages(runtime, kb_id, page_ids, *, deadline=None):
         }) from exc
     finally:
         if sent:
+            # 中途退出时可能补发同一 attempt_id，只有首个领取者能从 queued 进入 running。
             # 后续发布失败时，同样确认已成功发送的部分。确认失败只会提前复查。
             try:
                 transaction(runtime, deliveries.confirm_sent, sent)
@@ -143,7 +144,7 @@ def extract_document(
     if snapshot.get("reuse_candidate") and snapshot["input_hash"] == input_hash:
         return {"reuse": True, "snapshot": snapshot, "input_hash": input_hash}
     model = make_model(runtime, snapshot) if segments else None
-    if model is not None and request_slots is not None:
+    if model is not None:
         model.request_slots = request_slots
         model.check_deadline = check_deadline
     fixed = snapshot["plan_ready"] and snapshot["input_hash"] == input_hash
