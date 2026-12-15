@@ -11,13 +11,14 @@ from ...rag.wiki.diagnostics import diagnostic_json, exception_details
 from ...rag.wiki.pipeline import generate_page
 from ...repositories.wiki import deliveries
 from .execution import dispatcher
+from .heartbeat import heartbeat
 from .lease import page_lease
 from .runtime import make_model, transaction
 
 logger = logging.getLogger(__name__)
 
 
-def send_page(runtime, message, delay=0, remaining=None):
+def send_page(runtime, message, delay=0, remaining=None, *, confirm=True):
     seconds = runtime.settings.kb_wiki_page_seconds if remaining is None else remaining
     dispatcher(runtime).send_sync(
         PAGE_TASK,
@@ -27,13 +28,27 @@ def send_page(runtime, message, delay=0, remaining=None):
         countdown=delay,
         soft_time_limit=max(1, min(runtime.settings.kb_task_soft_time_limit_seconds, seconds)),
     )
+    if confirm and not delay:
+        transaction(runtime, deliveries.confirm_sent, [message])
 
 
 def run_delivery(runtime, message):
+    seconds = runtime.settings.kb_wiki_page_seconds
+    seen, deadline = transaction(runtime, deliveries.claim, message, seconds)
+    with heartbeat(runtime, deliveries.renew, message, seconds):
+        try:
+            return _run_claimed(runtime, message, seen, deadline)
+        except WikiSuperseded:
+            successor = transaction(runtime, deliveries.superseded, message)
+            if successor:
+                send_page(runtime, successor)
+            raise
+
+
+def _run_claimed(runtime, message, seen, deadline):
     from ..wiki_faq import publish_pending
 
     settings = runtime.settings
-    seen, deadline = transaction(runtime, deliveries.claim, message, settings.kb_wiki_page_seconds)
     snapshot = None
 
     def check_deadline():
@@ -94,6 +109,8 @@ def run_delivery(runtime, message):
         result = {"status": "retry_wait" if delay else "failed", "error_code": error.code}
     publish_pending(runtime, message["kb_id"], message["page_id"])
     if successor:
+        if delay and settings.wiki_recovery_enabled(message["kb_id"]):
+            return result
         if delay:
             remaining = math.ceil((deadline - utcnow()).total_seconds()) - delay
             send_page(runtime, successor, delay, remaining)

@@ -28,6 +28,7 @@ from observability_core.logging import setup_logging as setup_knowledge_logging
 
 from ..application.bootstrap import get_settings
 from ..application.runtime import reset_worker_runtime_after_fork, shutdown_worker_runtime_sync
+from ..services.wiki.recovery import RecoveryLoop
 from . import document, evidence_graph, legacy_compat, qa_import, wiki, wiki_faq, wiki_faq_import
 from .celery_app import celery_app
 from .observability import record_task_prerun, reset_observability_after_fork
@@ -40,6 +41,7 @@ from .worker_health import (
 )
 
 logger = logging.getLogger(__name__)
+_wiki_recovery = RecoveryLoop()
 
 ROLE_QUEUE = {
     "wiki_worker": "wiki_tasks",
@@ -198,6 +200,7 @@ def handle_worker_ready(sender: object, **kwargs: object) -> None:
         queues=queues,
         phase=WorkerPhase.READY,
     )
+    _wiki_recovery.start(get_settings())
     logger.info(
         "event=kb_worker_ready role=%s hostname=%s main_pid=%s queues=%s "
         "pool=%s concurrency=%s prefetch_multiplier=%s",
@@ -222,6 +225,7 @@ def handle_worker_shutting_down(
     """Report why the worker main process is stopping."""
 
     del kwargs
+    _wiki_recovery.stop()
     _transition_health_state(WorkerPhase.STOPPING)
     logger.info(
         "event=kb_worker_shutdown_requested role=%s hostname=%s main_pid=%s "
@@ -244,6 +248,7 @@ def handle_worker_shutdown(
     """Remove local health state owned by the exiting worker main process."""
 
     del sender, kwargs
+    _wiki_recovery.stop()
     _remove_health_state()
 
 
@@ -285,6 +290,10 @@ def handle_task_received(sender: object, request: object | None = None, **kwargs
 
     del kwargs
     request = request or sender
+    if (getattr(request, "name", None) == "mem_knowledge.tasks.open_wiki_map_batch"
+            and isinstance(getattr(request, "request_dict", None), dict)):
+        # prefork 将此字典传给子进程。ACK 计时从投递开始，不能用 producer 的发布时间。
+        request.request_dict["wiki_received_ms"] = int(time.time() * 1000)
     delivery_info = getattr(request, "delivery_info", None)
     routing_key = delivery_info.get("routing_key") if isinstance(delivery_info, dict) else None
     logger.info(

@@ -2,94 +2,44 @@
 
 import asyncio
 import logging
+import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from contextvars import copy_context
 from copy import deepcopy
+from datetime import timedelta
 from threading import BoundedSemaphore
-from uuid import uuid4
-
-from sqlalchemy import or_, select
 
 from ...integrations.model.usage_context import bind_usage_context
-from ...models.owned import Document, WikiDocumentState
-from ...models.owned.wiki import utcnow
 from ...rag.wiki.config import BATCH_TASK, MAP_QUEUE, WikiDeferred, WikiError, WikiSuperseded
 from ...rag.wiki.diagnostics import diagnostic_json, exception_details
 from ...rag.wiki.identity import topic_identity
 from ...rag.wiki.planning import reconcile, reuse_qualified_legacy_pages, taxonomy
 from ...rag.wiki.resolution import resolve_candidates
-from ...repositories.wiki import deliveries, failures, pages
-from ...repositories.wiki.common import as_uuid, lock_document, lock_knowledge, state_delivery
+from ...repositories.wiki import claims, deliveries, failures, pages
+from ...repositories.wiki.common import as_uuid, lock_knowledge
 from . import execution
+from .heartbeat import heartbeat
 from .lease import map_batch_lease, map_lease, taxonomy_lease
 from .runtime import transaction
+from .wakeup import wake_batch
 
 logger = logging.getLogger(__name__)
 
 
-def wake_batch(runtime, kb_id, delay=None):
-    execution.dispatcher(runtime).send_sync(
-        BATCH_TASK,
-        kwargs={"kb_id": str(kb_id)},
-        queue=MAP_QUEUE,
-        countdown=runtime.settings.kb_wiki_batch_delay_seconds if delay is None else delay,
-    )
-
-
-def eligible(kb_id):
-    state = WikiDocumentState
-    return (
-        select(state)
-        .join(Document, Document.id == state.document_id)
-        .where(
-            state.kb_id == as_uuid(kb_id),
-            Document.run != 2,
-            or_(Document.status == 1, state.operation == "retract"),
-            or_(state.source_ready.is_(True), state.operation == "retract"),
-            state.status.in_(("pending", "retry_wait")),
-            state.stage == "map_pending",
-            state.batch_id.is_(None),
-            state.task_id.is_not(None),
-        )
-        .order_by(state.updated_at, state.document_id)
-    )
-
-
-def claim(session, kb_id, limit):
-    batch_id = uuid4()
-    rows = session.scalars(
-        eligible(kb_id).limit(limit).with_for_update(of=WikiDocumentState, skip_locked=True)
-    )
-    docs = []
-    for row in rows:
-        row.batch_id, row.claimed_at = batch_id, utcnow()
-        docs.append({**state_delivery(row), "batch_id": str(batch_id)})
-    return docs
-
-
-def owned_round(session, doc):
-    lock_knowledge(session, doc["kb_id"])
-    _, row = lock_document(session, doc["kb_id"], doc["document_id"])
-    if (
-        row is None
-        or str(row.batch_id) != doc["batch_id"]
-        or row.task_id != doc["task_id"]
-        or row.requested_version != doc["requested_version"]
-    ):
-        raise WikiSuperseded("WIKI_TASK_SUPERSEDED", retryable=False)
-    return row
-
-
 def _fail_doc(session, doc, error, settings):
-    row = owned_round(session, doc)
+    row = claims.owned_round(session, doc)
     again = failures.map_failure(
         session, doc, error, settings, deferred=isinstance(error, WikiDeferred)
     )
-    row.batch_id = row.claimed_at = None
+    claims.ensure_live(row, claims.db_now(session))
+    claims.release(row)
     if again:
         row.stage = "map_pending"
+        row.next_retry_at = claims.db_now(session) + timedelta(
+            seconds=settings.kb_wiki_retry_delay_seconds
+        )
     return again
 
 
@@ -106,7 +56,7 @@ def _record(runtime, doc, exc):
 
 
 async def _read_batch(runtime, documents):
-    slots = asyncio.Semaphore(runtime.settings.kb_wiki_batch_size)
+    slots = asyncio.Semaphore(runtime.settings.kb_wiki_parallelism)
 
     async def read(doc, snapshot):
         async with slots:
@@ -124,20 +74,24 @@ async def _read_batch(runtime, documents):
     return {doc["document_id"]: value for (doc, _), value in zip(documents, values, strict=True)}
 
 
-def _prepare(runtime, doc, snapshot, raw, ensure, ensure_batch, slots):
+def _prepare(runtime, doc, snapshot, raw, ensure, ensure_batch, slots, check_deadline):
     if isinstance(raw, Exception):
         raise raw
+
     def ensure_owned():
         ensure_batch()
         ensure()
 
     with bind_usage_context("document", doc["document_id"]):
-        work = execution.extract_document(runtime, snapshot, raw, ensure_owned, slots)
+        check_deadline()
+        work = execution.extract_document(
+            runtime, snapshot, raw, ensure_owned, slots, check_deadline=check_deadline,
+        )
         work.pop("model", None)
         return work
 
 
-def _plan_topics(runtime, items, context):
+def _plan_topics(runtime, items, context, check_deadline):
     # 批内用临时唯一句柄回填身份决定。各文档的 S/T 引用、摘要和证据仍保持原样。
     legacy_counts = Counter(topic_identity(p["kind"], p["name"]) for p in context["pages"])
     groups = {}
@@ -150,7 +104,9 @@ def _plan_topics(runtime, items, context):
             work["plan"] = WikiDeferred("WIKI_CONFIG_CHANGED")
             continue
         if model is None:
+            check_deadline()
             model = execution.make_model(runtime, snapshot)
+            model.check_deadline = check_deadline
         try:
             with bind_usage_context("document", doc["document_id"]):
                 topics = resolve_candidates(model, snapshot, work["draft"]["topics"])
@@ -244,12 +200,12 @@ def _register_plans(session, kb_id, items, revision):
     if pages.planning_context(session, as_uuid(kb_id))["revision"] != revision:
         raise WikiDeferred("WIKI_TAXONOMY_CHANGED")
     result = {}
-    for doc, work in items:
+    for doc, work in sorted(items, key=lambda item: item[0]["document_id"]):
         try:
             if isinstance(work["plan"], Exception):
                 raise work["plan"]
             with session.begin_nested():
-                owned_round(session, doc)
+                row = claims.owned_round(session, doc)
                 result[doc["document_id"]] = pages.fix_plan(
                     session,
                     doc,
@@ -258,16 +214,20 @@ def _register_plans(session, kb_id, items, revision):
                     has_text=work["has_text"],
                     document_title=work["snapshot"]["title"],
                 )
+                claims.ensure_live(row, claims.db_now(session))
         except WikiError as exc:
             result[doc["document_id"]] = exc
     return result
 
 
 def _commit_doc(session, doc, work):
-    row = owned_round(session, doc)
+    row = claims.owned_round(session, doc)
     pending = execution.finish_map(session, doc, work)
     messages = deliveries.register(session, doc["kb_id"], pending)
-    row.batch_id = row.claimed_at = None
+    if row.status != "failed":
+        row.error_stage = row.error_code = None
+    claims.ensure_live(row, claims.db_now(session))
+    claims.release(row)
     reruns = pending if work.get("snapshot", {}).get("explicit_page_rerun") else []
     return messages, reruns
 
@@ -280,28 +240,31 @@ def run_batch(runtime, kb_id):
         if ensure_batch is None:
             logger.info("Wiki Map 已达同库并发上限 kb_id=%s", kb_id)
             return {"documents": 0}
-        docs = transaction(runtime, claim, kb_id, settings.kb_wiki_batch_size)
+        docs = transaction(
+            runtime, claims.claim, kb_id, settings.kb_wiki_batch_size,
+            settings.kb_wiki_batch_max_chunks,
+        )
         if not docs:
             logger.info("Wiki Map 无待领取文档 kb_id=%s", kb_id)
             return {"documents": 0}
-        result, retry = _process_batch(runtime, kb_id, docs, ensure_batch)
+        result = process_claimed(runtime, kb_id, docs, ensure_batch)
 
-    # 先释放批次名额，再查询待办，避免并发满额时跳过了最后一个新触发。
-    with_pending = transaction(
-        runtime,
-        lambda s: (
-            s.scalar(eligible(kb_id).with_only_columns(WikiDocumentState.document_id).limit(1))
-            is not None
-        ),
-    )
-    if with_pending:
-        delay = (
-            settings.kb_wiki_retry_delay_seconds
-            if retry
-            else settings.kb_wiki_batch_followup_seconds
-        )
-        wake_batch(runtime, kb_id, delay)
+    # 已到期的其他文档不受失败项的退避影响。未到期的重试由巡检唤醒。
+    if transaction(runtime, claims.pending, kb_id):
+        wake_batch(runtime, kb_id)
+    elif not settings.wiki_recovery_enabled(kb_id):
+        delay = transaction(runtime, claims.next_retry, kb_id)
+        if delay is not None:
+            execution.dispatcher(runtime).send_sync(
+                BATCH_TASK, kwargs={"kb_id": str(kb_id)}, queue=MAP_QUEUE,
+                countdown=int(delay) + 1,
+            )
     return result
+
+
+def process_claimed(runtime, kb_id, docs, ensure_batch):
+    with heartbeat(runtime, claims.renew, docs, runtime.settings.wiki_map_hard_limit):
+        return _process_batch(runtime, kb_id, docs, ensure_batch)
 
 
 def _process_batch(runtime, kb_id, docs, ensure_batch):
@@ -310,12 +273,18 @@ def _process_batch(runtime, kb_id, docs, ensure_batch):
                 kb_id, docs[0]["batch_id"], len(docs))
     ready, messages = [], []
     rerun_ids = set()
-    failed, retry = 0, False
-    slots = BoundedSemaphore(settings.kb_wiki_batch_size)
-    with (
-        ExitStack() as leases,
-        ThreadPoolExecutor(max_workers=settings.kb_wiki_batch_size) as pool,
-    ):
+    failed = 0
+    parallelism = min(settings.kb_wiki_batch_size, settings.kb_wiki_parallelism)
+    slots = BoundedSemaphore(parallelism)
+    # 给已有结果的落库和发布留出时间，不在软超时前启动新的模型请求。
+    soft = settings.wiki_map_soft_limit
+    deadline = time.monotonic() + soft - min(30, soft / 10)
+
+    def check_deadline():
+        if time.monotonic() >= deadline:
+            raise WikiError("WIKI_MAP_TIME_EXHAUSTED")
+
+    with ExitStack() as leases, ThreadPoolExecutor(max_workers=parallelism) as pool:
         to_extract = []
         for doc in docs:
             try:
@@ -335,7 +304,7 @@ def _process_batch(runtime, kb_id, docs, ensure_batch):
                     to_extract.append((doc, ensure, snapshot))
             except Exception as exc:
                 failed += 1
-                retry |= _record(runtime, doc, exc)
+                _record(runtime, doc, exc)
         reads = [(doc, snapshot) for doc, _, snapshot in to_extract]
         sources = runtime.run_async(lambda: _read_batch(runtime, reads)) if reads else {}
         jobs = [
@@ -352,6 +321,7 @@ def _process_batch(runtime, kb_id, docs, ensure_batch):
                     ensure,
                     ensure_batch,
                     slots,
+                    check_deadline,
                 ),
             )
             for doc, ensure, snapshot in to_extract
@@ -361,20 +331,21 @@ def _process_batch(runtime, kb_id, docs, ensure_batch):
                 ready.append((doc, ensure, future.result()))
             except Exception as exc:
                 failed += 1
-                retry |= _record(runtime, doc, exc)
+                _record(runtime, doc, exc)
         planning = [
             (doc, work) for doc, _, work in ready if "plan" in work and work["plan"] is None
         ]
         if planning:
             try:
                 # 同库批次可以并行提取，等待目录轮到本批时复用已提取的素材。
+                check_deadline()
                 with taxonomy_lease(
                     runtime.redis.sync_client(), kb_id,
-                    wait_seconds=settings.kb_task_soft_time_limit_seconds,
+                    wait_seconds=max(0, deadline - time.monotonic()),
                 ) as ensure_directory:
                     ensure_batch()
                     context = transaction(runtime, pages.load_batch_context, kb_id)
-                    _plan_topics(runtime, planning, context)
+                    _plan_topics(runtime, planning, context, check_deadline)
                     ensure_batch()
                     ensure_directory()
                     plans = transaction(
@@ -406,7 +377,7 @@ def _process_batch(runtime, kb_id, docs, ensure_batch):
                 rerun_ids.update(reruns)
             except Exception as exc:
                 failed += 1
-                retry |= _record(runtime, doc, exc)
+                _record(runtime, doc, exc)
     from .delivery import rerun_page
 
     for page_id in sorted(rerun_ids - {msg["page_id"] for msg in messages}):
@@ -418,4 +389,4 @@ def _process_batch(runtime, kb_id, docs, ensure_batch):
     execution.publish_pages(runtime, kb_id, messages)
     logger.info("Wiki Map 已交接 kb_id=%s batch_id=%s documents=%d failed=%d page_messages=%d",
                 kb_id, docs[0]["batch_id"], len(docs), failed, len(messages))
-    return {"documents": len(docs), "failed": failed, "page_messages": len(messages)}, retry
+    return {"documents": len(docs), "failed": failed, "page_messages": len(messages)}

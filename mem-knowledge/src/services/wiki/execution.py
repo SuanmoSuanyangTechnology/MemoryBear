@@ -27,7 +27,7 @@ def dispatcher(runtime):
 def publish_map(runtime, delivery, *, terminal_on_failure=False):
     if not delivery or not delivery.get("publish", True):
         return
-    from .batch import wake_batch
+    from .wakeup import wake_batch
 
     try:
         if runtime.settings.wiki_batch_enabled(delivery["kb_id"]):
@@ -49,12 +49,16 @@ def publish_map(runtime, delivery, *, terminal_on_failure=False):
 
 
 def publish_pages(runtime, kb_id, page_ids):
+    from ...repositories.wiki import deliveries
+
+    sent = []
     for page_id in page_ids:
         try:
             if isinstance(page_id, dict):
                 from .delivery import send_page
 
-                send_page(runtime, page_id)
+                send_page(runtime, page_id, confirm=False)
+                sent.append(page_id)
                 continue
             dispatcher(runtime).send_sync(
                 REDUCE_TASK,
@@ -66,6 +70,8 @@ def publish_pages(runtime, kb_id, page_ids):
             raise WikiError("WIKI_REDUCE_DISPATCH_FAILED", diagnostics={
                 "stage": "reduce_dispatch", "kb_id": str(kb_id), **target,
             }) from exc
+    if sent:
+        transaction(runtime, deliveries.confirm_sent, sent)
 
 
 def _pending(session, delivery):
@@ -113,7 +119,9 @@ def prepare_map(runtime, delivery, ensure_owned):
     return extract_document(runtime, snapshot, raw, ensure_owned)
 
 
-def extract_document(runtime, snapshot, raw, ensure_owned, request_slots=None):
+def extract_document(
+    runtime, snapshot, raw, ensure_owned, request_slots=None, *, check_deadline=None,
+):
     segments, catalog, _ = segment_sources(raw, runtime.settings, snapshot)
     input_hash = fingerprint({"title": snapshot["title"], "sources": raw})
     ensure_owned()
@@ -122,6 +130,7 @@ def extract_document(runtime, snapshot, raw, ensure_owned, request_slots=None):
     model = make_model(runtime, snapshot) if segments else None
     if model is not None and request_slots is not None:
         model.request_slots = request_slots
+        model.check_deadline = check_deadline
     fixed = snapshot["plan_ready"] and snapshot["input_hash"] == input_hash
     plan = snapshot["plan"] if fixed else None
     draft = None

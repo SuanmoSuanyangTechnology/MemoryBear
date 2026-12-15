@@ -8,6 +8,7 @@ import time
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as DatabaseTimeoutError
 
+from ..application.bootstrap import get_settings
 from ..application.runtime import get_worker_runtime
 from ..integrations.model.usage_context import bind_usage
 from ..rag.wiki.config import WikiDeferred, WikiError
@@ -223,15 +224,32 @@ def enqueue_unprocessed_wiki_documents(self, kb_id, upper_at_ms):
                 "failed_at_ms": int(time.time() * 1000),
             }
 
-@celery_app.task(name="mem_knowledge.tasks.open_wiki_map_batch")
+@celery_app.task(
+    bind=True,
+    name="mem_knowledge.tasks.open_wiki_map_batch",
+    soft_time_limit=get_settings().wiki_map_soft_limit,
+    time_limit=get_settings().wiki_map_hard_limit,
+)
 @bind_usage("kb", "kb_id")
-def open_wiki_map_batch(kb_id):
+def open_wiki_map_batch(self, kb_id):
     from ..services.wiki.batch import run_batch
+    from ..services.wiki.wakeup import consume_wakeup, wake_batch
 
     runtime = get_worker_runtime()
     context = task_context_from_current_task(role="wiki_map_worker", knowledge_id=kb_id)
     with observe_task(context, sinks=[StructuredLogSink()],
                       heartbeat_seconds=runtime.settings.kb_task_heartbeat_seconds) as run:
+        consume_wakeup(runtime, kb_id, self.request.id)
+        received = getattr(self.request, "wiki_received_ms", None)
+        if received is not None:
+            waited = time.time() - received / 1000
+            margin = runtime.settings.kb_wiki_map_ack_seconds - self.time_limit
+            if waited >= margin - min(30, margin / 2):
+                # 已在消费者端等待过久，保留数据库待办，用新一轮投递重新获得执行预算。
+                _LOGGER.warning("Wiki Map 剩余确认时间不足 kb_id=%s wait_s=%.1f", kb_id, waited)
+                wake_batch(runtime, kb_id)
+                run.finish(BusinessOutcome.RETRY)
+                return {"status": "rescheduled"}
         result = run_batch(runtime, kb_id)
         run.finish(BusinessOutcome.FAILURE if result.get("failed") else BusinessOutcome.SUCCESS)
         return result

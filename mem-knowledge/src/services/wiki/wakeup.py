@@ -1,0 +1,73 @@
+"""按知识库合并已确认、尚未开始消费的 Map 唤醒。文档始终由 PG 领取。"""
+
+import logging
+import time
+from uuid import uuid4
+
+from ...rag.wiki.config import BATCH_TASK, MAP_QUEUE
+
+logger = logging.getLogger(__name__)
+
+# 发送前先登记身份，避免消费者先启动，生产者才留下一个虚假的在途标记。
+_CONFIRM = """
+if redis.call('get', KEYS[1]) == ARGV[1] then
+    return redis.call('set', KEYS[1], 'sent:' .. ARGV[1], 'EX', ARGV[2])
+end
+"""
+_RELEASE = """
+local owner = redis.call('get', KEYS[1])
+if owner == ARGV[1] or owner == 'sent:' .. ARGV[1] then
+    return redis.call('del', KEYS[1])
+end
+"""
+
+
+def _key(runtime, kb_id):
+    return f"wiki:map_wake:{runtime.settings.db_name}:{kb_id}"
+
+
+def consume_wakeup(runtime, kb_id, task_id):
+    if not task_id:
+        return
+    try:
+        runtime.redis.sync_client().eval(_RELEASE, 1, _key(runtime, kb_id), str(task_id))
+    except Exception:
+        # 标记仅用于合并，过期扫描仍会发现遗漏的工作。
+        logger.warning("Wiki Map 清理唤醒标记失败 kb_id=%s", kb_id, exc_info=True)
+
+
+def wake_batch(runtime, kb_id, task_id=None):
+    from .execution import dispatcher
+
+    token = str(task_id or uuid4())
+    key = _key(runtime, kb_id)
+    reserved = False
+    try:
+        client = runtime.redis.sync_client()
+        for _ in range(5):
+            if client.set(key, token, nx=True, ex=15):
+                reserved = True
+                break
+            owner = client.get(key)
+            if owner and owner.startswith("sent:"):
+                return
+            # 其他生产者正在发消息。未获确认不能把本次文档标为已派发。
+            time.sleep(0.02)
+    except Exception:
+        logger.warning("Wiki Map 无法合并唤醒，直接投递 kb_id=%s", kb_id, exc_info=True)
+    try:
+        dispatcher(runtime).send_sync(
+            BATCH_TASK,
+            kwargs={"kb_id": str(kb_id)},
+            queue=MAP_QUEUE,
+            task_id=token,
+        )
+    except Exception:
+        if reserved:
+            consume_wakeup(runtime, kb_id, token)
+        raise
+    if reserved:
+        try:
+            client.eval(_CONFIRM, 1, key, token, 120)
+        except Exception:
+            logger.warning("Wiki Map 消息已发出，更新唤醒标记失败 kb_id=%s", kb_id, exc_info=True)

@@ -137,6 +137,8 @@ def start_round(session, document, state, scope, *, source=False, reuse=False):
     state.plan_ready = False
     state.mapped_version = 0
     state.batch_id = state.claimed_at = None
+    state.lease_until = state.next_retry_at = None
+    state.worker_loss_count = 0
     state.task_id = None
     state.admission_id = None
     state.publish_confirmed = False
@@ -313,6 +315,8 @@ def confirm_publish(session, delivery):
         and state.task_id == delivery["task_id"]
     ):
         state.publish_confirmed = True
+        if state.error_code == "WIKI_DISPATCH_FAILED":
+            state.error_code = None
 
 
 def record_publish_failure(session, delivery, *, terminal=False):
@@ -324,6 +328,7 @@ def record_publish_failure(session, delivery, *, terminal=False):
         and state.task_id == delivery["task_id"]
         and state.stage == "map_pending"
         and state.status == "pending"
+        and state.batch_id is None
         and not state.publish_confirmed
     ):
         # Retain the task identity: an ambiguous broker error may still deliver it.
@@ -505,6 +510,8 @@ def cancel(session, kb_id, document_id):
     if not state or state.status not in ACTIVE_STATUSES:
         return []
     state.status = "cancelled"
+    state.batch_id = state.claimed_at = None
+    state.lease_until = state.next_retry_at = None
     document.run = 2
     page_ids = set()
     for task in current_tasks(session, state):

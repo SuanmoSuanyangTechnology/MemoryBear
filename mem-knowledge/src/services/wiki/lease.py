@@ -32,13 +32,22 @@ def map_lease(redis, kb_id, document_id, requested_version):
     )
 
 
+def _batch_key(kb_id, slot):
+    return f"wiki:map_batch:{kb_id}:{slot}"
+
+
+def batch_slot_available(redis, kb_id, max_workers):
+    """仅供巡检跳过已满的库。实际并发仍由 map_batch_lease 原子控制。"""
+    return any(not redis.exists(_batch_key(kb_id, slot)) for slot in range(max_workers))
+
+
 @contextmanager
 def map_batch_lease(redis, kb_id, max_workers):
     """跨进程和 Pod 限制同库 Map 并发。满额时由已领取的批次接续。"""
     kb_id = str(uuid.UUID(str(kb_id)))
     for slot in range(max_workers):
         with _lease(
-            redis, f"wiki:map_batch:{kb_id}:{slot}", None, kb_id, wait_seconds=0
+            redis, _batch_key(kb_id, slot), None, kb_id, wait_seconds=0
         ) as ensure_owned:
             if ensure_owned is not None:
                 yield ensure_owned

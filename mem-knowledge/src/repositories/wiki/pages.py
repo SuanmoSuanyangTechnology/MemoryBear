@@ -36,6 +36,7 @@ from ...rag.wiki.identity import (
 from ...rag.wiki.ontology import ONTOLOGY_VERSION
 from ...rag.wiki.resolution import planned_ontology
 from ..parser_configuration import document_configuration, knowledge_configuration
+from .claims import db_now, ensure_live
 from .common import (
     append_log,
     as_uuid,
@@ -70,9 +71,11 @@ def load_map(session, delivery, *, failure_limit=None):
         delivery["requested_version"],
         allow_inactive=delivery["operation"] == "retract",
     )
-    if (state.task_id != delivery["task_id"] or
-            (delivery.get("batch_id") and str(state.batch_id) != delivery["batch_id"])):
+    batch_id = str(state.batch_id) if state.batch_id else None
+    if state.task_id != delivery["task_id"] or batch_id != delivery.get("batch_id"):
         raise WikiSuperseded("WIKI_TASK_SUPERSEDED", retryable=False)
+    if delivery.get("batch_id"):
+        ensure_live(state, db_now(session))
     if state.operation != delivery["operation"]:
         raise WikiSuperseded("WIKI_OPERATION_SUPERSEDED", retryable=False)
     if state.status in {"ready", "skipped", "failed"}:

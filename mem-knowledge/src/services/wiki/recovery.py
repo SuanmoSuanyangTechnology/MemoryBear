@@ -1,0 +1,114 @@
+"""在 Wiki Worker 主进程中找回到期工作，独立于执行池。巡检不运行模型。"""
+
+import logging
+import threading
+import time
+
+from ...application.runtime import ProcessRuntime
+from ...rag.wiki.config import WikiSuperseded
+from ...repositories.wiki import claims, deliveries
+from .delivery import send_page
+from .lease import batch_slot_available
+from .runtime import transaction
+from .wakeup import wake_batch
+
+logger = logging.getLogger(__name__)
+SCAN_SECONDS = 30
+SCAN_LIMIT = 100
+
+
+def sweep_map(runtime, after=None):
+    settings = runtime.settings
+    expired, ready = transaction(runtime, claims.due_work, settings, after, SCAN_LIMIT)
+    # 每个超期轮次独立提交；后面的异常不能回滚已恢复的文档。
+    wake = {str(key) for key in ready}
+    for doc in expired:
+        try:
+            retry = transaction(runtime, claims.expire, doc, settings)
+            if retry:
+                wake.add(doc["kb_id"])
+            logger.info(
+                "Wiki Map 复核过期任务 document_id=%s batch_id=%s retry=%s",
+                doc["document_id"],
+                doc["batch_id"],
+                retry,
+            )
+        except WikiSuperseded:
+            continue
+        except Exception:
+            logger.exception("Wiki Map 回收失败 document_id=%s", doc["document_id"])
+    for kb_id in sorted(wake):
+        try:
+            if batch_slot_available(
+                runtime.redis.sync_client(),
+                kb_id,
+                settings.kb_wiki_batch_max_workers_per_kb,
+            ):
+                wake_batch(runtime, kb_id)
+        except Exception:
+            logger.exception("Wiki Map 巡检唤醒失败 kb_id=%s", kb_id)
+    return ready[-1] if len(ready) == SCAN_LIMIT else None
+
+
+def sweep_pages(runtime):
+    settings = runtime.settings
+    pending = transaction(runtime, deliveries.due_pages, settings, SCAN_LIMIT)
+    for message, status in pending:
+        try:
+            next_message = transaction(runtime, deliveries.recover, message, status, settings)
+            if next_message:
+                send_page(runtime, next_message)
+                logger.info(
+                    "Wiki 页面已重新调度 page_id=%s attempt_id=%s",
+                    next_message["page_id"],
+                    next_message["attempt_id"],
+                )
+        except WikiSuperseded:
+            continue
+        except Exception:
+            logger.exception("Wiki 页面巡检失败 page_id=%s", message["page_id"])
+
+
+def _watch(settings, stop):
+    # 只在本线程创建和关闭资源，不共享子进程使用的 Session、Redis 连接。
+    runtime = ProcessRuntime(settings)
+    after = None
+    try:
+        while not stop.is_set():
+            started = time.monotonic()
+            try:
+                if settings.kb_process_role == "wiki_map_worker":
+                    after = sweep_map(runtime, after)
+                else:
+                    sweep_pages(runtime)
+            except Exception:
+                logger.exception("Wiki 巡检失败，下轮重试 role=%s", settings.kb_process_role)
+            stop.wait(max(1, SCAN_SECONDS - (time.monotonic() - started)))
+    finally:
+        runtime.close_sync()
+
+
+class RecoveryLoop:
+    def __init__(self):
+        self._stop = threading.Event()
+        self._thread = None
+
+    def start(self, settings):
+        if (
+            not settings.kb_wiki_batch_kbs
+            or not settings.kb_wiki_recovery_enabled
+            or settings.kb_process_role not in {"wiki_map_worker", "wiki_reduce_worker"}
+            or (self._thread and self._thread.is_alive())
+        ):
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=_watch,
+            name="wiki-recovery",
+            args=(settings, self._stop),
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()

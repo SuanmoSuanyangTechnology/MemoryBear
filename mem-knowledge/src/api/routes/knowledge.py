@@ -449,8 +449,6 @@ async def dispatch_knowledge_update(
         from ...rag.wiki.config import (
             BACKFILL_REGISTERED_HEADER,
             BACKFILL_TASK,
-            BATCH_TASK,
-            MAP_QUEUE,
             WIKI_QUEUE,
         )
         from ...rag.wiki.diagnostics import diagnostic_json, exception_details
@@ -459,10 +457,10 @@ async def dispatch_knowledge_update(
 
         try:
             if runtime.settings.wiki_batch_enabled(knowledge_id):
-                await dispatcher.send(
-                    BATCH_TASK, kwargs={"kb_id": str(knowledge_id)}, queue=MAP_QUEUE,
-                    task_id=outcome.wiki_backfill_task_id,
-                    countdown=runtime.settings.kb_wiki_batch_delay_seconds,
+                from ...services.wiki.wakeup import wake_batch
+
+                await asyncio.to_thread(
+                    wake_batch, runtime, knowledge_id, outcome.wiki_backfill_task_id
                 )
             else:
                 await dispatcher.send(BACKFILL_TASK, kwargs={

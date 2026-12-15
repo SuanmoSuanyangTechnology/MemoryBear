@@ -37,8 +37,11 @@ class KnowledgeSettings(BaseSettings):
         default_factory=frozenset, validation_alias="KB_WIKI_BATCH_KBS",
     )
     kb_wiki_batch_size: int = Field(default=8, ge=1, le=32, validation_alias="KB_WIKI_BATCH_SIZE")
+    kb_wiki_batch_max_chunks: int = Field(
+        default=4096, ge=1, validation_alias="KB_WIKI_BATCH_MAX_CHUNKS"
+    )
     kb_wiki_batch_max_workers_per_kb: int = Field(
-        default=4, ge=1, le=32, validation_alias="KB_WIKI_BATCH_MAX_WORKERS_PER_KB",
+        default=2, ge=1, le=32, validation_alias="KB_WIKI_BATCH_MAX_WORKERS_PER_KB",
     )
     kb_wiki_batch_delay_seconds: int = Field(
         default=30, ge=0, le=60, validation_alias="KB_WIKI_BATCH_DELAY_SECONDS",
@@ -46,6 +49,33 @@ class KnowledgeSettings(BaseSettings):
     kb_wiki_batch_followup_seconds: int = Field(
         default=5, ge=0, le=60, validation_alias="KB_WIKI_BATCH_FOLLOWUP_SECONDS",
     )
+    kb_wiki_recovery_enabled: bool = Field(
+        default=True, validation_alias="KB_WIKI_RECOVERY_ENABLED"
+    )
+    kb_wiki_map_soft_seconds: int = Field(
+        default=2400, ge=1, validation_alias="KB_WIKI_MAP_SOFT_SECONDS"
+    )
+    kb_wiki_map_hard_seconds: int = Field(
+        default=3000, ge=2, validation_alias="KB_WIKI_MAP_HARD_SECONDS"
+    )
+    kb_wiki_map_ack_seconds: int = Field(
+        default=3600, ge=3, validation_alias="KB_WIKI_MAP_ACK_SECONDS"
+    )
+
+    @property
+    def wiki_map_hard_limit(self) -> int:
+        return min(self.kb_task_time_limit_seconds, self.kb_wiki_map_hard_seconds)
+
+    @property
+    def wiki_map_soft_limit(self) -> int:
+        return min(
+            self.kb_task_soft_time_limit_seconds, self.kb_wiki_map_soft_seconds,
+            self.wiki_map_hard_limit - 1,
+        )
+
+    def wiki_recovery_enabled(self, kb_id: UUID | str) -> bool:
+        return self.kb_wiki_recovery_enabled and self.wiki_batch_enabled(kb_id)
+
     kb_wiki_cas_retries: int = Field(default=1, ge=0, le=8, validation_alias="KB_WIKI_CAS_RETRIES")
     kb_wiki_page_seconds: int = Field(default=300, ge=1, validation_alias="KB_WIKI_PAGE_SECONDS")
     kb_wiki_compact_calls: int = Field(default=12, ge=0, validation_alias="KB_WIKI_COMPACT_CALLS")
@@ -639,6 +669,8 @@ class KnowledgeSettings(BaseSettings):
                 "KB_TASK_SOFT_TIME_LIMIT_SECONDS must be less than "
                 "KB_TASK_TIME_LIMIT_SECONDS"
             )
+        if self.wiki_map_hard_limit >= self.kb_wiki_map_ack_seconds:
+            raise ValueError("Wiki Map hard limit must be below its broker ACK timeout")
         if not self.kb_worker_health_state_file.is_absolute():
             raise ValueError("KB_WORKER_HEALTH_STATE_FILE must be absolute")
         return self
