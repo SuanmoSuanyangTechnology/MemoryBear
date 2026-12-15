@@ -38,17 +38,20 @@ def send_page(runtime, message, delay=0, remaining=None, *, confirm=True):
 class PageClaimUnavailable(RuntimeError):
     """领取事务未确认。由 Celery 用原消息身份重试，不计为一次页面执行。"""
 
-    def __init__(self, receipt=None):
+    def __init__(self, receipt=None, *, retry_after=0):
         super().__init__("WIKI_STATE_UNAVAILABLE")
         self.receipt = receipt
+        self.retry_after = retry_after
 
 
-def _claim_transaction(runtime, operation, *args, **kwargs):
+def _claim_transaction(runtime, operation, *args, retry_after=0, **kwargs):
     try:
         return transaction(runtime, operation, *args, **kwargs)
     except (InterfaceError, OperationalError, DatabaseTimeoutError) as exc:
         receipt = kwargs.get("receipt")
-        raise PageClaimUnavailable(receipt.lease if receipt else None) from exc
+        raise PageClaimUnavailable(
+            receipt.lease if receipt else None, retry_after=retry_after,
+        ) from exc
 
 
 def run_delivery(runtime, message, *, claim_lease=None):
@@ -66,7 +69,8 @@ def run_delivery(runtime, message, *, claim_lease=None):
                 # 上次事务可能已经领取。拿到 Redis 租约后才能核对它的回执。
                 raise PageClaimUnavailable(claim_lease) from exc
             successor, delay = _claim_transaction(
-                runtime, deliveries.defer_lock, message, exc, settings
+                runtime, deliveries.defer_lock, message, exc, settings,
+                retry_after=settings.kb_wiki_retry_delay_seconds + 1,
             )
             if successor and not settings.wiki_recovery_enabled(message["kb_id"]):
                 send_page(runtime, successor, delay)
@@ -79,10 +83,11 @@ def run_delivery(runtime, message, *, claim_lease=None):
             )
         except deliveries.ClaimExpired:
             successor = transaction(runtime, deliveries.recover, message, "running", settings)
-            if successor:
-                stack.close()
-                send_page(runtime, successor)
-            raise
+            if not successor:
+                return {"status": "failed", "error_code": "WIKI_WORKER_LOSS_EXHAUSTED"}
+            stack.close()
+            send_page(runtime, successor)
+            return {"status": "retry_wait"}
         with heartbeat(runtime, deliveries.renew, message, seconds):
             try:
                 result, successor, delay = _run_claimed(runtime, message, seen, deadline, owned)

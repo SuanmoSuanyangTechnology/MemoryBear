@@ -82,12 +82,14 @@ def sweep_pages(runtime, *, stop=None):
 
 def _watch(settings, stop):
     # 只在本线程创建和关闭资源，不共享子进程使用的 Session、Redis 连接。
-    runtime = ProcessRuntime(settings)
+    runtime = None
     after = None
     try:
         while not stop.is_set():
             started = time.monotonic()
             try:
+                if runtime is None:
+                    runtime = ProcessRuntime(settings)
                 if settings.kb_process_role == "wiki_map_worker":
                     after = sweep_map(runtime, after, stop=stop)
                 else:
@@ -96,7 +98,8 @@ def _watch(settings, stop):
                 logger.exception("Wiki 巡检失败，下轮重试 role=%s", settings.kb_process_role)
             stop.wait(max(1, SCAN_SECONDS - (time.monotonic() - started)))
     finally:
-        runtime.close_sync()
+        if runtime is not None:
+            runtime.close_sync()
 
 
 class RecoveryLoop:
