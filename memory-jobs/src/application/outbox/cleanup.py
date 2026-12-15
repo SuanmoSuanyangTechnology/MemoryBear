@@ -19,24 +19,35 @@ from src.application.ports.outbox.outbox import CleanupReport, OutboxStore
 
 logger = logging.getLogger(__name__)
 
-#: Hard cap of ``store.cleanup`` round-trips per run, mirroring the API task.
-MAX_CLEANUP_ITERATIONS = 100
+#: Default cap of ``store.cleanup`` round-trips per run. Deployments raise or
+#: lower it through ``OUTBOX_CLEANUP_MAX_ITERATIONS``: a backlog drains faster
+#: with a larger cap, at the cost of a longer single task.
+MAX_CLEANUP_ITERATIONS = 500
 
 
 class CleanupOutboxUseCase:
     """Drain both retention windows, one bounded transaction per call."""
 
-    def __init__(self, store: OutboxStore, *, batch_size: int) -> None:
+    def __init__(
+        self,
+        store: OutboxStore,
+        *,
+        batch_size: int,
+        max_iterations: int = MAX_CLEANUP_ITERATIONS,
+    ) -> None:
         if not 1 <= batch_size <= 1000:
             raise ValueError("batch_size must be between 1 and 1000")
+        if not 1 <= max_iterations <= 10000:
+            raise ValueError("max_iterations must be between 1 and 10000")
         self._store = store
         self._batch_size = batch_size
+        self._max_iterations = max_iterations
 
     def execute(self) -> CleanupReport:
         processed = 0
         failed = 0
         # Bounded task duration: each call commits its own short transaction.
-        for _ in range(MAX_CLEANUP_ITERATIONS):
+        for _ in range(self._max_iterations):
             counts = self._store.cleanup(self._batch_size)
             processed_batch = int(counts.get("processed", 0))
             failed_batch = int(counts.get("failed", 0))

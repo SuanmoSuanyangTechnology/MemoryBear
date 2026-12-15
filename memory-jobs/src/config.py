@@ -473,6 +473,14 @@ class JobsSettings(BaseSettings):
     outbox_cleanup_hour: int = Field(
         18, ge=0, le=23, validation_alias="OUTBOX_CLEANUP_HOUR"
     )
+    #: Round-trips one cleanup run may make. Each round-trip deletes at most
+    #: ``outbox_batch_size`` processed and as many failed rows, so one run removes
+    #: at most ``2 × batch_size × iterations`` rows. Kept bounded because the job
+    #: runs as one BULK task (600 s): raise it to drain a backlog faster, but keep
+    #: ``iterations × batch_size`` in line with that ceiling.
+    outbox_cleanup_max_iterations: int = Field(
+        500, ge=1, le=10000, validation_alias="OUTBOX_CLEANUP_MAX_ITERATIONS"
+    )
     #: Longest error text persisted on a failed row; kept bounded so a driver
     #: message cannot bloat the event row or the logs.
     outbox_error_max_length: int = Field(
