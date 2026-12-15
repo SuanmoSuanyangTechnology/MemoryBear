@@ -1,14 +1,16 @@
 """页面投递归属与新素材交接，所有写入使用既有知识库锁序。"""
 
+from dataclasses import dataclass
 from datetime import timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import delete, or_, select, tuple_, update
+from sqlalchemy import delete, func, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...models.owned import Knowledge
 from ...models.owned.wiki import WikiDocumentPageTask, WikiPage, WikiReduceDelivery
 from ...rag.wiki.config import TERMINAL_TASK_STATUSES, WikiError, WikiSuperseded
+from ...utils.datetime_utils import to_iso_z
 from . import claims, failures, pages
 from .common import as_uuid, lock_knowledge
 
@@ -51,7 +53,12 @@ def register(session, kb_id, page_ids):
         else:
             row.input_revision += 1
             # 尚未开始的首投可合并；退避中或已补发的尝试有自己的期限，不能让新输入继承。
-            if row.status != "running" and row.claimed_revision is not None:
+            if row.status == "retry_wait" or (
+                row.status == "queued" and (
+                    row.claimed_revision is not None or row.attempts or row.deadline_at is not None
+                    or row.next_retry_at is None
+                )
+            ):
                 messages.append(_new_turn(session, row, now))
     session.flush()
     return messages
@@ -80,13 +87,35 @@ def _check_due(row, now):
         raise WikiSuperseded("WIKI_DELIVERY_SUPERSEDED", retryable=False)
 
 
-def claim(session, message, seconds):
-    row = _owned(session, message, {"queued", "retry_wait"})
+@dataclass
+class ClaimReceipt:
+    # 在事务提交前记录本次尝试的初始租期，仅供提交回执丢失时原消息重试核对。
+    lease: str | None = None
+
+
+class ClaimExpired(WikiSuperseded):
+    """领取已经提交但原租期已过，只允许经正常回收换代。"""
+
+
+def claim(session, message, seconds, receipt=None):
+    lock_knowledge(session, message["kb_id"])
+    row = _delivery(session, message, {"queued", "retry_wait", "running"}, lock=True, expired=True)
     now = claims.db_now(session)
+    if row.status == "running":
+        if (
+            not receipt or not receipt.lease or receipt.lease != to_iso_z(row.lease_until)
+            or row.claimed_revision is None
+        ):
+            raise WikiSuperseded("WIKI_DELIVERY_SUPERSEDED", retryable=False)
+        if row.lease_until <= now:
+            raise ClaimExpired("WIKI_LEASE_LOST", retryable=False)
+        return row.claimed_revision, row.deadline_at
     _check_due(row, now)
     row.status, row.attempts = "running", row.attempts + 1
     row.lease_until, row.next_retry_at = claims.lease_end(now), None
     row.claimed_revision = row.input_revision
+    if receipt is not None:
+        receipt.lease = to_iso_z(row.lease_until)
     if row.deadline_at is None:
         row.deadline_at = now + timedelta(seconds=seconds)
     return row.input_revision, row.deadline_at
@@ -140,16 +169,24 @@ def commit(session, message, seen, snapshot, result):
     if claims.db_now(session) >= row.deadline_at:
         raise WikiError("WIKI_PAGE_TIME_EXHAUSTED", retryable=False)
     published = pages.commit_reduce(session, snapshot, result) if snapshot is not None else None
+    session.flush()
     current = _delivery(session, message, {"running"}, lock=True)
+    if claims.db_now(session) >= current.deadline_at:
+        raise WikiError("WIKI_PAGE_TIME_EXHAUSTED", retryable=False)
     return published, _finish(session, current, seen)
 
 
 def _terminal(session, message, row, snapshot, error, settings, *, expired=False):
     """调用方已持有库锁。文档、状态、页面和子任务结算后再锁投递，复核失败整笔回滚。"""
     seen, status = row.input_revision, row.status
+    page = session.get(WikiPage, row.page_id, populate_existing=True)
+    cleanup = page is not None and page.status == "cleanup_pending"
     failures.page_failure(
         session, row.kb_id, row.page_id, error, settings, snapshot=snapshot, terminal=True
     )
+    if cleanup:
+        # 最后一个来源被删除后可能没有活动子任务。保留错误和清理资格供人工重调度。
+        page.status = "cleanup_pending"
     session.flush()
     current = _delivery(session, message, {status}, lock=True, expired=expired)
     if expired and (current.lease_until is None or current.lease_until > claims.db_now(session)):
@@ -169,7 +206,8 @@ def fail(session, message, seen, snapshot, error, settings):
     row = _delivery(session, message, {"running"}, lock=False)
     # 旧输入失败也必须优先交接新版，不能重试旧稿或结算新参与者。
     if row.input_revision > seen or _changed(row):
-        return _new_turn(session, _delivery(session, message, {"running"}, lock=True)), 0
+        current = _delivery(session, message, {"running"}, lock=True)
+        return _new_turn(session, current), 0
     now = claims.db_now(session)
     if (
         error.retryable and row.attempts < settings.kb_wiki_failure_attempts
@@ -187,7 +225,7 @@ def defer_lock(session, message, error, settings):
     now = claims.db_now(session)
     _check_due(row, now)
     # 仅在库锁下预读，超限时先由 page_failure 锁文档和状态。
-    page = session.get(WikiPage, row.page_id)
+    page = session.get(WikiPage, row.page_id, populate_existing=True)
     if page is None:
         raise WikiSuperseded("WIKI_PAGE_REMOVED", retryable=False)
     started = (page.defer_started_at if page.defer_count else None) or now
@@ -198,6 +236,7 @@ def defer_lock(session, message, error, settings):
         or (row.deadline_at is not None and now >= row.deadline_at)
     ):
         return _terminal(session, message, row, None, error, settings), 0
+    page = session.get(WikiPage, row.page_id, with_for_update=True, populate_existing=True)
     page.defer_started_at = started
     page.defer_count += 1
     session.flush()
@@ -246,7 +285,13 @@ def renew(session, message):
     )
     return session.execute(
         update(row).where(row.page_id.in_(owned))
-        .values(lease_until=claims.lease_end(now), updated_at=row.updated_at)
+        .values(
+            # 超过业务期限不能发布，保留最多一次心跳间隔用于失败结算。
+            lease_until=func.least(
+                claims.lease_end(now), row.deadline_at + timedelta(seconds=claims.RENEW_SECONDS)
+            ),
+            updated_at=row.updated_at,
+        )
         .execution_options(synchronize_session=False)
     ).rowcount
 
@@ -306,7 +351,8 @@ def recover(session, message, status, settings):
     if _changed(row):
         return _new_turn(session, row, now)
     row.status = "queued"
-    row.next_retry_at = claims.lease_end(now)
+    # 保留一个短通知窗口，防止并发巡检重复发送；成功后 confirm_sent 延长复查时间。
+    row.next_retry_at = now + timedelta(seconds=min(claims.RENEW_SECONDS, claims.LEASE_SECONDS))
     return _message(row)
 
 

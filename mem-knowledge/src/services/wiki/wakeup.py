@@ -42,6 +42,17 @@ def wake_batch(runtime, kb_id, task_id=None) -> bool:
     from .execution import dispatcher
 
     token = str(task_id or uuid4())
+
+    def publish():
+        dispatcher(runtime).send_sync(
+            BATCH_TASK, kwargs={"kb_id": str(kb_id)}, queue=MAP_QUEUE, task_id=token,
+        )
+
+    if not runtime.settings.wiki_recovery_enabled(kb_id):
+        # 旧消费者不会清除令牌。排空前不合并，也不依赖巡检修复遗漏的通知。
+        publish()
+        return True
+
     key = _key(runtime, kb_id)
     reserved_client = None
     try:
@@ -61,15 +72,13 @@ def wake_batch(runtime, kb_id, task_id=None) -> bool:
                 return True
             # 其他生产者正在发消息。未获确认不能把本次文档标为已派发。
             time.sleep(0.02)
+        if reserved_client is None:
+            # 仍无确认时保留未派发状态，避免所有竞争者一起发送。主动巡检负责补发。
+            return False
     except Exception:
         logger.warning("Wiki Map 无法合并唤醒，直接投递 kb_id=%s", kb_id, exc_info=True)
     try:
-        dispatcher(runtime).send_sync(
-            BATCH_TASK,
-            kwargs={"kb_id": str(kb_id)},
-            queue=MAP_QUEUE,
-            task_id=token,
-        )
+        publish()
     except Exception:
         if reserved_client is not None:
             consume_wakeup(runtime, kb_id, token)
