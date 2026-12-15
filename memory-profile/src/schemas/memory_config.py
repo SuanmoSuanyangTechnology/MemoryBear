@@ -49,6 +49,22 @@ class PersonalityAnchorData(BaseModel):
     personality_anchor_base_principles: str
 
 
+# ── Confidence calibration engine ─────────────────────────────────────────────
+
+
+class ConfidenceCalibrationData(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    config_id: UUID
+    is_default: bool
+    confidence_calibration_enabled: bool
+    confidence_auto_adjust_by_usage: bool
+    confidence_suspicious_threshold: int = Field(ge=0, le=100)
+    confidence_decay_half_life_days: int = Field(ge=1, le=365)
+    confidence_max_pending: int = Field(ge=10, le=2000)
+    confidence_pending_in_retrieval: bool
+
+
 # ── Extraction engine ────────────────────────────────────────────────────────
 
 
