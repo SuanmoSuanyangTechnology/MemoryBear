@@ -118,7 +118,12 @@ def render(label: str, junit: str) -> list[str]:
             "</details>",
         ]
     elif not errored:
-        lines.append("无失败项。")
+        # 报告存在但一条用例都没有（pytest 退出码 5，什么都没收集到）：
+        # 说「无失败项」会读成绿了，实际上一个都没跑。
+        if executed == 0 and not skipped:
+            lines.append("报告里没有任何用例。测试没有执行，这不是通过。")
+        else:
+            lines.append("无失败项。")
 
     return lines
 

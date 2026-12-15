@@ -35,13 +35,19 @@ jobs:
 
       - name: Decide which suites are relevant
         id: filter
+        env:
+          # 事件字段一律走 env，不直接内插进 run:。${{ }} 是纯文本替换，
+          # 值里带引号或分号就会变成 shell 代码。
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
+          if [ "$EVENT_NAME" = "push" ]; then
             # push 用两点比较：三点会先算 merge-base，develop 被回退时 HEAD 自己就是
             # merge-base，diff 为空，被撤销的改动反而不会触发测试。
-            BASE="${{ github.event.before }}"
+            BASE="$PUSH_BEFORE"
           else
-            BASE="${{ github.event.pull_request.base.sha }}"
+            BASE="$PR_BASE_SHA"
           fi
 
           RUN_ALL=false
@@ -49,7 +55,7 @@ jobs:
           if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             # --no-renames：默认的 rename 检测只留新路径，跨目录重命名会把源目录的
             # 套件整个跳过。core.quotePath=false 避免非 ASCII 路径被转义加引号。
-            if [ "${{ github.event_name }}" = "push" ]; then
+            if [ "$EVENT_NAME" = "push" ]; then
               CHANGED=$(git -c core.quotePath=false diff --no-renames --name-only "$BASE" HEAD)
             else
               CHANGED=$(git -c core.quotePath=false diff --no-renames --name-only "$BASE"...HEAD)
@@ -58,7 +64,9 @@ jobs:
             RUN_ALL=true
           fi
 
-          hit() { printf '%s\n' "$CHANGED" | grep -Eq "$1"; }
+          # 用 here-string 而不是 printf | grep -q：grep -q 命中即退出，printf 收到
+          # SIGPIPE，pipefail 下整条管道变成 141，命中反而被读成没命中。
+          hit() { grep -Eq "$1" <<< "$CHANGED"; }
           decide() {
             # 基线不可用时全部执行：测试多跑不伤，漏跑才会让红的东西混过去。
             if [ "$RUN_ALL" = "true" ] || hit "$1"; then echo true; else echo false; fi
@@ -66,7 +74,7 @@ jobs:
 
           api=$(decide '^api/|^packages/|^\.github/(workflows/tests\.yml|pytest_summary\.py)$')
           profile=$(decide '^memory-profile/|^packages/|^\.github/(workflows/tests\.yml|pytest_summary\.py)$')
-          packages=$(decide '^packages/(task-bridge-sdk|memorybear-grpc)/|^\.github/(workflows/tests\.yml|pytest_summary\.py)$')
+          packages=$(decide '^packages/|^\.github/(workflows/tests\.yml|pytest_summary\.py)$')
 
           echo "api=$api" >> "$GITHUB_OUTPUT"
           echo "profile=$profile" >> "$GITHUB_OUTPUT"
