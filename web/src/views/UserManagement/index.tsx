@@ -109,10 +109,10 @@ const UserManagement: React.FC = () => {
       width: 240,
       render: (_, record) => (
         <Flex align="center" gap={10}>
-          <Avatar size={32} className="rb:bg-[#155EEF] rb:font-medium">
+          <Avatar size={32} className="rb:bg-[#155EEF] rb:font-medium rb:shrink-0!">
             {(record.username || '?').charAt(0)}
           </Avatar>
-          <Flex vertical>
+          <Flex vertical className="rb:flex-1 rb:min-w-0!">
             <span className="rb:text-[13px] rb:text-gray-800 rb:leading-5">
               {record.username}
               {currentUser?.id && currentUser.id === record.id && (
