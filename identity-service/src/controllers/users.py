@@ -97,18 +97,22 @@ def get_current_user_info(
     )
     result_schema = user_schema.User.model_validate(result)
 
+    workspace = None
+    member = None
     if current_user.current_workspace_id:
         workspace = management.get_workspace_by_id(
             db, current_user.current_workspace_id
         )
         if workspace:
-            result_schema.current_workspace_name = workspace.name
+            member = management.get_member_in_workspace(
+                db, current_user.id, current_user.current_workspace_id
+            )
 
-        member = management.get_member_in_workspace(
-            db, current_user.id, current_user.current_workspace_id
-        )
-        if member:
-            result_schema.role = member.role
+    if workspace:
+        result_schema.current_workspace_id = workspace.id
+        result_schema.current_workspace_name = workspace.name
+    if member:
+        result_schema.role = member.role
 
     result_schema.permissions = enterprise.user_permissions(
         db, current_user.external_source

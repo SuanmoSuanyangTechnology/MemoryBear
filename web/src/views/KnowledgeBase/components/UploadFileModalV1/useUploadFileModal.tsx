@@ -210,7 +210,7 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
                 </span>
               </Flex>
             </RbAlert>
-            <Flex vertical gap={8} className="rb:max-h-80 rb:overflow-y-auto rb:pr-1!">
+            <Flex vertical gap={8} className="rb:max-h-80 rb:overflow-x-hidden! rb:pr-1!">
               {Array.from(groups.entries()).map(([batchId, groupTasks]) => (
                 <Flex vertical gap={8} key={batchId}>
                   <span className="rb:text-xs rb:text-gray-600 rb:mb-1!">

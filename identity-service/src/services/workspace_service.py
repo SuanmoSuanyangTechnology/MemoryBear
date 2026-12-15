@@ -664,6 +664,54 @@ def update_workspace_member_roles(
         ) from exc
 
 
+def _reconcile_workspace_state(db: Session, target_user: User, actor: User) -> bool:
+    """成员关系变更后校正账号空间指针与启用状态，返回是否有改动。
+
+    - 仍有有效空间：指针为空或指向失效空间时回填到某个剩余空间，避免
+      /api/workspaces/storage 等读 current_workspace_id 的接口报 1002。
+    - 已无有效空间：普通账号自动禁用（超管、操作者本人、租户联系人除外）；
+      分配空间不反向自动启用账号。调用方负责提交事务。
+    """
+
+    # sync session 是 autoflush=False：先 flush 待提交的成员变更，下面的查询
+    # 才能看到最新成员关系，否则会读到刚被移除的旧状态。
+    db.flush()
+    memberships = workspace_repository.get_user_workspace_memberships(
+        db, target_user.id
+    )
+    if memberships:
+        valid_ids = {workspace.id for workspace, _ in memberships}
+        if target_user.current_workspace_id not in valid_ids:
+            target_user.current_workspace_id = memberships[0][0].id
+            logger.info(
+                "用户 %s 的当前空间已失效，回退到剩余空间 %s",
+                target_user.username,
+                target_user.current_workspace_id,
+            )
+            return True
+        return False
+
+    if (
+        not target_user.is_active
+        or target_user.is_superuser
+        or target_user.id == actor.id
+    ):
+        return False
+    tenant = management.get_tenant_by_id(db, target_user.tenant_id)
+    if tenant and tenant.contact_email and tenant.contact_email == target_user.email:
+        logger.info(
+            "用户 %s 被移出最后一个有效空间，但为租户联系人，跳过自动禁用",
+            target_user.username,
+        )
+        return False
+
+    target_user.is_active = False
+    logger.info(
+        "用户 %s 被移出最后一个有效空间，账号已自动禁用", target_user.username
+    )
+    return True
+
+
 def delete_workspace_member(db: Session, member_id: uuid.UUID, user: User) -> None:
     """移除空间成员。
 
@@ -705,6 +753,8 @@ def delete_workspace_member(db: Session, member_id: uuid.UUID, user: User) -> No
         )
         # 幂等重试要能补齐清理：上一次成员关系已提交但踢下线/通知失败时，
         # 重试只返回成功会让 token 与快照一直停在旧状态。
+        if _reconcile_workspace_state(db, deleted_user, user):
+            db.commit()
         SessionService.invalidate_all_user_tokens(str(workspace_member.user_id))
         notify_user_sync(str(workspace_member.user_id))
         return
@@ -716,9 +766,9 @@ def delete_workspace_member(db: Session, member_id: uuid.UUID, user: User) -> No
         if deleted_user.current_workspace_id == workspace_id:
             deleted_user.current_workspace_id = None
 
-        # 不因「没有空间了」连带停用账号：无空间是产品支持的正常状态（登录后落到
-        # 租户首页、用户列表按「未分配空间」筛选、详情展示「暂未分配空间」）。
-        # 停用是管理员对账号的显式处置，交给停用接口，不在这里隐式发生。
+        # 普通账号被移出最后一个有效空间时自动禁用；仍有剩余空间时把失效的
+        # 当前空间指针回填到剩余空间（分配空间不反向自动启用账号）。
+        _reconcile_workspace_state(db, deleted_user, user)
 
         db.commit()
         logger.info(

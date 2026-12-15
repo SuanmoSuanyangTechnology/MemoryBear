@@ -713,6 +713,7 @@ export const knowledgeBase = {
       imagePreview: '图片预览',
       imageRenderFailed: '图片渲染失败',
       docFormatNotSupported: '.doc 格式暂不支持在线预览，请下载后查看',
+      pptFormatNotSupported: '.ppt 格式暂不支持在线预览，请下载后查看',
       fileTooLargePreview: '文件较大，仅预览前 {{MAX_PREVIEW_ROWS}} 行数据',
       columnPreview: '列',
       pptPreview: 'PPT 预览',

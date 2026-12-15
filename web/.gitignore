@@ -24,8 +24,9 @@ dist-ssr
 *.sw?
 vite.config.js
 package-lock.json
-# Yalc 本地调试缓存
+# Yalc local debug cache
 .yalc
 yalc.lock
 
-.npmrc
+# .npmrc
+public/brain-model/*
