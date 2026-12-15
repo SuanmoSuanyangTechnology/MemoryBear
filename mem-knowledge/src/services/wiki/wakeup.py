@@ -48,19 +48,26 @@ def wake_batch(runtime, kb_id, task_id=None) -> bool:
             BATCH_TASK, kwargs={"kb_id": str(kb_id)}, queue=MAP_QUEUE, task_id=token,
         )
 
+    try:
+        client = runtime.redis.sync_client()
+        available = batch_slot_available(
+            client, kb_id, runtime.settings.kb_wiki_batch_max_workers_per_kb
+        )
+    except Exception:
+        logger.warning("Wiki Map 无法确认名额，交给消费者复核 kb_id=%s", kb_id, exc_info=True)
+        publish()
+        return True
+    if not available:
+        # 所有模式都避免满额空唤醒。在途批次释放名额后先复查待办。
+        return False
     if not runtime.settings.wiki_recovery_enabled(kb_id):
-        # 旧消费者不会清除令牌。排空前不合并，也不依赖巡检修复遗漏的通知。
+        # 旧消费者不会清除令牌，排空前不合并。
         publish()
         return True
 
     key = _key(runtime, kb_id)
     reserved_client = None
     try:
-        client = runtime.redis.sync_client()
-        if not batch_slot_available(
-            client, kb_id, runtime.settings.kb_wiki_batch_max_workers_per_kb
-        ):
-            return False
         for _ in range(5):
             if client.set(key, token, nx=True, ex=15):
                 reserved_client = client
@@ -88,4 +95,5 @@ def wake_batch(runtime, kb_id, task_id=None) -> bool:
             reserved_client.eval(_CONFIRM, 1, key, token, 120)
         except Exception:
             logger.warning("Wiki Map 消息已发出，更新唤醒标记失败 kb_id=%s", kb_id, exc_info=True)
+            consume_wakeup(runtime, kb_id, token)
     return True

@@ -195,7 +195,10 @@ def _terminal(session, message, row, snapshot, error, settings, *, expired=False
 
 
 def _retry(row, now, settings):
-    row.status, row.attempt_id = "retry_wait", uuid4()
+    # 只有已实际执行过的尝试才换代。单纯等锁保留身份，提交回执丢失也能用原消息续接。
+    if row.status == "running":
+        row.attempt_id = uuid4()
+    row.status = "retry_wait"
     row.lease_until = None
     row.next_retry_at = now + timedelta(seconds=settings.kb_wiki_retry_delay_seconds)
     return _message(row), settings.kb_wiki_retry_delay_seconds
@@ -327,7 +330,7 @@ def recover(session, message, status, settings):
     now = claims.db_now(session)
     if status == "running":
         if row.lease_until is None or row.lease_until > now:
-            return None
+            raise WikiSuperseded("WIKI_DELIVERY_SUPERSEDED", retryable=False)
         if _changed(row):
             current = _delivery(session, message, {status}, lock=True, expired=True)
             return _new_turn(session, current)
@@ -340,7 +343,7 @@ def recover(session, message, status, settings):
         page = session.get(WikiPage, row.page_id, with_for_update=True, populate_existing=True)
         row = _delivery(session, message, {status}, lock=True, expired=True)
         if row.lease_until is None or row.lease_until > now:
-            return None
+            raise WikiSuperseded("WIKI_DELIVERY_SUPERSEDED", retryable=False)
         if page is not None:
             page.failure_attempt += 1
         return resume_attempt(row, now)

@@ -268,8 +268,8 @@ def run_wiki_page_delivery(self, kb_id, page_id, delivery_id, attempt_id):
     )
     with observe_task(context, sinks=[StructuredLogSink()],
                       heartbeat_seconds=runtime.settings.kb_task_heartbeat_seconds) as run:
+        headers = self.request.headers or {}
         try:
-            headers = self.request.headers or {}
             result = run_delivery(
                 runtime,
                 {"kb_id": kb_id, "page_id": page_id, "delivery_id": delivery_id,
@@ -282,7 +282,7 @@ def run_wiki_page_delivery(self, kb_id, page_id, delivery_id, attempt_id):
             raise self.retry(
                 exc=RuntimeError("WIKI_STATE_UNAVAILABLE"),
                 headers={**headers, "wiki_claim_lease": exc.receipt},
-                countdown=min(2 ** min(self.request.retries, 4), 15),
+                countdown=max(exc.retry_after, min(2 ** min(self.request.retries, 4), 15)),
                 max_retries=(
                     3 if runtime.settings.wiki_recovery_enabled(kb_id)
                     else runtime.settings.kb_wiki_defer_attempts
