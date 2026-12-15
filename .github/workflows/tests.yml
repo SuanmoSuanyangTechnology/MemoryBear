@@ -1,0 +1,288 @@
+name: Python Tests
+
+# 这个 workflow 只负责跑测试和公开结果。
+# - 相关路径没改动时，下游 job 由 job 级 `if:` 跳过，Summary 写明「不适用」，
+#   不会变成通过，也不会像 workflow 级 `paths:` 那样让必跑检查永远 pending。
+# - 依赖装不上时单独标注「环境失败，未执行」，与测试真的失败分开。
+# - 失败清单和通过率每次都写进 Actions Summary，JUnit 原文件作为产物保留。
+#   这里没有基线名单：失败就是失败，不用绿勾盖过去。
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+jobs:
+  tests-changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      api: ${{ steps.filter.outputs.api }}
+      profile: ${{ steps.filter.outputs.profile }}
+      packages: ${{ steps.filter.outputs.packages }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide which suites are relevant
+        id: filter
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            # push 用两点比较：三点会先算 merge-base，develop 被回退时 HEAD 自己就是
+            # merge-base，diff 为空，被撤销的改动反而不会触发测试。
+            BASE="${{ github.event.before }}"
+          else
+            BASE="${{ github.event.pull_request.base.sha }}"
+          fi
+
+          RUN_ALL=false
+          CHANGED=""
+          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            # --no-renames：默认的 rename 检测只留新路径，跨目录重命名会把源目录的
+            # 套件整个跳过。core.quotePath=false 避免非 ASCII 路径被转义加引号。
+            if [ "${{ github.event_name }}" = "push" ]; then
+              CHANGED=$(git -c core.quotePath=false diff --no-renames --name-only "$BASE" HEAD)
+            else
+              CHANGED=$(git -c core.quotePath=false diff --no-renames --name-only "$BASE"...HEAD)
+            fi
+          else
+            RUN_ALL=true
+          fi
+
+          hit() { printf '%s\n' "$CHANGED" | grep -Eq "$1"; }
+          decide() {
+            # 基线不可用时全部执行：测试多跑不伤，漏跑才会让红的东西混过去。
+            if [ "$RUN_ALL" = "true" ] || hit "$1"; then echo true; else echo false; fi
+          }
+
+          api=$(decide '^api/|^packages/|^\.github/(workflows/tests\.yml|pytest_summary\.py)$')
+          profile=$(decide '^memory-profile/|^packages/|^\.github/(workflows/tests\.yml|pytest_summary\.py)$')
+          packages=$(decide '^packages/(task-bridge-sdk|memorybear-grpc)/|^\.github/(workflows/tests\.yml|pytest_summary\.py)$')
+
+          echo "api=$api" >> "$GITHUB_OUTPUT"
+          echo "profile=$profile" >> "$GITHUB_OUTPUT"
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+
+          label() { if [ "$1" = "true" ]; then echo "将执行"; else echo "不适用"; fi; }
+
+          {
+            echo "## 测试任务范围"
+            echo ""
+            echo "| 套件 | 结论 |"
+            echo "| --- | --- |"
+            echo "| api（api/tests + 存储层单测） | $(label "$api") |"
+            echo "| memory-profile | $(label "$profile") |"
+            echo "| packages（task-bridge-sdk、memorybear-grpc） | $(label "$packages") |"
+            echo ""
+            if [ "$RUN_ALL" = "true" ]; then
+              echo "比较基线不可用（新分支首次推送，或基线提交已不可达），这次全部套件都执行：宁可多跑，不漏跑。"
+            elif [ "$api" = "false" ] && [ "$profile" = "false" ] && [ "$packages" = "false" ]; then
+              echo "本次改动不涉及这三组测试覆盖的路径，测试没有执行。这是「不适用」，不是「通过」。"
+            else
+              echo "触发测试的改动路径："
+              echo '```'
+              printf '%s\n' "$CHANGED"
+              echo '```'
+            fi
+            echo ""
+            echo "> 「改动必须有测试」从下一个迭代开始生效。本迭代先把现有测试接入并公开当前结果，测试任务尚未设为必跑项。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  api-tests:
+    needs: tests-changes
+    if: needs.tests-changes.outputs.api == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.7.12"
+          enable-cache: true
+          cache-dependency-glob: api/uv.lock
+          github-token: ${{ github.token }}
+
+      - name: Install dependencies
+        id: deps
+        run: |
+          # app/services/multimodal_service.py 在顶层 import magic，缺 libmagic 时
+          # 收集阶段就 ImportError，测试根本不会执行。
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libmagic1
+          cd api
+          uv sync --frozen
+
+      - name: 环境失败，未执行
+        if: failure() && steps.deps.outcome == 'failure'
+        run: |
+          echo "::error title=环境失败，未执行::依赖安装失败，api 测试没有运行。"
+          {
+            echo "## 环境失败，未执行"
+            echo ""
+            echo "依赖安装失败，api 测试没有运行。这既不是测试通过，也不是测试失败。"
+            echo ""
+            echo "先看 \`Install dependencies\` 步骤的日志，修好后重跑。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run api tests
+        id: tests
+        run: |
+          # SECRET_KEY 在 api/app/core/config.py 的类体里求值，缺了会让整个模块导入失败。
+          # 现场生成：不进仓库、不依赖 secret，fork PR 也能跑。
+          export SECRET_KEY="$(openssl rand -hex 32)"
+          cd api
+          # 显式列路径是必须的：testpaths 只含 tests，app/**/tests 默认不会被收集，
+          # 而裸 pytest 因为 api/tests 不是包，会把 sys.path 指向 api/tests 导致 import app 失败，
+          # 所以用 python -m pytest。
+          .venv/bin/python -m pytest -q \
+            tests \
+            app/core/memory/storage/tests \
+            --ignore=app/core/memory/storage/tests/test_scene_community_integration.py \
+            -p no:cacheprovider \
+            --junitxml="$RUNNER_TEMP/junit-api.xml"
+
+      # !cancelled()：任务被取消时不要跑，否则会把「没跑完」写成「执行失败」。
+      - name: 测试结果
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: python3 .github/pytest_summary.py --junit "$RUNNER_TEMP/junit-api.xml" --label "api"
+
+      - name: Upload JUnit report
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-report-api
+          path: ${{ runner.temp }}/junit-api.xml
+          if-no-files-found: warn
+
+  memory-profile-tests:
+    needs: tests-changes
+    if: needs.tests-changes.outputs.profile == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.10.11"
+          enable-cache: true
+          cache-dependency-glob: memory-profile/uv.lock
+          github-token: ${{ github.token }}
+
+      - name: Install dependencies
+        id: deps
+        run: |
+          cd memory-profile
+          uv sync --frozen
+
+      - name: 环境失败，未执行
+        if: failure() && steps.deps.outcome == 'failure'
+        run: |
+          echo "::error title=环境失败，未执行::依赖安装失败，memory-profile 测试没有运行。"
+          {
+            echo "## 环境失败，未执行"
+            echo ""
+            echo "依赖安装失败，memory-profile 测试没有运行。这既不是测试通过，也不是测试失败。"
+            echo ""
+            echo "先看 \`Install dependencies\` 步骤的日志，修好后重跑。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run memory-profile tests
+        id: tests
+        run: |
+          cd memory-profile
+          uv run --no-sync pytest -q -p no:cacheprovider --junitxml="$RUNNER_TEMP/junit-memory-profile.xml"
+
+      - name: 测试结果
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: python3 .github/pytest_summary.py --junit "$RUNNER_TEMP/junit-memory-profile.xml" --label "memory-profile"
+
+      - name: Upload JUnit report
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-report-memory-profile
+          path: ${{ runner.temp }}/junit-memory-profile.xml
+          if-no-files-found: warn
+
+  package-tests:
+    needs: tests-changes
+    if: needs.tests-changes.outputs.packages == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dir: packages/task-bridge-sdk
+            name: task-bridge-sdk
+          - dir: packages/memorybear-grpc
+            name: memorybear-grpc
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.10.11"
+          enable-cache: true
+          cache-dependency-glob: ${{ matrix.dir }}/uv.lock
+          github-token: ${{ github.token }}
+
+      - name: Install dependencies
+        id: deps
+        run: |
+          cd "${{ matrix.dir }}"
+          uv sync --frozen
+
+      - name: 环境失败，未执行
+        if: failure() && steps.deps.outcome == 'failure'
+        run: |
+          echo "::error title=环境失败，未执行::依赖安装失败，${{ matrix.name }} 测试没有运行。"
+          {
+            echo "## 环境失败，未执行"
+            echo ""
+            echo "依赖安装失败，${{ matrix.name }} 测试没有运行。这既不是测试通过，也不是测试失败。"
+            echo ""
+            echo "先看 \`Install dependencies\` 步骤的日志，修好后重跑。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run ${{ matrix.name }} tests
+        id: tests
+        run: |
+          cd "${{ matrix.dir }}"
+          uv run --no-sync pytest -q -p no:cacheprovider --junitxml="$RUNNER_TEMP/junit-${{ matrix.name }}.xml"
+
+      - name: 测试结果
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: python3 .github/pytest_summary.py --junit "$RUNNER_TEMP/junit-${{ matrix.name }}.xml" --label "${{ matrix.name }}"
+
+      - name: Upload JUnit report
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-report-${{ matrix.name }}
+          path: ${{ runner.temp }}/junit-${{ matrix.name }}.xml
+          if-no-files-found: warn
