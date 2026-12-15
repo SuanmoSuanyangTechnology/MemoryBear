@@ -38,6 +38,7 @@ def _batch_key(kb_id, slot):
 
 def batch_slot_available(redis, kb_id, max_workers):
     """仅供巡检跳过已满的库。实际并发仍由 map_batch_lease 原子控制。"""
+    kb_id = str(uuid.UUID(str(kb_id)))
     return any(not redis.exists(_batch_key(kb_id, slot)) for slot in range(max_workers))
 
 

@@ -180,6 +180,7 @@ def _handoff_failed(session, document_id, task_id):
         state
         and state.source_task_id == task_id
         and state.stage == "map_pending"
+        and state.batch_id is None
         and not state.publish_confirmed
         and document.run != 2
     ):

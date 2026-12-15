@@ -62,7 +62,6 @@ def eligible(now):
         state.status.in_(("pending", "retry_wait")),
         state.batch_id.is_(None),
         or_(state.next_retry_at.is_(None), state.next_retry_at <= now),
-        state.error_code.is_distinct_from("WIKI_DISPATCH_FAILED"),
     )
 
 
@@ -226,6 +225,12 @@ def due_work(session, settings, after, limit):
     )
     # 已确认的触发可能丢失。未确认的记录先给正常发布留出时间。
     ready = eligible(now).where(
+        # 发送报错不等于消息丢失，实际到达的唤醒仍可领取。仅巡检排除
+        # 明确已向用户结算为派发失败、需显式重试的记录。
+        or_(
+            state.error_code.is_distinct_from("WIKI_DISPATCH_FAILED"),
+            Document.run == 1,
+        ),
         or_(
             state.publish_confirmed.is_(True),
             state.status == "retry_wait",
