@@ -1,12 +1,4 @@
-/*
- * @Description:
- * @Version: 0.0.1
- * @Author: yujiangping
- * @Date: 2026-03-16 19:01:12
- * @LastEditors: yujiangping
- * @LastEditTime: 2026-03-20 12:12:20
- */
-import { type FC } from 'react';
+import { type FC, useEffect, useState } from 'react';
 import { Spin, Alert, Button, Table, Image, Flex } from 'antd';
 import {
   ReloadOutlined,
@@ -66,14 +58,22 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
     pdfScale,
     handlePdfPageChange,
     handlePdfZoom,
-    pptSlides,
+    pptContainerRef,
     pptCurrentPage,
     pptTotalPages,
-    setPptCurrentPage,
+    handlePptPageChange,
     imageBlobUrl,
     handleRetry,
     handleError,
   } = useDocumentPreview({ fileUrl, fileName, fileExt });
+
+  // Whether the Office Online Viewer iframe failed to load (fall back to a download prompt).
+  const [pptIframeFailed, setPptIframeFailed] = useState(false);
+
+  // Reset the fallback flag whenever the file changes.
+  useEffect(() => {
+    setPptIframeFailed(false);
+  }, [fileUrl]);
 
   const handleDownload = () => {
     const link = document.createElement('a');
@@ -246,47 +246,53 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
       )}
 
       {/* PPT/PPTX preview */}
-      {isPptExt(ext) && !error && !loading && (
-        <>
-          {pptSlides.length > 0 ? (
-            /* Local rendering mode (the server returned a parseable format) */
-            <>
-              <Flex align="center" justify="center" className="rb:w-full rb:flex-1 rb:overflow-auto rb:bg-gray-100 rb:p-4!">
-                <img
-                  src={pptSlides[pptCurrentPage - 1]}
-                  alt={`Slide ${pptCurrentPage}`}
-                  className="rb:max-w-full rb:max-h-full rb:object-contain rb:shadow-lg"
-                />
+      {isPptExt(ext) && (
+        ext === '.ppt' ? (
+          /* Legacy .ppt: use the Office Online Viewer iframe, fall back to a download prompt on failure. */
+          !error && !loading && (
+            pptIframeFailed ? (
+              <Flex align="center" justify="center" className="rb:w-full rb:flex-1 rb:bg-gray-50">
+                <div className="rb:text-center">
+                  <p className="rb:text-gray-600 rb:mb-4">{t('knowledgeBase.pptFormatNotSupported')}</p>
+                  <Button icon={<DownloadOutlined />} type="primary" onClick={handleDownload}>{t('knowledgeBase.downloadFile')}</Button>
+                </div>
               </Flex>
+            ) : (
+              <Flex vertical className="rb:w-full rb:flex-1">
+                <iframe
+                  src={`https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(fileUrl)}`}
+                  width="100%"
+                  height="100%"
+                  title={fileName || t('knowledgeBase.pptPreview')}
+                  className="rb:border-0 rb:flex-1"
+                  style={{ border: 'none' }}
+                  onError={() => setPptIframeFailed(true)}
+                />
+                <Flex align="center" justify="center" gap={12} className="rb:py-2! rb:px-4! rb:bg-white rb:border-t rb:border-gray-200">
+                  <span className="rb:text-sm rb:text-gray-500">{t('knowledgeBase.useOfficeOnlinePreview')}</span>
+                  <Button size="small" icon={<DownloadOutlined />} onClick={handleDownload}>
+                    {t('knowledgeBase.downloadFile')}
+                  </Button>
+                </Flex>
+              </Flex>
+            )
+          )
+        ) : (
+          /* Client-side rendering container (@aiden0z/pptx-renderer). Always mounted so the hook effect can access it. */
+          <>
+            <div
+              ref={pptContainerRef}
+              className="rb:w-full rb:max-h-full rb:overflow-x-hidden rb:overflow-y-auto rb:bg-gray-100"
+            />
+            {!loading && !error && pptTotalPages > 1 && (
               <PaginationBar
                 currentPage={pptCurrentPage}
                 totalPages={pptTotalPages}
-                onPageChange={(page) => {
-                  if (page >= 1 && page <= pptTotalPages) setPptCurrentPage(page);
-                }}
+                onPageChange={handlePptPageChange}
               />
-            </>
-          ) : (
-            /* Office Online Viewer fallback */
-            <Flex vertical className="rb:w-full rb:flex-1">
-              <iframe
-                src={`https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(fileUrl)}`}
-                width="100%"
-                height="100%"
-                title={fileName || t('knowledgeBase.pptPreview')}
-                className="rb:border-0 rb:flex-1"
-                style={{ border: 'none' }}
-                onError={() => handleError(t('knowledgeBase.pptPreviewFailed'))}
-              />
-              <Flex align="center" justify="center" gap={12} className="rb:py-2! rb:px-4! rb:bg-white rb:border-t rb:border-gray-200">
-                <span className="rb:text-sm rb:text-gray-500">{t('knowledgeBase.useOfficeOnlinePreview')}</span>
-                <Button size="small" icon={<DownloadOutlined />} onClick={handleDownload}>
-                  {t('knowledgeBase.downloadFile')}
-                </Button>
-              </Flex>
-            </Flex>
-          )}
-        </>
+            )}
+          </>
+        )
       )}
     </Flex>
   );

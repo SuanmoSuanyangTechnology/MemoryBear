@@ -49,6 +49,7 @@ export const applicationPart1: ApplicationPart1 = {
       defaultValue: 'Default Value',
       options: 'Options',
       editVariable: 'Edit Variable',
+      addVariableModal: 'Add Variable',
 
       text: 'Text',
       paragraph: 'Paragraph',
