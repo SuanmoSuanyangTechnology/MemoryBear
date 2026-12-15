@@ -252,7 +252,14 @@ def open_wiki_map_batch(self, kb_id):
                 run.finish(BusinessOutcome.RETRY)
                 return {"status": "rescheduled"}
         result = run_batch(runtime, kb_id)
-        run.finish(BusinessOutcome.FAILURE if result.get("failed") else BusinessOutcome.SUCCESS)
+        if result.get("failed"):
+            run.finish(BusinessOutcome.FAILURE)
+        elif result.get("retry_wait"):
+            run.finish(BusinessOutcome.RETRY)
+        elif result.get("skipped") == result["documents"]:
+            run.finish(BusinessOutcome.SKIPPED)
+        else:
+            run.finish(BusinessOutcome.SUCCESS)
         return result
 
 

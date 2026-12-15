@@ -45,14 +45,19 @@ def _fail_doc(session, doc, error, settings):
 
 def _record(runtime, doc, exc):
     if isinstance(exc, WikiSuperseded):
-        return False
+        return "skipped"
     error = exc if isinstance(exc, WikiError) else WikiError("WIKI_EXECUTION_FAILED")
     error.diagnostics = {**exception_details(exc), **doc, "error_code": error.code}
-    logger.error("Wiki Map 文档失败 %s", diagnostic_json(error.diagnostics))
     try:
-        return transaction(runtime, _fail_doc, doc, error, runtime.settings)
+        again = transaction(runtime, _fail_doc, doc, error, runtime.settings)
     except WikiSuperseded:
-        return False
+        return "skipped"
+    status = "retry_wait" if again else "failed"
+    logger.log(
+        logging.WARNING if again else logging.ERROR,
+        "Wiki Map 处理异常 status=%s %s", status, diagnostic_json(error.diagnostics),
+    )
+    return status
 
 
 async def _read_batch(runtime, documents):
@@ -282,7 +287,7 @@ def _process_batch(runtime, kb_id, docs, ensure_batch):
                 kb_id, docs[0]["batch_id"], len(docs))
     ready, messages = [], []
     rerun_ids = set()
-    failed = 0
+    outcomes = Counter()
     parallelism = min(settings.kb_wiki_batch_size, settings.kb_wiki_parallelism)
     slots = BoundedSemaphore(parallelism)
     # 给已有结果的落库和发布留出时间，不在软超时前启动新的模型请求。
@@ -313,8 +318,7 @@ def _process_batch(runtime, kb_id, docs, ensure_batch):
                 else:
                     to_extract.append((doc, ensure, snapshot))
             except Exception as exc:
-                failed += 1
-                _record(runtime, doc, exc)
+                outcomes[_record(runtime, doc, exc)] += 1
         reads = [(doc, snapshot) for doc, _, snapshot in to_extract]
         sources = runtime.run_async(lambda: _read_batch(runtime, reads)) if reads else {}
         jobs = []
@@ -327,14 +331,12 @@ def _process_batch(runtime, kb_id, docs, ensure_batch):
                 )
                 jobs.append((doc, ensure, future))
             except Exception as exc:
-                failed += 1
-                _record(runtime, doc, exc)
+                outcomes[_record(runtime, doc, exc)] += 1
         for doc, ensure, future in jobs:
             try:
                 ready.append((doc, ensure, future.result()))
             except Exception as exc:
-                failed += 1
-                _record(runtime, doc, exc)
+                outcomes[_record(runtime, doc, exc)] += 1
         planning = [
             (doc, work) for doc, _, work in ready if "plan" in work and work["plan"] is None
         ]
@@ -381,8 +383,7 @@ def _process_batch(runtime, kb_id, docs, ensure_batch):
                 messages.extend(new_messages)
                 rerun_ids.update(reruns)
             except Exception as exc:
-                failed += 1
-                _record(runtime, doc, exc)
+                outcomes[_record(runtime, doc, exc)] += 1
     from .delivery import rerun_page
 
     for page_id in sorted(rerun_ids - {msg["page_id"] for msg in messages}):
@@ -395,6 +396,13 @@ def _process_batch(runtime, kb_id, docs, ensure_batch):
         runtime, kb_id, messages,
         deadline=settle_by if settings.wiki_recovery_enabled(kb_id) else None,
     )
-    logger.info("Wiki Map 已交接 kb_id=%s batch_id=%s documents=%d failed=%d page_messages=%d",
-                kb_id, docs[0]["batch_id"], len(docs), failed, len(messages))
-    return {"documents": len(docs), "failed": failed, "page_messages": len(messages)}
+    logger.info(
+        "Wiki Map 已交接 kb_id=%s batch_id=%s documents=%d failed=%d retry_wait=%d "
+        "skipped=%d page_messages=%d",
+        kb_id, docs[0]["batch_id"], len(docs), outcomes["failed"], outcomes["retry_wait"],
+        outcomes["skipped"], len(messages),
+    )
+    return {
+        "documents": len(docs), "failed": outcomes["failed"], "page_messages": len(messages),
+        **{key: outcomes[key] for key in ("retry_wait", "skipped") if outcomes[key]},
+    }
