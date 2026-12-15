@@ -653,7 +653,8 @@ class KnowledgeRetrievalPreparation:
             knowledge_id=knowledge.id,
             workspace_id=knowledge.workspace_id,
             index_name=(
-                faq.index_name if faq is not None else collection_name_for_knowledge(knowledge.id)
+                faq.index_name if faq is not None
+                else knowledge.chunk_index_name or collection_name_for_knowledge(knowledge.id)
             ),
             params=params,
             embedding=embedding,

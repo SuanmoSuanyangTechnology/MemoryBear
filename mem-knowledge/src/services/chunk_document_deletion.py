@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import uuid
 from datetime import timedelta
 
@@ -101,7 +102,15 @@ async def _indexes(runtime, kb_id):
         build = await db.get(ChunkIndexBuild, kb_id)
         if build:
             names.update((build.source_index, build.target_index))
-        return sorted(names)
+    # 回退或连续换模型后，早于上一代的保留索引也必须清理该文档。
+    prefix = collection_name_for_knowledge(kb_id)
+    names.add(prefix)
+    client = await runtime.elasticsearch.client()
+    previous = await client.indices.get_settings(
+        index=f"{prefix}_build_*", name="index.uuid", allow_no_indices=True,
+    )
+    names.update(name for name in previous if re.fullmatch(rf"{prefix}_build_[0-9a-f]{{32}}", name))
+    return sorted(names)
 
 
 async def _fence_issued(runtime, client, index, kb_id, doc_id, token):

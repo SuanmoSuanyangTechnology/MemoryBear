@@ -12,6 +12,7 @@ from typing import Any
 
 from elasticsearch import BadRequestError
 from redbear_model import QWEN3_VL_EMBEDDING_DIMENSION
+from sqlalchemy import select
 
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
@@ -19,7 +20,7 @@ from ..errors.mapping import handle_chunk_embedding_length
 from ..integrations.model.embedding import RedBearEmbeddings
 from ..integrations.model.invoke_backend import ref_from_view
 from ..integrations.model.views import is_qwen3_vl_embedding_view
-from ..models.owned import Document, Knowledge
+from ..models.owned import Chunk, Document, Knowledge
 from ..models.references import Workspace
 from ..rag.models.chunk import DocumentChunk
 from ..rag.models.retrieval_unit import build_retrieval_units
@@ -29,6 +30,7 @@ from ..rag.vdb.vector_store import TaskVectorStore, collection_name_for_knowledg
 from ..repositories.chunks import (
     Claim,
     claim_chunks,
+    claim_matches,
     document_for_update,
     reserve_slots,
     settle_count,
@@ -64,29 +66,35 @@ class IndexProfile:
     store: TaskVectorStore
     multimodal: bool
     key: str
+    index: str | None = None
 
 
 def _resolve_profile(
     runtime: ProcessRuntime, claim: Claim, *, api_loop: asyncio.AbstractEventLoop | None = None,
+    target: tuple[uuid.UUID, str] | None = None,
 ) -> IndexProfile:
     with runtime.database.sync_session() as db:
         document = db.get(Document, claim.document_id)
-        knowledge = db.get(Knowledge, claim.knowledge_id)
-        if document is None or knowledge is None or document.kb_id != knowledge.id:
+        knowledge = db.get(Knowledge, claim.knowledge_id, with_for_update={"read": True})
+        if (document is None or knowledge is None or document.kb_id != knowledge.id
+                or document.chunks_delete_requested_at is not None):
             raise ProjectionError("分块所属文档或知识库已变化")
         chunk = claim.data.as_document_chunk(document)
         index_strategy = knowledge_configuration(knowledge).index_strategy
         need_model = index_strategy in {"rag", "rag_wiki"} and not (
             claim.deleted or claim.data.pg_only
         )
-        configured_model = knowledge.embedding_id
+        configured_model, index = target or (
+            knowledge.embedding_id,
+            knowledge.chunk_index_name or collection_name_for_knowledge(knowledge.id),
+        )
         workspace = db.get(Workspace, knowledge.workspace_id) if need_model else None
         tenant_id = workspace.tenant_id if workspace is not None else None
     embeddings = None
     multimodal = False
     facts: dict[str, Any] = {
         "index_strategy": index_strategy,
-        "assets": claim.data.asset_file_ids,
+        "index": index,
         "file": {
             field: chunk.metadata[field] for field in ("file_id", "file_name", "file_created_at")
         },
@@ -115,6 +123,7 @@ def _resolve_profile(
             runtime.elasticsearch.sync_client(),
             claim.knowledge_id,
             embeddings,
+            index_name=index,
             vectorize=need_model,
             structured_multimodal=multimodal,
             image_resolver=StorageImageResolver(runtime, claim.knowledge_id, api_loop=api_loop)
@@ -124,6 +133,7 @@ def _resolve_profile(
         ),
         multimodal,
         hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest(),
+        index,
     )
 
 
@@ -203,13 +213,15 @@ def _visible(client: Any, index: str, claim: Claim, desired: set[str]) -> bool:
 
 
 def _operations(
-    claim: Claim, desired: set[str], profile: IndexProfile, index: str
+    claim: Claim, desired: set[str], profile: IndexProfile, index: str,
+    actions: list[dict] | None = None,
 ) -> tuple[list[dict], list[float] | None]:
     sources = {}
     if desired:
-        with handle_chunk_embedding_length():
-            prepared = profile.store.prepare_chunks([profile.chunk])
-        for action in prepared.actions:
+        if actions is None:
+            with handle_chunk_embedding_length():
+                actions = list(profile.store.prepare_chunks([profile.chunk]).actions)
+        for action in actions:
             source = action["_source"]
             slot = (
                 f"{source['unit_kind']}:{source['unit_index']}"
@@ -255,6 +267,18 @@ def _operations(
     return operations, sample
 
 
+def _ensure_index(client, profile, index, sample, *, desired):
+    if not desired or client.indices.exists(index=index):
+        return
+    try:
+        profile.store.create_collection(sample)
+    except BadRequestError as exc:
+        reason = exc.body.get("error", {}) if isinstance(exc.body, dict) else {}
+        if (not isinstance(reason, dict)
+                or reason.get("type") != "resource_already_exists_exception"):
+            raise
+
+
 def project_claim(
     runtime: ProcessRuntime, claim: Claim, *, api_loop: asyncio.AbstractEventLoop | None = None,
 ) -> bool:
@@ -270,24 +294,21 @@ def project_claim(
         raise ProjectionError("末次索引租约未登记全部预期位置")
     claim = reserved
     client = runtime.elasticsearch.sync_client()
-    index = collection_name_for_knowledge(claim.knowledge_id)
+    index = profile.index or collection_name_for_knowledge(claim.knowledge_id)
     if (claim.recovery_only or claim.attempts > 1) and _visible(client, index, claim, desired):
         return True
     if claim.recovery_only:
         raise ProjectionError("末次索引租约已过期，投影尚未完整可见")
 
     operations, sample = _operations(claim, desired, profile, index)
-    if operations and not client.indices.exists(index=index):
-        try:
-            profile.store.create_collection(sample)
-        except BadRequestError as exc:
-            reason = exc.body.get("error", {}) if isinstance(exc.body, dict) else {}
-            if (
-                not isinstance(reason, dict)
-                or reason.get("type") != "resource_already_exists_exception"
-            ):
-                raise
-    _checked_bulk(client, operations)
+    if operations:
+        _ensure_index(client, profile, index, sample, desired=bool(desired))
+        # 首批 embedding 延迟期间，整篇文档可能已被清理。先建好映射再复核写入资格。
+        with runtime.database.sync_session() as db:
+            if not db.scalar(select(Chunk.chunk_id).where(*claim_matches(claim))):
+                return False
+        if desired or client.indices.exists(index=index):
+            _checked_bulk(client, operations)
     if client.indices.exists(index=index):
         deletes = [
             {

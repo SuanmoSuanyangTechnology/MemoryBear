@@ -28,7 +28,6 @@ from ...rag.knowledge_graph.config import (
     resolve_graph_pipeline,
 )
 from ...rag.knowledge_graph.elasticsearch_store import GraphElasticsearchStore
-from ...rag.retrieval.async_elasticsearch import collection_name_for_knowledge
 from ...repositories.chunk_reads import deleting_sources
 from ...repositories.file import visible_file
 from ...repositories.model_registry import AsyncSQLModelRegistry
@@ -40,9 +39,7 @@ from ...services import knowledge_copy as knowledge_copy_service
 from ...services.document_upload_policy import DOCUMENT_UPLOAD_EXTENSIONS
 from ...services.knowledge_commands import (
     dispatch_graph_transition,
-    dispatch_reparse_snapshots,
     dispatch_sync,
-    load_reparse_snapshots,
 )
 from ...services.knowledge_file_storage import KnowledgeFileStorage
 from ...services.knowledge_model_validation import validate_requested_knowledge_model_availability
@@ -441,11 +438,6 @@ async def update_knowledge(
         await validate_requested_knowledge_model_availability(
             update_data.model_dump(exclude_unset=True), principal, runtime.model_runtime
         )
-        if plan.delete_vector_index and plan.write_input_error is None:
-            await (await runtime.elasticsearch.client()).indices.delete(
-                index=collection_name_for_knowledge(knowledge_id),
-                ignore_unavailable=True,
-            )
         outcome = await knowledge_service.apply_knowledge_update(
             db,
             plan,
@@ -474,7 +466,6 @@ async def dispatch_knowledge_update(
         )
     dispatcher = TaskDispatcher(runtime=runtime)
     graph_dispatch_failed = False
-    reparse_dispatch_failed = False
     if outcome.wiki_backfill_required:
         from ...rag.wiki.config import (
             BACKFILL_REGISTERED_HEADER,
@@ -538,47 +529,16 @@ async def dispatch_knowledge_update(
                 "Failed to dispatch graph transition knowledge_id=%s",
                 knowledge_id,
             )
-    if outcome.reparse_required:
-        try:
-            async with runtime.database.async_session() as db:
-                snapshots, skipped = await load_reparse_snapshots(db, knowledge_id)
-            await dispatch_reparse_snapshots(
-                await runtime.redis.client(),
-                dispatcher,
-                snapshots,
-                skipped=skipped,
-            )
-        except Exception:
-            reparse_dispatch_failed = True
-            logger.exception(
-                "Failed to dispatch reparse tasks knowledge_id=%s",
-                knowledge_id,
-            )
-    message = "The knowledge base information has been successfully updated"
-    if graph_dispatch_failed or reparse_dispatch_failed:
-        from ..error_handlers import request_locale
+    from ..error_handlers import request_locale
 
-        notices = {
-            (True, False): (
-                "配置已保存，图谱任务派发未完成，请查看文档处理状态。",
-                "The configuration was saved, but graph task dispatch was not completed. "
-                "Check document processing status.",
-            ),
-            (False, True): (
-                "配置已保存，文档重解析任务派发未完成，请查看文档处理状态。",
-                "The configuration was saved, but document reprocessing task dispatch was not "
-                "completed. Check document processing status.",
-            ),
-            (True, True): (
-                "配置已保存，图谱和文档重解析任务派发未完成，请查看文档处理状态。",
-                "The configuration was saved, but graph and document reprocessing task dispatch "
-                "was not completed. Check document processing status.",
-            ),
-        }
-        message = notices[(graph_dispatch_failed, reparse_dispatch_failed)][
-            1 if request_locale(request) == "en" else 0
-        ]
-    return message
+    en = request_locale(request) == "en"
+    if graph_dispatch_failed:
+        return ("Configuration saved. Graph dispatch failed." if en
+                else "配置已保存，图谱任务派发未完成，请查看文档处理状态。")
+    if outcome.embedding_rebuild_requested:
+        return ("Embedding rebuild accepted. The current index remains active until ready."
+                if en else "已受理嵌入模型重建，完成前继续使用当前模型和索引。")
+    return "The knowledge base information has been successfully updated"
 
 
 @router.delete(

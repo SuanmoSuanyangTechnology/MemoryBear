@@ -84,9 +84,13 @@ async def create_chunk(
     create_data: ChunkCreate,
     principal: RequestPrincipal,
     runtime: Runtime,
+    request_id: UUID | None = None,
 ):
     snapshot = await _snapshot(runtime, kb_id, document_id, principal)
-    result = await service.mutate_chunks(runtime, snapshot, items=[create_data], versioned=True)
+    result = await service.mutate_chunks(
+        runtime, snapshot, items=[create_data], versioned=True,
+        create_identity=(principal.actor_id, request_id) if request_id else None,
+    )
     return success(result[0].chunk, msg="Document chunk creation successful")
 
 

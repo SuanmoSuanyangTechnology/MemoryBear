@@ -92,6 +92,7 @@ async def _mutate(
     chunk_id: str | None,
     payload: ChunkUpdate | None,
     batch: bool,
+    create_identity: tuple[uuid.UUID, uuid.UUID] | None,
 ) -> list[Mutation]:
     if items is not None:
         if any(item.chunk_type == ChunkType.PARENT for item in items):
@@ -160,7 +161,22 @@ async def _mutate(
                 ]
                 for value in data:
                     await db.run_sync(check_relations, document, value)
-                rows = [await db.run_sync(insert_chunk, document, value) for value in data]
+                if create_identity is None:
+                    rows = [await db.run_sync(insert_chunk, document, value) for value in data]
+                else:
+                    actor_id, request_id = create_identity
+                    key = uuid.uuid5(document.id, f"create:{actor_id}:{request_id}").hex
+                    value = replace(data[0], chunk_id=key)
+                    previous = await db.get(Chunk, (document.id, key))
+                    if previous is None:
+                        rows = [await db.run_sync(insert_chunk, document, value)]
+                    else:
+                        original = replace(value, sort_id=previous.sort_id)
+                        if (previous.deleted or previous.knowledge_id != document.kb_id
+                                or ChunkData.from_row(previous) != original):
+                            raise KnowledgeError.from_code("KB_CONFLICT")
+                        retry_failed(previous)
+                        rows = [previous]
             else:
                 row = await db.get(Chunk, (snapshot.document_id, chunk_id))
                 if (
@@ -270,6 +286,7 @@ async def mutate_chunks(
     chunk_id: str | None = None,
     payload: ChunkUpdate | None = None,
     batch: bool = False,
+    create_identity: tuple[uuid.UUID, uuid.UUID] | None = None,
 ) -> list[Mutation]:
     result = await _mutate(
         runtime,
@@ -279,6 +296,7 @@ async def mutate_chunks(
         chunk_id=chunk_id,
         payload=payload,
         batch=batch,
+        create_identity=create_identity,
     )
     if any(item.index_status == "not_required" for item in result):
         await legacy.dispatch_graph_best_effort(snapshot)
@@ -346,7 +364,7 @@ def _hit_id(source: dict) -> str:
 
 async def _es_document(runtime: ProcessRuntime, snapshot: legacy.ChunkDocumentSnapshot, key: str):
     client = await runtime.elasticsearch.client()
-    index = AsyncChunkStore(client, snapshot.knowledge_id).index
+    index = AsyncChunkStore(client, snapshot.knowledge_id, index_name=snapshot.index_name).index
     if not await client.indices.exists(index=index):
         return None
     response = await client.search(
@@ -438,7 +456,7 @@ async def _supplemental_matches(client, index, tokens, rows):
 async def _keyword_ids(runtime, snapshot, keywords, parents, stmt, outer):
     """只保留排序与归属信息，正文仅为当页及 PG 专属块加载。"""
     client = await runtime.elasticsearch.client()
-    store = AsyncChunkStore(client, snapshot.knowledge_id)
+    store = AsyncChunkStore(client, snapshot.knowledge_id, index_name=snapshot.index_name)
     hits = {}
     async for hit in store.iter_by_segment(
         document_id=str(snapshot.document_id),
@@ -519,7 +537,7 @@ async def _compatibility_hits(runtime, snapshot, rows):
     if not relevant:
         return {}
     client = await runtime.elasticsearch.client()
-    index = AsyncChunkStore(client, snapshot.knowledge_id).index
+    index = AsyncChunkStore(client, snapshot.knowledge_id, index_name=snapshot.index_name).index
     if not await client.indices.exists(index=index):
         return {}
     hits = {}

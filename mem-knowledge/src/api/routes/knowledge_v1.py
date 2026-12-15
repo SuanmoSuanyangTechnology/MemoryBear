@@ -9,7 +9,6 @@ from pydantic import WrapValidator
 from ...application.runtime import ProcessRuntime
 from ...errors import KnowledgeError
 from ...parser_configuration.options import configuration_options
-from ...rag.retrieval.async_elasticsearch import collection_name_for_knowledge
 from ...repositories.reference import ReferenceRepository
 from ...services import document as document_service
 from ...services import document_v1 as document_v1_service
@@ -17,7 +16,11 @@ from ...services import knowledge as shared
 from ...services import knowledge_v1 as service
 from ..dependencies import Principal, get_principal, get_runtime, get_source, is_manager_request
 from ..knowledge_capacity import check_workspace_capacity
-from ..permission_dependencies import KNOWLEDGE_READ, knowledge_update_guard, require_knowledge_action
+from ..permission_dependencies import (
+    KNOWLEDGE_READ,
+    knowledge_update_guard,
+    require_knowledge_action,
+)
 from ..query_validation import localized_query_validation
 from ..schemas.common import SuccessEnvelope, success
 from ..schemas.knowledge import project_public_knowledge_data
@@ -289,11 +292,6 @@ async def patch_knowledge(
             runtime,
         )
         await authorize_update(plan)
-        if plan.delete_vector_index and plan.write_input_error is None:
-            await (await runtime.elasticsearch.client()).indices.delete(
-                index=collection_name_for_knowledge(knowledge_id),
-                ignore_unavailable=True,
-            )
         outcome = await shared.apply_knowledge_update(
             db,
             plan,

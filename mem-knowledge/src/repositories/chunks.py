@@ -434,6 +434,10 @@ def reserve_slots(db: Session, claim: Claim, desired: set[str], profile: str) ->
     row = db.scalar(select(Chunk).where(*claim_matches(claim)).with_for_update())
     if row is None or row.lease_expires_at <= db.scalar(select(database_now())):
         return None
+    return record_slots(row, claim, desired, profile)
+
+
+def record_slots(row: Chunk, claim: Claim, desired: set[str], profile: str) -> Claim | None:
     if row.index_profile_key is not None and row.index_profile_key != profile:
         if not claim.recovery_only:
             revise(row, needs_es=True)
@@ -448,6 +452,12 @@ def write_receipt(db: Session, claim: Claim, error: str | None, max_attempts: in
     row = db.scalar(select(Chunk).where(*claim_matches(claim)).with_for_update())
     if row is None or row.lease_expires_at <= db.scalar(select(database_now())):
         return None
+    apply_receipt(row, claim, error, max_attempts, db.scalar(select(database_now())))
+    db.flush()
+    return row
+
+
+def apply_receipt(row, claim, error, max_attempts, now):
     row.lease_token = None
     row.lease_expires_at = None
     row.next_index_at = None
@@ -459,8 +469,6 @@ def write_receipt(db: Session, claim: Claim, error: str | None, max_attempts: in
         row.index_status = "failed"
     else:
         row.index_status = "pending"
-        row.next_index_at = db.scalar(select(database_now())) + timedelta(
+        row.next_index_at = now + timedelta(
             seconds=min(2 ** (claim.attempts - 1), 60)
         )
-    db.flush()
-    return row

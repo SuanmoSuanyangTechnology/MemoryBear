@@ -55,9 +55,10 @@ class TaskVectorStore:
         structured_multimodal: bool = False,
         image_resolver: ImageResolver | None = None,
         embedding_dimension: int | None = None,
+        index_name: str | None = None,
     ):
         self._client = client
-        self._collection_name = collection_name_for_knowledge(knowledge_id)
+        self._collection_name = index_name or collection_name_for_knowledge(knowledge_id)
         self._embeddings = embeddings
         self._vectorize = vectorize
         self._structured_multimodal = vectorize and structured_multimodal

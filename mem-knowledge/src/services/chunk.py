@@ -76,6 +76,7 @@ class ChunkDocumentSnapshot:
     workspace_id: uuid.UUID
     tenant_id: uuid.UUID
     rag_enabled: bool
+    index_name: str | None = None
     image2text_id: uuid.UUID | None = None
     audio2text_id: uuid.UUID | None = None
     video2text_id: uuid.UUID | None = None
@@ -129,6 +130,7 @@ async def get_chunk_document_snapshot(
     )
     return ChunkDocumentSnapshot(
         knowledge_id=knowledge.id,
+        index_name=knowledge.chunk_index_name,
         document_id=document.id,
         file_id=document.file_id,
         file_name=document.file_name,
@@ -617,6 +619,7 @@ def build_chunk_store(
     return AsyncChunkStore(
         client,
         snapshot.knowledge_id,
+        index_name=snapshot.index_name,
         vectorize=snapshot.rag_enabled,
         embed=embed,
         embed_chunks=embed_chunks,

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 import signal
 import time
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from threading import Event
@@ -14,10 +14,10 @@ from threading import Event
 from sqlalchemy import func, select
 
 from ..application.runtime import ProcessRuntime, get_worker_runtime
-from ..errors import KnowledgeError
 from ..models.owned import Chunk, Document
 from ..repositories.chunks import claim_chunks, outstanding, renew_lease
-from ..services.chunk_indexing import ProjectionError, acknowledge, project_claim
+from ..services.chunk_indexing import acknowledge, project_claim, record_failure
+from ..services.chunk_projection_batch import project_new_chunks
 from .worker_health import (
     WorkerPhase,
     build_worker_state,
@@ -38,25 +38,25 @@ def _index_one(runtime, claim):
         if not project_claim(runtime, claim):
             return None
     except Exception as exc:
-        detail = str(exc) if isinstance(exc, ProjectionError) else type(exc).__name__
-        logger.error(
-            "分块索引失败 document_id=%s chunk_id=%s revision=%s attempt=%s cause=%s",
-            claim.document_id,
-            claim.data.chunk_id,
-            claim.revision,
-            claim.attempts,
-            detail,
-        )
-        invalid_length = (
-            isinstance(exc, KnowledgeError) and exc.code == "KB_CHUNK_MODEL_INPUT_RANGE"
-        )
-        if invalid_length:
-            detail = json.dumps({"code": exc.code, "params": dict(exc.params)})
-        acknowledge(runtime, claim, detail, terminal=invalid_length)
+        record_failure(runtime, claim, exc)
         return None
     if acknowledge(runtime, claim, None):
         return claim.knowledge_id, claim.document_id
     return None
+
+
+def _index_group(runtime, claims):
+    if len(claims) == 1:
+        return _index_one(runtime, claims[0])
+    try:
+        return project_new_chunks(runtime, claims)
+    except Exception as exc:
+        # 单项无法向量化时逐个定位，其他块仍能完成。不重复递增领取次数。
+        logger.warning("分批索引转逐项核对 size=%s cause=%s", len(claims), type(exc).__name__)
+        result = None
+        for claim in claims:
+            result = _index_one(runtime, claim) or result
+        return result
 
 
 def index_once(runtime: ProcessRuntime, pool: ThreadPoolExecutor) -> int:
@@ -68,7 +68,11 @@ def index_once(runtime: ProcessRuntime, pool: ThreadPoolExecutor) -> int:
             settings.kb_chunk_es_lease_seconds,
             settings.kb_chunk_es_max_attempts,
         )
-    pending = {pool.submit(_index_one, runtime, claim): claim for claim in claims}
+    groups = defaultdict(list)
+    for claim in claims:
+        fresh = not claim.deleted and claim.revision == 0 and not claim.recovery_only
+        groups[(claim.document_id, None if fresh else claim.token)].append(claim)
+    pending = {pool.submit(_index_group, runtime, group): group for group in groups.values()}
     graph_documents = set()
     renewal = min(
         settings.kb_chunk_es_lease_renew_interval_seconds, settings.kb_chunk_es_lease_seconds / 3
@@ -82,7 +86,8 @@ def index_once(runtime: ProcessRuntime, pool: ThreadPoolExecutor) -> int:
         if running:
             with runtime.database.sync_session() as db, db.begin():
                 for future in running:
-                    renew_lease(db, pending[future], settings.kb_chunk_es_lease_seconds)
+                    for claim in pending[future]:
+                        renew_lease(db, claim, settings.kb_chunk_es_lease_seconds)
     if graph_documents:
         from ..services.chunk_handoffs import dispatch_manual_graph
 
@@ -121,26 +126,36 @@ def _check_dependencies(runtime: ProcessRuntime) -> None:
         raise RuntimeError("ES 未就绪")
 
 
+def _background(runtime, stop, action, interval):
+    while not stop.is_set():
+        try:
+            if action(runtime):
+                continue
+        except Exception:
+            logger.exception("分块后台任务失败 action=%s", action.__name__)
+        stop.wait(interval)
+
+
 def run_worker(runtime: ProcessRuntime, stop: Event) -> None:
     from ..services.chunk_document_deletion import resume_deletions
     from ..services.chunk_handoffs import resume_handoffs
+    from ..services.chunk_rebuild import rebuild_once
 
     path = Path(runtime.settings.kb_worker_health_state_file)
     state = build_worker_state(role=ROLE, queues={"chunks"}, phase=WorkerPhase.STARTING)
     write_worker_state(path, state)
-    next_handoffs = next_report = 0.0
+    next_report = 0.0
     try:
         _check_dependencies(runtime)
         transition_worker_state(path, WorkerPhase.READY)
-        with ThreadPoolExecutor(max_workers=runtime.settings.kb_chunk_es_fetch_size) as pool:
+        workers = min(10, runtime.settings.kb_chunk_es_fetch_size)
+        with ThreadPoolExecutor(max_workers=workers) as pool, ThreadPoolExecutor(3) as jobs:
+            for action in (resume_handoffs, resume_deletions, rebuild_once):
+                jobs.submit(_background, runtime, stop, action, HANDOFF_SCAN_SECONDS)
             while not stop.is_set():
                 try:
                     found = index_once(runtime, pool)
                     now = time.monotonic()
-                    if now >= next_handoffs:
-                        resume_handoffs(runtime)
-                        resume_deletions(runtime)
-                        next_handoffs = now + HANDOFF_SCAN_SECONDS
                     if now >= next_report:
                         _report(runtime)
                         next_report = now + METRICS_INTERVAL_SECONDS

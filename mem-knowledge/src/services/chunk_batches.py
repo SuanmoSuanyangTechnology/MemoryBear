@@ -123,6 +123,22 @@ def start_batch(
         if document.active_batch_id != batch:
             raise BatchSuperseded
         if document.active_batch_sealed_at is not None:
+            # 重投同一个已封口的任务时只补失败的修订，不能重解析或重复追加 QA。
+            if document.progress < 0 and document.run == 0:
+                db.execute(
+                    update(Chunk)
+                    .where(
+                        Chunk.document_id == document_id,
+                        or_(Chunk.batch_id == batch, Chunk.deleted),
+                        Chunk.index_status == "failed",
+                    )
+                    .values(index_status="pending", index_error=None, index_attempts=0,
+                            next_index_at=None, updated_at=utcnow_naive())
+                )
+                document.run = 1
+                document.progress = 0.8
+                document.progress_msg = message
+                complete_batch(db, document)
             return None
         db.flush()
         # Wiki 创建轮次会重置文档状态。持有相同批次锁，先建立轮次再置 run=1。
@@ -289,23 +305,17 @@ def complete_batch(db: Session, document: Document) -> None:
         or document.chunks_delete_requested_at is not None
     ):
         return
-    statuses = set(
-        db.scalars(
-            select(Chunk.index_status)
-            .distinct()
-            .where(
-                Chunk.document_id == document.id,
-                or_(Chunk.batch_id == batch, Chunk.deleted),
-                outstanding(),
-            )
-        )
+    pending = (
+        Chunk.document_id == document.id,
+        or_(Chunk.batch_id == batch, Chunk.deleted),
+        outstanding(),
     )
-    if "failed" in statuses:
+    if db.scalar(select(Chunk.chunk_id).where(*pending, Chunk.index_status == "failed").limit(1)):
         document.run = 0
         document.progress = -1.0
         document.progress_msg += "\n存在索引失败的分块。"
         return
-    if statuses:
+    if db.scalar(select(Chunk.chunk_id).where(*pending).limit(1)):
         return
     target_rows = (
         Chunk.document_id == document.id,

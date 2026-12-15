@@ -10,7 +10,7 @@ from typing import Any
 
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
-from ..models.owned import Document, WikiDocumentState
+from ..models.owned import Document, Knowledge, WikiDocumentState
 from ..rag.chunk.mutation import ChunkWriteResult
 from ..rag.vdb.field import Field
 from ..rag.vdb.vector_store import collection_name_for_knowledge
@@ -125,8 +125,12 @@ async def _reconcile_chunk_write(
         async with runtime.database.async_session() as session:
             if await session.get(Document, document_id) is not None:
                 return True
+            knowledge = await session.get(Knowledge, knowledge_id)
+            index = knowledge.chunk_index_name if knowledge else None
         await guard.ensure_owned()
-        await delete_document_search_data(search_client, knowledge_id, document_id)
+        await delete_document_search_data(
+            search_client, knowledge_id, document_id, index_name=index
+        )
         await guard.ensure_owned()
         return False
 
@@ -142,11 +146,13 @@ def cleanup_interrupted_task_vectors(
     with sync_document_mutation_guard(runtime.redis.sync_client(), document_id) as guard:
         with runtime.database.sync_session() as session:
             document_exists = session.get(Document, document_id) is not None
+            kb = session.get(Knowledge, knowledge_id)
+            active = kb.chunk_index_name if kb else None
         if document_exists and not chunk_ids:
             return
         guard.ensure_owned()
         client = runtime.elasticsearch.sync_client()
-        index = collection_name_for_knowledge(knowledge_id)
+        index = active or collection_name_for_knowledge(knowledge_id)
         if not client.indices.exists(index=index):
             return
         refresh_result = client.indices.refresh(index=index)
