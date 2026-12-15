@@ -213,7 +213,9 @@ def main(argv=None):
     print(json.dumps(result, ensure_ascii=False))
     if args["verify"]:
         return int(result["counts"].get("verified", 0) != len(result["documents"]))
-    return int(bool(result.get("map", {}).get("failed") or result["counts"].get("owner_unknown")))
+    outcome = result.get("map", {})
+    incomplete = any(outcome.get(key) for key in ("failed", "retry_wait", "skipped"))
+    return int(incomplete or bool(result["counts"].get("owner_unknown")))
 
 
 if __name__ == "__main__":
