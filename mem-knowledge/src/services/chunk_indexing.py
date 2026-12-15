@@ -137,6 +137,14 @@ def _resolve_profile(
     )
 
 
+def profile_key(profile: IndexProfile, claim: Claim) -> str:
+    # 资产顺序决定图片单元的位置。同一批次共用模型配置，逐块补入自身有序资产。
+    if not claim.data.asset_file_ids:
+        return profile.key
+    encoded = json.dumps([profile.key, claim.data.asset_file_ids]).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def _desired_slots(claim: Claim, profile: IndexProfile) -> set[str]:
     if claim.deleted or claim.data.pg_only:
         return set()
@@ -145,7 +153,8 @@ def _desired_slots(claim: Claim, profile: IndexProfile) -> set[str]:
     return {f"{unit.kind}:{unit.unit_index}" for unit in build_retrieval_units(profile.chunk)}
 
 
-def _scope(claim: Claim) -> dict:
+def _scope(claim: Claim, keys: list[str] | None = None) -> dict:
+    keys = keys or [claim.data.chunk_id]
     return {
         "bool": {
             "filter": [
@@ -154,8 +163,8 @@ def _scope(claim: Claim) -> dict:
                 {
                     "bool": {
                         "should": [
-                            {"term": {"metadata.doc_id": claim.data.chunk_id}},
-                            {"term": {"chunk_id": claim.data.chunk_id}},
+                            {"terms": {"metadata.doc_id": keys}},
+                            {"terms": {"chunk_id": keys}},
                         ],
                         "minimum_should_match": 1,
                     }
@@ -285,7 +294,7 @@ def project_claim(
     profile = _resolve_profile(runtime, claim, api_loop=api_loop)
     desired = _desired_slots(claim, profile)
     with runtime.database.sync_session() as db, db.begin():
-        reserved = reserve_slots(db, claim, desired, profile.key)
+        reserved = reserve_slots(db, claim, desired, profile_key(profile, claim))
     if reserved is None:
         if claim.recovery_only:
             raise ProjectionError("末次索引租约已过期且配置已变化")

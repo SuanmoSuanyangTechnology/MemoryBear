@@ -2,13 +2,14 @@
 
 from collections import defaultdict
 from dataclasses import replace
+from itertools import batched
 
 from elasticsearch import ApiError, TransportError
 from sqlalchemy import select
 
 from ..errors.mapping import handle_chunk_embedding_length
 from ..models.owned import Chunk, Document
-from ..rag.vdb.snapshot import require_complete
+from ..rag.vdb.snapshot import iter_snapshot, require_complete
 from ..repositories.chunks import (
     apply_receipt,
     database_now,
@@ -19,11 +20,14 @@ from ..repositories.chunks import (
 )
 from .chunk_batches import complete_batch
 from .chunk_indexing import (
+    MANAGED_ID_PREFIXES,
     ProjectionError,
     _desired_slots,
     _ensure_index,
     _operations,
     _resolve_profile,
+    _scope,
+    profile_key,
 )
 
 
@@ -116,20 +120,56 @@ def _owned_rows(db, claims):
             yield row, c, now
 
 
-def project_new_chunks(runtime, claims):
-    """新建分块可批量幂等重试。历史副本撤下、末次超时走逐条核对。"""
+def _retire_legacy(client, index, first, keys, errors):
+    if not keys or not client.indices.exists(index=index):
+        return
+    hits = iter_snapshot(client, index, query=_scope(first, sorted(keys)))
+    old = (hit for hit in hits if not hit["_id"].startswith(MANAGED_ID_PREFIXES))
+    for page in batched(old, 500):
+        deletes = []
+        owners = []
+        for hit in page:
+            source = hit["_source"]
+            key = source.get("chunk_id") or source["metadata"]["doc_id"]
+            if key not in keys:
+                raise ProjectionError("历史单元归属已变化")
+            owners.append(key)
+            deletes.append({"delete": {
+                "_index": index, "_id": hit["_id"],
+                "if_seq_no": hit["_seq_no"], "if_primary_term": hit["_primary_term"],
+            }})
+        results = client.bulk(operations=deletes, refresh="wait_for")["items"]
+        if len(results) != len(owners):
+            raise ProjectionError("历史单元撤下回执不完整")
+        for key, item in zip(owners, results, strict=True):
+            result = item["delete"]
+            if result["status"] == 404 and not result.get("error"):
+                continue
+            if result["status"] != 200 or result.get("error"):
+                errors[key] = f"legacy_delete {result['status']}"
+            elif (result.get("_shards") or {}).get("failed"):
+                errors[key] = "legacy_delete_incomplete"
+
+
+def project_group(runtime, claims):
+    """新建、启停与替换撤下按文档分批。需要核实末次超时的记录单独处理。"""
     first = claims[0]
     profiles = profiles_for_document(runtime, claims)
     if not profiles:
         return None
     reserved = []
+    legacy = set()
     with runtime.database.sync_session() as db, db.begin():
         if not lock_projection_source(db, first.knowledge_id, first.document_id):
             return None
         for row, claim, _ in _owned_rows(db, claims):
             profile = profiles[row.chunk_id]
-            if item := record_slots(row, claim, _desired_slots(claim, profile), profile.key):
+            item = record_slots(row, claim, _desired_slots(claim, profile),
+                                profile_key(profile, claim))
+            if item is not None:
                 reserved.append(item)
+                if row.batch_id is None and row.revision > 0:
+                    legacy.add(row.chunk_id)
     if not reserved:
         return None
 
@@ -141,8 +181,12 @@ def project_new_chunks(runtime, claims):
 
     ops, vector = prepare_operations(reserved, profiles)
     try:
-        errors = write_operations(runtime, profiles[first.data.chunk_id], ops, vector, valid_keys)
-    except (ApiError, TransportError, ProjectionError) as exc:
+        group = profiles[first.data.chunk_id]
+        errors = write_operations(runtime, group, ops, vector, valid_keys)
+        if legacy:
+            keys = legacy.intersection(valid_keys()).difference(errors)
+            _retire_legacy(runtime.elasticsearch.sync_client(), group.index, first, keys, errors)
+    except (ApiError, TransportError, RuntimeError) as exc:
         # 成批断网不能触发同一轮按条重发。保留版本与位置，下轮整批幂等重试。
         errors = {c.data.chunk_id: type(exc).__name__ for c in reserved}
     manual = False
@@ -153,7 +197,9 @@ def project_new_chunks(runtime, claims):
         for row, claim, now in _owned_rows(db, reserved):
             error = errors.get(row.chunk_id)
             apply_receipt(row, claim, error, runtime.settings.kb_chunk_es_max_attempts, now)
-            if not error and (row.batch_id is None or row.batch_id != doc.active_batch_id):
+            independent = row.batch_id is None or row.batch_id != doc.active_batch_id
+            replacing = doc.active_batch_mode == "replace" and row.deleted
+            if not error and independent and not replacing:
                 settle_count(doc, row)
                 manual = True
         db.flush()
