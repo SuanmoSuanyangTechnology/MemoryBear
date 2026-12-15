@@ -141,8 +141,12 @@ jobs:
 
       - name: Install oasdiff
         if: steps.filter.outputs.skip == 'false'
+        env:
+          # 钉死版本：不钉的话 install.sh 先查 api.github.com 的 latest，runner 共享 IP
+          # 的未认证调用会被限流打成 403，安装失败看起来跟契约破坏一样。
+          version: "1.45.0"
         run: |
-          curl -sSfL https://raw.githubusercontent.com/Tufin/oasdiff/main/install.sh | sudo sh
+          curl -sSfL https://raw.githubusercontent.com/Tufin/oasdiff/main/install.sh | sudo env version="$version" sh
 
       - name: Run OpenAPI breaking change checks
         if: steps.filter.outputs.skip == 'false'
