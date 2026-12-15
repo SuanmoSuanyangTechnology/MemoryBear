@@ -96,6 +96,7 @@ export const account = {
       createUserDesc: 'Non-tenant admins are assigned only one space initially and can add more later.',
       create: 'Create',
       usernamePlaceholder: 'Enter username',
+      usernameMaxLength: 'Username cannot exceed 50 characters',
       initialPasswordPlaceholder: 'Enter initial password',
       emailPlaceholder: 'name@example.com',
       selectSpace: 'Select a space',

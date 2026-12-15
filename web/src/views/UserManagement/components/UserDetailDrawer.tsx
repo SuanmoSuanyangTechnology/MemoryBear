@@ -26,6 +26,7 @@ import StatusTag from '@/components/StatusTag';
 import Tag from '@/components/Tag';
 import { getUserDetail, getUserWorkspaces, deleteUser, enableUser } from '@/api/user';
 import { deleteMember } from '@/api/member';
+import { useUser } from '@/store/user';
 import { formatDateTime } from '@/utils/format';
 import AssignWorkspaceModal from './AssignWorkspaceModal';
 import ChangeRoleModal from './ChangeRoleModal';
@@ -39,6 +40,7 @@ interface UserDetailDrawerProps {
 const UserDetailDrawer = forwardRef<UserDetailDrawerRef, UserDetailDrawerProps>(({ onRefresh }, ref) => {
   const { t } = useTranslation();
   const { message, modal } = App.useApp();
+  const { user: currentUser } = useUser();
   const [visible, setVisible] = useState(false);
   const [loading, setLoading] = useState(false);
   const [detail, setDetail] = useState<UserDetail | null>(null);
@@ -171,12 +173,16 @@ const UserDetailDrawer = forwardRef<UserDetailDrawerRef, UserDetailDrawerProps>(
       <Tag color="processing">{t('user.spaceMember')}</Tag>
     );
 
+  const isSelf = detail?.id === currentUser.id;
+
   const footer = (
     <Flex gap={12} justify="space-between">
       <Flex>
-        <Button danger={detail?.is_active} type="link" onClick={handleChangeStatus}>
-          {t(detail?.is_active ? 'user.disable' : 'user.enable')}
-        </Button>
+        {!isSelf && (
+          <Button danger={detail?.is_active} type="link" onClick={handleChangeStatus}>
+            {t(detail?.is_active ? 'user.disable' : 'user.enable')}
+          </Button>
+        )}
         <Button type="link" onClick={handleResetPassword}>{t('user.resetPassword')}</Button>
       </Flex>
       <Button onClick={handleClose}>{t('user.close')}</Button>
