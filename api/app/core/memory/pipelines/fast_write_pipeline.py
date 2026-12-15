@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
 from app.core.config import settings
+from app.core.memory.exceptions import MemoryExtractionBusinessError
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -72,6 +73,8 @@ class FastWritePipeline:
         self._embedder = None
         self._storage_service = None
         self._neo4j_connector = None
+        # Embedding 调用阶段的首个降级错误，供任务层落库后上报；配置类错误不记录
+        self._embedding_degraded_error: MemoryExtractionBusinessError | None = None
         # 最近一次 _persist 时 Dialogue 的写入前状态（DialogueWriteState），供握手补写判定
         self._last_dialogue_write_state = None
 
@@ -90,13 +93,16 @@ class FastWritePipeline:
         ═══ 分隔线，每步完成输出 ``▶ [i/3] 分类：描述 ── ✔ 秒数`` 一行；步骤/流水线
         失败由 BearLogger 记 ✘ 行并向上抛出（堆栈由 Celery 任务层 logger.exception 兜底）。
 
-        正常返回 {"status": "success"|"dropped", "dialog_id": str | None}。
+        正常返回 {"status": "success"|"dropped", "dialog_id": str | None}，
+        并附带仅供任务层消费的私有键 ``_embedding_degraded_error``
+        （Embedding 调用阶段的首个降级错误，未发生时为空）。
         关键失败不返回 failed 字典，而是向上抛出异常。finally 中执行 _cleanup。
 
         dispatch_at 为任务派发时刻的 UTC ISO 8601 字符串，用于 DialogueNode.created_at
         的时间来源降级（与 Normal Write 一致）：
         target_message.dialog_at → dispatch_at → 服务端当前时间（ensure_dialog_at 兜底）。
         """
+        self._embedding_degraded_error = None
         async with bear.pipeline(
             "FastWritePipeline",
             mode="快速写入",
@@ -128,6 +134,7 @@ class FastWritePipeline:
                         "reason": drop_reason,
                         "dialog_id": None,
                         "scene_decision": scene_decision,
+                        "_embedding_degraded_error": None,
                     }
 
                 # Step 2/3 — Embedding + 情绪 + 必要的 Scene BERT 并行
@@ -181,6 +188,7 @@ class FastWritePipeline:
                     "status": "success",
                     "dialog_id": dialog_id,
                     "scene_decision": scene_decision,
+                    "_embedding_degraded_error": self._embedding_degraded_error,
                 }
             finally:
                 await self._cleanup()
@@ -279,13 +287,16 @@ class FastWritePipeline:
         - 完整文本作为 document 单次 aembed_documents（超过 5000 字符由向量化壳截断）。
         - 硬上限 EMBED_TIMEOUT_SEC：底层 client 的 max_retries * timeout 可能突破 celery
           任务超时；用 asyncio.wait_for 兜底，超时即视为失败降级。
-        - 失败降级：任何异常（含超时）记录 warning 日志（含 text_len）并返回 None，不重试。
+        - 失败降级：Embedding 调用异常（含超时）记录 warning + 降级错误并返回 None，不重试；
+          client 构造失败（模型被删/停用）只记 warning、不记录降级错误，与正写一致不告警。
         """
         if not text:
             return None
 
-        try:
-            if self._embedder is None:
+        # 配置不可用（模型被删/停用）属于确定性错误：与正写一致，只降级不告警，
+        # 因此把 client 构造放在记录范围之外。
+        if self._embedder is None:
+            try:
                 from app.core.memory.pipelines.base_pipeline import ModelClientMixin
                 from app.db import get_db_context
 
@@ -295,13 +306,22 @@ class FastWritePipeline:
                         self.memory_config.embedding_model_id,
                         self.memory_config.tenant_id,
                     )
+            except Exception as e:
+                logger.warning(
+                    "[FastWrite] embedding client unavailable, skip without alert: "
+                    "end_user_id=%s, error=%s",
+                    self.end_user_id,
+                    e,
+                )
+                return None
 
+        try:
             embeddings = await asyncio.wait_for(
                 self._embedder.aembed_documents([text]),
                 timeout=self.EMBED_TIMEOUT_SEC,
             )
             return embeddings[0] if embeddings else None
-        except asyncio.TimeoutError:
+        except asyncio.TimeoutError as e:
             logger.warning(
                 "[FastWrite] embedding timed out, degrading to None: text_len=%s, "
                 "timeout=%ss, end_user_id=%s",
@@ -309,6 +329,7 @@ class FastWritePipeline:
                 self.EMBED_TIMEOUT_SEC,
                 self.end_user_id,
             )
+            self._record_embedding_degraded(e)
             return None
         except Exception as e:
             logger.warning(
@@ -318,7 +339,25 @@ class FastWritePipeline:
                 self.end_user_id,
                 e,
             )
+            self._record_embedding_degraded(e)
             return None
+
+    def _record_embedding_degraded(self, cause: Exception) -> None:
+        """记录首个 Embedding 调用失败，供任务层在对话落库后上报。
+
+        只保留首个错误；已有业务异常直接复用，避免重复包装。
+        """
+        if self._embedding_degraded_error is not None:
+            return
+        error = (
+            cause
+            if isinstance(cause, MemoryExtractionBusinessError)
+            else MemoryExtractionBusinessError.embedding_generation_failed(cause)
+        )
+        error.with_model_name(
+            getattr(self.memory_config, "embedding_model_name", None)
+        )
+        self._embedding_degraded_error = error
 
     async def _extract_emotion(self, text: str, message_id: str = ""):
         """Step 2 并行分支 — 复用回复链路缓存，未命中才调 BERT /v1/rerank。

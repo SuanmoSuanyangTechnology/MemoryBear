@@ -3286,6 +3286,33 @@ def fast_write_message_task(
 
         result = loop.run_until_complete(_run())
 
+        # 对话已落库：取出 Embedding 降级错误异步上报；上报失败不影响任务结果。
+        degraded_error = (
+            result.pop("_embedding_degraded_error", None)
+            if isinstance(result, dict)
+            else None
+        )
+        if degraded_error is not None:
+            try:
+                from app.core.memory.alerts import enqueue_memory_extraction_alert_safely
+
+                loop.run_until_complete(
+                    enqueue_memory_extraction_alert_safely(
+                        error=degraded_error,
+                        memory_message_id=str(
+                            (target_message or {}).get("memory_message_id") or ""
+                        ),
+                        workspace_id=workspace_id,
+                        end_user_id=resolved_end_user_id,
+                        source=source,
+                        task_id=str(self.request.id or ""),
+                    )
+                )
+            except Exception:
+                logger.exception(
+                    "[CELERY FAST WRITE] alert enqueue failed, result unchanged"
+                )
+
         scene_context = scene_context_holder.get("context")
         scene_decision = result.get("scene_decision") if isinstance(result, dict) else None
         if scene_context is not None and scene_decision:
