@@ -2,9 +2,12 @@
 
 The API's ``cleanup_outbox_events`` task deletes at most ``batch_size`` processed
 rows and ``batch_size`` failed rows per call, then repeats while either window is
-still full. The loop is capped at :data:`MAX_CLEANUP_ITERATIONS` so one run has a
-bounded duration on a large backlog; the next scheduled run simply continues,
-because deletion is idempotent and each call commits its own short transaction.
+still full. The loop is capped at the use case's ``max_iterations`` (the module
+default is :data:`MAX_CLEANUP_ITERATIONS`, deployments set
+``OUTBOX_CLEANUP_MAX_ITERATIONS``) and, independently, at
+:data:`MAX_CLEANUP_SECONDS` of wall-clock time, so one run has a bounded duration
+on a large backlog; the next run simply continues from the oldest rows, because
+deletion is idempotent and each call commits its own short transaction.
 
 Processed and failed rows use separate windows (``retention_days`` and
 ``failed_retention_days``): a failure is the only trace of a projection that never
@@ -14,6 +17,8 @@ landed, so operators keep it longer.
 from __future__ import annotations
 
 import logging
+import time
+from collections.abc import Callable
 
 from src.application.ports.outbox.outbox import CleanupReport, OutboxStore
 
@@ -23,6 +28,12 @@ logger = logging.getLogger(__name__)
 #: lower it through ``OUTBOX_CLEANUP_MAX_ITERATIONS``: a backlog drains faster
 #: with a larger cap, at the cost of a longer single task.
 MAX_CLEANUP_ITERATIONS = 500
+
+#: Wall-clock budget of one run: the BULK task's soft time limit
+#: (``celery_adapter.ResourceClass.BULK`` is ``(600, 540)``). Stopping here lets
+#: the task return its counters instead of being killed at the hard limit with a
+#: transaction in flight; the remaining rows keep for the next run.
+MAX_CLEANUP_SECONDS = 540.0
 
 
 class CleanupOutboxUseCase:
@@ -34,21 +45,47 @@ class CleanupOutboxUseCase:
         *,
         batch_size: int,
         max_iterations: int = MAX_CLEANUP_ITERATIONS,
+        time_budget_seconds: float | None = MAX_CLEANUP_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if not 1 <= batch_size <= 1000:
             raise ValueError("batch_size must be between 1 and 1000")
         if not 1 <= max_iterations <= 10000:
             raise ValueError("max_iterations must be between 1 and 10000")
+        if time_budget_seconds is not None and time_budget_seconds <= 0:
+            raise ValueError("time_budget_seconds must be positive or None")
         self._store = store
         self._batch_size = batch_size
         self._max_iterations = max_iterations
+        self._time_budget_seconds = time_budget_seconds
+        self._clock = clock
 
     def execute(self) -> CleanupReport:
         processed = 0
         failed = 0
+        started = self._clock()
+        calls = 0
         # Bounded task duration: each call commits its own short transaction.
         for _ in range(self._max_iterations):
+            # A large configured cap must not push the run past the task's time
+            # limit: stop on the budget and let the next run continue from the
+            # oldest rows, which is where the ORDER BY starts.
+            if (
+                self._time_budget_seconds is not None
+                and self._clock() - started >= self._time_budget_seconds
+            ):
+                logger.warning(
+                    "outbox cleanup stopped on its time budget processed=%s "
+                    "failed=%s calls=%s time_budget_seconds=%s",
+                    processed,
+                    failed,
+                    calls,
+                    self._time_budget_seconds,
+                    extra={"event": "outbox_cleanup_budget_exhausted"},
+                )
+                break
             counts = self._store.cleanup(self._batch_size)
+            calls += 1
             processed_batch = int(counts.get("processed", 0))
             failed_batch = int(counts.get("failed", 0))
             processed += processed_batch
@@ -67,4 +104,8 @@ class CleanupOutboxUseCase:
         return report
 
 
-__all__ = ["MAX_CLEANUP_ITERATIONS", "CleanupOutboxUseCase"]
+__all__ = [
+    "MAX_CLEANUP_ITERATIONS",
+    "MAX_CLEANUP_SECONDS",
+    "CleanupOutboxUseCase",
+]

@@ -475,9 +475,9 @@ class JobsSettings(BaseSettings):
     )
     #: Round-trips one cleanup run may make. Each round-trip deletes at most
     #: ``outbox_batch_size`` processed and as many failed rows, so one run removes
-    #: at most ``2 × batch_size × iterations`` rows. Kept bounded because the job
-    #: runs as one BULK task (600 s): raise it to drain a backlog faster, but keep
-    #: ``iterations × batch_size`` in line with that ceiling.
+    #: at most ``2 × batch_size × iterations`` rows. Raise it to drain a backlog
+    #: faster. The run also stops on its wall-clock budget (the BULK task's 540 s
+    #: soft limit), so the remaining rows simply keep for the next run.
     outbox_cleanup_max_iterations: int = Field(
         500, ge=1, le=10000, validation_alias="OUTBOX_CLEANUP_MAX_ITERATIONS"
     )
