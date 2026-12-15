@@ -63,6 +63,11 @@ jobs:
 
       - name: Export current OpenAPI schema
         if: steps.filter.outputs.skip == 'false'
+        env:
+          # FastAPI 的 generate_unique_id 用 list(route.methods)[0] 拼后缀，而 methods
+          # 是 set：两个进程 hash seed 不同，同一个多方法路由的 operationId 就不一样。
+          # 钉住 seed，两份导出才可比，否则每次都会报一批假的 operationId 变更。
+          PYTHONHASHSEED: "0"
         run: |
           cd api
           # 不带 --v1-only：管理端挂载在 /api，只导出 /v1 会让整个管理端 API
@@ -73,6 +78,8 @@ jobs:
       - name: Export PR base OpenAPI schema
         if: steps.filter.outputs.skip == 'false'
         id: pr_base
+        env:
+          PYTHONHASHSEED: "0"
         run: |
           set -e
           BASE_DIR="${RUNNER_TEMP}/openapi-pr-base"
