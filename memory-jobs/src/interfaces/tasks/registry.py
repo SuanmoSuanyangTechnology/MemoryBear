@@ -51,6 +51,10 @@ from src.application.jobs.scene_community import (
 )
 from src.application.jobs.scene_summary import GenerateSceneSummaryJob, ScanSceneSummaryIdleJob
 from src.application.jobs.user_tags import RefreshUserTagsJob
+from src.application.outbox.cleanup import (
+    CLEANUP_TIME_MARGIN_SECONDS,
+    MAX_CLEANUP_SECONDS,
+)
 from src.application.ports.jobs import JobHandler, JobSpec
 from src.composition import get_container
 from src.extensions import extension_jobs, load_extensions
@@ -252,6 +256,11 @@ JOBS: tuple[JobRegistration, ...] = (
         name=TaskName.OUTBOX_CLEANUP.value,
         spec=OutboxCleanupJob.spec,
         build=lambda: OutboxCleanupJob(_container().outbox.cleanup()),
+        # The run stops on its own wall-clock budget; these limits derive from
+        # the same constant so a raised budget cannot outlive the task. Both
+        # stay under the global task limit the broker's visibility timeout uses.
+        time_limit=int(MAX_CLEANUP_SECONDS) + 2 * CLEANUP_TIME_MARGIN_SECONDS,
+        soft_time_limit=int(MAX_CLEANUP_SECONDS) + CLEANUP_TIME_MARGIN_SECONDS,
     ),
     JobRegistration(
         name=TaskName.WRITE_FAST.value,
