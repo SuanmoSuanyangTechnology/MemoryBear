@@ -7,6 +7,7 @@ import styles from './DocumentPreviewDrawer.module.css'
 export interface ChunkEdit {
   chunk?: DocumentChunkView
   parentId?: string
+  requestId?: string
 }
 
 interface Props {

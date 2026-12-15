@@ -17,6 +17,15 @@ import ChunkEditor, { type ChunkEdit } from './ChunkEditor'
 import useDocumentChunks, { chunkBody } from './useDocumentChunks'
 import styles from './DocumentPreviewDrawer.module.css'
 
+// 每次打开新增弹窗分配一次，索引超时后在同一弹窗重试可复用已保存的分块。
+function newChunkRequest(parentId?: string): ChunkEdit {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const requestId = Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('')
+  return { parentId, requestId }
+}
+
 interface ParentPreview {
   id: string
   chunk?: DocumentChunkView
@@ -80,7 +89,7 @@ export default function DocumentChunks({ doc, onChanged }: {
           content,
           chunk_type: editor.parentId ? 'child' : typeof content === 'string' ? 'chunk' : 'qa',
           parent_id: editor.parentId,
-        })
+        }, editor.requestId)
     setParent((current) => current?.id === updated.chunk_id ? { id: current.id, chunk: updated } : current)
     setEditor(undefined)
     refresh()
@@ -132,7 +141,7 @@ export default function DocumentChunks({ doc, onChanged }: {
                 {text('appendQa')}
               </Button>
             </>}
-            <Button type="link" size="small" disabled={uploading} icon={<PlusOutlined />} onClick={() => setEditor({})}>
+            <Button type="link" size="small" disabled={uploading} icon={<PlusOutlined />} onClick={() => setEditor(newChunkRequest())}>
               {text('add')}
             </Button>
           </div>
@@ -172,7 +181,7 @@ export default function DocumentChunks({ doc, onChanged }: {
             <Button key="close" onClick={() => setParent(undefined)}>{text('dismiss')}</Button>,
             <Button
               key="add" type="primary" disabled={!parent.chunk}
-              icon={<PlusOutlined />} onClick={() => setEditor({ parentId })}
+              icon={<PlusOutlined />} onClick={() => setEditor(newChunkRequest(parentId))}
             >
               {text('addChild')}
             </Button>,

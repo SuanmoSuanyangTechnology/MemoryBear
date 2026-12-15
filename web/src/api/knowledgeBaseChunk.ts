@@ -54,7 +54,10 @@ export const addManagedChunk = (
   kbId: string,
   documentId: string,
   data: { content: ChunkContent; chunk_type: 'chunk' | 'child' | 'qa'; parent_id?: string },
-) => request.post<DocumentChunkView>(`${path(kbId, documentId)}/chunk`, data)
+  requestId?: string,
+) => request.post<DocumentChunkView>(`${path(kbId, documentId)}/chunk`, data, {
+  params: { request_id: requestId },
+})
 
 export const editManagedChunk = (
   kbId: string, documentId: string, id: string, content: ChunkContent,
