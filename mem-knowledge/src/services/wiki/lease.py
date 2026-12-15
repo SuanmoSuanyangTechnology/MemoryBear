@@ -28,11 +28,16 @@ def taxonomy_lease(redis, kb_id, *, wait_seconds=LEASE_WAIT_SECONDS):
     )
 
 
+def map_lease_key(kb_id, document_id, requested_version):
+    kb_id, document_id = uuid.UUID(str(kb_id)), uuid.UUID(str(document_id))
+    return f"wiki:map:{kb_id}:{document_id}:{int(requested_version)}"
+
+
 def map_lease(redis, kb_id, document_id, requested_version):
-    kb_id, document_id = str(uuid.UUID(str(kb_id))), str(uuid.UUID(str(document_id)))
+    key = map_lease_key(kb_id, document_id, requested_version)
     return _lease(
-        redis, f"wiki:map:{kb_id}:{document_id}:{int(requested_version)}", "WIKI_MAP_BUSY", kb_id,
-        document_id=document_id, requested_version=requested_version,
+        redis, key, "WIKI_MAP_BUSY", str(kb_id),
+        document_id=str(document_id), requested_version=requested_version,
     )
 
 

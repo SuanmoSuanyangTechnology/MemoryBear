@@ -47,7 +47,7 @@ def normalize_chunks(chunks):
 
 
 async def read_sources(
-    runtime, kb_id, document_id, *, expected_ids=None, exact=False, expect_index=False
+    runtime, kb_id, document_id, *, expected_ids=None, exact=False, expect_index=False, refresh=True
 ):
     client = await runtime.elasticsearch.client()
     store = AsyncChunkStore(client, kb_id)
@@ -55,9 +55,10 @@ async def read_sources(
         if expected_ids or expect_index:
             raise WikiError("WIKI_SOURCE_NOT_VISIBLE")
         return []
-    response = await client.indices.refresh(index=store.index)
-    if response.get("_shards", {}).get("failed", 0):
-        raise WikiError("WIKI_SOURCE_NOT_VISIBLE")
+    if refresh:
+        response = await client.indices.refresh(index=store.index)
+        if response.get("_shards", {}).get("failed", 0):
+            raise WikiError("WIKI_SOURCE_NOT_VISIBLE")
     fields = [
         Field.CONTENT_KEY.value,
         Field.METADATA_KEY.value,

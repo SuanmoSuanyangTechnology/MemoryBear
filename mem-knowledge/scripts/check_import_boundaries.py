@@ -46,6 +46,7 @@ REQUIRED_RUNTIME_ROOT_MODULES = frozenset(
         "main.py",
         "api/router.py",
         "database_migrations.py",
+        "recover_wiki_map.py",  # 显式维护入口，按清单恢复旧批次。
         "infrastructure/database/migrations.py",
         "infrastructure/database/migration_policy.py",  # Also loaded by the Alembic CLI.
         "parser_configuration/cli.py",  # Explicit offline/authorized migration entry point.
@@ -60,6 +61,7 @@ RUNTIME_ROOT_MODULES = frozenset(
         "main.py",
         "api/router.py",
         "database_migrations.py",
+        "recover_wiki_map.py",  # 显式维护入口，按清单恢复旧批次。
         "infrastructure/database/migrations.py",
         "infrastructure/database/migration_policy.py",  # Also loaded by the Alembic CLI.
         "parser_configuration/cli.py",  # Explicit offline/authorized migration entry point.
