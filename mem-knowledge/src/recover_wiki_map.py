@@ -9,6 +9,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from uuid import UUID
 
+from elasticsearch import ApiError, TransportError
 from pydantic import ValidationError
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
@@ -16,9 +17,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from .application.bootstrap import get_settings
 from .application.runtime import ProcessRuntime
 from .integrations.model.usage_context import bind_usage_context
-from .rag.wiki.config import WikiError
-from .repositories.wiki.repair import RepairManifest, claim_legacy, inspect_manifest
-from .services.wiki import batch, lease
+from .rag.retrieval.async_elasticsearch import ElasticsearchResponseError
+from .rag.wiki.config import WikiError, fingerprint
+from .rag.wiki.input import segment_sources
+from .repositories.wiki.claims import batch_prefix
+from .repositories.wiki.repair import RepairManifest, claim_legacy, inspect_manifest, verify_pages
+from .services.wiki import batch, execution, lease
 from .services.wiki.runtime import transaction
 
 
@@ -55,17 +59,34 @@ def _available(runtime, manifest, items, entries):
 
 def _limit(settings, available, entries):
     sizes = {e["document_id"]: e.get("chunks") or 0 for e in entries}
-    total, selected = 0, []
-    for item in available:
-        size = max(0, sizes[str(item.document_id)])
-        if len(selected) >= settings.kb_wiki_batch_size:
-            break
-        # 和在线领取一致，单篇超过预算时独占一批。
-        if selected and total + size > settings.kb_wiki_batch_max_chunks:
-            break
-        selected.append(item)
-        total += size
-    return selected
+    return batch_prefix(
+        ((item, sizes[str(item.document_id)]) for item in available),
+        settings.kb_wiki_batch_size,
+        settings.kb_wiki_batch_max_chunks,
+    )
+
+
+def _verify(runtime, manifest, item, context):
+    # 不在 PG 事务中访问 ES，不刷新索引，也不将分块或提示词写进命令输出。
+    try:
+        sources = runtime.run_async(
+            lambda: execution.read_sources(
+                runtime,
+                str(manifest.kb_id),
+                str(item.document_id),
+                expect_index=True,
+                refresh=False,
+            )
+        )
+        if not sources:
+            return {"result": "source_unavailable"}
+        if fingerprint({"title": context["title"], "sources": sources}) != context["input_hash"]:
+            return {"result": "source_changed"}
+        _, catalog, _ = segment_sources(sources, runtime.settings, context)
+    except (WikiError, OSError, ApiError, TransportError, ElasticsearchResponseError) as exc:
+        code = exc.code if isinstance(exc, WikiError) else type(exc).__name__
+        return {"result": "source_unavailable", "error_code": code}
+    return transaction(runtime, verify_pages, manifest, item, context, catalog)
 
 
 def _apply(runtime, manifest, items):
@@ -99,13 +120,18 @@ def run(runtime, manifest, *, document_id=None, batch_id=None, apply=None, verif
     if apply is not None and (verify or not (document_id or batch_id)):
         raise ValueError("执行须指定一篇文档或一个旧批次以及预览返回的摘要")
     items = _select(manifest, document_id, batch_id)
-    entries = transaction(runtime, inspect_manifest, manifest, items, settings, verify=verify)
+    entries, contexts = transaction(
+        runtime, inspect_manifest, manifest, items, settings, verify=verify
+    )
     result = {
         "operation_id": str(manifest.operation_id),
         "mode": "verify" if verify else "preview",
         "documents": entries,
     }
     if verify:
+        for item, entry in zip(items, entries, strict=True):
+            if item.document_id in contexts:
+                entry.update(_verify(runtime, manifest, item, contexts[item.document_id]))
         result["counts"] = dict(Counter(e["result"] for e in entries))
         return result
     if not settings.wiki_recovery_enabled(manifest.kb_id):
