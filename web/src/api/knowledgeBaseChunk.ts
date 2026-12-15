@@ -25,16 +25,6 @@ interface ChunkPage {
   }
 }
 
-// 追加使用已有文档入口，独立于新建 QA 文档和 Wiki FAQ 导入。
-export const appendDocumentQa = (kbId: string, documentId: string, file: File) => {
-  const form = new FormData()
-  form.append('file', file)
-  return request.uploadFile<{ task_id: string }>(
-    `/chunks/${encodeURIComponent(kbId)}/${encodeURIComponent(documentId)}/import_qa`,
-    form,
-  )
-}
-
 const path = (kbId: string, documentId: string) =>
   `/chunks/v1/${encodeURIComponent(kbId)}/${encodeURIComponent(documentId)}`
 

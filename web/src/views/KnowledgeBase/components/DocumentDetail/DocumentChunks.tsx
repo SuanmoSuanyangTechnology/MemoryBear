@@ -1,10 +1,9 @@
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState } from 'react'
 import { Alert, App, Button, Input, Modal, Spin } from 'antd'
-import { PlusOutlined, SearchOutlined, UploadOutlined } from '@ant-design/icons'
+import { PlusOutlined, SearchOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
 import {
   addManagedChunk,
-  appendDocumentQa,
   editManagedChunk,
   readManagedChunk,
   removeManagedChunk,
@@ -39,8 +38,6 @@ export default function DocumentChunks({ doc, onChanged }: {
   const { t } = useTranslation()
   const { modal, message } = App.useApp()
   const [input, setInput] = useState('')
-  const [uploading, setUploading] = useState(false)
-  const fileInput = useRef<HTMLInputElement>(null)
   const [editor, setEditor] = useState<ChunkEdit>()
   const [parent, setParent] = useState<ParentPreview>()
   const [parentRetries, retryParent] = useState(0)
@@ -65,20 +62,6 @@ export default function DocumentChunks({ doc, onChanged }: {
   function refresh() {
     list.reload()
     onChanged()
-  }
-
-  async function appendQa(file: File) {
-    if (uploading || !readable) return
-    setUploading(true)
-    try {
-      await appendDocumentQa(doc.kb_id, doc.id, file)
-      message.info(text('importSubmitted'))
-      refresh()
-    } catch {
-      message.error(text('importFailed'))
-    } finally {
-      setUploading(false)
-    }
   }
 
   async function save(content: ChunkContent) {
@@ -127,24 +110,9 @@ export default function DocumentChunks({ doc, onChanged }: {
           </span>
         )}
         {readable && !doc.parent_child_mode && (
-          <div className={styles.qaActions}>
-            {defaultQA && <>
-              <input type="file" hidden accept=".csv,.xlsx,.xls" ref={fileInput}
-                onChange={(event) => {
-                  const file = event.target.files?.[0]
-                  event.target.value = ''
-                  if (file) void appendQa(file)
-                }}
-              />
-              <Button type="link" size="small" icon={<UploadOutlined />} loading={uploading}
-                onClick={() => fileInput.current?.click()}>
-                {text('appendQa')}
-              </Button>
-            </>}
-            <Button type="link" size="small" disabled={uploading} icon={<PlusOutlined />} onClick={() => setEditor(newChunkRequest())}>
-              {text('add')}
-            </Button>
-          </div>
+          <Button type="link" size="small" icon={<PlusOutlined />} onClick={() => setEditor(newChunkRequest())}>
+            {text('add')}
+          </Button>
         )}
       </div>
       {!readable ? <p className={styles.feedback}>{text('notReady')}</p> : <>

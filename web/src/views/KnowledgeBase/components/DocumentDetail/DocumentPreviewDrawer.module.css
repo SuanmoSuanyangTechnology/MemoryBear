@@ -295,12 +295,6 @@
   color: #18843c;
   background: #eaf8ed;
 }
-.qaActions {
-  display: flex;
-  margin-inline-start: auto;
-  align-items: center;
-  gap: 4px;
-}
 .cardHead,
 .cardFoot {
   justify-content: space-between;
