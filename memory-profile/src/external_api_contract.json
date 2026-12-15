@@ -8992,6 +8992,126 @@
           }
         }
       }
+    },
+    "PATCH /internal/v1/memory/value-ranking/permanent-memories/{node_id}": {
+      "endpoint": "unmark_permanent_memory",
+      "parameters": {
+        "body:payload": {
+          "annotation": "src.schemas.value_ranking.PermanentMemoryUnmarkRequest",
+          "constraints": [],
+          "default": null,
+          "fields": {
+            "end_user_id": {
+              "annotation": "str",
+              "constraints": [
+                "MinLen(min_length=1)"
+              ],
+              "default": null,
+              "required": true
+            }
+          },
+          "in": "body",
+          "required": true
+        },
+        "path:node_id": {
+          "annotation": "str",
+          "constraints": [],
+          "default": null,
+          "in": "path",
+          "required": true
+        }
+      },
+      "response": {
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "constraints": [],
+            "default": 0,
+            "required": false
+          },
+          "data": {
+            "annotation": "src.schemas.value_ranking.PermanentMemoryUnmarkResult",
+            "constraints": [],
+            "default": null,
+            "fields": {
+              "id": {
+                "annotation": "str",
+                "constraints": [],
+                "default": null,
+                "required": true
+              },
+              "is_permanent": {
+                "annotation": "bool",
+                "constraints": [],
+                "default": false,
+                "required": false
+              },
+              "quota": {
+                "annotation": "src.schemas.value_ranking.PermanentMemoryQuota",
+                "constraints": [],
+                "default": null,
+                "fields": {
+                  "permanent_limit": {
+                    "annotation": "int",
+                    "constraints": [
+                      "Ge(ge=0)"
+                    ],
+                    "default": null,
+                    "required": true
+                  },
+                  "remaining": {
+                    "annotation": "int",
+                    "constraints": [
+                      "Ge(ge=0)"
+                    ],
+                    "default": null,
+                    "required": true
+                  },
+                  "total_memory_limit": {
+                    "annotation": "int",
+                    "constraints": [
+                      "Gt(gt=0)"
+                    ],
+                    "default": null,
+                    "required": true
+                  },
+                  "used": {
+                    "annotation": "int",
+                    "constraints": [
+                      "Ge(ge=0)"
+                    ],
+                    "default": null,
+                    "required": true
+                  }
+                },
+                "required": true
+              }
+            },
+            "required": true
+          },
+          "error": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "",
+            "required": false
+          },
+          "msg": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "OK",
+            "required": false
+          },
+          "time": {
+            "annotation": "int",
+            "constraints": [],
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "required": false
+          }
+        },
+        "model": "src.common.responses.ApiResponse[PermanentMemoryUnmarkResult]",
+        "status_code": 200
+      }
     }
   },
   "schema": 1
