@@ -440,7 +440,11 @@ class RetrievalQueries:
                     MemoryMessage.files,
                 )
                 .where(MemoryMessage.conversation_id == conversation_uuid)
-                .order_by(MemoryMessage.message_seq.desc())
+                .order_by(
+                    MemoryMessage.message_seq.desc(),
+                    MemoryMessage.created_at.desc(),
+                    MemoryMessage.id.desc(),
+                )
                 .limit(RECENT_HISTORY_MESSAGE_LIMIT)
             )
             messages = list(
