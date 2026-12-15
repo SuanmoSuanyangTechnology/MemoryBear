@@ -209,6 +209,23 @@ class KnowledgeSettings(BaseSettings):
         ge=0,
         validation_alias="ELASTICSEARCH_MAX_RETRIES",
     )
+    elasticsearch_vector_search_mode: Literal["script_score", "knn"] = Field(
+        default="script_score", validation_alias="ELASTICSEARCH_VECTOR_SEARCH_MODE",
+    )
+    elasticsearch_knn_num_candidates: int | None = Field(
+        default=None, ge=1, le=10_000, validation_alias="ELASTICSEARCH_KNN_NUM_CANDIDATES",
+    )
+
+    @field_validator("elasticsearch_vector_search_mode", mode="before")
+    @classmethod
+    def normalize_search_mode(cls, value: str) -> str:
+        return value.strip().lower() or "script_score"
+
+    @field_validator("elasticsearch_knn_num_candidates", mode="before")
+    @classmethod
+    def empty_candidates_as_default(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
     storage_type: Literal["local", "oss", "s3", "minio"] = Field(
         default="local",
         validation_alias="STORAGE_TYPE",

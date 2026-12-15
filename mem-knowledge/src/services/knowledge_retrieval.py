@@ -59,9 +59,8 @@ from ..rag.retrieval.candidates import (
     merge_candidates,
 )
 from ..rag.retrieval.elasticsearch_queries import (
-    build_filter_clauses,
+    VectorQuery,
     build_full_text_query,
-    build_vector_script_query,
     full_text_hits_to_chunks,
     normalize_vector,
     vector_hits_to_chunks,
@@ -146,7 +145,10 @@ class _TimedElasticSearchRetrieval(AsyncElasticSearchRetrieval):
     ) -> None:
         self._timings = timings
         self._runtime = runtime
-        super().__init__(client, track_parent_matches=track_parent_matches)
+        super().__init__(
+            client, track_parent_matches=track_parent_matches,
+            vector_policy=runtime.elasticsearch.vector_search if runtime is not None else None,
+        )
 
     async def search_by_vector(
         self,
@@ -166,13 +168,11 @@ class _TimedElasticSearchRetrieval(AsyncElasticSearchRetrieval):
         query_vector: Sequence[float],
         options: RetrievalSearchOptions,
     ) -> list[DocumentChunk]:
-        search = build_vector_script_query(
-            normalize_vector(query_vector),
-            build_filter_clauses(options.file_names_filter, options.document_ids_include,
-                                 require_vector=True) + list(options.extra_filters),
-        )
+        if options.indices.startswith("wiki_faq_"):
+            return await super().search_by_query_vector(query_vector, options)
+        search = await self._vector_query(query_vector, options)
         return await self._ranked_hits(
-            options, search, vector_hits_to_chunks, "es_vector_ms",
+            options, search, partial(vector_hits_to_chunks, divisor=search.divisor), "es_vector_ms",
         )
 
     async def search_by_full_text(
@@ -191,11 +191,7 @@ class _TimedElasticSearchRetrieval(AsyncElasticSearchRetrieval):
         started_at = time.perf_counter()
         try:
             while True:
-                response = await self.client.search(
-                    index=options.indices, size=limit, query=search,
-                    allow_partial_search_results=False,
-                )
-                self._raise_on_failed_response(response, "recall chunks")
+                response = await self._search_page(options.indices, limit, search)
                 hits = response["hits"]["hits"]
                 dedup = {}
                 for hit in hits:
@@ -216,7 +212,14 @@ class _TimedElasticSearchRetrieval(AsyncElasticSearchRetrieval):
                     })
                     chunks = [chunk for chunk in chunks if current_hit(chunk, kb, records)]
                 result = await self.resolve_parent_chunks(chunks, options.indices)
-                if len(result) >= options.top_k or len(hits) < limit or limit >= 10_000:
+                if (
+                    len(result) >= options.top_k or len(hits) < limit or limit >= 10_000
+                    or (
+                        isinstance(search, VectorQuery) and options.score_threshold is not None
+                        and hits
+                        and float(hits[-1]["_score"]) / search.divisor <= options.score_threshold
+                    )
+                ):
                     return result[:options.top_k]
                 # 过渡期的重复投影、父子归并或刚变化的文档会减少有效结果。
                 limit = min(10_000, max(limit * 2, limit + 1))

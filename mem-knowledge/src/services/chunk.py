@@ -626,8 +626,7 @@ def build_chunk_store(
         embed_unit_contents=embed_unit_contents,
         image_resolver=image_resolver,
         embedding_dimension=embedding_dimension,
-        # Match worker indexes: multimodal vectors use script_score recall.
-        vector_indexed=not multimodal,
+        vector_indexed=None,
         multimodal=multimodal,
         mutation_context=(
             partial(

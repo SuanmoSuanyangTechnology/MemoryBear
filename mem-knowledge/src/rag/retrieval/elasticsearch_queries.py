@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from itertools import batched
 from typing import Any
 
 from ..models.chunk import DocumentChunk
 from ..vdb.field import Field
+from ..vdb.vector_policy import VectorMode
 
 
 def normalize_vector(vector: Any) -> list[float]:
@@ -138,7 +140,7 @@ def build_vector_knn_query(
     k: int,
     num_candidates: int,
 ) -> dict[str, Any]:
-    """Approximate HNSW kNN query for the multimodal unit index."""
+    """ES 顶层 kNN 查询，过滤条件参与选取候选。"""
 
     return {
         "knn": {
@@ -151,16 +153,30 @@ def build_vector_knn_query(
     }
 
 
+@dataclass(frozen=True)
+class VectorQuery:
+    vector: Sequence[float]
+    filters: Sequence[dict[str, Any]]
+    mode: VectorMode
+
+    def request(self, limit: int) -> dict[str, Any]:
+        if self.mode.knn:
+            return build_vector_knn_query(
+                self.vector, self.filters, k=limit, num_candidates=self.mode.candidate_count(limit)
+            )
+        return {"query": build_vector_script_query(self.vector, self.filters)}
+
+    @property
+    def divisor(self) -> float:
+        # cosine kNN 的 ES 分数已经是 (1 + cosine) / 2。
+        return 1.0 if self.mode.knn else 2.0
+
+
 def build_unit_vector_script_query(
     query_vector: Sequence[float],
     filters: Sequence[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Scripted cosine recall over unit vectors (2048-dim, non-indexed).
-
-    The unit index stores 2048-dim qwen3-vl vectors which this ES version cannot
-    index for HNSW, so vector recall uses the same script_score cosine as the
-    legacy fused path, scoped to units via ``filters``.
-    """
+    """使用脚本对指定图文单元精确打分。"""
 
     return build_vector_script_query(query_vector, filters)
 
@@ -209,11 +225,13 @@ def _hit_to_chunk(
 def vector_hits_to_chunks(
     result: Mapping[str, Any],
     score_threshold: float | None,
+    *,
+    divisor: float = 2.0,
 ) -> list[DocumentChunk]:
     raise_on_shard_failures(result, "vector search")
     chunks = []
     for hit in (result.get("hits") or {}).get("hits", []):
-        score = float(hit.get("_score") or 0) / 2
+        score = float(hit.get("_score") or 0) / divisor
         if score_threshold is None or score > score_threshold:
             chunks.append(_hit_to_chunk(hit, score))
     return chunks
@@ -271,6 +289,7 @@ def merge_parent_chunks(
 
 
 __all__ = [
+    "VectorQuery",
     "build_chunk_record_filter",
     "build_filter_clauses",
     "build_full_text_query",

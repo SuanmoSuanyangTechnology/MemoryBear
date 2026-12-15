@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import math
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
@@ -22,13 +24,14 @@ from ..models.retrieval_unit import (
 )
 from ..vdb.field import Field
 from ..vdb.pit_search import iter_async_search_after_hits
+from ..vdb.vector_policy import VectorMode, VectorSearchPolicy, dense_vector_mapping, es_version
 from .elasticsearch_queries import (
+    VectorQuery,
     build_chunk_record_filter,
     build_filter_clauses,
     build_full_text_query,
     build_parent_lookup_query,
     build_unit_filter_clauses,
-    build_unit_vector_script_query,
     build_vector_script_query,
     full_text_hits_to_chunks,
     merge_parent_chunks,
@@ -39,6 +42,7 @@ from .models import RetrievalSearchOptions
 from .unit_collapse import UnitCandidate
 
 ES_DEFAULT_MAX_RESULT_WINDOW = 10000
+logger = logging.getLogger(__name__)
 ES_FULL_SCAN_BATCH_SIZE = 1000
 EmbedFunction = Callable[[list[str]], Awaitable[list[list[float]]]]
 EmbedChunksFunction = Callable[
@@ -92,7 +96,7 @@ class AsyncChunkStore:
         embed_unit_contents: Callable[[list[Any]], Awaitable[Any]] | None = None,
         image_resolver: Any = None,
         embedding_dimension: int | None = None,
-        vector_indexed: bool = True,
+        vector_indexed: bool | None = None,
         multimodal: bool | None = None,
         mutation_context: (
             Callable[[], AbstractAsyncContextManager[ChunkWriteResult | None]] | None
@@ -531,13 +535,9 @@ class AsyncChunkStore:
             if sample is not None
             else (self.embedding_dimension or 768)
         )
-        vector_mapping: dict[str, Any] = {
-            "type": "dense_vector",
-            "dims": dimensions,
-            "index": self.vector_indexed,
-        }
-        if self.vector_indexed:
-            vector_mapping["similarity"] = "cosine"
+        vector_mapping = dense_vector_mapping(es_version(await self.client.info()), dimensions)
+        if self.vector_indexed is False:
+            vector_mapping = {"type": "dense_vector", "dims": dimensions, "index": False}
         await self.client.indices.create(
             index=self.index,
             mappings={
@@ -690,8 +690,12 @@ class AsyncChunkStore:
 class AsyncElasticSearchRetrieval:
     """Native asynchronous vector and full-text retrieval."""
 
-    def __init__(self, client: Any, *, track_parent_matches: bool = False):
+    def __init__(
+        self, client: Any, *, track_parent_matches: bool = False,
+        vector_policy: VectorSearchPolicy | None = None,
+    ):
         self.client = client
+        self._vector_policy = vector_policy
         self._track_parent_matches = track_parent_matches
         self._parent_matches: dict[tuple[str, str, str], set[str]] = {}
 
@@ -710,29 +714,52 @@ class AsyncElasticSearchRetrieval:
             options,
         )
 
+    async def _vector_query(
+        self, vector: Sequence[float], options: RetrievalSearchOptions, *, units: bool = False,
+    ) -> VectorQuery:
+        mode = VectorMode("configured_script")
+        if self._vector_policy is not None and options.indices.startswith("vector_index_"):
+            mode = await self._vector_policy.resolve(self.client, options.indices, len(vector))
+            if mode.knn and options.knn_num_candidates is not None:
+                mode = replace(mode, candidates=options.knn_num_candidates)
+        if units:
+            filters = build_unit_filter_clauses(
+                options.file_names_filter, options.document_ids_include
+            )
+        else:
+            filters = build_filter_clauses(
+                options.file_names_filter, options.document_ids_include, require_vector=True,
+            )
+        return VectorQuery(normalize_vector(vector), filters + list(options.extra_filters), mode)
+
+    async def _search_page(
+        self, index: str, limit: int, search: VectorQuery | dict[str, Any],
+    ) -> Mapping[str, Any]:
+        vector = isinstance(search, VectorQuery)
+        body = search.request(limit) if vector else {"query": search}
+        started = time.perf_counter()
+        try:
+            result = await self.client.search(
+                index=index, size=limit, allow_partial_search_results=False, **body
+            )
+            self._raise_on_failed_response(result, "vector search" if vector else "text search")
+            return result
+        finally:
+            if isinstance(search, VectorQuery):
+                logger.info(
+                    "向量召回 index=%s mode=%s reason=%s k=%d num_candidates=%s elapsed_ms=%.1f",
+                    index, "knn" if search.mode.knn else "script_score", search.mode.reason,
+                    limit, body.get("knn", {}).get("num_candidates"),
+                    (time.perf_counter() - started) * 1000,
+                )
+
     async def search_by_query_vector(
-        self,
-        query_vector: Sequence[float],
-        options: RetrievalSearchOptions,
+        self, query_vector: Sequence[float], options: RetrievalSearchOptions,
     ) -> list[DocumentChunk]:
-        vector = normalize_vector(query_vector)
-        response = await self.client.search(
-            index=options.indices,
-            from_=0,
-            size=options.top_k,
-            query=build_vector_script_query(
-                vector,
-                build_filter_clauses(
-                    options.file_names_filter,
-                    options.document_ids_include,
-                    require_vector=True,
-                ) + list(options.extra_filters),
-            ),
-            allow_partial_search_results=False,
-        )
-        self._raise_on_failed_response(response, "vector search")
+        search = await self._vector_query(query_vector, options)
+        response = await self._search_page(options.indices, options.top_k, search)
         return await self.resolve_parent_chunks(
-            vector_hits_to_chunks(response, options.score_threshold),
+            vector_hits_to_chunks(response, options.score_threshold, divisor=search.divisor),
             options.indices,
         )
 
@@ -798,10 +825,7 @@ class AsyncElasticSearchRetrieval:
         query_vector: Sequence[float],
         options: RetrievalSearchOptions,
     ) -> list[UnitCandidate]:
-        query = build_unit_vector_script_query(
-            normalize_vector(query_vector),
-            build_unit_filter_clauses(options.file_names_filter, options.document_ids_include),
-        )
+        query = await self._vector_query(query_vector, options, units=True)
         return await self._search_units(query, options, vector=True)
 
     async def search_units_full_text(
@@ -827,12 +851,9 @@ class AsyncElasticSearchRetrieval:
     async def _search_units(self, query, options, *, vector: bool) -> list[UnitCandidate]:
         limit = options.top_k
         while True:
-            response = await self.client.search(
-                index=options.indices, size=limit, query=query, allow_partial_search_results=False,
-            )
-            self._raise_on_failed_response(response, "unit recall")
+            response = await self._search_page(options.indices, limit, query)
             hits = response["hits"]
-            denominator = 2.0 if vector else float(hits.get("max_score") or 1)
+            denominator = query.divisor if vector else float(hits.get("max_score") or 1)
             distinct = {}
             for hit in hits["hits"]:
                 score = float(hit.get("_score") or 0) / denominator
