@@ -47,7 +47,7 @@ export const useWikiTree = (
         pagesize: 50,
       };
       const response = keyword
-        ? await getKnowledgeWikiPages(knowledgeBaseId, { ...params, keyword }).then((result) => ({
+        ? await getKnowledgeWikiPages(knowledgeBaseId, { ...params, keyword, sort_by: 'folder_path' }).then((result) => ({
           ...result,
           items: result.items.map((item): WikiTreeItem => ({
             id: item.page_id || item.id,

@@ -48,7 +48,7 @@ const RelatedWikiDrawer = forwardRef<RelatedWikiDrawerRef, RelatedWikiDrawerProp
   }
 
   const url = useMemo(() => getKnowledgeWikiPagesUrl(knowledgeBaseId), [knowledgeBaseId]);
-  const query = useMemo(() => ({ document_id: document?.id ?? '' }), [document?.id]);
+  const query = useMemo(() => ({ document_id: document?.id ?? '', sort_by: 'folder_path' }), [document?.id]);
 
   const key = (name: string, params?: Record<string, string | number>) =>
     t(`knowledgeBase.${name}`, params ?? {});

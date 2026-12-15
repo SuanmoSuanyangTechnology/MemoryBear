@@ -210,6 +210,16 @@ def deactivate_user(db: Session, user_id_to_deactivate: uuid.UUID, current_user:
                 code=BizCode.USER_NOT_FOUND,
                 context={"user_id": str(user_id_to_deactivate)}
             )
+
+        # 不能停用自己（产品口径；重置自己密码仍允许走 admin/change-password）
+        if db_user.id == current_user.id:
+            from app.i18n.service import t
+            business_logger.warning(f"用户尝试停用自己: {current_user.username} (ID: {current_user.id})")
+            raise BusinessException(
+                t("users.errors.cannot_deactivate_self"),
+                code=BizCode.FORBIDDEN,
+                context={"user_id": str(user_id_to_deactivate)}
+            )
         
         # 权限检查 using permission service
         from app.core.permissions import permission_service, Subject, Resource, Action
