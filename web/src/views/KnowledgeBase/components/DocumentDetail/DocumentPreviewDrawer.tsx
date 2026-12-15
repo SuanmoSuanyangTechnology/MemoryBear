@@ -53,6 +53,7 @@ export default function DocumentPreviewDrawer({ knowledgeId, documentId, onClose
   const [revision, setRevision] = useState(0)
   const [toggling, setToggling] = useState(false)
   const [downloading, setDownloading] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const reload = useCallback(() => setRevision((n) => n + 1), [])
   const onChunksChanged = useCallback(() => {
     reload()
@@ -104,6 +105,19 @@ export default function DocumentPreviewDrawer({ knowledgeId, documentId, onClose
     }
   }
 
+  async function exportQa() {
+    if (!doc?.file_id) return
+    setExporting(true)
+    try {
+      const extension = /^(xls|xlsx)$/.test(ext) ? 'xlsx' : 'csv'
+      await downloadFile(doc.file_id, doc.file_name.replace(/\.[^.]*$/, '') + '.' + extension, false)
+    } catch {
+      message.error(t('knowledgeBase.documentDrawer.exportFailed'))
+    } finally {
+      setExporting(false)
+    }
+  }
+
   async function download() {
     if (!doc?.file_id) return
     setDownloading(true)
@@ -121,6 +135,7 @@ export default function DocumentPreviewDrawer({ knowledgeId, documentId, onClose
     doc?.file_name.split('.').pop()?.toLowerCase() ||
     ''
   const phase = doc && processingPhase(doc)
+  const isQa = doc?.parser_id === 'qa' || doc?.processing_configuration?.parsing.document_kind === 'qa'
   const title = doc?.file_name || t('knowledgeBase.documentDetails')
   const key = (name: string) => t('knowledgeBase.documentDrawer.' + name)
   const rows = doc && [
@@ -145,7 +160,7 @@ export default function DocumentPreviewDrawer({ knowledgeId, documentId, onClose
         </span>
       ),
     },
-    { label: key('chunkCount'), value: doc.chunk_num },
+    { label: key(isQa ? 'qaTotal' : 'chunkCount'), value: doc.chunk_num },
     {
       label: t('knowledgeBase.created_at'),
       value: formatDateTime(doc.created_at, 'YYYY-MM-DD HH:mm:ss') || '—',
@@ -180,6 +195,15 @@ export default function DocumentPreviewDrawer({ knowledgeId, documentId, onClose
                 unCheckedChildren={key('disabled')}
                 onChange={toggle}
               />
+              {isQa && <Button
+                className={styles.download}
+                icon={<DownloadOutlined />}
+                loading={exporting}
+                disabled={!doc.file_id || phase !== 'ready'}
+                onClick={exportQa}
+              >
+                {key('exportQa')}
+              </Button>}
               <Button
                 className={styles.download}
                 icon={<DownloadOutlined />}

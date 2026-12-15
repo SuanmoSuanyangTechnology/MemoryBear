@@ -4,6 +4,12 @@ import { faq } from './faq';
 export const knowledgeBase = {
     knowledgeBase: {
       documentDrawer: {
+        qaContent: 'Q&A', qaTotal: 'Q&A pairs', qaSegment: 'Q&A {{index}}', qaCount: '{{count}} pairs',
+        questionLabel: 'Q', answerLabel: 'A', searchQa: 'Search questions or answers', emptyAnswer: 'No answer yet',
+        addQa: 'Add Q&A', editQaTitle: 'Edit Q&A', editQa: 'Edit Q&A {{index}}', deleteQa: 'Delete Q&A {{index}}',
+        exportQa: 'Export Q&A', appendQa: 'Import more', exportFailed: 'Q&A export failed. Try again.',
+        importSubmitted: 'Import submitted. Search will be available after processing.', importFailed: 'Check the file and document status before retrying.',
+        deleteAccepted: 'Deletion accepted. The document has been removed from the list.',
         chunkCount: 'Chunk count', ready: 'Ready', deleteParent: 'Delete parent chunk', parentSegment: 'Parent {{index}}',
         metaPartial: 'Field values were saved. Field removals are still pending. Save again to retry.',
         fileName: 'File name', fileType: 'File type', id: 'Document ID', folder: 'Folder', rootFolder: 'Root folder',

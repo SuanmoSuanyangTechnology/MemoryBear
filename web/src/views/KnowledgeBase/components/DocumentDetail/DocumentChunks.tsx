@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import { Alert, App, Button, Input, Modal, Spin } from 'antd'
-import { PlusOutlined, SearchOutlined } from '@ant-design/icons'
+import { PlusOutlined, SearchOutlined, UploadOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
 import {
   addManagedChunk,
+  appendDocumentQa,
   editManagedChunk,
   readManagedChunk,
   removeManagedChunk,
@@ -29,6 +30,8 @@ export default function DocumentChunks({ doc, onChanged }: {
   const { t } = useTranslation()
   const { modal, message } = App.useApp()
   const [input, setInput] = useState('')
+  const [uploading, setUploading] = useState(false)
+  const fileInput = useRef<HTMLInputElement>(null)
   const [editor, setEditor] = useState<ChunkEdit>()
   const [parent, setParent] = useState<ParentPreview>()
   const [parentRetries, retryParent] = useState(0)
@@ -55,6 +58,20 @@ export default function DocumentChunks({ doc, onChanged }: {
     onChanged()
   }
 
+  async function appendQa(file: File) {
+    if (uploading || !readable) return
+    setUploading(true)
+    try {
+      await appendDocumentQa(doc.kb_id, doc.id, file)
+      message.info(text('importSubmitted'))
+      refresh()
+    } catch {
+      message.error(text('importFailed'))
+    } finally {
+      setUploading(false)
+    }
+  }
+
   async function save(content: ChunkContent) {
     if (!editor) return
     const updated = editor.chunk
@@ -67,12 +84,18 @@ export default function DocumentChunks({ doc, onChanged }: {
     setParent((current) => current?.id === updated.chunk_id ? { id: current.id, chunk: updated } : current)
     setEditor(undefined)
     refresh()
-    message.success(t('common.saveSuccess'))
+    if (updated.index_status === 'done' || updated.index_status === 'not_required') {
+      message.success(t('common.saveSuccess'))
+    } else if (updated.index_status === 'failed') {
+      message.error(text('indexFailed'))
+    } else {
+      message.info(text('indexing'))
+    }
   }
 
   function remove(chunk: DocumentChunkView, index: number) {
     modal.confirm({
-      title: chunk.chunk_type === 'parent' ? text('deleteParent') : text('deleteChunk', { index }),
+      title: chunk.chunk_type === 'parent' ? text('deleteParent') : text(chunk.chunk_type === 'qa' ? 'deleteQa' : 'deleteChunk', { index }),
       content: text('confirmDelete'),
       okButtonProps: { danger: true },
       onOk: async () => {
@@ -86,25 +109,40 @@ export default function DocumentChunks({ doc, onChanged }: {
   const defaultQA = doc.parser_id === 'qa'
     || doc.processing_configuration?.parsing.document_kind === 'qa'
   return (
-    <section aria-label={text('chunks')}>
+    <section aria-label={text(defaultQA ? 'qaContent' : 'chunks')}>
       <div className={styles.sectionHead}>
-        <h3>{text('chunks')}</h3>
+        <h3>{text(defaultQA ? 'qaContent' : 'chunks')}</h3>
         {readable && !list.busy && !list.failed && (
           <span className={styles.count}>
-            {text(doc.parent_child_mode ? 'parentCount' : 'count', { count: list.total })}
+            {text(doc.parent_child_mode ? 'parentCount' : defaultQA ? 'qaCount' : 'count', { count: list.total })}
           </span>
         )}
         {readable && !doc.parent_child_mode && (
-          <Button type="link" size="small" icon={<PlusOutlined />} onClick={() => setEditor({})}>
-            {text('add')}
-          </Button>
+          <div className={styles.qaActions}>
+            {defaultQA && <>
+              <input type="file" hidden accept=".csv,.xlsx,.xls" ref={fileInput}
+                onChange={(event) => {
+                  const file = event.target.files?.[0]
+                  event.target.value = ''
+                  if (file) void appendQa(file)
+                }}
+              />
+              <Button type="link" size="small" icon={<UploadOutlined />} loading={uploading}
+                onClick={() => fileInput.current?.click()}>
+                {text('appendQa')}
+              </Button>
+            </>}
+            <Button type="link" size="small" disabled={uploading} icon={<PlusOutlined />} onClick={() => setEditor({})}>
+              {text('add')}
+            </Button>
+          </div>
         )}
       </div>
       {!readable ? <p className={styles.feedback}>{text('notReady')}</p> : <>
         <Input
           allowClear value={input} onChange={(e) => setInput(e.target.value)}
-          prefix={<SearchOutlined />} aria-label={text('search')}
-          placeholder={text('search')} className={styles.search}
+          prefix={<SearchOutlined />} aria-label={text(defaultQA ? 'searchQa' : 'search')}
+          placeholder={text(defaultQA ? 'searchQa' : 'search')} className={styles.search}
         />
         {list.failed && <Alert
           type="error" message={t('common.loadFailed')}
@@ -113,7 +151,7 @@ export default function DocumentChunks({ doc, onChanged }: {
         {list.cards.map(({ chunk, parent: group }, index) => (
           <ChunkCard
             key={chunk.chunk_id} chunk={chunk} index={index + 1}
-            parentId={group?.chunk_id ?? chunk.parent_id}
+            parentId={chunk.chunk_type === 'parent' ? chunk.chunk_id : group?.chunk_id ?? chunk.parent_id}
             onParent={(id) => setParent({ id })}
             onEdit={() => setEditor({ chunk })}
             onDelete={() => remove(chunk, index + 1)}

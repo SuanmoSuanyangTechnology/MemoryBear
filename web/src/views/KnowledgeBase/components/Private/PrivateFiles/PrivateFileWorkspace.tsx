@@ -109,6 +109,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   const hasWikiIndex = knowledgeBase.index_strategy === 'wiki' || knowledgeBase.index_strategy === 'rag_wiki';
 
   const refreshTable = useCallback(() => tableRef.current?.loadData(), []);
+  const refreshCurrentPage = useCallback(() => tableRef.current?.reloadCurrentPage(), []);
 
   useEffect(() => {
     refreshTable();
@@ -208,11 +209,14 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       title: t('knowledgeBase.reparseTitle'),
       content: t('knowledgeBase.reparseConfirmContent', { name: item.file_name }),
       onOk: () => {
-        rechunkDocumentV1(item.id)
-          .then(() => {
+        return rechunkDocumentV1(item.id).then(({ processing }) => {
+          if (processing.status === 'dispatch_failed' || processing.status === 'dispatch_unknown') {
+            messageApi.warning(processing.error.message);
+          } else {
             messageApi.success(t('common.operateSuccess'));
-            refreshTable();
-          })
+          }
+          refreshCurrentPage();
+        });
       },
     })
   };
@@ -224,8 +228,9 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       content: t('common.deleteWarningContent', { content: item.file_name }),
       onOk: async () => {
         await deleteDocument(item.id as string);
-        messageApi.success(t('common.deleteSuccess'));
-        refreshTable();
+        setPreviewDocumentId(current => current === item.id ? undefined : current);
+        messageApi.success(t('knowledgeBase.documentDrawer.deleteAccepted'));
+        refreshCurrentPage();
       },
     });
   };
@@ -450,7 +455,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
           knowledgeId={knowledgeBaseId}
           documentId={previewDocumentId}
           onClose={() => setPreviewDocumentId(undefined)}
-          onChanged={refreshTable}
+          onChanged={refreshCurrentPage}
         />
       )}
       <RelatedWikiDrawer

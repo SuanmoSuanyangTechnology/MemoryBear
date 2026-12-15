@@ -4,6 +4,12 @@ import { faq } from './faq';
 export const knowledgeBase = {
     knowledgeBase: {
       documentDrawer: {
+        qaContent: '问答内容', qaTotal: '问答对数', qaSegment: '问答 {{index}}', qaCount: '共 {{count}} 条问答',
+        questionLabel: '问', answerLabel: '答', searchQa: '搜索问题或答案', emptyAnswer: '暂无回答',
+        addQa: '新增问答', editQaTitle: '编辑问答', editQa: '编辑问答 {{index}}', deleteQa: '删除问答 {{index}}',
+        exportQa: '导出问答对', appendQa: '追加导入', exportFailed: '问答导出失败，请重试。',
+        importSubmitted: '问答已提交导入，处理完成后可检索。', importFailed: '问答导入未成功，请检查文件和文档状态。',
+        deleteAccepted: '已受理删除，文档已移出列表。',
         chunkCount: '分块数', ready: '已就绪', deleteParent: '删除父块', parentSegment: '父块 {{index}}',
         metaPartial: '字段值已保存，待移除的字段尚未删除。可再次保存。',
         fileName: '文件名', fileType: '文件类型', id: '文档 ID', folder: '所在目录', rootFolder: '根目录',

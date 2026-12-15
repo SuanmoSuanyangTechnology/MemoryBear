@@ -258,6 +258,49 @@
   border-radius: 10px;
   background: #fff;
 }
+.qaPair {
+  display: grid;
+  gap: 10px;
+  margin: 10px 0;
+}
+.qaRow {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 10px;
+  color: #272e3b;
+  line-height: 1.65;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.qaRow strong {
+  color: #17191c;
+  font-weight: 600;
+}
+.questionLabel,
+.answerLabel {
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  height: 24px;
+  font-size: 12px;
+  line-height: 1;
+  font-weight: 600;
+}
+.questionLabel {
+  color: #2563eb;
+  background: #eef5ff;
+}
+.answerLabel {
+  color: #18843c;
+  background: #eaf8ed;
+}
+.qaActions {
+  display: flex;
+  margin-inline-start: auto;
+  align-items: center;
+  gap: 4px;
+}
 .cardHead,
 .cardFoot {
   justify-content: space-between;

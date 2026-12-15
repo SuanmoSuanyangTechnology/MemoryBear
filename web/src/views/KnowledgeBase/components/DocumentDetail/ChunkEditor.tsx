@@ -22,7 +22,7 @@ export default function ChunkEditor({ edit, defaultQA, allowQA, onClose, onSave 
   const text = (key: string) => t('knowledgeBase.documentDrawer.' + key)
   const [qa, setQA] = useState(edit.chunk ? edit.chunk.chunk_type === 'qa' : defaultQA)
   const [content, setContent] = useState(edit.chunk?.content ?? '')
-  const [question, setQuestion] = useState(edit.chunk?.question ?? '')
+  const [question, setQuestion] = useState(edit.chunk?.question ?? (edit.chunk?.chunk_type === 'qa' ? edit.chunk.content : ''))
   const [answer, setAnswer] = useState(edit.chunk?.answer ?? '')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -44,7 +44,7 @@ export default function ChunkEditor({ edit, defaultQA, allowQA, onClose, onSave 
   return (
     <Modal
       open
-      title={text(edit.chunk ? 'editChunk' : edit.parentId ? 'addChild' : 'addChunk')}
+      title={text(qa ? (edit.chunk ? 'editQaTitle' : 'addQa') : edit.chunk ? 'editChunk' : edit.parentId ? 'addChild' : 'addChunk')}
       onCancel={saving ? undefined : onClose}
       closable={!saving}
       maskClosable={!saving}

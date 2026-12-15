@@ -66,6 +66,7 @@ interface TableComponentProps<T = Record<string, unknown>, Q = Record<string, un
 export interface TableRef {
   /** Reload data from first page */
   loadData: () => void;
+  reloadCurrentPage: () => void;
   /** Fetch data with specific pagination */
   getList: (pageData: TablePaginationConfig) => void;
 }
@@ -232,6 +233,7 @@ const RbTable = forwardRef(<T = Record<string, unknown>, Q = Record<string, unkn
   /** Expose loadData and getList methods to parent component via ref */
   useImperativeHandle(ref, () => ({
     loadData,
+    reloadCurrentPage: () => getList(currentPagination),
     getList,
     total: total,
   }));
