@@ -278,15 +278,20 @@ def run_wiki_page_delivery(self, kb_id, page_id, delivery_id, attempt_id):
             )
         except PageClaimUnavailable as exc:
             # Celery 默认会确认普通执行异常。领取前失败时保留 attempt_id 重试原消息。
+            limit = (
+                3 if runtime.settings.wiki_recovery_enabled(kb_id)
+                else runtime.settings.kb_wiki_defer_attempts
+            )
+            if self.request.retries >= limit:
+                # 仅终结这条消息。未确认的数据库轮次仍由巡检按原身份复核。
+                run.finish(BusinessOutcome.FAILURE, error_code="WIKI_STATE_UNAVAILABLE")
+                raise RuntimeError("WIKI_STATE_UNAVAILABLE") from exc
             run.finish(BusinessOutcome.RETRY, error_code="WIKI_STATE_UNAVAILABLE")
             raise self.retry(
                 exc=RuntimeError("WIKI_STATE_UNAVAILABLE"),
                 headers={**headers, "wiki_claim_lease": exc.receipt},
                 countdown=max(exc.retry_after, min(2 ** min(self.request.retries, 4), 15)),
-                max_retries=(
-                    3 if runtime.settings.wiki_recovery_enabled(kb_id)
-                    else runtime.settings.kb_wiki_defer_attempts
-                ),
+                max_retries=limit,
             ) from exc
         except WikiSuperseded:
             run.finish(BusinessOutcome.SKIPPED)
