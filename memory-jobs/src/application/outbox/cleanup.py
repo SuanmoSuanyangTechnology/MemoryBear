@@ -74,26 +74,30 @@ class CleanupOutboxUseCase:
         failed = 0
         started = self._clock()
         calls = 0
+        #: Duration of the slowest round-trip so far. A round-trip cannot be
+        #: interrupted once started, so the budget must reserve room for one
+        #: more of that size instead of only checking the elapsed time.
+        slowest = 0.0
         # Bounded task duration: each call commits its own short transaction.
         for _ in range(self._max_iterations):
-            # A large configured cap must not push the run past the task's time
-            # limit: stop on the budget and let the next run continue from the
-            # oldest rows, which is where the ORDER BY starts.
             if (
                 self._time_budget_seconds is not None
-                and self._clock() - started >= self._time_budget_seconds
+                and self._clock() - started + slowest >= self._time_budget_seconds
             ):
                 logger.warning(
                     "outbox cleanup stopped on its time budget processed=%s "
-                    "failed=%s calls=%s time_budget_seconds=%s",
+                    "failed=%s calls=%s time_budget_seconds=%s slowest_round_trip=%s",
                     processed,
                     failed,
                     calls,
                     self._time_budget_seconds,
+                    round(slowest, 3),
                     extra={"event": "outbox_cleanup_budget_exhausted"},
                 )
                 break
+            round_trip_started = self._clock()
             counts = self._store.cleanup(self._batch_size)
+            slowest = max(slowest, self._clock() - round_trip_started)
             calls += 1
             processed_batch = int(counts.get("processed", 0))
             failed_batch = int(counts.get("failed", 0))
