@@ -173,7 +173,7 @@ def manual_rerun(session, kb_id, page_id):
 
 def renew(session, message):
     row = WikiReduceDelivery
-    now = claims.db_now(session)
+    now = claims.renewal_time()
     owned = (
         select(row.page_id).where(
             row.kb_id == as_uuid(message["kb_id"]), row.page_id == as_uuid(message["page_id"]),

@@ -1,5 +1,8 @@
 """Map hands off page messages; Reduce publishes independently under a page lease."""
 
+import logging
+import time
+
 from ...rag.wiki.config import (
     MAP_TASK,
     REDUCE_TASK,
@@ -18,6 +21,8 @@ from ...repositories.wiki.common import lock_document, lock_knowledge
 from ...tasks.dispatch import TaskDispatcher
 from .lease import page_lease, taxonomy_lease
 from .runtime import make_model, transaction
+
+logger = logging.getLogger(__name__)
 
 
 def dispatcher(runtime):
@@ -48,15 +53,21 @@ def publish_map(runtime, delivery, *, terminal_on_failure=False):
     transaction(runtime, state.confirm_publish, delivery)
 
 
-def publish_pages(runtime, kb_id, page_ids):
+def publish_pages(runtime, kb_id, page_ids, *, deadline=None):
     from ...repositories.wiki import deliveries
 
     sent = []
-    for page_id in page_ids:
-        try:
+    target = {}
+    try:
+        for page_id in page_ids:
+            target = page_id if isinstance(page_id, dict) else {"page_id": str(page_id)}
             if isinstance(page_id, dict):
                 from .delivery import send_page
 
+                if deadline is not None and time.monotonic() >= deadline:
+                    # 素材和未发送的投递已同事务保存，巡检会补齐剩余通知。
+                    logger.warning("Wiki 页面留待补发 kb_id=%s sent=%s", kb_id, len(sent))
+                    break
                 send_page(runtime, page_id, confirm=False)
                 sent.append(page_id)
                 continue
@@ -65,13 +76,17 @@ def publish_pages(runtime, kb_id, page_ids):
                 kwargs={"kb_id": str(kb_id), "page_id": str(page_id)},
                 queue=WIKI_QUEUE,
             )
-        except Exception as exc:
-            target = page_id if isinstance(page_id, dict) else {"page_id": str(page_id)}
-            raise WikiError("WIKI_REDUCE_DISPATCH_FAILED", diagnostics={
-                "stage": "reduce_dispatch", "kb_id": str(kb_id), **target,
-            }) from exc
-    if sent:
-        transaction(runtime, deliveries.confirm_sent, sent)
+    except Exception as exc:
+        raise WikiError("WIKI_REDUCE_DISPATCH_FAILED", diagnostics={
+            "stage": "reduce_dispatch", "kb_id": str(kb_id), **target,
+        }) from exc
+    finally:
+        if sent:
+            # 后续发布失败时，同样确认已成功发送的部分。确认失败只会提前复查。
+            try:
+                transaction(runtime, deliveries.confirm_sent, sent)
+            except Exception:
+                logger.exception("Wiki 页面发送确认未保存 kb_id=%s sent=%d", kb_id, len(sent))
 
 
 def _pending(session, delivery):

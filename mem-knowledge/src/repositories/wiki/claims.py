@@ -19,6 +19,11 @@ def _clock():
     return func.timezone("UTC", func.clock_timestamp())
 
 
+def renewal_time():
+    # 同一条 UPDATE 的所有行及子查询使用同一时刻，不额外往返 PG。
+    return func.timezone("UTC", func.statement_timestamp())
+
+
 def db_now(session):
     return session.scalar(select(_clock()))
 
@@ -125,7 +130,7 @@ def next_retry(session, kb_id):
 
 def renew(session, docs):
     state = WikiDocumentState
-    now = db_now(session)
+    now = renewal_time()
     # 不能恢复已过期、已取消或已经归属下一批的执行权。
     ids = [
         (as_uuid(d["document_id"]), d["task_id"], d["requested_version"], d["operation"])
@@ -138,7 +143,7 @@ def renew(session, docs):
             state.batch_id == as_uuid(docs[0]["batch_id"]),
             state.stage.in_(ACTIVE_STAGES),
             state.status.in_(("pending", "running", "retry_wait")),
-            state.lease_until > _clock(),
+            state.lease_until > now,
             tuple_(state.document_id, state.task_id, state.requested_version, state.operation).in_(
                 ids
             ),

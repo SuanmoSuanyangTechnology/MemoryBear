@@ -241,7 +241,7 @@ def open_wiki_map_batch(self, kb_id):
                       heartbeat_seconds=runtime.settings.kb_task_heartbeat_seconds) as run:
         consume_wakeup(runtime, kb_id, self.request.id)
         received = getattr(self.request, "wiki_received_ms", None)
-        if received is not None:
+        if type(received) is int and 0 < received <= int(time.time() * 1000):
             waited = time.time() - received / 1000
             margin = runtime.settings.kb_wiki_map_ack_seconds - self.time_limit
             if waited >= margin - min(30, margin / 2):

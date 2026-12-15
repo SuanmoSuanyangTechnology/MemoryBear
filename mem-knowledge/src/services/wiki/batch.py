@@ -224,9 +224,9 @@ def _commit_doc(session, doc, work):
     row = claims.owned_round(session, doc)
     pending = execution.finish_map(session, doc, work)
     messages = deliveries.register(session, doc["kb_id"], pending)
-    if row.status != "failed":
-        row.error_stage = row.error_code = None
     claims.ensure_live(row, claims.db_now(session))
+    if "pending" not in work and row.status != "failed":
+        row.error_stage = row.error_code = None
     claims.release(row)
     reruns = pending if work.get("snapshot", {}).get("explicit_page_rerun") else []
     return messages, reruns
@@ -255,6 +255,8 @@ def run_batch(runtime, kb_id):
     elif not settings.wiki_recovery_enabled(kb_id):
         delay = transaction(runtime, claims.next_retry, kb_id)
         if delay is not None:
+            # 仅用于巡检关闭时的兼容重试。不能与立即唤醒合并，否则那次
+            # 消费可能早于本次退避到期，届时将无人再触发领取。
             execution.dispatcher(runtime).send_sync(
                 BATCH_TASK, kwargs={"kb_id": str(kb_id)}, queue=MAP_QUEUE,
                 countdown=int(delay) + 1,
@@ -278,7 +280,8 @@ def _process_batch(runtime, kb_id, docs, ensure_batch):
     slots = BoundedSemaphore(parallelism)
     # 给已有结果的落库和发布留出时间，不在软超时前启动新的模型请求。
     soft = settings.wiki_map_soft_limit
-    deadline = time.monotonic() + soft - min(30, soft / 10)
+    settle_by = time.monotonic() + soft
+    deadline = settle_by - min(30, soft / 10)
 
     def check_deadline():
         if time.monotonic() >= deadline:
@@ -307,25 +310,18 @@ def _process_batch(runtime, kb_id, docs, ensure_batch):
                 _record(runtime, doc, exc)
         reads = [(doc, snapshot) for doc, _, snapshot in to_extract]
         sources = runtime.run_async(lambda: _read_batch(runtime, reads)) if reads else {}
-        jobs = [
-            (
-                doc,
-                ensure,
-                pool.submit(
-                    copy_context().run,
-                    _prepare,
-                    runtime,
-                    doc,
-                    snapshot,
-                    sources.pop(doc["document_id"]),
-                    ensure,
-                    ensure_batch,
-                    slots,
-                    check_deadline,
-                ),
-            )
-            for doc, ensure, snapshot in to_extract
-        ]
+        jobs = []
+        for doc, ensure, snapshot in to_extract:
+            try:
+                check_deadline()
+                future = pool.submit(
+                    copy_context().run, _prepare, runtime, doc, snapshot,
+                    sources.pop(doc["document_id"]), ensure, ensure_batch, slots, check_deadline,
+                )
+                jobs.append((doc, ensure, future))
+            except Exception as exc:
+                failed += 1
+                _record(runtime, doc, exc)
         for doc, ensure, future in jobs:
             try:
                 ready.append((doc, ensure, future.result()))
@@ -370,6 +366,8 @@ def _process_batch(runtime, kb_id, docs, ensure_batch):
                     if isinstance(current, Exception):
                         raise current
                     work["materials"] = execution.prepare_materials(work, current)
+                if time.monotonic() >= settle_by:
+                    raise WikiError("WIKI_MAP_TIME_EXHAUSTED")
                 ensure_batch()
                 ensure()
                 new_messages, reruns = transaction(runtime, _commit_doc, doc, work)
@@ -386,7 +384,10 @@ def _process_batch(runtime, kb_id, docs, ensure_batch):
         except WikiDeferred as exc:
             if exc.code != "WIKI_PAGE_BUSY":
                 raise
-    execution.publish_pages(runtime, kb_id, messages)
+    execution.publish_pages(
+        runtime, kb_id, messages,
+        deadline=settle_by if settings.wiki_recovery_enabled(kb_id) else None,
+    )
     logger.info("Wiki Map 已交接 kb_id=%s batch_id=%s documents=%d failed=%d page_messages=%d",
                 kb_id, docs[0]["batch_id"], len(docs), failed, len(messages))
     return {"documents": len(docs), "failed": failed, "page_messages": len(messages)}

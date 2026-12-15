@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import and_, case, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 
 from ...models.owned import Document, Knowledge, WikiDocumentState
 from ...parser_configuration import to_runtime
@@ -83,10 +83,10 @@ def confirm_batch_trigger(session, kb_id, admission_id):
         WikiDocumentState.admission_id == admission_id,
         WikiDocumentState.stage == "map_pending",
         WikiDocumentState.status == "pending",
-    ).values(publish_confirmed=True, error_code=case(
-        (WikiDocumentState.error_code == "WIKI_DISPATCH_FAILED", None),
-        else_=WikiDocumentState.error_code,
-    )))
+    ).values(
+        publish_confirmed=True,
+        error_code=func.nullif(WikiDocumentState.error_code, "WIKI_DISPATCH_FAILED"),
+    ))
 
 
 def record_backfill_publish_failure(session, kb_id, admission_id, batch_size):

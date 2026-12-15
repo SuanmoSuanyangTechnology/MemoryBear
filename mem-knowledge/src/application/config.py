@@ -43,12 +43,6 @@ class KnowledgeSettings(BaseSettings):
     kb_wiki_batch_max_workers_per_kb: int = Field(
         default=2, ge=1, le=32, validation_alias="KB_WIKI_BATCH_MAX_WORKERS_PER_KB",
     )
-    kb_wiki_batch_delay_seconds: int = Field(
-        default=30, ge=0, le=60, validation_alias="KB_WIKI_BATCH_DELAY_SECONDS",
-    )
-    kb_wiki_batch_followup_seconds: int = Field(
-        default=5, ge=0, le=60, validation_alias="KB_WIKI_BATCH_FOLLOWUP_SECONDS",
-    )
     kb_wiki_recovery_enabled: bool = Field(
         default=True, validation_alias="KB_WIKI_RECOVERY_ENABLED"
     )
