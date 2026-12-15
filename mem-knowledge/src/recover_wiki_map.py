@@ -92,10 +92,12 @@ def _source_proof(runtime, kb_id, document_id, context):
     except (WikiError, OSError, ApiError, TransportError, ElasticsearchResponseError) as exc:
         code = exc.code if isinstance(exc, WikiError) else type(exc).__name__
         return {"result": "source_unavailable", "error_code": code}
+    signatures = {key: chunk_signature(chunk) for key, chunk in catalog.items()}
     return {
         "version": context["version"],
         "input_hash": context["input_hash"],
-        "catalog": {key: chunk_signature(chunk) for key, chunk in catalog.items()},
+        "catalog": signatures,
+        "occurrences": Counter(signatures.values()),
     }
 
 

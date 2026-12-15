@@ -132,9 +132,10 @@ def chunk_signature(chunk):
     return fingerprint([chunk["chunk_id"], chunk["text"], chunk.get("heading", "")])
 
 
-def _valid_references(source, catalog, *, is_summary):
+def _valid_references(source, proof, *, is_summary):
     """共享页的每份已发布素材都须能被详情解析，并匹配当前索引中的证据。"""
     try:
+        catalog = proof["catalog"]
         refs = source.chunk_refs
         if not isinstance(refs, list) or not refs:
             return False
@@ -150,7 +151,11 @@ def _valid_references(source, catalog, *, is_summary):
             ):
                 return False
             handles.add(handle)
-            if catalog.get(handle) != chunk_signature(chunk):
+            signature = chunk_signature(chunk)
+            # 保留的旧主题素材可以沿用原句柄。只接受当前原文中唯一的同 ID、正文和标题。
+            if catalog.get(handle) != signature and (
+                is_summary or proof["occurrences"][signature] != 1
+            ):
                 return False
         # 主题页只使用原文的子集，文档摘要必须覆盖全部有效分段。
         if is_summary and handles != catalog.keys():
@@ -188,10 +193,10 @@ def _verified_pages(session, scope, state, proofs):
         if t.operation == "upsert" and t.status == "succeeded"
     }
     if not expected:
-        return 0, 0
+        return 0, 0, False
     source = aliased(WikiPageSource)
     rows = session.execute(
-        select(source, WikiPage.page_type, WikiDocumentState.input_hash)
+        select(source, WikiPage.page_type, WikiPage.canonical_key, WikiDocumentState.input_hash)
         .select_from(WikiPage)
         .join(source, source.page_id == WikiPage.id)
         .join(WikiDocumentState, WikiDocumentState.document_id == source.document_id)
@@ -206,21 +211,25 @@ def _verified_pages(session, scope, state, proofs):
         .execution_options(yield_per=32)
     )
     included, invalid = set(), set()
-    for row, kind, input_hash in rows:
+    summary_id = None
+    for row, kind, canonical_key, input_hash in rows:
         if (
             row.document_id == state.document_id
             and row.document_wiki_version == state.requested_version
         ):
             included.add(row.page_id)
+            if kind == "summary" and canonical_key == f"summary:{state.document_id}":
+                summary_id = row.page_id
         proof = proofs.get(row.document_id)
         if (
             not proof
             or proof.get("input_hash") != input_hash
             or proof.get("version") != row.document_wiki_version
-            or not _valid_references(row, proof["catalog"], is_summary=kind == "summary")
+            or not _valid_references(row, proof, is_summary=kind == "summary")
         ):
             invalid.add(row.page_id)
-    return len(expected), len(included - invalid)
+    verified = included - invalid
+    return len(expected), len(verified), summary_id in verified
 
 
 def _completed(doc, state, item):
@@ -272,11 +281,22 @@ def verify_pages(session, manifest, item, context, proofs):
     proof = proofs[item.document_id]
     if "result" in proof:
         return proof
-    expected, verified = _verified_pages(session, manifest.scope, state, proofs)
+    expected, verified, summary_ok = _verified_pages(session, manifest.scope, state, proofs)
     return {
         "expected_pages": expected,
         "verified_pages": verified,
-        "result": "verified" if expected and expected == verified else "check_output",
+        "summary_verified": summary_ok,
+        "result": "verified" if summary_ok and expected == verified else "check_output",
+    }
+
+
+def _input_context(config, title, version, digest):
+    return {
+        "title": title,
+        "version": version,
+        "input_hash": digest,
+        "language": config.language,
+        "extract_prompt": config.extract_prompt,
     }
 
 
@@ -309,16 +329,7 @@ def _shared_inputs(session, scope, contexts, config):
             *(getattr(state, field) == value for field, value in scope.items()),
         )
     ):
-        contexts.setdefault(
-            key,
-            {
-                "title": title,
-                "version": version,
-                "input_hash": digest,
-                "language": config.language,
-                "extract_prompt": config.extract_prompt,
-            },
-        )
+        contexts.setdefault(key, _input_context(config, title, version, digest))
 
 
 def inspect_manifest(session, manifest, items, settings, *, verify=False):
@@ -352,13 +363,9 @@ def inspect_manifest(session, manifest, items, settings, *, verify=False):
             entry["result"] = "round_changed"
         elif _completed(doc, state, item):
             entry["result"] = "check_output"
-            contexts[item.document_id] = {
-                "version": state.requested_version,
-                "title": doc.file_name,
-                "input_hash": state.input_hash,
-                "language": config.language,
-                "extract_prompt": config.extract_prompt,
-            }
+            contexts[item.document_id] = _input_context(
+                config, doc.file_name, state.requested_version, state.input_hash
+            )
         else:
             entry["result"] = "unverified"
     if contexts:
