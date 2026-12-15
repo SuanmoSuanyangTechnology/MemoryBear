@@ -180,6 +180,62 @@ class PostgresMemoryConfigReader:
         if not row.is_active:
             raise MemoryConfigRejected(f"embedding model {model_uuid} is inactive")
 
+    def embedding_target(self, config_id: str) -> tuple[str, str] | None:
+        """Resolve the tenant and embedding model from one session.
+
+        Both values feed the embedding factory, so they must come from the same
+        snapshot: reading them through separate sessions (``tenant_id`` +
+        ``workspace_models``) can pair a tenant with a model that was never
+        active for it. Read failures are not caught here — the RAG unit classifies
+        them as transient and retries, whereas collapsing them into "not found"
+        would acknowledge a queued write that was never indexed.
+
+        Returns ``None`` only when the config/workspace row is missing, and
+        raises ``MemoryConfigRejected`` when the row exists but the embedding
+        slot is unset, unknown or inactive.
+        """
+
+        parsed = uuid.UUID(str(config_id))
+        with self._session_factory() as session:
+            row = _workspace_model_row(session, parsed)
+            if row is None:
+                return None
+            slots = _WorkspaceModels(row)
+            tenant = session.execute(
+                sa.select(Workspace.tenant_id)
+                .join(MemoryConfigRow, MemoryConfigRow.workspace_id == Workspace.id)
+                .where(MemoryConfigRow.config_id == parsed)
+                .limit(1)
+            ).scalar_one_or_none()
+            if tenant is None:
+                raise MemoryConfigRejected(
+                    f"workspace tenant not found for config {parsed}"
+                )
+            try:
+                embedding_uuid = uuid.UUID(str(slots.embedding))
+            except (TypeError, ValueError) as exc:
+                raise MemoryConfigRejected(
+                    f"embedding model not configured for config {parsed}"
+                ) from exc
+            model = session.execute(
+                sa.select(ModelConfig.id, ModelConfig.is_active)
+                .where(
+                    ModelConfig.id == embedding_uuid,
+                    sa.or_(
+                        ModelConfig.tenant_id == tenant,
+                        ModelConfig.is_public.is_(True),
+                    ),
+                )
+                .limit(1)
+            ).first()
+            if model is None:
+                raise MemoryConfigRejected(
+                    f"embedding model {embedding_uuid} is not available for this workspace"
+                )
+            if not model.is_active:
+                raise MemoryConfigRejected(f"embedding model {embedding_uuid} is inactive")
+            return str(tenant), str(embedding_uuid)
+
     def settings(self, config_id: str) -> MemoryConfigSettings:
         try:
             parsed = uuid.UUID(str(config_id))

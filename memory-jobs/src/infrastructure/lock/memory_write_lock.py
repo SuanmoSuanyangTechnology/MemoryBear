@@ -16,6 +16,7 @@ import logging
 from collections.abc import Callable
 
 from redis import Redis
+from redis.exceptions import RedisError
 from task_bridge.redis_fair_lock import RedisFairLock
 
 from src.application.ports.shared.lock import WriteLock
@@ -36,6 +37,10 @@ class _UnlockedWriteLock(WriteLock):
     def release(self) -> None:
         return None
 
+    def is_valid(self) -> bool:
+        # Nothing was taken, so nothing can be lost mid-flight.
+        return True
+
 
 class _DegradingWriteLock(WriteLock):
     """Wrap the fair lock; a Redis transport failure degrades to unlocked."""
@@ -47,7 +52,11 @@ class _DegradingWriteLock(WriteLock):
     def acquire(self) -> bool:
         try:
             return bool(self._inner.acquire())
-        except Exception as exc:  # noqa: BLE001 - availability degrades the lock
+        except RedisError as exc:
+            # Only availability failures degrade: delete/merge cannot take the
+            # lock while Redis is down either, so the window they would have
+            # excluded does not exist. Any other exception is a programming or
+            # client error and must not silently bypass the lock.
             self._degraded = True
             logger.warning(
                 "memory_write lock unavailable; writing without it: key=%s error=%s",
@@ -67,6 +76,11 @@ class _DegradingWriteLock(WriteLock):
                 self._inner.key,
                 exc,
             )
+
+    def is_valid(self) -> bool:
+        # Degraded means no lease was ever taken; otherwise report the lease
+        # state so the caller can abort before writing without exclusion.
+        return self._degraded or self._inner.is_valid()
 
 
 class MemoryWriteLockFactory:

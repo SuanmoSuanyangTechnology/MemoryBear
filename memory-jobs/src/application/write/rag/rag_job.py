@@ -137,6 +137,11 @@ class WriteRagMemoryPayloadUseCase:
         try:
             embedder = self._embedder_factory(embedding_model_id, tenant_id)
             vector = embedder.embed_query(self._truncate(content))
+            # Embedding takes long enough for auto-renewal to lose the lease.
+            # The upsert must not land outside the exclusion that delete/merge
+            # rely on, so re-check the lease before committing the write.
+            if locked.lock is not None and not locked.lock.is_valid():
+                raise RagWriteBusy(f"memory_write lock lost: {locked.owner_id}")
             document = self._write.execute(
                 {
                     "id": document_id,
@@ -157,32 +162,25 @@ class WriteRagMemoryPayloadUseCase:
     def _embedding_slots(self, config_id: str) -> tuple[uuid.UUID, uuid.UUID]:
         """Resolve the config's current tenant and embedding model.
 
-        The API's ``load_memory_config`` reads these at execution time and
-        rejects a missing/inactive model deterministically. The reader is
-        optional only for payload-only tests; a production wiring always
-        supplies it.
+        The reader returns both from one snapshot, so the pair is always a
+        configuration that actually existed together. A missing config is
+        deterministic and rejects the unit; reader failures propagate unchanged
+        so the retry policy can retry a transient database error instead of the
+        worker acknowledging a memory it never indexed.
         """
 
         reader = self._config_reader
         if reader is None:
             raise RagWriteRejected("memory config reader is not wired")
 
-        tenant_value = reader.tenant_id(config_id)
-        if not tenant_value:
-            raise RagWriteRejected(f"tenant not found for config {config_id}")
-        slots = reader.workspace_models(config_id)
-        embedding_value = getattr(slots, "embedding", None)
-        if not embedding_value:
-            raise RagWriteRejected(f"embedding model not configured for config {config_id}")
-
+        target = reader.embedding_target(config_id)
+        if target is None:
+            raise RagWriteRejected(f"memory config not found: {config_id}")
+        tenant_value, embedding_value = target
         try:
-            tenant_id = uuid.UUID(str(tenant_value))
-            embedding_model_id = uuid.UUID(str(embedding_value))
+            return uuid.UUID(str(tenant_value)), uuid.UUID(str(embedding_value))
         except (TypeError, ValueError) as exc:
             raise RagWriteRejected("tenant/embedding model id is not a uuid") from exc
-
-        reader.validate_embedding_model(config_id, str(embedding_model_id))
-        return tenant_id, embedding_model_id
 
     def _acquire(self, end_user_id: uuid.UUID) -> _LockedOwner | None:
         """Resolve -> lock -> re-resolve, exactly like the API's lock protocol.
