@@ -4,7 +4,8 @@ from datetime import timedelta
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, NaiveDatetime, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import and_, column, func, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import aliased
 
 from ...models.owned import Document, Knowledge, WikiDocumentState, WikiPage, WikiPageSource
@@ -84,6 +85,8 @@ def _config(knowledge):
 
 
 def _reason(item, document, state, config_hash, cutoff):
+    # 此入口仅用于已确认卡在 running/map_pending、尚无计划的历史轮次。
+    # 新批次的领后未开工和计划后退出由在线巡检恢复。
     if document is None or state is None:
         return "missing"
     if state.requested_version != item.requested_version or state.task_id != str(item.task_id):
@@ -116,6 +119,16 @@ def _cutoff(session, settings):
     return claims.db_now(session) - timedelta(seconds=seconds + claims.LEASE_SECONDS)
 
 
+def _valid_references(source):
+    # 空数组的 bool_and 为 NULL。只统计每一条引用都有句柄、原块 ID 和文本的素材。
+    refs = func.jsonb_array_elements(source.chunk_refs).table_valued(column("value", JSONB))
+    fields = (
+        func.length(func.trim(func.coalesce(refs.c.value[key].astext, ""))) > 0
+        for key in ("ref", "chunk_id", "text")
+    )
+    return select(func.bool_and(and_(*fields))).select_from(refs).scalar_subquery().is_(True)
+
+
 def _verified_pages(session, scope, state):
     expected = {
         t.page_id
@@ -138,7 +151,7 @@ def _verified_pages(session, scope, state):
             source.document_id == state.document_id,
             source.document_wiki_version == state.requested_version,
             published_source(source),
-            func.jsonb_array_length(source.chunk_refs) > 0,
+            _valid_references(source),
         )
     )
     return len(expected), verified
@@ -202,15 +215,23 @@ def inspect_manifest(session, manifest, items, settings, *, verify=False):
 
 def claim_legacy(session, manifest, items, settings):
     """调用者须已独占这些文档的 Redis 租约。任一身份变化都回滚整个选择。"""
+    if not items or len(items) > settings.kb_wiki_batch_size:
+        raise WikiError("WIKI_REPAIR_SELECTION_CHANGED", retryable=False)
     knowledge = _knowledge(session, manifest, lock=True)
     config_hash = _config(knowledge)
     documents, states = lock_documents(session, manifest.kb_id, [i.document_id for i in items])
     cutoff = _cutoff(session, settings)
+    chunks = sum(max(0, d.chunk_num or 0) for d in documents.values())
+    if len(items) > 1 and chunks > settings.kb_wiki_batch_max_chunks:
+        raise WikiError("WIKI_REPAIR_SELECTION_CHANGED", retryable=False)
     for item in items:
-        state = states[item.document_id]
-        if _reason(
-            item, documents[item.document_id], state, config_hash, cutoff
-        ) != "eligible" or any(getattr(state, k) != v for k, v in manifest.scope.items()):
+        state = states.get(item.document_id)
+        if (
+            state is None
+            or _reason(item, documents.get(item.document_id), state, config_hash, cutoff)
+            != "eligible"
+            or any(getattr(state, k) != v for k, v in manifest.scope.items())
+        ):
             raise WikiError("WIKI_REPAIR_SELECTION_CHANGED", retryable=False)
     docs = claims.assign([states[i.document_id] for i in items], claims.db_now(session))
     for item in items:

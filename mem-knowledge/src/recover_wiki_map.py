@@ -57,12 +57,14 @@ def _limit(settings, available, entries):
     sizes = {e["document_id"]: e.get("chunks") or 0 for e in entries}
     total, selected = 0, []
     for item in available:
-        total += max(0, sizes[str(item.document_id)])
+        size = max(0, sizes[str(item.document_id)])
         if len(selected) >= settings.kb_wiki_batch_size:
             break
-        if selected and total > settings.kb_wiki_batch_max_chunks:
+        # 和在线领取一致，单篇超过预算时独占一批。
+        if selected and total + size > settings.kb_wiki_batch_max_chunks:
             break
         selected.append(item)
+        total += size
     return selected
 
 
