@@ -28,7 +28,7 @@ def read_cases(root: ET.Element) -> dict[str, str]:
         node_id = f"{classname}::{name}" if classname else name
 
         error = case.find("error")
-        if error is not None and error.get("message") == COLLECTION_FAILURE:
+        if error is not None and COLLECTION_FAILURE in (error.get("message") or "").lower():
             current = "errored"
         elif case.find("failure") is not None or error is not None:
             current = "failed"
@@ -86,7 +86,8 @@ def render(label: str, junit: str) -> list[str]:
         "| --- | --- | --- | --- | --- |",
         f"| {len(passed)} | {len(failed)} | {len(skipped)} | {len(errored)} | {rate} |",
         "",
-        "通过率按「通过 / (通过 + 失败)」计算。跳过和收集失败的用例没有执行，不计入分母。",
+        "通过率按「通过 / (通过 + 失败)」计算，失败包含断言失败与 setup/teardown 错误；"
+        "跳过和收集失败的用例没有执行，不计入分母。",
         "",
     ]
 

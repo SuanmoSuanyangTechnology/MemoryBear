@@ -15,6 +15,11 @@ on:
 permissions:
   contents: read
 
+# 连续推送时取消上一轮：三套测试加起来接近 40 分钟，并排跑只会让 PR 上的结论互相覆盖。
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   tests-changes:
     runs-on: ubuntu-latest
@@ -145,6 +150,8 @@ jobs:
           # 显式列路径是必须的：testpaths 只含 tests，app/**/tests 默认不会被收集，
           # 而裸 pytest 因为 api/tests 不是包，会把 sys.path 指向 api/tests 导致 import app 失败，
           # 所以用 python -m pytest。
+          # --ignore 的那个文件要真实 Neo4j/Postgres/ES/LLM，且模块级 os.chdir 会污染
+          # 同进程其他用例的工作目录，CI 里没有这些外部依赖，单独排除。
           .venv/bin/python -m pytest -q \
             tests \
             app/core/memory/storage/tests \
@@ -164,6 +171,8 @@ jobs:
           name: pytest-report-api
           path: ${{ runner.temp }}/junit-api.xml
           if-no-files-found: warn
+          # v4 不允许同一次 run 里重名，重跑这个 job 会卡在重复 artifact 上。
+          overwrite: true
 
   memory-profile-tests:
     needs: tests-changes
@@ -221,6 +230,7 @@ jobs:
           name: pytest-report-memory-profile
           path: ${{ runner.temp }}/junit-memory-profile.xml
           if-no-files-found: warn
+          overwrite: true
 
   package-tests:
     needs: tests-changes
@@ -286,3 +296,4 @@ jobs:
           name: pytest-report-${{ matrix.name }}
           path: ${{ runner.temp }}/junit-${{ matrix.name }}.xml
           if-no-files-found: warn
+          overwrite: true
