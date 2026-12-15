@@ -11,6 +11,8 @@ from uuid import UUID
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
+from .worker_defaults import WORKER_HEALTH_STATE_FILE
+
 DEFAULT_FAQ_IMPORT_PENDING_TIMEOUT_SECONDS = 30 * 60
 
 
@@ -521,7 +523,7 @@ class KnowledgeSettings(BaseSettings):
         validation_alias="KB_HEALTH_PROBE_TIMEOUT_SECONDS",
     )
     kb_worker_health_state_file: Path = Field(
-        default=Path("/tmp/mem-knowledge-worker-health.json"),
+        default=WORKER_HEALTH_STATE_FILE,
         validation_alias="KB_WORKER_HEALTH_STATE_FILE",
     )
     kb_worker_prefetch_multiplier: int = Field(

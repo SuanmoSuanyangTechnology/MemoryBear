@@ -129,6 +129,8 @@ def next_retry(session, kb_id):
 
 
 def renew(session, docs):
+    if not docs:
+        return 0
     state = WikiDocumentState
     now = renewal_time()
     # 不能恢复已过期、已取消或已经归属下一批的执行权。
@@ -159,20 +161,26 @@ def renew(session, docs):
     ).rowcount
 
 
+def _same_round(document, row, doc):
+    return (
+        row is not None
+        and document.run != 2
+        and row.stage in ACTIVE_STAGES
+        and row.status in {"pending", "running", "retry_wait"}
+        and (row.operation == "retract" or (row.source_ready and document.status == 1))
+        and str(row.kb_id) == doc["kb_id"]
+        and str(row.document_id) == doc["document_id"]
+        and str(row.batch_id) == doc["batch_id"]
+        and row.task_id == doc["task_id"]
+        and row.requested_version == doc["requested_version"]
+        and row.operation == doc["operation"]
+    )
+
+
 def owned_round(session, doc):
     lock_knowledge(session, doc["kb_id"])
     document, row = lock_document(session, doc["kb_id"], doc["document_id"])
-    if (
-        row is None
-        or document.run == 2
-        or row.stage not in ACTIVE_STAGES
-        or row.status not in {"pending", "running", "retry_wait"}
-        or (row.operation == "upsert" and (not row.source_ready or document.status != 1))
-        or str(row.batch_id) != doc["batch_id"]
-        or row.task_id != doc["task_id"]
-        or row.requested_version != doc["requested_version"]
-        or row.operation != doc["operation"]
-    ):
+    if not _same_round(document, row, doc):
         raise WikiSuperseded("WIKI_TASK_SUPERSEDED", retryable=False)
     ensure_live(row, db_now(session))
     return row
@@ -186,22 +194,13 @@ def expire(session, doc, settings):
     """仅回收本次扫描看到且仍然过期的那一次领取。旧版本无期限的记录不进入此处。"""
     lock_knowledge(session, doc["kb_id"])
     document, row = lock_document(session, doc["kb_id"], doc["document_id"])
-    if (
-        row is None
-        or row.lease_until is None
-        or row.lease_until > db_now(session)
-        or str(row.batch_id) != doc["batch_id"]
-        or state_delivery(row) != {k: v for k, v in doc.items() if k != "batch_id"}
-        or document.run == 2
-        or row.stage not in ACTIVE_STAGES
-        or row.status not in {"running", "pending", "retry_wait"}
-        or (row.operation == "upsert" and (not row.source_ready or document.status != 1))
-    ):
+    if not _same_round(document, row, doc):
+        return False
+    if row.lease_until is None or row.lease_until > db_now(session):
         return False
     row.worker_loss_count += 1
-    release(row)
     if row.worker_loss_count >= settings.kb_wiki_failure_attempts:
-        # map_failure 会重新读取状态行，刷新前先持久化本轮解除和丢失计数。
+        # map_failure 会重新读取状态行。先刷新计数，终态结算和解除仍在同一事务。
         session.flush()
         failures.map_failure(
             session,
@@ -209,7 +208,9 @@ def expire(session, doc, settings):
             WikiError("WIKI_WORKER_LOSS_EXHAUSTED", retryable=False),
             settings,
         )
+        release(row)
         return False
+    release(row)
     row.error_code, row.error_stage = "WIKI_LEASE_LOST", row.stage
     row.status, row.stage = "retry_wait", "map_pending"
     return True

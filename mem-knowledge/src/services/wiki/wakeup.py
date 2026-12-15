@@ -41,14 +41,16 @@ def wake_batch(runtime, kb_id, task_id=None):
 
     token = str(task_id or uuid4())
     key = _key(runtime, kb_id)
-    reserved = False
+    reserved_client = None
     try:
         client = runtime.redis.sync_client()
         for _ in range(5):
             if client.set(key, token, nx=True, ex=15):
-                reserved = True
+                reserved_client = client
                 break
             owner = client.get(key)
+            if isinstance(owner, bytes):
+                owner = owner.decode("ascii")
             if owner and owner.startswith("sent:"):
                 return
             # 其他生产者正在发消息。未获确认不能把本次文档标为已派发。
@@ -63,11 +65,11 @@ def wake_batch(runtime, kb_id, task_id=None):
             task_id=token,
         )
     except Exception:
-        if reserved:
+        if reserved_client is not None:
             consume_wakeup(runtime, kb_id, token)
         raise
-    if reserved:
+    if reserved_client is not None:
         try:
-            client.eval(_CONFIRM, 1, key, token, 120)
+            reserved_client.eval(_CONFIRM, 1, key, token, 120)
         except Exception:
             logger.warning("Wiki Map 消息已发出，更新唤醒标记失败 kb_id=%s", kb_id, exc_info=True)
