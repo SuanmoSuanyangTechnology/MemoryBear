@@ -22,7 +22,7 @@ from src.core.security import verify_password
 from src.db import get_db
 from src.i18n import get_translator
 from src.models.user_model import User
-from src.repositories import management, workspace_repository
+from src.repositories import management
 from src.schemas import user_schema
 from src.schemas.response_schema import ApiResponse
 from src.schemas.user_schema import (
@@ -107,15 +107,6 @@ def get_current_user_info(
             member = management.get_member_in_workspace(
                 db, current_user.id, current_user.current_workspace_id
             )
-
-    # 当前空间指针为空或已不是有效成员关系时，回退到用户仍有效的某个空间，
-    # 与快照 get_member_workspace 的口径对齐，避免登录后前端因拿不到空间 ID 无法跳转。
-    if member is None and not current_user.is_superuser:
-        memberships = workspace_repository.get_user_workspace_memberships(
-            db, current_user.id
-        )
-        if memberships:
-            workspace, member = memberships[0]
 
     if workspace:
         result_schema.current_workspace_id = workspace.id
