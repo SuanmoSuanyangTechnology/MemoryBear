@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .application.bootstrap import get_settings
 from .application.runtime import ProcessRuntime
+from .errors import KnowledgeError
 from .rag.wiki.config import WikiError
 from .repositories.wiki import legacy_pages
 from .services.wiki.delivery import send_page
@@ -87,8 +88,8 @@ def main(argv=None):
             result = run(runtime, **vars(args))
         finally:
             runtime.close_sync()
-    except (ValueError, OSError, WikiError, RedisError, SQLAlchemyError) as exc:
-        code = exc.code if isinstance(exc, WikiError) else type(exc).__name__
+    except (ValueError, OSError, WikiError, KnowledgeError, RedisError, SQLAlchemyError) as exc:
+        code = exc.code if isinstance(exc, (WikiError, KnowledgeError)) else type(exc).__name__
         print(json.dumps({"error": code}), file=sys.stderr)
         return 2
     print(json.dumps(result, ensure_ascii=False))
