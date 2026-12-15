@@ -19,6 +19,7 @@ from sqlalchemy import select
 from ..application.runtime import ProcessRuntime, get_worker_runtime
 from ..models.owned import Document, Knowledge
 from ..rag.models.chunk import DocumentChunk
+from ..rag.models.retrieval_unit import build_retrieval_units
 from ..rag.vdb.snapshot import iter_snapshot
 from ..rag.vdb.vector_store import collection_name_for_knowledge
 from ..repositories.chunks import (
@@ -28,6 +29,7 @@ from ..repositories.chunks import (
     chunk_rows,
     document_for_update,
     insert_chunk,
+    integer_field,
 )
 
 logger = logging.getLogger(__name__)
@@ -51,6 +53,8 @@ def _fixed_fields(source: dict, metadata: dict, key: str) -> ChunkData:
     fields = dict(metadata, doc_id=key)
     # 历史召回按 status=1 查询。缺失 status 的旧行保持不可召回。
     fields.setdefault("status", 0)
+    if len(fields.get("asset_file_ids") or []) > 10:
+        raise InvalidChunk("asset_file_ids")
     for field in ("chunk_type", "parent_id", "source_chunk_id", "question", "answer"):
         if field in source:
             if field in metadata and source[field] != metadata[field]:
@@ -81,19 +85,21 @@ def _prepare_spool(spool: sqlite3.Connection) -> None:
         CREATE TABLE logical (
             doc TEXT, chunk TEXT, payload TEXT, record INT, PRIMARY KEY(doc, chunk)
         );
-        CREATE TABLE unit (doc TEXT, chunk TEXT, id TEXT, PRIMARY KEY(doc, chunk, id));
+        CREATE TABLE unit (doc TEXT, chunk TEXT, id TEXT, kind TEXT, position INT,
+            asset TEXT, ref TEXT, body TEXT, PRIMARY KEY(doc, chunk, id));
         CREATE TABLE blocked (doc TEXT PRIMARY KEY);
     """)
 
 
 def _read_index(
-    runtime: ProcessRuntime, spool: sqlite3.Connection, kb: uuid.UUID, emit: Callable[[dict], None]
-) -> bool:
+    runtime: ProcessRuntime, spool: sqlite3.Connection, kb: uuid.UUID, emit: Callable[[dict], None],
+    index: str, confirm_empty: bool,
+) -> bool | None:
     client = runtime.elasticsearch.sync_client()
-    index = collection_name_for_knowledge(kb)
     if not client.indices.exists(index=index):
-        emit({"knowledge_id": str(kb), "index": index, "type": "index_absent"})
-        return True
+        emit({"knowledge_id": str(kb), "index": index, "type": "index_absent",
+              "confirmed_empty": confirm_empty})
+        return True if confirm_empty else None
 
     valid = True
     for page in batched(iter_snapshot(client, index), 500):
@@ -141,10 +147,22 @@ def _read_index(
                 chunk_id = _source_key(source, metadata)
                 kind = source.get("unit_kind")
                 if kind in ("text", "image"):
-                    spool.execute("INSERT INTO unit VALUES (?, ?, ?)", (key, chunk_id, es_id))
+                    position = integer_field(source.get("unit_index", 0), "unit_index")
+                    spool.execute(
+                        "INSERT INTO unit VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (key, chunk_id, es_id, kind, position,
+                         checked_text(source.get("asset_file_id"), "asset_file_id"),
+                         checked_text(source.get("return_chunk_id"), "return_chunk_id"),
+                         checked_text(source.get("page_content"), "page_content")),
+                    )
                     continue
                 if kind not in LOGICAL_KINDS:
                     raise InvalidChunk("unit_kind")
+                if kind == "chunk_record" and source.get("unit_index", 0) != 0:
+                    raise InvalidChunk("unit_index")
+                defaults = [f for f in ("sort_id", "status", "is_enabled") if f not in metadata]
+                if defaults:
+                    emit({**identity, "type": "default_fields", "fields": defaults})
                 payload = _payload(_fixed_fields(source, metadata, chunk_id))
             except InvalidChunk as exc:
                 emit({**identity, "type": "invalid_chunk", "field": exc.field})
@@ -152,7 +170,7 @@ def _read_index(
                 valid = False
                 continue
             old = spool.execute(
-                "SELECT payload FROM logical WHERE doc=? AND chunk=?", (key, chunk_id)
+                "SELECT payload, record FROM logical WHERE doc=? AND chunk=?", (key, chunk_id)
             ).fetchone()
             if old is None:
                 spool.execute(
@@ -160,7 +178,7 @@ def _read_index(
                     (key, chunk_id, payload, int(kind == "chunk_record")),
                 )
             else:
-                duplicate = old[0] == payload
+                duplicate = old == (payload, int(kind == "chunk_record"))
                 if duplicate and kind == "chunk_record":
                     spool.execute(
                         "UPDATE logical SET record=1 WHERE doc=? AND chunk=?", (key, chunk_id)
@@ -191,6 +209,36 @@ def _read_index(
         )
         spool.execute("INSERT OR IGNORE INTO blocked VALUES (?)", (doc,))
         valid = False
+    for doc, chunk_id, payload in spool.execute(
+        "SELECT doc, chunk, payload FROM logical WHERE record=1"
+    ):
+        fields = json.loads(payload)
+        chunk = DocumentChunk(
+            page_content=fields.pop("content"), metadata=dict(fields, doc_id=chunk_id)
+        )
+        expected = {(str(u.kind), u.unit_index): u for u in build_retrieval_units(chunk)[1:]}
+        seen = set()
+        for es_id, kind, position, asset, ref, body in spool.execute(
+            "SELECT id,kind,position,asset,ref,body FROM unit WHERE doc=? AND chunk=?",
+            (doc, chunk_id),
+        ):
+            unit = expected.get((kind, position))
+            if (unit is None or unit.asset_file_id != asset
+                    or (ref is not None and ref != unit.return_chunk_id)
+                    or (kind == "text" and body != unit.content)):
+                emit({"type": "conflicting_unit", "index": index, "document_id": doc,
+                      "chunk_id": chunk_id, "es_id": es_id})
+                spool.execute("INSERT OR IGNORE INTO blocked VALUES (?)", (doc,))
+                valid = False
+            elif (kind, position) in seen:
+                emit({"type": "duplicate_unit", "index": index, "document_id": doc,
+                      "chunk_id": chunk_id, "es_id": es_id})
+            seen.add((kind, position))
+        for kind, position in sorted(expected.keys() - seen):
+            emit({"type": "missing_unit", "index": index, "document_id": doc,
+                  "chunk_id": chunk_id, "kind": kind, "unit_index": position})
+            spool.execute("INSERT OR IGNORE INTO blocked VALUES (?)", (doc,))
+            valid = False
     return valid
 
 
@@ -285,13 +333,15 @@ def _inspect_document(
 
 
 def run_backfill(
-    runtime: ProcessRuntime, mode: str, kb_id: uuid.UUID | None, emit: Callable[[dict], None]
+    runtime: ProcessRuntime, mode: str, kb_id: uuid.UUID | None, emit: Callable[[dict], None],
+    *, confirm_empty_indexes: tuple[uuid.UUID, ...] = (),
 ) -> int:
     with runtime.database.sync_session() as db:
-        stmt = select(Knowledge.id).where(Knowledge.type != "Folder")
+        stmt = select(Knowledge.id, Knowledge.chunk_index_name).where(Knowledge.type != "Folder")
         if kb_id is not None:
             stmt = stmt.where(Knowledge.id == kb_id)
-        ids = set(db.scalars(stmt))
+        active = dict(db.execute(stmt).all())
+        ids = set(active)
     if kb_id is not None and kb_id not in ids:
         emit({"type": "knowledge_not_found", "knowledge_id": str(kb_id)})
         return 1
@@ -309,7 +359,14 @@ def run_backfill(
             with tempfile.TemporaryDirectory(prefix="chunk-backfill-") as scratch:
                 with sqlite3.connect(Path(scratch) / "snapshot.sqlite") as spool:
                     _prepare_spool(spool)
-                    ok = _read_index(runtime, spool, kb, emit) and ok
+                    index = active.get(kb) or collection_name_for_knowledge(kb)
+                    result = _read_index(
+                        runtime, spool, kb, emit, index, kb in confirm_empty_indexes
+                    )
+                    if result is None:
+                        ok = False
+                        continue
+                    ok = ok and result
                     for doc_id in _documents(runtime, kb):
                         result, valid = _inspect_document(runtime, spool, mode, kb, doc_id)
                         emit({"knowledge_id": str(kb), "document_id": str(doc_id), **result})
@@ -334,6 +391,8 @@ def main() -> int:
     scope = parser.add_mutually_exclusive_group(required=True)
     scope.add_argument("--knowledge-id", type=uuid.UUID)
     scope.add_argument("--all", action="store_true")
+    parser.add_argument("--confirm-empty-index", type=uuid.UUID, action="append", default=[],
+                        help="逐库确认环境、映射及该库从未产出索引，仅填已核实的知识库 ID")
     args = parser.parse_args()
     runtime = get_worker_runtime()
     try:
@@ -342,6 +401,7 @@ def main() -> int:
             args.mode,
             args.knowledge_id,
             lambda record: print(json.dumps(record, ensure_ascii=False), flush=True),
+            confirm_empty_indexes=tuple(args.confirm_empty_index),
         )
     finally:
         runtime.close_sync()

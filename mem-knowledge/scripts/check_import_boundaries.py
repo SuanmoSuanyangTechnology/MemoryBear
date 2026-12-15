@@ -54,6 +54,7 @@ REQUIRED_RUNTIME_ROOT_MODULES = frozenset(
         "tasks/celery_worker.py",
         "tasks/chunk_indexer.py",
         "services/chunk_backfill.py",
+        "services/chunk_residuals.py",
         "recover_wiki_pages.py",  # 旧页面投递维护命令。
         *AUTHORIZED_TASKS_BY_MODULE,
     }
@@ -72,6 +73,7 @@ RUNTIME_ROOT_MODULES = frozenset(
         "tasks/celery_worker.py",
         "tasks/chunk_indexer.py",
         "services/chunk_backfill.py",
+        "services/chunk_residuals.py",
         "recover_wiki_pages.py",  # 旧页面投递维护命令。
         *AUTHORIZED_TASKS_BY_MODULE,
     }
