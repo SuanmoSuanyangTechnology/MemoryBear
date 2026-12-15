@@ -5,6 +5,7 @@ import time
 from uuid import uuid4
 
 from ...rag.wiki.config import BATCH_TASK, MAP_QUEUE
+from .lease import batch_slot_available
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +37,8 @@ def consume_wakeup(runtime, kb_id, task_id):
         logger.warning("Wiki Map 清理唤醒标记失败 kb_id=%s", kb_id, exc_info=True)
 
 
-def wake_batch(runtime, kb_id, task_id=None):
+def wake_batch(runtime, kb_id, task_id=None) -> bool:
+    """只有本次或先前同库唤醒已经发出才返回 True。满额时保留数据库待办。"""
     from .execution import dispatcher
 
     token = str(task_id or uuid4())
@@ -44,6 +46,10 @@ def wake_batch(runtime, kb_id, task_id=None):
     reserved_client = None
     try:
         client = runtime.redis.sync_client()
+        if not batch_slot_available(
+            client, kb_id, runtime.settings.kb_wiki_batch_max_workers_per_kb
+        ):
+            return False
         for _ in range(5):
             if client.set(key, token, nx=True, ex=15):
                 reserved_client = client
@@ -52,7 +58,7 @@ def wake_batch(runtime, kb_id, task_id=None):
             if isinstance(owner, bytes):
                 owner = owner.decode("ascii")
             if owner and owner.startswith("sent:"):
-                return
+                return True
             # 其他生产者正在发消息。未获确认不能把本次文档标为已派发。
             time.sleep(0.02)
     except Exception:
@@ -73,3 +79,4 @@ def wake_batch(runtime, kb_id, task_id=None):
             reserved_client.eval(_CONFIRM, 1, key, token, 120)
         except Exception:
             logger.warning("Wiki Map 消息已发出，更新唤醒标记失败 kb_id=%s", kb_id, exc_info=True)
+    return True

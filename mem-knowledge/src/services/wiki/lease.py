@@ -14,8 +14,12 @@ LEASE_RENEW_SECONDS = 30
 LEASE_WAIT_SECONDS = 1
 
 
+def page_lease_key(kb_id, page_id):
+    return f"wiki:reduce:{kb_id}:{page_id}"
+
+
 def page_lease(redis, kb_id, page_id):
-    return _lease(redis, f"wiki:reduce:{kb_id}:{page_id}", "WIKI_PAGE_BUSY", kb_id, page_id)
+    return _lease(redis, page_lease_key(kb_id, page_id), "WIKI_PAGE_BUSY", kb_id, page_id)
 
 
 def taxonomy_lease(redis, kb_id, *, wait_seconds=LEASE_WAIT_SECONDS):

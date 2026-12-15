@@ -28,6 +28,7 @@ from observability_core.logging import setup_logging as setup_knowledge_logging
 
 from ..application.bootstrap import get_settings
 from ..application.runtime import reset_worker_runtime_after_fork, shutdown_worker_runtime_sync
+from ..rag.wiki.config import BATCH_TASK
 from ..services.wiki.recovery import RecoveryLoop
 from . import document, evidence_graph, legacy_compat, qa_import, wiki, wiki_faq, wiki_faq_import
 from .celery_app import celery_app
@@ -290,7 +291,7 @@ def handle_task_received(sender: object, request: object | None = None, **kwargs
 
     del kwargs
     request = request or sender
-    if (getattr(request, "name", None) == "mem_knowledge.tasks.open_wiki_map_batch"
+    if (getattr(request, "name", None) == BATCH_TASK
             and isinstance(getattr(request, "request_dict", None), dict)):
         # prefork 将此字典传给子进程。ACK 计时从投递开始，不能用 producer 的发布时间。
         request.request_dict["wiki_received_ms"] = int(time.time() * 1000)

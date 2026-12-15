@@ -13,6 +13,12 @@ logger = logging.getLogger(__name__)
 
 @contextmanager
 def heartbeat(runtime, renew, identity, max_seconds):
+    target = identity[0] if isinstance(identity, list) else identity
+    expected = len(identity) if isinstance(identity, list) else 1
+    labels = " ".join(
+        f"{key}={target[key]}" for key in ("kb_id", "batch_id", "page_id", "attempt_id")
+        if key in target
+    )
     stop = threading.Event()
     until = time.monotonic() + max_seconds
 
@@ -22,10 +28,12 @@ def heartbeat(runtime, renew, identity, max_seconds):
                 return
             try:
                 # 结算或取消可能短暂持锁，本轮跳过的行下一轮仍需复查。
-                transaction(runtime, renew, identity)
+                affected = transaction(runtime, renew, identity)
+                level = logging.INFO if affected != expected else logging.DEBUG
+                logger.log(level, "Wiki 续租 %s affected=%s total=%d", labels, affected, expected)
             except Exception:
                 # 短暂 DB 错误允许在有效期内重试。最终写入仍在锁内检查身份和期限。
-                logger.exception("Wiki 执行续租失败 operation=%s", renew.__module__)
+                logger.exception("Wiki 执行续租失败 %s", labels)
 
     worker = threading.Thread(target=run, name="wiki-db-lease", daemon=True)
     worker.start()

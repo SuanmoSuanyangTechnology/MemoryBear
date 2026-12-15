@@ -8,7 +8,6 @@ from ...application.runtime import ProcessRuntime
 from ...rag.wiki.config import WikiSuperseded
 from ...repositories.wiki import claims, deliveries
 from .delivery import send_page
-from .lease import batch_slot_available
 from .runtime import transaction
 from .wakeup import wake_batch
 
@@ -19,7 +18,13 @@ SCAN_LIMIT = 100
 
 def sweep_map(runtime, after=None, *, stop=None):
     settings = runtime.settings
+    if not settings.wiki_scan_kbs:
+        return None
     expired, ready = transaction(runtime, claims.due_work, settings, after, SCAN_LIMIT)
+    cursor = ready[-1] if len(ready) == SCAN_LIMIT else None
+    if settings.kb_wiki_recovery_mode == "observe":
+        logger.info("Wiki Map 只读巡检 expired=%d pending_kbs=%d", len(expired), len(ready))
+        return cursor
     # 每个超期轮次独立提交；后面的异常不能回滚已恢复的文档。
     wake = {str(key) for key in ready}
     for doc in expired:
@@ -43,20 +48,20 @@ def sweep_map(runtime, after=None, *, stop=None):
         if stop is not None and stop.is_set():
             break
         try:
-            if batch_slot_available(
-                runtime.redis.sync_client(),
-                kb_id,
-                settings.kb_wiki_batch_max_workers_per_kb,
-            ):
-                wake_batch(runtime, kb_id)
+            wake_batch(runtime, kb_id)
         except Exception:
             logger.exception("Wiki Map 巡检唤醒失败 kb_id=%s", kb_id)
-    return ready[-1] if len(ready) == SCAN_LIMIT else None
+    return cursor
 
 
 def sweep_pages(runtime, *, stop=None):
     settings = runtime.settings
+    if not settings.wiki_scan_kbs:
+        return
     pending = transaction(runtime, deliveries.due_pages, settings, SCAN_LIMIT)
+    if settings.kb_wiki_recovery_mode == "observe":
+        logger.info("Wiki 页面只读巡检 pending=%d", len(pending))
+        return
     for message, status in pending:
         if stop is not None and stop.is_set():
             break
@@ -101,8 +106,7 @@ class RecoveryLoop:
 
     def start(self, settings):
         if (
-            not settings.kb_wiki_batch_kbs
-            or not settings.kb_wiki_recovery_enabled
+            not settings.wiki_scan_kbs
             or settings.kb_process_role not in {"wiki_map_worker", "wiki_reduce_worker"}
             or (self._thread and self._thread.is_alive())
         ):

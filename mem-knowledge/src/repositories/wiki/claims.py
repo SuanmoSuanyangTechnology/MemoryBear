@@ -61,6 +61,12 @@ def eligible(now):
         state.stage == "map_pending",
         state.status.in_(("pending", "retry_wait")),
         state.batch_id.is_(None),
+        # 明确结算失败的轮次只能由显式重试重新受理。同库其他唤醒也要遵守此条件。
+        or_(
+            state.error_code.is_distinct_from("WIKI_DISPATCH_FAILED"),
+            state.error_stage == "dispatch_pending",
+            Document.run == 1,
+        ),
         or_(state.next_retry_at.is_(None), state.next_retry_at <= now),
     )
 
@@ -86,14 +92,19 @@ def claim(session, kb_id, limit, chunk_limit=None):
         .limit(limit)
         .with_for_update(of=state, skip_locked=True)
     )
-    rows, chunks = [], 0
-    for row, count in candidates:
-        # 超大文档独占一批，不能因超过批次预算而永远得不到处理。
-        chunks += max(0, count or 0)
-        if rows and chunk_limit and chunks > chunk_limit:
+    return assign(batch_prefix(candidates, limit, chunk_limit), now)
+
+
+def batch_prefix(candidates, limit, chunk_limit):
+    """在线领取和定向恢复共用的有序前缀。单篇超大文档独占一批。"""
+    selected, chunks = [], 0
+    for item, count in candidates:
+        size = max(0, count or 0)
+        if len(selected) >= limit or (selected and chunk_limit and chunks + size > chunk_limit):
             break
-        rows.append(row)
-    return assign(rows, now)
+        selected.append(item)
+        chunks += size
+    return selected
 
 
 def pending(session, kb_id):
@@ -103,6 +114,7 @@ def pending(session, kb_id):
             .where(WikiDocumentState.kb_id == as_uuid(kb_id))
             .with_only_columns(WikiDocumentState.document_id)
             .limit(1)
+            .with_for_update(of=WikiDocumentState, skip_locked=True)
         )
         is not None
     )
@@ -179,7 +191,11 @@ def _same_round(document, row, doc):
 def owned_round(session, doc):
     lock_knowledge(session, doc["kb_id"])
     document, row = lock_document(session, doc["kb_id"], doc["document_id"])
-    if not _same_round(document, row, doc):
+    return require_owned(session, document, row, doc)
+
+
+def require_owned(session, document, row, doc):
+    if document is None or not _same_round(document, row, doc):
         raise WikiSuperseded("WIKI_TASK_SUPERSEDED", retryable=False)
     ensure_live(row, db_now(session))
     return row
@@ -225,20 +241,14 @@ def due_work(session, settings, after, limit):
     )
     # 已确认的触发可能丢失。未确认的记录先给正常发布留出时间。
     ready = eligible(now).where(
-        # 发送报错不等于消息丢失，实际到达的唤醒仍可领取。仅巡检排除
-        # 明确已向用户结算为派发失败、需显式重试的记录。
-        or_(
-            state.error_code.is_distinct_from("WIKI_DISPATCH_FAILED"),
-            Document.run == 1,
-        ),
         or_(
             state.publish_confirmed.is_(True),
             state.status == "retry_wait",
             state.updated_at <= now - timedelta(seconds=LEASE_SECONDS),
         )
     )
-    if "*" not in settings.kb_wiki_batch_kbs:
-        allowed = state.kb_id.in_(list(settings.kb_wiki_batch_kbs))
+    if "*" not in settings.wiki_scan_kbs:
+        allowed = state.kb_id.in_(list(settings.wiki_scan_kbs))
         expired, ready = expired.where(allowed), ready.where(allowed)
     stale = session.scalars(expired.order_by(state.lease_until, state.document_id).limit(limit))
     docs = [{**state_delivery(row), "batch_id": str(row.batch_id)} for row in stale]

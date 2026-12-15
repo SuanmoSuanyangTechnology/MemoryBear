@@ -48,6 +48,12 @@ class KnowledgeSettings(BaseSettings):
     kb_wiki_recovery_enabled: bool = Field(
         default=True, validation_alias="KB_WIKI_RECOVERY_ENABLED"
     )
+    kb_wiki_recovery_mode: Literal["off", "observe", "active"] = Field(
+        default="observe", validation_alias="KB_WIKI_RECOVERY_MODE"
+    )
+    kb_wiki_recovery_kbs: frozenset[UUID | Literal["*"]] = Field(
+        default=frozenset({"*"}), validation_alias="KB_WIKI_RECOVERY_KBS",
+    )
     kb_wiki_map_soft_seconds: int = Field(
         default=2400, ge=1, validation_alias="KB_WIKI_MAP_SOFT_SECONDS"
     )
@@ -69,14 +75,26 @@ class KnowledgeSettings(BaseSettings):
             self.wiki_map_hard_limit - 1,
         )
 
+    @property
+    def wiki_scan_kbs(self) -> frozenset[UUID | Literal["*"]]:
+        if not self.kb_wiki_recovery_enabled or self.kb_wiki_recovery_mode == "off":
+            return frozenset()
+        batch, selected = self.kb_wiki_batch_kbs, self.kb_wiki_recovery_kbs
+        if "*" in batch:
+            return selected
+        return batch if "*" in selected else batch & selected
+
     def wiki_recovery_enabled(self, kb_id: UUID | str) -> bool:
-        return self.kb_wiki_recovery_enabled and self.wiki_batch_enabled(kb_id)
+        selected = self.wiki_scan_kbs
+        return self.kb_wiki_recovery_mode == "active" and (
+            "*" in selected or UUID(str(kb_id)) in selected
+        )
 
     kb_wiki_cas_retries: int = Field(default=1, ge=0, le=8, validation_alias="KB_WIKI_CAS_RETRIES")
     kb_wiki_page_seconds: int = Field(default=300, ge=1, validation_alias="KB_WIKI_PAGE_SECONDS")
     kb_wiki_compact_calls: int = Field(default=12, ge=0, validation_alias="KB_WIKI_COMPACT_CALLS")
 
-    @field_validator("kb_wiki_batch_kbs", mode="before")
+    @field_validator("kb_wiki_batch_kbs", "kb_wiki_recovery_kbs", mode="before")
     @classmethod
     def _parse_batch_kbs(cls, value):
         if isinstance(value, str):
