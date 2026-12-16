@@ -1,11 +1,4 @@
-"""One graph-write unit executed in memory-jobs.
-
-Ported from the API's ``app.tasks.write_message_task``: resolve the merged target
-at execution time, then run the extraction → commit → projection pipeline. The
-transport options copy that task exactly (``acks_late=False``, no retries), so a
-crashed worker never replays a half-committed graph and a failed unit is not
-retried into a duplicate write.
-"""
+"""Inbound job for one graph-write unit."""
 
 from __future__ import annotations
 
@@ -14,10 +7,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from src.application.ports.jobs import JobHandler, JobSpec, ResourceClass
-from src.application.ports.write.graph import (
-    WriteGraphPayload,
-    WriteGraphResult,
-)
+from src.application.ports.write.graph import WriteGraphPayload, WriteGraphResult
 from src.application.ports.write.identity import IdentityResolutionRejected
 from src.application.write.resolve_target import ResolveWriteTargetUseCase
 
@@ -25,7 +15,14 @@ logger = logging.getLogger(__name__)
 
 
 class WriteGraphJob(JobHandler):
-    """Run one admitted graph-write unit in this worker."""
+    """Run one admitted graph-write unit in this worker.
+
+    Ported from the API's ``app.tasks.write_message_task``: resolve the merged
+    target at execution time, then run the extraction → commit → projection
+    pipeline. The transport options copy that task exactly (``acks_late=False``,
+    no retries), so a crashed worker never replays a half-committed graph and a
+    failed unit is not retried into a duplicate write.
+    """
 
     #: API parity: ``write_message_task`` is declared ``acks_late=False,
     #: max_retries=0`` — the graph commit is not replayable.

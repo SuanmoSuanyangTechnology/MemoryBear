@@ -1,0 +1,160 @@
+"""Graph-write domain wiring.
+
+One use case around five collaborators: the extraction prompts (templates), the
+config reader that resolves the per-tenant llm model and extraction shape, the
+synchronous Neo4j store, the storage outbox producer, and the scene-community
+dispatcher.
+
+Configuration, the model and the merge target are all resolved at execution
+time, not at build time: a unit may sit in the queue while its config changes or
+its user is merged, and the API resolves both at the start of the task. Every
+adapter here holds only lazy client providers, so the container's eager build
+opens no connection.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from src.application.outbox.enqueue import EnqueueOutboxEventsUseCase
+from src.application.ports.outbox.outbox_write import (
+    OutboxEnqueueError,
+    OutboxEventDraft,
+)
+from src.application.ports.shared.publishing import Priority
+from src.application.ports.write.graph import (
+    WriteGraphPayload,
+    WriteGraphResult,
+)
+from src.application.write.graph.extractor import LlmGraphExtractor
+from src.application.write.graph.graph_pipeline import GraphWritePipeline
+from src.application.write.resolve_target import ResolveWriteTargetUseCase
+from src.composition.shared import SharedDependencies
+from src.domain.shared.ids import ModelConfigId, TenantId
+from src.infrastructure.persistence.neo4j.graph_store import Neo4jGraphStore
+from src.infrastructure.persistence.postgres.graph_extraction_config import (
+    PostgresGraphExtractionConfigReader,
+)
+from src.infrastructure.persistence.postgres.identity_merge_resolver import (
+    PostgresIdentityMergeResolver,
+)
+from src.infrastructure.persistence.postgres.outbox_writer import PostgresOutboxWriter
+from src.infrastructure.prompts.graph_extraction import JinjaGraphExtractionPrompts
+from src.runtime import JobsRuntime
+
+logger = logging.getLogger(__name__)
+
+#: Marks a dispatch that follows a committed write, as opposed to the batch
+#: threshold. The reader's batch gate only applies to ``threshold``, which is
+#: what the API does: it dispatches clustering after every dedup, not in batches.
+_CLUSTER_TRIGGER_AFTER_WRITE = "write"
+
+
+@dataclass(frozen=True, slots=True)
+class GraphWriteDependencies:
+    """Everything the graph-write handler needs, already assembled."""
+
+    execute: Callable[[WriteGraphPayload], WriteGraphResult]
+    resolve_target: ResolveWriteTargetUseCase
+
+
+class GraphWriteWiring:
+    """Build this domain's handler inputs from its dependencies."""
+
+    def __init__(self, dependencies: GraphWriteDependencies) -> None:
+        self._dependencies = dependencies
+
+    def execute(self) -> Callable[[WriteGraphPayload], WriteGraphResult]:
+        return self._dependencies.execute
+
+    def resolve_target(self) -> ResolveWriteTargetUseCase:
+        return self._dependencies.resolve_target
+
+
+def build_graph_write_dependencies(
+    runtime: JobsRuntime, shared: SharedDependencies
+) -> GraphWriteDependencies:
+    """Assemble the graph-write path from shared services and runtime clients."""
+
+    session_factory = runtime.postgres.session_factory()
+    enqueue_outbox = EnqueueOutboxEventsUseCase(PostgresOutboxWriter(session_factory))
+    config_reader = PostgresGraphExtractionConfigReader(session_factory)
+    prompts = JinjaGraphExtractionPrompts()
+    store = Neo4jGraphStore(lambda: runtime.neo4j.driver())
+
+    def publish_node_event(label: str, node_id: str, operation: str) -> None:
+        """Queue one projection event per node the commit actually changed.
+
+        Neo4j is already authoritative here, so a failed enqueue is reported as
+        ``OutboxEnqueueError(primary_committed=True)`` rather than looking like a
+        failed write; the reason carries only the exception type.
+        """
+
+        if not node_id:
+            return
+        draft = OutboxEventDraft(
+            id=uuid.uuid4(), label=label, node_id=node_id, operation=operation
+        )
+        try:
+            enqueue_outbox.execute([draft])
+        except Exception as exc:  # noqa: BLE001 - re-raised as the typed failure
+            logger.exception(
+                "graph outbox enqueue failed label=%s node_id=%s", label, node_id
+            )
+            raise OutboxEnqueueError([draft.id], type(exc).__name__) from None
+
+    def dispatch_cluster(end_user_id: str, config_id: str) -> None:
+        """Ask the scene-community worker to fold this write into the graph."""
+
+        del config_id  # the worker re-reads the config by the user it acts for
+        shared.publisher.publish_scene_community(
+            end_user_id=end_user_id,
+            trigger=_CLUSTER_TRIGGER_AFTER_WRITE,
+            priority=Priority.BACKGROUND,
+        )
+
+    def execute(unit: WriteGraphPayload) -> WriteGraphResult:
+        config = config_reader.read(unit.config_id)
+        model = shared.chat_models.chat_model(
+            ModelConfigId(uuid.UUID(config.llm_model_id)),
+            TenantId(uuid.UUID(config.tenant_id)),
+        )
+        pipeline = GraphWritePipeline(
+            extractor=LlmGraphExtractor(
+                model=model,
+                prompts=prompts,
+                granularity=config.statement_granularity,
+                include_dialogue_context=config.include_dialogue_context,
+                max_dialogue_context_chars=config.max_dialogue_context_chars,
+            ),
+            store=store,
+            publish=publish_node_event,
+            dispatch_cluster=dispatch_cluster,
+        )
+        return pipeline.execute(unit)
+
+    return GraphWriteDependencies(
+        execute=execute,
+        resolve_target=ResolveWriteTargetUseCase(
+            PostgresIdentityMergeResolver(session_factory)
+        ),
+    )
+
+
+def build_graph_write_wiring(
+    runtime: JobsRuntime, shared: SharedDependencies
+) -> GraphWriteWiring:
+    """Build the domain facade from its own adapters and the shared services."""
+
+    return GraphWriteWiring(build_graph_write_dependencies(runtime, shared))
+
+
+__all__ = [
+    "GraphWriteDependencies",
+    "GraphWriteWiring",
+    "build_graph_write_dependencies",
+    "build_graph_write_wiring",
+]

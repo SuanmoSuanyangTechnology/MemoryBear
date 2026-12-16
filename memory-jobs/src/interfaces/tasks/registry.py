@@ -34,6 +34,7 @@ from src.application.jobs import (
     RecoverAdmissionsJob,
     ScanMetadataMigrationJob,
     ScanProfileCachesJob,
+    WriteGraphJob,
 )
 from src.application.jobs.background import ScanBackgroundJob
 from src.application.jobs.conversation_detail_generate import GenerateConversationDetailJob
@@ -273,6 +274,14 @@ JOBS: tuple[JobRegistration, ...] = (
         build=lambda: FastWriteJob(
             _container().fast_write.run(),
             resolve_target=_container().fast_write.resolve_target(),
+        ),
+    ),
+    JobRegistration(
+        name=TaskName.WRITE_GRAPH.value,
+        spec=WriteGraphJob.spec,
+        build=lambda: WriteGraphJob(
+            _container().graph_write.execute(),
+            resolve_target=_container().graph_write.resolve_target(),
         ),
     ),
     JobRegistration(
