@@ -204,6 +204,21 @@ class Settings:
         os.getenv("MEMORY_PROFILE_READ_TIMEOUT_SECONDS", "30")
     )
 
+    # ---- 出站 memory-enterprise（工作空间预设本体初始化，v0.5.10）----
+    # 凭证是应用服务专用令牌，与 /internal/v1/apps/ontology-batch 相同。
+    MEMORY_ENTERPRISE_BASE_URL: str = os.getenv(
+        "MEMORY_ENTERPRISE_BASE_URL", "http://127.0.0.1:8080"
+    )
+    MEMORY_ENTERPRISE_APPLICATION_SERVICE_TOKEN: str = os.getenv(
+        "MEMORY_ENTERPRISE_APPLICATION_SERVICE_TOKEN", ""
+    )
+    MEMORY_ENTERPRISE_CONNECT_TIMEOUT_SECONDS: float = float(
+        os.getenv("MEMORY_ENTERPRISE_CONNECT_TIMEOUT_SECONDS", "5")
+    )
+    MEMORY_ENTERPRISE_READ_TIMEOUT_SECONDS: float = float(
+        os.getenv("MEMORY_ENTERPRISE_READ_TIMEOUT_SECONDS", "30")
+    )
+
     # ---- Celery 生产端（identity 不跑 worker；任务由 notification-service 消费）----
     CELERY_BROKER_URL: str = os.getenv("CELERY_BROKER_URL", "")
     REDIS_DB_CELERY_BROKER: int = int(os.getenv("REDIS_DB_CELERY_BROKER", "3"))
