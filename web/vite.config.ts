@@ -9,17 +9,17 @@ import { virtualMemoryBrickPlugin } from './plugins/virtualMemoryBrick'
 // https://vite.dev/config/
 export default defineConfig({
   server: {
-    host: '0.0.0.0', // 支持通过IP地址访问
+    host: '0.0.0.0', // Allow access via the host IP address.
     port: 5175,
     proxy: {
-      // 主要API代理，支持 /api 和 /api/* 格式
+      // Forward both /api and its subpaths to the backend.
       '/api': {
         target: 'http://localhost:5175',
         changeOrigin: true,
 
-        // 匹配所有以/api开头的请求，包括/api/token
+        // Configure the proxy for all API paths, including /api/token.
         configure: (proxy) => {
-          // 确保能够匹配/api/token这样的路径
+          // Log proxy connection errors.
           proxy.on('error', (err) => {
             console.log('代理错误:', err)
           })
@@ -51,18 +51,18 @@ export default defineConfig({
       'x6-html-shape/dist/utils.js': resolve(__dirname, 'src/vendor/x6-html-shape/utils.js'),
     },
   },
-  base: './', // 使用相对路径，确保资源能正确加载
+  base: './', // Use relative URLs so assets resolve under any deployment path.
   build: {
     outDir: 'dist',
     emptyOutDir: true,
-    assetsDir: 'assets', // 静态资源目录
-    sourcemap: false, // 生产环境不生成 sourcemap
+    assetsDir: 'assets', // Directory for static assets
+    sourcemap: false, // Disable source maps in production.
     rollupOptions: {
       input: {
         main: resolve(__dirname, 'index.html'),
       },
       output: {
-        // 分块策略
+        // Group dependencies into separate chunks.
         manualChunks: (id) => {
           if (id.includes('node_modules')) {
             if (id.includes('react') || id.includes('react-dom')) {
@@ -77,22 +77,22 @@ export default defineConfig({
             if (id.includes('echarts')) {
               return 'echarts-vendor';
             }
-            // 其他第三方库
+            // Other third-party libraries
             return 'vendor';
           }
         },
-        // 输出文件命名
+        // Output file names
         chunkFileNames: 'assets/js/[name]-[hash].js',
         entryFileNames: 'assets/js/[name]-[hash].js',
         assetFileNames: 'assets/[ext]/[name]-[hash].[ext]',
       },
     },
-    // 压缩配置
+    // Minification options
     minify: 'terser',
     terserOptions: {
       compress: {
-        drop_console: false, // 移除 console
-        drop_debugger: true, // 移除 debugger
+        drop_console: false, // Keep console calls.
+        drop_debugger: true, // Remove debugger statements.
       },
     },
   },

@@ -37,7 +37,7 @@ services:
       - celery
 
   # Fast memory writer - consumes memory_fast_tasks + memory_rag_tasks
-  # （RAG 记忆写入任务量与 fast 写入同量级，共用 worker 避免多开一个进程）
+  # RAG and fast memory writes have similar volumes, so they share a worker to avoid running an extra process.
   worker-memory-fast:
     image: redbear-mem-open:latest
     container_name: worker-memory-fast
@@ -79,10 +79,10 @@ services:
     networks:
       - celery
 
-  # Subscription-state worker - 订阅状态变更（process_expired_subscriptions）
-  # 轻量任务，每 10 分钟一次：
-  #   - time-limit=600s (10min) 硬超时：单轮不应超过此值，否则 DB/锁竞争异常
-  #   - prefetch-multiplier=1：避免长任务被单个 worker 进程预取过多
+  # The subscription state worker handles status changes via process_expired_subscriptions.
+  # This lightweight task runs every 10 minutes.
+  #     - time-limit=600s sets a hard timeout of 10 minutes. Check for database or lock contention if a run times out.
+  #     - prefetch-multiplier=1 prevents a single worker process from reserving too many long-running tasks.
   worker-subscription-state:
     image: redbear-mem-open:latest
     container_name: worker-subscription-state
@@ -96,11 +96,11 @@ services:
     networks:
       - celery
 
-  # Subscription-email worker - 到期提醒/到期失效邮件发送（expiration_reminder / expired_notice）
-  # 短任务循环模式：每 1 小时触发一次，单次执行 1h，未完成由下一轮继续
-  # 依赖 Redis 游标防重复发送，单次失败不影响后续轮次
-  #   - time-limit=3600s (1h) 硬超时
-  #   - prefetch-multiplier=1：避免长邮件任务被单个 worker 进程预取过多
+  # The subscription email worker sends expiration reminders and notices (expiration_reminder / expired_notice).
+  # Each hourly run has one hour to process emails. The next run resumes any unfinished work.
+  # A Redis cursor prevents duplicate emails and lets later runs continue after a failure.
+  #     - time-limit=3600s sets a hard timeout of one hour.
+  #     - prefetch-multiplier=1 prevents a single worker process from reserving too many email tasks.
   worker-subscription-email:
     image: redbear-mem-open:latest
     container_name: worker-subscription-email
