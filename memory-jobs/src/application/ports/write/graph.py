@@ -11,7 +11,7 @@ producer can switch the task name without reshaping anything:
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -114,8 +114,65 @@ class ExecuteGraphWrite(Protocol):
     ) -> WriteGraphResult: ...
 
 
+@dataclass(frozen=True, slots=True)
+class ExtractedUnit:
+    """What one target message contributes to the graph, before ids are assigned.
+
+    The extractor works in content terms only (statements, the entities they
+    mention, the relations between them); the pipeline turns it into node and
+    edge values with stable ids and a run id.
+    """
+
+    statements: tuple[Mapping[str, Any], ...] = ()
+    entities: tuple[Mapping[str, Any], ...] = ()
+    relations: tuple[Mapping[str, Any], ...] = ()
+    #: Set when extraction succeeded but a sub-branch degraded (e.g. embedding).
+    degraded_error: str | None = None
+
+
+class ExtractGraph(Protocol):
+    """Turn one pruned dialogue into statements, entities and relations."""
+
+    def extract(
+        self,
+        *,
+        dialogue_id: str,
+        content: str,
+        speaker: str,
+        language: str,
+        config_id: str,
+        end_user_id: str,
+        run_id: str,
+    ) -> ExtractedUnit: ...
+
+
+class GraphStore(Protocol):
+    """Commit the extracted graph, then the summaries derived from it."""
+
+    def write_graph(self, command: Any) -> Any: ...
+
+    def write_summaries(self, summaries: Sequence[Any]) -> Any: ...
+
+
+class PublishNodeEvent(Protocol):
+    """Queue one projection event for a node the commit actually changed."""
+
+    def __call__(self, label: str, node_id: str, operation: str) -> None: ...
+
+
+class DispatchIncrementalClustering(Protocol):
+    """Ask the scene-community worker to update one user's communities."""
+
+    def __call__(self, end_user_id: str, config_id: str) -> None: ...
+
+
 __all__ = [
+    "DispatchIncrementalClustering",
     "ExecuteGraphWrite",
+    "ExtractGraph",
+    "ExtractedUnit",
+    "GraphStore",
+    "PublishNodeEvent",
     "WriteGraphPayload",
     "WriteGraphRejected",
     "WriteGraphResult",
