@@ -130,6 +130,36 @@ class ExtractedUnit:
     degraded_error: str | None = None
 
 
+class GraphExtractionPrompts(Protocol):
+    """Render the three prompts the extraction steps send to the model.
+
+    Kept as a port because the prompts are an application artifact while their
+    rendering is Jinja; the adapter lives in infrastructure and the text stays
+    in the template files.
+    """
+
+    def statement_extraction(
+        self,
+        *,
+        chunk_content: str,
+        input_json: Mapping[str, Any],
+        language: str,
+    ) -> str: ...
+
+    def triplet_extraction(
+        self,
+        *,
+        statement: str,
+        speaker: str,
+        input_json: Mapping[str, Any],
+        language: str,
+    ) -> str: ...
+
+    def statement_classification(
+        self, *, statement_text: str, language: str
+    ) -> str: ...
+
+
 class ExtractGraph(Protocol):
     """Turn one pruned dialogue into statements, entities and relations."""
 
@@ -143,6 +173,9 @@ class ExtractGraph(Protocol):
         config_id: str,
         end_user_id: str,
         run_id: str,
+        context_before: Sequence[Mapping[str, Any]] = (),
+        context_after: Sequence[Mapping[str, Any]] = (),
+        dialog_at: Any = None,
     ) -> ExtractedUnit: ...
 
 

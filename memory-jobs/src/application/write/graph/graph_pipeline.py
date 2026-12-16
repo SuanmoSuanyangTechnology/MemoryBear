@@ -138,6 +138,9 @@ class GraphWritePipeline:
             config_id=payload.config_id,
             end_user_id=payload.end_user_id,
             run_id=run_id,
+            context_before=payload.context_before,
+            context_after=payload.context_after,
+            dialog_at=created_at,
         )
 
         command = self._build_command(
@@ -231,6 +234,12 @@ class GraphWritePipeline:
                     emotion_type=raw.get("emotion_type"),
                     emotion_intensity=raw.get("emotion_intensity"),
                     temporal_info=raw.get("temporal_info"),
+                    valid_at=raw.get("valid_at"),
+                    invalid_at=raw.get("invalid_at"),
+                    dialog_at=created_at,
+                    has_unsolved_reference=bool(raw.get("has_unsolved_reference")),
+                    is_permanent=bool(raw.get("is_permanent")),
+                    config_id=payload.config_id or None,
                     importance_score=float(raw.get("importance_score") or 0.5),
                 )
             )
@@ -281,10 +290,19 @@ class GraphWritePipeline:
                 entity.description = str(raw["description"])
             if raw.get("entity_type"):
                 entity.entity_type = str(raw["entity_type"])
+            if raw.get("type_id") is not None:
+                entity.type_id = int(raw["type_id"])
+            if raw.get("type_description"):
+                entity.type_description = str(raw["type_description"])
+            if raw.get("is_explicit_memory") is not None:
+                entity.is_explicit_memory = bool(raw["is_explicit_memory"])
 
         for raw in extracted.relations:
-            source = entity_nodes.get(str(raw.get("source") or ""))
-            target = entity_nodes.get(str(raw.get("target") or ""))
+            # Entities are keyed by their normalised name, so a relation must be
+            # looked up the same way or every case- or space-sensitive name would
+            # silently drop its edge.
+            source = entity_nodes.get(str(raw.get("source") or "").strip().lower())
+            target = entity_nodes.get(str(raw.get("target") or "").strip().lower())
             if source is None or target is None:
                 # A relation to an entity this unit did not write would dangle.
                 continue
@@ -296,10 +314,16 @@ class GraphWritePipeline:
                     run_id=run_id,
                     created_at=created_at,
                     relation_type=str(raw.get("relation_type") or "related_to"),
+                    relation_type_id=raw.get("relation_type_id"),
                     relation_type_surface=str(raw.get("relation_type_surface") or ""),
+                    relation_type_description=str(
+                        raw.get("relation_type_description") or ""
+                    ),
                     relation_value=raw.get("relation_value"),
                     statement=str(raw.get("statement") or ""),
                     source_statement_id=str(raw.get("source_statement_id") or ""),
+                    valid_at=raw.get("valid_at"),
+                    invalid_at=raw.get("invalid_at"),
                 )
             )
 
