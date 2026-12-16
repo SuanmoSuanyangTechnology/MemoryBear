@@ -124,7 +124,12 @@ class PostgresManager:
                     max_overflow=self._settings.database_max_overflow,
                     pool_timeout=self._settings.database_pool_timeout_seconds,
                     pool_recycle=self._settings.database_pool_recycle_seconds,
-                    connect_args={"server_settings": {"timezone": "UTC"}},
+                    connect_args={
+                        "server_settings": {
+                            "timezone": "UTC",
+                            "application_name": self._settings.service_name,
+                        }
+                    },
                 )
                 _install_pool_guards(engine)
                 self._engine = engine
