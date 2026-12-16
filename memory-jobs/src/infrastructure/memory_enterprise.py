@@ -265,12 +265,11 @@ class MemoryEnterpriseManager:
     ) -> Mapping[str, Any]:
         """Persist one extraction-failure alert and dispatch its emit task.
 
-        The tenant travels only as ``X-Tenant-Id``, the credential context; the
-        payload's ``tenant_id`` stays empty because the monolith reports this
-        metric without one and the obligation id the notification worker
-        recomputes is derived from the stored value. Sending a tenant the
-        monolith does not send would make the same failure dedupe as two
-        obligations.
+        The tenant travels only as ``X-Tenant-Id``, the credential context: this
+        metric carries no tenant in its payload because the monolith reports it
+        without one, and the obligation id the notification worker recomputes is
+        derived from the stored value. Sending a tenant the monolith does not
+        send would make the same failure dedupe as two obligations.
 
         Raises on a transport failure or a rejected payload; the adapter decides
         how the worker degrades (it logs and carries on).
@@ -280,7 +279,6 @@ class MemoryEnterpriseManager:
             EXTRACTION_ALERT_PATH,
             headers=self._auth_headers(tenant_id=tenant_id, workspace_id=workspace_id),
             json={
-                "tenant_id": "",
                 "workspace_id": str(workspace_id),
                 "end_user_id": str(end_user_id),
                 "operation_id": str(operation_id),
