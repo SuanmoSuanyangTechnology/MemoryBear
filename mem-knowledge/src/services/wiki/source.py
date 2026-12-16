@@ -180,11 +180,12 @@ def _handoff_failed(session, document_id, task_id):
         state
         and state.source_task_id == task_id
         and state.stage == "map_pending"
+        and state.batch_id is None
         and not state.publish_confirmed
         and document.run != 2
     ):
         settle_wiki_failure(document, state)
-        state.error_code = "WIKI_DISPATCH_FAILED"
+        state.error_code, state.error_stage = "WIKI_DISPATCH_FAILED", "map_pending"
         append_log(
             document, "文档来源已就绪，但 Wiki 任务派发重试次数已用尽；请重新发起 Wiki 处理。"
         )

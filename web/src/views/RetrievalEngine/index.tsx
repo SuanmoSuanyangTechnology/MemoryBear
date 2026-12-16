@@ -90,10 +90,11 @@ const RetrievalEngine: React.FC = () => {
     getConfigData()
   }, [id, getConfigData])
 
-  /** Max value of entity recall limit = current value of recall count limit */
+  /** Max value of entity recall limit = min(memory_recall_limit, 10) */
   const entityLimitMax = useMemo(() => {
     const limit = values?.memory_recall_limit ?? RETRIEVAL_DEFAULTS.memory_recall_limit
-    return Number(limit) || RETRIEVAL_DEFAULTS.memory_recall_limit
+    const recallLimit = Number(limit) || RETRIEVAL_DEFAULTS.memory_recall_limit
+    return Math.min(recallLimit, 10)
   }, [values?.memory_recall_limit])
 
   /** After recall count limit is lowered, clamp entity recall limit to the limit when it is out of range */

@@ -36,6 +36,7 @@ from ...rag.wiki.identity import (
 from ...rag.wiki.ontology import ONTOLOGY_VERSION
 from ...rag.wiki.resolution import planned_ontology
 from ..parser_configuration import document_configuration, knowledge_configuration
+from .claims import db_now, ensure_live
 from .common import (
     append_log,
     as_uuid,
@@ -70,9 +71,11 @@ def load_map(session, delivery, *, failure_limit=None):
         delivery["requested_version"],
         allow_inactive=delivery["operation"] == "retract",
     )
-    if (state.task_id != delivery["task_id"] or
-            (delivery.get("batch_id") and str(state.batch_id) != delivery["batch_id"])):
+    batch_id = str(state.batch_id) if state.batch_id else None
+    if state.task_id != delivery["task_id"] or batch_id != delivery.get("batch_id"):
         raise WikiSuperseded("WIKI_TASK_SUPERSEDED", retryable=False)
+    if delivery.get("batch_id"):
+        ensure_live(state, db_now(session))
     if state.operation != delivery["operation"]:
         raise WikiSuperseded("WIKI_OPERATION_SUPERSEDED", retryable=False)
     if state.status in {"ready", "skipped", "failed"}:
@@ -251,9 +254,20 @@ def fix_plan(
     planning_revision=None,
 ):
     knowledge, scope = lock_knowledge(session, delivery["kb_id"])
-    parser_config = to_runtime(knowledge_configuration(knowledge))
     document, state = lock_document(session, delivery["kb_id"], delivery["document_id"])
+    return fix_locked_plan(
+        session, knowledge, scope, document, state, delivery, candidates, input_hash,
+        has_text=has_text, document_title=document_title, planning_revision=planning_revision,
+    )
+
+
+def fix_locked_plan(
+    session, knowledge, scope, document, state, delivery, candidates, input_hash, *,
+    has_text, document_title, planning_revision=None,
+):
+    """调用方已按库、文档、状态的顺序锁定本次涉及的全部文档。"""
     require_round(document, state, delivery["requested_version"])
+    parser_config = to_runtime(knowledge_configuration(knowledge))
     if state.plan_ready and state.input_hash != input_hash:
         raise WikiError("WIKI_SOURCE_CHANGED", retryable=False)
     if _can_reuse_plan(state):
