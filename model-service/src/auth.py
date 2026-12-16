@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+from auth_sdk.token import JwksUnavailableError
 from fastapi import HTTPException, Request
 from observability_core.request_logging import log_request_failure, safe_failure_detail
 from observability_core.trace import TRACE_ID_HEADER
@@ -122,7 +123,12 @@ def _auth_error(
         language_type=request.headers.get("X-Language-Type"),
         accepted=request.headers.get("Accept-Language"),
     )
-    message = translate("errors.common.unauthorized", language)
+    message = translate(
+        "errors.common.service_unavailable"
+        if status_code == 503
+        else "errors.common.unauthorized",
+        language,
+    )
     if code is None:
         code = HTTP_STATUS_TO_BIZ_CODE.get(status_code)
     if code is None:
@@ -135,6 +141,7 @@ def _auth_error(
         response_code=code.value,
         error_code=code_name(code),
         message=safe_failure_detail(detail, "Authentication rejected"),
+        retryable=True if status_code == 503 else None,
         exception=exception,
     )
     return JSONResponse(
@@ -188,6 +195,14 @@ class ModelAuthMiddleware(BaseHTTPMiddleware):
             ctx = await self._gateway.authenticate(request)
         except HTTPException as exc:
             return _auth_error(request, exc.status_code, str(exc.detail), exception=exc)
+        except JwksUnavailableError as exc:
+            return _auth_error(
+                request,
+                503,
+                "authentication service unavailable",
+                code=BizCode.SERVICE_UNAVAILABLE,
+                exception=exc,
+            )
         except Exception as exc:
             return _auth_error(request, 401, "invalid token", exception=exc)
         if ctx is None:

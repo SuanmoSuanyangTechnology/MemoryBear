@@ -8,6 +8,7 @@ direct mode: there is no credential channel at all — metadata is the identity.
 
 from __future__ import annotations
 
+from auth_sdk.token import JwksUnavailableError
 from fastapi import HTTPException
 from memorybear_grpc.errors import grpc_status_for_http
 from memorybear_grpc.interceptors import Authenticator
@@ -56,6 +57,10 @@ def build_authenticator(
             claims = await handler.authenticate(request)
         except HTTPException as exc:
             await context.abort(grpc_status_for_http(exc.status_code), str(exc.detail))
+        except JwksUnavailableError:
+            await context.abort(
+                grpc.StatusCode.UNAVAILABLE, "authentication service unavailable"
+            )
         except Exception:
             await context.abort(grpc.StatusCode.UNAUTHENTICATED, "invalid token")
         if claims is None:

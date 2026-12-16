@@ -12,12 +12,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
+from auth_sdk.token import JwksUnavailableError
 from fastapi import HTTPException
 from memorybear_grpc.request import MetadataRequest
 from pydantic import ValidationError
 
 from ..api.dependencies import API_KEY_ID_HEADER, Principal, principal_from_headers
-from ..auth import AppAuthConfig, _load_gateway_auth
+from ..auth import AppAuthConfig, _load_gateway_auth, auth_unavailable_content
 from ..errors import BusinessException, http_status_for
 from ..i18n import resolve_locale
 from .envelope import abort_with, auth_rejection_content
@@ -84,6 +85,9 @@ def build_chat_authenticator(config: AppAuthConfig, *, gateway: object | None = 
             claims = await handler.authenticate(request)
         except HTTPException as exc:
             await reject(exc.status_code, str(exc.detail))
+            raise
+        except JwksUnavailableError:
+            await abort_with(context, 503, auth_unavailable_content(language))
             raise
         except Exception:
             await reject(401, "invalid token")
