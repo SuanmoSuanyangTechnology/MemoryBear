@@ -103,6 +103,7 @@ const ConfigHeader: FC<ConfigHeaderProps> = ({
             .then(() => {
               copyModalRef.current?.handleOpen()
             })
+            .catch(() => {})
         } else {
           copyModalRef.current?.handleOpen()
         }
@@ -113,6 +114,7 @@ const ConfigHeader: FC<ConfigHeaderProps> = ({
             .then(() => {
               appExport(application.id, application.name)
             })
+            .catch(() => {})
         } else {
           appExport(application.id, application.name)
         }
