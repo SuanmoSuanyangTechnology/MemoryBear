@@ -80,7 +80,7 @@ class _DegradingWriteLock(WriteLock):
     def is_valid(self) -> bool:
         # Degraded means no lease was ever taken; otherwise report the lease
         # state so the caller can abort before writing without exclusion.
-        return self._degraded or self._inner.is_valid()
+        return self._degraded or self._inner.is_valid
 
 
 class MemoryWriteLockFactory:
