@@ -24,11 +24,12 @@ const NodeTooltip: FC<{ node: CommunityD3Node }> = ({ node }) => {
 // ─── Component ────────────────────────────────────────────────────────────────
 
 const CommunityNetwork: FC<{
+  highlightScenes?: boolean
   onSelectCommunity?: (node: RawCommunityNode) => void
   onSelectNode?: (node: CommunityD3Node) => void
   selectedNodeId?: string | null
   selectedCommunityId?: string | null
-}> = ({ onSelectCommunity, onSelectNode, selectedNodeId, selectedCommunityId }) => {
+}> = ({ highlightScenes, onSelectCommunity, onSelectNode, selectedNodeId, selectedCommunityId }) => {
   const { id } = useParams()
   const { t } = useTranslation()
   const [graphData, setGraphData] = useState<CommunityGraphData | null>(null)
@@ -64,6 +65,7 @@ const CommunityNetwork: FC<{
   return (
     <CommunityGraph
       data={graphData}
+      highlightScenes={highlightScenes}
       empty={empty}
       colors={COMMUNITY_COLORS}
       showLegend={false}

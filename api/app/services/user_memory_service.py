@@ -33,7 +33,7 @@ from app.core.memory.constants.graph_data_constants import (
 )
 from app.core.memory.storage_services.extraction_engine.deduplication.deduped_and_disamb import _USER_PLACEHOLDER_NAMES
 from app.core.memory.pipelines.base_pipeline import ModelClientMixin
-from app.core.utils.datetime_utils import to_iso_z, to_timestamp_ms, utcnow_naive
+from app.core.utils.datetime_utils import to_iso_z, to_timestamp_ms, utcnow, utcnow_naive
 from app.db import get_db_context
 from app.repositories.end_user_repository import EndUserRepository
 from app.repositories.neo4j.neo4j_connector import Neo4jConnector
@@ -1691,7 +1691,7 @@ async def analytics_graph_data(
     4. 顺序执行 Q1（节点）→ Q2（批量关联计数）→ Q3（边，try/except 降级）→
        Q4（按 label 全量计数）四类 Cypher。其中 Q1/Q4 为命中 ``end_user_id``
        label-property 索引，按 :data:`SUPPORTED_NODE_TYPES` 逐类型下发（每类一次
-       NodeIndexSeek），总查询次数 ``≤ 2*类型数 + 2``，与节点数 N 无关；
+       NodeIndexSeek），含短期记忆批量标记，总查询次数 ``≤ 2*类型数 + 3``，与节点数 N 无关；
     5. 通过 :class:`GraphDataResponse` 装配响应（``model_dump(exclude_none=True)``），
        ``statistics.per_type`` 包含本次配置内全部 Node_Type 的
        ``returned/total/limit/truncated`` 元数据。
@@ -1746,6 +1746,8 @@ async def analytics_graph_data(
 
         # 3+4+5. Q2 批量关联计数 → 节点装配
         nodes, node_type_counts, node_ids = await _format_nodes(node_rows)
+
+        await _mark_short_term_nodes(nodes, end_user_id)
 
         # 6. Q3 边查询（try/except 降级，Requirement 8.4）
         edges, edge_type_counts = await _format_edges(node_ids)
@@ -1858,6 +1860,24 @@ async def _collect_node_query(
         type_limits=non_zero_limits,
     )
     return mode, type_limits, node_rows
+
+
+async def _mark_short_term_nodes(nodes: List[Dict[str, Any]], end_user_id: str) -> None:
+    """Publish only the membership flag, never raw memo or conversation IDs."""
+    statements = [n for n in nodes if n["label"] == "Statement"]
+    if not statements:
+        return
+    from app.core.memory.storage.custom.workspace_statistics import get_graph_short_term_ids
+
+    try:
+        ids = await get_graph_short_term_ids(
+            _neo4j_connector, end_user_id, [n["id"] for n in statements], utcnow(),
+        )
+    except Exception:
+        logger.warning("Graph memo classification unavailable", exc_info=True)
+        return
+    for node in statements:
+        node["properties"]["is_short_term"] = node["id"] in ids
 
 
 async def _format_nodes(

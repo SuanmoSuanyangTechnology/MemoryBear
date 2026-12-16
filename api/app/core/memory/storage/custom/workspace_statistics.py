@@ -23,9 +23,7 @@ class MemoQueryExecutor(Protocol):
 
 
 # Keep type validation before temporal comparisons: legacy strings are not dates.
-_SHORT_TERM_ELIGIBLE_STATEMENTS = """
-MATCH (s:Statement)
-WHERE s.end_user_id IN $end_user_ids
+_SHORT_TERM_CONDITIONS = """
   AND s.delete_at IS NULL
   AND s.speaker = 'user'
   AND s.is_permanent = false
@@ -67,6 +65,18 @@ WHERE CASE
         end_at >= $window_start AND end_at <= $window_end
     ELSE false
 END
+"""
+
+_SHORT_TERM_ELIGIBLE_STATEMENTS = """
+MATCH (s:Statement)
+WHERE s.end_user_id IN $end_user_ids
+""" + _SHORT_TERM_CONDITIONS
+
+_GRAPH_SHORT_TERM_IDS = """
+MATCH (s:Statement)
+WHERE elementId(s) IN $node_ids AND s.end_user_id IN $end_user_ids
+""" + _SHORT_TERM_CONDITIONS + """
+RETURN elementId(s) AS node_id
 """
 
 _SHORT_TERM_MEMOS_QUERY = _SHORT_TERM_ELIGIBLE_STATEMENTS + """
@@ -463,6 +473,19 @@ def _short_term_parameters(end_user_ids: Sequence[str], now: datetime) -> dict[s
         "window_start": now - timedelta(hours=72),
         "window_end": now + timedelta(hours=72),
     }
+
+
+async def get_graph_short_term_ids(
+    client: MemoQueryExecutor, end_user_id: str, node_ids: Sequence[str], now: datetime,
+) -> set[str]:
+    """Classify only visible Statement nodes, using the same memo predicate."""
+    if not node_ids:
+        return set()
+    rows = await client.execute_query(
+        _GRAPH_SHORT_TERM_IDS, node_ids=list(node_ids),
+        **_short_term_parameters([end_user_id], now),
+    )
+    return {row["node_id"] for row in rows}
 
 
 async def get_neo4j_short_term_memos(

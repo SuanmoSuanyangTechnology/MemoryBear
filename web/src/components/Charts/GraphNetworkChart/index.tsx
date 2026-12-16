@@ -18,6 +18,7 @@ interface GraphNetworkChartProps {
   onNodeClick: Dispatch<SetStateAction<Node | EdgeClickData | null>>;
   selectedNodeId?: string | null;
   selectedCategory?: string | null;
+  highlightedIds?: Set<string>;
   activeEdgeDirection?: 'a_to_b' | 'b_to_a' | null;
   activeRelationIndex?: number;
   regionId?: string | null;
@@ -31,6 +32,7 @@ const GraphNetworkChart: FC<GraphNetworkChartProps> = ({
   onNodeClick,
   selectedNodeId,
   selectedCategory,
+  highlightedIds,
   activeEdgeDirection,
   activeRelationIndex: activeRelationIndexProp,
   regionId,
@@ -69,6 +71,8 @@ const GraphNetworkChart: FC<GraphNetworkChartProps> = ({
 
   useHighlight({
     refs,
+    graphState,
+    highlightedIds,
     nodes,
     selectedNodeId,
     selectedCategory,

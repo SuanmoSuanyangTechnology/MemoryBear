@@ -122,6 +122,7 @@ export interface CommunityGraphData {
 // Props accepted by the CommunityGraph React component.
 export interface CommunityGraphProps {
   data: CommunityGraphData | null
+  highlightScenes?: boolean
   empty?: boolean
   colors?: string[]
   renderTooltip?: (node: CommunityD3Node) => ReactNode

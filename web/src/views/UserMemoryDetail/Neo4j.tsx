@@ -19,6 +19,7 @@ import { useTranslation } from 'react-i18next';
 import EndUserProfile from './components/EndUserProfile'
 import AboutMe from './components/AboutMe'
 import InterestDistribution from './components/InterestDistribution'
+import type { MemorySelection } from './memoryHighlight'
 import NodeStatistics, { type NodeStatisticsRef } from './components/NodeStatistics'
 import RelationshipNetwork, { type RelationshipNetworkRef } from './components/RelationshipNetwork'
 import MemoryInsight from './components/MemoryInsight'
@@ -51,6 +52,7 @@ const Neo4j: FC = () => {
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [brainMemories, setBrainMemories] = useState<string[]>([])
   const [regionId, setRegionId] = useState<string | null>(null)
+  const [memorySelection, setMemorySelection] = useState<MemorySelection | null>(null)
   const nodeStatisticsRef = useRef<NodeStatisticsRef>(null)
   const memoryValueRankPanelRef = useRef<MemoryValueRankPanelRef>(null)
   const relationshipNetworkRef = useRef<RelationshipNetworkRef>(null)
@@ -58,6 +60,7 @@ const Neo4j: FC = () => {
 
   /** Handle brain region memory types change */
   const handleBrainMemoriesChange = (memories: string[], regionId: string | null) => {
+    setMemorySelection(null)
     setBrainMemories(memories)
     setRegionId(regionId)
   }
@@ -96,9 +99,23 @@ const Neo4j: FC = () => {
       })
   }
   const [selectNodeId, setSelectNodeId] = useState<string | null>(null)
+  useEffect(() => {
+    setMemorySelection(null)
+  }, [id])
+
+  const handleMemorySelect = (selection: MemorySelection) => {
+    setRegionId(null)
+    setSelectedKey(null)
+    setBrainMemories([])
+    setSelectNodeId(null)
+    relationshipNetworkRef.current?.focusMemory(selection)
+    setMemorySelection(prev => prev?.key === selection.key ? null : selection)
+  }
+
   const onOpenChange = (e: MouseEvent, type: string) => {
     e.preventDefault();
     e.stopPropagation();
+    setMemorySelection(null)
     setSelectedKey(type)
     setSelectNodeId(null)
     if (type !== 'Brain') {
@@ -206,7 +223,12 @@ const Neo4j: FC = () => {
       </Flex>
 
       <Flex vertical className="rb:flex-1 rb:min-w-0">
-        <NodeStatistics ref={nodeStatisticsRef} highlightKeys={brainMemories} />
+        <NodeStatistics
+          ref={nodeStatisticsRef}
+          highlightKeys={brainMemories}
+          selectedType={memorySelection?.key}
+          onSelect={handleMemorySelect}
+        />
         <div className="rb:flex-1 rb:relative">
           <div onClick={(e) => e.stopPropagation()}
             className={clsx("rb:absolute rb:w-full rb:h-full", {
@@ -265,6 +287,8 @@ const Neo4j: FC = () => {
           </div>
           <RelationshipNetwork
             ref={relationshipNetworkRef}
+            memorySelection={memorySelection}
+            setMemorySelection={setMemorySelection}
             regionId={regionId}
             setRegionId={setRegionId}
             selectedKey={selectedKey}

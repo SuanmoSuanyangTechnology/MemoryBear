@@ -4,12 +4,13 @@
  * Interactive force-directed graph visualization
  */
 
-import React, { useEffect, useState, useCallback, useRef, forwardRef, useImperativeHandle, type Dispatch, type SetStateAction } from 'react'
+import React, { useMemo, useEffect, useState, useCallback, useRef, forwardRef, useImperativeHandle, type Dispatch, type SetStateAction } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useParams, useNavigate } from 'react-router-dom'
 import { Flex, type SegmentedProps, Button } from 'antd'
 import clsx from 'clsx'
 
+import { memoryNodeIds, type MemorySelection } from '../memoryHighlight'
 import type { GraphData, Node as GraphNode, PerceptualNodeProperties } from '../types'
 import type { CommunityD3Node, RawCommunityNode } from '@/components/D3Graph/types'
 import {
@@ -23,6 +24,8 @@ import NodeDetailPanel from './NodeDetailPanel'
 import ForgetMemoryConfirmModal, { type ForgetMemoryConfirmModalRef } from './ForgetMemoryConfirmModal'
 
 interface RelationshipNetworkProps {
+  memorySelection: MemorySelection | null;
+  setMemorySelection: Dispatch<SetStateAction<MemorySelection | null>>;
   regionId: string | null;
   selectedKey: string | null;
   setRegionId: Dispatch<SetStateAction<string | null>>;
@@ -33,6 +36,7 @@ interface RelationshipNetworkProps {
 }
 export interface RelationshipNetworkRef {
   reset: () => void;
+  focusMemory: (selection: MemorySelection) => void;
 }
 interface NodeTypeStyle {
   category: number;
@@ -56,7 +60,7 @@ const UNKNOWN_NODE_TYPE_STYLE: NodeTypeStyle = { category: 0, color: '#A8ABB2' }
 const getNodeTypeStyle = (nodeType: string): NodeTypeStyle =>
   NODE_TYPE_STYLES[nodeType as GraphNode['label']] || UNKNOWN_NODE_TYPE_STYLE
 
-const RelationshipNetwork = forwardRef<RelationshipNetworkRef, RelationshipNetworkProps>(({ regionId, selectedKey, setRegionId, setBrainMemories, setSelectedKey, refresh, selectNodeId }, ref) => {
+const RelationshipNetwork = forwardRef<RelationshipNetworkRef, RelationshipNetworkProps>(({ memorySelection, setMemorySelection, regionId, selectedKey, setRegionId, setBrainMemories, setSelectedKey, refresh, selectNodeId }, ref) => {
   const { t } = useTranslation()
   const { id } = useParams()
   const [nodes, setNodes] = useState<Node[]>([])
@@ -72,7 +76,10 @@ const RelationshipNetwork = forwardRef<RelationshipNetworkRef, RelationshipNetwo
   const [activeTab, setActiveTab] = useState<SegmentedProps['value']>('relationshipNetwork')
   const [loading, setLoading] = useState(true)
 
-  console.log('categories', categories)
+  const highlightedIds = useMemo(
+    () => memorySelection ? memoryNodeIds(nodes, memorySelection.types) : undefined,
+    [memorySelection, nodes]
+  )
   const edgeAbortRef = useRef<AbortController | null>(null)
   const forgetModalRef = useRef<ForgetMemoryConfirmModalRef>(null)
 
@@ -230,17 +237,15 @@ const RelationshipNetwork = forwardRef<RelationshipNetworkRef, RelationshipNetwo
 
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null)
   const handleClickCategory = (category: string | null) => {
+    setMemorySelection(null)
     setSelectedNode(null)
-    setTimeout(() => {
-      setSelectedCategory(prev => category === prev ? null : category)
-    }, 0)
+    setSelectedCategory(prev => category === prev ? null : category)
   }
   const handleClickNode = useCallback((node: GraphNode) => {
+    setMemorySelection(null)
     setSelectedCategory(null)
-    setTimeout(() => {
-      setSelectedNode(node)
-    }, 0)
-  }, [])
+    setSelectedNode(node)
+  }, [setMemorySelection])
 
   useEffect(() => {
     if (selectNodeId) {
@@ -250,7 +255,7 @@ const RelationshipNetwork = forwardRef<RelationshipNetworkRef, RelationshipNetwo
     }
   }, [nodes, selectNodeId])
   const handleReset = () => {
-    console.log('handleReset')
+    setMemorySelection(null)
     setActiveRelationIndex(0)
     setActiveEdgeDirection(null)
     setSelectedNode(null)
@@ -260,13 +265,17 @@ const RelationshipNetwork = forwardRef<RelationshipNetworkRef, RelationshipNetwo
     setSelectedKey(null)
   }
 
-  /** Expose loadData and getList methods to parent component via ref */
+  // Focusing a card must not expand a previously selected node's neighbors.
   useImperativeHandle(ref, () => ({
-    reset: () => {
+    reset: () => setSelectedNode(null),
+    focusMemory: ({ types }) => {
       setSelectedNode(null)
-    }
-  }));
-  console.log('selectedCategory', selectedCategory, selectedNode)
+      setSelectedCategory(null)
+      // Episodic memories are grouped scenes, not relationship graph entities.
+      const tab = types.length === 1 && types[0] === 'EPISODIC_MEMORY' ? 'communityNetwork' : 'relationshipNetwork'
+      if (activeTab !== tab) handleChangeTab(tab)
+    },
+  }))
   return (
     <div className="rb:h-full rb:relative rb:z-1">
       <div className="rb:absolute rb:z-111 rb:bottom-10 rb:left-[calc(50%-96px)] rb:transition-transform-[translateX(-50%]">
@@ -282,8 +291,9 @@ const RelationshipNetwork = forwardRef<RelationshipNetworkRef, RelationshipNetwo
       </div>
       {activeTab === 'communityNetwork'
         ? <CommunityNetwork
-            onSelectCommunity={community => setSelectedNode(community)}
-            onSelectNode={node => setSelectedNode(node)}
+            highlightScenes={!!memorySelection}
+            onSelectCommunity={community => { setMemorySelection(null); setSelectedNode(community) }}
+            onSelectNode={node => { setMemorySelection(null); setSelectedNode(node) }}
             selectedNodeId={selectedNode && 'community' in selectedNode ? selectedNode.id : null}
             selectedCommunityId={selectedNode && 'scenes' in selectedNode ? selectedNode.id : null}
           />
@@ -321,7 +331,19 @@ const RelationshipNetwork = forwardRef<RelationshipNetworkRef, RelationshipNetwo
               <Button onClick={() => handleReset()}>{t('userMemory.resetView')}</Button>
             </Flex>
           }
+          {memorySelection && !loading && (
+            <div role="status" className="rb:absolute rb:z-111 rb:bottom-22 rb:left-1/2 rb:-translate-x-1/2 rb:flex rb:items-center rb:gap-3 rb:rounded-full rb:bg-white rb:px-4 rb:py-2 rb:shadow-sm rb:text-sm">
+              {t(`userMemory.${memorySelection.key}`)} · {highlightedIds?.size
+                ? t('userMemory.highlightedNodes', { count: highlightedIds.size })
+                : t(memorySelection.key === 'FORGET_MEMORY' && memorySelection.types.length
+                  ? 'userMemory.forgottenNodesRemoved' : 'userMemory.noMatchingNodes')}
+              <button type="button" className="rb:cursor-pointer rb:text-[#155EEF]" onClick={() => setMemorySelection(null)}>
+                {t('userMemory.clearHighlight')}
+              </button>
+            </div>
+          )}
           <GraphNetworkChart
+            highlightedIds={highlightedIds}
             nodes={nodes}
             links={links || []}
             onNodeClick={handleClickNode as any}

@@ -12,12 +12,13 @@
 import { useEffect, useState, forwardRef, useImperativeHandle } from 'react'
 import clsx from 'clsx'
 import { useTranslation } from 'react-i18next'
-import { useParams, useNavigate } from 'react-router-dom'
+import { useParams, Link } from 'react-router-dom'
 import { Skeleton, Flex, Divider } from 'antd';
 
 import {
   getNodeStatistics,
 } from '@/api/memory'
+import type { MemorySelection } from '../memoryHighlight'
 import type { NodeStatisticsItem } from '../types'
 
 /** Memory type configuration */
@@ -41,8 +42,13 @@ export interface NodeStatisticsRef {
   getData: () => void
 }
 
-const NodeStatistics = forwardRef<NodeStatisticsRef, { highlightKeys?: string[] }>(({ highlightKeys = [] }, ref) => {
-  const navigate = useNavigate();
+interface NodeStatisticsProps {
+  highlightKeys?: string[]
+  selectedType?: string
+  onSelect: (selection: MemorySelection) => void
+}
+
+const NodeStatistics = forwardRef<NodeStatisticsRef, NodeStatisticsProps>(({ highlightKeys = [], selectedType, onSelect }, ref) => {
   const { t } = useTranslation()
   const { id } = useParams()
   const [loading, setLoading] = useState<boolean>(true)
@@ -66,37 +72,43 @@ const NodeStatistics = forwardRef<NodeStatisticsRef, { highlightKeys?: string[] 
       setLoading(false)
     })
   }
-  /** Navigate to detail page */
-  const handleViewDetail = (type: string) => {
-    navigate(`/user-memory/detail/${id}/${type}`)
+  const select = (key: string, keys = [key]) => {
+    const types = keys.filter(type => data.some(item => item.type === type && item.count > 0))
+    onSelect({ key, types })
   }
-  /** Render statistics card */
-  const renderCard = (key: string, isChild: boolean = false) => {
-    const item = data.find((item) => item.type === key)
-    const isHighlighted = highlightKeys.includes(key) || 
-      // LONG_TERM_MEMORY 高亮时，其子节点也全部高亮
-      (highlightKeys.includes('LONG_TERM_MEMORY') && 
-        typeList.find(t => t.key === 'LONG_TERM_MEMORY')?.children?.some(c => c.key === key))
+
+  const renderCard = (key: string, isChild = false) => {
+    const count = data.find(item => item.type === key)?.count ?? 0
+    const selected = selectedType === key
+    const highlighted = selected || highlightKeys.includes(key) || (isChild && highlightKeys.includes('LONG_TERM_MEMORY'))
+    const title = t(`userMemory.${key}`)
+    const detailLabel = t('userMemory.openMemoryDetail', { type: title })
     return (
-      <Flex
-        vertical
-        justify="space-between"
-        className={clsx(
-          "rb:h-full rb:group rb:cursor-pointer rb:bg-[#FFFFFF]",{
-            'rb:rounded-xl rb:shadow-[0px_2px_6px_0px_rgba(33,35,50,0.08)] rb:p-3!': !isChild,
-            'rb:px-3! rb:pt-2! rb:pb-2.5! rb:w-full': isChild
-          }
-        )}
-        onClick={() => handleViewDetail(key)}
-      >
-        <div className={clsx("rb:leading-5 rb:font-regular", isHighlighted ? 'rb:text-[#155EEF]' : 'rb:text-[#5B6167]')}>
-          {t(`userMemory.${key}`)}
-        </div>
-        <Flex justify="space-between" align="center">
-          <div className={clsx("rb:text-[24px] rb:leading-8 rb:font-extrabold rb:font-[MiSans-Heavy]", isHighlighted && 'rb:text-[#155EEF]')}>{item?.count ?? 0}</div>
-          <div className={clsx("rb:size-5 rb:cursor-pointer rb:bg-cover')]", isHighlighted ? "rb:bg-[url('@/assets/images/userMemory/arrow_right_active.svg')] " : "rb:bg-[url('@/assets/images/userMemory/arrow_right.svg')] rb:group-hover:bg-[url('@/assets/images/userMemory/arrow_right_hover.svg")}></div>
-        </Flex>
-      </Flex>
+      <div className="rb:relative rb:h-full rb:w-full">
+        <button
+          type="button"
+          aria-pressed={selected}
+          onClick={() => select(key)}
+          className={clsx(
+            'rb:flex rb:flex-col rb:justify-between rb:text-left rb:w-full rb:h-full rb:cursor-pointer rb:rounded-xl rb:hover:bg-blue-50',
+            isChild ? 'rb:px-3 rb:pt-2 rb:pb-2.5' : 'rb:p-3 rb:shadow-[0px_2px_6px_0px_rgba(33,35,50,0.08)]',
+            selected ? 'rb:bg-blue-50 rb:inset-ring-2 rb:inset-ring-[#155EEF]' : 'rb:bg-white',
+            highlighted && 'rb:text-[#155EEF]'
+          )}
+        >
+          <span className={clsx('rb:leading-5 rb:font-regular', !highlighted && 'rb:text-[#5B6167]')}>{title}</span>
+          <span className="rb:text-[24px] rb:leading-8 rb:font-extrabold rb:font-[MiSans-Heavy]">{count}</span>
+        </button>
+        <Link
+          to={`/user-memory/detail/${id}/${key}`}
+          aria-label={detailLabel}
+          title={detailLabel}
+          className={clsx(
+            "rb:absolute rb:bottom-3 rb:right-2 rb:size-8 rb:bg-center rb:bg-no-repeat rb:hover:bg-[url('@/assets/images/userMemory/arrow_right_hover.svg')]",
+            highlighted ? "rb:bg-[url('@/assets/images/userMemory/arrow_right_active.svg')]" : "rb:bg-[url('@/assets/images/userMemory/arrow_right.svg')]"
+          )}
+        />
+      </div>
     )
   }
   useImperativeHandle(ref, () => ({
@@ -114,9 +126,12 @@ const NodeStatistics = forwardRef<NodeStatisticsRef, { highlightKeys?: string[] 
             }
             return (
               <div key={vo.key} className={clsx("rb:col-span-3 rb:shadow-[0px_2px_6px_0px_rgba(33,35,50,0.08)] rb:rounded-xl rb:bg-[#FFFFFF] rb:overflow-hidden")}>
-                <div
-                  className="rb:w-34 rb:h-5 rb:text-xs rb:text-gray-900 rb:py-0.5 rb:font-medium rb:text-center rb:rounded-tl-xl  rb:rounded-br-xl rb:bg-[linear-gradient(90deg,#F0E3FE_0%,#D1E7FF_100%)]"
-                >{t(`userMemory.${vo.key}`)}</div>
+                <button
+                  type="button"
+                  aria-pressed={selectedType === vo.key}
+                  onClick={() => select(vo.key, vo.children?.map(child => child.key))}
+                  className="rb:cursor-pointer rb:aria-pressed:text-[#155EEF] rb:aria-pressed:inset-ring-1 rb:w-34 rb:h-5 rb:text-xs rb:text-gray-900 rb:py-0.5 rb:font-medium rb:text-center rb:rounded-tl-xl  rb:rounded-br-xl rb:bg-[linear-gradient(90deg,#F0E3FE_0%,#D1E7FF_100%)]"
+                >{t(`userMemory.${vo.key}`)}</button>
                 <div className="rb:grid rb:grid-cols-3">
                   {vo.children.map((child, index) => <Flex key={child.key} align="center">
                     {index > 0 && <Divider type="vertical" className="rb:h-12! rb:mx-0!" />}

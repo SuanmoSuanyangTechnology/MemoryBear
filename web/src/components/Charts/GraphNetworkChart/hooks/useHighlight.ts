@@ -9,10 +9,12 @@ import {
   calculateHighlightedByRegion,
   isSingleDirectional,
 } from '../utils/utils'
-import type { Node, D3Node, D3Link, GraphRefs } from '../types'
+import type { Node, D3Node, D3Link, GraphRefs, GraphState } from '../types'
 
 interface UseHighlightParams {
   refs: GraphRefs;
+  graphState: GraphState | null;
+  highlightedIds?: Set<string>;
   nodes: Node[];
   selectedNodeId?: string | null;
   selectedCategory?: string | null;
@@ -21,23 +23,27 @@ interface UseHighlightParams {
 
 export const useHighlight = ({
   refs,
+  graphState,
+  highlightedIds,
   nodes,
   selectedNodeId,
   selectedCategory,
   regionId,
 }: UseHighlightParams) => {
-  const { nodeSelRef, linkSelRef, linkLabelSelRef, gRef, graphStateRef, visibleLabelIdsRef } = refs
+  const { nodeSelRef, linkSelRef, linkLabelSelRef, gRef, visibleLabelIdsRef } = refs
 
   useEffect(() => {
-    if (!nodeSelRef.current || !linkSelRef.current || !graphStateRef.current) return
+    if (!nodeSelRef.current || !linkSelRef.current || !graphState) return
 
-    const { nodes: graphNodes, links: graphLinks } = graphStateRef.current
+    const { nodes: graphNodes, links: graphLinks } = graphState
 
     let highlightedNodeIds = new Set<string>()
     let highlightedLinkIds = new Set<string>()
 
-    // Support regionId highlight
-    if (regionId) {
+    // A memory card selects exact IDs only, even when some are connected.
+    if (highlightedIds?.size) {
+      highlightedNodeIds = highlightedIds
+    } else if (regionId) {
       const result = calculateHighlightedByRegion(graphNodes, nodes, graphLinks, regionId)
       highlightedNodeIds = result.highlightedNodeIds
       highlightedLinkIds = result.highlightedLinkIds
@@ -49,7 +55,7 @@ export const useHighlight = ({
       highlightedLinkIds = result.highlightedLinkIds
     }
 
-    if (!selectedNodeId && !selectedCategory && !regionId) {
+    if (!selectedNodeId && !selectedCategory && !regionId && !highlightedIds?.size) {
       nodeSelRef.current.selectAll<SVGCircleElement, D3Node>('circle')
         .transition().duration(200)
         .attr('r', d => d.symbolSize).attr('fill-opacity', 1)
@@ -95,7 +101,7 @@ export const useHighlight = ({
       .attr('fill', d => highlightedNodeIds.has(d.id) ? '#171719' : '#bbb')
 
     // When selectedCategory has value, only highlight nodes, not edges
-    const isCategoryOnly = selectedCategory && !selectedNodeId
+    const isCategoryOnly = (selectedCategory || highlightedIds?.size) && !selectedNodeId
     // When node is selected, only highlight directly connected edges, not other edges of neighboring nodes
     const isNodeSelected = selectedNodeId && !isCategoryOnly
     // When link is selected, only highlight that link, other links grayed out
@@ -179,5 +185,5 @@ export const useHighlight = ({
       updateBidirectionalLine('bidirectional-a')
       updateBidirectionalLine('bidirectional-b')
     }
-  }, [selectedNodeId, selectedCategory, regionId])
+  }, [selectedNodeId, selectedCategory, regionId, highlightedIds, graphState, nodes, nodeSelRef, linkSelRef, linkLabelSelRef, gRef, visibleLabelIdsRef])
 }

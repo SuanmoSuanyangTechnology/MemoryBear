@@ -77,6 +77,7 @@ NODE_PROPERTY_WHITELIST: Dict[str, List[str]] = {
         "caption",
         "aliases",
         "connect_strength",
+        "is_explicit_memory",
     ],
     "MemorySummary": ["summary", "content", "created_at", "caption"],
     "Perceptual": [
