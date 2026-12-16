@@ -85,6 +85,15 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             priority=TaskPriority.BACKGROUND,
         ),
         PeriodicTask(
+            key="scan-workspace-statistics-snapshots",
+            task=TaskName.WORKSPACE_STATISTICS_SCAN.value,
+            schedule=crontab(hour=settings.workspace_statistics_scan_hour,
+                             minute=settings.workspace_statistics_scan_minute),
+            enabled=settings.workspace_statistics_scan_enabled,
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        PeriodicTask(
             key="refresh-user-tags",
             task=TaskName.USER_TAGS_SCAN.value,
             schedule=crontab(

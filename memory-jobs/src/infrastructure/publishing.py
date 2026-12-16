@@ -49,6 +49,13 @@ class CeleryUnitPublisher(UnitPublisher):
             priority=0,
         )
 
+    def publish_workspace_snapshot(self, workspace_id: str, inflight_token: str) -> None:
+        self._sender().send_task(
+            TaskName.WORKSPACE_STATISTICS_SNAPSHOT.value,
+            kwargs={"workspace_id": workspace_id, "inflight_token": inflight_token},
+            priority=int(TaskPriority.BACKGROUND),
+        )
+
     def publish_user_tags(
         self, *, end_user_id: str, workspace_id: str, inflight_token: str, dispatch_index: int
     ) -> None:

@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 #: Scene-name resolution endpoint on the enterprise service.
 SCENE_NAMES_PATH = "/internal/v1/ontology/scene-names"
+TENANT_SCENE_NAMES_PATH = "/internal/v1/ontology/tenant-scene-names"
 #: Per-tenant memory limits (plan quota + purchased resource packs).
 MEMORY_LIMITS_PATH = "/internal/v1/quota/tenants/{tenant_id}/memory-limits"
 
@@ -129,10 +130,19 @@ class MemoryEnterpriseManager:
         scenes through this path.
         """
 
+        return self._fetch_scene_names(SCENE_NAMES_PATH, scene_ids, tenant_id)
+
+    def own_scene_names(self, scene_ids: Sequence[UUID], tenant_id: UUID) -> dict[str, str]:
+        """Resolve a single batch of tenant-owned scenes."""
+        return self._fetch_scene_names(TENANT_SCENE_NAMES_PATH, scene_ids, tenant_id)
+
+    def _fetch_scene_names(
+        self, path: str, scene_ids: Sequence[UUID], tenant_id: UUID | TenantId
+    ) -> dict[str, str]:
         response = self.client().post(
-            SCENE_NAMES_PATH,
+            path,
             json={"scene_ids": [str(scene_id) for scene_id in scene_ids]},
-            headers=self._auth_headers(tenant_id=tenant_id),
+            headers=self._auth_headers(tenant_id=str(tenant_id)),
         )
         response.raise_for_status()
         payload: Any = response.json()

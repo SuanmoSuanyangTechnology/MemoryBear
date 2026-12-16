@@ -40,6 +40,8 @@ class TaskName(StrEnum):
     INTEREST_DISTRIBUTION_INIT_FOR_USERS = "memory_jobs.interest_distribution.init_for_users"
     #: Periodic sweep that dispatches stale profile-cache units.
     PROFILE_CACHE_SCAN = "memory_jobs.profile_cache.scan"
+    WORKSPACE_STATISTICS_SCAN = "memory_jobs.workspace_statistics.scan"
+    WORKSPACE_STATISTICS_SNAPSHOT = "memory_jobs.workspace_statistics.snapshot"
     USER_TAGS_SCAN = "memory_jobs.user_tags.scan"
     USER_TAGS_REFRESH = "memory_jobs.user_tags.refresh"
     GDS_TOPOLOGY_SCAN = "memory_jobs.gds_topology.scan"
@@ -203,6 +205,7 @@ _PROJECTION_TASKS = frozenset(
 #: Dispatch-only sweeps that run on their own queue, apart from the work queue.
 _SWEEP_TASKS = frozenset(
     {
+        TaskName.WORKSPACE_STATISTICS_SCAN.value,
         TaskName.USER_TAGS_SCAN.value,
         TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
         TaskName.SCENE_SUMMARY_SCAN_IDLE.value,

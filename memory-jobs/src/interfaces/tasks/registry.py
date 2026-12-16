@@ -51,6 +51,11 @@ from src.application.jobs.scene_community import (
 )
 from src.application.jobs.scene_summary import GenerateSceneSummaryJob, ScanSceneSummaryIdleJob
 from src.application.jobs.user_tags import RefreshUserTagsJob
+from src.application.jobs.workspace_statistics import (
+    RefreshWorkspaceSnapshot,
+    ScanWorkspaceStatistics,
+)
+from src.interfaces.tasks.workspace_statistics import run_snapshot
 from src.application.ports.jobs import JobHandler, JobSpec
 from src.composition import get_container
 from src.extensions import extension_jobs, load_extensions
@@ -89,6 +94,8 @@ class JobRegistration:
     #: The callable's signature defines producer and worker argument binding.
     bind_payload: Callable[..., dict[str, Any]] = _keyword_payload
     retry_policy: TaskRetryPolicy | None = None
+    # Override for attempts that must carry updated arguments across a Celery retry.
+    run_attempt: Callable[..., dict[str, Any]] | None = None
 
 
 def _container() -> Any:
@@ -157,6 +164,21 @@ JOBS: tuple[JobRegistration, ...] = (
         # The health job probes infrastructure by definition; the runtime is the
         # probe, and importing it here is the one deliberate exception.
         build=lambda: PingJob(get_runtime()),
+    ),
+    JobRegistration(
+        name=TaskName.WORKSPACE_STATISTICS_SCAN.value,
+        spec=ScanWorkspaceStatistics.spec,
+        build=lambda: ScanWorkspaceStatistics(_container().workspace_statistics),
+        bind_payload=ScanWorkspaceStatistics.bind_payload,
+        time_limit=600, soft_time_limit=540, retry_policy=TaskRetryPolicy((), 0),
+    ),
+    JobRegistration(
+        name=TaskName.WORKSPACE_STATISTICS_SNAPSHOT.value,
+        spec=RefreshWorkspaceSnapshot.spec,
+        build=lambda: RefreshWorkspaceSnapshot(_container().workspace_statistics),
+        bind_payload=RefreshWorkspaceSnapshot.bind_payload,
+        time_limit=3600, soft_time_limit=3300, retry_policy=TaskRetryPolicy((), 1),
+        run_attempt=run_snapshot,
     ),
     JobRegistration(
         name=TaskName.USER_TAGS_SCAN.value,
