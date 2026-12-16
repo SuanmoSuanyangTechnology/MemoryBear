@@ -37,6 +37,10 @@ from src.composition.shared import SharedDependencies
 from src.domain.shared.ids import ModelConfigId, TenantId
 from src.infrastructure.cache.write_watermarks import RedisWriteWatermarkWriter
 from src.infrastructure.persistence.neo4j.graph_store import Neo4jGraphStore
+from src.infrastructure.persistence.neo4j.memory_count import Neo4jMemoryNodeCount
+from src.infrastructure.persistence.postgres.end_user_memory_count import (
+    PostgresEndUserMemoryCount,
+)
 from src.infrastructure.persistence.postgres.end_user_write_time import (
     PostgresEndUserWriteTime,
 )
@@ -92,6 +96,7 @@ def build_graph_write_dependencies(
     post_commit = GraphPostCommitHooks(
         mark_done=RedisWriteWatermarkWriter(runtime.redis).mark_done,
         touch_write_time=PostgresEndUserWriteTime(session_factory).touch,
+        sync_memory_count=_memory_count_sync(runtime, session_factory),
     )
 
     def publish_node_event(label: str, node_id: str, operation: str) -> None:
@@ -152,6 +157,24 @@ def build_graph_write_dependencies(
             PostgresIdentityMergeResolver(session_factory)
         ),
     )
+
+
+def _memory_count_sync(
+    runtime: JobsRuntime, session_factory
+) -> Callable[[str], None]:
+    """Read the authoritative Neo4j total and store it on the end user.
+
+    Counted after the commit, so the number the dashboard reads includes the
+    graph this unit just wrote.
+    """
+
+    counts = Neo4jMemoryNodeCount(lambda: runtime.neo4j.driver())
+    store = PostgresEndUserMemoryCount(session_factory)
+
+    def sync(end_user_id: str) -> None:
+        store.update(end_user_id, counts.total(end_user_id))
+
+    return sync
 
 
 def build_graph_write_wiring(

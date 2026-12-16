@@ -10,7 +10,9 @@ Ported from the tail of the API's ``write_message_task``:
 * ``write_message:last_done:{end_user_id}`` — the stamp the implicit-profile
   batch filters on;
 * ``end_users.write_time`` — what the reflection batch reads to find active
-  users.
+  users;
+* ``end_users.memory_count`` — the authoritative Neo4j total, so the number a
+  reader sees matches the graph.
 """
 
 from __future__ import annotations
@@ -30,12 +32,14 @@ class GraphPostCommitHooks:
 
     mark_done: Callable[[str], None]
     touch_write_time: Callable[[str], None]
+    sync_memory_count: Callable[[str], None]
 
     def __call__(self, payload: WriteGraphPayload, dialogue_id: str) -> None:
         del dialogue_id  # the hooks act on the user, not the message
         for name, step in (
             ("write_completion", self.mark_done),
             ("write_time", self.touch_write_time),
+            ("memory_count", self.sync_memory_count),
         ):
             try:
                 step(payload.end_user_id)
