@@ -28,6 +28,7 @@ from memory_storage_schema.labels import MemoryNodeType
 from src.application.ports.write.graph import (
     DispatchIncrementalClustering,
     ExtractGraph,
+    GenerateSummary,
     GraphStore,
     PublishNodeEvent,
     WriteGraphPayload,
@@ -113,6 +114,8 @@ class GraphWritePipeline:
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     #: Optional post-commit hook, used by the emotion handshake and the counters.
     on_committed: Callable[[WriteGraphPayload, str], None] | None = None
+    #: Optional chunk summariser; ``None`` writes the graph without summaries.
+    summaries: GenerateSummary | None = None
 
     def execute(
         self, payload: WriteGraphPayload, *, attempt_token: str = ""
@@ -159,6 +162,14 @@ class GraphWritePipeline:
             for node_id in ids:
                 self.publish(label, node_id, "upsert")
 
+        self._write_summary(
+            payload=payload,
+            dialogue_id=dialogue_id,
+            content=content,
+            created_at=created_at,
+            run_id=run_id,
+        )
+
         if self.on_committed is not None:
             self.on_committed(payload, dialogue_id)
 
@@ -181,6 +192,58 @@ class GraphWritePipeline:
             relationship_count=getattr(result, "relationship_count", 0),
             degraded_error=extracted.degraded_error,
         )
+
+    def _write_summary(
+        self,
+        *,
+        payload: WriteGraphPayload,
+        dialogue_id: str,
+        content: str,
+        created_at: datetime,
+        run_id: str,
+    ) -> None:
+        """Summarise the chunk and commit the node, after the graph is durable.
+
+        A summary is derived data: the extraction may yield nothing to summarise,
+        and the model may fail. Both are a skipped node, so the committed graph
+        still stands and the unit is not retried into a duplicate.
+        """
+
+        if self.summaries is None:
+            return
+        chunk_id = stable_id("chunk", dialogue_id)
+        try:
+            summary = self.summaries.summarize(
+                dialogue_id=dialogue_id,
+                chunk_id=chunk_id,
+                content=content,
+                end_user_id=payload.end_user_id,
+                run_id=run_id,
+                created_at=created_at,
+                config_id=payload.config_id,
+                language=payload.language,
+            )
+        except Exception as exc:  # noqa: BLE001 - derived data must not fail the write
+            logger.warning(
+                "chunk summary failed: dialogue=%s error=%s", dialogue_id, exc
+            )
+            return
+        if summary is None:
+            return
+
+        try:
+            result = self.store.write_summaries([summary])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "chunk summary commit failed: dialogue=%s error=%s", dialogue_id, exc
+            )
+            return
+
+        label = _LABEL_FOR_KEY[MemoryNodeType.MEMORY_SUMMARY.value]
+        for node_id in (getattr(result, "node_ids", {}) or {}).get(
+            MemoryNodeType.MEMORY_SUMMARY.value, []
+        ):
+            self.publish(label, node_id, "upsert")
 
     def _build_command(
         self,

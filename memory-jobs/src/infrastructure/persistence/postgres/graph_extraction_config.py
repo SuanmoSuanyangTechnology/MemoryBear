@@ -34,6 +34,7 @@ class GraphExtractionConfig:
     config_id: str
     tenant_id: str
     llm_model_id: str
+    embedding_model_id: str
     statement_granularity: int
     include_dialogue_context: bool
     max_dialogue_context_chars: int
@@ -70,12 +71,16 @@ class PostgresGraphExtractionConfigReader:
                 raise MemoryConfigRejected(f"memory config not found: {config_id}")
 
             config_row, workspace = row
-            llm_model_id = self._llm_model_id(session, workspace)
+            llm_model_id = self._model_id(session, workspace, slot="llm")
+            embedding_model_id = self._model_id(
+                session, workspace, slot="embedding"
+            )
 
         return GraphExtractionConfig(
             config_id=str(parsed),
             tenant_id=str(workspace.tenant_id),
             llm_model_id=llm_model_id,
+            embedding_model_id=embedding_model_id,
             statement_granularity=_as_int(
                 getattr(config_row, "statement_granularity", None), 2
             ),
@@ -88,8 +93,8 @@ class PostgresGraphExtractionConfigReader:
         )
 
     @staticmethod
-    def _llm_model_id(session: Session, workspace) -> str:
-        """The workspace's llm slot, honouring the default-preset indirection.
+    def _model_id(session: Session, workspace, *, slot: str) -> str:
+        """The workspace's ``slot`` model, honouring the default-preset indirection.
 
         A workspace flagged as the default config takes its models from the
         preset row, which is the same rule the read paths follow.
@@ -101,12 +106,12 @@ class PostgresGraphExtractionConfigReader:
                 .where(WorkspaceDefaultModelPreset.singleton_key == "default")
                 .limit(1)
             ).scalar_one_or_none()
-            model_id = getattr(preset, "llm_model_config_id", None)
+            model_id = getattr(preset, f"{slot}_model_config_id", None)
         else:
-            model_id = getattr(workspace, "llm", None)
+            model_id = getattr(workspace, slot, None)
 
         if not model_id:
-            raise MemoryConfigRejected("the workspace has no llm model configured")
+            raise MemoryConfigRejected(f"the workspace has no {slot} model configured")
 
         exists = session.execute(
             sa.select(ModelConfig.id)

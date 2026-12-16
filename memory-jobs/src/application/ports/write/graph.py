@@ -159,6 +159,32 @@ class GraphExtractionPrompts(Protocol):
         self, *, statement_text: str, language: str
     ) -> str: ...
 
+    def memory_summary(
+        self, *, chunk_texts: str, max_words: int, language: str
+    ) -> str: ...
+
+
+class GenerateSummary(Protocol):
+    """Summarise one chunk into an episodic memory node.
+
+    Returns ``None`` when the chunk yields nothing worth storing — an empty
+    chunk, or a summary the model could not produce — which is a skipped node,
+    not a failed write.
+    """
+
+    def summarize(
+        self,
+        *,
+        dialogue_id: str,
+        chunk_id: str,
+        content: str,
+        end_user_id: str,
+        run_id: str,
+        created_at: Any,
+        config_id: str,
+        language: str,
+    ) -> Any: ...
+
 
 class ExtractGraph(Protocol):
     """Turn one pruned dialogue into statements, entities and relations."""

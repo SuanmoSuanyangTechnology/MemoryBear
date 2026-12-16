@@ -78,5 +78,19 @@ class JinjaGraphExtractionPrompts:
             language=language,
         )
 
+    def memory_summary(
+        self, *, chunk_texts: str, max_words: int, language: str
+    ) -> str:
+        """The episodic-summary prompt for one chunk."""
+
+        from src.prompts.loader import render_prompt
+
+        return render_prompt(
+            "neo4j_memory_summary",
+            chunk_texts=chunk_texts,
+            max_words=max_words,
+            language=language,
+        )
+
 
 __all__ = ["JinjaGraphExtractionPrompts"]

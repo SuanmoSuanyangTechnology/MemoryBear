@@ -32,10 +32,12 @@ from src.application.ports.write.graph import (
 from src.application.write.graph.extractor import LlmGraphExtractor
 from src.application.write.graph.graph_pipeline import GraphWritePipeline
 from src.application.write.graph.post_commit import GraphPostCommitHooks
+from src.application.write.graph.summary import LlmMemorySummaryGenerator
 from src.application.write.resolve_target import ResolveWriteTargetUseCase
 from src.composition.shared import SharedDependencies
 from src.domain.shared.ids import ModelConfigId, TenantId
 from src.infrastructure.cache.write_watermarks import RedisWriteWatermarkWriter
+from src.infrastructure.llm.embedding_factory import ModelServiceEmbeddingFactory
 from src.infrastructure.persistence.neo4j.graph_store import Neo4jGraphStore
 from src.infrastructure.persistence.neo4j.memory_count import Neo4jMemoryNodeCount
 from src.infrastructure.persistence.postgres.end_user_memory_count import (
@@ -93,6 +95,7 @@ def build_graph_write_dependencies(
     config_reader = PostgresGraphExtractionConfigReader(session_factory)
     prompts = JinjaGraphExtractionPrompts()
     store = Neo4jGraphStore(lambda: runtime.neo4j.driver())
+    embedding_factory = ModelServiceEmbeddingFactory(runtime.model_service)
     post_commit = GraphPostCommitHooks(
         mark_done=RedisWriteWatermarkWriter(runtime.redis).mark_done,
         touch_write_time=PostgresEndUserWriteTime(session_factory).touch,
@@ -132,9 +135,12 @@ def build_graph_write_dependencies(
 
     def execute(unit: WriteGraphPayload) -> WriteGraphResult:
         config = config_reader.read(unit.config_id)
+        tenant = TenantId(uuid.UUID(config.tenant_id))
         model = shared.chat_models.chat_model(
-            ModelConfigId(uuid.UUID(config.llm_model_id)),
-            TenantId(uuid.UUID(config.tenant_id)),
+            ModelConfigId(uuid.UUID(config.llm_model_id)), tenant
+        )
+        embedder = embedding_factory.embedding_model(
+            ModelConfigId(uuid.UUID(config.embedding_model_id)), tenant
         )
         pipeline = GraphWritePipeline(
             extractor=LlmGraphExtractor(
@@ -148,6 +154,11 @@ def build_graph_write_dependencies(
             publish=publish_node_event,
             dispatch_cluster=dispatch_cluster,
             on_committed=post_commit,
+            summaries=LlmMemorySummaryGenerator(
+                model=model,
+                prompts=prompts,
+                embed=lambda text: embedder.embed_documents([text])[0],
+            ),
         )
         return pipeline.execute(unit)
 
