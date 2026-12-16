@@ -79,7 +79,7 @@ const Agent = forwardRef<AgentRef, { onFeaturesLoad?: (features: FeaturesConfigF
                     refresh={handleSaveFeaturesConfig}
                     chatVariables={chatVariables}
                   />
-                  <Button type="primary" onClick={() => handleSave()}>
+                  <Button type="primary" onClick={() => handleSave().catch(() => {})}>
                     {t('common.save')}
                   </Button>
                 </Space>
