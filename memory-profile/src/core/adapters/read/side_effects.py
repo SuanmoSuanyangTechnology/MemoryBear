@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
@@ -239,6 +240,15 @@ def _source_value(source: MemorySource | str) -> str:
     return str(source)
 
 
+def _write_error(error: Exception) -> str:
+    """SQLAlchemy exceptions may include the entire record in their message."""
+    driver = getattr(error, "orig", error)
+    state = getattr(driver, "sqlstate", None) or getattr(driver, "pgcode", None)
+    if isinstance(state, str) and re.fullmatch(r"[0-9A-Z]{5}", state):
+        return f"{type(error).__name__} sqlstate={state}"
+    return type(error).__name__
+
+
 class PostgresReadSideEffects(ReadSideEffectsPort):
     """Best-effort short-term memo and display-card writer."""
 
@@ -290,7 +300,7 @@ class PostgresReadSideEffects(ReadSideEffectsPort):
             logger.warning(
                 "short_term upsert failed (read unaffected) end_user=%s error=%s",
                 end_user_id,
-                type(error).__name__,
+                _write_error(error),
             )
 
     async def enqueue_display(
@@ -365,7 +375,7 @@ class PostgresReadSideEffects(ReadSideEffectsPort):
             logger.warning(
                 "retrieval_display enqueue failed (read unaffected) end_user=%s error=%s",
                 end_user_id,
-                type(error).__name__,
+                _write_error(error),
             )
             return False
 
@@ -380,7 +390,7 @@ class PostgresReadSideEffects(ReadSideEffectsPort):
             logger.warning(
                 "retrieval_display write failed (card dropped) end_user=%s error=%s",
                 record.end_user_id,
-                type(error).__name__,
+                _write_error(error),
             )
         else:
             logger.debug(

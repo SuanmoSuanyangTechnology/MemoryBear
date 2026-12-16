@@ -12,7 +12,9 @@ _MARKUP = re.compile(
 )
 
 
-_ENVELOPE = re.compile(r'(?:```(?:json)?\s*)?(?:\{|\[\s*[{"\]]|```json)', re.IGNORECASE)
+_ENVELOPE = re.compile(
+    r"""```json|\{\s*(?:["']|\w+\s*:|$)|\[\s*[{"\]]|^\{(?:\s*\}|[^}]*$)""", re.IGNORECASE
+)
 
 _FENCE = re.compile(r"^(`{3,}|~{3,})([\w.+-]*)$")
 _RULE = re.compile(r"^(?:[-*_]\s*){3,}$")
@@ -67,8 +69,11 @@ def _plain_inline(line: str) -> str:
         elif marker in ("*", "**", "***", "~~"):
             before = line[start - 1] if start else ""
             after = line[end : end + 1]
-            # Asterisks inside expressions like 2*3*4 are literal.
-            if not (marker == "*" and before.isalnum() and after.isalnum()):
+            # Preserve 2*3*4 and 2**3**4 without losing emphasis in 用户**偏好**高铁.
+            if not (
+                (marker == "*" and before.isalnum() and after.isalnum())
+                or (marker == "**" and before.isdigit() and after.isdigit())
+            ):
                 if marker in openings and before and not before.isspace():
                     parts[openings.pop(marker)] = ""
                     continue
@@ -123,12 +128,12 @@ def sanitize_summary_display(raw: str | None) -> str | None:
             return None
 
     lines = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
-    if any(_ENVELOPE.match(line) or _PROMPT in line for line in lines):
+    if any(_ENVELOPE.search(line) or _PROMPT in line for line in lines):
         return None
     lines = _plain_lines(lines)
     body = "\n".join(lines)
     if not body or " ".join(lines).casefold().rstrip(".。").strip() in _EMPTY_ANSWERS:
         return None
-    if _PROMPT in body or any(_ENVELOPE.match(line) for line in lines):
+    if _PROMPT in body or any(_ENVELOPE.search(line) for line in lines):
         return None
     return body

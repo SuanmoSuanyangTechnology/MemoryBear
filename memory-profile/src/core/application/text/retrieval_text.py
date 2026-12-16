@@ -172,9 +172,14 @@ class RetrievalSummaryProcessor:
                 messages, RetrievalSummary
             )
         except Exception as error:  # noqa: BLE001 - degrade to raw content
-            logger.error("Retrieval summary failed: %s", type(error).__name__)
+            failure = _summary_failure(error)
+            logger.error(
+                "Retrieval summary failed: code=%s error=%s",
+                failure.code,
+                type(error).__name__,
+            )
             if on_error is not None:
-                on_error(_summary_failure(error))
+                on_error(failure)
             return SummaryOutcome(answer_text=content)
 
         if isinstance(structured, RetrievalSummary):

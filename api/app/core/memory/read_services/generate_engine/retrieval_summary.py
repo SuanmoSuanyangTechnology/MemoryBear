@@ -49,29 +49,31 @@ class RetrievalSummaryProcessor:
                 config={"callbacks": []}
             )
         except Exception as e:  # noqa: BLE001 - 保留总结器原有的失败回退
-            logger.error("Retrieval summary failed: %s", type(e).__name__)
+            failure = MemoryRetrievalBusinessError.model_call_failed(
+                MemoryRetrievalStage.SUMMARY, e, model_type=MemoryModelType.LLM,
+            )
+            logger.error(
+                "Retrieval summary failed: code=%s error=%s",
+                failure.code,
+                type(e).__name__,
+            )
             if on_error is not None:
-                on_error(
-                    MemoryRetrievalBusinessError.model_call_failed(
-                        MemoryRetrievalStage.SUMMARY,
-                        e,
-                        model_type=MemoryModelType.LLM,
-                    )
-                )
+                on_error(failure)
             return SummaryOutcome(answer_text=content)
 
         try:
             summary = StructResponse.extract_text(response)
         except Exception as e:  # noqa: BLE001 - 保留总结器原有的失败回退
-            logger.error("Retrieval summary failed: %s", type(e).__name__)
+            failure = MemoryRetrievalBusinessError.structured_result_parse_failed(
+                MemoryRetrievalStage.SUMMARY, e, model_type=MemoryModelType.LLM,
+            )
+            logger.error(
+                "Retrieval summary failed: code=%s error=%s",
+                failure.code,
+                type(e).__name__,
+            )
             if on_error is not None:
-                on_error(
-                    MemoryRetrievalBusinessError.structured_result_parse_failed(
-                        MemoryRetrievalStage.SUMMARY,
-                        e,
-                        model_type=MemoryModelType.LLM,
-                    )
-                )
+                on_error(failure)
             return SummaryOutcome(answer_text=content)
         return SummaryOutcome(
             answer_text=summary,
