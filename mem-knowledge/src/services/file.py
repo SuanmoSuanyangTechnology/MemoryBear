@@ -249,6 +249,7 @@ async def list_files(
     desc: bool,
     keywords: str | None,
     file_ext: str | None = None,
+    include_has_children: bool = False,
 ) -> tuple[int, list[dict[str, Any]]]:
     if await knowledge_service.get_knowledge(db, kb_id, principal) is None:
         raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
@@ -268,7 +269,19 @@ async def list_files(
         orderby,
         desc,
     )
-    return total, [file_to_data(file) for file in files]
+    items = [file_to_data(file) for file in files]
+    if include_has_children and files:
+        # 目录树只展示直接子目录，普通文件和派生资源不参与展开判断。
+        stmt = select(File.parent_id).distinct().where(
+            File.kb_id == kb_id,
+            File.file_role == FILE_ROLE_SOURCE,
+            File.file_ext == "folder",
+            File.parent_id.in_([file.id for file in files]),
+        )
+        parents = set(await db.scalars(stmt))
+        for file, item in zip(files, items, strict=True):
+            item["has_children"] = file.id in parents
+    return total, items
 
 
 async def create_folder(

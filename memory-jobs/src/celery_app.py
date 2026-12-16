@@ -161,6 +161,14 @@ celery_app.conf.update(
     beat_schedule=dict(task_registry.BEAT_SCHEDULE),
 )
 
+# Redis behind this deployment sits in front of a proxy that rejects HELLO,
+# while redis-py 8 defaults to RESP3: Celery's own result-backend client would
+# spend one failed handshake on every new connection. ``RedisManager`` pins
+# RESP2 by hand; kombu's broker connections expose no equivalent knob.
+_backend_connparams = getattr(celery_app.backend, "connparams", None)
+if isinstance(_backend_connparams, dict):
+    _backend_connparams.setdefault("protocol", 2)
+
 # Imported for their side effect: registering tasks with this app. The registry
 # import above already loads them, but keep the explicit call so a future switch
 # to lazy autodiscovery does not change the boot behaviour.

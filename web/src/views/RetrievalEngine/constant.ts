@@ -67,7 +67,7 @@ export const retrievalConfigList: RetrievalSectionConfig[] = [
         sliderInputClassName: 'rb:w-[155px]!',
       },
       {
-        // Max = current value of recall count limit (memory_recall_limit), computed dynamically in index.tsx
+        // Max = min(memory_recall_limit, 10), computed dynamically in index.tsx
         name: 'entity_recall_limit',
         control: 'number',
         min: 0,

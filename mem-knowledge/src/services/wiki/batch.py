@@ -18,6 +18,7 @@ from ...rag.wiki.identity import topic_identity
 from ...rag.wiki.planning import reconcile, reuse_qualified_legacy_pages, taxonomy
 from ...rag.wiki.resolution import resolve_candidates
 from ...repositories.wiki import claims, deliveries, failures, pages
+from ...repositories.wiki.catalog import PageCatalog
 from ...repositories.wiki.common import as_uuid, lock_documents, lock_knowledge
 from . import execution
 from .heartbeat import heartbeat
@@ -26,6 +27,9 @@ from .runtime import transaction
 from .wakeup import wake_batch
 
 logger = logging.getLogger(__name__)
+
+# 单篇计划必须原子写入，候选数超限的文档独占一段。
+PLAN_TOPICS_PER_TRANSACTION = 64
 
 
 def _fail_doc(session, doc, error, settings):
@@ -200,20 +204,33 @@ def _plan_topics(runtime, items, context, check_deadline):
                         original[key] = topic[key]
 
 
-def _register_plans(session, kb_id, items, revision):
+def _plan_segments(items):
+    segment, count = [], 0
+    for doc, work in sorted(items, key=lambda item: item[0]["document_id"]):
+        size = len(work["draft"]["topics"]) if work["draft"] else 0
+        if segment and count + size > PLAN_TOPICS_PER_TRANSACTION:
+            yield segment
+            segment, count = [], 0
+        segment.append((doc, work))
+        count += size
+    if segment:
+        yield segment
+
+
+def _register_plans(session, kb_id, items, revision, *, has_next):
     knowledge, scope = lock_knowledge(session, kb_id)
-    if pages.planning_context(session, as_uuid(kb_id))["revision"] != revision:
+    catalog = PageCatalog(session, knowledge.id)
+    if catalog.revision() != revision:
         raise WikiDeferred("WIKI_TAXONOMY_CHANGED")
-    # 在建立任何页面或子任务之前，以稳定顺序锁全批文档、再锁状态。
+    # 在建立任何页面或子任务之前，以稳定顺序锁本段文档、再锁状态。
     # 提取期间被删除的文档单独跳过，不影响同批的其他文档。
     documents, states = lock_documents(
         session, kb_id, [doc["document_id"] for doc, _ in items], allow_missing=True,
     )
     result = {}
-    for doc, work in sorted(items, key=lambda item: item[0]["document_id"]):
+    registered = []
+    for doc, work in items:
         try:
-            if isinstance(work["plan"], Exception):
-                raise work["plan"]
             with session.begin_nested():
                 key = as_uuid(doc["document_id"])
                 document = documents.get(key)
@@ -223,12 +240,38 @@ def _register_plans(session, kb_id, items, revision):
                     work["draft"]["topics"] if work["draft"] else [],
                     work["input_hash"],
                     has_text=work["has_text"],
-                    document_title=work["snapshot"]["title"],
+                    document_title=work["snapshot"]["title"], catalog=catalog,
                 )
                 claims.ensure_live(row, claims.db_now(session))
+            registered.append(row)
         except WikiError as exc:
             result[doc["document_id"]] = exc
-    return result
+            # 保存点回滚不会撤销 Python 索引中的新增对象，重新读取本事务的有效页面。
+            catalog = PageCatalog(session, knowledge.id)
+    next_revision = catalog.revision() if has_next else None
+    # 续租会跳过已锁状态。提交前复核整段，避免前面的文档在等待后续登记时过期。
+    now = claims.db_now(session)
+    for row in registered:
+        try:
+            claims.ensure_live(row, now)
+        except WikiSuperseded as exc:
+            # 本段回滚后仍有执行权的文档需要重新调度，不能一并标为失权。
+            raise WikiDeferred(exc.code) from exc
+    return result, next_revision
+
+
+def _register_segments(runtime, kb_id, planning, revision, ensure_batch, ensure_directory):
+    pending = [(doc, work) for doc, work in planning if work["plan"] is None]
+    segments = list(_plan_segments(pending))
+    for index, segment in enumerate(segments):
+        ensure_batch()
+        ensure_directory()
+        plans, revision = transaction(
+            runtime, _register_plans, kb_id, segment, revision, has_next=index + 1 < len(segments),
+        )
+        # 只有提交成功才回填本段。遇到段间版本变动时，已提交文档仍可继续交接。
+        for doc, work in segment:
+            work["plan"] = plans[doc["document_id"]]
 
 
 def _commit_doc(session, doc, work):
@@ -351,15 +394,14 @@ def _process_batch(runtime, kb_id, docs, ensure_batch):
                     ensure_batch()
                     context = transaction(runtime, pages.load_batch_context, kb_id)
                     _plan_topics(runtime, planning, context, check_deadline)
-                    ensure_batch()
-                    ensure_directory()
-                    plans = transaction(
-                        runtime, _register_plans, kb_id, planning, context["revision"]
+                    _register_segments(
+                        runtime, kb_id, planning, context["revision"],
+                        ensure_batch, ensure_directory,
                     )
             except Exception as exc:
-                plans = {doc["document_id"]: exc for doc, _ in planning}
-            for doc, work in planning:
-                work["plan"] = plans[doc["document_id"]]
+                for _, work in planning:
+                    if work["plan"] is None:
+                        work["plan"] = exc
         reads = [
             (doc, work["snapshot"])
             for doc, _, work in ready
