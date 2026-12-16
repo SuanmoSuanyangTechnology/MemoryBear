@@ -317,8 +317,10 @@ class Settings:
     MODEL_SERVICE_POOL_TIMEOUT_SECONDS: float = float(
         os.getenv("MODEL_SERVICE_POOL_TIMEOUT_SECONDS", "5")
     )
+    # 工作空间模型选择聚合校验：单模型探活最坏 130s（connect 10 + read 120），
+    # 服务侧聚合 deadline 140s，管理面读预算须覆盖整响应留余量。
     MODEL_SERVICE_READ_TIMEOUT_SECONDS: float = float(
-        os.getenv("MODEL_SERVICE_READ_TIMEOUT_SECONDS", "120")
+        os.getenv("MODEL_SERVICE_READ_TIMEOUT_SECONDS", "150")
     )
     MODEL_SERVICE_WRITE_TIMEOUT_SECONDS: float = float(
         os.getenv("MODEL_SERVICE_WRITE_TIMEOUT_SECONDS", "60")

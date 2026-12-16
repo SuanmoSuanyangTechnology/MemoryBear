@@ -102,6 +102,10 @@ def create_app(settings: AppServiceSettings | None = None) -> FastAPI:
                 await gateway_auth.start()
             except Exception:
                 logger.exception("gateway auth refresh start failed")
+            # 预热 JWKS 缓存：重启后的进程首个请求不应依赖 identity 可用；
+            # 拉取失败不阻断启动，首个请求会重试并返回可重试的 503。
+            if hasattr(gateway_auth, "prefetch_jwks"):
+                await gateway_auth.prefetch_jwks()
         # Workflow nodes (code / http_request) resolve this client lazily, so it
         # must exist before serving traffic.
         await init_http_client()

@@ -209,6 +209,19 @@ def deactivate_user(
                 context={"user_id": str(user_id_to_deactivate)},
             )
 
+        # 不能停用自己（产品口径；重置自己密码仍允许走 admin/change-password）
+        if db_user.id == current_user.id:
+            logger.warning(
+                "用户尝试停用自己: %s (ID: %s)",
+                current_user.username,
+                current_user.id,
+            )
+            raise BusinessException(
+                translate("users.errors.cannot_deactivate_self"),
+                code=BizCode.FORBIDDEN,
+                context={"user_id": str(user_id_to_deactivate)},
+            )
+
         subject = Subject.from_user(current_user)
         resource = Resource.from_user(db_user)
         try:

@@ -94,6 +94,7 @@ def _register(registration: JobRegistration) -> Any:
         policy = registration.retry_policy
         options.update(
             autoretry_for=policy.autoretry_for,
+            dont_autoretry_for=policy.dont_autoretry_for,
             max_retries=policy.max_retries,
             retry_kwargs={"max_retries": policy.max_retries},
             retry_backoff=policy.backoff,

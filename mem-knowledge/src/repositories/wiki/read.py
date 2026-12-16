@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 
-from sqlalchemy import String, Text, and_, cast, exists, func, literal, or_, select
+from sqlalchemy import String, Text, and_, cast, exists, func, literal, or_, select, union
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -48,48 +48,61 @@ def published_source(source, published_sources=WikiPage.published_sources):
     )))
 
 
-def scoped_pages(scope, page_types=()):
-    source = WikiPageSource
-    invalid = exists(
-        select(source.id)
-        .join(Document, Document.id == source.document_id)
-        .join(WikiDocumentState, WikiDocumentState.document_id == source.document_id)
-        .where(
-            source.page_id == WikiPage.id,
-            published_source(source),
-            or_(
-                Document.status != 1,
-                Document.kb_id != WikiPage.kb_id,
-                WikiDocumentState.source_ready.is_(False),
-                WikiDocumentState.requested_version != source.document_wiki_version,
-                WikiDocumentState.mapped_version != source.document_wiki_version,
-            ),
-        )
-    )
-    has_source = exists(
-        select(source.id).where(
-            source.page_id == WikiPage.id, source.kb_id == WikiPage.kb_id,
-            published_source(source),
-        )
-    )
-    visible = and_(
-        WikiPage.status == "ready",
-        ~invalid,
-        has_source,
-        func.jsonb_array_length(WikiPage.published_sources)
-        == select(func.count())
-        .select_from(source)
-        .where(
-            source.page_id == WikiPage.id, source.kb_id == WikiPage.kb_id,
-            published_source(source),
-        )
-        .scalar_subquery(),
-    )
+def _page_conditions(scope, page_types=()):
     conditions = [getattr(WikiPage, key) == as_uuid(value) for key, value in scope.items()]
-    conditions.append(visible)
+    conditions.append(WikiPage.status == "ready")
     if page_types:
         conditions.append(WikiPage.page_type.in_(page_types))
-    return and_(*conditions)
+    return conditions
+
+
+def _source_checks():
+    """只统计发布快照中匹配的素材。未发布的新素材不影响旧页的可读性。"""
+    source = WikiPageSource
+    invalid = or_(
+        Document.status != 1,
+        Document.kb_id != WikiPage.kb_id,
+        WikiDocumentState.source_ready.is_(False),
+        WikiDocumentState.requested_version != source.document_wiki_version,
+        WikiDocumentState.mapped_version != source.document_wiki_version,
+    )
+    return and_(
+        func.count() == func.jsonb_array_length(WikiPage.published_sources),
+        func.bool_or(invalid).is_not(True),
+    )
+
+
+def _join_source_state(statement):
+    return (
+        statement.join(Document, Document.id == WikiPageSource.document_id)
+        .join(WikiDocumentState, WikiDocumentState.document_id == WikiPageSource.document_id)
+    )
+
+
+def _visible_pages(scope, page_types=()):
+    # 一个页面至少有一条已发布素材，且所有发布来源均存在、版本一致、文档有效。
+    # 先聚合窄列，避免逐页三次相关子查询及在全库排序时搬运正文。
+    return (
+        _join_source_state(
+            select(WikiPage.id, WikiPage.folder_id, WikiPage.page_type)
+            .select_from(WikiPage)
+            .join(WikiPageSource, _published_document_source(WikiPageSource))
+        )
+        .where(*_page_conditions(scope, page_types))
+        .group_by(WikiPage.id)
+        .having(_source_checks())
+    )
+
+
+def scoped_pages(scope, page_types=()):
+    """详情和少量已知页面只核对本页，复用批量查询的发布校验。"""
+    sources = (
+        _join_source_state(select(1).select_from(WikiPageSource))
+        .where(_published_document_source(WikiPageSource))
+        .correlate(WikiPage)
+        .having(func.count() > 0, _source_checks())
+    )
+    return and_(*_page_conditions(scope, page_types), sources.exists())
 
 
 def _published_document_source(source):
@@ -116,16 +129,20 @@ def _readable_knowledge(scope):
 
 
 async def count_pages_by_document(db: AsyncSession, scope, document_ids):
+    if not document_ids:
+        return {}
     source = aliased(WikiPageSource)
+    # 只处理当前文档页涉及的 Wiki 页面，但可见性必须校验该页的全部来源。
+    candidates = select(source.page_id).where(
+        source.kb_id == as_uuid(scope["kb_id"]), source.document_id.in_(document_ids)
+    )
+    visible = _visible_pages(scope).where(WikiPage.id.in_(candidates)).subquery()
     rows = await db.execute(
         select(source.document_id, func.count())
         .select_from(WikiPage)
+        .join(visible, visible.c.id == WikiPage.id)
         .join(source, _published_document_source(source))
-        .where(
-            source.document_id.in_(document_ids),
-            scoped_pages(scope),
-            _readable_knowledge(scope).exists(),
-        )
+        .where(source.document_id.in_(document_ids), _readable_knowledge(scope).exists())
         .group_by(source.document_id)
     )
     return dict(rows.tuples().all())
@@ -177,7 +194,7 @@ def page_data(row, folders):
     }
 
 
-def _order_pages_by_folder_path(statement, scope):
+def _order_pages_by_folder_path(statement, scope, folder_id):
     folder_scope = [getattr(WikiFolder, key) == as_uuid(value) for key, value in scope.items()]
     folder_key = cast(WikiFolder.id, Text)
     folder_paths = (
@@ -192,9 +209,22 @@ def _order_pages_by_folder_path(statement, scope):
     )
     # C 排序中 '/' 小于 '~'，子目录排在本层直属文章前，根目录文章最后。
     page_path = func.coalesce(folder_paths.c.path, "").concat("~")
-    return statement.outerjoin(folder_paths, WikiPage.folder_id == folder_paths.c.id).order_by(
+    return statement.outerjoin(folder_paths, folder_id == folder_paths.c.id).order_by(
         page_path.collate("C")
     )
+
+
+def _id_array(window):
+    # ARRAY(SELECT ... ORDER BY ... LIMIT ...) 保留分页顺序，只传回有界的 ID。
+    return func.array(window.scalar_subquery())
+
+
+def _load_page_rows(session, ids):
+    if not ids:
+        return []
+    rows = session.execute(select(*PAGE_COLUMNS).where(WikiPage.id.in_(ids)))
+    by_id = {row.id: row for row in rows}
+    return [by_id[key] for key in ids]
 
 
 def list_pages(
@@ -202,28 +232,31 @@ def list_pages(
     pagesize=50, legacy=False,
 ):
     begin_read(session, scope)
-    condition = scoped_pages(scope, page_types)
+    candidates = _visible_pages(scope, page_types)
     if document_id is not None:
-        source = WikiPageSource
-        condition = and_(condition, exists(
+        source = aliased(WikiPageSource)
+        candidates = candidates.where(exists(
             select(source.id).where(
                 source.document_id == document_id, _published_document_source(source)
             )
         ))
     keyword = (keyword or "").strip()
     if keyword:
-        condition = and_(condition, or_(
+        candidates = candidates.where(or_(
             WikiPage.title.icontains(keyword, autoescape=True),
             WikiPage.summary.icontains(keyword, autoescape=True),
             WikiPage.content.icontains(keyword, autoescape=True),
         ))
-    total = session.scalar(select(func.count()).select_from(WikiPage).where(condition))
-    statement = select(*PAGE_COLUMNS).where(condition)
+
+    # 页码越界时也要返回准确 total。总数和当前页共享一次可见性计算。
+    visible = candidates.cte("visible").prefix_with("MATERIALIZED")
+    window = select(visible.c.id)
     if sort_by == "folder_path":
-        statement = _order_pages_by_folder_path(statement, scope)
-    rows = session.execute(
-        statement.order_by(WikiPage.id).offset((page - 1) * pagesize).limit(pagesize)
-    ).all()
+        window = _order_pages_by_folder_path(window, scope, visible.c.folder_id)
+    window = window.order_by(visible.c.id).offset((page - 1) * pagesize).limit(pagesize)
+    total_count = select(func.count()).select_from(visible).scalar_subquery()
+    total, page_ids = session.execute(select(total_count, _id_array(window))).one()
+    rows = _load_page_rows(session, page_ids or [])
     folders = _folders(session, scope)
     pagination = {
         "page": page,
@@ -364,6 +397,15 @@ def _tree_cursor_page(session, items, page_query, folder_id, cursor, pagesize):
     }
 
 
+def _count_ancestors(folders, counts, folder, count):
+    """直属数量逐层累计，脏数据中的循环父子关系只访问一次。"""
+    seen = set()
+    while folder in folders and folder not in seen:
+        counts[folder] += count
+        seen.add(folder)
+        folder = folders[folder].parent_id
+
+
 def tree(
     session, scope, *, folder_id=None, page_types=(), page=1, pagesize=50, cursor=None, legacy=False
 ):
@@ -373,17 +415,13 @@ def tree(
     if parent_id and parent_id not in folders:
         raise WikiError("WIKI_NOT_FOUND", retryable=False)
     counts = Counter()
+    visible = _visible_pages(scope, page_types).subquery()
     direct = session.execute(
-        select(WikiPage.folder_id, func.count())
-        .where(scoped_pages(scope, page_types))
-        .group_by(WikiPage.folder_id)
+        select(visible.c.folder_id, func.count()).group_by(visible.c.folder_id)
     ).all()
+    page_count = dict(direct).get(parent_id, 0)
     for folder, count in direct:
-        seen = set()
-        while folder in folders and folder not in seen:
-            counts[folder] += count
-            seen.add(folder)
-            folder = folders[folder].parent_id
+        _count_ancestors(folders, counts, folder, count)
     items = [
         {
             "id": str(folder.id),
@@ -403,12 +441,6 @@ def tree(
     if cursor or legacy:
         return _tree_cursor_page(session, items, page_query, folder_id, cursor or "", pagesize)
     folder_count = len(items)
-    page_count = session.scalar(
-        select(func.count()).select_from(WikiPage).where(
-            scoped_pages(scope, page_types),
-            WikiPage.folder_id == parent_id,
-        )
-    )
     total = folder_count + page_count
     offset = (page - 1) * pagesize
     items = items[offset : offset + pagesize]
@@ -436,28 +468,18 @@ def tree(
 
 def index(session, scope):
     begin_read(session, scope)
-    counts = {
-        kind: count
-        for kind, count in session.execute(
-            select(WikiPage.page_type, func.count())
-            .where(scoped_pages(scope))
-            .group_by(WikiPage.page_type)
-        )
-    }
+    counts = Counter()
     folder_counts = defaultdict(int)
     folders = _folders(session, scope)
-    for folder, count in session.execute(
-        select(WikiPage.folder_id, func.count())
-        .where(scoped_pages(scope))
-        .group_by(WikiPage.folder_id)
+    visible = _visible_pages(scope).subquery()
+    for kind, folder, count in session.execute(
+        select(visible.c.page_type, visible.c.folder_id, func.count())
+        .group_by(visible.c.page_type, visible.c.folder_id)
     ):
-        seen = set()
-        while folder in folders and folder not in seen:
-            folder_counts[folder] += count
-            seen.add(folder)
-            folder = folders[folder].parent_id
+        counts[kind] += count
+        _count_ancestors(folders, folder_counts, folder, count)
     return {
-        "counts": counts,
+        "counts": dict(counts),
         "total_pages": sum(counts.values()),
         "folders": [
             {
@@ -469,6 +491,48 @@ def index(session, scope):
             for key, count in folder_counts.items()
         ],
     }
+
+
+def _expand_layer(frontier, selected, edge_condition, node_limit, edge_limit):
+    """扩展一跳。先按边的稳定顺序截边，再从新邻居中按 ID 截点。"""
+    link = WikiPageLink
+    incident = or_(
+        link.source_page_id.in_(frontier), link.target_page_id.in_(frontier)
+    )
+    layer = (
+        select(link.source_page_id, link.target_page_id)
+        .where(edge_condition, incident)
+        .order_by(link.source_page_id, link.target_page_id)
+        .limit(edge_limit + 1).cte()
+    )
+    clipped_edges = select(func.count()).select_from(layer).scalar_subquery() > edge_limit
+    edges = (
+        select(layer).order_by(layer.c.source_page_id, layer.c.target_page_id)
+        .limit(edge_limit).cte()
+    )
+    ends = union(
+        select(edges.c.source_page_id.label("id")), select(edges.c.target_page_id.label("id"))
+    ).cte()
+    neighbors = select(ends.c.id).where(ends.c.id.not_in(select(selected.c.id))).cte()
+    used = select(func.count()).select_from(selected).scalar_subquery()
+    capacity = func.greatest(0, node_limit - used)
+    clipped_nodes = select(func.count()).select_from(neighbors).scalar_subquery() > capacity
+    added = select(neighbors.c.id).order_by(neighbors.c.id).limit(capacity).cte()
+    return select(added.c.id), or_(clipped_edges, clipped_nodes)
+
+
+def _neighborhood(visible, center, edge_condition, depth, node_limit, edge_limit):
+    """每一跳只从上一跳新增的节点向外扩展。全部层共享一次可见性计算。"""
+    frontier = select(visible.c.id).where(visible.c.id == center)
+    selected = frontier.cte()
+    clipped = []
+    for _ in range(depth):
+        frontier, truncated = _expand_layer(
+            frontier, selected, edge_condition, node_limit, edge_limit,
+        )
+        clipped.append(truncated)
+        selected = select(selected.c.id).union_all(frontier).cte()
+    return select(selected.c.id).order_by(selected.c.id), or_(*clipped)
 
 
 def graph(
@@ -483,65 +547,44 @@ def graph(
     edge_limit=2000,
 ):
     begin_read(session, scope)
-    condition = scoped_pages(scope, page_types)
-    valid_ids = select(WikiPage.id).where(condition)
-    edge_condition = and_(
-        WikiPageLink.kb_id == as_uuid(scope["kb_id"]),
-        WikiPageLink.source_page_id.in_(valid_ids),
-        WikiPageLink.target_page_id.in_(valid_ids),
+    visible = _visible_pages(scope, page_types).cte("visible").prefix_with("MATERIALIZED")
+    link = WikiPageLink
+    valid = select(visible.c.id)
+    scope_filter = link.kb_id == as_uuid(scope["kb_id"])
+    both_visible = and_(link.source_page_id.in_(valid), link.target_page_id.in_(valid))
+    # FILTER 和逐层筛选的 IS TRUE 让两端做集合成员判断。直接把两个 IN 写在
+    # WHERE 顶层时，PG 可能将可见集估成一行，按两份可见集的笛卡尔积探测边。
+    total_edges_query = (
+        select(func.count().filter(both_visible)).select_from(link).where(scope_filter)
     )
-    total_nodes = session.scalar(select(func.count()).select_from(WikiPage).where(condition))
-    total_edges = session.scalar(
-        select(func.count()).select_from(WikiPageLink).where(edge_condition)
-    )
-    truncated = False
+    total_nodes_query = select(func.count()).select_from(visible)
     if mode == "ego":
-        center = as_uuid(center_page_id)
-        if session.scalar(select(WikiPage.id).where(condition, WikiPage.id == center)) is None:
-            raise WikiError("WIKI_NOT_FOUND", retryable=False)
-        ids, frontier = {center}, {center}
-        for _ in range(depth):
-            edges = list(
-                session.execute(
-                    select(WikiPageLink.source_page_id, WikiPageLink.target_page_id)
-                    .where(
-                        edge_condition,
-                        or_(
-                            WikiPageLink.source_page_id.in_(frontier),
-                            WikiPageLink.target_page_id.in_(frontier),
-                        ),
-                    )
-                    .order_by(WikiPageLink.source_page_id, WikiPageLink.target_page_id)
-                    .limit(edge_limit + 1)
-                )
-            )
-            truncated |= len(edges) > edge_limit
-            neighbors = {value for edge in edges[:edge_limit] for value in edge} - ids
-            ordered = sorted(neighbors, key=str)
-            capacity = max(0, node_limit - len(ids))
-            truncated |= len(ordered) > capacity
-            frontier = set(ordered[:capacity])
-            ids.update(frontier)
-            if not frontier:
-                break
-        query = select(*PAGE_COLUMNS).where(condition, WikiPage.id.in_(ids))
-    else:
-        query = select(*PAGE_COLUMNS).where(condition).limit(node_limit)
-        truncated = total_nodes > node_limit
-    rows = session.execute(query.order_by(WikiPage.id)).all()
-    ids = [row.id for row in rows]
-    edges = list(
-        session.execute(
-            select(WikiPageLink.source_page_id, WikiPageLink.target_page_id)
-            .where(
-                edge_condition,
-                WikiPageLink.source_page_id.in_(ids),
-                WikiPageLink.target_page_id.in_(ids),
-            )
-            .order_by(WikiPageLink.source_page_id, WikiPageLink.target_page_id)
-            .limit(edge_limit + 1)
+        selected, clipped = _neighborhood(
+            visible, as_uuid(center_page_id), and_(scope_filter, both_visible.is_(True)),
+            depth, node_limit, edge_limit,
         )
-    )
+    else:
+        selected = valid.order_by(visible.c.id).limit(node_limit)
+        clipped = total_nodes_query.scalar_subquery() > node_limit
+
+    total_nodes, total_edges, ids, truncated = session.execute(select(
+        total_nodes_query.scalar_subquery(), total_edges_query.scalar_subquery(),
+        _id_array(selected), clipped,
+    )).one()
+    if mode == "ego" and not ids:
+        raise WikiError("WIKI_NOT_FOUND", retryable=False)
+
+    # 本次 REPEATABLE READ 快照已验证选中节点。取子图时无需再次连接来源表。
+    rows = session.execute(
+        select(WikiPage.id, WikiPage.title, WikiPage.page_type, WikiPage.version)
+        .where(WikiPage.id.in_(ids)).order_by(WikiPage.id)
+    ).all() if ids else []
+    edges = session.execute(
+        select(link.source_page_id, link.target_page_id)
+        .where(scope_filter, link.source_page_id.in_(ids), link.target_page_id.in_(ids))
+        .order_by(link.source_page_id, link.target_page_id)
+        .limit(edge_limit + 1)
+    ).all() if ids else []
     truncated |= len(edges) > edge_limit
     return {
         "nodes": [

@@ -7,7 +7,12 @@
 !packages/
 # Only the local path dependencies this service builds; the rest of packages/
 # stays out of the build context.
-packages/auth-sdk/
+!packages/auth-sdk/
+!packages/auth-sdk/pyproject.toml
+!packages/auth-sdk/src/**
+!packages/memory-storage-schema/
+!packages/memory-storage-schema/pyproject.toml
+!packages/memory-storage-schema/src/**
 packages/scripts/
 packages/storage-core/
 !packages/task-bridge-sdk/

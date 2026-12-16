@@ -47,6 +47,7 @@ export const applicationPart1 = {
       defaultValue: '默认值',
       options: '选项',
       editVariable: '编辑变量',
+      addVariableModal: '新增变量',
 
       text: '文本',
       paragraph: '段落',

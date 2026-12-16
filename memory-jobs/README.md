@@ -121,7 +121,7 @@ uv run python -m src.healthcheck
 | 队列 | 用途 | 建议池 |
 |------|------|--------|
 | `memory_jobs_tasks` | 默认工作队列（生成 / 工作空间派发 / 周期扫描 / GDS 计算 / 场景社区增量计算） | threads |
-| `memory_jobs_fast_tasks` | 快速写入：1 条 user message → 1 个 Dialogue 节点（memory-profile 投递） | threads |
+| `memory_jobs_fast_tasks` | 快速写入：1 条 user message → 1 个 Dialogue 节点；RAG 索引写入：1 条消息 → 1 个 ES 文档（均由 memory-profile 投递） | threads |
 | `memory_admission_tasks` | 调度准入：唤醒单元、发布工作单元、收尾 attempt | threads（高并发） |
 | `memory_projection_tasks` | storage-outbox 投影 / 清理 | threads（小并发） |
 | `memory_sweep_tasks` | 周期扫描与派发（兜底写入、GDS scan、场景社区 scan、场景摘要静默扫描） | prefork（并发 2） |

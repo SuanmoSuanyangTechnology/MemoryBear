@@ -47,6 +47,7 @@ from src.application.shared.background import BackgroundDispatchReport, Backgrou
 from src.application.working_memory.dto import ConversationDetailResult
 from src.application.workspace_statistics import SnapshotDispatchReport
 from src.application.write.fast.fast_write import FastWriteResult
+from src.application.write.rag.rag_job import RagWriteResult
 from src.extensions import extension_serializers, load_extensions
 
 
@@ -266,6 +267,7 @@ _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
     ForgettingResult: _forgetting,
     ConversationDetailResult: _conversation_detail,
     FastWriteResult: lambda result: result.as_dict(),
+    RagWriteResult: lambda result: result.as_dict(),
     HealthReport: _health,
     ScanReport: _scan,
     FanOutReport: _fan_out,

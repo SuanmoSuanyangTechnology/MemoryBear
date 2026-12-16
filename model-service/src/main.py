@@ -127,6 +127,10 @@ def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
                 await gateway_auth.start()
             except Exception:
                 logger.exception("gateway auth refresh start failed")
+        # 预热 JWKS 缓存：重启后的进程首个请求不应依赖 identity 可用；
+        # 拉取失败不阻断启动，首个请求会重试并返回可重试的 503。
+        if gateway_auth is not None and hasattr(gateway_auth, "prefetch_jwks"):
+            await gateway_auth.prefetch_jwks()
         # 多副本渠道缓存失效广播：Redis 不可用时自行退避重连，不阻断启动与请求
         invalidation_listener = asyncio.create_task(run_channel_invalidation_listener())
         # 用量事件消费（承接 G5 前的宿主 beat）：同上自行退避重连

@@ -79,7 +79,7 @@ export interface RecallTestMetadata {
   score: number | null;
   status?: number;
 
-  chunk_type: 'wiki-FAQ',
+  chunk_type: string;
   faq_id: string;
   wiki_page_id: string;
   question: string;

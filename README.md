@@ -526,7 +526,7 @@ This project is licensed under the [Apache License 2.0](LICENSE).
 ## Community & Support
 
 - **Bug Reports & Feature Requests**: [GitHub Issues](https://github.com/SuanmoSuanyangTechnology/MemoryBear/issues)
-- **Contribute**: Please read our [Contributing Guide](CONTRIBUTING.md). Submit [Pull Requests](https://github.com/SuanmoSuanyangTechnology/MemoryBear/pulls) on a feature branch following Conventional Commits format
+- **Contribute**: Please read our Contributing Guide ([English](CONTRIBUTING_EN.md) | [中文](CONTRIBUTING.md)). Submit [Pull Requests](https://github.com/SuanmoSuanyangTechnology/MemoryBear/pulls) on a feature branch following Conventional Commits format
 - **Discussions**: [GitHub Discussions](https://github.com/SuanmoSuanyangTechnology/MemoryBear/discussions)
 - **WeChat Community**: Scan the QR code below to join our WeChat group
 

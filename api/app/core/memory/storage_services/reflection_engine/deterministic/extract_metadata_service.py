@@ -17,6 +17,8 @@ import logging
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
+from memory_contracts.metadata import merge_metadata_entries
+
 from app.core.memory.models.metadata_models import (
     MetadataExtractionResponse,
     MetadataOperation,
@@ -408,6 +410,9 @@ async def extract_metadata_for_user(
                 f"新字段 operations={len(chunk_ops)} 条, "
                 f"累计生效 operations={len(all_applied_ops)} 条"
             )
+
+        # 只合并最终状态，保留分片之间的整条匹配语义，未声明场景不参与。
+        current_meta = merge_metadata_entries(current_meta)
 
         # ── Step 5. 合并未声明场景的原有数据 ──
         current_meta["domain_specific_info"] = {**frozen_ds, **current_meta["domain_specific_info"]}

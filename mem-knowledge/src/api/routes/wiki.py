@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
+import threading
 import uuid
+from collections import Counter
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -18,6 +22,10 @@ from ...services.wiki.runtime import transaction
 from ..dependencies import Principal, get_principal, get_runtime, is_manager_request
 from ..query_validation import localized_query_validation
 from ..schemas.common import SuccessEnvelope, success
+
+logger = logging.getLogger(__name__)
+_in_flight = Counter()
+_activity_lock = threading.Lock()
 
 router = APIRouter(prefix="/knowledges/{kb_id}/wiki", tags=["wiki"])
 PrincipalDep = Annotated[Principal, Depends(get_principal)]
@@ -36,12 +44,39 @@ def _types(value):
     values = tuple(part.strip() for part in (value or "").split(",") if part.strip())
     if set(values) - {"summary", "entity", "concept"}:
         raise KnowledgeError.from_code("KB_VALIDATION_ERROR")
-    return values
+    return tuple(sorted(set(values)))
+
+
+def _tracked_read(runtime, operation, scope, key, kwargs):
+    # HTTP 协程取消后线程中的查询可能还在运行。按实际事务生命周期统计，不缓存结果。
+    with _activity_lock:
+        _in_flight[key] += 1
+        active = _in_flight[key]
+    try:
+        if active > 1:
+            logger.info(
+                "Wiki 等价查询并发 operation=%s kb_id=%s query=%s active=%d",
+                operation.__name__, scope["kb_id"], key, active,
+            )
+        return transaction(runtime, operation, scope, **kwargs)
+    finally:
+        with _activity_lock:
+            _in_flight[key] -= 1
+            if not _in_flight[key]:
+                del _in_flight[key]
 
 
 async def _read(runtime, operation, scope, **kwargs):
+    # 摘要只在本进程关联同范围、同参数的访问，不记录原始搜索内容。
+    key = hash(json.dumps([operation.__name__, scope, kwargs], sort_keys=True, default=str))
     try:
-        return await asyncio.to_thread(transaction, runtime, operation, scope, **kwargs)
+        return await asyncio.to_thread(_tracked_read, runtime, operation, scope, key, kwargs)
+    except asyncio.CancelledError:
+        logger.info(
+            "Wiki 请求取消 operation=%s kb_id=%s query=%s",
+            operation.__name__, scope["kb_id"], key,
+        )
+        raise
     except WikiError as exc:
         raise map_wiki_error(exc) from exc
 
@@ -78,7 +113,7 @@ async def list_pages(
             read.list_pages,
             _scope(kb_id, principal),
             document_id=document_id if is_manager_request(request) else None,
-            keyword=keyword,
+            keyword=(keyword or "").strip(),
             page_types=_types(page_types),
             sort_by=sort_by,
             page=page,

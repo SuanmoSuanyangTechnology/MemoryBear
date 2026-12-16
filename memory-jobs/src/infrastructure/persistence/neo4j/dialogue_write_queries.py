@@ -57,7 +57,10 @@ DIALOGUE_NODE_SAVE = """
     )
     // 已知遗留：id 无内容哈希，同一 conv_id + seq 内容变更后重处理时，prev_emotion 可能属于旧内容。
     // uuid 为 null 表示守卫跳过且未补写情绪：调用方不得发布 outbox 事件。
+    // wrote_content 标明本次是否真正写入了正文/向量，迟到 fast 被 normal 挡下时为 false，
+    // 告警链路据此区分“本次没有写入向量”和“本次尝试写入但向量缺失”。
     RETURN CASE WHEN size(canWrite) > 0 OR writeEmotion THEN n.id ELSE null END AS uuid,
+           size(canWrite) > 0 AS wrote_content,
            prev_write_mode, prev_emotion, prev_emotion_score
 """
 

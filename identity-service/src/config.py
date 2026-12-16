@@ -174,16 +174,20 @@ class Settings:
     LOG_FORMAT: str = os.getenv("IDENTITY_SERVICE_LOG_FORMAT", "text")
 
     # ---- 出站 model-service（空间模型选择校验，Task 8）----
-    # read 必须对齐 model-service 探活预算：其 validate 内部按 LLM_TIMEOUT
-    # （默认 120s）等真实上游，10s 会把正常慢探活误判为 verify_failed
+    # 探活分支会真实调用上游：单探活最坏 connect 10s + read 120s = 130s，
+    # model-service 聚合去重并发后以总 deadline（默认 140s）收敛，这里 read 留 150s
+    # 覆盖聚合返回；静态校验/候选列表/按 id 取条目只做库内读取，走 meta 短预算。
     MODEL_SERVICE_BASE_URL: str = os.getenv(
         "MODEL_SERVICE_BASE_URL", "http://127.0.0.1:8080"
     )
     MODEL_SERVICE_CONNECT_TIMEOUT_SECONDS: float = float(
         os.getenv("MODEL_SERVICE_CONNECT_TIMEOUT_SECONDS", "5")
     )
+    MODEL_SERVICE_META_READ_TIMEOUT_SECONDS: float = float(
+        os.getenv("MODEL_SERVICE_META_READ_TIMEOUT_SECONDS", "10")
+    )
     MODEL_SERVICE_READ_TIMEOUT_SECONDS: float = float(
-        os.getenv("MODEL_SERVICE_READ_TIMEOUT_SECONDS", "120")
+        os.getenv("MODEL_SERVICE_READ_TIMEOUT_SECONDS", "150")
     )
 
     # ---- 出站 memory-profile（W2-B：reembed 任务登记与在途任务查询）----
