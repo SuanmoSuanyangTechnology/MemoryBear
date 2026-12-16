@@ -17,6 +17,7 @@ dependencies = [
     "chardet>=5.2.0,<6",
     "deprecated>=1.3.1,<2",
     "error-core",
+    "memory-contracts",
     "fastapi>=0.119,<1",
     "httpx>=0.28,<1",
     "jinja2>=3.1.6,<4",
@@ -80,6 +81,7 @@ mem-storage-core = { path = "../packages/storage-core", editable = true }
 memorybear-grpc = { path = "../packages/memorybear-grpc", editable = true }
 redbear-model = { path = "../packages/redbear-model", editable = true }
 error-core = { path = "../packages/error-core", editable = true }
+memory-contracts = { path = "../packages/memory-contracts", editable = true }
 observability-core = { path = "../packages/observability-core", editable = true }
 
 [tool.hatch.build.targets.wheel]
