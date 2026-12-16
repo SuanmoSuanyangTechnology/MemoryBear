@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from src.composition.metadata_migration import MetadataMigrationWiring
     from src.composition.outbox import OutboxWiring
     from src.composition.profile_cache import ProfileCacheWiring
+    from src.composition.rag_write import RagWriteWiring
 
 
 class Container:
@@ -38,6 +39,7 @@ class Container:
         outbox: OutboxWiring
         metadata_migration: MetadataMigrationWiring
         fast_write: FastWriteWiring
+        rag_write: RagWriteWiring
 
     def __init__(self, runtime: JobsRuntime) -> None:
         shared = build_shared_dependencies(runtime)

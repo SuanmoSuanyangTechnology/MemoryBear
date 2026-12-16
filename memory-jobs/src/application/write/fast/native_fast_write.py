@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from src.application.ports.shared.embedding_model_factory import EmbeddingModelFactory
+from src.application.ports.shared.publishing import Priority, UnitPublisher
 from src.application.write.fast.errors import FastWriteRejected
 from src.application.write.fast.fast_write import (
     WRITE_STATUS,
@@ -20,13 +21,12 @@ from src.application.write.fast.fast_write import (
 )
 from src.application.write.fast.scene_boundary import (
     CONTINUE,
-    LLM_FALLBACK_FAILED_CONTINUE,
     SceneContext,
     SceneThresholds,
     build_context,
     resolve_decision,
 )
-from src.application.write.fast.scene_llm_fallback import log_gave_up, predict_with_llm
+from src.application.write.fast.scene_llm_fallback import predict_with_llm
 from src.common.dialogue_time import to_naive_utc
 from src.domain.shared.ids import ModelConfigId, TenantId
 
@@ -56,7 +56,7 @@ class NativeFastWriteExecutor:
         activity: Any | None = None,
         scene_store: Any | None = None,
         scene_predict: Any | None = None,
-        scene_dispatcher: Any | None = None,
+        scene_summary_publisher: UnitPublisher | None = None,
         config_reader: Any | None = None,
         emotion_total_timeout_seconds: float = 3.0,
         chat_models: Any | None = None,
@@ -71,7 +71,9 @@ class NativeFastWriteExecutor:
         self._activity = activity
         self._scene_store = scene_store
         self._scene_predict = scene_predict
-        self._scene_dispatcher = scene_dispatcher
+        # The same publisher port every other scene-summary producer uses, so
+        # the wire name, routing and priority stay in one adapter.
+        self._scene_summary_publisher = scene_summary_publisher
         # A queued fast write must see the config as it is now, not a producer
         # snapshot: emotion/scene switches are read here by config_id.
         self._config_reader = config_reader
@@ -495,7 +497,7 @@ class NativeFastWriteExecutor:
     def _dispatch_scene_summary(self, context, request, persisted, message_id):
         """Same trigger as the API: claim the SHIFTED start, then enqueue summary."""
         previous = context.previous_shifted_message_id
-        if persisted != "SHIFTED" or not previous or self._scene_dispatcher is None:
+        if persisted != "SHIFTED" or not previous or self._scene_summary_publisher is None:
             return None
         claimed = self._scene_store.claim_summary(
             end_user_id=request.end_user_id, scene_start_message_id=previous
@@ -503,11 +505,17 @@ class NativeFastWriteExecutor:
         if not claimed:
             return None
         try:
-            return self._scene_dispatcher.dispatch(
-                end_user_id=request.end_user_id,
-                config_id=request.config_id,
-                scene_start_message_id=previous,
-                close_before_message_id=message_id,
+            return self._scene_summary_publisher.publish_scene_summary(
+                payload={
+                    "end_user_id": request.end_user_id,
+                    "config_id": request.config_id,
+                    "scene_start_message_id": previous,
+                    "close_before_message_id": message_id,
+                    "close_reason": "SHIFTED",
+                },
+                # Full scene auto-close is background work; the original API
+                # dispatcher sent priority 0, which this level maps onto.
+                priority=Priority.BACKGROUND,
             )
         except Exception:
             logger.exception(

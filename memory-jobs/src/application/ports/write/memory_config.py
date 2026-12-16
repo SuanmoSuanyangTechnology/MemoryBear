@@ -78,6 +78,20 @@ class MemoryConfigReader(Protocol):
         """
         ...
 
+    def embedding_target(self, config_id: str) -> tuple[str, str] | None:
+        """Resolve ``(tenant_id, embedding_model_id)`` from one snapshot.
+
+        Returns ``None`` only when the config or its workspace does not exist —
+        a deterministic rejection. Read failures propagate unchanged so the
+        caller's retry policy can tell a database outage from a missing row;
+        collapsing both into ``None`` would acknowledge a queued write that was
+        never indexed.
+
+        Raises ``MemoryConfigRejected`` when the workspace row exists but its
+        embedding slot is unset, unknown or inactive.
+        """
+        ...
+
 
 __all__ = [
     "MemoryConfigReader",
