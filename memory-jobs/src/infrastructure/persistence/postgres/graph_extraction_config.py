@@ -38,6 +38,8 @@ class GraphExtractionConfig:
     statement_granularity: int
     include_dialogue_context: bool
     max_dialogue_context_chars: int
+    #: API parity: gates the fast/normal emotion hand-shake (Steps 3.4 and 4.1).
+    emotion_enabled: bool = False
 
 
 class PostgresGraphExtractionConfigReader:
@@ -90,6 +92,7 @@ class PostgresGraphExtractionConfigReader:
             max_dialogue_context_chars=_as_int(
                 getattr(config_row, "max_context", None), 1000
             ),
+            emotion_enabled=_as_bool(getattr(config_row, "emotion_enabled", None)),
         )
 
     @staticmethod

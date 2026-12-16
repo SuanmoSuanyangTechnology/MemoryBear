@@ -205,6 +205,25 @@ class ExtractGraph(Protocol):
     ) -> ExtractedUnit: ...
 
 
+class FetchDialogueEmotions(Protocol):
+    """Read the emotion values the fast path already stored, in one batch."""
+
+    def fetch(self, *, end_user_id: str, dialogue_ids: Sequence[str]) -> Any: ...
+
+
+class BackfillStatementEmotions(Protocol):
+    """Fill the emotions of statements the fast path could not reach."""
+
+    def backfill(
+        self,
+        *,
+        end_user_id: str,
+        dialogue_id: str,
+        emotion: object,
+        emotion_score: object,
+    ) -> int: ...
+
+
 class GraphStore(Protocol):
     """Commit the extracted graph, then the summaries derived from it."""
 

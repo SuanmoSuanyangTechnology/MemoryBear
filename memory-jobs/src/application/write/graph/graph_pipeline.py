@@ -26,8 +26,10 @@ from typing import Any
 from memory_storage_schema.labels import MemoryNodeType
 
 from src.application.ports.write.graph import (
+    BackfillStatementEmotions,
     DispatchIncrementalClustering,
     ExtractGraph,
+    FetchDialogueEmotions,
     GenerateSummary,
     GraphStore,
     PublishNodeEvent,
@@ -44,6 +46,10 @@ from src.domain.write.graph.models import (
     StatementChunkEdge,
     StatementEntityEdge,
     StatementNode,
+)
+from src.domain.write_emotion import (
+    apply_inherited_emotions,
+    select_normal_side_backfills,
 )
 
 logger = logging.getLogger(__name__)
@@ -116,6 +122,11 @@ class GraphWritePipeline:
     on_committed: Callable[[WriteGraphPayload, str], None] | None = None
     #: Optional chunk summariser; ``None`` writes the graph without summaries.
     summaries: GenerateSummary | None = None
+    #: Optional fast-write emotion source (Step 3.4) and its backfill (Step 4.1).
+    emotions: FetchDialogueEmotions | None = None
+    emotion_backfill: BackfillStatementEmotions | None = None
+    #: API parity: ``memory_config.emotion_enabled`` gates both hand-shake steps.
+    emotion_enabled: bool = False
 
     def execute(
         self, payload: WriteGraphPayload, *, attempt_token: str = ""
@@ -156,12 +167,15 @@ class GraphWritePipeline:
             extracted=extracted,
         )
 
+        self._inherit_fast_write_emotion(payload, command)
+
         result = self.store.write_graph(command)
         for key, ids in (getattr(result, "node_ids", {}) or {}).items():
             label = _LABEL_FOR_KEY.get(key, key)
             for node_id in ids:
                 self.publish(label, node_id, "upsert")
 
+        self._backfill_after_store(payload, command, result)
         self._write_summary(
             payload=payload,
             dialogue_id=dialogue_id,
@@ -192,6 +206,117 @@ class GraphWritePipeline:
             relationship_count=getattr(result, "relationship_count", 0),
             degraded_error=extracted.degraded_error,
         )
+
+    def _inherit_fast_write_emotion(
+        self, payload: WriteGraphPayload, command: MemoryGraphWriteCommand
+    ) -> None:
+        """Step 3.4: take the emotion the fast write already classified.
+
+        The fast path runs a BERT classifier on the user turn and stores the
+        result on the Dialogue; re-classifying here would both cost a call and
+        risk disagreeing with it. Only user statements inherit, and only from a
+        Dialogue still marked fast.
+
+        Never fatal: a failed read leaves the emotion empty, which the
+        post-commit hand-shake still covers.
+        """
+
+        if self.emotions is None or not self.emotion_enabled:
+            return
+        if not command.statement_nodes:
+            return
+        chunk_to_dialog = {chunk.id: chunk.dialog_id for chunk in command.chunk_nodes}
+        dialogue_ids = sorted(
+            {
+                chunk_to_dialog[node.chunk_id]
+                for node in command.statement_nodes
+                if node.speaker == "user" and node.chunk_id in chunk_to_dialog
+            }
+        )
+        if not dialogue_ids:
+            return
+
+        try:
+            fetched = self.emotions.fetch(
+                end_user_id=payload.end_user_id, dialogue_ids=dialogue_ids
+            )
+        except Exception as exc:  # noqa: BLE001 - inheritance is best effort
+            logger.warning(
+                "fast-write emotion read failed: end_user=%s error=%s",
+                payload.end_user_id,
+                exc,
+            )
+            return
+
+        inherited = apply_inherited_emotions(
+            command.statement_nodes, command.chunk_nodes, fetched.rows
+        )
+        if inherited:
+            logger.info(
+                "inherited fast-write emotion: end_user=%s statements=%s dialogues=%s",
+                payload.end_user_id,
+                inherited,
+                len(fetched.rows),
+            )
+        elif fetched.reason is not None:
+            # Most often ``not_found``: the fast write has not landed yet, and
+            # the hand-shake after this commit will pick it up.
+            logger.debug(
+                "no fast-write emotion to inherit: end_user=%s reason=%s",
+                payload.end_user_id,
+                fetched.reason,
+            )
+
+    def _backfill_after_store(
+        self,
+        payload: WriteGraphPayload,
+        command: MemoryGraphWriteCommand,
+        result: Any,
+    ) -> None:
+        """Step 4.1: fill statements a fast write could not reach.
+
+        Covers the race the Step 3.4 read cannot see: the fast write committed
+        between that read and this commit. The pre-write state recorded by the
+        commit says the Dialogue was fast and had an emotion, so the statements
+        that are still empty are exactly the ones to fill.
+        """
+
+        if self.emotion_backfill is None or not self.emotion_enabled:
+            return
+        states = getattr(result, "dialogue_states", {}) or {}
+        if not states:
+            return
+
+        try:
+            selected = select_normal_side_backfills(
+                states, command.statement_nodes, command.chunk_nodes
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("emotion hand-shake selection failed: error=%s", exc)
+            return
+
+        for dialogue_id, emotion, emotion_score in selected:
+            try:
+                updated = self.emotion_backfill.backfill(
+                    end_user_id=payload.end_user_id,
+                    dialogue_id=dialogue_id,
+                    emotion=emotion,
+                    emotion_score=emotion_score,
+                )
+            except Exception as exc:  # noqa: BLE001 - the graph is already committed
+                logger.warning(
+                    "emotion hand-shake backfill failed: dialogue=%s error=%s",
+                    dialogue_id,
+                    exc,
+                )
+                continue
+            if updated:
+                logger.info(
+                    "backfilled statement emotions after a late fast write: "
+                    "dialogue=%s statements=%s",
+                    dialogue_id,
+                    updated,
+                )
 
     def _write_summary(
         self,

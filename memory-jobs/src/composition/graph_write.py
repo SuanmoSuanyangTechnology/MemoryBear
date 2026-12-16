@@ -38,8 +38,12 @@ from src.composition.shared import SharedDependencies
 from src.domain.shared.ids import ModelConfigId, TenantId
 from src.infrastructure.cache.write_watermarks import RedisWriteWatermarkWriter
 from src.infrastructure.llm.embedding_factory import ModelServiceEmbeddingFactory
+from src.infrastructure.persistence.neo4j.dialogue_emotions import Neo4jDialogueEmotions
 from src.infrastructure.persistence.neo4j.graph_store import Neo4jGraphStore
 from src.infrastructure.persistence.neo4j.memory_count import Neo4jMemoryNodeCount
+from src.infrastructure.persistence.neo4j.statement_emotion_backfill import (
+    Neo4jStatementEmotionBackfill,
+)
 from src.infrastructure.persistence.postgres.end_user_memory_count import (
     PostgresEndUserMemoryCount,
 )
@@ -123,6 +127,12 @@ def build_graph_write_dependencies(
             )
             raise OutboxEnqueueError([draft.id], type(exc).__name__) from None
 
+    def emit_statement_upserts(statement_ids) -> None:
+        """Project the statements the hand-shake backfilled, one event each."""
+
+        for statement_id in statement_ids:
+            publish_node_event("Statement", statement_id, "upsert")
+
     def dispatch_cluster(end_user_id: str, config_id: str) -> None:
         """Ask the scene-community worker to fold this write into the graph."""
 
@@ -154,6 +164,13 @@ def build_graph_write_dependencies(
             publish=publish_node_event,
             dispatch_cluster=dispatch_cluster,
             on_committed=post_commit,
+            # Step 3.4 reads the fast write's emotion before commit; Step 4.1
+            # backfills whatever a late fast write left empty afterwards.
+            emotions=Neo4jDialogueEmotions(lambda: runtime.neo4j.driver()),
+            emotion_backfill=Neo4jStatementEmotionBackfill(
+                lambda: runtime.neo4j, emit_upsert=emit_statement_upserts
+            ),
+            emotion_enabled=config.emotion_enabled,
             summaries=LlmMemorySummaryGenerator(
                 model=model,
                 prompts=prompts,
