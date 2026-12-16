@@ -135,13 +135,24 @@ class NativeFastWriteExecutor:
         embedding_model_name = self._validate_embedding_model(
             memory_config_id, str(embedding_config)
         )
-        fallback_model_name = str(
-            target.get("embedding_model_name")
-            or payload.get("embedding_model_name")
+        # Only reuse a producer-supplied display name when it belongs to the
+        # embedding model validated for this execution; a queued snapshot can be
+        # stale after a model swap.
+        queued_model_id = str(
+            target.get("embedding_model_config_id")
+            or payload.get("embedding_model_config_id")
             or ""
         )
-        if not embedding_model_name:
-            embedding_model_name = fallback_model_name
+        if (
+            not embedding_model_name
+            and queued_model_id
+            and queued_model_id == str(embedding_config)
+        ):
+            embedding_model_name = str(
+                target.get("embedding_model_name")
+                or payload.get("embedding_model_name")
+                or ""
+            )
         try:
             embedding_config_id = ModelConfigId(uuid.UUID(str(embedding_config)))
             tenant = TenantId(uuid.UUID(str(tenant_id)))
