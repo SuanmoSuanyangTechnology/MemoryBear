@@ -164,6 +164,7 @@ dependencies = [
     { name = "langgraph" },
     { name = "langid" },
     { name = "mem-storage-core" },
+    { name = "memory-contracts" },
     { name = "memorybear-grpc" },
     { name = "modelscope" },
     { name = "observability-core" },
@@ -231,6 +232,7 @@ requires-dist = [
     { name = "langgraph", specifier = ">=1.0,<2" },
     { name = "langid", specifier = ">=1.1.6,<2" },
     { name = "mem-storage-core", editable = "../packages/storage-core" },
+    { name = "memory-contracts", editable = "../packages/memory-contracts" },
     { name = "memorybear-grpc", editable = "../packages/memorybear-grpc" },
     { name = "modelscope", specifier = "==1.36.1" },
     { name = "observability-core", editable = "../packages/observability-core" },
@@ -1298,6 +1300,11 @@ requires-dist = [
     { name = "oss2", specifier = ">=2.19,<3" },
     { name = "pydantic", specifier = ">=2.12,<3" },
 ]
+
+[[package]]
+name = "memory-contracts"
+version = "0.1.0"
+source = { editable = "../packages/memory-contracts" }
 
 [[package]]
 name = "memorybear-grpc"
