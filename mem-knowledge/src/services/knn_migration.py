@@ -22,6 +22,8 @@ from ..rag.vdb.vector_store import collection_name_for_knowledge
 from ..repositories.chunk_builds import initialize_build
 from ..repositories.chunks import PG_ONLY, database_now
 from ..repositories.parser_configuration import knowledge_configuration
+from . import chunk_audit as audit
+from .chunk_backfill import index_uuid, inspect_library
 from .knn_vectors import index_field
 
 _TRANSITIONS = {
@@ -43,6 +45,7 @@ class Plan:
     source: str
     result: str
     vectors: int = 0
+    index_uuid: str | None = None
 
 
 def _active(kb: Knowledge) -> str:
@@ -51,7 +54,7 @@ def _active(kb: Knowledge) -> str:
 
 def _eligible(kb: Knowledge) -> bool:
     return (
-        kb.status == 1
+        audit.eligible(kb)
         and kb.embedding_id is not None
         and knowledge_configuration(kb).index_strategy in {"rag", "rag_wiki"}
     )
@@ -68,6 +71,9 @@ def plan(runtime: ProcessRuntime, kb_id: uuid.UUID) -> Plan:
         job = db.get(ChunkIndexBuild, kb_id)
         if job is not None and job.status in ("pending", *KNN_BUSY):
             return Plan(kb_id, model, index, job.status)
+        reason = audit.processing(db, kb_id, require_initialized=True)
+        if reason:
+            return Plan(kb_id, model, index, reason)
         tenant = db.scalar(select(Workspace.tenant_id).where(Workspace.id == kb.workspace_id))
         pg_exists = db.scalar(
             select(Chunk.chunk_id)
@@ -115,7 +121,8 @@ def plan(runtime: ProcessRuntime, kb_id: uuid.UUID) -> Plan:
     )
     require_complete(response, "knn_plan")
     total = response["count"]
-    return Plan(kb_id, model, index, "eligible" if total else "empty", total)
+    return Plan(kb_id, model, index, "eligible" if total else "empty", total,
+                index_uuid(client, index))
 
 
 def _state(job: ChunkIndexBuild) -> dict:
@@ -134,6 +141,10 @@ def _state(job: ChunkIndexBuild) -> dict:
 def register(runtime: ProcessRuntime, candidate: Plan) -> dict:
     if candidate.result != "eligible":
         raise ValueError("仅登记符合条件的知识库")
+    # 预检只判断基本条件。全量对账和 ES 请求不占用登记事务的行锁。
+    receipt = inspect_library(
+        runtime, candidate.knowledge_id, "verify", lambda _: None, projection=True,
+    )
     with runtime.database.sync_session() as db, db.begin():
         kb = db.get(Knowledge, candidate.knowledge_id, with_for_update={"nowait": True})
         if (
@@ -144,11 +155,23 @@ def register(runtime: ProcessRuntime, candidate: Plan) -> dict:
         ):
             raise ValueError("预检后知识库配置已改变")
         job = db.get(ChunkIndexBuild, kb.id, with_for_update={"nowait": True})
+        if job is not None and job.status in ("pending", *KNN_BUSY):
+            return _state(job)
+        # 另一调用可能在本次扫描期间已完成登记，先返回同一任务，再判定快照失效。
+        if receipt["status"] != "success":
+            reason = receipt.get("reason", receipt["status"])
+            raise ValueError(f"活动索引对账未通过 {reason}")
+        if not candidate.index_uuid or candidate.index_uuid != receipt.get("index_uuid"):
+            raise ValueError("预检后来源索引已更换")
+        docs = audit.documents(db, kb.id, lock=True)
+        if audit.library_stamp(kb, job, docs) != receipt["pg_stamp"]:
+            raise ValueError("对账后库或文档已发生变化，请重新预检")
+        reason = audit.processing(db, kb.id, require_initialized=True)
+        if reason:
+            raise ValueError(f"知识库未就绪 {reason}")
         if job is None:
             job = ChunkIndexBuild(knowledge_id=kb.id)
             db.add(job)
-        elif job.status in ("pending", *KNN_BUSY):
-            return _state(job)
         initialize_build(job, kb, kb.embedding_id, knn=True)
         return _state(job)
 

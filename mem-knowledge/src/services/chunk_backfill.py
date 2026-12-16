@@ -3,21 +3,26 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
+import os
 import re
 import sqlite3
 import tempfile
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import asdict
 from itertools import batched
 from pathlib import Path
 
-from sqlalchemy import select
+from elasticsearch import NotFoundError
+from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
 
 from ..application.runtime import ProcessRuntime, get_worker_runtime
-from ..models.owned import Document, Knowledge
+from ..models.owned import Chunk, ChunkIndexBuild, Document, Knowledge
+from ..models.owned.chunk_jobs import KNN_BUSY
 from ..rag.models.chunk import DocumentChunk
 from ..rag.models.retrieval_unit import build_retrieval_units
 from ..rag.vdb.snapshot import iter_snapshot
@@ -26,14 +31,12 @@ from ..repositories.chunks import (
     ChunkData,
     InvalidChunk,
     checked_text,
-    chunk_rows,
-    document_for_update,
-    insert_chunk,
     integer_field,
 )
+from . import chunk_audit as audit
 
 logger = logging.getLogger(__name__)
-INDEX_PATTERN = re.compile(r"vector_index_([0-9a-f-]{36})_node")
+INDEX_PATTERN = re.compile(r"vector_index_([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})_node")
 LOGICAL_KINDS = (None, "chunk_record")
 
 
@@ -83,28 +86,45 @@ def _source_key(source: dict, metadata: dict) -> str:
 def _prepare_spool(spool: sqlite3.Connection) -> None:
     spool.executescript("""
         CREATE TABLE logical (
-            doc TEXT, chunk TEXT, payload TEXT, record INT, PRIMARY KEY(doc, chunk)
+            doc TEXT, chunk TEXT, payload TEXT, record INT, revision INTEGER,
+            PRIMARY KEY(doc, chunk)
         );
         CREATE TABLE unit (doc TEXT, chunk TEXT, id TEXT, kind TEXT, position INT,
-            asset TEXT, ref TEXT, body TEXT, PRIMARY KEY(doc, chunk, id));
+            asset TEXT, ref TEXT, body TEXT, revision INTEGER, PRIMARY KEY(doc, chunk, id));
+        CREATE TABLE snapshot (id TEXT PRIMARY KEY, seq INTEGER, term INTEGER);
         CREATE TABLE blocked (doc TEXT PRIMARY KEY);
     """)
 
 
 def _read_index(
-    runtime: ProcessRuntime, spool: sqlite3.Connection, kb: uuid.UUID, emit: Callable[[dict], None],
-    index: str, confirm_empty: bool,
+    runtime: ProcessRuntime,
+    spool: sqlite3.Connection,
+    kb: uuid.UUID,
+    emit: Callable[[dict], None],
+    index: str,
+    confirm_empty: bool,
 ) -> bool | None:
     client = runtime.elasticsearch.sync_client()
     if not client.indices.exists(index=index):
-        emit({"knowledge_id": str(kb), "index": index, "type": "index_absent",
-              "confirmed_empty": confirm_empty})
+        emit(
+            {
+                "knowledge_id": str(kb),
+                "index": index,
+                "type": "index_absent",
+                "confirmed_empty": confirm_empty,
+            }
+        )
         return True if confirm_empty else None
 
     valid = True
+    defaults_seen = {}
     for page in batched(iter_snapshot(client, index), 500):
         records = []
         for hit in page:
+            spool.execute(
+                "INSERT INTO snapshot VALUES (?,?,?)",
+                (hit["_id"], hit["_seq_no"], hit["_primary_term"]),
+            )
             source = hit.get("_source") or {}
             if source.get("projection_deleted") is True:
                 continue
@@ -145,15 +165,23 @@ def _read_index(
                 continue
             try:
                 chunk_id = _source_key(source, metadata)
+                revision = integer_field(source.get("content_revision", 0), "content_revision")
                 kind = source.get("unit_kind")
                 if kind in ("text", "image"):
                     position = integer_field(source.get("unit_index", 0), "unit_index")
                     spool.execute(
-                        "INSERT INTO unit VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                        (key, chunk_id, es_id, kind, position,
-                         checked_text(source.get("asset_file_id"), "asset_file_id"),
-                         checked_text(source.get("return_chunk_id"), "return_chunk_id"),
-                         checked_text(source.get("page_content"), "page_content")),
+                        "INSERT INTO unit VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            key,
+                            chunk_id,
+                            es_id,
+                            kind,
+                            position,
+                            checked_text(source.get("asset_file_id"), "asset_file_id"),
+                            checked_text(source.get("return_chunk_id"), "return_chunk_id"),
+                            checked_text(source.get("page_content"), "page_content"),
+                            revision,
+                        ),
                     )
                     continue
                 if kind not in LOGICAL_KINDS:
@@ -161,8 +189,8 @@ def _read_index(
                 if kind == "chunk_record" and source.get("unit_index", 0) != 0:
                     raise InvalidChunk("unit_index")
                 defaults = [f for f in ("sort_id", "status", "is_enabled") if f not in metadata]
-                if defaults:
-                    emit({**identity, "type": "default_fields", "fields": defaults})
+                for field in defaults:
+                    defaults_seen[field] = defaults_seen.get(field, 0) + 1
                 payload = _payload(_fixed_fields(source, metadata, chunk_id))
             except InvalidChunk as exc:
                 emit({**identity, "type": "invalid_chunk", "field": exc.field})
@@ -170,19 +198,16 @@ def _read_index(
                 valid = False
                 continue
             old = spool.execute(
-                "SELECT payload, record FROM logical WHERE doc=? AND chunk=?", (key, chunk_id)
+                "SELECT payload, record, revision FROM logical WHERE doc=? AND chunk=?",
+                (key, chunk_id),
             ).fetchone()
             if old is None:
                 spool.execute(
-                    "INSERT INTO logical VALUES (?, ?, ?, ?)",
-                    (key, chunk_id, payload, int(kind == "chunk_record")),
+                    "INSERT INTO logical VALUES (?, ?, ?, ?, ?)",
+                    (key, chunk_id, payload, int(kind == "chunk_record"), revision),
                 )
             else:
-                duplicate = old == (payload, int(kind == "chunk_record"))
-                if duplicate and kind == "chunk_record":
-                    spool.execute(
-                        "UPDATE logical SET record=1 WHERE doc=? AND chunk=?", (key, chunk_id)
-                    )
+                duplicate = old == (payload, int(kind == "chunk_record"), revision)
                 emit(
                     {
                         **identity,
@@ -190,10 +215,10 @@ def _read_index(
                         "type": "duplicate" if duplicate else "conflicting_duplicate",
                     }
                 )
-                if not duplicate:
-                    spool.execute("INSERT OR IGNORE INTO blocked VALUES (?)", (key,))
-                    valid = False
+                valid = False
 
+    if defaults_seen:
+        emit({"type": "default_fields", "counts": defaults_seen})
     for doc, chunk_id, es_id in spool.execute("""
         SELECT u.doc, u.chunk, u.id FROM unit u LEFT JOIN logical l
         ON u.doc=l.doc AND u.chunk=l.chunk AND l.record=1 WHERE l.chunk IS NULL
@@ -209,8 +234,8 @@ def _read_index(
         )
         spool.execute("INSERT OR IGNORE INTO blocked VALUES (?)", (doc,))
         valid = False
-    for doc, chunk_id, payload in spool.execute(
-        "SELECT doc, chunk, payload FROM logical WHERE record=1"
+    for doc, chunk_id, payload, revision in spool.execute(
+        "SELECT doc, chunk, payload, revision FROM logical WHERE record=1"
     ):
         fields = json.loads(payload)
         chunk = DocumentChunk(
@@ -218,171 +243,358 @@ def _read_index(
         )
         expected = {(str(u.kind), u.unit_index): u for u in build_retrieval_units(chunk)[1:]}
         seen = set()
-        for es_id, kind, position, asset, ref, body in spool.execute(
-            "SELECT id,kind,position,asset,ref,body FROM unit WHERE doc=? AND chunk=?",
+        for es_id, kind, position, asset, ref, body, unit_rev in spool.execute(
+            "SELECT id,kind,position,asset,ref,body,revision FROM unit WHERE doc=? AND chunk=?",
             (doc, chunk_id),
         ):
             unit = expected.get((kind, position))
-            if (unit is None or unit.asset_file_id != asset
-                    or (ref is not None and ref != unit.return_chunk_id)
-                    or (kind == "text" and body != unit.content)):
-                emit({"type": "conflicting_unit", "index": index, "document_id": doc,
-                      "chunk_id": chunk_id, "es_id": es_id})
+            if (
+                unit is None
+                or revision != unit_rev
+                or unit.asset_file_id != asset
+                or (ref is not None and ref != unit.return_chunk_id)
+                or (kind == "text" and body != unit.content)
+            ):
+                emit(
+                    {
+                        "type": "conflicting_unit",
+                        "index": index,
+                        "document_id": doc,
+                        "chunk_id": chunk_id,
+                        "es_id": es_id,
+                    }
+                )
                 spool.execute("INSERT OR IGNORE INTO blocked VALUES (?)", (doc,))
                 valid = False
             elif (kind, position) in seen:
-                emit({"type": "duplicate_unit", "index": index, "document_id": doc,
-                      "chunk_id": chunk_id, "es_id": es_id})
+                valid = False
+                emit(
+                    {
+                        "type": "duplicate_unit",
+                        "index": index,
+                        "document_id": doc,
+                        "chunk_id": chunk_id,
+                        "es_id": es_id,
+                    }
+                )
             seen.add((kind, position))
         for kind, position in sorted(expected.keys() - seen):
-            emit({"type": "missing_unit", "index": index, "document_id": doc,
-                  "chunk_id": chunk_id, "kind": kind, "unit_index": position})
+            emit(
+                {
+                    "type": "missing_unit",
+                    "index": index,
+                    "document_id": doc,
+                    "chunk_id": chunk_id,
+                    "kind": kind,
+                    "unit_index": position,
+                }
+            )
             spool.execute("INSERT OR IGNORE INTO blocked VALUES (?)", (doc,))
             valid = False
     return valid
 
 
-def _documents(runtime: ProcessRuntime, kb: uuid.UUID) -> Iterator[uuid.UUID]:
-    cursor = None
-    while True:
-        stmt = select(Document.id).where(Document.kb_id == kb).order_by(Document.id).limit(500)
-        if cursor is not None:
-            stmt = stmt.where(Document.id > cursor)
-        with runtime.database.sync_session() as db:
-            page = list(db.scalars(stmt))
-        if not page:
-            return
-        yield from page
-        cursor = page[-1]
+class StopLibrary(Exception):
+    def __init__(self, reason: str, status: str = "blocked"):
+        super().__init__(reason)
+        self.status = status
 
 
-def _inspect_document(
-    runtime: ProcessRuntime,
-    spool: sqlite3.Connection,
-    mode: str,
-    kb: uuid.UUID,
-    doc_id: uuid.UUID,
-) -> tuple[dict, bool]:
-    source = {}
-    for chunk, payload in spool.execute(
-        "SELECT chunk, payload FROM logical WHERE doc=? ORDER BY chunk", (str(doc_id),)
-    ):
-        values = json.loads(payload)
-        values["asset_file_ids"] = tuple(values["asset_file_ids"])
-        source[chunk] = ChunkData(**values)
-    blocked = spool.execute("SELECT 1 FROM blocked WHERE doc=?", (str(doc_id),)).fetchone()
-    bad_refs = []
-    for key, data in source.items():
-        for ref, role in ((data.parent_id, "parent"), (data.source_chunk_id, "source")):
-            target = source.get(ref) if ref else None
-            if ref and (target is None or target.chunk_type != role):
-                bad_refs.append({"chunk_id": key, "reference_id": ref, "expected_type": role})
+def _scope(db, kb_id, *, lock=False):
+    kb = db.get(Knowledge, kb_id, with_for_update={"nowait": True} if lock else None)
+    if not audit.eligible(kb):
+        raise StopLibrary("inactive_or_folder", "skipped")
+    index = kb.chunk_index_name or collection_name_for_knowledge(kb_id)
+    job = db.get(ChunkIndexBuild, kb_id)
+    docs = audit.documents(db, kb_id, lock=lock)
+    stamp = audit.library_stamp(kb, job, docs)
+    return index, stamp, docs, job
+
+
+def index_uuid(client, index):
+    try:
+        settings = client.indices.get_settings(index=index, name="index.uuid")
+    except NotFoundError:
+        return None
+    if len(settings) != 1 or index not in settings:
+        raise StopLibrary("physical_index_required")
+    return settings[index]["settings"]["index"]["uuid"]
+
+
+def _environment(runtime):
+    s = runtime.settings
+    return {
+        "pg": audit.fingerprint((s.db_host, s.db_port, s.db_name)),
+        "cluster": runtime.elasticsearch.sync_client().info()["cluster_uuid"],
+    }
+
+
+def _snapshot_digest(spool):
+    digest = hashlib.sha256()
+    for row in spool.execute("SELECT id,seq,term FROM snapshot ORDER BY id"):
+        digest.update(json.dumps(row).encode())
+    return digest.hexdigest()
+
+
+def _check_all(db, spool, docs, *, projection, verify, legacy, confirm_empty, emit):
+    valid = True
+    writes = []
+    for doc in docs:
+        check = audit.inspect_document(
+            db,
+            spool,
+            doc,
+            projection=projection,
+            verify=verify,
+            legacy_index=legacy,
+            confirm_empty=confirm_empty,
+        )
+        valid &= check.valid
+        if check.write:
+            writes.append(doc)
+        emit(check.details)
+    return valid, writes
+
+
+def _run_one(runtime, kb_id, mode, spool, emit, record, *, projection, confirm_empty, expected):
+    with runtime.database.sync_session() as db:
+        index, stamp, docs, job = _scope(db, kb_id)
+        legacy = index == collection_name_for_knowledge(kb_id)
+        # 原始历史库允许补回未写入的零修订。切换过或已有线上写入的库只检查投影。
+        if mode != "verify":
+            online = select(Chunk.chunk_id).where(
+                Chunk.knowledge_id == kb_id,
+                (Chunk.revision > 0) | Chunk.deleted.is_(True) | Chunk.batch_id.is_not(None),
+            )
+            projection = not legacy or job is not None or bool(db.scalar(select(online.exists())))
+        record.update(
+            index=index, pg_stamp=stamp, check="projection" if projection else "historical"
+        )
+        if job and job.status in ("pending", *KNN_BUSY) and mode == "apply" and not projection:
+            raise StopLibrary("index_build_busy", "retryable")
+        reason = audit.processing(db, kb_id)
+        if reason:
+            raise StopLibrary(reason, "blocked" if reason == "projection_failed" else "retryable")
+    client = runtime.elasticsearch.sync_client()
+    record["index_uuid"] = index_uuid(client, index)
+    if expected:
+        if any(expected.get(field) != record[field] for field in ("index", "index_uuid")):
+            raise StopLibrary("stale_manifest")
+        if expected.get("pg_stamp") != stamp or expected.get("check") != record["check"]:
+            # 同一清单重跑只可验证已完成的数据，不能再借旧清单补写。
+            if not docs or not all(d.chunks_initialized for d in docs):
+                raise StopLibrary("stale_manifest")
+            projection = True
+            record["check"] = "projection"
+    if not docs and not record["index_uuid"]:
+        return "empty"
+    if not record["index_uuid"] and any((d.chunk_num or 0) > 0 for d in docs):
+        raise StopLibrary("missing_index_with_chunks")
+    if not record["index_uuid"] and not confirm_empty:
+        raise StopLibrary("index_absent")
+    ok = _read_index(runtime, spool, kb_id, emit, index, confirm_empty)
+    if not ok and mode != "plan":
+        raise StopLibrary("invalid_snapshot")
+    record["snapshot"] = _snapshot_digest(spool)
+    if expected and expected.get("snapshot") != record["snapshot"]:
+        raise StopLibrary("snapshot_changed")
+    if record["index_uuid"] != index_uuid(client, index):
+        raise StopLibrary("index_changed", "retryable")
+
+    # 预检、写入、复核共用快照，进入写事务后不再访问 ES。
+    writing = mode == "apply" and not projection
     with runtime.database.sync_session() as db, db.begin():
-        if mode == "apply":
-            document = document_for_update(db, doc_id, kb)
-        else:
-            document = db.get(Document, doc_id)
-        if document is None or document.kb_id != kb:
-            return {"type": "document_changed"}, False
-        target = {row.chunk_id: row for row in db.scalars(chunk_rows(doc_id))}
-        missing = sorted(source.keys() - target.keys())
-        extra = sorted(key for key in target.keys() - source.keys() if not target[key].deleted)
-        different = sorted(
-            key
-            for key in source.keys() & target.keys()
-            if source[key] != ChunkData.from_row(target[key])
-            or target[key].deleted
-            or target[key].knowledge_id != kb
-            or target[key].revision != 0
-            or target[key].index_status != ("not_required" if source[key].pg_only else "done")
-            or target[key].indexed_revision != (None if source[key].pg_only else 0)
+        if writing:
+            db.execute(text("SET LOCAL lock_timeout = '2s'"))
+        _, current, docs, _ = _scope(db, kb_id, lock=writing)
+        if current != stamp:
+            raise StopLibrary("documents_changed", "retryable")
+        if writing and (reason := audit.processing(db, kb_id)):
+            raise StopLibrary(reason, "retryable")
+        valid, writes = _check_all(
+            db,
+            spool,
+            docs,
+            projection=projection,
+            verify=mode == "verify",
+            legacy=legacy,
+            confirm_empty=confirm_empty,
+            emit=emit,
         )
-        pending = sorted(
-            key
-            for key, row in target.items()
-            if row.index_status != "not_required"
-            and (row.index_status != "done" or row.indexed_revision != row.revision)
-        )
-        protected = sorted(key for key, row in target.items() if row.deleted or row.revision > 0)
-        active = (
-            document.active_batch_id is not None or document.chunks_delete_requested_at is not None
-        )
-        valid = not any((blocked, bad_refs, extra, different, pending, active, protected))
-        inserted = 0
-        if mode == "apply" and valid:
-            for key in missing:
-                insert_chunk(db, document, source[key], historical=True)
-            document.chunks_initialized = True
-            inserted = len(missing)
+        if not ok or not valid:
+            raise StopLibrary("invalid_snapshot" if not ok else "document_check_failed")
+        if not docs:
+            return "empty"
         if mode == "verify":
-            valid = valid and not missing and (not source or document.chunks_initialized)
+            return "success"
+        if projection or not writes:
+            return "already_migrated"
+        if mode == "plan":
+            return "success"
+        inserted = sum(audit.write_document(db, spool, doc) for doc in writes)
+        before = audit.document_stamp(docs)
+        db.expire_all()
+        verified = audit.documents(db, kb_id, lock=True)
+        if before != audit.document_stamp(verified):
+            raise StopLibrary("documents_changed", "retryable")
+        valid, remaining = _check_all(
+            db,
+            spool,
+            verified,
+            projection=False,
+            verify=True,
+            legacy=legacy,
+            confirm_empty=confirm_empty,
+            emit=lambda _: None,
+        )
+        if not valid or remaining:
+            raise StopLibrary("write_verification_failed", "failed")
+    record["inserted"] = inserted
+    return "success"
+
+
+def inspect_library(
+    runtime, kb_id, mode, emit, *, projection=False, confirm_empty=False, expected=None
+):
+    record = {
+        "knowledge_id": str(kb_id),
+        "inserted": 0,
+        "documents": 0,
+        "source": 0,
+        "count_mismatches": 0,
+        "blocked_documents": 0,
+        "issues": {},
+    }
+
+    def report(event):
+        if "source" in event:
+            record["documents"] += 1
+            record["source"] += event["source"]
+            record["count_mismatches"] += int(event["count_mismatch"])
+            record["blocked_documents"] += int(event["blocked"])
+            if event["blocked"] or event["count_mismatch"]:
+                record.setdefault("review", []).append(
+                    {key: event[key] for key in ("document_id", "recorded", "counted", "issues")}
+                )
+        for reason in event.get("issues", []) + ([event["type"]] if "type" in event else []):
+            record["issues"][reason] = record["issues"].get(reason, 0) + 1
+        emit({**event, "knowledge_id": str(kb_id)})
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="chunk-backfill-") as scratch:
+            with sqlite3.connect(Path(scratch) / "snapshot.sqlite") as spool:
+                _prepare_spool(spool)
+                record["status"] = _run_one(
+                    runtime,
+                    kb_id,
+                    mode,
+                    spool,
+                    report,
+                    record,
+                    projection=projection,
+                    confirm_empty=confirm_empty,
+                    expected=expected,
+                )
+    except StopLibrary as exc:
+        record.update(status=exc.status, reason=str(exc))
+    except Exception as exc:
+        retry = isinstance(exc, OperationalError) and getattr(exc.orig, "sqlstate", "") in {
+            "55P03",
+            "40P01",
+            "40001",
+        }
+        record.update(status="retryable" if retry else "failed", reason=type(exc).__name__)
+        logger.error("分块迁移未完成 knowledge_id=%s type=%s", kb_id, type(exc).__name__)
+    return record
+
+
+BAD_STATES = {"blocked", "failed", "retryable"}
+
+
+def _targets(runtime, kb_id, manifest, emit):
+    if manifest is not None:
+        if manifest["environment"] != _environment(runtime):
+            raise ValueError("迁移清单的 PG 或 ES 环境不一致")
         return {
-            "source": len(source),
-            "pg": len(target),
-            "missing": missing,
-            "extra": extra,
-            "different": different,
-            "bad_references": bad_refs,
-            "pending": pending,
-            "protected": protected,
-            "initialized": document.chunks_initialized,
-            "blocked": bool(blocked),
-            "active": active,
-            "inserted": inserted,
-        }, valid
+            uuid.UUID(row["knowledge_id"]): row
+            for row in manifest["libraries"]
+            if row["status"] == "success"
+        }
+    if kb_id is not None:
+        return {kb_id: None}
+    with runtime.database.sync_session() as db:
+        ids = set(
+            db.scalars(
+                select(Knowledge.id).where(
+                    Knowledge.status == 1,
+                    Knowledge.type != "Folder",
+                )
+            )
+        )
+        known = set(db.scalars(select(Knowledge.id)))
+    # 仅审计孤立索引，绝不把 ES 枚举结果加入迁移范围。
+    client = runtime.elasticsearch.sync_client()
+    for index in client.indices.get(index="vector_index_*_node", allow_no_indices=True):
+        match = INDEX_PATTERN.fullmatch(index)
+        if match and uuid.UUID(match[1]) not in known:
+            emit({"type": "orphan_index", "index": index})
+    return {key: None for key in sorted(ids)}
 
 
 def run_backfill(
-    runtime: ProcessRuntime, mode: str, kb_id: uuid.UUID | None, emit: Callable[[dict], None],
-    *, confirm_empty_indexes: tuple[uuid.UUID, ...] = (),
+    runtime: ProcessRuntime,
+    mode: str,
+    kb_id: uuid.UUID | None,
+    emit: Callable[[dict], None],
+    *,
+    confirm_empty_indexes: tuple[uuid.UUID, ...] = (),
+    projection=False,
+    manifest=None,
+    report_path: Path | None = None,
 ) -> int:
-    with runtime.database.sync_session() as db:
-        stmt = select(Knowledge.id, Knowledge.chunk_index_name).where(Knowledge.type != "Folder")
-        if kb_id is not None:
-            stmt = stmt.where(Knowledge.id == kb_id)
-        active = dict(db.execute(stmt).all())
-        ids = set(active)
-    if kb_id is not None and kb_id not in ids:
-        emit({"type": "knowledge_not_found", "knowledge_id": str(kb_id)})
-        return 1
-    if kb_id is None:
-        client = runtime.elasticsearch.sync_client()
-        indexes = client.indices.get(index="vector_index_*_node", allow_no_indices=True)
-        for index in indexes:
-            if match := INDEX_PATTERN.fullmatch(index):
-                ids.add(uuid.UUID(match[1]))
+    if mode not in {"plan", "apply", "verify"} or projection and mode != "verify":
+        raise ValueError("不支持的迁移动作")
+    if manifest is not None and (mode != "apply" or kb_id is not None):
+        raise ValueError("仅 apply 可使用迁移清单")
+    targets = _targets(runtime, kb_id, manifest, emit)
+    if not set(confirm_empty_indexes).issubset(targets):
+        raise ValueError("空索引确认超出本次范围")
+    receipt = {"format": 1, "action": mode, "environment": _environment(runtime), "libraries": []}
+    failed = False
+    for key, expected in targets.items():
+        row = inspect_library(
+            runtime,
+            key,
+            mode,
+            emit,
+            projection=projection,
+            confirm_empty=key in confirm_empty_indexes
+            or bool(expected and expected.get("confirm_empty")),
+            expected=expected,
+        )
+        if key in confirm_empty_indexes:
+            row["confirm_empty"] = True
+        failed |= row["status"] in BAD_STATES
+        emit({"type": "library_result", **row})
+        receipt["libraries"].append(row)
+    if report_path:
+        receipt["sha256"] = audit.fingerprint(receipt)
+        with tempfile.NamedTemporaryFile(dir=report_path.parent, mode="w", delete=False) as file:
+            json.dump(receipt, file, ensure_ascii=False, indent=2)
+        os.replace(file.name, report_path)
+    return int(failed)
 
-    ok = True
-    for kb in sorted(ids):
-        try:
-            # 先完整扫描再写 PG，避免 PIT 中断时把缺失页当成零块。
-            with tempfile.TemporaryDirectory(prefix="chunk-backfill-") as scratch:
-                with sqlite3.connect(Path(scratch) / "snapshot.sqlite") as spool:
-                    _prepare_spool(spool)
-                    index = active.get(kb) or collection_name_for_knowledge(kb)
-                    result = _read_index(
-                        runtime, spool, kb, emit, index, kb in confirm_empty_indexes
-                    )
-                    if result is None:
-                        ok = False
-                        continue
-                    ok = ok and result
-                    for doc_id in _documents(runtime, kb):
-                        result, valid = _inspect_document(runtime, spool, mode, kb, doc_id)
-                        emit({"knowledge_id": str(kb), "document_id": str(doc_id), **result})
-                        ok = valid and ok
-        except Exception as exc:
-            # 数据行可能包含原文，机器报告只输出身份及异常类型。
-            logger.error("历史分块读取或回填失败 knowledge_id=%s type=%s", kb, type(exc).__name__)
-            emit(
-                {
-                    "knowledge_id": str(kb),
-                    "type": "scan_or_apply_failed",
-                    "error_type": type(exc).__name__,
-                }
-            )
-            ok = False
-    return int(not ok)
+
+def load_manifest(path):
+    receipt = json.loads(path.read_text(encoding="utf-8"))
+    digest = receipt.pop("sha256", None)
+    if (
+        digest != audit.fingerprint(receipt)
+        or receipt.get("format") != 1
+        or receipt.get("action") != "plan"
+    ):
+        raise ValueError("迁移清单不完整、已修改或不是 plan 输出")
+    return receipt
 
 
 def main() -> int:
@@ -391,9 +603,23 @@ def main() -> int:
     scope = parser.add_mutually_exclusive_group(required=True)
     scope.add_argument("--knowledge-id", type=uuid.UUID)
     scope.add_argument("--all", action="store_true")
-    parser.add_argument("--confirm-empty-index", type=uuid.UUID, action="append", default=[],
-                        help="逐库确认环境、映射及该库从未产出索引，仅填已核实的知识库 ID")
+    scope.add_argument("--manifest", type=Path)
+    parser.add_argument("--mode", dest="check", choices=("historical", "projection"))
+    parser.add_argument("--report", type=Path)
+    parser.add_argument(
+        "--confirm-empty-index",
+        type=uuid.UUID,
+        action="append",
+        default=[],
+        help="仅对已确认从未产出数据的空库使用",
+    )
     args = parser.parse_args()
+    if args.check and args.mode != "verify":
+        parser.error("--mode 只能用于 verify")
+    if args.manifest and (args.mode != "apply" or args.confirm_empty_index):
+        parser.error("清单只允许用于 apply，空库确认应在 plan 阶段完成")
+    if args.report and (not args.report.parent.is_dir() or args.report.exists()):
+        parser.error("报告路径必须可用，不能覆盖已有文件")
     runtime = get_worker_runtime()
     try:
         return run_backfill(
@@ -402,7 +628,12 @@ def main() -> int:
             args.knowledge_id,
             lambda record: print(json.dumps(record, ensure_ascii=False), flush=True),
             confirm_empty_indexes=tuple(args.confirm_empty_index),
+            projection=args.check == "projection",
+            manifest=load_manifest(args.manifest) if args.manifest else None,
+            report_path=args.report,
         )
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
     finally:
         runtime.close_sync()
 

@@ -22,6 +22,7 @@ from ..repositories.chunks import (
     outstanding,
 )
 from ..repositories.parser_configuration import knowledge_configuration
+from . import chunk_audit as audit
 from .chunk_indexing import ProjectionError, _desired_slots
 from .chunk_projection_batch import (
     _retire_legacy,
@@ -112,7 +113,8 @@ def _indexes(job):
 
 def _check_active(kb, job):
     active, _ = _indexes(job)
-    if (kb is None or kb.status == 2 or kb.embedding_id != job.source_embedding_id
+    if (kb is None or kb.is_folder or kb.status == 2
+            or kb.embedding_id != job.source_embedding_id
             or (kb.chunk_index_name or collection_name_for_knowledge(kb.id)) != active
             or knowledge_configuration(kb).index_strategy not in {"rag", "rag_wiki"}):
         raise ProjectionError("重建期间活动配置已改变")
@@ -145,6 +147,13 @@ def _switch(runtime, key, count):
         if _in_flight(db, job):
             _release(job, wait=True)
             return
+        if job.status in (*KNN_FORWARD, *KNN_REVERSE):
+            reason = audit.processing(db, kb.id, require_initialized=True)
+            if reason in {"incomplete_backfill", "projection_failed"}:
+                raise ProjectionError(f"切换前分块未就绪 {reason}")
+            if reason:
+                _release(job, wait=True)
+                return
         logical = _scope(job).where(
             Chunk.deleted.is_(False),
             or_(Chunk.chunk_type.is_(None), Chunk.chunk_type.not_in(PG_ONLY)),

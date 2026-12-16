@@ -15,6 +15,7 @@ from ..application.runtime import get_worker_runtime
 from ..models.owned import Document, Knowledge
 from ..rag.vdb.snapshot import iter_snapshot
 from ..rag.vdb.vector_store import collection_name_for_knowledge
+from .chunk_audit import eligible
 from .chunk_backfill import _identity
 from .chunk_indexing import _checked_bulk
 
@@ -22,8 +23,8 @@ from .chunk_indexing import _checked_bulk
 def _scope(runtime, kb_id):
     with runtime.database.sync_session() as db:
         kb = db.get(Knowledge, kb_id)
-        if kb is None or kb.is_folder:
-            raise ValueError("找不到知识库")
+        if not eligible(kb):
+            raise ValueError("只能处理启用的非目录知识库")
         index = kb.chunk_index_name or collection_name_for_knowledge(kb_id)
     client = runtime.elasticsearch.sync_client()
     resolved = client.indices.get_settings(index=index, name="index.uuid")
@@ -146,6 +147,8 @@ def review(runtime, kb_id, manifest, restored, *, confirm=None):
                 for page in batched(records, 100))
     if confirm is not None:
         for page in batched(records, 100):
+            if _scope(runtime, kb_id) != scope:
+                raise ValueError("清理期间知识库或活动索引已变化")
             ops = _validate_page(runtime, kb_id, index, restored, page)
             _checked_bulk(client, ops, deleting=True)
     return {"sha256": digest, "matched": count, "deleted": count if confirm else 0}
