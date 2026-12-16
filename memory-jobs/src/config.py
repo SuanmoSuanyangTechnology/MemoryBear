@@ -525,6 +525,11 @@ class JobsSettings(BaseSettings):
     memory_enterprise_timeout_seconds: float = Field(
         3.0, gt=0, validation_alias="MEMORY_ENTERPRISE_TIMEOUT_SECONDS"
     )
+    #: Extraction alerts are best-effort during a fast write; keep their HTTP
+    #: call short so a wide Embedding outage cannot tie up worker threads.
+    memory_enterprise_alert_timeout_seconds: float = Field(
+        1.0, gt=0, validation_alias="MEMORY_ENTERPRISE_ALERT_TIMEOUT_SECONDS"
+    )
     #: Shared service credential memory-enterprise checks as ``X-Internal-Token``.
     #: The same value is configured on memory-enterprise and memory-profile;
     #: missing leaves enterprise calls degraded as unavailable.

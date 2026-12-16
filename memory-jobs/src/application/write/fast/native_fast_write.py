@@ -12,6 +12,7 @@ from typing import Any
 
 from src.application.ports.shared.embedding_model_factory import EmbeddingModelFactory
 from src.application.ports.shared.publishing import Priority, UnitPublisher
+from src.application.ports.write.extraction_alert import ExtractionAlertReporter
 from src.application.write.fast.errors import FastWriteRejected
 from src.application.write.fast.fast_write import (
     WRITE_STATUS,
@@ -64,6 +65,7 @@ class NativeFastWriteExecutor:
         scene_llm_timeout_seconds: float = 3.0,
         scene_llm_max_retries: int = 10,
         scene_total_timeout_seconds: float = 5.0,
+        extraction_alerts: ExtractionAlertReporter | None = None,
     ) -> None:
         self._dialogue_writer = dialogue_writer
         self._emotion = emotion
@@ -90,6 +92,8 @@ class NativeFastWriteExecutor:
         # API parity: the scene branch's whole wall clock
         # (``FAST_WRITE_SCENE_TOTAL_TIMEOUT_SECONDS``), not just its own default.
         self._scene_timeout_seconds = scene_total_timeout_seconds
+        # Best-effort extraction-failure alert reporter (enterprise build only).
+        self._extraction_alerts = extraction_alerts
 
     def execute(
         self, payload: Mapping[str, Any], *, embedding_factory: EmbeddingModelFactory
@@ -128,7 +132,27 @@ class NativeFastWriteExecutor:
         # API parity: the config loader validates the model (exists for this
         # tenant, still active) before the pipeline runs. A bad model fails the
         # unit instead of being degraded into a Dialogue without a vector.
-        self._validate_embedding_model(memory_config_id, str(embedding_config))
+        embedding_model_name = self._validate_embedding_model(
+            memory_config_id, str(embedding_config)
+        )
+        # Only reuse a producer-supplied display name when it belongs to the
+        # embedding model validated for this execution; a queued snapshot can be
+        # stale after a model swap.
+        queued_model_id = str(
+            target.get("embedding_model_config_id")
+            or payload.get("embedding_model_config_id")
+            or ""
+        )
+        if (
+            not embedding_model_name
+            and queued_model_id
+            and queued_model_id == str(embedding_config)
+        ):
+            embedding_model_name = str(
+                target.get("embedding_model_name")
+                or payload.get("embedding_model_name")
+                or ""
+            )
         try:
             embedding_config_id = ModelConfigId(uuid.UUID(str(embedding_config)))
             tenant = TenantId(uuid.UUID(str(tenant_id)))
@@ -254,10 +278,40 @@ class NativeFastWriteExecutor:
                     fallback=fallback_fn,
                 )
 
-        result = use_case.execute(
-            request,
-            scene_decision=decide_scene if prepared_scene is not None else None,
-        )
+        try:
+            result = use_case.execute(
+                request,
+                scene_decision=decide_scene if prepared_scene is not None else None,
+            )
+        except Exception as exc:
+            state = getattr(exc, "dialogue_write_state", None)
+            if (
+                isinstance(state, Mapping)
+                and state.get("content_written") is True
+                and getattr(exc, "embedding_missing", False)
+            ):
+                # Neo4j committed an un-embedded Dialogue and only the
+                # projection failed: still emit the alert before failing the unit.
+                self._report_embedding_failure(
+                    request=request,
+                    tenant_id=tenant_id,
+                    model_name=embedding_model_name,
+                )
+            raise
+        # The Dialogue is now durable: report an Embedding degradation before the
+        # scene step, so a later scene failure cannot swallow the alert. A late
+        # fast write blocked by an existing normal node does not alert: it did
+        # not write the content or vector.
+        if (
+            result.status == WRITE_STATUS
+            and not result.embedded
+            and result.content_written
+        ):
+            self._report_embedding_failure(
+                request=request,
+                tenant_id=tenant_id,
+                model_name=embedding_model_name,
+            )
         # API parity: a dropped message still records a scene boundary. The API's
         # fast pipeline returns ``direct_decision or CONTINUE`` for drops and the
         # task persists it; skipping it here would change the scene turn counts
@@ -349,18 +403,74 @@ class NativeFastWriteExecutor:
             return ""
         return str(value).strip() if value else ""
 
-    def _validate_embedding_model(self, config_id: str, model_id: str) -> None:
+    def _report_embedding_failure(
+        self,
+        *,
+        request: FastWriteRequest,
+        tenant_id: str,
+        model_name: str = "",
+    ) -> None:
+        """Best-effort extraction alert for a persisted Dialogue without a vector.
+
+        Configuration errors fail the unit before the pipeline, so reaching here
+        means the Embedding call itself failed (timeout, exception or empty
+        result). The alert must never change the fast-write result.
+        """
+
+        reporter = self._extraction_alerts
+        if reporter is None:
+            return
+        if not request.memory_message_id:
+            logger.warning(
+                "fast write embedding alert skipped: missing memory_message_id "
+                "end_user=%s seq=%s",
+                request.end_user_id,
+                request.message_seq,
+            )
+            return
+        try:
+            reported = reporter.report(
+                tenant_id=tenant_id,
+                workspace_id=request.workspace_id,
+                end_user_id=request.end_user_id,
+                operation_id=request.memory_message_id,
+                error_code="MODEL_CALL_FAILED",
+                stage="model_call",
+                impact="memory_vector_incomplete",
+                model_type="embedding",
+                model_name=model_name,
+            )
+            logger.info(
+                "fast write embedding failure alert finished end_user=%s seq=%s "
+                "operation_id=%s reported=%s",
+                request.end_user_id,
+                request.message_seq,
+                request.memory_message_id,
+                reported,
+            )
+        except Exception as exc:  # noqa: BLE001 - alerting must not fail the write
+            logger.warning(
+                "fast write embedding failure alert failed end_user=%s seq=%s error=%s",
+                request.end_user_id,
+                request.message_seq,
+                type(exc).__name__,
+            )
+
+    def _validate_embedding_model(self, config_id: str, model_id: str) -> str:
         """API parity: reject a missing, cross-tenant or inactive model.
 
-        The open-build reader implements the check; a reader without it (tests,
-        optional extension wiring) skips validation rather than failing the
-        unit for a missing method.
+        Returns the validated model's display name for the Embedding alert so no
+        extra lookup is needed on the failure path. The open-build reader
+        implements the check; a reader without it (tests, optional extension
+        wiring) skips validation rather than failing the unit for a missing
+        method.
         """
 
         validate = getattr(self._config_reader, "validate_embedding_model", None)
         if validate is None:
-            return
-        validate(config_id, model_id)
+            return ""
+        name = validate(config_id, model_id)
+        return name if isinstance(name, str) else ""
 
     def _scene_fallback(
         self,
