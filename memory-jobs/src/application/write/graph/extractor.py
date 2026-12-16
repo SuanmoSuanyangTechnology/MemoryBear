@@ -32,6 +32,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from pydantic import ValidationError
+
 from src.application.ports.shared.chat_model import ChatModel
 from src.application.ports.write.graph import (
     ExtractedUnit,
@@ -42,6 +44,7 @@ from src.application.write.graph.extraction_schemas import (
     StatementExtractionResponse,
     TripletExtractionResponse,
 )
+from src.domain.write_alerts import ExtractionAlert
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +80,18 @@ class ExtractionFailed(RuntimeError):
 
     Distinct from a degraded branch: nothing is committed, so the worker's
     failure handling applies instead of a partial write.
+
+    ``alert`` is the notification-center classification — which allow-listed
+    code/stage/impact/model_type describes this failure. It defaults to the
+    model call failing, which is what a bare ``except`` around a provider call
+    means; the parse branches override it.
     """
+
+    def __init__(self, *args: object, alert: ExtractionAlert | None = None) -> None:
+        super().__init__(*args)
+        self.alert = alert or ExtractionAlert.model_call_failed(
+            detail=type(self).__name__
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,12 +281,28 @@ class LlmGraphExtractor:
                 ],
                 StatementExtractionResponse,
             )
+        except ValidationError as exc:
+            # The model answered; the answer did not fit the schema.
+            raise ExtractionFailed(
+                f"statement extraction returned an unusable result: {exc}",
+                alert=ExtractionAlert.structured_result_parse_failed(
+                    detail=type(exc).__name__
+                ),
+            ) from exc
         except Exception as exc:  # noqa: BLE001 - the port's failures are opaque
-            raise ExtractionFailed(f"statement extraction failed: {exc}") from exc
+            raise ExtractionFailed(
+                f"statement extraction failed: {exc}",
+                alert=ExtractionAlert.model_call_failed(detail=type(exc).__name__),
+            ) from exc
 
         statements = getattr(parsed, "statements", None)
         if statements is None:
-            raise ExtractionFailed("statement extraction returned no statements field")
+            raise ExtractionFailed(
+                "statement extraction returned no statements field",
+                alert=ExtractionAlert.structured_result_parse_failed(
+                    detail="missing statements field"
+                ),
+            )
         return list(statements)
 
     # ── classification ──────────────────────────────────────────
@@ -293,22 +323,43 @@ class LlmGraphExtractor:
                 ],
                 StatementClassificationResponse,
             )
+        except ValidationError as exc:
+            raise ExtractionFailed(
+                f"statement classification returned an unusable result: {exc}",
+                alert=ExtractionAlert.structured_result_parse_failed(
+                    detail=type(exc).__name__
+                ),
+            ) from exc
         except Exception as exc:  # noqa: BLE001
-            raise ExtractionFailed(f"statement classification failed: {exc}") from exc
+            raise ExtractionFailed(
+                f"statement classification failed: {exc}",
+                alert=ExtractionAlert.model_call_failed(detail=type(exc).__name__),
+            ) from exc
 
         statement_type = (getattr(parsed, "statement_type", "") or "").strip().upper()
         temporal_type = (getattr(parsed, "temporal_type", "") or "").strip().upper()
         has_reference = getattr(parsed, "has_unsolved_reference", None)
         if statement_type not in _STATEMENT_TYPE_VALUES:
             raise ExtractionFailed(
-                f"classifier returned an unknown statement_type: {statement_type!r}"
+                f"classifier returned an unknown statement_type: {statement_type!r}",
+                alert=ExtractionAlert.structured_result_parse_failed(
+                    detail="unknown statement_type"
+                ),
             )
         if temporal_type not in _TEMPORAL_TYPE_VALUES:
             raise ExtractionFailed(
-                f"classifier returned an unknown temporal_type: {temporal_type!r}"
+                f"classifier returned an unknown temporal_type: {temporal_type!r}",
+                alert=ExtractionAlert.structured_result_parse_failed(
+                    detail="unknown temporal_type"
+                ),
             )
         if not isinstance(has_reference, bool):
-            raise ExtractionFailed("classifier returned a non-boolean has_unsolved_reference")
+            raise ExtractionFailed(
+                "classifier returned a non-boolean has_unsolved_reference",
+                alert=ExtractionAlert.structured_result_parse_failed(
+                    detail="non-boolean has_unsolved_reference"
+                ),
+            )
 
         return StatementClassificationResponse(
             statement_type=statement_type,
@@ -356,8 +407,18 @@ class LlmGraphExtractor:
                 ],
                 TripletExtractionResponse,
             )
+        except ValidationError as exc:
+            raise ExtractionFailed(
+                f"triplet extraction returned an unusable result: {exc}",
+                alert=ExtractionAlert.structured_result_parse_failed(
+                    detail=type(exc).__name__
+                ),
+            ) from exc
         except Exception as exc:  # noqa: BLE001
-            raise ExtractionFailed(f"triplet extraction failed: {exc}") from exc
+            raise ExtractionFailed(
+                f"triplet extraction failed: {exc}",
+                alert=ExtractionAlert.model_call_failed(detail=type(exc).__name__),
+            ) from exc
 
         if parsed is None:
             return TripletExtractionResponse()

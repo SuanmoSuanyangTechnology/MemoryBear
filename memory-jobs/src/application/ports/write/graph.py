@@ -15,6 +15,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from src.domain.write_alerts import ExtractionAlert
+
 
 class WriteGraphRejected(ValueError):
     """The payload cannot describe a write (bad role, empty content, missing id).
@@ -103,6 +105,9 @@ class WriteGraphResult:
     relationship_count: int = 0
     #: Set when the write committed but a non-fatal branch degraded (embedding).
     degraded_error: str | None = None
+    #: The same degradation in the notification center's vocabulary, so the
+    #: composition root can report it without parsing ``degraded_error``.
+    degraded_alert: ExtractionAlert | None = None
     detail: Mapping[str, Any] = field(default_factory=dict)
 
 

@@ -38,6 +38,7 @@ from src.application.jobs.health_ping import HealthReport
 from src.application.jobs.interest_prewarm import PrewarmJobResult
 from src.application.ports.admission.admission import DispatchReport, RecoverReport
 from src.application.ports.outbox.outbox import CleanupReport, ProjectionReport
+from src.application.ports.write.graph import WriteGraphResult
 from src.application.profile_cache.generate import ProfileCacheResult
 from src.application.rag_profile.dto import RAGProfileResult
 from src.application.scene_community.dto import SceneCommunityResult, SceneCommunityScanReport
@@ -254,6 +255,24 @@ def _background_work(result: BackgroundWorkResult) -> dict[str, Any]:
     return {"status": result.status, **result.details}
 
 
+def _write_graph(result: WriteGraphResult) -> dict[str, Any]:
+    """The graph write's counters, plus the degradation a caller may surface.
+
+    Mirrors the API's task result shape (``status`` / ``extraction``) with the
+    same field names the profile side already reads from a fast write.
+    """
+
+    return {
+        "status": result.status,
+        "dialogue_id": result.dialogue_id,
+        "statement_count": result.statement_count,
+        "entity_count": result.entity_count,
+        "relationship_count": result.relationship_count,
+        "degraded_error": result.degraded_error,
+        **dict(result.detail),
+    }
+
+
 _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
     BackgroundDispatchReport: _background_dispatch,
     BackgroundWorkResult: _background_work,
@@ -265,6 +284,7 @@ _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
     ConversationDetailResult: _conversation_detail,
     FastWriteResult: lambda result: result.as_dict(),
     RagWriteResult: lambda result: result.as_dict(),
+    WriteGraphResult: _write_graph,
     HealthReport: _health,
     ScanReport: _scan,
     FanOutReport: _fan_out,

@@ -250,9 +250,62 @@ class MemoryEnterpriseManager:
             ) from None
         return data
 
+    def report_extraction_alert(
+        self,
+        *,
+        tenant_id: UUID | str,
+        workspace_id: str,
+        end_user_id: str,
+        operation_id: str,
+        error_code: str,
+        stage: str,
+        impact: str,
+        model_type: str,
+        model_name: str | None = None,
+    ) -> Mapping[str, Any]:
+        """Persist one extraction-failure alert and dispatch its emit task.
+
+        The tenant travels only as ``X-Tenant-Id``, the credential context; the
+        payload's ``tenant_id`` stays empty because the monolith reports this
+        metric without one and the obligation id the notification worker
+        recomputes is derived from the stored value. Sending a tenant the
+        monolith does not send would make the same failure dedupe as two
+        obligations.
+
+        Raises on a transport failure or a rejected payload; the adapter decides
+        how the worker degrades (it logs and carries on).
+        """
+
+        response = self.client().post(
+            EXTRACTION_ALERT_PATH,
+            headers=self._auth_headers(tenant_id=tenant_id, workspace_id=workspace_id),
+            json={
+                "tenant_id": "",
+                "workspace_id": str(workspace_id),
+                "end_user_id": str(end_user_id),
+                "operation_id": str(operation_id),
+                "error_code": error_code,
+                "stage": stage,
+                "impact": impact,
+                "model_type": model_type,
+                "model_name": str(model_name or ""),
+            },
+        )
+        response.raise_for_status()
+        payload: Any = response.json()
+
+        if not isinstance(payload, dict) or payload.get("code") != 0:
+            raise ValueError("memory-enterprise rejected the extraction alert")
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise ValueError(
+                "memory-enterprise returned an unexpected alert payload: "
+                f"{type(data).__name__}"
+            )
+        return data
+
     def reset_after_fork(self) -> None:
         """A forked child must not reuse the parent's connection pool."""
-
         client, self._client = self._client, None
         if client is not None:
             client.close()

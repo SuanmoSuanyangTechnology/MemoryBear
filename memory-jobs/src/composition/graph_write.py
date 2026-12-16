@@ -25,18 +25,20 @@ from src.application.ports.outbox.outbox_write import (
     OutboxEventDraft,
 )
 from src.application.ports.shared.publishing import Priority
+from src.application.ports.write.alerts import AlertTarget
 from src.application.ports.write.graph import (
     WriteGraphPayload,
     WriteGraphResult,
 )
 from src.application.write.graph.embedding import GraphEmbeddingStep
-from src.application.write.graph.extractor import LlmGraphExtractor
+from src.application.write.graph.extractor import ExtractionFailed, LlmGraphExtractor
 from src.application.write.graph.graph_pipeline import GraphWritePipeline
 from src.application.write.graph.post_commit import GraphPostCommitHooks
 from src.application.write.graph.summary import LlmMemorySummaryGenerator
 from src.application.write.resolve_target import ResolveWriteTargetUseCase
 from src.composition.shared import SharedDependencies
 from src.domain.shared.ids import ModelConfigId, TenantId
+from src.domain.write_alerts import ExtractionAlert
 from src.infrastructure.cache.write_watermarks import RedisWriteWatermarkWriter
 from src.infrastructure.llm.embedding_factory import ModelServiceEmbeddingFactory
 from src.infrastructure.persistence.neo4j.dialogue_emotions import Neo4jDialogueEmotions
@@ -59,6 +61,7 @@ from src.infrastructure.persistence.postgres.identity_merge_resolver import (
 )
 from src.infrastructure.persistence.postgres.outbox_writer import PostgresOutboxWriter
 from src.infrastructure.prompts.graph_extraction import JinjaGraphExtractionPrompts
+from src.infrastructure.write_alert_reporter import build_extraction_alert_reporter
 from src.runtime import JobsRuntime
 
 logger = logging.getLogger(__name__)
@@ -101,6 +104,9 @@ def build_graph_write_dependencies(
     prompts = JinjaGraphExtractionPrompts()
     store = Neo4jGraphStore(lambda: runtime.neo4j.driver())
     embedding_factory = ModelServiceEmbeddingFactory(runtime.model_service)
+    #: The open build logs; an enterprise deployment posts to the notification
+    #: center. Neither raises, so a dead channel cannot fail a committed write.
+    alerts = build_extraction_alert_reporter(runtime.memory_enterprise)
     post_commit = GraphPostCommitHooks(
         mark_done=RedisWriteWatermarkWriter(runtime.redis).mark_done,
         touch_write_time=PostgresEndUserWriteTime(session_factory).touch,
@@ -144,6 +150,11 @@ def build_graph_write_dependencies(
             priority=Priority.BACKGROUND,
         )
 
+    def report_alert(alert: ExtractionAlert, target: AlertTarget) -> None:
+        """Hand one classified failure to the notification channel, if any."""
+
+        alerts.report(alert, target)
+
     def execute(unit: WriteGraphPayload) -> WriteGraphResult:
         config = config_reader.read(unit.config_id)
         tenant = TenantId(uuid.UUID(config.tenant_id))
@@ -153,6 +164,26 @@ def build_graph_write_dependencies(
         embedder = embedding_factory.embedding_model(
             ModelConfigId(uuid.UUID(config.embedding_model_id)), tenant
         )
+
+        def alert_target() -> AlertTarget:
+            """Identify the write an alert belongs to.
+
+            ``operation_id`` is the message id the producer sends, which is what
+            the API uses: it is the only value stable across a replay, so the
+            obligation dedupes instead of stacking. The model name is left empty
+            because the config reader resolves model *ids* only; the enterprise
+            side treats it as optional display data.
+            """
+
+            return AlertTarget(
+                tenant_id=str(tenant),
+                workspace_id=unit.workspace_id,
+                end_user_id=unit.end_user_id,
+                operation_id=str(
+                    unit.target_message.get("memory_message_id") or ""
+                ),
+            )
+
         pipeline = GraphWritePipeline(
             extractor=LlmGraphExtractor(
                 model=model,
@@ -181,7 +212,18 @@ def build_graph_write_dependencies(
                 embed=lambda text: embedder.embed_documents([text])[0],
             ),
         )
-        return pipeline.execute(unit)
+
+        try:
+            result = pipeline.execute(unit)
+        except ExtractionFailed as exc:
+            # API parity: only a classified extraction failure becomes a user
+            # alert; anything else (config, storage, a bug) is not reported —
+            # it would either be unrenderable or blame the model for it.
+            report_alert(exc.alert, alert_target())
+            raise
+        if result.degraded_alert is not None:
+            report_alert(result.degraded_alert, alert_target())
+        return result
 
     return GraphWriteDependencies(
         execute=execute,

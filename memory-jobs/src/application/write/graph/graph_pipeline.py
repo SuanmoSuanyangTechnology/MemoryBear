@@ -48,6 +48,7 @@ from src.domain.write.graph.models import (
     StatementEntityEdge,
     StatementNode,
 )
+from src.domain.write_alerts import ExtractionAlert
 from src.domain.write_emotion import (
     apply_inherited_emotions,
     select_normal_side_backfills,
@@ -172,9 +173,14 @@ class GraphWritePipeline:
 
         # Vectors first: the commit must carry them, and a provider failure
         # degrades the unit instead of failing it.
-        embedding_error = (
-            self.embeddings.apply(command) if self.embeddings is not None else None
-        )
+        embedding_error: str | None = None
+        degraded_alert: ExtractionAlert | None = None
+        if self.embeddings is not None:
+            embedding_error = self.embeddings.apply(command)
+            if embedding_error is not None:
+                degraded_alert = ExtractionAlert.embedding_generation_failed(
+                    detail=embedding_error.partition(": ")[2] or embedding_error
+                )
 
         self._inherit_fast_write_emotion(payload, command)
 
@@ -215,6 +221,7 @@ class GraphWritePipeline:
             entity_count=len(command.entity_nodes),
             relationship_count=getattr(result, "relationship_count", 0),
             degraded_error=extracted.degraded_error or embedding_error,
+            degraded_alert=degraded_alert,
         )
 
     def _inherit_fast_write_emotion(
