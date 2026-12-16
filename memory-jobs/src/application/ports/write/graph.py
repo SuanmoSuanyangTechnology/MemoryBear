@@ -1,0 +1,122 @@
+"""Ports of the graph-write unit (``memory_jobs.write.graph``).
+
+The unit is one message's extraction → Neo4j commit → projection events. Its
+payload is the API's ``push_write_task`` shape, kept field-for-field so a
+producer can switch the task name without reshaping anything:
+
+``end_user_id`` / ``target_message`` / ``context_before`` / ``context_after`` /
+``config_id`` / ``workspace_id`` / ``conversation_id`` / ``message_seq`` /
+``language`` / ``dispatch_at`` / ``skip_cursor_advance`` / ``source``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+
+class WriteGraphRejected(ValueError):
+    """The payload cannot describe a write (bad role, empty content, missing id).
+
+    Deterministic: retrying the same unit would fail the same way, so the worker
+    must not spend retries on it — mirroring the API's validation branch, which
+    answers ``INVALID_PARAMETER`` instead of ``INTERNAL_ERROR``.
+    """
+
+
+def _message(value: Any, *, where: str) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise WriteGraphRejected(f"{where} must be a mapping")
+    role = value.get("role")
+    if not isinstance(role, str) or not role.strip():
+        raise WriteGraphRejected(f"{where}.role is required")
+    return {key: item for key, item in value.items()}
+
+
+@dataclass(frozen=True, slots=True)
+class WriteGraphPayload:
+    """One admitted graph-write unit, validated at the boundary."""
+
+    end_user_id: str
+    target_message: Mapping[str, Any]
+    config_id: str
+    workspace_id: str = ""
+    context_before: tuple[Mapping[str, Any], ...] = ()
+    context_after: tuple[Mapping[str, Any], ...] = ()
+    conversation_id: str = ""
+    message_seq: int = 0
+    language: str = "zh"
+    dispatch_at: str = ""
+    skip_cursor_advance: bool = False
+    source: str = ""
+
+    @classmethod
+    def from_mapping(cls, payload: Mapping[str, Any]) -> WriteGraphPayload:
+        end_user_id = payload.get("end_user_id")
+        if not isinstance(end_user_id, str) or not end_user_id.strip():
+            raise WriteGraphRejected("end_user_id is required")
+
+        target = _message(payload.get("target_message"), where="target_message")
+        if not str(target.get("content") or "").strip():
+            # An empty target would extract nothing and still write a Dialogue.
+            raise WriteGraphRejected("target_message.content is empty")
+
+        before = payload.get("context_before") or ()
+        after = payload.get("context_after") or ()
+        if isinstance(before, (str, bytes)) or isinstance(after, (str, bytes)):
+            raise WriteGraphRejected("context windows must be sequences")
+
+        try:
+            message_seq = int(payload.get("message_seq") or 0)
+        except (TypeError, ValueError) as exc:
+            raise WriteGraphRejected("message_seq must be an integer") from exc
+
+        return cls(
+            end_user_id=end_user_id,
+            target_message=target,
+            config_id=str(payload.get("config_id") or ""),
+            workspace_id=str(payload.get("workspace_id") or ""),
+            context_before=tuple(
+                _message(item, where="context_before[]") for item in before
+            ),
+            context_after=tuple(
+                _message(item, where="context_after[]") for item in after
+            ),
+            conversation_id=str(payload.get("conversation_id") or ""),
+            message_seq=message_seq,
+            language=str(payload.get("language") or "zh"),
+            dispatch_at=str(payload.get("dispatch_at") or ""),
+            skip_cursor_advance=bool(payload.get("skip_cursor_advance")),
+            source=str(payload.get("source") or ""),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class WriteGraphResult:
+    """What one graph-write unit produced, shaped for the task result."""
+
+    status: str
+    dialogue_id: str | None = None
+    statement_count: int = 0
+    entity_count: int = 0
+    relationship_count: int = 0
+    #: Set when the write committed but a non-fatal branch degraded (embedding).
+    degraded_error: str | None = None
+    detail: Mapping[str, Any] = field(default_factory=dict)
+
+
+class ExecuteGraphWrite(Protocol):
+    """Run one validated graph-write unit."""
+
+    def execute(
+        self, payload: WriteGraphPayload, *, attempt_token: str
+    ) -> WriteGraphResult: ...
+
+
+__all__ = [
+    "ExecuteGraphWrite",
+    "WriteGraphPayload",
+    "WriteGraphRejected",
+    "WriteGraphResult",
+]
