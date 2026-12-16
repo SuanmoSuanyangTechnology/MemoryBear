@@ -181,7 +181,8 @@ class GraphWritePipeline:
         result = self.store.write_graph(command)
         for key, ids in (getattr(result, "node_ids", {}) or {}).items():
             label = _LABEL_FOR_KEY.get(key, key)
-            for node_id in ids:
+            # API parity: one event per distinct node, never two for one identity.
+            for node_id in dict.fromkeys(ids):
                 self.publish(label, node_id, "upsert")
 
         self._backfill_after_store(payload, command, result)
