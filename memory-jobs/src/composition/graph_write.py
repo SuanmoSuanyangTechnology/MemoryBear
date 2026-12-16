@@ -31,10 +31,15 @@ from src.application.ports.write.graph import (
 )
 from src.application.write.graph.extractor import LlmGraphExtractor
 from src.application.write.graph.graph_pipeline import GraphWritePipeline
+from src.application.write.graph.post_commit import GraphPostCommitHooks
 from src.application.write.resolve_target import ResolveWriteTargetUseCase
 from src.composition.shared import SharedDependencies
 from src.domain.shared.ids import ModelConfigId, TenantId
+from src.infrastructure.cache.write_watermarks import RedisWriteWatermarkWriter
 from src.infrastructure.persistence.neo4j.graph_store import Neo4jGraphStore
+from src.infrastructure.persistence.postgres.end_user_write_time import (
+    PostgresEndUserWriteTime,
+)
 from src.infrastructure.persistence.postgres.graph_extraction_config import (
     PostgresGraphExtractionConfigReader,
 )
@@ -84,6 +89,10 @@ def build_graph_write_dependencies(
     config_reader = PostgresGraphExtractionConfigReader(session_factory)
     prompts = JinjaGraphExtractionPrompts()
     store = Neo4jGraphStore(lambda: runtime.neo4j.driver())
+    post_commit = GraphPostCommitHooks(
+        mark_done=RedisWriteWatermarkWriter(runtime.redis).mark_done,
+        touch_write_time=PostgresEndUserWriteTime(session_factory).touch,
+    )
 
     def publish_node_event(label: str, node_id: str, operation: str) -> None:
         """Queue one projection event per node the commit actually changed.
@@ -133,6 +142,7 @@ def build_graph_write_dependencies(
             store=store,
             publish=publish_node_event,
             dispatch_cluster=dispatch_cluster,
+            on_committed=post_commit,
         )
         return pipeline.execute(unit)
 
