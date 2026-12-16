@@ -130,8 +130,11 @@ class PostgresMemoryConfigReader:
             return None
         return str(value) if value is not None else None
 
-    def validate_embedding_model(self, config_id: str, model_id: str) -> None:
-        """API parity: the model must exist for this tenant and be active."""
+    def validate_embedding_model(self, config_id: str, model_id: str) -> str:
+        """API parity: the model must exist for this tenant and be active.
+
+        Returns the model's display name for the Embedding alert caller.
+        """
 
         try:
             config_uuid = uuid.UUID(str(config_id))
@@ -151,7 +154,7 @@ class PostgresMemoryConfigReader:
                         f"workspace tenant not found for config {config_uuid}"
                     )
                 row = session.execute(
-                    sa.select(ModelConfig.id, ModelConfig.is_active)
+                    sa.select(ModelConfig.id, ModelConfig.name, ModelConfig.is_active)
                     .where(
                         ModelConfig.id == model_uuid,
                         sa.or_(
@@ -179,6 +182,7 @@ class PostgresMemoryConfigReader:
             )
         if not row.is_active:
             raise MemoryConfigRejected(f"embedding model {model_uuid} is inactive")
+        return str(row.name or "")
 
     def embedding_target(self, config_id: str) -> tuple[str, str] | None:
         """Resolve the tenant and embedding model from one session.

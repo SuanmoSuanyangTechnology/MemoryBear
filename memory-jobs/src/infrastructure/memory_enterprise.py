@@ -36,6 +36,8 @@ logger = logging.getLogger(__name__)
 SCENE_NAMES_PATH = "/internal/v1/ontology/scene-names"
 #: Per-tenant memory limits (plan quota + purchased resource packs).
 MEMORY_LIMITS_PATH = "/internal/v1/quota/tenants/{tenant_id}/memory-limits"
+#: Extraction-failure alert receiver (memory-jobs fast writes).
+EXTRACTION_ALERTS_PATH = "/internal/v1/notifications/extraction-alerts"
 
 def _secret_value(value: object) -> str:
     """Read a plain string or a ``SecretStr`` without importing pydantic here."""
@@ -148,6 +150,70 @@ class MemoryEnterpriseManager:
             for key, value in names.items()
             if isinstance(key, str) and isinstance(value, str)
         }
+
+    def report_extraction_alert(
+        self,
+        *,
+        tenant_id: UUID | str,
+        workspace_id: UUID | str,
+        end_user_id: UUID | str,
+        operation_id: str,
+        error_code: str,
+        stage: str,
+        impact: str,
+        model_type: str,
+        model_name: str | None = None,
+    ) -> Mapping[str, Any]:
+        """Report one extraction failure to memory-enterprise.
+
+        Raises on a transport failure or an unusable payload; the adapter
+        decides how a fast write should degrade.
+        """
+
+        response = self.client().post(
+            EXTRACTION_ALERTS_PATH,
+            json={
+                "workspace_id": str(workspace_id),
+                "end_user_id": str(end_user_id),
+                "operation_id": operation_id,
+                "error_code": error_code,
+                "stage": stage,
+                "impact": impact,
+                "model_type": model_type,
+                "model_name": model_name or "",
+            },
+            headers=self._auth_headers(
+                tenant_id=tenant_id, workspace_id=workspace_id
+            ),
+            timeout=self.settings.memory_enterprise_alert_timeout_seconds,
+        )
+        response.raise_for_status()
+        payload: Any = response.json()
+
+        if not isinstance(payload, dict):
+            raise ValueError(
+                "memory-enterprise returned an unexpected payload: "
+                f"{type(payload).__name__}"
+            ) from None
+        code = payload.get("code")
+        if isinstance(code, bool) or not isinstance(code, int) or code != 0:
+            raise ValueError(
+                "memory-enterprise extraction alert error: "
+                f"code={code} msg={payload.get('msg')}"
+            )
+        data = payload.get("data")
+        if (
+            not isinstance(data, dict)
+            or not isinstance(data.get("obligation_id"), str)
+            or not data["obligation_id"].strip()
+            or not isinstance(data.get("created"), bool)
+            or not isinstance(data.get("dispatched"), bool)
+        ):
+            raise ValueError(
+                "memory-enterprise returned an unexpected extraction alert payload: "
+                f"data={type(data).__name__}"
+            )
+        return data
 
     def memory_limits(self, tenant_id: UUID) -> Mapping[str, Any]:
         """The tenant's memory limits, split by source (plan vs resource packs).
