@@ -287,6 +287,19 @@
             "level": 1,
             "sort": 0,
             "subs": null
+          },
+          {
+            "id": 223,
+            "parent": 21,
+            "code": "confidenceEngine",
+            "label": "记忆置信度动态校准引擎",
+            "i18nKey": "menu.confidenceEngine",
+            "path": "/memory-engine/confidence-engine/:id",
+            "enable": true,
+            "display": false,
+            "level": 1,
+            "sort": 0,
+            "subs": null
           }
         ]
       },
