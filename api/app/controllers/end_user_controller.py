@@ -10,6 +10,7 @@ user_memory_controllers），使对内 /api/end_user/* 与对外 /v1/end_user/* 
 import uuid
 
 from fastapi import APIRouter, Depends
+from memory_contracts.metadata import merge_metadata_entries
 
 from app.core.error_codes import BizCode
 from app.core.logging_config import get_api_logger
@@ -93,7 +94,7 @@ async def get_end_user_info(
         # 顶层：other_name 恒返回，aliases 有值才返回；
         # meta_data：新结构 13 键展示投影（每键最多 10 条）与领域信息。
         # 用户信息展示只读新列；NULL / {} 均不回退历史旧列。
-        raw_meta = info_record.meta_data_new if isinstance(info_record.meta_data_new, dict) else {}
+        raw_meta = merge_metadata_entries(info_record.meta_data_new)
 
         selected_top = {"other_name": info_record.other_name}
         if info_record.aliases:
