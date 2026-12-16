@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import httpx
+from observability_core.trace import get_trace_id, get_traceparent
 from redbear_model.errors import (
     RemoteInvokeCancelledError,
     RemoteInvokeError,
@@ -35,7 +36,6 @@ from redbear_model.runtime.remote import (
 
 from ...config import current_settings
 from ...i18n import get_current_locale
-from ...trace import get_trace_id, get_traceparent
 from ...usage_context import get_usage_resource
 
 from .client import http_limits

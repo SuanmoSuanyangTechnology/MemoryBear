@@ -37,7 +37,8 @@ from ..i18n import get_current_locale
 from ..integrations.model.errors import ModelInvokeCancelledError
 from ..model_clients import RedBearChatModel
 from ..schemas.model_schema import ModelInfo
-from ..trace import get_trace_id
+from ..utils.model_parameter_defaults import DEFAULT_MAX_TOKENS
+from observability_core.trace import get_trace_id
 from .chat_errors import error_frame, error_payload
 from .model_service import ModelConfigService
 from .multi_agent_variable_contract import (
@@ -217,7 +218,7 @@ def create_agent_node(agent_name: str, system_prompt: str, tools: List,
             carrying the user_id / memory / storage_type / user_rag_memory_id call context.
     """
     llm = RedBearChatModel.for_invoke(
-        model_view, params={"temperature": 0.7, "max_tokens": 2000}
+        model_view, params={"temperature": 0.7, "max_tokens": DEFAULT_MAX_TOKENS}
     )
 
     # Bind tools
@@ -363,7 +364,7 @@ def create_streaming_agent_node(agent_name: str, system_prompt: str, tools: List
     """
     llm = RedBearChatModel.for_invoke(
         model_view,
-        params={"temperature": 0.7, "max_tokens": 2000},
+        params={"temperature": 0.7, "max_tokens": DEFAULT_MAX_TOKENS},
         streaming=True,
     )
     

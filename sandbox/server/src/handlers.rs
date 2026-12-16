@@ -6,6 +6,7 @@ use crate::middleware::ApiKey;
 use crate::models::{ApiResponse, RunCodeData, RunCodeRequest, RunnerOptions};
 use crate::queue::QueueController;
 use crate::services;
+use crate::services::RunError;
 #[cfg(feature = "dependencies-api")]
 use crate::models::{Dependency, UpdateDependencyRequest};
 #[cfg(feature = "dependencies-api")]
@@ -105,7 +106,7 @@ async fn run_python(
                 stderr: result.stderr,
             })
         }
-        Err(e) => ApiResponse::error(500, e),
+        Err(error) => run_error_response(error),
     }
 }
 
@@ -128,6 +129,37 @@ async fn run_nodejs(
                 stderr: result.stderr,
             })
         }
-        Err(e) => ApiResponse::error(500, e),
+        Err(error) => run_error_response(error),
+    }
+}
+
+/// Map a typed runner failure onto the sandbox response code contract.
+/// 504 is reserved for worker timeouts so callers can distinguish them
+/// from generic 500 failures.
+fn run_error_response(error: RunError) -> ApiResponse {
+    match error {
+        RunError::Timeout => ApiResponse::error(504, "Execution timeout"),
+        RunError::Internal(message) => ApiResponse::error(500, message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_maps_to_504() {
+        let response = run_error_response(RunError::Timeout);
+        assert_eq!(response.code, 504);
+        assert_eq!(response.message, "Execution timeout");
+        assert!(response.data.is_none());
+    }
+
+    #[test]
+    fn internal_maps_to_500() {
+        let response = run_error_response(RunError::internal("spawn python: boom"));
+        assert_eq!(response.code, 500);
+        assert_eq!(response.message, "spawn python: boom");
+        assert!(response.data.is_none());
     }
 }

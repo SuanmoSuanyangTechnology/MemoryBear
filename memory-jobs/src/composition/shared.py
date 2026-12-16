@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from src.application.ports.publishing import UnitPublisher
+from src.application.ports.shared.publishing import UnitPublisher
 from src.application.ports.task_cache import TaskCache
 from src.config import JobsSettings
 from src.infrastructure.cache.redis_task_cache import RedisTaskCache

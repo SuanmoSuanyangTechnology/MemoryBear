@@ -3,11 +3,11 @@
 import logging
 from collections import Counter
 
-from src.application.ports.chat_model import ChatModel
-from src.application.ports.llm import ChatModelFactory
-from src.application.ports.prompts import PromptCatalog
+from src.application.ports.shared.chat_model import ChatModel
+from src.application.ports.shared.chat_model_factory import ChatModelFactory
+from src.application.ports.shared.prompts import PromptCatalog
+from src.application.ports.shared.uow import UnitOfWork
 from src.application.ports.task_cache import TaskCache
-from src.application.ports.uow import UnitOfWork
 from src.application.rag_profile.dto import GenerateRAGProfileCommand, RAGProfileResult
 from src.application.rag_profile.ports import RAGProfileSource
 from src.application.rag_profile.schemas import (

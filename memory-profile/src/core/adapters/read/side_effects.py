@@ -224,7 +224,7 @@ def _source_value(source: MemorySource | str) -> str:
     return str(source)
 
 
-class PostgresReadSideEffects:
+class PostgresReadSideEffects(ReadSideEffectsPort):
     """Best-effort short-term memo and display-card writer."""
 
     def __init__(self, mutations: MemoryReadMutationRepository) -> None:

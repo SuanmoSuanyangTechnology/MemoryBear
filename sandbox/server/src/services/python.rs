@@ -5,7 +5,7 @@ use base64::Engine;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{ExecutionResult, LIB_PATH};
+use super::{ExecutionResult, RunError, LIB_PATH};
 use crate::config::Config;
 use crate::crypto;
 use crate::models::RunnerOptions;
@@ -71,10 +71,10 @@ pub async fn run(
     code_b64: &str,
     preload: &str,
     options: &RunnerOptions,
-) -> Result<ExecutionResult, String> {
+) -> Result<ExecutionResult, RunError> {
     let code = base64::engine::general_purpose::STANDARD
         .decode(code_b64)
-        .map_err(|e| format!("base64 decode: {e}"))?;
+        .map_err(|e| RunError::internal(format!("base64 decode: {e}")))?;
 
     let checked_preload = if config.enable_preload { preload } else { "" };
     let timeout_secs = config.worker_timeout;
@@ -113,13 +113,7 @@ pub async fn run(
                     privilege: config.privilege,
                     allowed_paths,
                 };
-                let (out, err, exit_code) = zygote.run(&enc_code, &enc_key, &limits).await;
-
-                return Ok(ExecutionResult {
-                    stdout: out,
-                    stderr: err,
-                    exit_code,
-                });
+                return zygote.run(&enc_code, &enc_key, &limits).await;
             }
             // Zygote died — fall through to the slow path and request a
             // restart. Single-flight inside request_zygote_restart prevents a
@@ -160,20 +154,22 @@ pub async fn run(
         .stderr(Stdio::piped())
         .current_dir(LIB_PATH)
         .kill_on_drop(true);
-    let mut child = cmd.spawn().map_err(|e| format!("spawn python: {e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| RunError::internal(format!("spawn python: {e}")))?;
 
     // Write the script to stdin, then close it so Python starts execution.
     if let Some(mut stdin) = child.stdin.take() {
         stdin
             .write_all(&script_bytes)
             .await
-            .map_err(|e| format!("stdin write: {e}"))?;
+            .map_err(|e| RunError::internal(format!("stdin write: {e}")))?;
     }
 
     let output = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
         .await
-        .map_err(|_| "Execution timeout".to_string())?
-        .map_err(|e| format!("process: {e}"))?;
+        .map_err(|_| RunError::Timeout)?
+        .map_err(|e| RunError::internal(format!("process: {e}")))?;
 
     Ok(ExecutionResult {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

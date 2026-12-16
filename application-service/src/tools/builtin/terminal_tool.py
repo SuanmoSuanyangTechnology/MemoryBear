@@ -196,6 +196,15 @@ class TerminalTool(BuiltinTool):
         }
         if result.stdout_truncated or result.stderr_truncated:
             data["truncated"] = True
+        # 127 is bash's "command not found" convention, but a program may also exit 127
+        # on its own; require bash's own diagnostic on stderr before claiming the
+        # command is missing, otherwise the real error would be overwritten.
+        if result.exit_code == 127 and "command not found" in stderr.lower():
+            data["error"] = (
+                "命令不存在（exit 127）：沙箱镜像里没有这个命令。"
+                "先用 `command -v <命令>` 确认，或改用 python / coreutils 完成同样的事"
+            )
+            data["missing_command"] = True
         if result.workspace_reset:
             data["notice"] = "沙箱已重建，/workspace 中的文件已丢失"
         # 命令失败/超时是"执行成功但结果不是 ok"，交给模型自行读 exit_code 与 stderr 修正。

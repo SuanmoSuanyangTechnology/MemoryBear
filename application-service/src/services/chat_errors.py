@@ -9,9 +9,16 @@ from typing import Any
 from error_core.codes import BizCode, code_name, coerce_code, http_status_for
 from error_core.diagnostics import format_diagnostics, redact
 from error_core.envelope import error_frame as build_error_frame
+from error_core.knowledge import knowledge_message
 from error_core.messages import fallback_message, user_message
 
 from ..errors import BusinessException
+from ..integrations.knowledge.errors import (
+    KnowledgeClientError,
+    KnowledgeProtocolError,
+    KnowledgeServiceError,
+    KnowledgeTimeoutError,
+)
 from ..integrations.model.errors import ModelInvokeFailedError
 
 logger = logging.getLogger(__name__)
@@ -57,6 +64,36 @@ def error_payload(
         )
         attempts = 0
         channel_id = None
+    elif isinstance(exc, KnowledgeClientError):
+        # Knowledge business codes pass through unchanged; only transport /
+        # contract failures map to the transport codes (same split as the
+        # HTTP handler in api/error_handlers.py).
+        attempts = 0
+        channel_id = None
+        if isinstance(exc, KnowledgeServiceError):
+            numeric = coerce_code(exc.code)
+            if numeric in (None, BizCode.OK.value):
+                numeric = BizCode.KB_UPSTREAM_RESPONSE_INVALID.value
+            msg = knowledge_message(
+                numeric, locale or "zh", legacy_message=exc.user_message
+            )
+            detail = format_diagnostics(
+                trace_id=trace_id, detail=exc.diagnostic or str(exc)
+            )
+            retryable = exc.status_code >= 500
+        else:
+            if isinstance(exc, KnowledgeProtocolError):
+                numeric = BizCode.KB_UPSTREAM_RESPONSE_INVALID.value
+            elif isinstance(exc, KnowledgeTimeoutError):
+                numeric = BizCode.KB_REQUEST_TIMEOUT.value
+            else:
+                numeric = BizCode.KB_HTTP_SERVICE_UNAVAILABLE.value
+            msg = knowledge_message(numeric, locale or "zh")
+            detail = format_diagnostics(
+                trace_id=trace_id,
+                detail=f"{type(exc).__name__}: {exc}",
+            )
+            retryable = not isinstance(exc, KnowledgeProtocolError)
     else:
         numeric = fallback_code.value
         msg = user_message(numeric, locale) or str(exc)

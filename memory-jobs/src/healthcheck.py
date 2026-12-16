@@ -3,7 +3,7 @@
 Exit code 0 means every dependency answered; 1 means at least one is down.
 Workers have no HTTP surface, so probes use ``python -m src.healthcheck``.
 
-The four checks run one after another and each client is configured for real
+The checks run one after another and each client is configured for real
 traffic, not for a probe: a black-holed dependency can hold a single check for
 tens of seconds (Neo4j alone allows 30s connect + 30s acquisition). The CLI
 therefore enforces a wall-clock deadline and exits on its own, so the container

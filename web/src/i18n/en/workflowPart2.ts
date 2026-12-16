@@ -64,6 +64,7 @@ export const workflowPart2 = {
       status: 'Status',
       elapsedTime: 'Elapsed Time',
       totalTokens: 'Total Tokens',
+      timelineToolCallsTitle: 'Executed {{count}} tool calls',
       checkList: 'Check List',
       checkListDesc: 'Ensure all issues are resolved before publishing',
       checkListEmpty: 'No issues found',

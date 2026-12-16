@@ -16,6 +16,7 @@ from error_core.codes import (
     HTTP_MAPPING,
     BizCode,
     as_biz_code,
+    coerce_code,
     http_status_for,
 )
 from fastapi import HTTPException
@@ -286,5 +287,6 @@ __all__ = [
     "ValidationException",
     "WorkflowAgentUnpublishedError",
     "as_biz_code",
+    "coerce_code",
     "http_status_for",
 ]

@@ -21,6 +21,7 @@ cutoff ahead of the gateway watchdog).
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -35,11 +36,12 @@ from sqlalchemy.orm import Session
 
 from ...db import get_async_db_context, get_db_context
 from ...errors import BizCode, BusinessException, ResourceNotFoundException
+from ...integrations.file_service import get_sync_file_service_client
+from ...memory.retrieval_trace.tool_steps import hydrate_message_meta
 from ...models import (
     App,
     AppRelease,
     AppType,
-    FileMetadata,
     HitLogSource,
     Message,
     MessageFeedback,
@@ -49,6 +51,7 @@ from ...models import (
 from ...quota.alerts import report_quota_change_sync
 from ...quota.usage import check_quota
 from ...repositories.end_user_repository import EndUserRepository
+from ...repositories.tool_repository import ToolRepository
 from ...repositories.workflow_repository import WorkflowConfigRepository
 from ...schemas import app_schema, conversation_schema, release_share_schema
 from ...services import workspace_service
@@ -101,6 +104,16 @@ SHARE_FORWARD_EVENTS = frozenset({
     "memory_stage",
     "tool_end",
     "tool_error",
+    # Cluster supervisor → sub-agent dispatch: carries the `seq` that places the
+    # agent card between two paragraphs of the shared reply. Additive; viewers
+    # that do not know these events simply ignore them.
+    "agent_dispatch",
+    "agent_complete",
+    # Sub-agent traces: the cluster stream forwards only agent_dispatch /
+    # agent_complete, so a sub-agent's tool calls reach the viewer exclusively
+    # inside `agent_log.data.iterations[].tool_calls[]`.
+    "agent_log",
+    "agent_log_final",
     "end",
     "error",
     "regenerate_end",
@@ -960,16 +973,20 @@ def get_conversation(
 
     file_status_map = {}
     if file_ids:
-        file_metas = (
-            db.query(FileMetadata)
-            .filter(FileMetadata.id.in_(set(file_ids)))
-            .all()
+        tenant_id = ToolRepository.get_tenant_id_by_workspace_id(
+            db, str(conversation.workspace_id)
         )
-        file_status_map = {fm.id: fm.status for fm in file_metas}
+        if tenant_id is not None:
+            records = get_sync_file_service_client().get_metadata_batch(
+                tenant_id=tenant_id,
+                file_ids=list(set(file_ids)),
+                completed_only=False,
+            )
+            file_status_map = {record.file_id: record.status for record in records}
 
     # Second pass: map the file statuses back onto the messages.
     for (idx, ver_idx), file_id in message_file_id_map.items():
-        status = file_status_map.get(file_id, "unknown")
+        status = file_status_map.get(str(file_id), "unknown")
         if ver_idx is not None:
             messages[idx][ver_idx].meta_data["audio_status"] = status
         else:
@@ -1016,7 +1033,7 @@ def get_conversation(
         feedback_map = {row[0]: (row[1], row[2]) for row in feedback_rows}
 
     # Local attachments persist only the upload_file_id (url empty): collect
-    # them, batch-query, and resolve to accessible URLs.
+    # them and resolve to accessible URLs via one file-service batch call.
     local_file_ids: set[uuid.UUID] = set()
     for m in messages:
         msg_list = m if isinstance(m, list) else [m]
@@ -1030,29 +1047,43 @@ def get_conversation(
                             continue
     local_file_url_map: dict[str, str] = {}
     if local_file_ids:
-        completed_files = db.query(FileMetadata).filter(
-            FileMetadata.id.in_(local_file_ids),
-            FileMetadata.workspace_id == conversation.workspace_id,
-            FileMetadata.status == "completed",
-        ).all()
-        local_file_url_map = {
-            str(f.id): build_permanent_file_url(f.id) for f in completed_files
-        }
+        tenant_id = ToolRepository.get_tenant_id_by_workspace_id(
+            db, str(conversation.workspace_id)
+        )
+        if tenant_id is not None:
+            records = get_sync_file_service_client().get_metadata_batch(
+                tenant_id=tenant_id,
+                workspace_id=conversation.workspace_id,
+                file_ids=list(local_file_ids),
+                completed_only=True,
+            )
+            local_file_url_map = {
+                record.file_id: build_permanent_file_url(record.file_id)
+                for record in records
+            }
 
     def _resolve_meta(msg) -> dict | None:
-        """Resolve local attachments in meta_data.files to accessible URLs
-        without mutating the ORM row."""
+        """Resolve local attachments in meta_data.files to accessible URLs and
+        hand each text step its own text, without mutating the ORM row.
+
+        The share view renders the same timeline as the console, so it slices
+        here too: storage keeps only ``length``, and a response that already
+        holds the body carries the sliced text per step.
+        """
 
         meta = msg.meta_data
-        if not isinstance(meta, dict) or not meta.get("files"):
+        if not isinstance(meta, dict):
             return meta
-        resolved_files = []
-        for f in meta["files"]:
-            if not isinstance(f, dict):
-                continue
-            file_url = f.get("url") or local_file_url_map.get(str(f.get("upload_file_id")))
-            resolved_files.append({**f, "url": file_url} if file_url else f)
-        return {**meta, "files": resolved_files}
+        resolved = dict(meta)
+        if meta.get("files"):
+            resolved_files = []
+            for f in meta["files"]:
+                if not isinstance(f, dict):
+                    continue
+                file_url = f.get("url") or local_file_url_map.get(str(f.get("upload_file_id")))
+                resolved_files.append({**f, "url": file_url} if file_url else f)
+            resolved["files"] = resolved_files
+        return hydrate_message_meta(resolved, msg.content)
 
     message_responses = []
     for m in messages:
@@ -1099,6 +1130,38 @@ def get_conversation(
         .model_dump(mode="json")
     )
     conv_dict["messages"] = message_responses
+
+    # Cluster sub-agent traces. A cluster's sub-agent tool calls reach the
+    # viewer only inside ``agent_log.data.iterations[].tool_calls[]`` — the
+    # cluster stream forwards just agent_dispatch / agent_complete. The shared
+    # view renders the same sub-agent cards as the console, so it needs the
+    # same per-message node map the log detail returns, built by the same
+    # service call (page-scoped, master + sub executions folded together).
+    # Workflow shares keep their existing payload: their node details come from
+    # workflow_executions, a separate contract.
+    app = db.get(App, conversation.app_id) if conversation.app_id else None
+    app_type = app.type if app is not None else AppType.AGENT
+    if app_type not in (AppType.WORKFLOW, AppType.PURE_WORKFLOW):
+        try:
+            page_messages = [
+                msg
+                for group in messages
+                for msg in (group if isinstance(group, list) else [group])
+            ]
+            node_map = AppLogService(db)._get_agent_node_executions(
+                conversation_id, page_messages
+            )
+            conv_dict["node_executions_map"] = {
+                key: [node.model_dump(mode="json") for node in nodes]
+                for key, nodes in node_map.items()
+            }
+        except Exception as e:
+            # Node details are additive: a failure must not break the
+            # conversation the viewer opened the share link for.
+            logger.warning(f"分享端会话详情构建子 Agent 节点明细失败（已降级为空）: {e}")
+            conv_dict["node_executions_map"] = {}
+    else:
+        conv_dict["node_executions_map"] = {}
 
     # Page time window: human-intervention rows outside it belong to other
     # pages and are not rendered here, so the scan stays bounded instead of
@@ -1657,8 +1720,11 @@ async def switch_message_version(
     # table, agent/cluster apps take agent_executions). Failures degrade to an
     # empty map and never block the version switch itself.
     try:
-        branch = WorkflowService(db)._build_branch_view(
-            result["message_id"], user_id=str(share_data.user_id)
+        branch = await asyncio.to_thread(
+            WorkflowService(db)._build_branch_view,
+            result["message_id"],
+            user_id=str(share_data.user_id),
+            workspace_id=workspace_id,
         )
         result["node_executions_map"] = branch.get("node_executions_map", {})
         # Full conversation chain of the target version's branch: the front end

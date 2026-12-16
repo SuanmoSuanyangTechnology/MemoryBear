@@ -17,7 +17,9 @@ from uuid import UUID
 import httpx
 import json_repair
 from langchain_core.messages import AIMessage
+from memorybear_grpc.client import SyncChannelPool
 from redbear_model.contracts import ModelType
+from redbear_model.runtime.grpc_remote import GrpcSyncInvokeTransport
 from redbear_model.runtime.remote import (
     InvokeRequest,
     InvokeTarget,
@@ -80,23 +82,29 @@ class SyncChatModel(RemoteRedBearChatModel):
         except Exception:
             logger.warning(
                 "call_structured: with_structured_output failed; falling back to repaired JSON",
-                exc_info=True,
             )
         response = self.invoke(input)
         return response | StructResponse(schema)
 
 
 class ModelServiceManager:
-    """Own the invoke HTTP pool and build chat models over it."""
+    """Own the invoke transport (HTTP pool or gRPC channel) and build models over it."""
 
     def __init__(self, settings: JobsSettings) -> None:
         self._settings = settings
         self._client: httpx.Client | None = None
+        self._grpc_pool: SyncChannelPool | None = None
         self._lock = threading.Lock()
 
     @property
     def initialized(self) -> bool:
+        if self._settings.model_service_protocol == "grpc":
+            return self._grpc_pool is not None
         return self._client is not None
+
+    @property
+    def _grpc_enabled(self) -> bool:
+        return self._settings.model_service_protocol == "grpc"
 
     def client(self) -> httpx.Client:
         if self._client is not None:
@@ -121,26 +129,70 @@ class ModelServiceManager:
                 )
             return self._client
 
+    def _grpc(self) -> SyncChannelPool:
+        """Process-level sync pool: sync channels are thread-safe and not loop-bound."""
+
+        if self._grpc_pool is not None:
+            return self._grpc_pool
+        with self._lock:
+            if self._grpc_pool is None:
+                self._grpc_pool = SyncChannelPool(
+                    max_message_bytes=self._settings.grpc_max_message_bytes,
+                    keepalive_time_ms=self._settings.grpc_keepalive_time_ms,
+                    keepalive_timeout_ms=self._settings.grpc_keepalive_timeout_ms,
+                )
+            return self._grpc_pool
+
     def _transport(self, timeout_seconds: float | None = None) -> SyncInvokeTransport:
         """Build a transport, optionally with one call's idle budget.
 
         Interest distribution runs under a whole-call time budget, so each LLM
         call gets its own ``idle_s``; everything else uses the process defaults.
+        In gRPC mode the same per-call budget becomes the RPC deadline (``call``
+        is the only path used here — no sync caller streams).
         """
 
+        per_call_budget = (
+            None if timeout_seconds is None else max(1.0, timeout_seconds)
+        )
+        idle_s = (
+            self._settings.model_service_idle_timeout_seconds
+            if per_call_budget is None
+            else per_call_budget
+        )
+        timeouts = InvokeTimeouts(
+            connect_s=self._settings.model_service_connect_timeout_seconds,
+            idle_s=idle_s,
+            write_s=self._settings.model_service_write_timeout_seconds,
+            pool_s=self._settings.model_service_pool_timeout_seconds,
+        )
+        if self._grpc_enabled:
+            return GrpcSyncInvokeTransport(
+                self._grpc(),
+                target_name=self._settings.model_service_grpc_target,
+                timeouts=timeouts,
+                call_budget_s=(
+                    self._settings.model_service_invoke_grpc_call_budget_seconds
+                    if per_call_budget is None
+                    else per_call_budget
+                ),
+                # A per-call budget may be as small as the configured margin
+                # (interest fallback); cap the reserve at half the budget so a
+                # caller-bound upstream deadline can never collapse the RPC
+                # deadline to ~0.
+                margin_s=(
+                    self._settings.model_service_invoke_grpc_margin_seconds
+                    if per_call_budget is None
+                    else min(
+                        self._settings.model_service_invoke_grpc_margin_seconds,
+                        max(0.001, per_call_budget / 2.0),
+                    )
+                ),
+            )
         return SyncInvokeTransport(
             self.client(),
             base_url=self._settings.model_service_base_url.rstrip("/"),
-            timeouts=InvokeTimeouts(
-                connect_s=self._settings.model_service_connect_timeout_seconds,
-                idle_s=(
-                    self._settings.model_service_idle_timeout_seconds
-                    if timeout_seconds is None
-                    else max(1.0, timeout_seconds)
-                ),
-                write_s=self._settings.model_service_write_timeout_seconds,
-                pool_s=self._settings.model_service_pool_timeout_seconds,
-            ),
+            timeouts=timeouts,
         )
 
     @staticmethod
@@ -188,9 +240,16 @@ class ModelServiceManager:
         """Drop a parent-owned pool without closing the parent's sockets."""
 
         self._client = None
+        # The parent's channel belongs to the parent process; closing it here
+        # would tear down the parent's transport.
+        self._grpc_pool = None
 
     def close(self) -> None:
         client = self._client
         self._client = None
         if client is not None:
             client.close()
+        pool = self._grpc_pool
+        self._grpc_pool = None
+        if pool is not None:
+            pool.close()

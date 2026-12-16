@@ -14,26 +14,44 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from task_bridge.mem_router import TaskName
 
 from src.application.jobs import (
+    DispatchAdmissionJob,
     DoMetadataMigrationJob,
     FanOutWorkspaceJob,
+    FlushConversationJob,
     GenerateInterestDistributionJob,
     GenerateProfileCacheJob,
+    OutboxCleanupJob,
+    OutboxProjectionJob,
     PingJob,
     PrewarmInterestDistributionsJob,
+    RecoverAdmissionsJob,
     ScanMetadataMigrationJob,
     ScanProfileCachesJob,
 )
 from src.application.jobs.conversation_detail_generate import GenerateConversationDetailJob
 from src.application.jobs.emotion_suggestions_generate import GenerateEmotionSuggestionsJob
 from src.application.jobs.forgetting_trigger import TriggerForgettingJob
+from src.application.jobs.gds_topology import ComputeGdsTopologyJob, ScanGdsTopologyJob
 from src.application.jobs.rag_profile_generate import GenerateRAGProfileJob
+from src.application.jobs.scene_community import (
+    RunSceneCommunityIncrementalJob,
+    ScanSceneCommunityPendingJob,
+)
 from src.application.ports.jobs import JobHandler, JobSpec
 from src.composition import get_container
+from src.extensions import extension_jobs, load_extensions
 from src.runtime import get_runtime
+
+
+def _keyword_payload(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    if args:
+        raise TypeError("this job accepts keyword arguments only")
+    return kwargs
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,9 +63,35 @@ class JobRegistration:
     #: building the handler's dependencies.
     spec: JobSpec
     build: Callable[[], JobHandler]
+    #: Per-registration budgets must not change other jobs' process defaults.
+    time_limit: int | None = None
+    soft_time_limit: int | None = None
+    #: The callable's signature defines producer and worker argument binding.
+    bind_payload: Callable[..., dict[str, Any]] = _keyword_payload
+
+
+def _container() -> Any:
+    """Keep the container lookup behind one name (tests patch it)."""
+
+    return get_container()
 
 
 JOBS: tuple[JobRegistration, ...] = (
+    JobRegistration(
+        name=TaskName.GDS_TOPOLOGY_SCAN.value,
+        spec=ScanGdsTopologyJob.spec,
+        build=lambda: ScanGdsTopologyJob(get_container().gds_topology.scan()),
+        # The API's original global budget was fixed, independent of JOBS_*.
+        time_limit=3600,
+        soft_time_limit=3000,
+        bind_payload=ScanGdsTopologyJob.bind_payload,
+    ),
+    JobRegistration(
+        name=TaskName.GDS_TOPOLOGY_COMPUTE.value,
+        spec=ComputeGdsTopologyJob.spec,
+        build=lambda: ComputeGdsTopologyJob(get_container().gds_topology.compute()),
+        bind_payload=ComputeGdsTopologyJob.bind_payload,
+    ),
     JobRegistration(
         name=TaskName.RAG_PROFILE_GENERATE.value,
         spec=GenerateRAGProfileJob.spec,
@@ -80,23 +124,17 @@ JOBS: tuple[JobRegistration, ...] = (
     JobRegistration(
         name=TaskName.PROFILE_CACHE_GENERATE.value,
         spec=GenerateProfileCacheJob.spec,
-        build=lambda: GenerateProfileCacheJob(
-            get_container().profile_cache.generate()
-        ),
+        build=lambda: GenerateProfileCacheJob(_container().profile_cache.generate()),
     ),
     JobRegistration(
         name=TaskName.PROFILE_CACHE_GENERATE_WORKSPACE.value,
         spec=FanOutWorkspaceJob.spec,
-        build=lambda: FanOutWorkspaceJob(
-            get_container().profile_cache.fan_out
-        ),
+        build=lambda: FanOutWorkspaceJob(_container().profile_cache.fan_out),
     ),
     JobRegistration(
         name=TaskName.PROFILE_CACHE_SCAN.value,
         spec=ScanProfileCachesJob.spec,
-        build=lambda: ScanProfileCachesJob(
-            get_container().profile_cache.scan()
-        ),
+        build=lambda: ScanProfileCachesJob(_container().profile_cache.scan()),
     ),
     JobRegistration(
         name=TaskName.METADATA_MIGRATION_SCAN.value,
@@ -111,15 +149,57 @@ JOBS: tuple[JobRegistration, ...] = (
     JobRegistration(
         name=TaskName.INTEREST_DISTRIBUTION_GENERATE.value,
         spec=GenerateInterestDistributionJob.spec,
-        build=lambda: GenerateInterestDistributionJob(
-            get_container().interest.generate()
-        ),
+        build=lambda: GenerateInterestDistributionJob(_container().interest.generate()),
     ),
     JobRegistration(
         name=TaskName.INTEREST_DISTRIBUTION_INIT_FOR_USERS.value,
         spec=PrewarmInterestDistributionsJob.spec,
-        build=lambda: PrewarmInterestDistributionsJob(
-            get_container().interest.prewarm
+        build=lambda: PrewarmInterestDistributionsJob(_container().interest.prewarm),
+    ),
+    JobRegistration(
+        name=TaskName.ADMISSION_DISPATCH.value,
+        spec=DispatchAdmissionJob.spec,
+        build=lambda: DispatchAdmissionJob(_container().admission.dispatch()),
+    ),
+    JobRegistration(
+        name=TaskName.ADMISSION_RECOVER.value,
+        spec=RecoverAdmissionsJob.spec,
+        build=lambda: RecoverAdmissionsJob(_container().admission.recover()),
+    ),
+    JobRegistration(
+        name=TaskName.OUTBOX_PROJECTION.value,
+        spec=OutboxProjectionJob.spec,
+        build=lambda: OutboxProjectionJob(_container().outbox.projection()),
+    ),
+    JobRegistration(
+        name=TaskName.OUTBOX_CLEANUP.value,
+        spec=OutboxCleanupJob.spec,
+        build=lambda: OutboxCleanupJob(_container().outbox.cleanup()),
+    ),
+    JobRegistration(
+        name=TaskName.FLUSH_CONVERSATION.value,
+        spec=FlushConversationJob.spec,
+        build=lambda: FlushConversationJob(_container().flush.flush_conversation()),
+    ),
+    JobRegistration(
+        name=TaskName.SCENE_COMMUNITY_INCREMENTAL.value,
+        spec=RunSceneCommunityIncrementalJob.spec,
+        build=lambda: RunSceneCommunityIncrementalJob(
+            get_container().scene_community.incremental()
         ),
     ),
+    JobRegistration(
+        name=TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
+        spec=ScanSceneCommunityPendingJob.spec,
+        build=lambda: ScanSceneCommunityPendingJob(get_container().scene_community.scan()),
+    ),
 )
+
+
+def get_jobs() -> tuple[JobRegistration, ...]:
+    """The open-build jobs followed by every configured extension job."""
+
+    return JOBS + tuple(
+        JobRegistration(name=job.name, spec=job.spec, build=job.build)
+        for job in extension_jobs(load_extensions())
+    )

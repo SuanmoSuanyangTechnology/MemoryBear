@@ -8,18 +8,18 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI
+from observability_core.logging import setup_logging
+from observability_core.middleware import TraceIdMiddleware
+from observability_core.request_logging import RequestLoggingFastAPI
 
 from .api.error_handlers import register_error_handlers
-from .api.router import internal_upload_router, internal_v1_router
+from .api.router import internal_v1_router, internal_v2_router
 from .api.schemas.common import ApiResponse
-from .bootstrap import get_settings
-from .config import KnowledgeSettings
-from .database_migrations import upgrade_database_on_startup
-from .i18n import load_catalogs
-from .logging import setup_logging
-from .request_logging import RequestLoggingFastAPI
-from .runtime import ProcessRuntime
-from .trace import TraceIdMiddleware
+from .application.bootstrap import get_settings
+from .application.config import KnowledgeSettings
+from .application.runtime import ProcessRuntime
+from .errors.i18n import load_catalogs
+from .infrastructure.database.migrations import upgrade_database_on_startup
 
 logger = logging.getLogger(__name__)
 
@@ -37,9 +37,13 @@ def create_app(settings: KnowledgeSettings | None = None) -> FastAPI:
 
     load_catalogs()
     service_settings = settings or get_settings()
-    setup_logging(service_settings)
+    setup_logging(
+        service_name="mem-knowledge",
+        level=service_settings.kb_log_level,
+        log_format=service_settings.kb_log_format,
+    )
     runtime = ProcessRuntime(service_settings)
-    from .auth import KbAuthConfig, KbAuthMiddleware, _load_gateway_auth
+    from .api.auth import KbAuthConfig, KbAuthMiddleware, _load_gateway_auth
     from .grpc.server import build_grpc_server
 
     kb_auth_config = KbAuthConfig(
@@ -107,6 +111,13 @@ def create_app(settings: KnowledgeSettings | None = None) -> FastAPI:
         redoc_url=None,
         responses=_LEGACY_ERROR_RESPONSES,
         lifespan=lifespan,
+        request_logging_service="mem-knowledge",
+        request_logging_identity_fields=(
+            ("actor_id", "X-KB-Actor-ID"),
+            ("tenant_id", "X-KB-Tenant-ID"),
+            ("workspace_id", "X-KB-Workspace-ID"),
+            ("source", "X-KB-Source"),
+        ),
     )
     application.state.runtime = runtime
     application.add_middleware(TraceIdMiddleware)
@@ -117,7 +128,7 @@ def create_app(settings: KnowledgeSettings | None = None) -> FastAPI:
         gateway=gateway_auth,
     )
     application.include_router(internal_v1_router)
-    application.include_router(internal_upload_router)
+    application.include_router(internal_v2_router)
 
     register_error_handlers(application)
 

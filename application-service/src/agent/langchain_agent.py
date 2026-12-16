@@ -34,6 +34,7 @@ from ..config import current_settings
 from ..memory.retrieval_trace.stage_events import is_memory_stage_capture_enabled
 from ..model_clients import RedBearChatModel
 from ..utils.datetime_utils import to_iso_z, utcnow
+from ..utils.model_parameter_defaults import DEFAULT_MAX_TOKENS
 from .prompt_blocks import build_execution_requirements
 
 if TYPE_CHECKING:
@@ -308,7 +309,7 @@ class LangChainAgent:
             model_name: str,
             provider: str = "openai",
             temperature: float = 0.7,
-            max_tokens: int = 2000,
+            max_tokens: int = DEFAULT_MAX_TOKENS,
             system_prompt: Optional[str] = None,
             tools: Optional[Sequence[BaseTool]] = None,
             streaming: bool = False,
@@ -1239,8 +1240,13 @@ class LangChainAgent:
                         # answered, so it must not get a closing turn for being short.
                         # Only a parsed message may overwrite it: an unparseable event
                         # tells us nothing, and guessing "no tool calls" there would
-                        # suppress a closing turn we cannot justify skipping.
-                        if output_message is not None:
+                        # suppress a closing turn we cannot justify skipping. A parsed
+                        # message with neither text nor tool calls is the same evidence
+                        # gap, so it must not read as "already answered" either.
+                        if output_message is not None and (
+                            output_text.strip()
+                            or getattr(output_message, "tool_calls", None)
+                        ):
                             last_round_had_tool_calls = bool(
                                 getattr(output_message, "tool_calls", None)
                             )
@@ -1608,8 +1614,15 @@ class LangChainAgent:
                         # streamed body is narration or the answer itself (see
                         # _needs_closing_answer). Only a parsed message may overwrite it:
                         # an unparseable event tells us nothing, and guessing "no tool
-                        # calls" there would suppress a closing turn without evidence.
-                        if output_message is not None:
+                        # calls" there would suppress a closing turn without evidence. A
+                        # parsed message with neither text nor tool calls is the same
+                        # evidence gap: the round produced nothing, so it cannot be read
+                        # as "already answered" — doing that turned a 42-character
+                        # narration into the whole answer with no closing turn at all.
+                        if output_message is not None and (
+                            output_text.strip()
+                            or getattr(output_message, "tool_calls", None)
+                        ):
                             last_round_had_tool_calls = bool(
                                 getattr(output_message, "tool_calls", None)
                             )

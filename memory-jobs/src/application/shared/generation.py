@@ -5,8 +5,8 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
-from src.application.ports.chat_model import ChatModel
-from src.application.ports.llm import ChatModelFactory
+from src.application.ports.shared.chat_model import ChatModel
+from src.application.ports.shared.chat_model_factory import ChatModelFactory
 from src.domain.shared.ids import ModelConfigId, TenantId
 
 

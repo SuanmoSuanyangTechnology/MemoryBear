@@ -18,12 +18,12 @@ from error_core.fastapi_handlers import (
 )
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from observability_core.request_logging import log_request_failure
+from observability_core.trace import TRACE_ID_HEADER, get_trace_id
 
 from ..errors import BusinessException, I18nException
 from ..i18n import get_default_locale, translate
-from ..request_logging import log_request_failure
 from ..sensitive import SensitiveDataFilter
-from ..trace import TRACE_ID_HEADER, get_trace_id
 
 _deps = ErrorHandlerDeps(
     business_exception=BusinessException,

@@ -190,11 +190,15 @@ class ExecutionTracker:
 class Layer2Inspector:
     def __init__(self, neo4j_connector: Neo4jConnector, llm_client: Any,
                  log_repo_factory: Any, embedding_client: Any = None,
-                 config: Optional[Dict[str, Any]] = None):
+                 config: Optional[Dict[str, Any]] = None,
+                 model_name: str = ""):
         self.connector = neo4j_connector
         self.llm_client = llm_client
         self.log_repo_factory = log_repo_factory
         self.embedding_client = embedding_client
+        # 日志 execution_detail.model：调用方解析好后传入。
+        # RedBearChatModel 只带 config_id、没有 model_name，不能再从 llm_client 上取。
+        self.model_name = model_name
 
         # 统一配置
         self.config = ReflectionConfig(**(config or {}))
@@ -538,6 +542,7 @@ class Layer2Inspector:
                 decisions = await apply_llm_fallback(
                     self.llm_client, to_judge, decisions,
                     language=language, threshold=cfg.confidence_threshold,
+                    model_name=self.model_name,
                 )
                 fallback_ms = int((time.perf_counter() - fallback_t0) * 1000)
             failures: List[Dict[str, Any]] = []
@@ -1013,7 +1018,7 @@ class Layer2Inspector:
                             "total_ms": sum(v for v in step_timing.values() if v),
                             "model": (settings.ENTITY_DEDUP_MODEL
                                       if decision.backend == "entity_dedup_model"
-                                      else getattr(self.llm_client, "model_name", "")),
+                                      else self.model_name),
                         },
                         reason=decision.reason,
                         status="recorded", strategy="NO_OP",
@@ -1247,7 +1252,7 @@ class Layer2Inspector:
                                  "output": "合并完成", "success": True},
                             ],
                             "total_ms": llm_ms_per_pair + write_ms,
-                            "model": getattr(self.llm_client, "model_name", ""),
+                            "model": self.model_name,
                         },
                     )
 
@@ -1597,7 +1602,7 @@ class Layer2Inspector:
         tracker = ExecutionTracker(model=(
             settings.ENTITY_DEDUP_MODEL
             if llm_decision.backend == "entity_dedup_model"
-            else getattr(self.llm_client, "model_name", "")
+            else self.model_name
         ))
         timing = step_timing or {}
 
@@ -2057,7 +2062,7 @@ class Layer2Inspector:
         snap_llm_raw / snap_changes：可选快照 sink（由 _run_unresolved_resolver 创建并在
         gather 后统一落盘）。asyncio 单线程事件循环下 list.append 在 await 间隙原子，无需加锁。
         """
-        tracker = ExecutionTracker(model=getattr(self.llm_client, "model_name", ""))
+        tracker = ExecutionTracker(model=self.model_name)
 
         # Step 1: 获取上下文
         tracker.start_step("上下文收集", "prompt")
@@ -2375,7 +2380,7 @@ class Layer2Inspector:
     async def _merge_one_entity(self, entity: Dict, end_user_id: str,
                                 baseline: str, language: str) -> bool:
         """对单个实体执行描述合并 + 事件提取 + 更名判断"""
-        tracker = ExecutionTracker(model=getattr(self.llm_client, "model_name", ""))
+        tracker = ExecutionTracker(model=self.model_name)
         description = entity["description"]
         existing_summary = entity.get("description_summary")
         existing_timeline = entity.get("description_timeline")

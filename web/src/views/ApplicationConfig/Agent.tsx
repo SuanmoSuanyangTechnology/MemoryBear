@@ -25,6 +25,7 @@ import FeaturesConfig from './components/FeaturesConfig'
 import PromptConfigurationCard from './components/PromptConfigurationCard'
 import { useAgent } from './hooks/useAgent'
 import ModelStatusTag from '@/components/ModelSelect/ModelStatusTag';
+import { getModelDisplayName } from '@/views/ModelManagement/utils';
 
 /**
  * Agent configuration component
@@ -66,9 +67,9 @@ const Agent = forwardRef<AgentRef, { onFeaturesLoad?: (features: FeaturesConfigF
                 <Button type="primary" ghost onClick={handleModelConfig} className="rb:group">
                   {modelLogo
                     ? <img src={modelLogo} className="rb:size-4 rb:rounded-md" alt={modelLogo} />
-                    : defaultModel?.name
+                    : getModelDisplayName(defaultModel)
                     ? <div className="rb:size-4 rb:bg-[url('@/assets/images/application/model_blue.svg')]"></div> : null}
-                  {defaultModel?.name || t('application.chooseModel')}
+                  {getModelDisplayName(defaultModel) || t('application.chooseModel')}
                   {defaultModel && <ModelStatusTag model={defaultModel} />}
                 </Button>
                 <Space size={12}>

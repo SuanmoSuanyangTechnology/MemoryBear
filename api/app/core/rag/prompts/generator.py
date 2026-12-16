@@ -4,7 +4,7 @@ import logging
 import re
 from copy import deepcopy
 from typing import Tuple
-import jinja2
+from jinja2.sandbox import ImmutableSandboxedEnvironment
 import json_repair
 import trio
 from app.core.rag.common.misc_utils import hash_str2int
@@ -103,7 +103,9 @@ RANK_MEMORY = load_prompt("rank_memory")
 META_FILTER = load_prompt("meta_filter")
 ASK_SUMMARY = load_prompt("ask_summary")
 
-PROMPT_JINJA_ENV = jinja2.Environment(autoescape=False, trim_blocks=True, lstrip_blocks=True)
+# qa_prompt templates come from user-editable document parser_config; a plain
+# Environment would let them reach Python internals (SSTI -> RCE).
+PROMPT_JINJA_ENV = ImmutableSandboxedEnvironment(autoescape=False, trim_blocks=True, lstrip_blocks=True)
 
 
 def citation_prompt(user_defined_prompts: dict={}) -> str:

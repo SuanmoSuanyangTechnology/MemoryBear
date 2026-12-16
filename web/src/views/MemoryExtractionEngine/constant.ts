@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-03 17:30:06 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-11-13 13:59:13
- */
 /**
  * Memory Extraction Engine Configuration Constants
  * Defines configuration structure for storage and arrangement layer modules
@@ -81,7 +75,7 @@ export const configList: ConfigVo[] = [
             label: 'maxDialogueContextChars',
             variableName: 'max_context',
             control: 'inputNumber',
-            min: 100,
+            min: 101,
             type: 'decimal',
             meaning: 'maxDialogueContextCharsDesc',
           },

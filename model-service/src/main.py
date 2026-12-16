@@ -9,6 +9,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from observability_core.logging import setup_logging
+from observability_core.middleware import TraceIdMiddleware
+from observability_core.request_logging import RequestLoggingFastAPI
 
 from .api.error_handlers import register_error_handlers
 from .api.router import internal_v1_router
@@ -20,11 +23,8 @@ from .grpc.server import build_grpc_server
 from .i18n import LanguageContextMiddleware, load_catalogs
 from .i18n import configure as configure_i18n
 from .infrastructure import redis as infrastructure_redis
-from .logging import setup_logging
-from .request_logging import RequestLoggingFastAPI
 from .runtime import ProcessRuntime
 from .sensitive import SensitiveDataFilter
-from .trace import TraceIdMiddleware
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +69,14 @@ def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
 
     load_catalogs()
     service_settings = settings or get_settings()
-    setup_logging(service_settings)
+    setup_logging(
+        service_name="model-service",
+        level=service_settings.model_service_log_level,
+        log_format=service_settings.model_service_log_format,
+    )
+    from .services.invoke_diagnostics import install_sdk_failure_logging
+
+    install_sdk_failure_logging()
     SensitiveDataFilter.configure(service_settings)
     configure_i18n(service_settings.i18n_default_language)
     configure_settings(service_settings)
@@ -151,6 +158,13 @@ def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
         redoc_url=None,
         responses=_LEGACY_ERROR_RESPONSES,
         lifespan=lifespan,
+        request_logging_service="model-service",
+        request_logging_identity_fields=(
+            ("actor_id", "X-Model-Actor-ID"),
+            ("tenant_id", "X-Model-Tenant-ID"),
+            ("workspace_id", "X-Model-Workspace-ID"),
+            ("source", "X-Model-Source"),
+        ),
     )
     application.state.runtime = runtime
     application.add_middleware(TraceIdMiddleware)

@@ -14,6 +14,7 @@ from src.infrastructure.value_ranking_mutation import ValueRankingMutation
 from src.repositories.value_ranking import ValueRankingRepository
 from src.runtime import ProfileRuntime
 from src.schemas.value_ranking import (
+    PermanentMemoryItem,
     PermanentMemoryList,
     PermanentMemoryQuota,
     PermanentMemoryUnmarkResult,
@@ -60,6 +61,7 @@ class ValueRankingService:
         self.repository = ValueRankingRepository(runtime.postgres, runtime.neo4j)
         self.mutation = ValueRankingMutation(runtime.postgres, runtime.neo4j)
         self.entitlements = runtime.quota
+        self.enterprise = runtime.memory_enterprise
 
     async def _resolve_user(self, end_user_id: str, workspace_id: UUID) -> tuple[str, UUID]:
         user_id = parse_uuid(end_user_id)
@@ -108,7 +110,16 @@ class ValueRankingService:
             limit = await self._total_memory_limit(tenant_id)
             used = await self.repository.count_permanent(end_user_id)
             total = await self.repository.count_live(end_user_id)
-            items = await self.repository.list_memories(end_user_id, page, pagesize)
+            if self.enterprise.enabled:
+                raw_items = await self.enterprise.list_permanent_memories(
+                    tenant_id=tenant_id,
+                    end_user_id=end_user_id,
+                    page=page,
+                    pagesize=pagesize,
+                )
+                items = [PermanentMemoryItem.model_validate(item) for item in raw_items]
+            else:
+                items = await self.repository.list_memories(end_user_id, page, pagesize)
             return PermanentMemoryList(
                 page=PageMeta.create(page=page, pagesize=pagesize, total=total),
                 quota=_quota(limit, used),

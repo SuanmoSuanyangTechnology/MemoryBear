@@ -6,10 +6,10 @@ import logging
 from src.application.emotion.dto import EmotionSuggestionsResult, GenerateEmotionSuggestionsCommand
 from src.application.emotion.ports import EmotionSource
 from src.application.emotion.schemas import EmotionSuggestions
-from src.application.ports.llm import ChatModelFactory
-from src.application.ports.prompts import PromptCatalog
+from src.application.ports.shared.chat_model_factory import ChatModelFactory
+from src.application.ports.shared.prompts import PromptCatalog
+from src.application.ports.shared.uow import UnitOfWork
 from src.application.ports.task_cache import TaskCache
-from src.application.ports.uow import UnitOfWork
 from src.application.shared.generation import model_for_context, structured_data
 from src.domain.emotion.analysis import EmotionAnalysis
 

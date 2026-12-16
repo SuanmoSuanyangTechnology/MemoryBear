@@ -135,6 +135,10 @@ class ModelServiceSettings(BaseSettings):
         default="INFO",
         validation_alias="MODEL_SERVICE_LOG_LEVEL",
     )
+    model_service_log_format: str = Field(
+        default="text",
+        validation_alias="MODEL_SERVICE_LOG_FORMAT",
+    )
     model_service_db_pool_size: int = Field(
         default=20,
         ge=1,

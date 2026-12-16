@@ -7,10 +7,10 @@ from src.application.emotion.dto import EmotionSuggestionsResult, GenerateEmotio
 from src.application.emotion.generate import GenerateEmotionSuggestionsUseCase
 from src.application.jobs.payload import text
 from src.application.jobs.task_scope import task_scope
-from src.application.ports.jobs import JobSpec, ResourceClass
+from src.application.ports.jobs import JobHandler, JobSpec, ResourceClass
 
 
-class GenerateEmotionSuggestionsJob:
+class GenerateEmotionSuggestionsJob(JobHandler):
     spec = JobSpec(resource_class=ResourceClass.LLM_BOUND, retryable=False)
 
     def __init__(self, use_case: GenerateEmotionSuggestionsUseCase) -> None:

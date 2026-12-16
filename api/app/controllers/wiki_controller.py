@@ -63,6 +63,10 @@ async def pages(
     keyword: Annotated[str | None, Query(
         description="搜索 Wiki 标题、摘要和正文，忽略首尾空白，不区分大小写；% 和 _ 为普通字符。"
     )] = None,
+    sort_by: Annotated[
+        Literal["id", "folder_path"],
+        Query(description="排序方式。id 按页面 ID 排序，folder_path 按目录树顺序排序后分页。"),
+    ] = "id",
     page: Annotated[int, Query(ge=1)] = 1,
     pagesize: Annotated[int, Query(ge=1, le=200)] = 50,
     limit: Annotated[int | None, Query(ge=1, le=200, include_in_schema=False)] = None,

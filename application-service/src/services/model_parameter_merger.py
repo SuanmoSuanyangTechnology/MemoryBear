@@ -8,6 +8,8 @@ import logging
 
 from typing import Dict, Any, Optional
 
+from ..utils.model_parameter_defaults import DEFAULT_MAX_TOKENS
+
 logger = logging.getLogger(__name__)
 
 
@@ -42,7 +44,7 @@ class ModelParameterMerger:
         # Default parameters
         default_params = {
             "temperature": 0.7,
-            "max_tokens": 2000,
+            "max_tokens": DEFAULT_MAX_TOKENS,
             "top_p": 1.0,
             "frequency_penalty": 0.0,
             "presence_penalty": 0.0,

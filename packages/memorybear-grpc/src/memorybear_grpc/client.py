@@ -64,6 +64,8 @@ class ChannelPool:
         self._lock = asyncio.Lock()
 
     async def channel(self, target: str) -> grpc.aio.Channel:
+        if self._closed:
+            raise RuntimeError("gRPC channel pool is closed")
         channel = self._channels.get(target)
         if channel is not None:
             return channel
@@ -77,18 +79,31 @@ class ChannelPool:
                 logger.info("grpc_channel_created target=%s", target)
             return channel
 
-    async def aclose(self, grace_s: float = 5.0) -> None:
+    async def aclose(self, grace_s: float | None = 5.0) -> None:
+        self._closed = True
         async with self._lock:
-            if self._closed:
-                return
-            self._closed = True
             channels = tuple(self._channels.items())
-            self._channels.clear()
-        for target, channel in channels:
-            try:
-                await channel.close(grace_s)
-            except Exception:  # noqa: BLE001 - shutdown must not mask the first error
-                logger.exception("grpc_channel_close_failed target=%s", target)
+            cancelled: asyncio.CancelledError | None = None
+            first_error: BaseException | None = None
+            for target, channel in channels:
+                close_grace = None if cancelled is not None else grace_s
+                try:
+                    await channel.close(close_grace)
+                except asyncio.CancelledError as exc:
+                    logger.warning("grpc_channel_close_cancelled target=%s", target)
+                    if cancelled is None:
+                        cancelled = exc
+                except BaseException as exc:
+                    logger.exception("grpc_channel_close_failed target=%s", target)
+                    if first_error is None:
+                        first_error = exc
+                else:
+                    self._channels.pop(target, None)
+
+        if cancelled is not None:
+            raise cancelled
+        if first_error is not None:
+            raise first_error
 
 
 class SyncChannelPool:

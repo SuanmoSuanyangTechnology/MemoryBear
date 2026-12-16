@@ -15,10 +15,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.application.interest.generator import generate_interest_distribution
-from src.application.ports.cache import InterestCache
-from src.application.ports.llm import ChatModelFactory
-from src.application.ports.prompts import PromptCatalog
-from src.application.ports.uow import Repositories, UnitOfWork
+from src.application.ports.interest.cache import InterestCache
+from src.application.ports.shared.chat_model_factory import ChatModelFactory
+from src.application.ports.shared.prompts import PromptCatalog
+from src.application.ports.shared.uow import Repositories, UnitOfWork
 from src.domain.interest.model import InterestDistribution
 from src.domain.interest.repository import InterestSourceReader
 from src.domain.model_config.model import ResolvedChatModel

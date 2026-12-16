@@ -249,7 +249,9 @@ const OrderPayment: React.FC = () => {
                   <tr>
                     <th className="rb:px-4 rb:py-2 rb:w-50 rb:font-normal!">{t('pricing.comboName')}</th>
                     <th className="rb:px-4 rb:py-2 rb:font-normal!">{t('pricing.versionInformation')}</th>
-                    <th className="rb:px-4 rb:py-2 rb:w-32 rb:text-left rb:font-normal!">{t('pricing.orderCycle')}</th>
+                    <th className="rb:px-4 rb:py-2 rb:w-32 rb:text-left rb:font-normal!">
+                      {t(isResourcePackOrder ? 'pricing.orderQuantity' : 'pricing.orderCycle')}
+                    </th>
                     <th className="rb:px-4 rb:py-2 rb:w-32 rb:text-right rb:font-normal!">{t('pricing.orderAmount')}</th>
                   </tr>
                 </thead>
@@ -274,7 +276,7 @@ const OrderPayment: React.FC = () => {
                               </div>
                               <div>
                                 <div className="rb:mb-1">{t('package.validity')}</div>
-                                <div className="rb:text-gray-900">{tier.amount}{t(`package.${tier.billing_cycle}`)}</div>
+                                <div className="rb:text-gray-900">1{t(`package.${tier.billing_cycle}`)}</div>
                               </div>
                             </div>
                           </td>

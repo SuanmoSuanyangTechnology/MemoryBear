@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.application.ports.health import DependencyProbe
-from src.application.ports.jobs import JobSpec, ResourceClass
+from src.application.ports.jobs import JobHandler, JobSpec, ResourceClass
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,7 +15,7 @@ class HealthReport:
     dependencies: dict[str, str]
 
 
-class PingJob:
+class PingJob(JobHandler):
     """Report each dependency's reachability; the probe never raises.
 
     A probe failure is a health answer, not a job failure, so the executor's
@@ -29,6 +29,7 @@ class PingJob:
         self._probe = probe
 
     def handle(
-        self, _payload: Mapping[str, Any], *, attempt_token: str
+        self, payload: Mapping[str, Any], *, attempt_token: str
     ) -> HealthReport:
+        del payload
         return HealthReport(dependencies=self._probe.dependency_health())

@@ -134,6 +134,7 @@ async def apply_llm_fallback(
     language: str = "zh",
     *,
     threshold: float,
+    model_name: str = "",
 ) -> List[Dict[str, Any]]:
     """仅将 BERT 技术失败的候选按目标分组降级；同分和无效输入保留。"""
     final = list(decisions)
@@ -173,7 +174,7 @@ async def apply_llm_fallback(
             metadata = {
                 "alias_id": candidate["alias_id"], "target_id": candidate["target_id"],
                 "decision_source": "llm_fallback",
-                "model_name": getattr(llm_client, "model_name", ""),
+                "model_name": model_name,
                 "fallback_reason": bert_result["failure_reason"],
                 "bert_reason_code": bert_result["reason_code"],
                 "bert_request_ms": bert_result.get("request_ms", 0),

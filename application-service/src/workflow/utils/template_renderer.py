@@ -9,7 +9,8 @@ import logging
 import re
 from typing import Any
 
-from jinja2 import TemplateSyntaxError, UndefinedError, Environment, StrictUndefined, Undefined
+from jinja2 import TemplateSyntaxError, UndefinedError, StrictUndefined, Undefined
+from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 from ..engine.variable_pool import LazyVariableDict
 
@@ -39,7 +40,9 @@ class TemplateRenderer:
             strict: Whether to enable strict mode (raise error on undefined variables)
         """
         self.strict = strict
-        self.env = Environment(
+        # Templates come from user-editable workflow configs; a plain Environment
+        # would let them reach Python internals (SSTI -> RCE).
+        self.env = ImmutableSandboxedEnvironment(
             undefined=StrictUndefined if strict else SafeUndefined,
             autoescape=False  # Disable auto-escaping since we handle plain text instead of HTML
         )

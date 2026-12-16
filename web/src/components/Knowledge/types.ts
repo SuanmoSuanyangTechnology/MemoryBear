@@ -8,7 +8,11 @@
  * Type definitions for Knowledge component
  */
 
-import type { KnowledgeBaseListItem } from '@/views/KnowledgeBase/types'
+import type { V1KnowledgeListItem } from '@/views/KnowledgeBase/typesV1'
+
+export interface KnowledgeBaseListItem extends V1KnowledgeListItem {
+  children?: KnowledgeBaseListItem[]
+}
 
 /**
  * Reranker configuration for knowledge retrieval
@@ -54,7 +58,7 @@ export interface KnowledgeConfigForm {
 /**
  * Knowledge base with configuration
  */
-export interface KnowledgeBase extends Omit<KnowledgeBaseListItem, 'id' | 'reranker_id'>, KnowledgeConfigForm {
+export interface KnowledgeBase extends Omit<V1KnowledgeListItem, 'id' | 'reranker_id'>, KnowledgeConfigForm {
   id: string;
   config?: KnowledgeConfigForm
 }

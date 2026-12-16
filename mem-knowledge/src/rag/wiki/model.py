@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 
 from langchain_core.messages import AIMessageChunk
 from pydantic import ValidationError
@@ -19,6 +21,7 @@ from .prompts import COMMON, TEMPLATES
 
 logger = logging.getLogger(__name__)
 _MAX_REPAIR_ERROR_CHARS = 1500
+_JSON_CODE_FENCE = re.compile(r"```(?:json)?[ \t]*\r?\n(.*?)```", re.IGNORECASE | re.DOTALL)
 
 
 def tokens(value) -> int:
@@ -38,12 +41,15 @@ def request_tokens(stage, data, schema):
 class WikiModel:
     def __init__(self, runtime, ref: RemoteInvokeRef, *, model=None):
         self.settings = runtime.settings
+        self.request_slots = None
+        self.before_request = None
+        self.check_deadline = None
         if model is None:
             # Initialize the existing process-owned client before parallel first calls.
             try:
                 _ = runtime.model_runtime.invoke_sync_client
             except Exception as exc:
-                from ...error_mapping import map_model_error
+                from ...errors.mapping import map_model_error
 
                 mapped = map_model_error(exc)
                 raise WikiError(
@@ -58,7 +64,7 @@ class WikiModel:
         )
         self.model_id = str(ref.config_id)
 
-    def _invoke(self, stage, messages, attempt, continuation=0):
+    def _invoke(self, stage, messages, attempt, continuation=0, *, json_output: bool = False):
         from ...tasks.observability import current_parent_task_id
 
         input_size = sum(tokens(m["content"]) for m in messages)
@@ -68,13 +74,21 @@ class WikiModel:
                 "continuation": continuation, "input_size": input_size,
                 "input_limit": self.settings.kb_wiki_input_tokens, "size_unit": "token",
             })
+        if self.before_request is not None:
+            self.before_request(stage)
         started = time.monotonic()
+        params = {"json_output": True} if json_output else {}
         try:
             response = AIMessageChunk(content="")
-            for chunk in self.model.stream(messages):
-                response += chunk
+            with self.request_slots or nullcontext():
+                for chunk in self.model.stream(messages, **params):
+                    if self.check_deadline is not None:
+                        self.check_deadline()
+                    response += chunk
+        except WikiError:
+            raise
         except Exception as exc:
-            from ...error_mapping import map_model_error
+            from ...errors.mapping import map_model_error
 
             mapped = map_model_error(exc)
             details = {
@@ -110,7 +124,8 @@ class WikiModel:
 
     def _complete(self, stage, system, payload, attempt):
         messages = [{"role": "system", "content": system}, {"role": "user", "content": payload}]
-        content, finish = self._invoke(stage, messages, attempt)
+        # 只约束完整对象，续写需要直接输出被截断的 JSON 尾部。
+        content, finish = self._invoke(stage, messages, attempt, json_output=True)
         result = content
         limit = (getattr(self.settings, "kb_wiki_continuations", 3)
                  if stage in {"wiki_page_original_v2", "wiki_page_reduce_v1"} else 0)
@@ -224,7 +239,9 @@ class WikiModel:
                 })
             content = self._complete(stage, system, payload, attempt)
             try:
-                result = schema.model_validate(json.loads(content))
+                fenced = _JSON_CODE_FENCE.fullmatch(content.strip())
+                json_text = fenced.group(1) if fenced else content
+                result = schema.model_validate(json.loads(json_text))
                 value = result.model_dump()
                 if validate:
                     validate(value)

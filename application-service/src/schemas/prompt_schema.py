@@ -1,9 +1,14 @@
-from jinja2 import Environment, Template, meta
+from jinja2 import meta
+from jinja2.sandbox import ImmutableSandboxedEnvironment
 from typing import Any, Dict
 from enum import Enum
 from pydantic import BaseModel, Field
 from abc import ABC
 from typing import Union, List
+
+# Templates (e.g. app system prompts) are user-editable; a plain Environment
+# would let them reach Python internals (SSTI -> RCE).
+_ENV = ImmutableSandboxedEnvironment()
 
 
 class PromptMessageRole(str, Enum):
@@ -40,7 +45,7 @@ def render_prompt_message(template_str: str, role: PromptMessageRole, params: Di
     - role: PromptMessageRole
     - params: dict supplying the template variables
     """
-    env = Environment()
+    env = _ENV
     parsed_content = env.parse(template_str)
     variables = meta.find_undeclared_variables(parsed_content)
 
@@ -50,7 +55,7 @@ def render_prompt_message(template_str: str, role: PromptMessageRole, params: Di
             params[var] = ""
 
     # Render the template
-    jinja_template = Template(template_str)
+    jinja_template = env.from_string(template_str)
     rendered_text = jinja_template.render(**params)
 
     return PromptMessage(

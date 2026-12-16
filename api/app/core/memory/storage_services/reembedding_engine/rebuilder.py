@@ -13,6 +13,10 @@ from app.core.memory.storage.models import (
     NodeProjection,
 )
 from app.core.memory.storage.service import MemoryStorageService
+from app.core.embedding_text_limits import (
+    EMBEDDING_MAX_TEXT_CHARS,
+    truncate_for_embedding,
+)
 from app.core.memory.storage_services.reembedding_engine import job_state
 from app.core.memory.storage_services.reembedding_engine.spec import (
     REEMBED_TARGETS,
@@ -47,15 +51,42 @@ def _pending_pairs(
     """Collect ``(node_id, text)`` for nodes that carry embeddable text.
 
     Nodes without text are skipped, matching the write path which never embeds
-    an empty string.
+    an empty string. Text longer than ``EMBEDDING_MAX_TEXT_CHARS`` is truncated
+    before embedding; the node itself keeps its full text. A text whose capped
+    prefix is blank is skipped rather than embedded: the backend filters blank
+    inputs and returns ``None``, which would fail the page forever.
     """
     pairs: list[tuple[str, str]] = []
+    truncated = 0
+    blank_prefix = 0
     for node in nodes:
         node_id = node.get("id")
         text = node.get(target.text_field)
-        if node_id is None or not isinstance(text, str) or not text.strip():
+        if node_id is None or not isinstance(text, str):
             continue
-        pairs.append((str(node_id), text))
+        capped = truncate_for_embedding(text)
+        if not capped.strip():
+            if text.strip():
+                blank_prefix += 1
+            continue
+        if len(text) > EMBEDDING_MAX_TEXT_CHARS:
+            truncated += 1
+        pairs.append((str(node_id), capped))
+    if truncated:
+        logger.warning(
+            "memory re-embed truncated %d text(s) to %d chars (label=%s)",
+            truncated,
+            EMBEDDING_MAX_TEXT_CHARS,
+            target.label.value,
+        )
+    if blank_prefix:
+        logger.warning(
+            "memory re-embed skipped %d text(s) whose first %d chars are "
+            "blank (label=%s)",
+            blank_prefix,
+            EMBEDDING_MAX_TEXT_CHARS,
+            target.label.value,
+        )
     return pairs
 
 

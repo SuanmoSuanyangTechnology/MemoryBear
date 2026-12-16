@@ -14,7 +14,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{Mutex, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::services::LIB_PATH;
+use crate::services::{ExecutionResult, RunError, LIB_PATH};
 
 fn socketpair() -> io::Result<(i32, i32)> {
     let mut fds = [-1i32; 2];
@@ -143,15 +143,18 @@ impl ZygoteManager {
         self.running.load(Ordering::SeqCst)
     }
 
-    /// Execute code in the pre-warmed zygote. Returns `(stdout, stderr, exit_code)`.
+    /// Execute code in the pre-warmed zygote.
+    ///
+    /// `RunError::Timeout` distinguishes the per-request deadline from the
+    /// other failures that previously shared the executor's 500 channel.
     pub async fn run(
         &self,
         code_b64: &str,
         key_b64: &str,
         limits: &SandboxLimits,
-    ) -> (String, String, i32) {
+    ) -> Result<ExecutionResult, RunError> {
         if !self.running.load(Ordering::SeqCst) {
-            return ("".into(), "zygote worker not running".into(), -1);
+            return Err(RunError::internal("zygote worker not running"));
         }
 
         let (tx, rx) = oneshot::channel();
@@ -179,21 +182,25 @@ impl ZygoteManager {
             let mut w = self.write_half.lock().await;
             if w.write_all(&frame).await.is_err() {
                 self.pending.lock().await.remove(&req_id);
-                return ("".into(), "zygote write failed".into(), -1);
+                return Err(RunError::internal("zygote write failed"));
             }
         }
 
         match tokio::time::timeout(limits.timeout, rx).await {
-            Ok(Ok(result)) => {
+            Ok(Ok((stdout, stderr, exit_code))) => {
                 self.pending.lock().await.remove(&req_id);
-                result
+                Ok(ExecutionResult { stdout, stderr, exit_code })
             }
-            _ => {
+            Ok(Err(_)) => {
+                self.pending.lock().await.remove(&req_id);
+                Err(RunError::internal("zygote worker stopped"))
+            }
+            Err(_) => {
                 let kill_frame = encode_frame(MSG_KILL, req_id, &[]);
                 let mut w = self.write_half.lock().await;
                 let _ = w.write_all(&kill_frame).await;
                 self.pending.lock().await.remove(&req_id);
-                ("".into(), "Execution timeout".into(), -1)
+                Err(RunError::Timeout)
             }
         }
     }

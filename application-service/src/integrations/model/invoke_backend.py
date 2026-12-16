@@ -31,10 +31,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+from observability_core.trace import get_trace_id
 from redbear_model.contracts import ModelType
 from redbear_model.runtime.remote import InvokeRequest
-
-from ...trace import get_trace_id
 
 from .contracts import MODEL_SOURCE_INTERNAL_API, ModelCallContext
 from .errors import ModelServiceProtocolError

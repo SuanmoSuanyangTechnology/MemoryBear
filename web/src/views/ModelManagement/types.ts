@@ -125,8 +125,10 @@ export interface ModelApiKey {
  */
 export interface ModelListItem {
   model_id?: string;
-  /** Display name */
+  /** Runtime model name */
   name: string;
+  /** Display alias; falls back to name when empty */
+  display_name?: string;
   /** Model type */
   type: string;
   /** Model logo URL */
@@ -234,8 +236,10 @@ export interface ModelPlaza {
 export interface ModelPlazaItem {
   /** Model ID */
   id: string;
-  /** Model name */
+  /** Runtime model name */
   name: string;
+  /** Display alias; falls back to name when empty */
+  display_name?: string;
   /** Model type */
   type: string;
   /** Model provider */
@@ -320,7 +324,10 @@ export interface BaseRef {
 export type Modality = 'text' | 'image' | 'audio' | 'video';
 export type ModelFeature = 'thinking' | 'thinking_only' | 'json_output' | 'function_call';
 export interface Model {
+  /** Runtime model name */
   name: string;
+  /** Display alias; falls back to name when empty */
+  display_name?: string;
   type: string;
   logo: string;
   description: string | null;

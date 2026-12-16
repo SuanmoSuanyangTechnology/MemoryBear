@@ -13,7 +13,6 @@ import logging
 from collections.abc import AsyncIterator, Iterable
 from typing import Any
 
-import grpc
 from error_core.codes import code_name, coerce_code
 from error_core.messages import user_message
 from memorybear.model.v1 import invoke_pb2, invoke_pb2_grpc
@@ -21,7 +20,16 @@ from memorybear_grpc.errors import error_trailers, grpc_status_for_http
 from memorybear_grpc.interceptors import current_principal
 from memorybear_grpc.metadata import bind_upstream_remaining, reset_upstream_remaining
 from memorybear_grpc.request import MetadataRequest
+from observability_core.trace import (
+    reset_trace_id,
+    reset_traceparent,
+    resolve_trace,
+    set_trace_id,
+    set_traceparent,
+)
 from pydantic import TypeAdapter, ValidationError
+
+import grpc
 
 from ..api.dependencies import InvokePrincipal
 from ..api.schemas.common import fail
@@ -44,13 +52,6 @@ from ..services.invoke_emitter import (
 )
 from ..services.invoke_runner import build_invoke_plan, guarded
 from ..services.invoke_service import InvokeFailure, invoke
-from ..trace import (
-    reset_trace_id,
-    reset_traceparent,
-    resolve_trace,
-    set_trace_id,
-    set_traceparent,
-)
 from .auth import INVOKE_ACL_METHOD, INVOKE_ACL_PATH
 
 logger = logging.getLogger(__name__)

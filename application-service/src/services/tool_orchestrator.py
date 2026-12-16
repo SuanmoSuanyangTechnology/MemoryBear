@@ -20,6 +20,7 @@ from ..memory.retrieval_trace.stage_events import (
 )
 
 from ..schemas.model_schema import ModelInfo
+from ..utils.model_parameter_defaults import DEFAULT_MAX_TOKENS
 
 logger = logging.getLogger(__name__)
 
@@ -259,7 +260,9 @@ class ToolOrchestrator:
             resolve_evidence_max_tokens,
         )
         orchestrator.context_assembler = ContextAssembler(
-            resolve_evidence_max_tokens(effective_params.get("max_tokens") or 2000),
+            resolve_evidence_max_tokens(
+                effective_params.get("max_tokens") or DEFAULT_MAX_TOKENS
+            ),
             compressor=create_evidence_compressor(_react_llm),
         )
         orchestrator.context_query = message

@@ -27,6 +27,7 @@ from task_bridge.mem_router import QueueName, TaskName, TaskPriority
 
 from src.bootstrap import get_settings
 from src.config import JobsSettings
+from src.extensions import extension_periodic, load_extensions
 
 #: Beat only publishes; every entry therefore lands on this service's queue.
 DEFAULT_BEAT_QUEUE = QueueName.MEMORY_JOBS
@@ -65,7 +66,15 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
     """
 
     settings = settings or get_settings()
-    return (
+    open_build = (
+        PeriodicTask(
+            key="run-gds-topology-score",
+            task=TaskName.GDS_TOPOLOGY_SCAN.value,
+            schedule=timedelta(minutes=settings.gds_topology_scan_interval_minutes),
+            # Previously enabled unconditionally, with no expires or arguments.
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
         # Nightly sweep for stale insight/summary caches, taken over from the
         # API's ``regenerate-memory-cache`` entry. That entry is still live on
         # this branch, so both scanners fire at the same hour until its removal
@@ -86,6 +95,17 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             priority=TaskPriority.BACKGROUND,
         ),
         PeriodicTask(
+            key="scene-community-scan-pending",
+            task=TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
+            schedule=crontab(
+                hour=settings.scene_community_scan_hour_utc,
+                minute=settings.scene_community_scan_minute_utc,
+            ),
+            enabled=settings.scene_community_scan_enabled,
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        PeriodicTask(
             key="metadata-migration-scan",
             task=TaskName.METADATA_MIGRATION_SCAN.value,
             schedule=timedelta(minutes=settings.metadata_migration_interval_minutes),
@@ -93,15 +113,71 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             expires=3600,
             priority=TaskPriority.BACKGROUND,
         ),
+        PeriodicTask(
+            key="admission-recover",
+            task=TaskName.ADMISSION_RECOVER.value,
+            schedule=settings.admission_recover_interval_seconds,
+            enabled=settings.admission_recover_enabled,
+            # A missed sweep only means the next one sees the same state, so a
+            # backlog entry can be dropped instead of run late.
+            expires=settings.admission_recover_interval_seconds * 2,
+            # The dispatch units must not queue behind the work they wake.
+            queue=QueueName.MEMORY_ADMISSION.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        # Fallback write sweep, taken over from the API's ``flush-conversation``
+        # beat entry. It only enumerates conversations whose write cursor is
+        # behind and admits their graph writes through the dispatch admission;
+        # the admitted units keep running on the API's worker, so this entry
+        # gets its own light queue instead of the LLM-bound work queue.
+        PeriodicTask(
+            key="flush-conversation",
+            task=TaskName.FLUSH_CONVERSATION.value,
+            schedule=settings.flush_conversation_interval_seconds,
+            enabled=settings.flush_conversation_enabled,
+            # The next run re-enumerates everything; a backlog entry is stale.
+            expires=settings.flush_conversation_expires_seconds,
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        # Storage-outbox projection, taken over from the API's
+        # ``scan-outbox-projection`` beat entry. The PostgreSQL lease keeps
+        # the two services from projecting the same row twice.
+        PeriodicTask(
+            key="outbox-projection",
+            task=TaskName.OUTBOX_PROJECTION.value,
+            schedule=settings.outbox_scan_interval_seconds,
+            enabled=settings.outbox_projection_enabled,
+            # The next run re-enumerates the outbox, so a backlog entry may be
+            # dropped instead of run late.
+            expires=settings.outbox_scan_interval_seconds,
+            # Projection owns a dedicated worker: it must not wait behind the
+            # memory work it is only weakly related to.
+            queue=QueueName.MEMORY_PROJECTION.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        # Daily retention cleanup, taken over from the API's ``cleanup-outbox``
+        # entry. It shares the rollout switch with the projection loop: enabling
+        # one without the other would either grow the table forever or delete
+        # rows another service still depends on.
+        PeriodicTask(
+            key="outbox-cleanup",
+            task=TaskName.OUTBOX_CLEANUP.value,
+            schedule=crontab(hour=settings.outbox_cleanup_hour, minute=0),
+            enabled=settings.outbox_projection_enabled,
+            expires=3600,
+            # Same dedicated projection worker as the scan.
+            queue=QueueName.MEMORY_PROJECTION.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
     )
+    # Extension entries carry their own queue and enable switch; the open build
+    # contributes none and never imports the package.
+    return open_build + extension_periodic(load_extensions(settings))
 
 
 def build_beat_schedule(settings: JobsSettings | None = None) -> dict[str, dict[str, Any]]:
     """Render the enabled declarations into ``celery_app.conf.beat_schedule``."""
 
     settings = settings or get_settings()
-    return {
-        entry.key: entry.celery_entry()
-        for entry in periodic_tasks(settings)
-        if entry.enabled
-    }
+    return {entry.key: entry.celery_entry() for entry in periodic_tasks(settings) if entry.enabled}

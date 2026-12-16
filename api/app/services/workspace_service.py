@@ -347,6 +347,12 @@ def _raise_model_config_error(
     code: BizCode = BizCode.INVALID_PARAMETER,
 ) -> None:
     """将模型配置问题聚合为一条 BusinessException 抛出，并携带结构化详情。"""
+    if code == BizCode.INVALID_PARAMETER and any(
+        issue.get("reason") == "quota_exceeded" for issue in issues
+    ):
+        # Provider quota exhaustion is not a parameter error: surface 402/3018.
+        # Explicit codes (e.g. STATE_CONFLICT) keep their own semantics.
+        code = BizCode.QUOTA_EXCEEDED
     raise BusinessException(
         _issue_summary_message(issues, locale),
         code,
@@ -898,9 +904,14 @@ async def _validate_workspace_slot_runtime(
             probe_cache[probe_key] = outcome
 
     if outcome.kind != "valid":
+        reason = (
+            "quota_exceeded"
+            if outcome.failure_reason == "quota_exceeded"
+            else _REMOTE_PROBE_REASONS[outcome.kind]
+        )
         return _model_issue(
             slot,
-            reason=_REMOTE_PROBE_REASONS[outcome.kind],
+            reason=reason,
             detail=outcome.detail,
             **issue_context,
         )
@@ -1104,7 +1115,19 @@ def switch_workspace(
     business_logger.debug(f"用户 {user.username} 请求切换工作空间为 {workspace_id}")
 
     # 检查用户是否为成员或超级管理员
-    _check_workspace_member_permission(db, workspace_id, user)
+    db_workspace = _check_workspace_member_permission(db, workspace_id, user)
+
+    # SuperuserPolicy does not enforce tenant scope; reject cross-tenant switches
+    # as not-found to avoid leaking workspace existence.
+    if db_workspace is not None and db_workspace.tenant_id != user.tenant_id:
+        business_logger.warning(
+            f"拒绝跨租户切换工作空间: user_tenant={user.tenant_id}, "
+            f"workspace_tenant={db_workspace.tenant_id}"
+        )
+        raise BusinessException(
+            message="Workspace not found",
+            code=BizCode.WORKSPACE_NOT_FOUND
+        )
 
     # 更新当前用户的工作空间上下文
     try:

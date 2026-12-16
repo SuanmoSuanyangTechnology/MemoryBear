@@ -13,13 +13,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+from observability_core.logging import log_diagnostic
+from observability_core.redaction import redact_for_log
+from observability_core.request_logging import _exception_nodes, _safe_exception_chain
 from openai import APIStatusError
 from redbear_model import ResolvedModelConfig
 from redbear_model.telemetry import provider_failure_scope
 
 from ..errors import BizCode
-from ..logging import log_diagnostic, redact_for_log
-from ..request_logging import _exception_nodes, _safe_exception_chain
 
 logger = logging.getLogger(__name__)
 _current: ContextVar[InvokeDiagnostics | None] = ContextVar("invoke_diagnostics", default=None)

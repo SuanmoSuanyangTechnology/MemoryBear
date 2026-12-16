@@ -4,7 +4,7 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{ExecutionResult, LIB_PATH};
+use super::{ExecutionResult, RunError, LIB_PATH};
 use crate::config::Config;
 use crate::models::RunnerOptions;
 
@@ -38,7 +38,7 @@ pub async fn run(
     code_b64: &str,
     preload: &str,
     options: &RunnerOptions,
-) -> Result<ExecutionResult, String> {
+) -> Result<ExecutionResult, RunError> {
     let checked_preload = if config.enable_preload { preload } else { "" };
     let enable_network = options.enable_network && config.enable_network;
     let timeout_secs = config.worker_timeout;
@@ -46,7 +46,7 @@ pub async fn run(
     // Validate the incoming code is well-formed base64 BEFORE it is spliced
     // into the JS template — consistent with the Python runner and closing the
     // string-injection surface in build_script.
-    let code_b64 = validate_base64(code_b64)?;
+    let code_b64 = validate_base64(code_b64).map_err(RunError::internal)?;
 
     let script = build_script(&code_b64, checked_preload);
     let script_bytes = script.into_bytes();
@@ -100,14 +100,14 @@ pub async fn run(
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("spawn nodejs: {e}"))?;
+        .map_err(|e| RunError::internal(format!("spawn nodejs: {e}")))?;
 
     // Write the script to stdin, then close it so Node.js starts execution.
     if let Some(mut stdin) = child.stdin.take() {
         stdin
             .write_all(&script_bytes)
             .await
-            .map_err(|e| format!("stdin write: {e}"))?;
+            .map_err(|e| RunError::internal(format!("stdin write: {e}")))?;
     }
 
     let output = tokio::time::timeout(
@@ -115,8 +115,8 @@ pub async fn run(
         child.wait_with_output(),
     )
     .await
-    .map_err(|_| "Execution timeout".to_string())?
-    .map_err(|e| format!("process: {e}"))?;
+    .map_err(|_| RunError::Timeout)?
+    .map_err(|e| RunError::internal(format!("process: {e}")))?;
 
     Ok(ExecutionResult {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

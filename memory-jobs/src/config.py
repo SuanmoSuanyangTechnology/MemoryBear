@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Literal
 from urllib.parse import quote_plus, urlparse, urlsplit, urlunsplit
 
-from pydantic import AliasChoices, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings
 from sqlalchemy.engine import make_url
 from task_bridge.mem_router import MAX_PRIORITY, QueueName
@@ -147,6 +147,11 @@ class JobsSettings(BaseSettings):
     task_default_queue: str = Field(
         QueueName.MEMORY_JOBS.value, validation_alias="JOBS_TASK_DEFAULT_QUEUE"
     )
+    #: Comma-separated modules that contribute edition-specific jobs, domain
+    #: wirings, routes, beat entries and result serializers (for example
+    #: ``enterprise_ext.memory_jobs`` in the enterprise build). Empty is the
+    #: open build. A configured module must import.
+    jobs_extension_modules: str = Field("", validation_alias="JOBS_EXTENSION_MODULES")
     task_time_limit_seconds: int = Field(3600, ge=1, validation_alias="JOBS_TASK_TIME_LIMIT")
     task_soft_time_limit_seconds: int = Field(
         3000, ge=1, validation_alias="JOBS_TASK_SOFT_TIME_LIMIT"
@@ -170,6 +175,17 @@ class JobsSettings(BaseSettings):
     worker_send_task_events: bool = Field(True, validation_alias="JOBS_WORKER_SEND_TASK_EVENTS")
     task_send_sent_event: bool = Field(True, validation_alias="JOBS_TASK_SEND_SENT_EVENT")
     result_expires_seconds: int = Field(3600, ge=0, validation_alias="JOBS_RESULT_EXPIRES")
+
+    # ---------------------------------------------------------- GDS topology
+    gds_topology_scan_interval_minutes: int = Field(
+        60, ge=1, validation_alias="GDS_TOPOLOGY_SCAN_INTERVAL_MINUTES"
+    )
+    gds_topology_active_hours: int = Field(
+        2, ge=1, validation_alias="GDS_TOPOLOGY_ACTIVE_HOURS"
+    )
+    gds_topology_inflight_ttl_sec: int = Field(
+        86400, ge=1, validation_alias="GDS_TOPOLOGY_INFLIGHT_TTL_SEC"
+    )
 
     # ------------------------------------------------- profile cache periodic scan
     #: The scanner dispatches ``memory_jobs.profile_cache.generate`` for users
@@ -207,6 +223,16 @@ class JobsSettings(BaseSettings):
         10800, ge=1, le=7 * 24 * 60 * 60,
         validation_alias="JOBS_METADATA_MIGRATION_CIRCUIT_BREAKER_SECONDS",
     )
+    # ------------------------------------------------ scene community daily scan
+    scene_community_scan_enabled: bool = Field(
+        True, validation_alias="JOBS_SCENE_COMMUNITY_SCAN_ENABLED"
+    )
+    scene_community_scan_hour_utc: int = Field(
+        20, ge=0, le=23, validation_alias="JOBS_SCENE_COMMUNITY_SCAN_HOUR_UTC"
+    )
+    scene_community_scan_minute_utc: int = Field(
+        0, ge=0, le=59, validation_alias="JOBS_SCENE_COMMUNITY_SCAN_MINUTE_UTC"
+    )
     # ------------------------------------------------ interest distribution cache
     #: TTL of the interest-distribution cache the pre-warm units write. Shares
     #: its env name with memory-profile, which writes the same key from the
@@ -242,6 +268,135 @@ class JobsSettings(BaseSettings):
     )
     model_service_max_keepalive_connections: int = Field(
         20, validation_alias="MODEL_SERVICE_MAX_KEEPALIVE_CONNECTIONS"
+    )
+    #: East-west invoke protocol: ``http`` keeps the SSE/JSON invoke contract,
+    #: ``grpc`` uses ModelInvokeService with the same frame semantics. Both
+    #: services share these names (see MODEL_SERVICE_PROTOCOL in mem-knowledge).
+    model_service_protocol: Literal["http", "grpc"] = Field(
+        "http", validation_alias="MODEL_SERVICE_PROTOCOL"
+    )
+    model_service_grpc_target: str = Field(
+        "dns:///model-service:9090", validation_alias="MODEL_SERVICE_GRPC_TARGET"
+    )
+    #: RPC deadline for one non-stream call (llm/embedding/rerank); streaming
+    #: keeps the idle budget instead. Must stay above the margin.
+    model_service_invoke_grpc_call_budget_seconds: float = Field(
+        180.0,
+        gt=0,
+        validation_alias="MODEL_SERVICE_INVOKE_GRPC_CALL_BUDGET_SECONDS",
+    )
+    #: Response-trip/orchestration reserve kept off the RPC deadline.
+    model_service_invoke_grpc_margin_seconds: float = Field(
+        5.0, gt=0, validation_alias="MODEL_SERVICE_INVOKE_GRPC_MARGIN_SECONDS"
+    )
+    grpc_max_message_bytes: int = Field(
+        67108864, gt=0, validation_alias="GRPC_MAX_MESSAGE_BYTES"
+    )
+    grpc_keepalive_time_ms: int = Field(
+        30000, gt=0, validation_alias="GRPC_KEEPALIVE_TIME_MS"
+    )
+    grpc_keepalive_timeout_ms: int = Field(
+        10000, gt=0, validation_alias="GRPC_KEEPALIVE_TIMEOUT_MS"
+    )
+
+    # ------------------------------------------------------ dispatch admission
+    #: Periodic sweep of the dispatch-admission layer: expire attempts whose
+    #: result is unknown, re-arm units with queued-but-idle work and wake them.
+    #: Producers admit submissions through the same ``task_bridge.mem_admission``
+    #: contract; these knobs only tune the worker.
+    admission_recover_enabled: bool = Field(
+        True, validation_alias="JOBS_ADMISSION_RECOVER_ENABLED"
+    )
+    admission_recover_interval_seconds: int = Field(
+        15, ge=1, validation_alias="JOBS_ADMISSION_RECOVER_INTERVAL_SECONDS"
+    )
+    #: An attempt older than this is expired even when the Celery result backend
+    #: still reports nothing about it. Keep it above the task budget so a
+    #: legitimate long unit is not expired while it is still running.
+    admission_attempt_timeout_seconds: int = Field(
+        7800, ge=1, validation_alias="JOBS_ADMISSION_ATTEMPT_TIMEOUT_SECONDS"
+    )
+    #: Running attempts examined per recovery sweep.
+    admission_pending_batch: int = Field(
+        500, ge=1, validation_alias="JOBS_ADMISSION_PENDING_BATCH"
+    )
+    #: Ready units woken per recovery sweep.
+    admission_ready_batch: int = Field(
+        200, ge=1, validation_alias="JOBS_ADMISSION_READY_BATCH"
+    )
+    #: Active units examined per recovery sweep (the re-arm rescan).
+    admission_scan_units: int = Field(
+        1000, ge=1, validation_alias="JOBS_ADMISSION_SCAN_UNITS"
+    )
+    #: TTL of the recovery heartbeat key; producers read it to decide whether
+    #: the worker side of the admission layer is alive.
+    admission_heartbeat_ttl_seconds: int = Field(
+        60, ge=1, validation_alias="JOBS_ADMISSION_HEARTBEAT_TTL_SECONDS"
+    )
+
+    # ------------------------------------------------------ flush conversation
+    #: Fallback write sweep taken over from the API's ``flush-conversation``
+    #: beat entry. Each run enumerates conversations whose sliding window never
+    #: filled and admits their pending graph writes through the dispatch
+    #: admission; the admitted units still run on the API's write worker.
+    flush_conversation_enabled: bool = Field(
+        True, validation_alias="JOBS_FLUSH_CONVERSATION_ENABLED"
+    )
+    flush_conversation_interval_seconds: int = Field(
+        60, ge=1, validation_alias="JOBS_FLUSH_CONVERSATION_INTERVAL_SECONDS"
+    )
+    #: A backlog sweep is superseded by the next one, so it may be dropped.
+    #: Must stay >= 1: ``expires=0`` would drop every beat message immediately
+    #: and silently disable the sweep.
+    flush_conversation_expires_seconds: int = Field(
+        120, ge=1, validation_alias="JOBS_FLUSH_CONVERSATION_EXPIRES_SECONDS"
+    )
+    #: Community free-plan write QPS, applied when memory-enterprise is absent
+    #: or returns no subscription. Keeps the API's ``default_free_plan`` value.
+    quota_pre_user_memory_write_qps_limit: int = Field(
+        50, ge=0, validation_alias="QUOTA_PRE_USER_MEMORY_WRITE_QPS_LIMIT"
+    )
+
+    # --------------------------------------------------------- storage outbox
+    #: Take over the API's storage-outbox projection loop (the ``scan-outbox-
+    #: projection`` and ``cleanup-outbox`` beat entries). The consumer side runs
+    #: here, so it is on by default; the remaining knobs reuse the API's exact
+    #: env names so the existing deployment config needs no rename.
+    outbox_projection_enabled: bool = Field(
+        True, validation_alias="JOBS_OUTBOX_PROJECTION_ENABLED"
+    )
+    #: Beat interval of one projection batch, in seconds. Also the entry's
+    #: expiry: a backlog message is superseded by the next run.
+    outbox_scan_interval_seconds: int = Field(
+        5, ge=1, le=3600, validation_alias="OUTBOX_SCAN_INTERVAL_SECONDS"
+    )
+    #: Events claimed (and cleanup rows deleted) per batch/statement.
+    outbox_batch_size: int = Field(
+        100, ge=1, le=1000, validation_alias="OUTBOX_BATCH_SIZE"
+    )
+    #: Lease lifetime: a row whose heartbeat is older than this is reclaimable.
+    #: The heartbeat renewal cadence is derived from it (``min(10, timeout/3)``).
+    outbox_processing_timeout_seconds: int = Field(
+        300, ge=30, le=3600, validation_alias="OUTBOX_PROCESSING_TIMEOUT_SECONDS"
+    )
+    #: Days a ``processed`` row is kept; mirrors the API's history window.
+    outbox_retention_days: int = Field(
+        30, ge=1, le=3650, validation_alias="OUTBOX_RETENTION_DAYS"
+    )
+    #: Days a ``failed`` row is kept: longer, because it is the only trace of a
+    #: projection that never landed.
+    outbox_failed_retention_days: int = Field(
+        60, ge=1, le=3650, validation_alias="OUTBOX_FAILED_RETENTION_DAYS"
+    )
+    #: UTC hour of the daily retention cleanup (18 UTC matches the API, i.e.
+    #: 02:00 Beijing time).
+    outbox_cleanup_hour: int = Field(
+        18, ge=0, le=23, validation_alias="OUTBOX_CLEANUP_HOUR"
+    )
+    #: Longest error text persisted on a failed row; kept bounded so a driver
+    #: message cannot bloat the event row or the logs.
+    outbox_error_max_length: int = Field(
+        4096, ge=64, le=16384, validation_alias="OUTBOX_ERROR_MAX_LENGTH"
     )
 
     # ------------------------------------------------------------ Elasticsearch
@@ -281,9 +436,16 @@ class JobsSettings(BaseSettings):
     memory_enterprise_timeout_seconds: float = Field(
         3.0, gt=0, validation_alias="MEMORY_ENTERPRISE_TIMEOUT_SECONDS"
     )
-    memory_enterprise_token: str = Field(
-        "", validation_alias="MEMORY_ENTERPRISE_TOKEN"
+    #: Shared service credential memory-enterprise checks as ``X-Internal-Token``.
+    #: The same value is configured on memory-enterprise and memory-profile;
+    #: missing leaves enterprise calls degraded as unavailable.
+    memory_internal_token: SecretStr = Field(
+        SecretStr(""), validation_alias="MEMORY_INTERNAL_TOKEN"
     )
+
+    # ------------------------------------------------------- service-to-service
+    # memory-enterprise calls authenticate with the static shared token above.
+    # File-service URL lookups use its public read, so no token is sent.
 
     # --------------------------------------------------------------------- Neo4j
     neo4j_uri: str = Field("bolt://localhost:7687", validation_alias="NEO4J_URI")
@@ -336,6 +498,26 @@ class JobsSettings(BaseSettings):
             raise ValueError("MODEL_SERVICE_BASE_URL must not contain query or fragment")
         return value
 
+    @model_validator(mode="after")
+    def validate_model_service_grpc(self) -> JobsSettings:
+        """gRPC invoke needs a target and a margin that cannot starve the call."""
+
+        if self.model_service_protocol != "grpc":
+            return self
+        if not self.model_service_grpc_target.strip():
+            raise ValueError(
+                "MODEL_SERVICE_GRPC_TARGET must be set when MODEL_SERVICE_PROTOCOL=grpc"
+            )
+        if (
+            self.model_service_invoke_grpc_margin_seconds
+            >= self.model_service_invoke_grpc_call_budget_seconds
+        ):
+            raise ValueError(
+                "MODEL_SERVICE_INVOKE_GRPC_MARGIN_SECONDS must be smaller than "
+                "MODEL_SERVICE_INVOKE_GRPC_CALL_BUDGET_SECONDS"
+            )
+        return self
+
     @property
     def sync_database_url(self) -> str:
         """SQLAlchemy URL for the blocking psycopg driver."""
@@ -370,6 +552,17 @@ class JobsSettings(BaseSettings):
         if self.celery_result_backend:
             return self.celery_result_backend
         return _redis_url_with_db(self.resolved_redis_url, self.redis_db_celery_backend)
+
+    @property
+    def jobs_extension_module_names(self) -> tuple[str, ...]:
+        """The configured extension modules, trimmed and de-duplicated."""
+
+        names: list[str] = []
+        for part in self.jobs_extension_modules.split(","):
+            name = part.strip()
+            if name and name not in names:
+                names.append(name)
+        return tuple(names)
 
     @property
     def elasticsearch_hosts(self) -> list[str]:

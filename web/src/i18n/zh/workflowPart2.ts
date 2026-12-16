@@ -64,6 +64,7 @@ export const workflowPart2 = {
       status: '状态',
       elapsedTime: '运行时间',
       totalTokens: '总 TOKEN 数',
+      timelineToolCallsTitle: '执行了 {{count}} 个工具调用',
       checkList: '检查清单',
       checkListDesc: '发布前确保所有问题均已解决',
       checkListEmpty: '没有发现问题',

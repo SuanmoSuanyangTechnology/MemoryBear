@@ -1,6 +1,7 @@
 import { type FC, useRef, type SetStateAction, type Dispatch, useMemo } from 'react'
 import * as d3 from 'd3'
 import { useTranslation } from 'react-i18next'
+import { Spin, Flex } from 'antd'
 
 import PageEmpty from '@/components/Empty/PageEmpty'
 import { Colors } from './utils/utils'
@@ -20,6 +21,7 @@ interface GraphNetworkChartProps {
   activeEdgeDirection?: 'a_to_b' | 'b_to_a' | null;
   activeRelationIndex?: number;
   regionId?: string | null;
+  loading?: boolean;
 }
 
 const GraphNetworkChart: FC<GraphNetworkChartProps> = ({
@@ -32,6 +34,7 @@ const GraphNetworkChart: FC<GraphNetworkChartProps> = ({
   activeEdgeDirection,
   activeRelationIndex: activeRelationIndexProp,
   regionId,
+  loading = false,
 }) => {
   const { t } = useTranslation()
   const containerRef = useRef<HTMLDivElement>(null)
@@ -78,6 +81,16 @@ const GraphNetworkChart: FC<GraphNetworkChartProps> = ({
     activeEdgeDirection,
     activeRelationIndex: activeRelationIndexProp,
   })
+
+  if (loading) {
+    return (
+      <Flex align="center" justify="center" className="rb:w-full rb:h-full spin">
+        <Spin tip={t('userMemory.relationshipLoadingTip')} size="large" className="rb:text-gray-600!">
+          <div className="rb:w-64 rb:h-64" />
+        </Spin>
+      </Flex>
+    )
+  }
 
   if (!nodes || nodes.length === 0) {
     return <PageEmpty />

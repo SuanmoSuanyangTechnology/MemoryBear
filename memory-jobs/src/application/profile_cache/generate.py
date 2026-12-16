@@ -16,13 +16,13 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from src.application.ports.chat_model import ChatModel
-from src.application.ports.clock import Clock
-from src.application.ports.llm import ChatModelFactory
-from src.application.ports.lock import InflightLock
-from src.application.ports.prompts import PromptCatalog
-from src.application.ports.scene_names import SceneNameLookup
-from src.application.ports.uow import UnitOfWork
+from src.application.ports.profile_cache.scene_names import SceneNameLookup
+from src.application.ports.shared.chat_model import ChatModel
+from src.application.ports.shared.chat_model_factory import ChatModelFactory
+from src.application.ports.shared.clock import Clock
+from src.application.ports.shared.lock import InflightLock
+from src.application.ports.shared.prompts import PromptCatalog
+from src.application.ports.shared.uow import UnitOfWork
 from src.application.profile_cache.generators import (
     SUMMARY_ENTITY_QUERY_LIMIT,
     SUMMARY_STATEMENT_QUERY_LIMIT,
