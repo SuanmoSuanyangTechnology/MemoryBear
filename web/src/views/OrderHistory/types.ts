@@ -32,9 +32,15 @@ export interface Order {
   package_version: string;
   product_type: string;
   legacy_product_type?: string;
-  package_snapshot: Package | ResourcePack;
+  package_snapshot: Package | ResourcePack | null;
   business_type: 'purchase' | 'renewal' | 'upgrade' | 'recharge' | 'downgrade' | 'free';
   multiplier: number;
+  quantity?: number | null;
+  periods?: number | null;
+  duration_multiplier?: number | null;
+  source_type?: 'resource_pack' | 'package_plan';
+  credit_amount?: string | number | null;
+  credit_status?: 'none' | 'pending' | 'granted' | 'skipped' | 'failed';
   payable_amount: string;
   payment_method: 'bank_transfer' | 'paypal';
   pay_txn_id: string;
@@ -55,16 +61,17 @@ export interface Order {
  * Order detail component ref interface
  */
 export interface OrderDetailRef {
-  handleOpen: (order: Order) => void;
+  handleOpen: (order: Order | GroupOrder) => void;
 }
 
 export interface OrderItem extends Order {
   resource_pack_instance_id: string | null;
   source_type: 'resource_pack' | 'package_plan';
-  source_channel: 'direct';
+  source_channel: 'direct' | 'sso';
   source_id: string | null;
 }
 export interface GroupOrder {
+  order_no: string;
   status: 'pending' | 'approved' | 'rejected';
   order_count: number;
   payable_amount: string;

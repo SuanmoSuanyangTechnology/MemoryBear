@@ -1,457 +1,375 @@
-/**
- * ResourcePack Component
- *
- * Add-on resource packs:
- * - Left side: category list with switching
- * - Right side: current available total quota, expansion tier selection, purchase quantity and total
- * - Bottom cart bar: summarize selected resource packs and proceed to order confirmation
- *
- * @component
- */
-import { useMemo, useState, useRef, useEffect, type FC } from 'react';
-import { useTranslation } from 'react-i18next';
-import { Flex, Button, InputNumber, Popconfirm, Tooltip, message } from 'antd';
-import clsx from 'clsx';
-import { CheckCircleFilled } from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom';
-
-import type { ResourcePack, ResourcePackTier, ResourceUsageItem } from './types';
-import { billingUnits, getUnit } from './constant';
-import { getResourcePacks } from '@/api/package';
-import PackageIcon from './PackageIcon'
+import { useEffect, useState } from 'react'
+import { Alert, Button, Empty, Flex, InputNumber, Spin, App, Popconfirm } from 'antd'
+import { useNavigate } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
+import clsx from 'clsx'
+import { CheckCircleFilled, MinusOutlined, PlusOutlined } from '@ant-design/icons'
+import { getResourcePacks } from '@/api/package'
 import { getQuotaUsage } from '@/api/user'
+import PackageIcon from './PackageIcon'
+import type { CartItem, ResourcePack, ResourceUsageItem } from './types'
+import { getUnit, billingUnits } from './constant'
+import {
+  cartPrice,
+  clampCount,
+  countPacks,
+  durationUnit,
+  lineAmount,
+  maxDuration,
+  grantLabel,
+  withinLimits,
+} from './billing'
 
-/** Generate unique key for cart item by resource pack ID */
-const itemKey = (resourcePackId: string) => resourcePackId;
-
-
-const getPackage = (key: string) => {
-  return billingUnits.find((item) => item.key === key);
-}
-const ResourcePackage: FC = () => {
-  const { t, i18n } = useTranslation();
-  const navigate = useNavigate();
-
-  const isZh = i18n.language?.startsWith('zh');
-  const [resourcePacks, setResourcePacks] = useState<ResourcePack[]>([]);
-  const [selectedResourcePack, setSelectedResourcePack] = useState<ResourcePack | null>(null);
-  const [activeSpecTier, setActiveSpecTier] = useState<ResourcePackTier | null>(null);
-  const [quantity, setQuantity] = useState(1);
-
-  const getResourcePackList = async () => {
-    getResourcePacks({page: 1, pagesize: 100})
-      .then(res => {
-        const resourcePackList = (res as { items: ResourcePack[] }).items || [];
-        setResourcePacks(resourcePackList);
-        setSelectedResourcePack(resourcePackList[0]);
-      })
-  }
-  const [quotaUsage, setQuotaUsage] = useState<Record<string, ResourceUsageItem>>({});
-  const getQuotaUsages = () => {
-    getQuotaUsage().then(res => {
-      setQuotaUsage(res as Record<string, ResourceUsageItem>);
-    })
-  }
-  useEffect(() => {
-    getResourcePackList();
-    getQuotaUsages();
-  }, []);
+export default function ResourcePackage() {
+  const { t, i18n } = useTranslation()
+  const navigate = useNavigate()
+  const en = i18n.language.startsWith('en')
+  const [packs, setPacks] = useState<ResourcePack[]>([])
+  const { message } = App.useApp()
+  const [usage, setUsage] = useState<Record<string, ResourceUsageItem>>({})
+  const [selectedId, setSelectedId] = useState('')
+  const [tierId, setTierId] = useState('')
+  const [quantity, setQuantity] = useState(1)
+  const [duration, setDuration] = useState(1)
+  const [cart, setCart] = useState<CartItem[]>([])
+  const [failed, setFailed] = useState(false)
+  const [cartOpen, setCartOpen] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [requestKey, setRequestKey] = useState(0)
 
   useEffect(() => {
-    if (selectedResourcePack) {
-      setActiveSpecTier(selectedResourcePack.tiers[0]);
-    }
-  }, [selectedResourcePack]);
-
-  const handleChangeTier = (tier: ResourcePackTier) => {
-    const key = selectedResourcePack?.id || '';
-    const current = cart[key];
-    setActiveSpecTier(tier);
-    setQuantity(current?.tiers?.[0]?.amount || 1);
-  }
-
-  const [cart, setCart] = useState<Record<string, ResourcePack>>({});
-  const cartItems = useMemo(() => Object.values(cart), [cart]);
-  const cartCount = cartItems.reduce((sum, item) => sum + (item.tiers?.[0]?.amount ?? 0), 0);
-  const cartTotal = cartItems.reduce((sum, item) => sum + Number(item.tiers[0].unit_price) * (item.tiers?.[0].amount || 0), 0);
-  // Update cart
-  const handleAddToCart = () => {
-    if (!selectedResourcePack || !activeSpecTier) return;
-    const key = itemKey(selectedResourcePack.id);
-    setCart(prev => {
-      return {
-        ...prev,
-        [key]: {
-          ...selectedResourcePack,
-          tiers: [{
-            ...activeSpecTier,
-            amount: quantity,
-          }],
-        },
-      };
-    });
-    message.success(t('package.confirmAddCart'));
-  };
-  /** Clear cart */
-  const handleClearCart = () => {
-    setCart({});
-    setCartExpanded(false);
-    message.success(t('package.cartCleared'));
-  };
-  /** Remove item from cart */
-  const handleRemoveCartItem = (key: string) => {
-    setCart(prev => {
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
-    // Collapse cart detail if empty after removal
-    if (Object.keys(cart).length <= 1) setCartExpanded(false);
-  };
-  /** Update quantity of cart item */
-  const handleUpdateCartQty = (key: string, qty: number | null) => {
-    const current = cart[key];
-    if (current) {
-      if (current.tiers[0].tier_id === activeSpecTier?.tier_id) {
-        setQuantity(qty ?? 0);
+    let active = true
+    setFailed(false)
+    setLoading(true)
+    async function loadPacks() {
+      const rows: ResourcePack[] = []
+      for (let page = 1; active; page++) {
+        const result = (await getResourcePacks({ page, pagesize: 100 })) as {
+          items: ResourcePack[]
+          page?: { hasnext: boolean }
+        }
+        rows.push(
+          ...result.items.filter(
+            (p) => p.status !== false && p.tiers?.length && (!p.kind || ['credit', 'quota'].includes(p.kind))
+          )
+        )
+        if (!result.page?.hasnext || !result.items.length) break
       }
+      if (!active) return
+      setPacks(rows)
+      setSelectedId(rows[0]?.id ?? '')
+      setTierId(rows[0]?.tiers[0]?.tier_id ?? '')
     }
-    setCart(prev => {
-      const existing = cart[key];
-      if (!existing) return prev;
-      let tier = existing.tiers[0]
-      tier = {
-        ...tier,
-        amount: qty ?? 0,
-      };
-      return {
-        ...prev,
-        [key]: { ...existing, tiers: [tier] },
-      };
-    });
-  };
-  // Go to checkout
-  const handleCheckout = () => {
-    if (cartCount < 1) return;
-    navigate('/order-pay', {
-      state: {
-        resourcePacks: cartItems,
-        jumpFrom: '/resource-pack',
-      },
-    });
-  };
-
-  const [cartExpanded, setCartExpanded] = useState(false);
-  /** Whether cart detail panel is expanded and has content */
-  const cartPanelOpen = cartExpanded && cartItems.length > 0;
-  /** Measured cart panel height for dynamic two-column height calculation */
-  const cartPanelRef = useRef<HTMLDivElement>(null);
-  const [cartPanelHeight, setCartPanelHeight] = useState(0);
-  useEffect(() => {
-    if (!cartPanelOpen || !cartPanelRef.current) {
-      setCartPanelHeight(0);
-      return;
+    loadPacks()
+      .catch(() => {
+        if (active) setFailed(true)
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    getQuotaUsage()
+      .then((data) => {
+        if (active) setUsage(data as Record<string, ResourceUsageItem>)
+      })
+      .catch(() => {
+        /* Quota usage is optional. */
+      })
+    return () => {
+      active = false
     }
-    const el = cartPanelRef.current;
-    const update = () => setCartPanelHeight(el.offsetHeight);
-    update();
-    const ro = new ResizeObserver(update);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [cartPanelOpen, cartItems.length]);
-  const handleSelectResourcePack = (resource: ResourcePack) => {
-    if (resource.id === selectedResourcePack?.id) return;
-    setSelectedResourcePack(resource);
-    setQuantity(1);
-  };
-
-  const isHasAdd = useMemo(() => {
-    return cartItems.find(item => item.id === selectedResourcePack?.id)
-  }, [cartItems, selectedResourcePack])
+  }, [requestKey])
+  const pack = packs.find((item) => item.id === selectedId)
+  const tier = pack?.tiers.find((item) => item.tier_id === tierId) ?? pack?.tiers[0]
+  const cycle = tier?.billing_cycle
+  const durationMax = maxDuration(cycle)
+  const add = () => {
+    if (!pack || !tier) return
+    const next = [...cart.filter((item) => item.pack.id !== pack.id), { pack, tier, quantity, duration }]
+    if (!withinLimits(next)) {
+      message.warning(t('package.cartLimit'))
+      return
+    }
+    setCart(next)
+    message.success(t('package.cartUpdated'))
+  }
+  const go = () => navigate('/order-pay', { state: { cart, jumpFrom: '/pricing' } })
+  const selectPack = (item: ResourcePack) => {
+    const saved = cart.find((row) => row.pack.id === item.id)
+    setSelectedId(item.id)
+    setTierId(saved?.tier.tier_id ?? item.tiers[0].tier_id)
+    setQuantity(saved?.quantity ?? 1)
+    setDuration(saved?.duration ?? 1)
+  }
+  const update = (row: CartItem, patch: Partial<Pick<CartItem, 'quantity' | 'duration'>>) => {
+    setCart((rows) => rows.map((item) => (item === row ? { ...item, ...patch } : item)))
+    if (row.pack.id === pack?.id && row.tier.tier_id === tier?.tier_id) {
+      if (patch.quantity) setQuantity(patch.quantity)
+      if (patch.duration) setDuration(patch.duration)
+    }
+  }
   return (
-    <Flex vertical gap={16} className="rb:relative rb:h-full! rb:min-h-0!">
-      {/* Top description */}
-      <Flex justify="space-between" align="start">
+    <Flex vertical gap={14} className="rb:flex-1 rb:min-h-0 rb:overflow-y-auto">
+      <Flex wrap gap={12} justify="space-between" align="center">
         <div>
-          <h2 className="rb:text-[18px] rb:font-bold rb:mb-1">{t('package.resourcePackTitle')}</h2>
-          <p className="rb:text-[13px] rb:text-[#5B6167]">{t('package.resourcePackDesc')}</p>
+          <h2 className="rb:m-0 rb:text-lg rb:font-semibold">{t('package.resourcePackTitle')}</h2>
+          <p className="rb:mb-0 rb:mt-1 rb:text-sm rb:text-[#737780]">{t('package.resourcePackDesc')}</p>
         </div>
       </Flex>
-
-      <Flex gap={16}
-        align="stretch"
-        className="rb:min-h-0"
-        style={{ height: `calc(100% - 144px - ${cartPanelHeight}px)` }}
-      >
-        {/* Left category list */}
-        <Flex vertical gap={8} className="rb:w-75 rb:shrink-0 rb:min-h-0 rb:overflow-y-auto rb:pr-1">
-          {resourcePacks.map(resource => {
-            const active = resource.id === selectedResourcePack?.id;
-            const current = cartItems.find(item => item.id === resource.id);
-            const inCartQty = current?.tiers?.[0]?.amount ?? 0;
-            return (
-              <Tooltip key={resource.id} title={isZh ? resource.name_zh : resource.name_en}>
-                <Flex
-                  key={resource.id}
-                  align="center"
-                  gap={12}
-                  className={clsx(
-                    'rb:cursor-pointer rb:rounded-[10px] rb:p-3! rb:transition-colors', {
-                      'rb:bg-[#155EEF] rb:text-white': active,
-                      'rb:bg-white rb:border rb:border-[#EBEBEB] rb:hover:border-[#155EEF]': !active,
-                    },
-                  )}
-                  onClick={() => handleSelectResourcePack(resource)}
-                >
-                  <Flex
-                    align="center"
-                    justify="center"
-                    className="rb:shrink-0 rb:size-8 rb:rounded-lg"
-                    style={{ backgroundColor: active ? 'rgba(255,255,255,0.12)' : '#F4F5F7' }}
-                  >
-                    <PackageIcon iconKey={getPackage(resource.billing_units[0])?.icon as string} color={active ? '#FFFFFF' : '#155EEF'} />
-                  </Flex>
-                  <div className="rb:min-w-0 rb:flex-1">
-                    <div className="rb:text-[14px] rb:font-medium rb:truncate">{isZh ? resource.name_zh : resource.name_en}</div>
-                    <div className={clsx('rb:text-[12px] rb:truncate', active ? 'rb:text-white/60' : 'rb:text-[#5B6167]')}>
-                      {isZh ? resource.description_zh : resource.description_en}
-                    </div>
-                  </div>
-                  {inCartQty > 0 && (
-                    <Tooltip title={t('package.inCartTip', { count: inCartQty })}>
-                      <Flex
-                        align="center"
-                        justify="center"
-                        className={clsx(
-                          'rb:shrink-0 rb:min-w-5 rb:h-5 rb:px-1.5! rb:rounded-full rb:text-[12px] rb:font-medium',
-                          active ? 'rb:bg-white rb:text-[#155EEF]' : 'rb:bg-[#155EEF] rb:text-white',
-                        )}
-                      >
-                        x{inCartQty}
-                      </Flex>
-                    </Tooltip>
-                  )}
-                </Flex>
-              </Tooltip>
-            );
-          })}
-        </Flex>
-
-        {/* Right configuration area */}
-        {selectedResourcePack &&
-          <Flex vertical gap={12} justify="space-between" className="rb:flex-1 rb:min-w-0 rb:min-h-0 rb:overflow-y-auto rb:bg-white rb:rounded-xl rb:border rb:border-[#EBEBEB]">
-            <Flex vertical gap={12}>
-              {/* Category title + current available total quota */}
-              <Flex justify="space-between" align="center" className="rb:border-b rb:border-[#EBEBEB] rb:py-3! rb:mx-4!">
-                <Flex gap={12} align="center">
-                  <Flex align="center" justify="center" className="rb:size-9 rb:rounded-lg rb:bg-[#F4F5F7]">
-                    <PackageIcon iconKey={getPackage(selectedResourcePack.billing_units[0])?.icon as string} color="#155EEF" />
-                  </Flex>
-                  <div>
-                    <div className="rb:text-[15px] rb:font-bold">{isZh ? selectedResourcePack.name_zh : selectedResourcePack.name_en}</div>
-                    <div className="rb:text-[12px] rb:text-[#5B6167]">{isZh ? selectedResourcePack.description_zh : selectedResourcePack.description_en}</div>
-                  </div>
-                </Flex>
-                <div className="rb:rounded-[10px] rb:bg-[#F7F8FA] rb:px-4 rb:py-2">
-                  <div className="rb:text-[12px] rb:text-[#5B6167] rb:mb-0.5">{t('package.currentTotalQuota')}</div>
-                  <div className="rb:text-[16px]">
-                    <span className="rb:font-bold rb:font-[MiSans-Bold]">{quotaUsage[selectedResourcePack?.billing_units[0]]?.limit ?? '--'}</span>
-                    <span className="rb:font-medium">{t(`package.${getUnit(selectedResourcePack?.billing_units[0])}`)}</span>
-                  </div>
-                </div>
-              </Flex>
-
-              {/* Select expansion tier */}
-              <Flex align="baseline" gap={8} className="rb:px-3!">
-                <span className="rb:text-[14px] rb:font-medium">{t('package.chooseCategory')}</span>
-                <span className="rb:text-[12px] rb:text-[#5B6167]">{t('package.chooseCategoryDesc')}</span>
-              </Flex>
-
-              <div className="rb:px-3! rb:grid rb:grid-cols-3 rb:gap-3">
-                {selectedResourcePack?.tiers.map(tier => {
-                  const active = tier.tier_id === activeSpecTier?.tier_id;
-                  return (
-                    <div
-                      key={tier.tier_id}
-                      className={clsx(
-                        'rb:relative rb:flex-1 rb:cursor-pointer rb:rounded-[10px] rb:px-4 rb:py-3 rb:transition-all',
-                        active ? 'rb:border rb:border-[#155EEF]' : 'rb:border rb:border-[#EBEBEB] rb:hover:border-[#155EEF]',
-                      )}
-                      onClick={() => handleChangeTier(tier)}
-                    >
-                      {active && (
-                        <CheckCircleFilled className="rb:absolute rb:top-3 rb:right-3 rb:text-[16px]!" />
-                      )}
-                      <div className="rb:text-[18px] rb:font-bold">
-                        + {tier.quota_grants?.[selectedResourcePack?.billing_units[0]]} {t(`package.${getUnit(selectedResourcePack?.billing_units[0])}`)}
-                      </div>
-                      <div className="rb:text-[12px] rb:text-[#5B6167] rb:mt-1 rb:mb-2">{t('package.perShareQuota')}</div>
-                      <div className="rb:text-[14px] rb:font-medium">
-                        ¥{tier.unit_price} <span className="rb:text-[12px] rb:text-[#5B6167]">/ {t(`package.${tier.billing_cycle}`)}</span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </Flex>
-
-            {/* Quantity + total + add to cart */}
-            <Flex justify="space-between" align="center" className="rb:border-t rb:border-[#EBEBEB] rb:py-3! rb:mx-4!">
-              <Flex align="center" gap={12}>
-                <span className="rb:text-[13px] rb:text-[#5B6167]">{t('package.buyQuantity')}</span>
-                <InputNumber
-                  min={1}
-                  max={99}
-                  value={quantity}
-                  controls={true}
-                  onChange={val => setQuantity(Number(val) || 1)}
-                  className="rb:w-30"
-                />
-              </Flex>
-              <Flex align="center" gap={20}>
-                {activeSpecTier &&
-                  <div className="rb:text-right">
-                    <div className="rb:text-[12px] rb:text-[#5B6167]">
-                      {t('package.addQuota')}
-                      {selectedResourcePack?.billing_units.map(key => {
-                        return `${Number(activeSpecTier.quota_grants?.[key] ?? 0) * quantity} ${t(`package.${getUnit(key)}`)}`;
-                      }).join(' + ')}
-                    </div>
-                    <div className="rb:text-[20px] rb:font-bold">¥{(Number(activeSpecTier.unit_price ?? 0) * quantity).toFixed(2)}</div>
-                  </div>
-                }
-                <Button
-                  type="primary"
-                  className="rb:h-10! rb:rounded-lg! rb:bg-[#155EEF]! rb:border-0! rb:hover:opacity-80!"
-                  onClick={handleAddToCart}
-                >
-                  {isHasAdd ? t('package.confirmUpdateCart') :t('package.confirmAddCart')}
-                </Button>
-              </Flex>
-            </Flex>
-          </Flex>
-        }
-      </Flex>
-
-      {/* Bottom cart bar */}
-      <Flex
-        align="center"
-        justify="space-between"
-        className="rb:absolute rb:bottom-0 rb:-left-3 rb:-right-3 rb:h-16 rb:px-5! rb:bg-white"
-      >
-        <Flex align="center" gap={16} className="rb:cursor-pointer" onClick={() => setCartExpanded(v => !v)}>
-          <div className="rb:text-[13px] rb:text-[#5B6167]">{t('package.cartAddedItems', { count: cartItems.length })}</div>
-          
+      {failed && (
+        <Alert
+          type="error"
+          showIcon
+          message={t('package.loadFailure')}
+          action={
+            <Button size="small" onClick={() => setRequestKey((x) => x + 1)}>
+              {t('package.retryLoad')}
+            </Button>
+          }
+        />
+      )}
+      {loading ? (
+        <Spin className="rb:m-auto" />
+      ) : packs.length > 0 ? (
+        <Flex gap={14} className="rb:min-h-[380px] rb:flex-1 rb:max-md:flex-col! rb:max-md:min-h-[600px]">
           <Flex
-            align="center"
-            justify="center"
-            className={clsx("rb:p-1! rb:rounded-lg rb:border rb:border-[#EBEBEB] rb:hover:border-[#155EEF]", {
-              'rb:border-[#155EEF]!': cartExpanded,
-            })}
+            vertical
+            gap={8}
+            className="rb:w-64 rb:max-md:w-full rb:max-md:max-h-32 rb:shrink-0 rb:overflow-auto rb:pr-1!"
           >
-            <div
-              className={clsx("rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/common/arrow_up.svg')]", {
-                'rb:rotate-180': cartExpanded,
-              })}
-            />
+            {packs.map((item) => {
+              const active = item.id === selectedId
+              return (
+                <button
+                  type="button"
+                  aria-pressed={active}
+                  key={item.id}
+                  onClick={() => {
+                    if (!active) selectPack(item)
+                  }}
+                  className={clsx(
+                    'rb:flex rb:w-full rb:cursor-pointer rb:items-center rb:gap-3 rb:rounded-lg rb:p-3 rb:text-left rb:transition-colors rb:focus-visible:outline-2 rb:focus-visible:outline-[#155EEF]',
+                    active
+                      ? 'rb:border rb:border-[#171719] rb:bg-[#171719] rb:text-white'
+                      : 'rb:border rb:border-[#E5E7EB] rb:bg-white rb:hover:border-[#155EEF]'
+                  )}
+                >
+                  <PackageIcon
+                    iconKey={
+                      item.kind === 'credit'
+                        ? 'model'
+                        : billingUnits.find((unit) => unit.key === item.billing_units[0])?.icon ?? 'space'
+                    }
+                    color={active ? '#fff' : '#155EEF'}
+                  />
+                  <span className="rb:min-w-0 rb:flex-1 rb:truncate">
+                    {en ? item.name_en : item.name_zh}
+                    <span className="rb:block rb:text-xs rb:opacity-65">
+                      {item.kind === 'credit' ? t('package.creditPack') : t('package.quotaPack')}
+                    </span>
+                  </span>
+                </button>
+              )
+            })}
+          </Flex>
+          <Flex
+            vertical
+            justify="space-between"
+            className="rb:min-w-0 rb:flex-1 rb:overflow-y-auto rb:rounded-xl rb:border rb:border-[#E5E7EB] rb:bg-white rb:p-5!"
+          >
+            <div>
+              {pack && (
+                <Flex
+                  wrap
+                  justify="space-between"
+                  gap={10}
+                  className="rb:mb-5! rb:border-b rb:border-[#E5E7EB] rb:pb-4!"
+                >
+                  <div>
+                    <strong>{en ? pack.name_en : pack.name_zh}</strong>
+                    <div className="rb:mt-1 rb:text-xs rb:text-[#737780]">
+                      {en ? pack.description_en : pack.description_zh}
+                    </div>
+                  </div>
+                  {pack.kind !== 'credit' && (
+                    <div className="rb:rounded-lg rb:bg-[#F4F5F7] rb:px-3 rb:py-2 rb:text-sm">
+                      {t('package.currentTotalQuota')}{' '}
+                      {pack.billing_units
+                        .map((key) =>
+                          usage[key]?.limit == null ? ' — ' : usage[key]?.limit + ' ' + t('package.' + getUnit(key))
+                        )
+                        .join(' · ')}
+                    </div>
+                  )}
+                </Flex>
+              )}
+              <div className="rb:mb-2 rb:text-sm rb:font-medium">{t('package.chooseCategory')}</div>
+              <div className="rb:grid rb:grid-cols-[repeat(auto-fit,minmax(175px,1fr))] rb:gap-3">
+                {pack?.tiers.map((item) => (
+                  <button
+                    type="button"
+                    key={item.tier_id}
+                    aria-pressed={item.tier_id === tier?.tier_id}
+                    onClick={() => {
+                      if (item.tier_id !== tier?.tier_id) {
+                        setTierId(item.tier_id)
+                        setDuration(1)
+                      }
+                    }}
+                    className={clsx(
+                      'rb:relative rb:cursor-pointer rb:rounded-lg rb:border rb:p-4 rb:pr-9 rb:text-left rb:focus-visible:outline-2 rb:focus-visible:outline-[#155EEF]',
+                      item.tier_id === tier?.tier_id
+                        ? 'rb:border-[#155EEF] rb:bg-[#F5F8FF]'
+                        : 'rb:border-[#E5E7EB] rb:hover:border-[#155EEF]'
+                    )}
+                  >
+                    {item.tier_id === tier?.tier_id && (
+                      <CheckCircleFilled className="rb:absolute rb:right-3 rb:top-3 rb:text-[#155EEF]!" />
+                    )}
+                    <strong className="rb:text-lg">{grantLabel(item, 1, t)}</strong>
+                    <span className="rb:mt-1 rb:block rb:text-xs rb:text-[#737780]">
+                      {t(pack.kind === 'credit' ? 'package.creditUnit' : 'package.perShareQuota')}
+                    </span>
+                    <span className="rb:mt-3 rb:block rb:text-sm">
+                      {t('package.price')}: ¥{Number(item.unit_price).toFixed(2)} / {t('package.' + item.billing_cycle)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            {tier && (
+              <Flex
+                wrap
+                justify="space-between"
+                align="end"
+                gap={12}
+                className="rb:mt-5! rb:border-t rb:border-[#E5E7EB] rb:pt-4!"
+              >
+                <Flex wrap gap={12}>
+                  <label className="rb:text-sm">
+                    {t('package.buyQuantity')}{' '}
+                    <InputNumber
+                      aria-label={t('package.buyQuantity')}
+                      value={quantity}
+                      min={1}
+                      max={100}
+                      precision={0}
+                      onChange={(value) => setQuantity(clampCount(value, 100))}
+                    />
+                  </label>
+                  <label className="rb:text-sm">
+                    {t('package.duration')}{' '}
+                    <InputNumber
+                      aria-label={t('package.duration')}
+                      value={duration}
+                      min={1}
+                      max={durationMax}
+                      precision={0}
+                      controls={false}
+                      style={{ width: 130 }}
+                      onChange={(value) => setDuration(clampCount(value, durationMax))}
+                      suffix={t('package.' + durationUnit(cycle))}
+                    />
+                  </label>
+                </Flex>
+                <Flex align="center" gap={12}>
+                  <div className="rb:text-right rb:text-sm">
+                    {t('package.added')} {grantLabel(tier, quantity, t)}
+                    <strong className="rb:block rb:text-xl">
+                      ¥{lineAmount(tier.unit_price, quantity, duration).toFixed(2)}
+                    </strong>
+                  </div>
+                  <Button
+                    type="primary"
+                    disabled={
+                      !(Number(tier.unit_price) > 0) || (pack?.kind === 'credit' && !(Number(tier.credit_amount) > 0))
+                    }
+                    onClick={add}
+                  >
+                    {cart.some((item) => item.pack.id === pack?.id)
+                      ? t('package.confirmUpdateCart')
+                      : t('package.confirmAddCart')}
+                  </Button>
+                </Flex>
+                {cycle === 'yearly' && (
+                  <div className="rb:w-full rb:text-xs rb:text-[#737780]">{t('package.periodLimit')}</div>
+                )}
+              </Flex>
+            )}
           </Flex>
         </Flex>
-        <Flex gap={12} align="center">
-          <div className="rb:text-[14px]">
-            {t('package.cartTotal')} <span className="rb:text-[20px] rb:font-bold">¥ {cartTotal.toFixed(2)}</span>
-          </div>
-          <Button
-            type="primary"
-            disabled={cartCount < 1}
-            className="rb:h-10! rb:rounded-lg! rb:bg-[#155EEF]! rb:border-0! rb:hover:opacity-80! rb:disabled:bg-[#EBEBEB]!"
-            onClick={handleCheckout}
+      ) : (
+        !failed && <Empty className="rb:m-auto" description={t('package.noPacks')} />
+      )}
+
+      <div className="rb:sticky rb:bottom-0 rb:flex rb:flex-wrap rb:items-center rb:justify-between rb:gap-3 rb:border-t rb:border-[#E5E7EB] rb:bg-white rb:px-2 rb:py-3">
+        <button
+          type="button"
+          disabled={!cart.length}
+          aria-expanded={cartOpen}
+          className="rb:enabled:cursor-pointer rb:text-sm rb:text-[#5B6167] rb:focus-visible:outline-2"
+          onClick={() => setCartOpen((value) => !value)}
+        >
+          {t('package.packsSelected', { count: cart.length, shares: countPacks(cart) })} · ¥{cartPrice(cart).toFixed(2)}{' '}
+          {cartOpen ? <MinusOutlined /> : <PlusOutlined />}
+        </button>
+        <Flex gap={8}>
+          <Popconfirm
+            disabled={!cart.length}
+            title={t('package.clearCartConfirm')}
+            onConfirm={() => {
+              setCart([])
+              setCartOpen(false)
+            }}
           >
+            <Button disabled={!cart.length}>{t('package.clearCart')}</Button>
+          </Popconfirm>
+          <Button type="primary" disabled={!cart.length || !withinLimits(cart)} onClick={go}>
             {t('package.goToOrder')}
           </Button>
         </Flex>
-      </Flex>
-
-      {/* Cart detail popup */}
-      {cartPanelOpen && (
-        <div ref={cartPanelRef} className="rb:absolute rb:bottom-16 rb:-left-3 rb:-right-3 rb:bg-white rb:border-b rb:border-[#EBEBEB] rb:p-4">
-          <Flex justify="space-between" align="center" className="rb:pb-3!">
-            <span className="rb:text-[14px] rb:font-medium">
-              {t('package.cartListTitle')}
-              <span className="rb:text-[12px] rb:text-[#5B6167] rb:ml-2">{t('package.cartAddedItems', { count: cartItems.length })}</span>
-            </span>
-
-            <Flex align="center" gap={12}>
-              <Popconfirm
-                title={t('package.clearCartConfirm')}
-                okText={t('common.confirm')}
-                cancelText={t('common.cancel')}
-                onConfirm={handleClearCart}
-              >
-                <Button type="text" size="small" danger
-                  icon={<div className="rb:size-4.5 rb:bg-cover rb:bg-[url('@/assets/images/common/delete_red.svg')]" />}
-                >
-                  {t('package.clearCart')}
-                </Button>
-              </Popconfirm>
-
-              <div
-                className="rb:cursor-pointer rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/common/close_grey.svg')]"
-                onClick={() => setCartExpanded(v => !v)}
+      </div>
+      {cartOpen && cart.length > 0 && (
+        <div className="rb:shrink-0 rb:max-h-52 rb:overflow-auto rb:border-t rb:border-[#E5E7EB] rb:bg-white rb:p-3">
+          {!withinLimits(cart) && <Alert type="error" message={t('package.cartLimit')} />}
+          {cart.map((item) => (
+            <Flex
+              key={item.pack.id}
+              wrap
+              gap={10}
+              align="center"
+              justify="space-between"
+              className="rb:border-b rb:border-[#E5E7EB] rb:py-2!"
+            >
+              <span className="rb:flex-1 rb:text-sm">
+                {en ? item.pack.name_en : item.pack.name_zh} · {grantLabel(item.tier, item.quantity, t)} ·{' '}
+                {item.quantity} {t('package.packShares')} × {item.duration}{' '}
+                {t('package.' + durationUnit(item.tier.billing_cycle))}
+              </span>
+              <InputNumber
+                min={1}
+                max={100}
+                value={item.quantity}
+                aria-label={t('package.buyQuantity')}
+                precision={0}
+                onChange={(v) => update(item, { quantity: clampCount(v, 100) })}
               />
+              <InputNumber
+                min={1}
+                max={maxDuration(item.tier.billing_cycle)}
+                value={item.duration}
+                aria-label={t('package.duration')}
+                addonAfter={t('package.' + durationUnit(item.tier.billing_cycle))}
+                precision={0}
+                onChange={(v) => update(item, { duration: clampCount(v, maxDuration(item.tier.billing_cycle)) })}
+              />
+              <strong>¥{lineAmount(item.tier.unit_price, item.quantity, item.duration).toFixed(2)}</strong>
+              <Button danger onClick={() => setCart((rows) => rows.filter((row) => row.pack.id !== item.pack.id))}>
+                {t('common.delete')}
+              </Button>
             </Flex>
-          </Flex>
-
-          <Flex vertical gap={12} className="rb:max-h-70 rb:overflow-y-auto">
-            {cartItems.map((item, index) => {
-              const key = itemKey(item.id);
-              const tier = item.tiers[0];
-              return (
-                <Flex key={key} justify="space-between" align="center" gap={12}
-                  className={clsx({
-                    'rb:border-t rb:border-[#EBEBEB] rb:pt-3!': index > 0,
-                  })}
-                >
-                  <Flex align="center" gap={10} className="rb:min-w-0 rb:flex-1">
-                    <Flex align="center" justify="center" className="rb:shrink-0 rb:size-7 rb:rounded-lg rb:bg-[#F4F5F7]">
-                    <PackageIcon iconKey={getPackage(item.billing_units[0])?.icon as string} />
-                    </Flex>
-                    <div className="rb:min-w-0">
-                      <div className="rb:text-[13px] rb:truncate">{isZh ? item.name_zh : item.name_en}</div>
-                      <div className="rb:text-[12px] rb:text-[#5B6167]">
-                        {item.billing_units.map(key => {
-                          return `+ ${tier.quota_grants[key]} ${t(`package.${getUnit(key)}`)} * ￥${tier.unit_price}/${t(`package.${tier.billing_cycle}`)}`
-                        }).join(' + ')}
-                      </div>
-                    </div>
-                  </Flex>
-                  <InputNumber
-                    min={1}
-                    max={99}
-                    precision={0}
-                    size="small"
-                    value={tier.amount}
-                    controls={true}
-                    className="rb:w-23 rb:shrink-0"
-                    onChange={val => handleUpdateCartQty(key, val as number | null)}
-                  />
-                  <span className="rb:w-20 rb:shrink-0 rb:text-right rb:text-[13px] rb:font-medium">
-                    ¥ {(Number(tier.unit_price) * (tier.amount || 0)).toFixed(2)}
-                  </span>
-                  <Button
-                    type="text"
-                    size="small"
-                    className="rb:shrink-0 rb:text-[#5B6167]! rb:hover:text-[#F5222D]!"
-                    icon={<div className="rb:size-4.5 rb:bg-cover rb:bg-[url('@/assets/images/common/delete_red.svg')]" />}
-                    onClick={() => handleRemoveCartItem(key)}
-                  />
-                </Flex>
-              );
-            })}
-          </Flex>
+          ))}
         </div>
       )}
     </Flex>
-  );
-};
-
-export default ResourcePackage;
+  )
+}

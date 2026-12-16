@@ -6,52 +6,59 @@
  */
 export interface Package {
     id: string;
-    // 名称
+    // Plan name
     name: string | null;
     name_en: string | null;
-    // 类型
+    // Plan category and tier
     category: "saas_personal" | "commercial_deployment";
     tier_level: number;
-    // 版本
+    // Plan version
     version: string;
-    // 状态
+    // Activation status
     status: boolean;
-    // 价格
+    // Plan price
     price: string | null;
-    // 计费周期
+    // Billing cycle
     billing_cycle: "monthly" | "yearly" | "permanent_free" | "local_deployment";
-    // 核心价值
+    // Core value proposition
     core_value: string | null;
     core_value_en: string | null;
-    // 技术支持
+    // Technical support
     tech_support: string | null;
     tech_support_en: string | null;
-      // SLA与合规
+    // SLA and compliance
     sla_compliance: string | null;
     sla_compliance_en: string | null;
-    // 对话页面个性化配置
+    // Chat page customization
     page_customization: string | null;
     page_customization_en: string | null;
-    // 主题色
+    // Theme color
     theme_color: string;
+    credit_config?: {
+      calc_type: 'fixed' | 'ratio'
+      fixed_amount?: string | number | null
+      ratio?: string | number | null
+    } | null;
     quotas: {
-      // API OPS 频次（次/秒）
+      pre_user_memory_write_qps_limit: number | null;
+      end_user_memory_limit: number | null;
+      // API rate limit in operations per second
       api_ops_rate_limit: number | null;
-      // 空间数量
+      // Maximum number of workspaces
       workspace_quota: number | null;
-      // 技能库数量
+      // Maximum number of skills in the library
       skill_quota: number | null;
-      // 应用数量
+      // Maximum number of applications
       app_quota: number | null;
-      // 知识库容量
+      // Knowledge base storage capacity
       knowledge_capacity_quota: number | null;
-      // 记忆引擎数量
+      // Maximum number of memory engines
       memory_engine_quota: number | null;
-      // 可记忆终端用户数
+      // Maximum number of end users with stored memories
       end_user_quota: number | null;
-      // 本体工程
+      // Maximum number of ontology projects
       ontology_project_quota: number | null;
-      // 可负载模型数量
+      // Maximum number of models that can be loaded
       model_quota: number | null;
     },
     created_at: number;
@@ -61,33 +68,15 @@ export interface Package {
     expired_at?: number | null;
 }
 
-/** 增购资源包 —— 单个扩容规格 */
-export interface ResourcePackSpec {
-    // 每份资源额度增量
-    amount: number;
-    // 单价（元）
-    price: string;
-}
-
-/** 增购资源包 —— 购物车条目 */
-export interface ResourcePackCartItem {
-    categoryKey: string;
-    icon: string;
-    unit: string;
-    amount: number;
-    price: string;
-    quantity: number;
-}
-
-
 export interface ResourcePackTier {
   tier_id: string;
   quota_grants: Record<string, string>;
   unit_price: string;
   billing_cycle: string;
-  amount?: number;
+  credit_amount?: string | number | null;
 }
 export interface ResourcePack {
+  kind?: 'quota' | 'credit';
   id: string;
   category: string;
   version: string;
@@ -116,4 +105,35 @@ export interface ResourceUsageItem {
     limit: number;
     percentage: number;
   }[];
+}
+
+export interface CartItem {
+  pack: ResourcePack
+  tier: ResourcePackTier
+  quantity: number
+  duration: number
+}
+
+export interface PackInstance {
+  resource_pack_instance_id: string
+  kind?: 'quota' | 'credit'
+  name_zh: string
+  name_en: string
+  quantity: number
+  duration_multiplier: number
+  billing_cycle?: string
+  credit_amount?: string | number | null
+  started_at: number
+  expired_at?: number | null
+}
+
+export interface CreditRecord {
+  id: string
+  record_type: string
+  record_type_label: string
+  amount: string | number
+  created_at: number
+  status: string
+  remark: string
+  resource_pack_instance_id?: string | null
 }

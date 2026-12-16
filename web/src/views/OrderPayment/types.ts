@@ -38,21 +38,26 @@ export interface VoucherForm {
   remarks: string;
 }
 
-export interface OrderForm {
-  package_plan_id?: string;
-  multiplier: number;
-  business_type: string; // 业务类型筛选（可选）：购买purchase/续费renewal/升级upgrade/降级downgrade/recharge/free
-  pay_txn_id: string;
-  payer: string;
-  pay_time: number;
-  remarks: string;   // 备注说明
-  source_type?: 'resource_pack';
-  items?: Array<{
-    resource_pack_id: string;
-    tier_id: string;
-    quantity: number;
+export type OrderForm = {
+  payment_method: 'bank_transfer'
+  pay_txn_id?: string
+  payer?: string
+  pay_time?: number
+  remarks?: string
+} & ({
+  source_type: 'package_plan'
+  package_plan_id: string
+  multiplier: number
+  business_type: 'purchase' | 'upgrade' | 'renewal'
+} | {
+  source_type: 'resource_pack'
+  items: Array<{
+    resource_pack_id: string
+    tier_id: string
+    quantity: number
+    duration_multiplier: number
   }>
-}
+})
 
 interface QueuedSub {
   package_name: string;

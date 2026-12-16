@@ -262,6 +262,7 @@ export const engine = {
       purchase: '购买',
       renewal: '续费',
       upgrade: '升级套餐',
+      downgrade: '降级套餐',
       recharge: '充值',
       free: '免费',
       package_snapshot: '订单内容',

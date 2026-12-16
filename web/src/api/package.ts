@@ -27,3 +27,9 @@ export const getResourcePacksUrl = '/tenant/resource-packs'
 export const getResourcePacks = (data?: { page?: number; pagesize?: number; }) => {
   return request.get(getResourcePacksUrl, data)
 }
+
+export const getPackInstances = (page: number, pagesize: number) =>
+  request.get('/tenant/resource-packs/instances', { page, pagesize })
+
+export const getCreditRecords = (page: number, pagesize: number, record_type: string) =>
+  request.get('/tenant/speedbear/credit_records', { page, pagesize, record_type })

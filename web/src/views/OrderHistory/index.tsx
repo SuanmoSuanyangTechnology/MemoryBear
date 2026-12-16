@@ -10,7 +10,7 @@
  * Supports order detail viewing
  */
 
-import React, { useRef, useState, useCallback, useEffect } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
 import { Button, Space, Select, Flex } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { ColumnsType } from 'antd/es/table';
@@ -19,12 +19,13 @@ import { useLocation } from 'react-router-dom';
 import Table, { type TableRef } from '@/components/Table'
 import StatusTag from '@/components/StatusTag'
 import { formatDateTime } from '@/utils/format';
-import type { Order, GroupOrder, OrderDetailRef, Query, OrderItem } from './types'
+import type { Order, GroupOrder, OrderDetailRef, Query } from './types'
 import OrderDetail from './components/OrderDetail'
 import { orderListUrl } from '@/api/package'
 import { useI18n } from '@/store/locale'
-import type { Package, ResourcePack, ResourcePackTier } from '@/views/Package/types'
-import { STATUS, typeMap } from './constant'
+import { productName } from './productName'
+import { OrderCredits } from './orderDisplay'
+import { STATUS } from './constant'
 
 const OrderHistory: React.FC = () => {
   const { t } = useTranslation();
@@ -50,7 +51,7 @@ const OrderHistory: React.FC = () => {
     { label: t('pricing.purchase'), value: 'purchase' },
     { label: t('pricing.renewal'), value: 'renewal' },
     { label: t('pricing.upgrade'), value: 'upgrade' },
-    // { label: t('pricing.recharge'), value: 'recharge' },
+    { label: t('pricing.downgrade'), value: 'downgrade' },
     { label: t('pricing.free'), value: 'free' }
   ]
 
@@ -60,7 +61,7 @@ const OrderHistory: React.FC = () => {
     }
   }, [location.state])
 
-  const handleView = (order: Order) => {
+  const handleView = (order: Order | GroupOrder) => {
     orderDetailRef.current?.handleOpen(order)
   }
   /** Handle status filter change */
@@ -90,42 +91,8 @@ const OrderHistory: React.FC = () => {
     }
   }
 
-  /** Map product type to translation key */
-  const getProductType = (type: string) => {
-    // Check if type is a valid key in typeMap
-    if (type in typeMap) {
-      return typeMap[type as keyof typeof typeMap];
-    }
-    return 'ENTERPRISE';
-  };
-  
-  const getKeyWithLanguage = useCallback((key: string) => {
-    return (language === 'en' ? `${key}_en` : key) as keyof Package
-  }, [language])
-  const getGroupKeyWithLanguage = useCallback((key: string) => {
-    return (language === 'en' ? `${key}_en` : `${key}_zh`) as keyof Package
-  }, [language])
-  const getProductName = (data: Order | GroupOrder) => {
-    if (!data) return '-'
-    if ((data as GroupOrder).orders?.length) {
-      return (data as GroupOrder).orders.map((vo) => {
-        const billing_units = [(vo.package_snapshot as ResourcePack).tier_snapshot].filter(Boolean)?.map((tier: ResourcePackTier) => {
-          return Object.keys(tier.quota_grants).map(vo => `+${t(`package.${vo}`)}: ${tier.quota_grants[vo]}`)
-        }).join(', ') || '-'
-        return `${vo.package_snapshot[getGroupKeyWithLanguage('name') as keyof Order['package_snapshot']]} (${billing_units})×${vo.multiplier ?? 1}`
-      }).join(', ')
-    }
-    if (((data as Order).package_snapshot as ResourcePack)?.billing_units?.length > 0) {
-        const billing_units = [((data as Order).package_snapshot as ResourcePack).tier_snapshot].filter(Boolean)?.map((tier: ResourcePackTier) => {
-          return Object.keys(tier.quota_grants).map(key => `+${t(`package.${key}`)}: ${tier.quota_grants[key]}`)
-        }).join(', ') || '-'
-        return `${((data as Order).package_snapshot as ResourcePack)[getGroupKeyWithLanguage('name') as keyof OrderItem['package_snapshot']]} (${billing_units})×${(data as Order).multiplier ?? 1}`
-    }
-    if ((data as Order).legacy_product_type) {
-      return `${t(`pricing.${getProductType((data as Order).legacy_product_type as string)}.type`)}×${(data as Order).multiplier ?? 1}`
-    }
-    return `${((data as Order).package_snapshot as Package)?.[getKeyWithLanguage('name')] || '-'}×${(data as Order).multiplier ?? 1}`
-  }
+  const getProductName = (data: Order | GroupOrder) => productName(data, t, language === 'en')
+
   /** Table column configuration */
   const columns: ColumnsType<Order | GroupOrder> = [
     {
@@ -141,10 +108,16 @@ const OrderHistory: React.FC = () => {
       render: (_, record) => getProductName(record)
     },
     {
+      title: t('package.creditDue') + ' / ' + t('package.creditState'),
+      key: 'credit',
+      width: 200,
+      render: (_, record) => <OrderCredits data={record} />,
+    },
+    {
       title: t('pricing.payable_amount'),
       dataIndex: 'payable_amount',
       key: 'payable_amount',
-      render: (amount: number) => `￥${amount}`,
+      render: (amount: string | number) => amount == null ? '-' : '￥' + Number(amount).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
     },
     {
       title: t('pricing.status'),
@@ -180,7 +153,7 @@ const OrderHistory: React.FC = () => {
         <Space size="large">
           <Button
             type="link"
-            onClick={() => handleView(record as Order)}
+            onClick={() => handleView(record)}
           >
             {t(`common.viewDetail`)}
           </Button>
@@ -192,7 +165,7 @@ const OrderHistory: React.FC = () => {
   return (
     <Flex vertical gap={12} className="rb:h-full! rb:overflow-hidden! rb:bg-white rb:rounded-lg rb:pt-3! rb:px-3!">
       <Flex gap={10}>
-        {/* 订单状态 pending/approved/rejected */}
+        {/* Filter by order status */}
         <Select
           value={query.status}
           placeholder={t('common.select')}
@@ -206,7 +179,7 @@ const OrderHistory: React.FC = () => {
           className="rb:w-40"
           onChange={handleChangeStatus}
         />
-        {/* 业务类型 purchase/renewal/recharge/free */}
+        {/* Filter by business type */}
         <Select
           value={query.business_type}
           placeholder={t('common.select')}
@@ -214,7 +187,7 @@ const OrderHistory: React.FC = () => {
           className="rb:w-40"
           onChange={handleChangeBusinessType}
         />
-        {/* 产品类型 saas_personal/commercial_deployment */}
+        {/* Filter by product type */}
         <Select
           value={query.product_type}
           placeholder={t('common.select')}

@@ -17,10 +17,10 @@
 
 import { useRef, useMemo, useState, useEffect, type FC } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Tooltip, Divider, Button, type SegmentedProps } from 'antd';
+import { Alert, Flex, Tooltip, Divider, Button, type SegmentedProps } from 'antd';
 import clsx from 'clsx';
 import Icon from '@ant-design/icons'
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 
 import type { Package } from './types'
 import { getPackageList, getResourcePacks } from '@/api/package';
@@ -28,6 +28,8 @@ import PageTabs from '@/components/PageTabs'
 import { billingUnits } from './constant'
 import RbCard from '@/components/RbCard/Card'
 import ResourcePackage from './ResourcePackage'
+import PackActivity from './PackActivity'
+import { planCredit } from './billing'
 import BodyWrapper from '@/components/Empty/BodyWrapper'
 import { useI18n } from '@/store/locale'
 import { useUser } from '@/store/user'
@@ -57,7 +59,7 @@ export const UnitWrapper = ({ titleKey, value, icon, unit, theme_color = '#17171
       </Flex>
       <div className="rb:text-[13px] rb:leading-4.5">
         <div className="rb:text-[#5F6266]">{t(`package.${titleKey}`)}</div>
-        {value ? <div>{value} {unit ? t(`package.${unit}`) : ''}</div> : <div>{t('package.noLimit')}</div>}
+        {value != null ? <div>{value} {unit ? t(`package.${unit}`) : ''}</div> : <div>—</div>}
       </div>
     </Flex>
   )
@@ -66,7 +68,7 @@ export const UnitWrapper = ({ titleKey, value, icon, unit, theme_color = '#17171
 const Package: FC = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const location = useLocation();
+
   const { language } = useI18n()
   const { user } = useUser();
   const [data, setData] = useState<Package[]>([])
@@ -80,7 +82,7 @@ const Package: FC = () => {
     const calcVisible = () => {
       if (!scrollRef.current) return
       const w = scrollRef.current.offsetWidth
-      setVisibleCount(Math.floor((w + GAP) / (CARD_WIDTH + GAP)))
+      setVisibleCount(Math.max(1, Math.floor((w + GAP) / (CARD_WIDTH + GAP))))
     }
     
     if (!dataReady) return
@@ -114,41 +116,51 @@ const Package: FC = () => {
       : items
   }, [t, categories, hasResourcePacks])
 
-  const showTabs = categories.length > 1
+  const showTabs = categories.length > 1 || hasResourcePacks
 
   const handleChangeTab = (value: SegmentedProps['value']) => {
     setActiveTab(value as string);
   }
 
-  const getList = () => {
-    getPackageList({ status: true }).then(res => {
-      setData(res as Package[] || [])
-      setDataReady(true)
-    })
-  }
   const { subscription: curPkg, fetchSubscription } = useSubscription()
+  const [subscriptionReady, setSubscriptionReady] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const canBuyPacks = isPrivateAvailable && (user?.permissions?.includes('pricing') || user?.permissions?.includes('all'))
 
-  const checkResourcePacks = () => {
-    if (!isPrivateAvailable) return
-    getResourcePacks({ page: 1, pagesize: 1 }).then(res => {
-      const hasItems = (res as { items: unknown[] })?.items?.length > 0
-      setHasResourcePacks(hasItems)
-    }).catch(() => {
+  useEffect(() => {
+    let active = true
+    setFailed(false)
+    getPackageList({ status: true }).then(res => {
+      if (active) setData((res as Package[]) ?? [])
+    }).catch(() => { if (active) setFailed(true) })
+      .finally(() => { if (active) setDataReady(true) })
+    if (isPrivateAvailable) {
+      fetchSubscription().then(() => { if (active) setSubscriptionReady(true) })
+        .catch(() => { if (active) setFailed(true) })
+    }
+    return () => { active = false }
+  }, [fetchSubscription, retry])
+
+  useEffect(() => {
+    if (!canBuyPacks) {
       setHasResourcePacks(false)
-    })
-  }
+      setActiveTab(current => current === 'upgrade_package' ? 'saas_personal' : current)
+      return
+    }
+    let active = true
+    getResourcePacks({ page: 1, pagesize: 1 }).then(res => {
+      if (active) setHasResourcePacks((res as { items: unknown[] })?.items?.length > 0)
+    }).catch(() => { if (active) setFailed(true) })
+    return () => { active = false }
+  }, [canBuyPacks, retry])
 
   useEffect(() => {
-    getList()
-    fetchSubscription()
-    checkResourcePacks()
-  }, [])
-
-  useEffect(() => {
+    if (dataReady && hasResourcePacks && !categories.length) setActiveTab('upgrade_package')
     if (categories.length > 0 && activeTab !== 'upgrade_package' && !categories.includes(activeTab as Package['category'])) {
       setActiveTab(categories[0])
     }
-  }, [categories, activeTab])
+  }, [categories, activeTab, hasResourcePacks, dataReady])
 
   const getKeyWithLanguage = (key: string) => {
     return (language === 'en' ? `${key}_en` : key) as keyof Package
@@ -174,17 +186,18 @@ const Package: FC = () => {
         window.open(`https://docs.redbearai.com/s/${language || 'en'}-memorybear`, '_blank')
         break
       default:
-        if (curPkg?.package_plan?.billing_cycle === 'permanent_free') {
+        if (!curPkg?.package_plan_id || curPkg.package_plan?.billing_cycle === 'permanent_free') {
           navigate(`/order-pay`, {
             state: {
               ...pkg,
-              jumpFrom: location.pathname
+              jumpFrom: 'purchase'
             }
           });
         } else {
           navigate(`/order-pay`, {
             state: {
               ...pkg,
+              expired_at: curPkg.expired_at,
               jumpFrom: curPkg?.package_plan_id === pkg.id ? 'renewal' : '/upgrade'
             }
           });
@@ -201,7 +214,7 @@ const Package: FC = () => {
   return (
     <Flex vertical gap={16} className="rb:h-full! rb:min-h-0! rb:overflow-hidden!">
       {isHasTop &&
-        <Flex justify={showTabs ? "space-between" : 'end'}>
+        <Flex gap={8} wrap justify={showTabs ? "space-between" : 'end'}>
           {showTabs &&
             <PageTabs
               value={activeTab}
@@ -210,7 +223,8 @@ const Package: FC = () => {
             />
           }
           {isPrivateAvailable &&
-            <Flex gap={12}>
+            <Flex wrap gap={8}>
+              {canBuyPacks && <PackActivity admin={!!user?.is_superuser} />}
               <Button className="rb:group" onClick={goToHistory}>
                 <div
                   className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/order/order.svg')] rb:group-hover:bg-[url('@/assets/images/order/order_hover.svg')]"
@@ -224,10 +238,12 @@ const Package: FC = () => {
           }
         </Flex>
       }
-      {activeTab === 'upgrade_package' ? (
+      {failed && <Alert type="warning" showIcon message={t('package.loadFailure')}
+        action={<Button onClick={() => setRetry(n => n + 1)}>{t('package.retryLoad')}</Button>} />}
+      {canBuyPacks && activeTab === 'upgrade_package' ? (
         <ResourcePackage />
       ) : (
-        <BodyWrapper empty={filteredData.length < 1}>
+        <BodyWrapper loading={!dataReady} empty={filteredData.length < 1}>
           <div ref={scrollRef} className="rb:relative rb:mx-9 rb:flex-1 rb:min-h-0!">
             {showArrows && (
               <Flex
@@ -294,6 +310,7 @@ const Package: FC = () => {
                         type={['permanent_free', 'local_deployment'].includes(pkg.billing_cycle) ? 'default' : 'primary'}
                         block
                         className={btnClassNames[['permanent_free', 'local_deployment'].includes(pkg.billing_cycle) ? 'permanent_free' : 'default']}
+                        disabled={isPrivateAvailable && !subscriptionReady && ['monthly', 'yearly'].includes(pkg.billing_cycle)}
                         onClick={() => handleChoosePlan(pkg)}
                       >
                         {pkg.billing_cycle === 'permanent_free'
@@ -310,6 +327,7 @@ const Package: FC = () => {
                       <Flex gap={12} vertical
                         className="rb:mb-4! rb:overflow-y-auto rb:flex-1!"
                       >
+                        {planCredit(pkg.credit_config, t) && <UnitWrapper titleKey="modelCredit" value={planCredit(pkg.credit_config, t)} icon="model" theme_color={pkg.theme_color} />}
                         {billingUnits.map(({ key, unit, icon }) => {
                           const value = pkg?.quotas?.[key as keyof Package['quotas']];
                           return (

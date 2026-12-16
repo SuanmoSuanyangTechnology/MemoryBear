@@ -37,7 +37,7 @@ export const billingUnits = [
   },
   {
     key: 'end_user_memory_limit',
-    unit: 'pcs', placeholder: 'numberPlaceholder',
+    unit: 'memoryEntries', placeholder: 'numberPlaceholder',
     icon: 'user_memory_limit',
   },
   {

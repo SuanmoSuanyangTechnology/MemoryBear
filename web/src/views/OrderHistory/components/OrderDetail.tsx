@@ -9,7 +9,8 @@
  * Modal displaying detailed order information including payment details
  */
 
-import { forwardRef, useImperativeHandle, useState, useMemo } from 'react';
+import { OrderCredits } from '../orderDisplay'
+import { forwardRef, useRef, useImperativeHandle, useState, useMemo } from 'react';
 import { Descriptions, type DescriptionsProps } from 'antd';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
@@ -29,6 +30,7 @@ const OrderDetail = forwardRef<OrderDetailRef, OrderDetailProps>(({ getProductNa
   const [visible, setVisible] = useState(false);
   const [data, setData] = useState<Order | GroupOrder | null>(null)
 
+  const requestId = useRef(0)
   /** Close modal */
   const handleClose = () => {
     setVisible(false);
@@ -36,12 +38,14 @@ const OrderDetail = forwardRef<OrderDetailRef, OrderDetailProps>(({ getProductNa
 
   /** Open modal and fetch order details */
   const handleOpen = (order: Order | GroupOrder) => {
+    const current = ++requestId.current
+    setData(null)
     setVisible(true);
     const order_no = (order as GroupOrder).orders?.length ? (order as GroupOrder).orders[0].id : (order as Order).id
     getOrderDetail(order_no)
       .then(res => {
-        setData(res as Order | GroupOrder)
-      })
+        if (current === requestId.current) setData(res as Order | GroupOrder)
+      }).catch(() => { if (current === requestId.current) handleClose() })
   };
 
   /** Format order information items */
@@ -59,7 +63,7 @@ const OrderDetail = forwardRef<OrderDetailRef, OrderDetailProps>(({ getProductNa
         children: (data as GroupOrder).orders?.length
           ? t(`pricing.${(data as GroupOrder).orders[0].business_type}`)
           : t(`pricing.${(data as Order).business_type}`)
-},
+      },
       {
         key: 'status',
         label: t('pricing.status'),
@@ -69,6 +73,11 @@ const OrderDetail = forwardRef<OrderDetailRef, OrderDetailProps>(({ getProductNa
         key: 'package_snapshot',
         label: t('pricing.package_snapshot'),
         children: getProductName(data)
+      },
+      {
+        key: 'credit',
+        label: t('package.creditDue') + ' / ' + t('package.creditState'),
+        children: <OrderCredits data={data} />
       },
       {
         key: 'payable_amount',

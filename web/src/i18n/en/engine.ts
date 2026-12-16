@@ -262,6 +262,7 @@ export const engine = {
       purchase: 'Purchase',
       renewal: 'Renewal',
       upgrade: 'Upgrade Package',
+      downgrade: 'Downgrade Package',
       recharge: 'Recharge',
       free: 'Free',
       package_snapshot: 'Order Content',
