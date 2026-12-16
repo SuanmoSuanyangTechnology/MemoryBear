@@ -359,6 +359,8 @@ def _check_all(db, spool, docs, *, projection, verify, legacy, confirm_empty, em
 def _run_one(runtime, kb_id, mode, spool, emit, record, *, projection, confirm_empty, expected):
     with runtime.database.sync_session() as db:
         index, stamp, docs, job = _scope(db, kb_id)
+        has_count = any((d.chunk_num or 0) > 0 for d in docs)
+        initialized = bool(docs) and all(d.chunks_initialized for d in docs)
         legacy = index == collection_name_for_knowledge(kb_id)
         # 原始历史库允许补回未写入的零修订。切换过或已有线上写入的库只检查投影。
         if mode != "verify":
@@ -382,13 +384,13 @@ def _run_one(runtime, kb_id, mode, spool, emit, record, *, projection, confirm_e
             raise StopLibrary("stale_manifest")
         if expected.get("pg_stamp") != stamp or expected.get("check") != record["check"]:
             # 同一清单重跑只可验证已完成的数据，不能再借旧清单补写。
-            if not docs or not all(d.chunks_initialized for d in docs):
+            if not initialized:
                 raise StopLibrary("stale_manifest")
             projection = True
             record["check"] = "projection"
     if not docs and not record["index_uuid"]:
         return "empty"
-    if not record["index_uuid"] and any((d.chunk_num or 0) > 0 for d in docs):
+    if not record["index_uuid"] and has_count:
         raise StopLibrary("missing_index_with_chunks")
     if not record["index_uuid"] and not confirm_empty:
         raise StopLibrary("index_absent")
