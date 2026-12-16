@@ -42,8 +42,8 @@ from src.config import ProfileSettings
 from src.infrastructure.conversation_activity import ConversationActivity
 from src.infrastructure.write_admission import (
     FAST_WRITE_TASK,
+    GRAPH_WRITE_TASK,
     RAG_WRITE_TASK,
-    WRITE_MESSAGE_TASK,
     WriteAdmission,
 )
 from src.models.references.end_user_model import EndUser
@@ -641,7 +641,7 @@ class MemoryWriteService:
             "source": str(target_message.get("source") or source),
         }
         return await admission.submit(
-            WRITE_MESSAGE_TASK, user_id=end_user_id, params=params, qps=qps
+            GRAPH_WRITE_TASK, user_id=end_user_id, params=params, qps=qps
         )
 
     async def _dispatch_fast_write(
