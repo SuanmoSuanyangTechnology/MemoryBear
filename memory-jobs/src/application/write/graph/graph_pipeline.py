@@ -30,6 +30,7 @@ from src.application.ports.write.graph import (
     DispatchIncrementalClustering,
     ExtractGraph,
     FetchDialogueEmotions,
+    GenerateGraphEmbeddings,
     GenerateSummary,
     GraphStore,
     PublishNodeEvent,
@@ -122,6 +123,8 @@ class GraphWritePipeline:
     on_committed: Callable[[WriteGraphPayload, str], None] | None = None
     #: Optional chunk summariser; ``None`` writes the graph without summaries.
     summaries: GenerateSummary | None = None
+    #: Optional vector step; a failure degrades the write, never fails it.
+    embeddings: GenerateGraphEmbeddings | None = None
     #: Optional fast-write emotion source (Step 3.4) and its backfill (Step 4.1).
     emotions: FetchDialogueEmotions | None = None
     emotion_backfill: BackfillStatementEmotions | None = None
@@ -167,6 +170,12 @@ class GraphWritePipeline:
             extracted=extracted,
         )
 
+        # Vectors first: the commit must carry them, and a provider failure
+        # degrades the unit instead of failing it.
+        embedding_error = (
+            self.embeddings.apply(command) if self.embeddings is not None else None
+        )
+
         self._inherit_fast_write_emotion(payload, command)
 
         result = self.store.write_graph(command)
@@ -204,7 +213,7 @@ class GraphWritePipeline:
             statement_count=len(command.statement_nodes),
             entity_count=len(command.entity_nodes),
             relationship_count=getattr(result, "relationship_count", 0),
-            degraded_error=extracted.degraded_error,
+            degraded_error=extracted.degraded_error or embedding_error,
         )
 
     def _inherit_fast_write_emotion(

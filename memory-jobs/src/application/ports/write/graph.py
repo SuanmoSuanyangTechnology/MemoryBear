@@ -224,6 +224,12 @@ class BackfillStatementEmotions(Protocol):
     ) -> int: ...
 
 
+class GenerateGraphEmbeddings(Protocol):
+    """Attach the vectors retrieval searches; return a reason on degradation."""
+
+    def apply(self, command: Any) -> str | None: ...
+
+
 class GraphStore(Protocol):
     """Commit the extracted graph, then the summaries derived from it."""
 

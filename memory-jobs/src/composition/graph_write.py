@@ -29,6 +29,7 @@ from src.application.ports.write.graph import (
     WriteGraphPayload,
     WriteGraphResult,
 )
+from src.application.write.graph.embedding import GraphEmbeddingStep
 from src.application.write.graph.extractor import LlmGraphExtractor
 from src.application.write.graph.graph_pipeline import GraphWritePipeline
 from src.application.write.graph.post_commit import GraphPostCommitHooks
@@ -164,6 +165,9 @@ def build_graph_write_dependencies(
             publish=publish_node_event,
             dispatch_cluster=dispatch_cluster,
             on_committed=post_commit,
+            # The same embedder serves the node vectors and the summaries; the
+            # step truncates document text through ``LimitedEmbeddingModel``.
+            embeddings=GraphEmbeddingStep(embed=embedder.embed_documents),
             # Step 3.4 reads the fast write's emotion before commit; Step 4.1
             # backfills whatever a late fast write left empty afterwards.
             emotions=Neo4jDialogueEmotions(lambda: runtime.neo4j.driver()),
