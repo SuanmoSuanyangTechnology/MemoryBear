@@ -8,7 +8,7 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Avatar, Button, Flex, Select } from 'antd';
+import { Avatar, Button, Flex, Select, Tooltip } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { ColumnsType } from 'antd/es/table';
 
@@ -113,12 +113,16 @@ const UserManagement: React.FC = () => {
             {(record.username || '?').charAt(0)}
           </Avatar>
           <Flex vertical className="rb:flex-1 rb:min-w-0!">
-            <span className="rb:text-[13px] rb:text-gray-800 rb:leading-5">
-              {record.username}
+            <Flex align="center">
+              <Tooltip title={record.username}>
+                <span className="rb:text-[13px] rb:text-gray-800 rb:leading-5 rb:wrap-break-word rb:line-clamp-1">
+                  {record.username}
+                </span>
+              </Tooltip>
               {currentUser?.id && currentUser.id === record.id && (
-                <span className="rb:text-gray-600">( {t('user.you')} )</span>
+                <span className="rb:text-gray-600 rb:shrink-0">( {t('user.you')} )</span>
               )}
-            </span>
+            </Flex>
             <span className="rb:text-[12px] rb:text-gray-600 rb:leading-4">{record.email}</span>
           </Flex>
         </Flex>
