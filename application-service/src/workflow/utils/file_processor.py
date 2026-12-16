@@ -1,7 +1,6 @@
 # -*- coding: UTF-8 -*-
 import mimetypes
 import os
-import uuid
 from typing import Any
 from urllib.parse import urlparse, unquote
 
@@ -157,41 +156,3 @@ def build_file_object_dict_from_meta(
         "mime_type": content_type,
         "is_file": True,
     }
-
-
-def resolve_local_file_object_dict(
-        db,
-        upload_file_id: str | uuid.UUID,
-        file_type: str,
-        origin_file_type: str,
-) -> dict[str, Any] | None:
-    """Query FileMetadata and build a FileObject dict for a local_file.
-    Returns None if the file is not found or not completed.
-    """
-    from ...models.file_metadata_model import FileMetadata
-    from ...config import current_settings
-
-    try:
-        fid = uuid.UUID(str(upload_file_id))
-    except ValueError:
-        return None
-
-    meta = db.query(FileMetadata).filter(
-        FileMetadata.id == fid,
-        FileMetadata.status == "completed"
-    ).first()
-    if not meta:
-        return None
-
-    url = f"{current_settings().file_local_server_url}/storage/permanent/{fid}"
-    return build_file_object_dict_from_meta(
-        file_type=file_type,
-        transfer_method="local_file",
-        origin_file_type=origin_file_type,
-        file_id=str(fid),
-        url=url,
-        file_name=meta.file_name,
-        file_size=meta.file_size,
-        file_ext=meta.file_ext,
-        content_type=meta.content_type,
-    )

@@ -10,8 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import timedelta
 
-from src.application.ports.publishing import UnitPublisher
-from src.application.ports.scene_names import SceneNameLookup
+from src.application.ports.profile_cache.scene_names import SceneNameLookup
+from src.application.ports.shared.publishing import UnitPublisher
 from src.application.profile_cache.fanout import FanOutWorkspaceUseCase
 from src.application.profile_cache.generate import GenerateProfileCacheUseCase
 from src.application.profile_cache.scan import ScanProfileCachesUseCase

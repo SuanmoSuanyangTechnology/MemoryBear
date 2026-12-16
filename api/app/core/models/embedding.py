@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Union
 
 from langchain_core.embeddings import Embeddings
 
+from app.core.embedding_text_limits import truncate_for_embedding
 from app.integrations.model.invoke_backend import (
     RemoteInvokeRef,
     acall_embedding,
@@ -20,6 +21,10 @@ class RedBearEmbeddings(Embeddings):
     """统一的 Embedding 壳：唯一构造入口 ``for_invoke(ref)``。
 
     宿主不再持有 api_key / 模型实例（验收：壳对象只有配置引用）。
+
+    写入面（``embed_documents`` / ``aembed_documents``）先把文本截断到
+    ``EMBEDDING_MAX_TEXT_CHARS``，与存量重算链路保持同一口径；查询向量
+    （``embed_query`` / ``aembed_query``）不截断。
     """
 
     @classmethod
@@ -37,7 +42,10 @@ class RedBearEmbeddings(Embeddings):
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         """批量文本向量化（LangChain 标准接口）；空白位返回 ``None``。"""
-        return call_embedding_sync(self._remote, texts)  # type: ignore[return-value]
+        return call_embedding_sync(  # type: ignore[return-value]
+            self._remote,
+            [truncate_for_embedding(text) for text in texts],
+        )
 
     def embed_query(self, text: str) -> List[float]:
         """单个文本向量化（LangChain 标准接口）"""
@@ -46,7 +54,10 @@ class RedBearEmbeddings(Embeddings):
 
     async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
         """批量文本向量化（异步）；空白位返回 ``None``。"""
-        return await acall_embedding(self._remote, texts)  # type: ignore[return-value]
+        return await acall_embedding(  # type: ignore[return-value]
+            self._remote,
+            [truncate_for_embedding(text) for text in texts],
+        )
 
     async def aembed_query(self, text: str) -> List[float]:
         """单个文本向量化（异步）"""

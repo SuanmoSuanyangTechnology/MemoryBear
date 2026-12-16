@@ -14,13 +14,14 @@ from uuid import UUID
 
 import httpx
 
+from src.application.ports.profile_cache.scene_names import SceneNameLookup
 from src.domain.shared.ids import TenantId
 from src.infrastructure.memory_enterprise import MemoryEnterpriseManager
 
 logger = logging.getLogger(__name__)
 
 
-class MemoryEnterpriseSceneNames:
+class MemoryEnterpriseSceneNames(SceneNameLookup):
     """Implement ``SceneNameLookup`` against the enterprise service."""
 
     def __init__(self, manager: MemoryEnterpriseManager) -> None:

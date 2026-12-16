@@ -23,13 +23,19 @@ from datetime import UTC
 from typing import TYPE_CHECKING
 
 from auth_sdk.schema import ApiKeyContext, UserContext
-from auth_sdk.snapshot import SnapshotUnavailable
+from auth_sdk.snapshot import SnapshotNotFound, SnapshotUnavailable
+from error_core import BizCode
 from fastapi import Request
 from jose.exceptions import JWTError
 
 from . import redis as gredis
 from .auth_strategy import AuthResult
 from .config import settings
+from .metrics import (
+    gateway_auth_unavailable_total,
+    gateway_blacklist_check_failed_total,
+    gateway_limiter_fail_open_total,
+)
 from .ratelimit import FixedWindowRateLimiter
 
 if TYPE_CHECKING:
@@ -70,12 +76,14 @@ _AUTH_MESSAGES: dict[str, dict[int, str]] = {
         2002: "登录凭证无效",
         2004: "登录凭证已失效",
         4009: "无权访问该资源",
+        10003: "服务暂时不可用",
     },
     "en": {
         2001: "Authentication required",
         2002: "Invalid credentials",
         2004: "Credentials are no longer valid",
         4009: "No access to this resource",
+        10003: "Service temporarily unavailable",
     },
 }
 
@@ -86,6 +94,18 @@ def _auth_fail(request: Request, status_code: int, code: int, detail: str) -> Au
     messages = _AUTH_MESSAGES["en" if language.startswith("en") else "zh"]
     body = _v1_fail(code, messages[code], error=detail)
     return AuthResult(status_code=status_code, detail=detail, body=body)
+
+
+def _unavailable(request: Request, detail: str) -> AuthResult:
+    """Backend state unobtainable → 503/10003 (retryable). The credential was
+    never judged, so a 401 here would trigger client-side logout storms."""
+    language = request.headers.get("x-language-type", "").lower()
+    messages = _AUTH_MESSAGES["en" if language.startswith("en") else "zh"]
+    code = int(BizCode.SERVICE_UNAVAILABLE)
+    return AuthResult(
+        status_code=503, detail=detail,
+        body=_v1_fail(code, messages[code], error=detail),
+        headers={"Retry-After": "1"})
 
 
 def _extract_api_key(request: Request) -> str | None:
@@ -154,8 +174,9 @@ async def terminate_user(request: Request, deps: GatewayDeps) -> AuthResult:
     """User JWT path (/api/, /stub, ...): verify/blacklist/snapshot → per-user
     rate limit → identity context + injected headers + audit event.
 
-    Failures return an AuthResult with detail (middleware converts to 401);
-    success writes request.state.identity for stub echo / downstream consumers.
+    Invalid credentials reject 401; backend unavailability rejects 503/10003
+    (retryable) so clients never mistake a cache outage for a logout. Success
+    writes request.state.identity for stub echo / downstream consumers.
     """
     auth = request.headers.get("authorization", "")
     if not auth.startswith("Bearer "):
@@ -163,22 +184,37 @@ async def terminate_user(request: Request, deps: GatewayDeps) -> AuthResult:
     token = auth.removeprefix("Bearer ").strip()
     try:
         payload = await deps.verifier.verify_jwt(token, token_type="access")
-        # Token-level logout invalidation: logout / single-session kick /
-        # refresh-replace write token_blacklist:{jti} on the monolith side.
-        jti = payload.get("jti")
-        if jti is not None and await deps.reader.is_token_blacklisted(jti):
-            return _auth_fail(request, 401, 2004, "token blacklisted")
-        snap = await deps.reader.get_user_snapshot(payload["sub"])
-    except SnapshotUnavailable:
-        # Snapshot/blacklist state unobtainable → reject (fail-closed); no DB
-        # backfill on miss, recovery rides the invalidation-notify rebuild path.
-        return _auth_fail(request, 401, 2001, "auth unavailable")
     except (
         JWTError,
         ValueError,
     ) as exc:  # every verify_jwt failure: signature/aud/type/missing key
         logger.warning("token verification failed: %s", exc)
         return _auth_fail(request, 401, 2002, "invalid token")
+    # Token-level logout invalidation: logout / single-session kick /
+    # refresh-replace write token_blacklist:{jti} on the monolith side.
+    jti = payload.get("jti")
+    if jti is not None:
+        try:
+            blacklisted = await deps.reader.is_token_blacklisted(jti)
+        except SnapshotUnavailable as exc:
+            # Fail-open (monolith parity): forced-logout propagation cannot
+            # outlive a Redis outage; rejecting here would turn a cache outage
+            # into a platform-wide re-login. Metric + log keep it observable.
+            gateway_blacklist_check_failed_total.inc()
+            logger.warning(
+                "blacklist check bypassed (redis unavailable): jti=%s: %s", jti, exc)
+            blacklisted = False
+        if blacklisted:
+            return _auth_fail(request, 401, 2004, "token blacklisted")
+    try:
+        snap = await deps.reader.get_user_snapshot(payload["sub"])
+    except SnapshotNotFound:
+        # identity confirmed the user no longer exists: invalid, not retryable.
+        return _auth_fail(request, 401, 2001, "user not found")
+    except SnapshotUnavailable as exc:
+        gateway_auth_unavailable_total.labels("user", "snapshot").inc()
+        logger.warning("user snapshot unavailable: sub=%s: %s", payload.get("sub"), exc)
+        return _unavailable(request, "auth unavailable")
     if snap.disabled or not snap.tenant_active:
         return _auth_fail(request, 401, 4009, "account disabled")
     # token_invalidated_before: tokens issued before a password reset are stale.
@@ -251,10 +287,12 @@ async def terminate_api_key(request: Request, deps: GatewayDeps) -> AuthResult:
         return AuthResult(status_code=400, detail="missing api key", body=body)
     try:
         ctx = await deps.reader.get_api_key_snapshot(api_key)
-    except SnapshotUnavailable:
-        # Snapshot state unobtainable → reject (fail-closed). 按无效 Key 契约返回。
-        body = _v1_fail(3009, "API Key 无效")
-        return AuthResult(status_code=401, detail="auth unavailable", body=body)
+    except SnapshotUnavailable as exc:
+        # Snapshot state unobtainable (Redis + identity backfill) → 503
+        # retryable, never 401/3009: the key was not judged invalid.
+        gateway_auth_unavailable_total.labels("api_key", "snapshot").inc()
+        logger.warning("api key snapshot unavailable: %s", exc)
+        return _unavailable(request, "auth unavailable")
     if ctx is None:
         body = _v1_fail(3009, "API Key 无效")
         return AuthResult(status_code=401, detail="invalid api key", body=body)
@@ -292,6 +330,7 @@ async def terminate_api_key(request: Request, deps: GatewayDeps) -> AuthResult:
             body=_v1_fail(1000, "不支持的请求方法"),
         )
     if not ctx.rate_limit_disabled:
+        fail_open = settings.rate_limit_fail_mode == "open"
         for check, limit in (
             (deps.limiter.check_qps, ctx.rate_limit),
             (deps.limiter.check_daily_requests, ctx.daily_request_limit),
@@ -300,15 +339,20 @@ async def terminate_api_key(request: Request, deps: GatewayDeps) -> AuthResult:
                 continue
             try:
                 allowed, headers = await check(ctx.api_key_id, limit)
-            except SnapshotUnavailable:
-                # Quota state unobtainable → reject (fail-closed): the SDK
-                # limiter contract is "gateway converts to 401", never an
-                # unhandled 500.
-                return AuthResult(
-                    status_code=401,
-                    detail="auth unavailable",
-                    body=_v1_fail(3009, "API Key 无效"),
-                )
+            except SnapshotUnavailable as exc:
+                # RATE_LIMIT_FAIL_MODE=closed (default): quota unverifiable →
+                # 503 retryable; open: serve without enforcement (rollback lever).
+                if not fail_open:
+                    gateway_auth_unavailable_total.labels("api_key", "limiter").inc()
+                    logger.warning(
+                        "api key quota state unavailable: key=%s: %s",
+                        ctx.api_key_id, exc)
+                    return _unavailable(request, "rate limit unavailable")
+                gateway_limiter_fail_open_total.inc()
+                logger.warning(
+                    "api key rate limit bypassed (RATE_LIMIT_FAIL_MODE=open): "
+                    "key=%s: %s", ctx.api_key_id, exc)
+                continue
             if not allowed:
                 return AuthResult(
                     status_code=429, detail="rate limit exceeded", headers=headers

@@ -86,6 +86,13 @@ class EndUser(Base):
         comment="身份状态: temporary / confirmed / expired",
     )
     is_active = Column(Boolean, default=True, server_default="true", nullable=False, comment="是否有效，False 表示已删除")
+    is_privacy_mode = Column(
+        Boolean,
+        default=False,
+        server_default=text("false"),
+        nullable=False,
+        comment="是否开启记忆隐私模式",
+    )
     reflection_time = Column(DateTime, nullable=True)
     write_time = Column(DateTime, nullable=True, comment="最后一次记忆写入时间")
     grace_period_until = Column(

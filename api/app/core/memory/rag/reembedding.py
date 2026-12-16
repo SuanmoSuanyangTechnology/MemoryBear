@@ -30,6 +30,10 @@ from app.core.memory.storage.provider.elasticsearch.index.definitions import (
     get_embedding_field_name,
     is_supported_embedding_dimension,
 )
+from app.core.embedding_text_limits import (
+    EMBEDDING_MAX_TEXT_CHARS,
+    truncate_for_embedding,
+)
 from app.core.memory.storage_services.reembedding_engine import job_state
 from app.core.memory.storage_services.reembedding_engine.rebuilder import (
     EndUserRebuildResult,
@@ -149,22 +153,46 @@ async def update_rag_embeddings(
 def _pending_pairs(nodes: list[dict]) -> list[tuple[str, str]]:
     pairs: list[tuple[str, str]] = []
     skipped: list[str] = []
+    truncated = 0
+    blank_prefix = 0
     for node in nodes:
         node_id = node.get("id")
         text = node.get(_TEXT_FIELD)
-        if node_id is None or not isinstance(text, str) or not text.strip():
+        if node_id is None or not isinstance(text, str):
             # 缺 id/正文的脏文档无法重算：不计入 processed/failed（计数口径
             # 仍是「可重算文档」），但必须留痕——否则「部分向量缺失」会被
             # 静默判成重建完成
             skipped.append(str(node_id) if node_id is not None else "<no-id>")
             continue
-        pairs.append((str(node_id), text))
+        capped = truncate_for_embedding(text)
+        if not capped.strip():
+            # 截断后若前缀全是空白，后端会把它过滤成 None；继续送入会让整页
+            # 失败且游标不前进，重试永远卡在同一页，所以这里直接跳过。
+            skipped.append(str(node_id))
+            if text.strip():
+                blank_prefix += 1
+            continue
+        if len(text) > EMBEDDING_MAX_TEXT_CHARS:
+            truncated += 1
+        pairs.append((str(node_id), capped))
     if skipped:
         logger.warning(
             "rag re-embed skipped %d unusable node(s) (missing id/content), "
             "sample=%s",
             len(skipped),
             skipped[:5],
+        )
+    if truncated:
+        logger.warning(
+            "rag re-embed truncated %d text(s) to %d chars",
+            truncated,
+            EMBEDDING_MAX_TEXT_CHARS,
+        )
+    if blank_prefix:
+        logger.warning(
+            "rag re-embed skipped %d text(s) whose first %d chars are blank",
+            blank_prefix,
+            EMBEDDING_MAX_TEXT_CHARS,
         )
     return pairs
 

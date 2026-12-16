@@ -70,6 +70,7 @@ const RelationshipNetwork = forwardRef<RelationshipNetworkRef, RelationshipNetwo
   // const [fullScreen, setFullScreen] = useState<boolean>(false)
   const navigate = useNavigate()
   const [activeTab, setActiveTab] = useState<SegmentedProps['value']>('relationshipNetwork')
+  const [loading, setLoading] = useState(true)
 
   console.log('categories', categories)
   const edgeAbortRef = useRef<AbortController | null>(null)
@@ -93,9 +94,12 @@ const RelationshipNetwork = forwardRef<RelationshipNetworkRef, RelationshipNetwo
   const getEdgeData = useCallback(() => {
     if (!id) return
     edgeAbortRef.current?.abort()
-    edgeAbortRef.current = new AbortController()
+    const controller = new AbortController()
+    edgeAbortRef.current = controller
     setSelectedNode(null)
-    getMemorySearchEdges(id, { signal: edgeAbortRef.current.signal }).then((res) => {
+    setLoading(true)
+    getMemorySearchEdges(id, { signal: controller.signal }).then((res) => {
+      if (controller.signal.aborted) return
       const { nodes, edges, statistics } = res as GraphData
       const curNodes: Node[] = []
 
@@ -158,6 +162,13 @@ const RelationshipNetwork = forwardRef<RelationshipNetworkRef, RelationshipNetwo
       setNodes(curNodes)
       setLinks(edges)
       setCategories(curCategories)
+    }).catch(() => {
+      if (controller.signal.aborted) return
+      setNodes([])
+      setLinks([])
+      setCategories([])
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false)
     })
   }, [id])
   useEffect(() => {
@@ -183,6 +194,7 @@ const RelationshipNetwork = forwardRef<RelationshipNetworkRef, RelationshipNetwo
       setLinks([])
       setCategories([])
       setSelectedNode(null)
+      setLoading(false)
     } else {
       getEdgeData()
     }
@@ -318,6 +330,7 @@ const RelationshipNetwork = forwardRef<RelationshipNetworkRef, RelationshipNetwo
             activeEdgeDirection={activeEdgeDirection}
             activeRelationIndex={activeRelationIndex}
             regionId={regionId}
+            loading={loading}
           />
         </div>
       }

@@ -15,7 +15,7 @@ import UploadImages from '@/components/Upload/UploadImages'
 import { updateCustomModel, addCustomModel, modelTypeUrl, modelProviderUrl } from '@/api/models'
 import { getFileLink } from '@/api/fileStorage'
 import { validateSquareImage, stringRegExp } from '@/utils/validator'
-import { formatModelType } from '../utils'
+import { formatModelType, getModelDisplayName } from '../utils'
 
 /**
  * Custom model modal component
@@ -127,7 +127,7 @@ const CustomModelModal = forwardRef<CustomModelModalRef, CustomModelModalProps>(
   }));
   return (
     <RbModal
-      title={isEdit ? `${model.name} - ${t('modelNew.modelConfiguration')}` : t('modelNew.createCustomModel')}
+      title={isEdit ? `${getModelDisplayName(model)} - ${t('modelNew.modelConfiguration')}` : t('modelNew.createCustomModel')}
       open={visible}
       onCancel={handleClose}
       footer={[

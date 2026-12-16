@@ -11,8 +11,8 @@ import logging
 import time
 
 from src.application.dto import FanOutReport
-from src.application.ports.publishing import Priority, UnitPublisher
-from src.application.ports.uow import UnitOfWork
+from src.application.ports.shared.publishing import Priority, UnitPublisher
+from src.application.ports.shared.uow import UnitOfWork
 from src.application.profile_cache.workspace_guard import (
     ensure_workspace_can_generate,
 )

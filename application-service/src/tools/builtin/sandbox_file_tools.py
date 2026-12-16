@@ -174,9 +174,11 @@ class SandboxPublishFileTool(_SandboxFileToolBase):
             )
 
         if not report.published:
-            reason = report.failed[0].reason if report.failed else "文件传输失败"
+            failure = report.failed[0] if report.failed else None
+            reason = failure.reason if failure else "文件传输失败"
+            stage = f"{failure.stage}阶段：" if failure and failure.stage else ""
             return ToolResult.error_result(
-                error=f"文件未能交付：{reason}",
+                error=f"文件未能交付：{path}，{stage}{reason}",
                 error_code="SANDBOX_PUBLISH_FAILED",
                 execution_time=elapsed(),
             )

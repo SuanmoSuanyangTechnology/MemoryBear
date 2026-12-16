@@ -16,7 +16,7 @@ from typing import Any
 from src.application.dto import PrewarmReport
 from src.application.interest.prewarm import PrewarmInterestDistributionsUseCase
 from src.application.jobs.payload import integer, text, workspace_id_from
-from src.application.ports.jobs import JobSpec, ResourceClass
+from src.application.ports.jobs import JobHandler, JobSpec, ResourceClass
 from src.domain.shared.ids import EndUserId, parse_uuid
 from src.domain.shared.language import Language
 
@@ -37,7 +37,7 @@ class PrewarmJobResult:
     elapsed_seconds: float
 
 
-class PrewarmInterestDistributionsJob:
+class PrewarmInterestDistributionsJob(JobHandler):
     """Queue one generation unit per listed user that has no cached payload."""
 
     spec = JobSpec(

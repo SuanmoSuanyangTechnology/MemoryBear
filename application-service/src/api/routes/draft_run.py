@@ -21,6 +21,7 @@ from uuid import UUID
 
 from error_core.codes import coerce_code
 from fastapi import APIRouter, Depends, Query
+from observability_core.trace import get_trace_id
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
@@ -52,7 +53,6 @@ from ...services.draft_run_service import AgentRunService
 from ...services.multi_agent_service import MultiAgentService
 from ...services.workflow_service import WorkflowService
 from ...services.workspace_service import get_workspace_storage_type_without_auth_async
-from ...trace import get_trace_id
 from ...utils.datetime_utils import utcnow_naive
 from ...utils.sse_stream import sse_response
 from ...utils.workflow_validator import validate_workflow_config

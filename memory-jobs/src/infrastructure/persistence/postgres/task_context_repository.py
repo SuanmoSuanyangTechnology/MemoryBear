@@ -4,7 +4,7 @@ from uuid import UUID
 
 from sqlalchemy import func, select
 
-from src.application.ports.task_context import TaskScope
+from src.application.ports.task_context import TaskContextRepository, TaskScope
 from src.domain.shared.ids import ModelConfigId, parse_uuid
 from src.infrastructure.persistence.postgres.model_config_repository import (
     SqlAlchemyModelConfigRepository,
@@ -12,7 +12,7 @@ from src.infrastructure.persistence.postgres.model_config_repository import (
 from src.models import EndUser, MemoryConfigRow, Workspace
 
 
-class SqlAlchemyTaskContextRepository:
+class SqlAlchemyTaskContextRepository(TaskContextRepository):
     def __init__(self, session) -> None:
         self.session = session
 

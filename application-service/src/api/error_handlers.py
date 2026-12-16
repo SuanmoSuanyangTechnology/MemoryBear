@@ -32,6 +32,7 @@ from error_core.knowledge import knowledge_message
 from error_core.messages import user_message
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
+from observability_core.trace import TRACE_ID_HEADER, get_trace_id
 from pydantic import ValidationError as PydanticValidationError
 
 from ..errors import BusinessException, ChatDatabaseBusy, I18nException
@@ -40,7 +41,6 @@ from ..integrations.knowledge.errors import KnowledgeClientError, KnowledgeServi
 from ..integrations.model.errors import ModelInvokeCancelledError
 from ..request_logging import log_request_failure
 from ..sensitive import SensitiveDataFilter
-from ..trace import TRACE_ID_HEADER, get_trace_id
 
 logger = logging.getLogger(__name__)
 

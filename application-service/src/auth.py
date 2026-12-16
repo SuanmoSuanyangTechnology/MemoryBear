@@ -27,6 +27,7 @@ import re
 from dataclasses import dataclass
 
 from fastapi import HTTPException, Request
+from observability_core.trace import TRACE_ID_HEADER
 from pydantic import ValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
@@ -40,7 +41,6 @@ from .api.error_handlers import auth_rejection_content
 from .errors import BusinessException, http_status_for
 from .i18n import resolve_locale
 from .request_logging import log_request_failure, safe_failure_detail
-from .trace import TRACE_ID_HEADER
 
 logger = logging.getLogger(__name__)
 
@@ -77,13 +77,36 @@ _PUBLIC_PATH_PATTERNS = (
         re.compile(r"^/internal/v1/apps/citations/[0-9a-fA-F-]{36}/download$"),
         ("GET",),
     ),
-    # Operator face (market import orchestration / package approve): calls come
-    # from the platform-admin BFF with the service credential only, so there is
-    # no user bearer for this middleware to verify. The route dependency
-    # `require_operator` validates `X-Market-Internal-Token`, the platform role
-    # and the actor UUID, which is the authoritative gate on this cross-tenant
-    # surface. POST only.
-    (re.compile(r"^/internal/v1/operator/"), ("POST",)),
+    # Operator face (market import orchestration / package approve / app import,
+    # publish and export): calls come from the platform-admin BFF with the
+    # service credential only, so there is no user bearer for this middleware to
+    # verify. The route dependency `require_operator` validates
+    # `X-Market-Internal-Token`, the platform role and the actor UUID, which
+    # remains the authoritative gate on this cross-tenant surface; this
+    # exemption only addresses the missing user bearer layer. Every method the
+    # operator routes use must be listed.
+    (re.compile(r"^/internal/v1/operator/"), ("GET", "HEAD", "POST", "PUT", "DELETE")),
+    # Shared-link file upload: the viewer authenticates with a share access
+    # token (the route dependency `get_share_user_id` verifies it), so the
+    # gateway cannot assemble a platform principal. POST only, exact path.
+    (
+        re.compile(r"^/internal/v1/storage/share/files$"),
+        ("POST",),
+    ),
+    # Workflow webhook: the contract carries no credential because the
+    # publisher hands this URL to external systems (the monolith route had no
+    # auth dependency either), so the gateway cannot assemble a principal. All
+    # webhook methods are accepted; the trigger's configured method gate
+    # applies inside the route. Single segment only, exact depth.
+    (
+        re.compile(r"^/internal/v1/workflows/triggers/webhook/[^/]+$"),
+        ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"),
+    ),
+    # Home-page version card: anonymous by host contract (the monolith route
+    # had no auth dependency — the dashboard shows it regardless of login
+    # state). Exact path, GET only; the statistics/workspace cards stay
+    # tenant-scoped behind the gateway-assembled principal.
+    (re.compile(r"^/internal/v1/home-page/version$"), ("GET",)),
 )
 
 

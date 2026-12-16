@@ -195,6 +195,7 @@
 }
 .ant-modal .ant-modal-title {
   line-height: 22px;
+  margin-right: 22px;
 }
 
 .ant-upload-wrapper .ant-upload-drag {

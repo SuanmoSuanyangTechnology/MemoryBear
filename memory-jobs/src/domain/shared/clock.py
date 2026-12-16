@@ -24,3 +24,12 @@ def as_utc_aware(value: datetime | None) -> datetime | None:
     if value.tzinfo is None:
         return value.replace(tzinfo=UTC)
     return value.astimezone(UTC)
+
+
+def to_iso_z(value: datetime | None) -> str | None:
+    """Serialize a datetime to an ISO-8601 UTC string with a ``Z`` suffix."""
+
+    aware = as_utc_aware(value)
+    if aware is None:
+        return None
+    return aware.isoformat().replace("+00:00", "Z")

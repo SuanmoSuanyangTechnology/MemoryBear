@@ -22,9 +22,10 @@ from .conversation_state_manager import (
 from ..errors import BusinessException, ResourceNotFoundException, get_current_locale
 from ..errors import BizCode
 from ..integrations.model.errors import ModelInvokeCancelledError
-from ..trace import get_trace_id
+from observability_core.trace import get_trace_id
 from .chat_errors import error_frame, error_payload
 from ..utils.datetime_utils import utcnow_naive
+from ..utils.model_parameter_defaults import DEFAULT_MAX_TOKENS
 from ..repositories.tool_repository import ToolRepository
 from .model_service import ModelApiKeyService, ModelConfigService
 from .multi_agent_variable_contract import (
@@ -616,6 +617,7 @@ class MultiAgentOrchestrator:
         self._master_agent_id = getattr(config, "master_agent_id", None)
         self._master_agent_name = getattr(config, "master_agent_name", None)
         self.tenant_id = None
+        self.workspace_id = None
         self.sub_agents = {}
         # Sub-agent entries after create() resolution (agent_id replaced with a
         # valid release ID); None when constructed without create(), and
@@ -1391,6 +1393,7 @@ class MultiAgentOrchestrator:
             else:
                 app = db.get(App, config.app_id)
             if app and app.workspace_id:
+                orchestrator.workspace_id = app.workspace_id
                 if isinstance(db, AsyncSession):
                     orchestrator.tenant_id = await ToolRepository.get_tenant_id_by_workspace_id_async(
                         db,
@@ -2972,6 +2975,7 @@ class MultiAgentOrchestrator:
                     self._turn_user_message_id,
                     app_id=self._app_id,
                     tenant_id=self.tenant_id,
+                    workspace_id=self.workspace_id,
                     db=self.db,
                     write_cache=self.cluster_memory_enabled(),
                 )
@@ -2997,7 +3001,7 @@ class MultiAgentOrchestrator:
             model_view=model_view,
             provider=model_view.provider or "openai",
             temperature=_get("temperature", 0.7),
-            max_tokens=_get("max_tokens", 4096),
+            max_tokens=_get("max_tokens", DEFAULT_MAX_TOKENS),
             system_prompt=_supervisor_prompt,
             tools=tools,
             streaming=True,
@@ -3558,10 +3562,15 @@ class MultiAgentOrchestrator:
         if not final_content.strip():
             logger.warning("S9 supervisor_loop：主管未产出正文")
             self._set_merge_mode_actual("loop", "loop 无正文产出")
+            # 上游调用成功但正文为空（模型返回空内容 / 输出预算耗尽在思考上 /
+            # 只调工具未收尾）：与 LLM_ERROR（调用本身失败）分开报码，用户侧文案
+            # 才能指向真实原因，而不是笼统的“模型调用失败”。
             raise BusinessException(
-                "主管循环未产出任何回答（可能已达分派/轮数护栏仍未收尾），请重试或调整"
-                " AGENT_TOOL_CALL_LIMIT；需要确定性编排可改用主管模式（三段式）",
-                BizCode.LLM_ERROR,
+                "主管循环未产出正文：上游返回成功但内容为空"
+                f"（loop_stop_reason={self._loop_stop_reason}）；"
+                "可能原因：输入过长、模型最大令牌数偏小（输出预算耗尽在思考上），"
+                "或模型只调工具未收尾。请精简输入，或在模型配置中调大最大令牌数后重试",
+                BizCode.LLM_EMPTY_RESPONSE,
             )
 
     def _resolve_loop_stop_reason(self, loop_error: Optional[BaseException]) -> str:
@@ -3666,9 +3675,11 @@ class MultiAgentOrchestrator:
                 logger.warning("S9 supervisor_loop（非流式）：主管未产出正文")
                 self._set_merge_mode_actual("loop", "loop 无正文产出")
                 raise BusinessException(
-                    "主管循环未产出任何回答（可能已达分派/轮数护栏仍未收尾），请重试或调整"
-                    " AGENT_TOOL_CALL_LIMIT；需要确定性编排可改用主管模式（三段式）",
-                    BizCode.LLM_ERROR,
+                    "主管循环未产出正文：上游返回成功但内容为空"
+                    f"（loop_stop_reason={self._loop_stop_reason}）；"
+                    "可能原因：输入过长、模型最大令牌数偏小（输出预算耗尽在思考上），"
+                    "或模型只调工具未收尾。请精简输入，或在模型配置中调大最大令牌数后重试",
+                    BizCode.LLM_EMPTY_RESPONSE,
                 )
             # Suggested questions / citations / TTS are produced only when the
             # corresponding feature is on (off by default = no new keys)

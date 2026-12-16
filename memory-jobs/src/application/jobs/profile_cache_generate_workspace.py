@@ -12,11 +12,11 @@ from typing import Any
 
 from src.application.dto import FanOutReport
 from src.application.jobs.payload import text, workspace_id_from
-from src.application.ports.jobs import JobSpec, ResourceClass
+from src.application.ports.jobs import JobHandler, JobSpec, ResourceClass
 from src.application.profile_cache.fanout import FanOutWorkspaceUseCase
 
 
-class FanOutWorkspaceJob:
+class FanOutWorkspaceJob(JobHandler):
     """Fan a workspace out into per-user cache units."""
 
     spec = JobSpec(resource_class=ResourceClass.BULK, acks_late=False)

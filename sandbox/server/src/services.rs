@@ -11,6 +11,21 @@ pub struct ExecutionResult {
     pub exit_code: i32,
 }
 
+/// Typed runner failure so the HTTP layer can map a stable response code.
+#[derive(Debug, Clone)]
+pub enum RunError {
+    /// Execution exceeded the configured `worker_timeout`.
+    Timeout,
+    /// Runner failed before or during execution (spawn, IO, protocol).
+    Internal(String),
+}
+
+impl RunError {
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::Internal(message.into())
+    }
+}
+
 /// Path where the seccomp library, prescript, and temp dirs live.
 pub const LIB_PATH: &str = "/usr/local/share/sandbox";
 

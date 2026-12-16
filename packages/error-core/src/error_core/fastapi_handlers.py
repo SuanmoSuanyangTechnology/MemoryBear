@@ -54,6 +54,30 @@ VALIDATION_ERROR_KEYS = {
 VALIDATION_FALLBACK_KEY = "errors.validation.invalid_field"
 
 
+def request_validation_detail(errors: list[dict[str, Any]]) -> str:
+    messages = []
+    for error in errors:
+        error_type = error.get("type")
+        if error_type == "missing":
+            message = "必填字段"
+        elif error_type in {"uuid_parsing", "uuid_type"}:
+            # Pydantic's UUID message can echo the submitted value.
+            message = "必须是合法的 UUID"
+        else:
+            message = str(error.get("msg") or "").removeprefix("Value error, ")
+            raw_input = error.get("input")
+            if isinstance(raw_input, str) and raw_input:
+                message = message.replace(raw_input, "[已隐藏]")
+        loc = error.get("loc") or ()
+        if loc and loc[0] == "body":
+            loc = loc[1:]
+        if loc:
+            field = ".".join(str(part) for part in loc)
+            message = f"{field}: {message}"
+        messages.append(message)
+    return "; ".join(messages) or "请求参数校验失败"
+
+
 @dataclass(frozen=True, slots=True)
 class ErrorHandlerDeps:
     """Service-specific bindings used by the shared handlers."""
@@ -67,6 +91,9 @@ class ErrorHandlerDeps:
     filter_string: Callable[[str], str]
     get_trace_id: Callable[[], str]
     trace_header: str = "X-Trace-Id"
+    # Lets a service render unhandled exceptions with its own domain code
+    # (market-service answers 6021/503 instead of the generic 10001/500).
+    unhandled_exception_code: BizCode | None = None
 
 
 def auth_rejection_content(
@@ -239,14 +266,7 @@ def register_error_handlers(application: FastAPI, deps: ErrorHandlerDeps) -> Non
 
     @application.exception_handler(RequestValidationError)
     async def request_validation_error_handler(request: Request, exc: RequestValidationError):
-        # Same fallback literal as the host handler (wire parity).
-        detail = (
-            "; ".join(
-                str(error.get("msg") or "").removeprefix("Value error, ")
-                for error in exc.errors()
-            )
-            or "请求参数校验失败"
-        )
+        detail = request_validation_detail(exc.errors())
         language = request_locale(request, deps)
         message = deps.translate("errors.common.validation_failed", language)
         diagnostic = format_diagnostics(
@@ -324,7 +344,16 @@ def register_error_handlers(application: FastAPI, deps: ErrorHandlerDeps) -> Non
         settings = getattr(runtime, "settings", None)
         environment = getattr(settings, "environment", "development")
         language = request_locale(request, deps)
-        message = deps.translate("errors.common.internal_error", language)
+        if deps.unhandled_exception_code is not None:
+            code = deps.unhandled_exception_code
+            status_code = http_status_for(code.value)
+            message = user_message(code.value, language) or deps.translate(
+                "errors.common.internal_error", language
+            )
+        else:
+            code = BizCode.INTERNAL_ERROR
+            status_code = 500
+            message = deps.translate("errors.common.internal_error", language)
         raw = str(exc) if environment != "production" else type(exc).__name__
         diagnostic = format_diagnostics(
             trace_id=getattr(request.state, "trace_id", None) or deps.get_trace_id(),
@@ -333,11 +362,11 @@ def register_error_handlers(application: FastAPI, deps: ErrorHandlerDeps) -> Non
         return render_error(
             request,
             deps,
-            status_code=500,
+            status_code=status_code,
             content=fail(
-                code=BizCode.INTERNAL_ERROR.value, msg=message, error=diagnostic
+                code=code.value, msg=message, error=diagnostic
             ),
-            error_code="INTERNAL_ERROR",
+            error_code=code_name(code),
             message=message,
             retryable=True,
             exception=exc,
@@ -354,5 +383,6 @@ __all__ = [
     "render_error",
     "request_locale",
     "request_trace_id",
+    "request_validation_detail",
     "validation_error_content",
 ]

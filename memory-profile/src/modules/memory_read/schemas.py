@@ -17,11 +17,12 @@ by the requested end-user id for several.
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from src.core.domain.enums import MemorySource
+from src.core.domain.enums import MemorySource, StorageType
 
 
 class ReadSyncBody(BaseModel):
@@ -35,16 +36,31 @@ class ReadSyncBody(BaseModel):
 
     @model_validator(mode="after")
     def check_exactly_one_id_key(self) -> ReadSyncBody:
+        # Match the upstream ``read_memory_sync`` contract: presence is decided
+        # by truthiness, so an empty list is treated as "not provided".
         if not self.end_user_id and not self.end_user_ids:
             raise ValueError("At least one of end_user_id or end_user_ids must be provided")
         if self.end_user_id and self.end_user_ids:
             raise ValueError("Provide exactly one of end_user_id or end_user_ids, not both")
+        if self.end_user_ids and any(not uid.strip() for uid in self.end_user_ids):
+            raise ValueError("end_user_ids must not contain blank values")
         return self
 
     def resolved_end_user_ids(self) -> tuple[str, ...]:
         if self.end_user_ids:
             return tuple(self.end_user_ids)
         return (self.end_user_id or "",)
+
+    @property
+    def is_batch(self) -> bool:
+        """True when the caller used the list form (``end_user_ids``).
+
+        The list form always answers with a map keyed by requested id, even for
+        a single element; the scalar ``end_user_id`` form keeps the flat
+        ``{answer, intermediate_outputs}`` shape.
+        """
+
+        return bool(self.end_user_ids)
 
 
 class ReadInternalBody(BaseModel):
@@ -73,17 +89,77 @@ class ReadInternalBody(BaseModel):
     @field_validator("includes")
     @classmethod
     def check_includes(cls, values: list[str] | None) -> list[str] | None:
-        if values is None:
-            return None
-        # ``Rag`` is the public source value of a RAG hit, not a node family the
-        # pipeline can filter on; ``RagMemory`` is the storage label.
-        known = {
-            member.value for member in MemorySource if member is not MemorySource.RAG
-        }
-        unknown = [value for value in values if value not in known]
-        if unknown:
-            raise ValueError(f"unknown memory node type(s): {', '.join(unknown)}")
-        return values
+        return _validate_includes(values)
+
+
+def _validate_includes(values: list[str] | None) -> list[str] | None:
+    """Reject node families the retrieval pipeline cannot filter on."""
+
+    if values is None:
+        return None
+    # ``Rag`` is the public source value of a RAG hit, not a node family the
+    # pipeline can filter on; ``RagMemory`` is the storage label.
+    known = {
+        member.value for member in MemorySource if member is not MemorySource.RAG
+    }
+    unknown = [value for value in values if value not in known]
+    if unknown:
+        raise ValueError(f"unknown memory node type(s): {', '.join(unknown)}")
+    return values
+
+
+class AppServiceReadBody(BaseModel):
+    """Body of ``POST /api/internal/app-service/memory/read``.
+
+    Mirrors the host ``MemoryReadRequest`` the application service already
+    sends, field for field, so moving the endpoint here changes no caller: the
+    query is ``query`` (not ``message``), ``config_id`` names the configuration
+    explicitly (the host honours it instead of resolving the workspace's
+    active one), and ``draft`` / ``record_display`` / ``history`` /
+    ``storage_type`` are the caller's, not the face's.
+    """
+
+    end_user_id: str
+    query: str
+    search_switch: str
+    config_id: UUID | None = None
+    history: list[Any] = Field(default_factory=list)
+    limit: int = Field(default=10, ge=1, le=100)
+    includes: list[str] | None = None
+    skip_summary: bool = False
+    enable_rerank: bool = False
+    record_display: bool = False
+    storage_type: str = "neo4j"
+    user_rag_memory_id: str = ""
+    conversation_id: str | None = None
+    language: str = "zh"
+    draft: bool = False
+    app_id: UUID | None = None
+
+    @field_validator("includes")
+    @classmethod
+    def check_includes(cls, values: list[str] | None) -> list[str] | None:
+        return _validate_includes(values)
+
+    @field_validator("storage_type")
+    @classmethod
+    def check_storage_type(cls, value: str) -> str:
+        known = {member.value for member in StorageType}
+        if value not in known:
+            raise ValueError(
+                f"unsupported storage type: {value} (expected one of {', '.join(sorted(known))})"
+            )
+        return value
+
+
+class PredictionStatementReadBody(BaseModel):
+    """Inputs for the original prediction Statement recall."""
+
+    message: str
+    end_user_id: str
+    config_id: UUID
+    limit: int = Field(ge=1)
+    enable_rerank: bool = False
 
 
 class ReadStreamBody(BaseModel):
@@ -95,4 +171,10 @@ class ReadStreamBody(BaseModel):
     session_id: UUID = Field(default_factory=uuid4)
 
 
-__all__ = ["ReadInternalBody", "ReadStreamBody", "ReadSyncBody"]
+__all__ = [
+    "AppServiceReadBody",
+    "PredictionStatementReadBody",
+    "ReadInternalBody",
+    "ReadStreamBody",
+    "ReadSyncBody",
+]

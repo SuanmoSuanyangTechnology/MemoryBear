@@ -36,24 +36,20 @@ export default function usePermanentMemoryDrop(contentKey: string, loading: bool
     const fitSettledContent = () => {
       if (compacted || bodies.some(body => !body.isSleeping)) return
       compacted = true
-      // Remove empty horizontal bands while preserving overlapping rows and rotation.
-      const ordered = [...bodies].sort((left, right) => left.bounds.min.y - right.bounds.min.y)
-      let previousBottom = ordered[0].bounds.max.y
-      let removedSpace = 0
-      ordered.slice(1).forEach(body => {
-        const gap = body.bounds.min.y - removedSpace - previousBottom
-        removedSpace += Math.max(0, gap - 12)
-        if (removedSpace > 0) Body.translate(body, { x: 0, y: -removedSpace })
-        previousBottom = Math.max(previousBottom, body.bounds.max.y)
-      })
       const top = Math.min(...bodies.map(body => body.bounds.min.y))
       const bottom = Math.max(...bodies.map(body => body.bounds.max.y))
-      contentOffset = Math.max(0, top - 12)
-      const contentHeight = Math.ceil(bottom - contentOffset + 12)
-      const scrollTop = viewport.scrollTop
-      stage.style.height = `${contentHeight}px`
-      viewport.style.height = `${Math.min(height, contentHeight)}px`
-      viewport.scrollTop = Math.max(0, scrollTop - contentOffset)
+      const contentHeight = Math.ceil(bottom - top + 24)
+      if (contentHeight <= height) {
+        // Short content: rest the pile on the stage bottom, leaving whitespace above.
+        contentOffset = bottom - height + 12
+        stage.style.height = `${height}px`
+        viewport.scrollTop = 0
+      } else {
+        // Tall content: keep the bottom view instead of jumping back to the top.
+        contentOffset = top - 12
+        stage.style.height = `${contentHeight}px`
+        viewport.scrollTop = Math.max(0, contentHeight - height)
+      }
     }
 
     const render = () => {
@@ -100,8 +96,7 @@ export default function usePermanentMemoryDrop(contentKey: string, loading: bool
 
     const layout = (force = false) => {
       const nextWidth = viewport.clientWidth
-      const chromeHeight = card.offsetHeight - viewport.clientHeight
-      const nextHeight = Math.max(1, column.clientHeight - chromeHeight)
+      const nextHeight = viewport.clientHeight
       if (!nextWidth || !nextHeight) return
       if (!force && Math.abs(width - nextWidth) < 1 && Math.abs(height - nextHeight) < 1) return
       const animate = !motion.matches && (!width || bodies.some(body => !body.isSleeping))
@@ -118,10 +113,9 @@ export default function usePermanentMemoryDrop(contentKey: string, loading: bool
       const area = sizes.reduce((total, size) => total + size.width * size.height, 0)
       const tallestNode = Math.max(...sizes.map(size => size.height + size.width * Math.sin(0.2)))
       const stageHeight = Math.ceil(Math.max(tallestNode + 24, area / Math.max(1, width - 24) * 1.8 + 64))
-      const viewportHeight = Math.min(height, stageHeight)
-      viewport.style.height = `${viewportHeight}px`
-      stage.style.height = `${stageHeight}px`
-      const viewportTop = Math.max(0, stageHeight - viewportHeight)
+      const effectiveStageHeight = Math.max(stageHeight, height)
+      stage.style.height = `${effectiveStageHeight}px`
+      const viewportTop = Math.max(0, effectiveStageHeight - height)
       let spawnBottom = viewportTop - 8
       bodies = sizes.map((size, index) => {
         const fraction = (0.61803398875 * index) % 1
@@ -143,9 +137,9 @@ export default function usePermanentMemoryDrop(contentKey: string, loading: bool
       })
       Composite.add(engine.world, [
         ...bodies,
-        Bodies.rectangle(width / 2, stageHeight + 24, width + 200, 64, { isStatic: true, friction: 0.8 }),
-        Bodies.rectangle(-36, stageHeight / 2 - 600, 80, stageHeight + 2400, { isStatic: true }),
-        Bodies.rectangle(width + 36, stageHeight / 2 - 600, 80, stageHeight + 2400, { isStatic: true }),
+        Bodies.rectangle(width / 2, effectiveStageHeight + 24, width + 200, 64, { isStatic: true, friction: 0.8 }),
+        Bodies.rectangle(-36, effectiveStageHeight / 2 - 600, 80, effectiveStageHeight + 2400, { isStatic: true }),
+        Bodies.rectangle(width + 36, effectiveStageHeight / 2 - 600, 80, effectiveStageHeight + 2400, { isStatic: true }),
       ])
       if (!animate) {
         for (let index = 0; index < 540; index++) update()

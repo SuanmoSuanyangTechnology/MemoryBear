@@ -9,12 +9,15 @@ from task_bridge import BridgeError, TaskTimeoutError
 from task_bridge.mem_router import TaskName
 
 from src.common.errors import BizCode, ProfileError
+from src.common.redis_cache import redis_cache
 from src.middleware.auth import MemoryPrincipal
 from src.repositories.conversation_detail import ConversationDetailRepository
 from src.schemas.working_memory import ConversationDetailData
 from src.services.operations import WAIT_SECONDS
 
 logger = logging.getLogger(__name__)
+DETAIL_CACHE_TTL_SECONDS = 300
+DETAIL_CACHE_PREFIX = "working_memory_conversation_detail"
 _ERROR_CODES = {
     "invalid_conversation": BizCode.INVALID_CONVERSATION,
     "model_not_found": BizCode.MODEL_NOT_FOUND,
@@ -47,12 +50,35 @@ class ConversationDetailService:
                 "theme": row["theme"] or "", "takeaways": row["takeaways"] or [],
                 "info_score": row["info_score"] or 0,
             })
+        return await self._generate_detail(
+            workspace_id=context.workspace_id,
+            tenant_id=context.tenant_id,
+            actor_id=context.actor_id,
+            end_user_id=uid,
+            conversation_id=cid,
+        )
+
+    @redis_cache(
+        ttl=DETAIL_CACHE_TTL_SECONDS,
+        prefix=DETAIL_CACHE_PREFIX,
+        skip_args=["self", "actor_id"],
+        id_arg="conversation_id",
+        return_type=ConversationDetailData,
+    )
+    async def _generate_detail(
+        self,
+        workspace_id: UUID,
+        tenant_id: UUID,
+        actor_id: UUID,
+        end_user_id: UUID,
+        conversation_id: UUID,
+    ) -> ConversationDetailData:
         payload = {
-            "workspace_id": str(context.workspace_id),
-            "tenant_id": str(context.tenant_id),
-            "actor_id": str(context.actor_id),
-            "end_user_id": str(uid),
-            "conversation_id": str(cid),
+            "workspace_id": str(workspace_id),
+            "tenant_id": str(tenant_id),
+            "actor_id": str(actor_id),
+            "end_user_id": str(end_user_id),
+            "conversation_id": str(conversation_id),
             # The existing controller never passes request language to the service.
             "language": "zh",
         }

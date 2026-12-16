@@ -213,8 +213,8 @@ function Checkout({ selection }: { selection: Selection }) {
               {[
                 'package.itemName',
                 'package.items',
-                'package.buyQuantity',
-                'package.period',
+                isPack ? 'pricing.orderQuantity' : 'package.buyQuantity',
+                isPack ? 'package.duration' : 'pricing.orderCycle',
                 'pricing.orderAmount',
               ].map((key) => (
                 <span key={key}>{t(key)}</span>

@@ -191,7 +191,8 @@ CALL {
     RETURN count(s) AS semantic_count
 }
 RETURN user_id AS end_user_id, size(users) AS user_entity_count,
-       head(users).event_timeline AS event_timeline, summaries, semantic_count
+       [u IN users WHERE u.event_timeline IS NOT NULL | u.event_timeline] AS event_timelines,
+       summaries, semantic_count
 """
 
 SCENE_COMMUNITY_COUNT_QUERY = """

@@ -13,8 +13,8 @@ from collections.abc import Callable
 
 from pydantic import BaseModel, Field
 
-from src.application.ports.chat_model import ChatModel
-from src.application.ports.prompts import PromptCatalog
+from src.application.ports.shared.chat_model import ChatModel
+from src.application.ports.shared.prompts import PromptCatalog
 from src.domain.interest.model import (
     Interest,
     InterestDistribution,

@@ -56,6 +56,7 @@ const WikiCatalog = ({
           page_types: summaryOnly ? 'summary' : 'entity,concept',
           keyword: keyword || undefined,
           pagesize: 50,
+          sort_by: 'folder_path',
         }}
         heightClass="rb:flex-1!"
         pageLoading={<Skeleton active paragraph={{ rows: 2 }} />}

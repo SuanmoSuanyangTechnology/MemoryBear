@@ -13,7 +13,7 @@ from contextlib import contextmanager
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from src.application.ports.uow import Repositories
+from src.application.ports.shared.uow import Repositories, UnitOfWork
 from src.infrastructure.persistence.postgres.conversation_detail_repository import (
     SqlAlchemyConversationDetailRepository,
 )
@@ -52,7 +52,7 @@ from src.infrastructure.persistence.postgres.workspace_repository import (
 )
 
 
-class SqlAlchemyUnitOfWork:
+class SqlAlchemyUnitOfWork(UnitOfWork):
     """Create scoped repository bundles from a session factory."""
 
     def __init__(self, session_factory: sessionmaker[Session]) -> None:

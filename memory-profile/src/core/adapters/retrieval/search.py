@@ -25,6 +25,7 @@ from typing import Any
 from langchain_core.documents import Document
 from langchain_core.messages import HumanMessage
 
+from src.common.datetime_utils import normalize_to_iso_z
 from src.core.adapters.retrieval.builders import MetadataBuilder, data_builder_factory
 from src.core.adapters.retrieval.constants import (
     DEFAULT_ALPHA,
@@ -77,6 +78,7 @@ from src.core.domain.ports import (
     ModelGateway,
     PromptRenderer,
     ReadSearchDeps,
+    ReadSearchSession,
     RerankClient,
 )
 
@@ -384,7 +386,7 @@ class _BaseSearchSession:
         )
 
 
-class Neo4jSearchSession(_BaseSearchSession):
+class Neo4jSearchSession(_BaseSearchSession, ReadSearchSession):
     """Graph retrieval session (hybrid / keyword / relation / profile)."""
 
     def __init__(
@@ -944,10 +946,15 @@ class Neo4jSearchSession(_BaseSearchSession):
             # The read wire contract has no caller app yet; the lookup stays
             # conditional so app-aware calls can supply one later.
             scope = await self.queries.metadata_scope(
-                self.ctx.end_user_id, self.ctx.app_id
+                self.ctx.end_user_id,
+                self.ctx.app_id,
+                tenant_id=self.ctx.tenant_id,
+                workspace_id=self.ctx.workspace_id,
             )
         record = scoped_metadata(record, scope)
-        scene_names = await self.queries.scene_names(record, self.ctx.workspace_id)
+        scene_names = await self.queries.scene_names(
+            record, self.ctx.workspace_id, tenant_id=self.ctx.tenant_id
+        )
         builder = MetadataBuilder(record, scene_names)
         return MemoryItem(
             score=1,
@@ -959,7 +966,7 @@ class Neo4jSearchSession(_BaseSearchSession):
         )
 
 
-class RagSearchSession(_BaseSearchSession):
+class RagSearchSession(_BaseSearchSession, ReadSearchSession):
     """RAG memory recall (Elasticsearch only, full-text + vector + rerank)."""
 
     def __init__(
@@ -1096,6 +1103,39 @@ class RagSearchSession(_BaseSearchSession):
             )
             return False, ["rerank_failed"]
 
+    async def _embedding_search(
+        self,
+        node_filters: dict[str, NodeFilter],
+        projections: dict[str, NodeProjection],
+        query: str,
+        limit: int,
+    ) -> StorageReadResult:
+        """Vector recall; an empty query vector is a skipped branch, not a failure.
+
+        Host parity (``RagRetrieval._embedding``): a blank query makes the
+        embedder return an empty vector, which the storage provider rejects.
+        That means "nothing to look for", so it returns an empty result instead
+        of surfacing as ``semantic_search_failed``.
+
+        The embedder call lives here — and this coroutine is what the hybrid
+        path gathers — so an embedding transport error degrades the semantic
+        branch while the keyword hits still return.
+        """
+
+        embedder = self.deps.embedder
+        if embedder is None:
+            raise RuntimeError("embedding client unavailable")
+        embedding = await embedder.aembed_query(query)
+        if not embedding:
+            logger.info("[RAGSearch] skip embedding path: empty query vector")
+            return StorageReadResult()
+        return await self.storage.search_by_embedding(
+            node_filters,
+            embedding=embedding,
+            pre_limit=limit,
+            projections=projections,
+        )
+
     async def hybrid_search(
         self,
         query: str,
@@ -1121,11 +1161,8 @@ class RagSearchSession(_BaseSearchSession):
             embedding_results: Any = StorageReadResult()
             semantic_skipped = True
         else:
-            embedding_task = self.storage.search_by_embedding(
-                node_filters,
-                embedding=await self.deps.embedder.aembed_query(query),
-                pre_limit=limit,
-                projections=projections,
+            embedding_task = self._embedding_search(
+                node_filters, projections, query, limit
             )
             keyword_results, embedding_results = await asyncio.gather(
                 keyword_task, embedding_task, return_exceptions=True
@@ -1185,19 +1222,24 @@ class RagSearchSession(_BaseSearchSession):
         documents, kw_scores, emb_scores = self._fuse(
             keyword_results, embedding_results
         )
-        memories: list[MemoryItem] = [
-            MemoryItem(
-                score=float(data.get("content_score", 0.0)),
-                content=str(data.get("content") or ""),
-                data=data,
-                # Host parity: RAG hits carry the public ``Rag`` source while the
-                # storage label (``RagMemory``) only travels in retrieval_trace.
-                source=MemorySource.RAG,
-                query=query,
-                id=node_id,
+        memories: list[MemoryItem] = []
+        for node_id, data in documents.items():
+            # rag_memory 索引有意不落 created_at，用业务时间 dialog_at 兜底，
+            # 保证对外节点的 created_at 字段始终存在。
+            if not data.get("created_at"):
+                data["created_at"] = normalize_to_iso_z(data.get("dialog_at"))
+            memories.append(
+                MemoryItem(
+                    score=float(data.get("content_score", 0.0)),
+                    content=str(data.get("content") or ""),
+                    data=data,
+                    # Host parity: RAG hits carry the public ``Rag`` source while the
+                    # storage label (``RagMemory``) only travels in retrieval_trace.
+                    source=MemorySource.RAG,
+                    query=query,
+                    id=node_id,
+                )
             )
-            for node_id, data in documents.items()
-        ]
         memories.sort(key=lambda item: item.score, reverse=True)
         # Base traces are built before rerank; ``_model_rerank`` updates them in
         # place so fusion scores are not overwritten afterwards.

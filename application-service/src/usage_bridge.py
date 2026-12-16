@@ -20,6 +20,7 @@ import time
 from typing import Any
 from uuid import UUID
 
+from observability_core.trace import get_trace_id
 from redbear_model import (
     ModelProvider,
     ModelType,
@@ -28,7 +29,6 @@ from redbear_model import (
     publish_usage_safely,
 )
 
-from .trace import get_trace_id
 from .usage_context import get_usage_resource
 from .usage_publisher import usage_publisher
 

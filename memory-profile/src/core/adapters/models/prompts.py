@@ -19,6 +19,8 @@ from typing import Any
 
 from jinja2 import Environment, FileSystemLoader, Template, TemplateNotFound
 
+from src.core.domain.ports import PromptRenderer
+
 #: Suffix the host's ``TemplateService`` expects; callers may pass it or omit it.
 PROMPT_SUFFIX = ".jinja2"
 
@@ -35,7 +37,7 @@ class PromptNotFoundError(FileNotFoundError):
         super().__init__(f"prompt resource {name!r} not found under {root}")
 
 
-class JinjaPromptRenderer:
+class JinjaPromptRenderer(PromptRenderer):
     """Render one versioned Jinja2 prompt resource per call.
 
     Templates are compiled once and cached for the process (the host caches its

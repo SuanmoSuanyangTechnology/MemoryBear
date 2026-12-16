@@ -14,8 +14,10 @@ logger = logging.getLogger(__name__)
 class ContentExtractor:
     """Extract clean, readable text from HTML pages."""
 
+    MIN_STATIC_TEXT_LENGTH = 50
+
     # Tags to remove completely
-    REMOVE_TAGS = ["script", "style", "nav", "header", "footer", "aside"]
+    REMOVE_TAGS = ["script", "style", "nav", "header", "footer", "aside", "template"]
 
     # Tags that typically contain main content
     MAIN_CONTENT_TAGS = ["article", "main"]
@@ -58,12 +60,12 @@ class ContentExtractor:
 
             # If there's very little text but many scripts, likely JS-rendered
             if script_count > 5 and text_length < 200:
-                logger.warning("Detected JavaScript-rendered content (many scripts, little text)")
+                logger.debug("Detected JavaScript-rendered content (many scripts, little text)")
                 return False
 
             # If there's no meaningful text, likely JS-rendered
-            if text_length < 50:
-                logger.warning("Detected JavaScript-rendered content (minimal text)")
+            if text_length < self.MIN_STATIC_TEXT_LENGTH:
+                logger.debug("Detected JavaScript-rendered content (minimal text)")
                 return False
 
             return True
@@ -95,13 +97,15 @@ class ContentExtractor:
             # Extract title
             title = self._extract_title(soup)
 
-            # Remove unwanted tags
-            for tag_name in self.REMOVE_TAGS:
-                for tag in soup.find_all(tag_name):
-                    tag.decompose()
-
-            # Extract main content
-            text = self._extract_main_content(soup)
+            inline_document = None if is_static else self._find_inline_document(soup)
+            if inline_document is None:
+                self._remove_unwanted_tags(soup)
+                text = self._extract_main_content(soup)
+            else:
+                is_static = True
+                title = title or self._extract_title(inline_document)
+                text = inline_document.get_text("\n", strip=True)
+                logger.info("从内嵌 HTML 模板提取正文: %s", safe_url_for_log(url))
 
             # Normalize whitespace
             text = self._normalize_whitespace(text)
@@ -132,6 +136,35 @@ class ContentExtractor:
                 word_count=0,
                 metadata={"url": url, "error": str(e)},
             )
+
+    def _remove_unwanted_tags(self, soup: BeautifulSoup) -> None:
+        for tag_name in self.REMOVE_TAGS:
+            for node in soup.find_all(tag_name):
+                node.decompose()
+
+    def _find_inline_document(self, soup: BeautifulSoup) -> BeautifulSoup | None:
+        if soup.body is None:
+            return None
+
+        templates = soup.body.find_all("template", recursive=False)
+        language = soup.html.get("lang") if soup.html else None
+        if language:
+            # 导出的双语文档也用 tpl-<lang> 标识正文模板。
+            templates.sort(
+                key=lambda template: (
+                    template.get("lang") != language and template.get("id") != f"tpl-{language}"
+                )
+            )
+
+        for template in templates:
+            main_content = template.find("main") or template.find("article")
+            if main_content is None:
+                continue
+            document = BeautifulSoup(str(main_content), "lxml")
+            self._remove_unwanted_tags(document)
+            if len(document.get_text(strip=True)) >= self.MIN_STATIC_TEXT_LENGTH:
+                return document
+        return None
 
     def _extract_title(self, soup: BeautifulSoup) -> str:
         """

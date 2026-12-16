@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-03 17:53:36 
- * @Last Modified by:   ZhaoYing 
- * @Last Modified time: 2026-02-03 17:53:36 
- */
 export type MemoryType = 'long' | 'short';
 /**
  * User memory data structure
@@ -30,9 +24,11 @@ export interface Data {
     memory_config_name: string;
   },
   tags: string[];
+  is_privacy_mode?: boolean;
 }
 
 export interface Query {
   keyword?: string;
   label?: 'long' | 'short';
+  is_privacy_mode?: boolean;
 }

@@ -26,5 +26,5 @@ USER 10001:10001
 HEALTHCHECK --interval=60s --timeout=40s --start-period=30s --retries=3 \
   CMD ["python", "-m", "src.healthcheck"]
 # Queue/pool/concurrency are per-deployment choices; override CMD in the
-# orchestrator (see deploy/k8s/worker.yaml).
+# orchestrator.
 CMD ["celery", "-A", "src.entry:celery_app", "worker", "--loglevel=INFO", "--pool=threads", "--concurrency=100", "--queues=memory_jobs_tasks", "--hostname=memory-jobs@%h"]

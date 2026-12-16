@@ -21,6 +21,8 @@ from celery.exceptions import Ignore, Retry
 from celery.signals import after_setup_logger
 from elasticsearch import AsyncElasticsearch
 from fastapi.encoders import jsonable_encoder
+from kombu import Queue
+from task_bridge.mem_router import MAX_PRIORITY, QueueName, TaskName, TaskPriority
 from redis.exceptions import RedisError
 from sqlalchemy import String, cast, select
 
@@ -2885,11 +2887,14 @@ def process_rag_memory(
             write_lock = None
 
         async def _run():
+            from app.core.embedding_text_limits import truncate_for_embedding
             from app.core.memory.storage.enums import MemoryNodeType
             from app.core.memory.storage.provider.elasticsearch.client import ElasticClient
 
-            # 3. 向量化（本任务唯一一次模型调用）
-            vector = await embedder.aembed_query(content)
+            # 3. 向量化（本任务唯一一次模型调用）；与存量重算同一口径，
+            #    超长正文先截断到上限再向量化（RAG_MEMORY 写入走 query 接口，
+            #    向量化壳只截断 documents，因此这里显式截断）。
+            vector = await embedder.aembed_query(truncate_for_embedding(content))
 
             # 4. 独立 ES 索引覆盖写（id 即 ES _id）
             client = await ElasticClient.create()
@@ -5097,7 +5102,7 @@ def do_extract_ai_personality_for_user(
         self,
         end_user_id: str,
         workspace_id: str,
-        expected_source_version: str,
+        expected_source_version: str | None,
         lock_token: str,
 ) -> Dict[str, Any]:
     """通过企业插件读取证据，提取人格条目并发布企业 pending 批次。"""
@@ -5112,6 +5117,9 @@ def do_extract_ai_personality_for_user(
     from app.core.memory.pipelines.base_pipeline import ModelClientMixin
     from app.schemas.memory_config_schema import ConfigurationError
 
+    from premium.memory.ai_personality.errors import StaleBatchError
+
+    is_manual = expected_source_version is None
     started_at = time.time()
     redis_client = get_sync_redis_client()
     inflight_key = AI_PERSONALITY_INFLIGHT_KEY_FMT.format(end_user_id=end_user_id)
@@ -5122,7 +5130,8 @@ def do_extract_ai_personality_for_user(
     # 排队超过派发去重窗口也可执行；运行锁在启动时获取并覆盖任务硬超时。
     acquired = redis_client.set(running_key, lock_token, nx=True, ex=AI_PERSONALITY_RUNNING_TTL_SEC)
     if not acquired:
-        redis_client.eval(UNLOCK_SCRIPT, 1, inflight_key, lock_token)
+        if not is_manual:
+            redis_client.eval(UNLOCK_SCRIPT, 1, inflight_key, lock_token)
         return {"status": "skipped_inflight", "entry_count": 0}
 
     async def _run() -> Dict[str, Any]:
@@ -5136,7 +5145,7 @@ def do_extract_ai_personality_for_user(
                 if memory_config is None:
                     logger.info("AI人格do跳过未启用空间 user=%s workspace=%s", end_user_id, workspace_id)
                     return {"status": "skipped_disabled", "entry_count": 0}
-            except (BusinessException, ValueError) as exc:
+            except (BusinessException, ConfigurationError, ValueError) as exc:
                 logger.warning("AI人格do跳过无可用配置 user=%s workspace=%s: %s", end_user_id, workspace_id, exc)
                 return {"status": "skipped_no_config", "entry_count": 0}
 
@@ -5156,7 +5165,7 @@ def do_extract_ai_personality_for_user(
         if (
             snapshot.end_user_id != end_user_id
             or snapshot.workspace_id != workspace_id
-            or snapshot.source_version != expected_source_version
+            or (not is_manual and snapshot.source_version != expected_source_version)
         ):
             raise RuntimeError("Enterprise evidence snapshot identity or source version mismatch")
 
@@ -5182,7 +5191,7 @@ def do_extract_ai_personality_for_user(
                     expires_at=expires_at,
                     outcome=outcome,
                     entries=entries,
-                ))
+                ), allow_repeat=is_manual)
             except SourceChangedError:
                 return False
             return True
@@ -5239,9 +5248,12 @@ def do_extract_ai_personality_for_user(
             "expires_at": to_iso_z(expires_at),
         }
 
-    loop = set_asyncio_event_loop()
+    loop = None
     try:
+        loop = set_asyncio_event_loop()
         result = loop.run_until_complete(_run())
+    except StaleBatchError:
+        result = {"status": "skipped_stale_batch", "entry_count": 0}
     except Exception as exc:
         logger.error(
             "AI人格提取失败 user=%s workspace=%s error_type=%s",
@@ -5252,9 +5264,11 @@ def do_extract_ai_personality_for_user(
         )
         raise
     finally:
-        _shutdown_loop_gracefully(loop)
-        # 仅释放本任务持有的锁，避免误删后续任务的 token。
-        for key in (running_key, inflight_key):
+        if loop is not None:
+            _shutdown_loop_gracefully(loop)
+        # 仅释放本任务持有的锁；手动任务没有派发锁。
+        lock_keys = (running_key,) if is_manual else (running_key, inflight_key)
+        for key in lock_keys:
             try:
                 redis_client.eval(UNLOCK_SCRIPT, 1, key, lock_token)
             except Exception:
@@ -7474,7 +7488,7 @@ def flush_conversation_task(self) -> None:
     )
 
 
-@celery_app.task(name="app.tasks.scan_workflow_schedule_triggers", queue="periodic_tasks", time_limit=50,
+@celery_app.task(name="app.tasks.scan_workflow_schedule_triggers", queue="workflow_trigger_tasks", time_limit=50,
                  soft_time_limit=45)
 def scan_workflow_schedule_triggers():
     """扫描并派发已发布工作流中的定时触发器。"""
@@ -7692,6 +7706,21 @@ _SCENE_IDLE_SCAN_LOCK_TTL_SECONDS = 300
 _SCENE_IDLE_SCAN_CURSOR_TTL_SECONDS = 86400 * 30
 
 
+def _dispatch_scene_community_incremental(end_user_id: str, trigger: str = "threshold"):
+    """Publish to the shared memory-jobs contract, including legacy task continuations."""
+    return celery_app.send_task(
+        TaskName.SCENE_COMMUNITY_INCREMENTAL.value,
+        kwargs={"end_user_id": end_user_id, "trigger": trigger},
+        queue=QueueName.MEMORY_JOBS.value,
+        priority=int(TaskPriority.BACKGROUND if trigger == "scheduled" else TaskPriority.NORMAL),
+        declare=[Queue(
+            QueueName.MEMORY_JOBS.value,
+            queue_arguments={"x-max-priority": MAX_PRIORITY},
+        )],
+        retry=True,
+    )
+
+
 @celery_app.task(
     bind=True,
     name="app.core.memory.generate_scene_summary",
@@ -7746,9 +7775,7 @@ def generate_scene_summary(
             result = {"status": "skipped", "reason": "inactive_or_missing_end_user"}
         if result.get("community_dispatch_required"):
             stage = "dispatch_scene_community"
-            community_task = run_scene_community_incremental.apply_async(
-                kwargs={"end_user_id": end_user_id}
-            )
+            community_task = _dispatch_scene_community_incremental(end_user_id)
             result["scene_community_task_id"] = community_task.id
         logger.info(
             "[SceneSummary] generation completed: user=%s, scene_start=%s, "
@@ -7874,10 +7901,7 @@ def run_scene_community_incremental(self, end_user_id: str, trigger: str = "thre
         if result["dispatch_next"]:
             stage = "dispatch_next"
             try:
-                next_task = run_scene_community_incremental.apply_async(
-                    kwargs={"end_user_id": end_user_id},
-                    retry=True,
-                )
+                next_task = _dispatch_scene_community_incremental(end_user_id)
             except SoftTimeLimitExceeded:
                 raise
             except Exception:
@@ -7975,9 +7999,7 @@ def scan_scene_community_pending():
                         continue
                     lock.ensure_valid()
                     try:
-                        run_scene_community_incremental.apply_async(
-                            kwargs={"end_user_id": end_user_id, "trigger": "scheduled"},
-                        )
+                        _dispatch_scene_community_incremental(end_user_id, trigger="scheduled")
                     except SoftTimeLimitExceeded:
                         raise
                     except Exception:
@@ -8185,34 +8207,6 @@ def scan_scene_summary_idle(
             except Exception as exc:
                 logger.warning("[SceneSummary] idle scanner lock release failed: %s", exc)
 
-
-@celery_app.task(
-    name="app.tasks.consume_model_gateway_alerts",
-    bind=False,
-    ignore_result=False,
-    max_retries=0,
-    acks_late=False,
-    time_limit=60,
-    soft_time_limit=50,
-)
-def consume_model_gateway_alerts_task() -> dict[str, Any]:
-    """定时任务：消费部署域用量流（model:usage:<DB_NAME>）做网关健康告警评估（B9）。
-
-    服务侧（model-service）的调用终态只进 stream，本任务用独立消费组
-    `model-usage-alerts` 读该 stream 喂给宿主企业告警插件；beat 周期由
-    settings.MODEL_USAGE_ALERT_INTERVAL_SECONDS（默认 30s）驱动。
-    社区版无 premium 插件时插件层直接跳过（不建组不读流）；Redis 层异常不抛，
-    下轮重试（事件已 ACK 的不重放，属尽力而为 + 新鲜度优先口径）。
-    """
-    from app.core.alert_metric_bridge import consume_model_gateway_alerts
-
-    try:
-        return consume_model_gateway_alerts()
-    except Exception as exc:
-        logger.warning(
-            f"consume_model_gateway_alerts 本轮失败（下轮重试）: {exc}", exc_info=True
-        )
-        return {"status": "RETRY_LATER", "error": str(exc)}
 
 @celery_app.task(
     name="app.tasks.run_reembed_job",

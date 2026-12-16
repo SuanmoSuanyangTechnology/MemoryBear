@@ -120,7 +120,7 @@ const SpaceModal = forwardRef<SpaceModalRef, SpaceModalProps>(({
         } else {
           const { icon, is_default_config, ...rest } = values
           const isDefaultConfig = is_default_config === '1' && isPrivateAvailable && Object.keys(defaultModels).length > 0
-          let formData: SpaceModalData = {
+          const formData: SpaceModalData = {
             ...rest,
             is_default_config: isDefaultConfig,
           }
@@ -278,7 +278,7 @@ const SpaceModal = forwardRef<SpaceModalRef, SpaceModalProps>(({
                 rules={[{ required: field.required, message: t('common.selectPlaceholder', { title: t(`space.${field.label}`) }) }]}
               >
                 <ModelSelect
-                  fieldNames={{ label: 'name', value: 'id' }}
+                  fieldNames={{ label: 'display_name', value: 'id' }}
                   placeholder={t('common.pleaseSelect')}
                   isAutoFetch={false}
                   initialData={customModels[field.name]}

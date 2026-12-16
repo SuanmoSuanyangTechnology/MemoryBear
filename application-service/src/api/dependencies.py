@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from ..errors import BizCode, BusinessException
-from ..infrastructure.upstream import MonolithUpstream
+from ..integrations.memory_profile import MemoryProfileClient
 from ..runtime import ProcessRuntime
 
 ACTOR_ID_HEADER = "X-App-Actor-ID"
@@ -52,11 +52,11 @@ def get_sync_db(request: Request) -> Iterator[Session]:
         yield session
 
 
-def get_upstream(request: Request) -> MonolithUpstream:
-    """Process-wide monolith upstream client (cross-domain write forwarding)."""
+def get_memory_profile(request: Request) -> MemoryProfileClient:
+    """Process-wide memory-profile write client (end-user merge)."""
 
     runtime: ProcessRuntime = request.app.state.runtime
-    return runtime.upstream
+    return runtime.memory_profile
 
 
 def get_sync_redis(request: Request) -> SyncRedis:
@@ -171,16 +171,16 @@ __all__ = [
     "API_KEY_ID_HEADER",
     "TENANT_ID_HEADER",
     "WORKSPACE_ID_HEADER",
-    "MonolithUpstream",
+    "MemoryProfileClient",
     "Principal",
     "ShareTokenData",
     "SyncRedis",
     "get_async_db",
+    "get_memory_profile",
     "get_principal",
     "get_runtime",
     "get_share_user_id",
     "get_sync_db",
     "get_sync_redis",
-    "get_upstream",
     "principal_from_headers",
 ]

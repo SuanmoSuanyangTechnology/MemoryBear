@@ -18,7 +18,7 @@ import MultiKeyConfigModal from './MultiKeyConfigModal'
 import { getModelNewList, updateModelStatus, modelTypeUrl } from '@/api/models'
 import { getLogoUrl } from '../utils'
 import CustomSelect from '@/components/CustomSelect'
-import { formatModelType } from '../utils'
+import { formatModelType, getModelDisplayName } from '../utils'
 import OverflowTags from '@/components/OverflowTags';
 
 /**
@@ -137,12 +137,12 @@ const ModelListDetail = forwardRef<ModelListDetailRef, ModelListDetailProps>(({ 
           {list.map(item => (
             <RbCard
               key={item.id}
-              title={item.name}
+              title={getModelDisplayName(item)}
               subTitle={<Tag>{formatModelType(item.type)}</Tag>}
               avatarUrl={getLogoUrl(item.logo)}
               avatar={
                 <Flex align="center" justify="center" className="rb:size-12 rb:rounded-lg rb:bg-blue-500 rb:text-[28px] rb:text-white">
-                  {item.name[0]}
+                  {getModelDisplayName(item)?.[0]}
                 </Flex>
               }
               extra={item.provider !== 'speedbear' && <Switch checked={item.is_active} disabled={loading || item.is_deprecated} onChange={() => handleChange(item)} />}

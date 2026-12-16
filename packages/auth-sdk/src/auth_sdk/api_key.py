@@ -24,7 +24,9 @@ class ApiKeyVerifier:
             resp = await self._client.post(
                 self._verify_url, headers={"authorization": f"Bearer {api_key}"})
         except httpx.HTTPError as exc:
-            raise ApiKeyVerifyUnavailable(str(exc)) from exc
+            # httpx timeouts render as an empty string; keep the class name or
+            # outage logs cannot distinguish read/pool/connect failures.
+            raise ApiKeyVerifyUnavailable(f"{type(exc).__name__}: {exc}") from exc
         if resp.status_code == 200:
             try:
                 return resp.json()

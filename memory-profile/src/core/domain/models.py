@@ -350,9 +350,11 @@ class ReadPrincipal:
     """Caller identity resolved by the transport layer (never by the core)."""
 
     workspace_id: UUID
-    tenant_id: UUID
-    actor_id: str
-    source: str
+    #: ``None`` for channels that carry no credential-bound tenant (the
+    #: application-service callback): the config's tenant is used verbatim.
+    tenant_id: UUID | None = None
+    actor_id: str = ""
+    source: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -407,13 +409,36 @@ class ReadOptions:
 
 
 @dataclass(frozen=True, slots=True)
+class ReadContextOverrides:
+    """Per-caller overrides of what the read context factory resolves.
+
+    Only the application-service callback names these facts explicitly; every
+    other face keeps the workspace-level resolution. ``None`` means "resolve as
+    usual", so an unset field never changes the existing faces.
+    """
+
+    config_id: UUID | None = None
+    storage_type: str | None = None
+    draft: bool = False
+    conversation_id: str | None = None
+    app_id: UUID | None = None
+    user_rag_memory_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class SyncReadCommand:
-    """Non-streaming read: one host, or a set of hosts read concurrently."""
+    """Non-streaming read: one host, or a set of hosts read concurrently.
+
+    ``batch`` records which request form the caller used: the list form
+    (``end_user_ids``) always answers with a map keyed by requested id, even
+    when it contains a single host; the scalar form keeps the flat outcome.
+    """
 
     message: str
     search_switch: SearchStrategy
     end_user_ids: tuple[str, ...]
     enable_rerank: bool = False
+    batch: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -424,6 +449,9 @@ class StreamReadCommand:
     search_switch: SearchStrategy
     end_user_id: str
     session_id: str
+    #: IANA timezone of the caller (``X-Timezone``); used to show local time
+    #: in the final answer prompt. ``None`` keeps UTC-only context.
+    timezone: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

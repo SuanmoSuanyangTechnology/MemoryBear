@@ -7,6 +7,7 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
+from src.application.ports.health import DependencyProbe
 from src.bootstrap import get_settings
 from src.config import JobsSettings
 from src.infrastructure.elasticsearch import ElasticsearchManager
@@ -21,7 +22,7 @@ HealthCheck = Callable[[], bool]
 logger = logging.getLogger(__name__)
 
 
-class JobsRuntime:
+class JobsRuntime(DependencyProbe):
     """Compose lazy, blocking clients without owning their construction details.
 
     Nothing connects at import or construction time. Connections are opened on
@@ -33,9 +34,10 @@ class JobsRuntime:
         self.settings = settings or get_settings()
         self.postgres = PostgresManager(self.settings)
         self.redis = RedisManager(self.settings)
-        # API memory_write 锁固定使用 Celery backend DB，不是业务缓存 DB。
+        #: Shared with GDS reservations/write locks and admission result reads.
+        #: This connection is required for GDS, so dependency probes include it.
         self.result_backend_redis = RedisManager(
-            self.settings, db=self.settings.redis_db_celery_backend,
+            self.settings, url=self.settings.resolved_celery_result_backend
         )
         self.elasticsearch = ElasticsearchManager(self.settings)
         self.neo4j = Neo4jManager(self.settings)
@@ -50,6 +52,7 @@ class JobsRuntime:
         checks: dict[str, HealthCheck] = {
             "postgres": self.postgres.ping,
             "redis": self.redis.ping,
+            "result_backend_redis": self.result_backend_redis.ping,
             "elasticsearch": self.elasticsearch.ping,
             "neo4j": self.neo4j.ping,
         }
@@ -85,6 +88,7 @@ class JobsRuntime:
         managers = {
             "postgres": self.postgres,
             "redis": self.redis,
+            "result_backend_redis": self.result_backend_redis,
             "elasticsearch": self.elasticsearch,
             "neo4j": self.neo4j,
         }

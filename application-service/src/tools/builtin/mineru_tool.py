@@ -269,8 +269,8 @@ class MinerUTool(BuiltinTool):
                 file_name, file_url, resolved_file_id, type(file_content).__name__
             )
 
-            # With a file_id present, read the bytes straight from the storage
-            # backend, bypassing HTTP download (sys.files URLs point at
+            # With a file_id present, read the bytes through the file-service
+            # internal API, bypassing HTTP download (sys.files URLs point at
             # localhost, so a synchronous HTTP request to them would time out)
             if not file_content and resolved_file_id:
                 try:
@@ -283,6 +283,34 @@ class MinerUTool(BuiltinTool):
                     logger.warning(
                         "[MinerUTool] storage read failed for file_id=%s: %s, "
                         "falling back to URL download", resolved_file_id, e,
+                    )
+
+            # A URL minted by this service (sys.files permanent URLs, LLM-passed
+            # file_url values) is read through the internal channel; downloading it
+            # back over the public ingress would hairpin through the gateway.
+            if not file_content and isinstance(file_url, str):
+                from ...services.file_content_service import (
+                    FileReference,
+                    extract_permanent_file_id,
+                    read_file_content,
+                )
+
+                permanent_file_id = extract_permanent_file_id(
+                    file_url, trust_any_host=True
+                )
+                if permanent_file_id:
+                    content = await read_file_content(
+                        FileReference(url=file_url, name=file_name),
+                        workspace_id=self.get_runtime_context("workspace_id"),
+                        tenant_id=await self._resolve_tenant_id(),
+                        max_bytes=_MAX_DOWNLOAD_BYTES,
+                    )
+                    file_content = content.data
+                    if not file_name:
+                        file_name = content.file_name or f"file_{permanent_file_id}"
+                    logger.info(
+                        "[MinerUTool] read %d bytes via the file-service internal "
+                        "API for url=%s", len(file_content), file_url,
                     )
 
             # Require at least one of file_name / file_url / file_content / resolved_file_id
@@ -302,7 +330,20 @@ class MinerUTool(BuiltinTool):
             )
 
             if not isinstance(file_content, bytes) or not file_content:
-                raise RuntimeError(f"[MinerUTool] empty file binary (type={type(file_content).__name__})")
+                # A str that is not http(s) survives _resolve_file_url untouched, so a
+                # sandbox path ends up here. Say which value was unusable and what to do.
+                hint = ""
+                if isinstance(file_content, str) and file_content.strip():
+                    hint = (
+                        f"；收到的是路径 {file_content.strip()[:200]}。MinerU 只能接收 "
+                        "http(s) URL 或文件变量，沙箱里的 /workspace 路径解析服务访问不到："
+                        "先用 sandbox_publish_file 把文件交付出去，再把返回的 download_url 传给 file_url"
+                    )
+                raise RuntimeError(
+                    "[MinerUTool] 无法读取待解析文件："
+                    f"得到的是 {type(file_content).__name__}"
+                    f"{'' if file_content else '（内容为空）'}{hint}"
+                )
 
             # File type check: MinerU only supports PDF, images, DOCX, PPTX, XLSX
             supported_extensions = {
@@ -433,49 +474,58 @@ class MinerUTool(BuiltinTool):
     # === Image upload helpers ===
 
     async def _read_file_from_storage(self, file_id: str) -> bytes:
-        """Read file bytes directly by file_id from the storage backend,
-        bypassing HTTP download.
+        """Read file bytes by file_id through the file-service internal content API.
 
         sys.files URLs point at localhost:8000/storage/permanent/{file_id}, so a
-        synchronous HTTP request to them would time out. Look up FileMetadata
-        for the file_key instead, then read the storage backend through
-        FileStorageService.download_file.
+        synchronous HTTP request to them would time out.
         """
-        from ...db import get_db_read
-        from ...models.file_metadata_model import FileMetadata
-        from ...services.file_storage_service import FileStorageService
+        from ...integrations.file_service import get_file_service_client
 
         file_uuid = uuid.UUID(file_id)
-        with get_db_read() as db:
-            meta = db.query(FileMetadata).filter(FileMetadata.id == file_uuid).first()
-            if not meta:
-                raise FileNotFoundError(f"file_id={file_id} not found in file_metadata")
-            file_key = meta.file_key
+        tenant_id = await self._resolve_tenant_id()
+        if tenant_id is None:
+            raise FileNotFoundError(
+                f"cannot resolve tenant for file_id={file_id}"
+            )
+        workspace_id = self.get_runtime_context("workspace_id")
+        workspace_uuid: Optional[uuid.UUID] = None
+        if workspace_id:
+            try:
+                workspace_uuid = (
+                    workspace_id if isinstance(workspace_id, uuid.UUID)
+                    else uuid.UUID(str(workspace_id))
+                )
+            except (TypeError, ValueError):
+                workspace_uuid = None
+        payload = await get_file_service_client().get_content(
+            tenant_id=tenant_id,
+            workspace_id=workspace_uuid,
+            actor_id=None,
+            file_id=file_uuid,
+        )
+        return payload.data
 
-        storage = FileStorageService()
-        return await storage.download_file(file_key)
-
-    def _resolve_tenant_id(self) -> Optional[uuid.UUID]:
-        """Resolve tenant_id from the runtime context's workspace_id (the tool
-        itself carries no tenant information)."""
+    async def _resolve_tenant_id(self) -> Optional[uuid.UUID]:
+        """Resolve tenant_id from the runtime context's workspace_id through the
+        async repository (the tool itself carries no tenant information)."""
         workspace_id = self.get_runtime_context("workspace_id")
         if not workspace_id:
             return None
         try:
-            workspace_uuid = workspace_id if isinstance(workspace_id, uuid.UUID) else uuid.UUID(str(workspace_id))
+            workspace_uuid = (
+                workspace_id if isinstance(workspace_id, uuid.UUID)
+                else uuid.UUID(str(workspace_id))
+            )
         except (TypeError, ValueError):
             return None
+        from ...services.file_content_service import resolve_tenant_id_by_workspace
 
-        from ...db import get_db_read
-        from ...repositories.tool_repository import ToolRepository
-
-        with get_db_read() as db:
-            return ToolRepository.get_tenant_id_by_workspace_id(db, str(workspace_uuid))
+        return await resolve_tenant_id_by_workspace(None, workspace_uuid)
 
     async def _store_images_and_rewrite_markdown(
         self, markdown: str, images: Dict[str, MinerUV3Image]
     ) -> tuple[str, List[str]]:
-        """Upload the images extracted by MinerU to the existing storage backend,
+        """Upload the images extracted by MinerU through the file service,
         rewrite the image references in the markdown to the uploaded URLs, and
         return the deduplicated URL list.
 
@@ -484,7 +534,7 @@ class MinerUTool(BuiltinTool):
         references then still point at temporary MinerU server file names, which
         are unreachable, but the text content is unaffected).
         """
-        tenant_id = self._resolve_tenant_id()
+        tenant_id = await self._resolve_tenant_id()
         workspace_id = self.get_runtime_context("workspace_id")
         if tenant_id is None:
             logger.warning(
@@ -493,14 +543,11 @@ class MinerUTool(BuiltinTool):
             )
             return markdown, []
 
-        from ...services.file_storage_service import FileStorageService
-
-        storage_service = FileStorageService()
         url_by_src: Dict[str, str] = {}
         for src_name, mineru_image in images.items():
             try:
                 url = await self._upload_single_image(
-                    storage_service, tenant_id, workspace_id, mineru_image
+                    tenant_id, workspace_id, mineru_image
                 )
                 url_by_src[src_name] = url
             except Exception as e:
@@ -525,13 +572,12 @@ class MinerUTool(BuiltinTool):
 
     @staticmethod
     async def _upload_single_image(
-        storage_service: Any,
         tenant_id: uuid.UUID,
         workspace_id: Any,
         mineru_image: MinerUV3Image,
     ) -> str:
         from ...config import current_settings
-        from ...services.file_storage_service import generate_file_key
+        from ...integrations.file_service import get_file_service_client
 
         workspace_uuid: Optional[uuid.UUID] = None
         if workspace_id:
@@ -540,37 +586,22 @@ class MinerUTool(BuiltinTool):
             except (TypeError, ValueError):
                 workspace_uuid = None
 
-        file_id = uuid.uuid4()
         file_ext = mineru_image.file_ext or ".png"
-        await storage_service.upload_file(
+        file_name = mineru_image.name or f"{uuid.uuid4()}{file_ext}"
+        if not Path(file_name).suffix:
+            # The file service derives the stored extension from the name.
+            file_name = f"{file_name}{file_ext}"
+        result = await get_file_service_client().upload(
             tenant_id=tenant_id,
             workspace_id=workspace_uuid,
-            file_id=file_id,
-            file_ext=file_ext,
-            content=mineru_image.binary,
+            actor_id=None,
+            file_name=file_name,
             content_type=mineru_image.content_type,
+            content=mineru_image.binary,
         )
 
-        from ...db import get_db_context
-        from ...models.file_metadata_model import FileMetadata
-
-        file_key = generate_file_key(tenant_id, workspace_uuid, file_id, file_ext)
-        with get_db_context() as db:
-            db.add(FileMetadata(
-                id=file_id,
-                tenant_id=tenant_id,
-                workspace_id=workspace_uuid,
-                file_key=file_key,
-                file_name=mineru_image.name or f"{file_id}{file_ext}",
-                file_ext=file_ext,
-                file_size=len(mineru_image.binary),
-                content_type=mineru_image.content_type,
-                status="completed",
-            ))
-            db.commit()
-
         server_url = (current_settings().file_local_server_url or "").rstrip("/")
-        return f"{server_url}/storage/permanent/{file_id}"
+        return f"{server_url}/storage/permanent/{result.file_id}"
 
     # === File download helper (turn a file_url into bytes in agent scenarios) ===
 

@@ -23,7 +23,7 @@ from src.repositories.workspace_statistics import (
 from src.runtime import ProfileRuntime
 from src.schemas.workspace import WorkspaceStatistics
 from src.services._helpers import (
-    count_profile_cards,
+    count_profiles_cards,
     count_timeline_records,
     short_term_count,
 )
@@ -125,6 +125,7 @@ class StatisticsService:
         self.memory_statistics = MemoryStatisticsRepository(runtime.postgres)
         self.memory_search = MemorySearchRepository(runtime.elasticsearch)
         self.memory_graph = MemoryGraphRepository(runtime.neo4j)
+        self.memory_enterprise = runtime.memory_enterprise
 
     async def workspace_statistics(self, workspace_id: UUID) -> WorkspaceStatistics:
         """读取或刷新工作空间统计快照。
@@ -340,9 +341,7 @@ class StatisticsService:
                 postgresql["active_conversations"] + postgresql["direct_sources"]
             )
             totals["SHORT_TERM_MEMORY"] += short_term
-            permanent_count = sum(
-                count_profile_cards(metadata, names) for _, metadata, names in profiles
-            )
+            permanent_count = await count_profiles_cards(profiles, self.memory_enterprise)
             timeline_count = sum(count_timeline_records(row) for row in graph_rows)
             semantic_count = sum(row["semantic_count"] for row in graph_rows)
             totals["EXPLICIT_MEMORY"] += permanent_count + timeline_count + semantic_count

@@ -155,6 +155,7 @@ class ModelConfig(ModelConfigBase):
     id: uuid.UUID
     created_at: datetime.datetime
     updated_at: datetime.datetime
+    display_name: Optional[str] = Field(None, description="模型展示名称（为空时展示层回退 name；name 始终为运行期调用名）")
     is_deprecated: bool = False
     is_available: Optional[bool] = None
     members: List[CompositeMemberSpec] = []

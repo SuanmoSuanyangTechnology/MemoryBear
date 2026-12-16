@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from ..db import end_read_transaction
 from ..schemas.app_schema import ModelParameters
+from ..utils.model_parameter_defaults import DEFAULT_MAX_TOKENS
 from .conversation_state_manager import ConversationStateManager
 from ..models import ModelConfig, AgentConfig
 from .model_service import ModelConfigService
@@ -304,17 +305,17 @@ class MasterAgentRouter:
                 if hasattr(self.model_parameters, 'temperature'):
                     # Pydantic model
                     temperature = self.model_parameters.temperature
-                    max_tokens = getattr(self.model_parameters, 'max_tokens', 1000)
+                    max_tokens = getattr(self.model_parameters, 'max_tokens', DEFAULT_MAX_TOKENS)
                 elif isinstance(self.model_parameters, dict):
                     # dict
                     temperature = self.model_parameters.get("temperature", 0.3)
-                    max_tokens = self.model_parameters.get("max_tokens", 1000)
+                    max_tokens = self.model_parameters.get("max_tokens", DEFAULT_MAX_TOKENS)
                 else:
                     temperature = 0.3
-                    max_tokens = 1000
+                    max_tokens = DEFAULT_MAX_TOKENS
             else:
                 temperature = 0.3
-                max_tokens = 1000
+                max_tokens = DEFAULT_MAX_TOKENS
             # extra_params = {"temperature": self.model_parameters.get("temperature", 0.3),
             #                     "max_tokens":self.model_parameters.get("max_tokens", 1000)
             #                     }

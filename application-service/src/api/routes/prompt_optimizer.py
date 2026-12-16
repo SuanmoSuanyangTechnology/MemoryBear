@@ -15,6 +15,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
+from observability_core.trace import get_trace_id
 from sqlalchemy.orm import Session
 
 from ...db import get_async_db_context
@@ -29,7 +30,6 @@ from ...schemas.prompt_optimizer_schema import (
 )
 from ...services.chat_errors import error_frame, error_payload
 from ...services.prompt_optimizer_service import PromptOptimizerService
-from ...trace import get_trace_id
 from ..dependencies import Principal, get_principal, get_sync_db
 from ..schemas.common import success
 from ..schemas.response_schema import ApiResponse

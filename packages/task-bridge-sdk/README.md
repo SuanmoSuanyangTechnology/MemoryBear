@@ -113,7 +113,7 @@ task-bridge-sdk = { path = "../packages/task-bridge-sdk" }
 | 导出 | 内容 |
 |------|------|
 | `TaskName` | worker 注册的任务名，如 `memory_jobs.profile_cache.generate` |
-| `QueueName` | memory-jobs 自有的队列，当前只有 `memory_jobs_tasks` |
+| `QueueName` | memory-jobs 自有的队列，包括普通工作队列 `memory_jobs_tasks` 和扫描队列 `memory_sweep_tasks` |
 | `TASK_ROUTES` | `task name -> queue` 表；worker 渲染成 Celery 的 `task_routes`，producer 据此投递 |
 | `TaskPriority` / `MAX_PRIORITY` | AMQP 优先级（9/5/0，数字大者先投递）与队列 `x-max-priority` 的上限；producer 与 worker 必须用同一组 |
 | `PRIORITY_STEPS` | Redis broker 专用 bucket `(0,3,6,9)`：数字小者先消费，与 AMQP 相反 |
