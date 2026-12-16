@@ -2,6 +2,7 @@ import { type FC } from 'react'
 import { useParams } from 'react-router-dom'
 import {
     DynamicWeightEngine, AssociationEngine,
+    ConfidenceEngine,
     ConsolidationEvolutionEngine, PredictionEngineSettings, PredictionEngine,
     PreferenceEngine, SceneCommunityEngine, PersonalityAnchorEngine
 } from '@redbear/memory-brick'
@@ -12,6 +13,10 @@ import PrivateWrap from '@/components/PrivateWrap'
 
 const MemoryEngine: FC = () => {
   const { type } = useParams()
+
+  if (type === 'confidence-engine') {
+      return <PrivateWrap>{() => <ConfidenceEngine request={request} />}</PrivateWrap>
+  }
 
   if (type === 'dynamic-weight-engine') {
       return <PrivateWrap>{() => <DynamicWeightEngine request={request} />}</PrivateWrap>
