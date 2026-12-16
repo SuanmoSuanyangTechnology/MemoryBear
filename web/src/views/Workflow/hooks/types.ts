@@ -29,6 +29,8 @@ export type WorkflowGraphContext = {
   setHistoryRecords: Dispatch<SetStateAction<HistoryRecord[]>>;
   message: ReturnType<typeof App.useApp>['message'];
   t: ReturnType<typeof useTranslation>['t'];
+  checkConsistency: (id: string) => Promise<boolean>;
+  syncCacheAfterSave: (id: string, res: unknown) => void;
   user: UserState['user'];
   reorderCells: (graph: Graph) => void;
   setupPlugins: () => void;
