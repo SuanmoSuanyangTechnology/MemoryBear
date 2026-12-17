@@ -10,7 +10,7 @@ from src.application.ports.automatic_forgetting import AutomaticForgettingCoordi
 from src.infrastructure.redis import RedisManager
 
 _CANDIDATES = "forget:candidates"
-_INFLIGHT = "forget:inflight"
+_INFLIGHT = "forget:inflight:v2"
 _TOKENS = "forget:lease:tokens"
 _DEADLINES = "forget:lease:deadlines"
 _KEYS = (_CANDIDATES, _INFLIGHT, _TOKENS, _DEADLINES)
