@@ -372,6 +372,38 @@ def _preflight_document(
     )
 
 
+_INVALID_PARSED_TEXT = re.compile(r"[\x00\ud800-\udfff]")
+
+
+def _clean_parsed_text(value: str) -> str:
+    if not _INVALID_PARSED_TEXT.search(value):
+        return value
+    # 合并可还原的 UTF-16 代理对，仅替换孤立码位和 PostgreSQL 不接受的 NUL。
+    return value.replace("\x00", "\ufffd").encode("utf-16-le", "surrogatepass").decode(
+        "utf-16-le", "replace"
+    )
+
+
+def _clean_parsed_chunks(items: list[dict]) -> int:
+    changed = 0
+    for item in items:
+        text = item["content_with_weight"]
+        clean = _clean_parsed_text(text)
+        if clean != text:
+            item["content_with_weight"] = clean
+            changed += 1
+        metadata = item.get("metadata") or {}
+        for key in ("heading", "vision_text"):
+            if isinstance(metadata.get(key), str):
+                metadata[key] = _clean_parsed_text(metadata[key])
+        path = metadata.get("heading_path")
+        if isinstance(path, list):
+            metadata["heading_path"] = [
+                _clean_parsed_text(part) if isinstance(part, str) else part for part in path
+            ]
+    return changed
+
+
 def parse_document_chunks(
     runtime: ProcessRuntime,
     snapshot: ParseDocumentSnapshot,
@@ -403,7 +435,13 @@ def parse_document_chunks(
         runtime=runtime,
         preview=preview,
     )
-    return FileTypeRouter().route(snapshot.file_name).run(context)
+    parsed = FileTypeRouter().route(snapshot.file_name).run(context)
+    # 预览、自动问答和持久化共用解析结果，保留父子块类型与索引关系。
+    groups = parsed[:2] if isinstance(parsed, tuple) else (parsed,)
+    changed = sum(_clean_parsed_chunks(items) for items in groups)
+    if changed:
+        logger.warning("已修复分块正文异常字符 document_id=%s chunks=%s", snapshot.document_id, changed)
+    return parsed
 
 
 def _base_metadata(snapshot: ParseDocumentSnapshot, sort_id: int) -> dict[str, Any]:
