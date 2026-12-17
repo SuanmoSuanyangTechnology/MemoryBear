@@ -18,7 +18,6 @@ from typing import Any
 
 from task_bridge.mem_router import TaskName
 
-from src.application.jobs.background import ScanBackgroundJob
 from src.application.jobs import (
     DispatchAdmissionJob,
     DoMetadataMigrationJob,
@@ -44,6 +43,7 @@ from src.application.jobs.implicit_emotions import (
     InitializeImplicitEmotionsJob,
     RefreshImplicitEmotionsJob,
 )
+from src.application.jobs.memory_increment import WriteAllWorkspacesMemoryJob
 from src.application.jobs.rag_profile_generate import GenerateRAGProfileJob
 from src.application.jobs.scene_community import (
     RunSceneCommunityIncrementalJob,
@@ -188,6 +188,16 @@ JOBS: tuple[JobRegistration, ...] = (
         name=TaskName.PROFILE_CACHE_SCAN.value,
         spec=ScanProfileCachesJob.spec,
         build=lambda: ScanProfileCachesJob(_container().profile_cache.scan()),
+    ),
+    JobRegistration(
+        name=TaskName.MEMORY_INCREMENT_WRITE_ALL_WORKSPACES.value,
+        spec=WriteAllWorkspacesMemoryJob.spec,
+        build=lambda: WriteAllWorkspacesMemoryJob(_container().memory_increment),
+        bind_payload=WriteAllWorkspacesMemoryJob.bind_payload,
+        time_limit=3600,
+        soft_time_limit=3300,
+        # The API declared three retries but never retried an append automatically.
+        retry_policy=TaskRetryPolicy((), 3),
     ),
     JobRegistration(
         name=TaskName.METADATA_MIGRATION_SCAN.value,

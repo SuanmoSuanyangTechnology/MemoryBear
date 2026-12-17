@@ -193,6 +193,11 @@ class JobsSettings(BaseSettings):
         30, ge=0, le=59, validation_alias="USER_TAG_REFRESH_MINUTE"
     )
 
+    # Daily workspace memory totals, using the original API schedule (UTC).
+    memory_increment_enabled: bool = Field(True, validation_alias="JOBS_MEMORY_INCREMENT_ENABLED")
+    memory_increment_hour: int = Field(2, ge=0, le=23, validation_alias="MEMORY_INCREMENT_HOUR")
+    memory_increment_minute: int = Field(0, ge=0, le=59, validation_alias="MEMORY_INCREMENT_MINUTE")
+
     # ------------------------------------------------- profile cache periodic scan
     #: The scanner dispatches ``memory_jobs.profile_cache.generate`` for users
     #: whose insight/summary cache is stale. Hour/minute and the freshness window

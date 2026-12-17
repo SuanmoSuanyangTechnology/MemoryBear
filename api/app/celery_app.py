@@ -339,11 +339,12 @@ beat_schedule_config = {
     #         "config_id": None,  # 使用默认配置，可以通过环境变量配置
     #     },
     # },
-    "write-all-workspaces-memory": {
-        "task": "app.tasks.write_all_workspaces_memory_task",
-        "schedule": memory_increment_schedule,
-        "args": (),
-    },
+    # 已迁移至 memory-jobs Beat，保留原任务供回滚。
+    # "write-all-workspaces-memory": {
+    #     "task": "app.tasks.write_all_workspaces_memory_task",
+    #     "schedule": memory_increment_schedule,
+    #     "args": (),
+    # },
     "scan-workspace-statistics-snapshots": {
         "task": "app.tasks.scan_workspace_statistics_snapshots",
         "schedule": workspace_statistics_scan_schedule,
