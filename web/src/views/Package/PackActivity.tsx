@@ -192,7 +192,7 @@ export default function PackActivity({ admin }: { admin: boolean }) {
                 width: 135,
                 render: (_, row) =>
                   row.kind === 'credit' && row.credit_amount != null
-                    ? money(lineAmount(row.credit_amount, row.quantity, 1))
+                    ? money(lineAmount(row.credit_amount, row.quantity))
                     : '—',
               },
               { title: t('package.start'), dataIndex: 'started_at', render: date },

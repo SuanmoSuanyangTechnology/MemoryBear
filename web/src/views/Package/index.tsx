@@ -20,7 +20,7 @@ import { useTranslation } from 'react-i18next';
 import { Alert, Flex, Tooltip, Divider, Button, type SegmentedProps } from 'antd';
 import clsx from 'clsx';
 import Icon from '@ant-design/icons'
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 
 import type { Package } from './types'
 import { getPackageList, getResourcePacks } from '@/api/package';
@@ -72,7 +72,7 @@ export const UnitWrapper = ({ titleKey, value, icon, unit, theme_color = '#17171
 const Package: FC = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
-
+  const location = useLocation();
   const { language } = useI18n()
   const { user } = useUser();
   const [data, setData] = useState<Package[]>([])
@@ -127,7 +127,6 @@ const Package: FC = () => {
   }
 
   const { subscription: curPkg, fetchSubscription } = useSubscription()
-  const [subscriptionReady, setSubscriptionReady] = useState(false)
   const [failed, setFailed] = useState(false)
   const [retry, setRetry] = useState(0)
   const canBuyPacks = isPrivateAvailable && (user?.permissions?.includes('pricing') || user?.permissions?.includes('all'))
@@ -140,7 +139,7 @@ const Package: FC = () => {
     }).catch(() => { if (active) setFailed(true) })
       .finally(() => { if (active) setDataReady(true) })
     if (isPrivateAvailable) {
-      fetchSubscription().then(() => { if (active) setSubscriptionReady(true) })
+      fetchSubscription()
         .catch(() => { if (active) setFailed(true) })
     }
     return () => { active = false }
@@ -190,18 +189,17 @@ const Package: FC = () => {
         window.open(`https://docs.redbearai.com/s/${language || 'en'}-memorybear`, '_blank')
         break
       default:
-        if (!curPkg?.package_plan_id || curPkg.package_plan?.billing_cycle === 'permanent_free') {
+        if (curPkg?.package_plan?.billing_cycle === 'permanent_free') {
           navigate(`/order-pay`, {
             state: {
               ...pkg,
-              jumpFrom: 'purchase'
+              jumpFrom: location.pathname
             }
           });
         } else {
           navigate(`/order-pay`, {
             state: {
               ...pkg,
-              expired_at: curPkg.expired_at,
               jumpFrom: curPkg?.package_plan_id === pkg.id ? 'renewal' : '/upgrade'
             }
           });
@@ -314,7 +312,6 @@ const Package: FC = () => {
                         type={['permanent_free', 'local_deployment'].includes(pkg.billing_cycle) ? 'default' : 'primary'}
                         block
                         className={btnClassNames[['permanent_free', 'local_deployment'].includes(pkg.billing_cycle) ? 'permanent_free' : 'default']}
-                        disabled={isPrivateAvailable && !subscriptionReady && ['monthly', 'quarterly', 'yearly'].includes(pkg.billing_cycle)}
                         onClick={() => handleChoosePlan(pkg)}
                       >
                         {pkg.billing_cycle === 'permanent_free'

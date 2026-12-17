@@ -8,7 +8,7 @@ import { getResourcePacks } from '@/api/package'
 import { getQuotaUsage } from '@/api/user'
 import PackageIcon from './PackageIcon'
 import type { CartItem, ResourcePack, ResourceUsageItem } from './types'
-import { getUnit, billingUnits, MAX_QUANTITY, MAX_YEARS, CART_LIMITS } from './constant'
+import { getUnit, billingUnits, MAX_QUANTITY, CART_LIMITS } from './constant'
 import {
   cartPrice,
   clampCount,
@@ -16,7 +16,7 @@ import {
   durationUnit,
   lineAmount,
   money,
-  maxDuration,
+  selectedPacks,
   grantLabel,
   withinLimits,
 } from './billing'
@@ -36,7 +36,6 @@ export default function ResourcePackage() {
   const [selectedId, setSelectedId] = useState('')
   const [tierId, setTierId] = useState('')
   const [quantity, setQuantity] = useState(1)
-  const [duration, setDuration] = useState(1)
   const [cart, setCart] = useState<CartItem[]>([])
   const [failed, setFailed] = useState(false)
   const [cartOpen, setCartOpen] = useState(false)
@@ -101,11 +100,9 @@ export default function ResourcePackage() {
   }, [usageRetry])
   const pack = packs.find((item) => item.id === selectedId)
   const tier = pack?.tiers.find((item) => item.tier_id === tierId) ?? pack?.tiers[0]
-  const cycle = tier?.billing_cycle
-  const durationMax = maxDuration(cycle)
   const add = () => {
     if (!pack || !tier) return
-    const next = [...cart.filter((item) => item.pack.id !== pack.id), { pack, tier, quantity, duration }]
+    const next = [...cart.filter((item) => item.pack.id !== pack.id), { pack, tier, quantity }]
     if (!withinLimits(next)) {
       message.warning(t('package.cartLimit', CART_LIMITS))
       return
@@ -113,7 +110,11 @@ export default function ResourcePackage() {
     setCart(next)
     message.success(t('package.cartUpdated'))
   }
-  const go = () => navigate('/order-pay', { state: { cart, jumpFrom: '/pricing' } })
+  const go = () => {
+    navigate('/order-pay', {
+      state: { resourcePacks: selectedPacks(cart), jumpFrom: '/resource-pack' },
+    })
+  }
   const selectPack = (item: ResourcePack) => {
     const firstTier = item.tiers?.[0]
     if (!firstTier) return
@@ -121,14 +122,10 @@ export default function ResourcePackage() {
     setSelectedId(item.id)
     setTierId(saved?.tier.tier_id ?? firstTier.tier_id)
     setQuantity(saved?.quantity ?? 1)
-    setDuration(saved?.duration ?? 1)
   }
-  const update = (row: CartItem, patch: Partial<Pick<CartItem, 'quantity' | 'duration'>>) => {
-    setCart((rows) => rows.map((item) => (item === row ? { ...item, ...patch } : item)))
-    if (row.pack.id === pack?.id && row.tier.tier_id === tier?.tier_id) {
-      if (patch.quantity) setQuantity(patch.quantity)
-      if (patch.duration) setDuration(patch.duration)
-    }
+  const update = (row: CartItem, quantity: number) => {
+    setCart((rows) => rows.map((item) => (item === row ? { ...item, quantity } : item)))
+    if (row.pack.id === pack?.id && row.tier.tier_id === tier?.tier_id) setQuantity(quantity)
   }
   return (
     <Flex vertical gap={14} className="rb:flex-1 rb:min-h-0 rb:overflow-y-auto">
@@ -245,7 +242,6 @@ export default function ResourcePackage() {
                     onClick={() => {
                       if (item.tier_id !== tier?.tier_id) {
                         setTierId(item.tier_id)
-                        setDuration(1)
                       }
                     }}
                     className={clsx(
@@ -289,26 +285,12 @@ export default function ResourcePackage() {
                       onChange={(value) => setQuantity(clampCount(value, MAX_QUANTITY))}
                     />
                   </label>
-                  <label className="rb:text-sm">
-                    {t('package.duration')}{' '}
-                    <InputNumber
-                      aria-label={t('package.duration')}
-                      value={duration}
-                      min={1}
-                      max={durationMax}
-                      precision={0}
-                      controls={false}
-                      style={{ width: 130 }}
-                      onChange={(value) => setDuration(clampCount(value, durationMax))}
-                      suffix={t('package.' + durationUnit(cycle))}
-                    />
-                  </label>
                 </Flex>
                 <Flex align="center" gap={12}>
                   <div className="rb:text-right rb:text-sm">
                     {t('package.added')} {grantLabel(tier, quantity, t)}
                     <strong className="rb:block rb:text-xl">
-                      {money(lineAmount(tier.unit_price, quantity, duration))}
+                      {money(lineAmount(tier.unit_price, quantity))}
                     </strong>
                   </div>
                   <Button
@@ -323,9 +305,6 @@ export default function ResourcePackage() {
                       : t('package.confirmAddCart')}
                   </Button>
                 </Flex>
-                {cycle === 'yearly' && (
-                  <div className="rb:w-full rb:text-xs rb:text-[#737780]">{t('package.periodLimit', { years: MAX_YEARS })}</div>
-                )}
               </Flex>
             )}
           </Flex>
@@ -375,7 +354,7 @@ export default function ResourcePackage() {
             >
               <span className="rb:flex-1 rb:text-sm">
                 {en ? item.pack.name_en : item.pack.name_zh} · {grantLabel(item.tier, item.quantity, t)} ·{' '}
-                {item.quantity} {t('package.packShares')} × {item.duration}{' '}
+                {item.quantity} {t('package.packShares')} × 1{' '}
                 {t('package.' + durationUnit(item.tier.billing_cycle))}
               </span>
               <InputNumber
@@ -384,18 +363,9 @@ export default function ResourcePackage() {
                 value={item.quantity}
                 aria-label={t('package.buyQuantity')}
                 precision={0}
-                onChange={(v) => update(item, { quantity: clampCount(v, MAX_QUANTITY) })}
+                onChange={(v) => update(item, clampCount(v, MAX_QUANTITY))}
               />
-              <InputNumber
-                min={1}
-                max={maxDuration(item.tier.billing_cycle)}
-                value={item.duration}
-                aria-label={t('package.duration')}
-                addonAfter={t('package.' + durationUnit(item.tier.billing_cycle))}
-                precision={0}
-                onChange={(v) => update(item, { duration: clampCount(v, maxDuration(item.tier.billing_cycle)) })}
-              />
-              <strong>{money(lineAmount(item.tier.unit_price, item.quantity, item.duration))}</strong>
+              <strong>{money(lineAmount(item.tier.unit_price, item.quantity))}</strong>
               <Button danger onClick={() => setCart((rows) => rows.filter((row) => row.pack.id !== item.pack.id))}>
                 {t('common.delete')}
               </Button>
