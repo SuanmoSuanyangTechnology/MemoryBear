@@ -225,14 +225,17 @@ class MemoryEnterpriseManager:
             )
         return data
 
-    def memory_limits(self, tenant_id: UUID) -> Mapping[str, Any]:
+    def memory_limits(
+        self, tenant_id: UUID, *, require_code: bool = False
+    ) -> Mapping[str, Any]:
         """The tenant's memory limits, split by source (plan vs resource packs).
 
         Raises on a transport failure or an unusable payload. The service answers
         HTTP 200 even for a business error, so a non-zero ``code`` is a failure
         here too: treating the empty ``data`` as "no subscription" would silently
         downgrade the tenant to the free plan. The tenant travels both in the
-        path and in ``X-Tenant-Id``.
+        path and in ``X-Tenant-Id``. Automatic forgetting requires an explicit
+        integer success code before using the response for deletion.
         """
 
         response = self.client().get(
@@ -248,7 +251,7 @@ class MemoryEnterpriseManager:
                 f"{type(payload).__name__}"
             ) from None
         code = payload.get("code")
-        if code not in (0, None):
+        if code not in (0, None) or (require_code and type(code) is not int):
             raise ValueError(
                 f"memory-enterprise quota error: code={code} msg={payload.get('msg')}"
             )
