@@ -676,6 +676,11 @@ def process_document(
             }),
         )
         with run.stage("preflight"):
+            field_name = document_media_field(snapshot.file_name)
+            if field_name in ("audio2text_id", "video2text_id") and getattr(snapshot, field_name) is None:
+                model_label = "音频转写（ASR）" if field_name == "audio2text_id" else "视频理解"
+                progress_lines.append(f"{_progress_ts()} 请开启多模态处理并配置可用的{model_label}模型。")
+                raise model_error(MODEL_FIELD_ROLES[field_name], ModelFailure.CONFIG_INVALID)
             preflight = _preflight_document(runtime, snapshot, file_key)
         if _should_abort(runtime, normalized_document_id):
             raise _ParseAborted
@@ -751,9 +756,11 @@ def process_document(
         total_chunks = len(child_result)
         progress_lines.append(f"{_progress_ts()} Generate {total_chunks} chunks.")
         with run.stage("prepare_chunks"):
+            # 空批次一旦提交会替换旧分块，并触发索引完成和下游交接。
             if not total_chunks:
-                all_chunks = []
-            elif snapshot.parent_child_mode:
+                progress_lines.append(f"{_progress_ts()} 文档未解析出有效分块，请检查文件内容和解析配置。")
+                raise ValueError("文档解析结果为空")
+            if snapshot.parent_child_mode:
                 all_chunks = _parent_child_chunks(snapshot, child_result, parent_result, parent_id_map)
             elif preflight.auto_questions_topn:
                 with run.stage("generate_qa"):
