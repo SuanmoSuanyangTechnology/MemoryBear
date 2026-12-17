@@ -122,6 +122,11 @@ const isPublicApi = (url: string | undefined): boolean => {
   return url.includes('/public/') || url.endsWith('/public') || url.includes('/workspaces/invites/validate/');
 };
 
+// The application editor handles both preflight and write conflicts with the same message.
+function isConfigWrite(config?: AxiosRequestConfig) {
+  return config?.method === 'put' && /^\/apps\/[^/]+(?:\/(config|multi-agent|workflow))?$/.test(config.url ?? '')
+}
+
 // Request interceptor
 service.interceptors.request.use(
   (config) => {
@@ -251,6 +256,9 @@ service.interceptors.response.use(
     const { data, code } = responseData;
 
     switch (code) {
+      case 40901:
+        if (!isConfigWrite(response.config)) message.warning(responseData.msg)
+        return Promise.reject(responseData)
       case 0:
         return isRawResponse ? response : (data !== undefined ? data : responseData);
       case 2001:
@@ -318,6 +326,9 @@ service.interceptors.response.use(
     }
     const status = error?.response ? error.response.status : error;
     const errorCode = errorData?.code;
+    if ((status === 409 || errorCode === 40901) && isConfigWrite(error.config)) {
+      return Promise.reject(error)
+    }
     const isPublic = isPublicApi(error.config?.url);
     switch (status) {
       case 401:

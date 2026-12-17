@@ -1,8 +1,10 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { useParams, useLocation } from 'react-router-dom';
-import { Flex } from 'antd'
+import { App, Button, Flex, Popconfirm } from 'antd'
 import { useTranslation } from 'react-i18next'
 
+import { createConfigVersion, type ConfigVersion } from './configVersion'
+import { ConfigVersionContext } from './hooks/useConfigVersion'
 import ConfigHeader from './components/ConfigHeader'
 import type { AgentRef, ClusterRef, WorkflowRef, Config } from './types'
 import type { Application } from '@/views/ApplicationManagement/types'
@@ -24,6 +26,15 @@ import { useI18n } from '@/store/locale'
  * Manages tabs for arrangement, API, release, and statistics
  */
 const ApplicationConfig: React.FC = () => {
+  const { id } = useParams()
+  return <ApplicationEditor key={id} />
+}
+
+const ApplicationEditor: React.FC = () => {
+  const { message } = App.useApp()
+  const [reloadNeeded, setReloadNeeded] = useState(false)
+  const [version, setVersion] = useState<ConfigVersion | null>(null)
+  const requestId = useRef(0)
   // Hooks
   const { id, source } = useParams();
   const location = useLocation();
@@ -76,29 +87,19 @@ const ApplicationConfig: React.FC = () => {
    * Handle tab change with auto-save for arrangement tab
    * @param key - New tab key
    */
+  const appRef = application?.type === 'agent' ? agentRef : application?.type === 'multi_agent' ? clusterRef : workflowRef
   const handleChangeTab = async (key: string) => {
-    if (activeTab === 'arrangement' && application?.type === 'agent' && agentRef.current) {
-      agentRef.current.handleSave(false)
-        .then(() => {
-            setActiveTab(key)
-        })
-    } else if (activeTab === 'arrangement' && application?.type === 'multi_agent' && clusterRef.current) {
-      clusterRef.current.handleSave(false)
-        .then(() => {
-          setActiveTab(key)
-        })
-    } else if (activeTab === 'arrangement' && application?.type.includes('workflow') && workflowRef.current) {
-      workflowRef.current.handleSave(false)
-        .then(() => {
-          setActiveTab(key)
-        })
-    } else {
+    try {
+      if (activeTab === 'arrangement') await appRef.current?.handleSave(false)
+      if (key === 'arrangement' && !await getApplicationInfo()) return
       setActiveTab(key)
+    } catch {
+      // Keep the editor mounted when validation or saving fails.
     }
   }
 
   useEffect(() => {
-    getApplicationInfo()
+    getApplicationInfo().catch(() => {})
   }, [id])
 
   useEffect(() => {
@@ -111,41 +112,67 @@ const ApplicationConfig: React.FC = () => {
   /**
    * Fetch application information
    */
-  const getApplicationInfo = () => {
-    if (!id) {
-      return
+  const getApplicationInfo = async () => {
+    if (!id) return
+    const current = ++requestId.current
+    const detail = await getApplication(id)
+    if (current !== requestId.current) return false
+    if (detail?.id !== id) {
+      message.warning(t('application.configVersionInvalid'))
+      return false
     }
-    getApplication(id as string).then(res => {
-      const response = res as Application
-      setApplication(response)
-    })
+    setReloadNeeded(false)
+    setApplication(detail)
+    setVersion(createConfigVersion(detail, getApplication, (saved, config_version) => {
+      setApplication(previous => {
+        if (!previous) return previous
+        return 'app_id' in saved ? { ...previous, config_version } : { ...previous, ...saved }
+      })
+    }, issue => {
+      const content = t(`application.${issue}`)
+      message.warning({ key: 'app-config-version', content })
+      if (issue === 'configVersionConflict' || issue === 'configVersionInvalid') setReloadNeeded(true)
+    }))
+    return true
   }
 
   return (
-    <Flex vertical className="rb:h-full! rb:min-h-0!">
-      <ConfigHeader 
-        activeTab={activeTab}
-        handleChangeTab={handleChangeTab}
-        application={application as Application}
-        refresh={getApplicationInfo}
-        appRef={application?.type === 'agent' ? agentRef : application?.type === 'multi_agent' ? clusterRef : workflowRef}
-      />
-      <div className={`rb:flex-1 rb:min-h-0 rb:overflow-auto ${activeTab === 'arrangement' && application?.type.includes('workflow') ? '' : 'rb:p-3'}`}>
-        {activeTab === 'arrangement' && application?.type === 'agent' && <Agent ref={agentRef} onFeaturesLoad={setFeatures} />}
-        {activeTab === 'arrangement' && application?.type === 'multi_agent' && <Cluster ref={clusterRef} onFeaturesLoad={setFeatures} />}
-        {activeTab === 'arrangement' && application?.type.includes('workflow') &&
-          <Workflow
-            ref={workflowRef}
-            appType={application?.type}
-          />
+    <ConfigVersionContext.Provider value={version}>
+      <Flex vertical className="rb:h-full! rb:min-h-0!">
+        <ConfigHeader
+          activeTab={activeTab}
+          handleChangeTab={handleChangeTab}
+          application={application as Application}
+          refresh={() => {
+            // Importing over an open draft must never give it a newer version.
+            if (activeTab !== 'arrangement') getApplicationInfo().catch(() => {})
+          }}
+          appRef={appRef}
+        />
+        {reloadNeeded &&
+          <Flex justify="center" className="rb:bg-amber-50 rb:py-1">
+            <Popconfirm title={t('application.confirmConfigReload')} onConfirm={() => window.location.reload()}>
+              <Button size="small">{t('application.refresh')}</Button>
+            </Popconfirm>
+          </Flex>
         }
-        {activeTab === 'api' && <Api application={application} />}
-        {activeTab === 'release' && application && <ReleasePage data={application} refresh={getApplicationInfo} />}
-        {activeTab === 'statistics' && <Statistics application={application} />}
-        {activeTab === 'test' && <TestChat application={application} config={config} />}
-        {activeTab === 'log' && <Logs application={application as Application} />}
-      </div>
-    </Flex>
+        <div className={`rb:flex-1 rb:min-h-0 rb:overflow-auto ${activeTab === 'arrangement' && application?.type.includes('workflow') ? '' : 'rb:p-3'}`}>
+          {activeTab === 'arrangement' && application?.type === 'agent' && <Agent ref={agentRef} onFeaturesLoad={setFeatures} />}
+          {activeTab === 'arrangement' && application?.type === 'multi_agent' && <Cluster ref={clusterRef} onFeaturesLoad={setFeatures} />}
+          {activeTab === 'arrangement' && application?.type.includes('workflow') &&
+            <Workflow
+              ref={workflowRef}
+              appType={application?.type}
+            />
+          }
+          {activeTab === 'api' && <Api application={application} />}
+          {activeTab === 'release' && application && <ReleasePage data={application} refresh={getApplicationInfo} />}
+          {activeTab === 'statistics' && <Statistics application={application} />}
+          {activeTab === 'test' && <TestChat application={application} config={config} />}
+          {activeTab === 'log' && <Logs application={application as Application} />}
+        </div>
+      </Flex>
+    </ConfigVersionContext.Provider>
   );
 };
 
