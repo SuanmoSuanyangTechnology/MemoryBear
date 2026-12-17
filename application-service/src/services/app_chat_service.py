@@ -1265,6 +1265,7 @@ class AppChatService:
                 conversation_id=conversation_id,
                 role="assistant",
                 content=result["content"],
+                parent_message_id=user_message_id,
                 meta_data=assistant_meta,
             )
             await self.conversation_service.dispatch_memory_pair(
@@ -2294,6 +2295,7 @@ class AppChatService:
             conversation_id=conversation_id,
             role="assistant",
             content=result.get("message", ""),
+            parent_message_id=user_message_id,
             meta_data={
                 "mode": result.get("mode"),
                 "elapsed_time": result.get("elapsed_time"),
