@@ -9,7 +9,7 @@ Layer 2 反思引擎第 4 阶段：
 2. 结构：只调用 extract_user_metadata_coding_v1.jinja2，不再生成旧 8 字段；
 3. 短会话：数据库读写使用独立短会话，LLM 调用期间不持有 DB 连接；
 4. 门控与分片：碎片数 >= min_fragments（默认 5）才触发；碎片按 description 中的存储顺序分片，
-   每个分片以上一分片的结果作为 existing_metadata 输入。
+   每个分片结束后去重合并，结果作为下一分片的 existing_metadata 输入。
 """
 
 import json
@@ -405,14 +405,14 @@ async def extract_metadata_for_user(
                     for rec in trace_records[mark:]:
                         rec["chunk_index"] = chunk_idx
 
+            # 空操作也合并已有条目，供下一片提取或最终写入使用。
+            current_meta = merge_metadata_entries(current_meta)
+
             logger.info(
                 f"[Metadata] 分片 {chunk_idx + 1}/{len(chunks)} 处理完成 (碎片数: {len(chunk)}): "
                 f"新字段 operations={len(chunk_ops)} 条, "
                 f"累计生效 operations={len(all_applied_ops)} 条"
             )
-
-        # 只合并最终状态，保留分片之间的整条匹配语义，未声明场景不参与。
-        current_meta = merge_metadata_entries(current_meta)
 
         # ── Step 5. 合并未声明场景的原有数据 ──
         current_meta["domain_specific_info"] = {**frozen_ds, **current_meta["domain_specific_info"]}

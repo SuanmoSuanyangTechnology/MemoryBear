@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.composition.admission import build_admission_wiring
+from src.composition.automatic_forgetting import build_automatic_forgetting_wiring
 from src.composition.emotion import build_emotion_wiring
 from src.composition.fast_write import build_fast_write_wiring
 from src.composition.flush import build_flush_wiring
@@ -39,6 +40,7 @@ from src.composition.scene_summary import build_scene_summary_wiring
 from src.composition.shared import SharedDependencies
 from src.composition.user_tags import build_user_tags_wiring
 from src.composition.working_memory import build_working_memory_wiring
+from src.composition.workspace_statistics import build_workspace_statistics_wiring
 from src.extensions import extension_domains, load_extensions
 from src.runtime import JobsRuntime
 
@@ -54,10 +56,12 @@ class DomainModule:
 
 MODULES: tuple[DomainModule, ...] = (
     DomainModule(name="rag_profile", build=build_rag_profile_wiring),
+    DomainModule(name="automatic_forgetting", build=build_automatic_forgetting_wiring),
     DomainModule(name="emotion", build=build_emotion_wiring),
     DomainModule(name="forgetting", build=build_forgetting_wiring),
     DomainModule(name="gds_topology", build=build_gds_topology_wiring),
     DomainModule(name="user_tags", build=build_user_tags_wiring),
+    DomainModule(name="workspace_statistics", build=build_workspace_statistics_wiring),
     DomainModule(name="working_memory", build=build_working_memory_wiring),
     DomainModule(name="profile_cache", build=build_profile_cache_wiring),
     DomainModule(name="metadata_migration", build=build_metadata_migration_wiring),

@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from src.core.application.text.structured import StructResponse
@@ -29,6 +30,15 @@ from src.core.domain.errors import (
 )
 from src.core.domain.models import QuestionSplit, RetrievalSummary
 from src.core.domain.ports import ChatClient, PromptRenderer
+
+
+@dataclass(frozen=True, slots=True)
+class SummaryOutcome:
+    """Keep the answer's original fallback separate from model-generated text."""
+
+    answer_text: str
+    generated_summary: str | None = None
+
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +154,8 @@ class RetrievalSummaryProcessor:
         memory_l0_str: str,
         llm_client: ChatClient,
         on_error: Callable[[MemoryRetrievalBusinessError], None] | None = None,
-    ) -> str:
+    ) -> SummaryOutcome:
+        """Return the original answer and the successful summary, if available."""
         system_prompt = self._prompts.render(_RETRIEVAL_SUMMARY_PROMPT)
         messages = [
             {"role": "system", "content": system_prompt},
@@ -161,21 +172,29 @@ class RetrievalSummaryProcessor:
                 messages, RetrievalSummary
             )
         except Exception as error:  # noqa: BLE001 - degrade to raw content
+            failure = _summary_failure(error)
             logger.error(
-                "Failed to generate reply summary, returning original content",
-                exc_info=True,
+                "Retrieval summary failed: code=%s error=%s",
+                failure.code,
+                type(error).__name__,
             )
             if on_error is not None:
-                on_error(_summary_failure(error))
-            return content
+                on_error(failure)
+            return SummaryOutcome(answer_text=content)
 
         if isinstance(structured, RetrievalSummary):
             summary = structured.summary
         elif isinstance(structured, dict):
-            summary = str(structured.get("summary") or "")
-        else:  # pragma: no cover - defensive against a non-schema client
-            summary = str(structured)
-        return summary if summary.strip() else content
+            summary = structured.get("summary") or ""
+        else:
+            answer = str(structured)
+            return SummaryOutcome(answer_text=answer if answer.strip() else content)
+
+        answer = str(summary)
+        return SummaryOutcome(
+            answer_text=answer if answer.strip() else content,
+            generated_summary=summary if isinstance(summary, str) and summary.strip() else None,
+        )
 
 
 __all__ = ["QueryPreprocessor", "RetrievalSummaryProcessor", "process_query"]

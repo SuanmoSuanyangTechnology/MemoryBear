@@ -28,6 +28,9 @@ class RedisBackgroundReservation(Reservation):
     def reserve(self, end_user_id: str, token: str) -> bool:
         return bool(self._redis.client().set(self._key(end_user_id), token, nx=True, ex=self._ttl))
 
+    def is_owner(self, subject: str, token: str) -> bool:
+        return self._redis.client().get(self._key(subject)) == token
+
     def start(self, end_user_id: str, token: str) -> str | None:
         running_token = f"running:{uuid4().hex}"
         return running_token if self._replace(end_user_id, token, running_token) else None

@@ -1,8 +1,8 @@
-# MemoryBear api 镜像
-# 构建 context = core 仓库根（含 packages/、api/；应用文件以 api/ 前缀 COPY）：
+# MemoryBear API image
+# Build from the core repository root, which contains packages/ and api/. Prefix application paths in COPY instructions with api/.
 #
 #   docker build -f api/Dockerfile -t redbear-mem-open:latest .
-#   海外构建加 --build-arg NEED_MIRROR=0
+#   For builds outside China, add --build-arg NEED_MIRROR=0.
 
 FROM python:3.12-slim
 USER root
@@ -69,8 +69,8 @@ ENV PATH=/root/.local/bin:$PATH
 
 
 # 5. install dependencies from uv.lock file
-# 本地路径依赖（pyproject [tool.uv.sources]）：uv sync 前必须就位，否则 --locked 解析失败；
-# uv.lock 位于 /code，../packages/redbear-model 即 /packages/redbear-model
+# Copy local dependencies listed in [tool.uv.sources] before running uv sync --locked so uv can resolve them.
+# In /code/pyproject.toml, [tool.uv.sources] resolves ../packages/redbear-model to /packages/redbear-model.
 COPY packages/redbear-model /packages/redbear-model
 COPY packages/error-core /packages/error-core
 COPY api/pyproject.toml /code/pyproject.toml

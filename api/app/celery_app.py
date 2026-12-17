@@ -261,10 +261,11 @@ memory_cache_regeneration_schedule = crontab(
     hour=settings.MEMORY_CACHE_REGENERATION_HOUR,
     minute=settings.MEMORY_CACHE_REGENERATION_MINUTE,
 )
-workspace_statistics_scan_schedule = crontab(
-    hour=settings.WORKSPACE_STATISTICS_SCAN_HOUR,
-    minute=settings.WORKSPACE_STATISTICS_SCAN_MINUTE,
-)
+# 工作空间统计快照仅由 memory-jobs Beat 调度。
+# workspace_statistics_scan_schedule = crontab(
+#     hour=settings.WORKSPACE_STATISTICS_SCAN_HOUR,
+#     minute=settings.WORKSPACE_STATISTICS_SCAN_MINUTE,
+# )
 if settings.JOBS_USER_TAG_SCAN_ENABLED:
     _jobs_owned_schedules.add("refresh-user-tags")
 user_tag_refresh_schedule = crontab(
@@ -287,6 +288,8 @@ layer2_dedup_full_scan_schedule = crontab(hour=settings.LAYER2_DEDUP_FULL_SCAN_H
 reflection_retry_schedule = timedelta(minutes=settings.REFLECTION_RETRY_SCAN_INTERVAL_MINUTES)
 gds_topology_scan_schedule = timedelta(minutes=settings.GDS_TOPOLOGY_SCAN_INTERVAL_MINUTES)
 draft_data_clean_schedule = crontab(hour=settings.DRAFT_DATA_CLEAN_HOUR, minute=0)
+if settings.JOBS_FORGET_SCAN_ENABLED:
+    _jobs_owned_schedules.add("scan-forget-candidates")
 forget_scan_schedule = timedelta(minutes=settings.FORGET_SCAN_INTERVAL_MINUTES)
 # 构建定时任务配置
 beat_schedule_config = {
@@ -344,11 +347,11 @@ beat_schedule_config = {
         "schedule": memory_increment_schedule,
         "args": (),
     },
-    "scan-workspace-statistics-snapshots": {
-        "task": "app.tasks.scan_workspace_statistics_snapshots",
-        "schedule": workspace_statistics_scan_schedule,
-        "args": (),
-    },
+    # "scan-workspace-statistics-snapshots": {
+    #     "task": "app.tasks.scan_workspace_statistics_snapshots",
+    #     "schedule": workspace_statistics_scan_schedule,
+    #     "args": (),
+    # },
     "scan-implicit-emotions-storage": {
         "task": "app.tasks.scan_implicit_emotions_storage",
         "schedule": implicit_emotions_update_schedule,

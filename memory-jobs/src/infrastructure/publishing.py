@@ -40,6 +40,13 @@ class CeleryUnitPublisher(UnitPublisher):
         # the container happened to be built.
         return self._app if self._app is not None else current_app
 
+    def publish_automatic_forgetting(self, *, end_user_id: str, inflight_token: str) -> None:
+        self._sender().send_task(
+            TaskName.FORGETTING_RUN_FOR_USER.value,
+            kwargs={"end_user_id": end_user_id, "inflight_token": inflight_token},
+            priority=int(TaskPriority.BACKGROUND),
+        )
+
     def publish_gds_topology(self, *, end_user_id: str, inflight_token: str) -> None:
         self._sender().send_task(
             TaskName.GDS_TOPOLOGY_COMPUTE.value,
@@ -47,6 +54,13 @@ class CeleryUnitPublisher(UnitPublisher):
             # The API supplied no priority (Celery's default is 0). Do not
             # inherit memory-jobs' raised NORMAL=5 or its staggered dispatch.
             priority=0,
+        )
+
+    def publish_workspace_snapshot(self, workspace_id: str, inflight_token: str) -> None:
+        self._sender().send_task(
+            TaskName.WORKSPACE_STATISTICS_SNAPSHOT.value,
+            kwargs={"workspace_id": workspace_id, "inflight_token": inflight_token},
+            priority=int(TaskPriority.BACKGROUND),
         )
 
     def publish_user_tags(

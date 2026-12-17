@@ -60,6 +60,8 @@ def _job_runner(registration: JobRegistration) -> Callable[..., dict[str, Any]]:
     def run(self: JobTask, *args: Any, **kwargs: Any) -> dict[str, Any]:
         payload = registration.bind_payload(*args, **kwargs)
         handler = registration.build()
+        if registration.run_attempt is not None:
+            return registration.run_attempt(self, handler, payload)
         response = serialize(handler.handle(payload, attempt_token=str(self.request.id or "")))
         # The admission dispatch report names the *work* task it published;
         # keep that id instead of overwriting it with this attempt's own.
