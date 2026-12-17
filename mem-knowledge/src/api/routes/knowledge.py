@@ -35,6 +35,7 @@ from ...services import file as file_service
 from ...services import graph as graph_service
 from ...services import knowledge as knowledge_service
 from ...services import knowledge_copy as knowledge_copy_service
+from ...services.document_upload_policy import DOCUMENT_UPLOAD_EXTENSIONS
 from ...services.knowledge_commands import (
     dispatch_graph_transition,
     dispatch_reparse_snapshots,
@@ -374,11 +375,13 @@ async def get_knowledge_chunk_policy(
         parent_child_mode = (
             None if config.chunk_method is None else config.chunk_method == "parent_child"
         )
+        allowed_extensions = [] if knowledge.is_folder else list(DOCUMENT_UPLOAD_EXTENSIONS)
     return _success(
         request,
         KnowledgeChunkPolicy(
             parent_child_mode=parent_child_mode,
             max_file_size=runtime.settings.max_file_size,
+            allowed_extensions=allowed_extensions,
         ),
         "Successfully obtained knowledge base chunk policy",
     )
@@ -446,20 +449,19 @@ async def dispatch_knowledge_update(
         from ...rag.wiki.config import (
             BACKFILL_REGISTERED_HEADER,
             BACKFILL_TASK,
-            BATCH_TASK,
-            MAP_QUEUE,
             WIKI_QUEUE,
         )
         from ...rag.wiki.diagnostics import diagnostic_json, exception_details
         from ...services.wiki.backfill import confirm_batch_trigger, record_backfill_publish_failure
         from ...services.wiki.runtime import transaction
 
+        batch_sent = False
         try:
             if runtime.settings.wiki_batch_enabled(knowledge_id):
-                await dispatcher.send(
-                    BATCH_TASK, kwargs={"kb_id": str(knowledge_id)}, queue=MAP_QUEUE,
-                    task_id=outcome.wiki_backfill_task_id,
-                    countdown=runtime.settings.kb_wiki_batch_delay_seconds,
+                from ...services.wiki.wakeup import wake_batch
+
+                batch_sent = await asyncio.to_thread(
+                    wake_batch, runtime, knowledge_id, outcome.wiki_backfill_task_id
                 )
             else:
                 await dispatcher.send(BACKFILL_TASK, kwargs={
@@ -487,7 +489,7 @@ async def dispatch_knowledge_update(
                     diagnostic_json(exception_details(state_exc)),
                 )
             raise KnowledgeError.from_code("KB_WIKI_BACKFILL_DISPATCH_FAILED") from exc
-        if runtime.settings.wiki_batch_enabled(knowledge_id):
+        if batch_sent:
             await asyncio.to_thread(
                 transaction, runtime, confirm_batch_trigger,
                 knowledge_id, outcome.wiki_backfill_task_id,

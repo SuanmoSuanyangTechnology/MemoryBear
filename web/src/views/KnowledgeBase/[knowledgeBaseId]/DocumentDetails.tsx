@@ -5,8 +5,9 @@ import { Button, Spin, message, Switch, App, Divider, Flex } from 'antd';
 import copy from 'copy-to-clipboard'
 
 import { useBreadcrumbManager, type BreadcrumbPath } from '@/hooks/useBreadcrumbManager';
-import { getDocumentChunkList, downloadFile, updateDocument, updateDocumentChunk, createDocumentChunk } from '@/api/knowledgeBase';
+import { getDocumentChunkList, downloadFile, updateDocument } from '@/api/knowledgeBase';
 import { getDocumentDetailV1 } from '@/api/knowledgeBaseDocument'
+import { createDocumentChunkV1, updateDocumentChunkV1 } from '@/api/knowledgeBaseV1';
 import type { RecallTestData } from '@/views/KnowledgeBase/types';
 import type { V1DocumentsItem } from '@/views/KnowledgeBase/typesDocumentV1';
 import { formatDateTime } from '@/utils/format';
@@ -224,6 +225,7 @@ const DocumentDetails: FC = () => {
         page_content: item.page_content || item.content || '',
         vector: null,
         metadata: {
+          ...(item.metadata ?? {}),
           doc_id: item.metadata.doc_id || '',
           file_id: item.metadata.file_id || document?.file_id || '',
           file_name: item.metadata.file_name || document?.file_name || '',
@@ -232,7 +234,6 @@ const DocumentDetails: FC = () => {
           knowledge_id: item.metadata.knowledge_id || knowledgeBaseId || '',
           sort_id: item.metadata.sort_id || item.id || 0,
           score: item.metadata.score || null, // Chunk list has no similarity score
-          status: item.metadata.status,
         },
         children: item.children || [],
       }));
@@ -290,7 +291,7 @@ const DocumentDetails: FC = () => {
     try {
       if (chunkId) {
         // Edit mode: Update existing chunk
-        const response = await updateDocumentChunk(knowledgeBaseId || '', documentId, chunkId, { content });
+        const response = await updateDocumentChunkV1(knowledgeBaseId || '', documentId, chunkId, { content });
 
         // Handle both regular chunks and child chunks
         setChunkList(prev => prev.map(item => {
@@ -331,7 +332,7 @@ const DocumentDetails: FC = () => {
         return true;
       } else {
         // Insert mode: Create new chunk
-        await createDocumentChunk(knowledgeBaseId || '', documentId, {
+        await createDocumentChunkV1(knowledgeBaseId || '', documentId, {
           content,
           chunk_type: parentChunkId ? 'child' : isParentChildMode ? 'parent' : undefined,
           parent_id: parentChunkId
@@ -356,10 +357,10 @@ const DocumentDetails: FC = () => {
     if (isChildChunk) {
       // For child chunks, we still use the child's doc_id for editing
       // The parentDocId is stored in metadata for reference
-      insertModalRef.current?.handleOpen(documentId, item.page_content, chunkId);
+      insertModalRef.current?.handleOpen(documentId, item.page_content, chunkId, undefined, item.metadata?.chunk_type);
     } else {
       // For regular chunks
-      insertModalRef.current?.handleOpen(documentId, item.page_content, chunkId);
+      insertModalRef.current?.handleOpen(documentId, item.page_content, chunkId, undefined, item.metadata?.chunk_type);
     }
   };
 

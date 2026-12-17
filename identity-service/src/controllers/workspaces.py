@@ -283,56 +283,53 @@ def get_cur_workspace_members(
 
 
 @router.put("/members", response_model=ApiResponse)
-@cur_workspace_access_guard()
 def update_workspace_members(
     updates: list[WorkspaceMemberUpdate],
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     t: Callable = Depends(get_translator),
 ):
-    """更新当前工作空间的成员角色"""
-    workspace_id = current_user.current_workspace_id
+    """修改空间成员角色。
+
+    不加 ``cur_workspace_access_guard()``：用户管理页改的是该用户被展示的那个
+    空间的角色，可能不是调用者当前所在空间；空间取自目标成员行，授权在服务层
+    按目标空间判定。
+    """
     logger.info(
-        "用户 %s 请求更新工作空间 %s 的成员角色", current_user.username, workspace_id
+        "用户 %s 请求修改空间成员角色，数量: %s", current_user.username, len(updates)
     )
     members = workspace_service.update_workspace_member_roles(
         db=db,
-        workspace_id=workspace_id,
         updates=updates,
         user=current_user,
     )
-    logger.info(
-        "工作空间成员角色更新成功 - ID: %s, 数量: %s", workspace_id, len(members)
-    )
+    logger.info("空间成员角色更新成功 - 数量: %s", len(members))
     return success(msg=t("workspace.members.role_updated"))
 
 
 @router.delete("/members/{member_id}", response_model=ApiResponse)
-@cur_workspace_access_guard()
 def delete_workspace_member(
     member_id: uuid.UUID,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     t: Callable = Depends(get_translator),
 ):
-    """删除工作空间成员"""
-    workspace_id = current_user.current_workspace_id
+    """移除空间成员。
+
+    不加 ``cur_workspace_access_guard()``：要移除的成员可能属于调用者当前并未
+    切换到的空间（用户详情里跨空间移除），空间取自成员行，授权在服务层按目标
+    空间判定。
+    """
     logger.info(
-        "用户 %s 请求删除工作空间 %s 的成员 %s",
-        current_user.username,
-        workspace_id,
-        member_id,
+        "用户 %s 请求移除空间成员 %s", current_user.username, member_id
     )
 
     workspace_service.delete_workspace_member(
         db=db,
-        workspace_id=workspace_id,
         member_id=member_id,
         user=current_user,
     )
-    logger.info(
-        "工作空间成员删除成功 - ID: %s, 成员: %s", workspace_id, member_id
-    )
+    logger.info("空间成员移除成功 - 成员: %s", member_id)
     return success(msg=t("workspace.members.deleted"))
 
 

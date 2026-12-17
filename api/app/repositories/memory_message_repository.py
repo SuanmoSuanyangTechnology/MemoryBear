@@ -31,6 +31,7 @@ from app.core.utils.datetime_utils import (
 )
 from app.models.conversation_model import Conversation
 from app.models.memory_message_model import MemoryMessage
+from app.schemas.scene_memory_schema import SCENE_BOUNDARY_VALUES
 
 logger = logging.getLogger(__name__)
 
@@ -873,7 +874,7 @@ class MemoryMessageRepository:
                     *stream_filters,
                     MemoryMessage.role == "user",
                     MemoryMessage.should_memorize.is_(True),
-                    MemoryMessage.scene_boundary.in_(("SHIFTED", "CONTINUE", "BERT_FAILED_CONTINUE")),
+                    MemoryMessage.scene_boundary.in_(SCENE_BOUNDARY_VALUES),
                     func.length(func.trim(MemoryMessage.content)) > 0,
                     self._before(current),
                     *scene_filter,
@@ -887,7 +888,7 @@ class MemoryMessageRepository:
                     *stream_filters,
                     MemoryMessage.role == "user",
                     MemoryMessage.should_memorize.is_(True),
-                    MemoryMessage.scene_boundary.in_(("SHIFTED", "CONTINUE", "BERT_FAILED_CONTINUE")),
+                    MemoryMessage.scene_boundary.in_(SCENE_BOUNDARY_VALUES),
                     func.length(func.trim(MemoryMessage.content)) > 0,
                     self._before(current),
                     *scene_filter,

@@ -20,6 +20,7 @@ The async route over a request-scoped sync session mirrors the existing
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from typing import Any
@@ -27,6 +28,7 @@ from typing import Any
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
+from ..config import current_settings
 from ..errors import BizCode, BusinessException
 from ..models.models_model import LLM_FAMILY_TYPES, ModelConfig, ModelProvider
 from .model_profile_view import profile_of
@@ -181,43 +183,15 @@ def _collect_static_issues(
     return issues
 
 
-async def _probe_slot(
-    db: Session, slot: str, model_id: str, tenant_id: uuid.UUID
-) -> dict[str, Any] | None:
+def _resolve_probe_inputs(
+    db: Session,
+    model: Any,
+    tenant_id: uuid.UUID,
+    validate_type: str,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     try:
-        model = ModelConfigService.get_model_by_id(
-            db, uuid.UUID(str(model_id)), tenant_id
-        )
-    except BusinessException as exc:
-        reason = "deprecated" if exc.code == BizCode.MODEL_DEPRECATED else "not_found"
-        return _issue(slot, reason, model_id=model_id, detail=exc.message)
-    except Exception as exc:
-        return _issue(slot, "not_found", model_id=model_id, detail=str(exc))
-
-    issue_context = {
-        "model_id": model_id,
-        "model_name": model.name,
-        "provider": _provider_value(model),
-        "model_type": str(model.type),
-    }
-    is_tenant_model = model.tenant_id == tenant_id
-    is_public_speedbear = (
-        model.provider == ModelProvider.SPEEDBEAR.value and bool(model.is_public)
-    )
-    if not (is_tenant_model or is_public_speedbear):
-        return _issue(slot, "not_accessible", model_id=model_id)
-    if not model.is_active:
-        return _issue(slot, "inactive", **issue_context)
-    if not _slot_matches(_SLOT_ALIASES.get(slot, slot), model):
-        return _issue(slot, "capability_mismatch", **issue_context)
-
-    validate_type = "llm" if slot in _VALIDATE_AS_LLM_SLOTS else slot
-    try:
-        result = await ModelConfigService.validate_model_config(
-            db=db,
-            model_config_id=model.id,
-            model_type=validate_type,
-            tenant_id=tenant_id,
+        stored = ModelConfigService.resolve_stored_probe_inputs(
+            db, model.id, tenant_id
         )
     except BusinessException as exc:
         reason = (
@@ -225,24 +199,60 @@ async def _probe_slot(
             if exc.code in (BizCode.MODEL_NOT_FOUND, BizCode.NO_AVAILABLE_CHANNEL)
             else "verify_failed"
         )
-        return _issue(slot, reason, detail=exc.message, **issue_context)
+        return None, {"reason": reason, "detail": exc.message}
     except Exception as exc:
-        return _issue(slot, "verify_failed", detail=str(exc), **issue_context)
+        return None, {"reason": "verify_failed", "detail": str(exc)}
+    return {**stored, "model_type": validate_type, "test_message": "Hello"}, None
 
+
+async def _probe_shared(
+    inputs: dict[str, Any],
+    *,
+    deadline: float,
+    timeout_detail: str,
+) -> dict[str, Any]:
+    remaining = deadline - asyncio.get_running_loop().time()
+    if remaining <= 0:
+        return {"reason": "verify_failed", "detail": timeout_detail}
+    try:
+        result = await asyncio.wait_for(
+            ModelConfigService.validate_resolved_config(**inputs),
+            timeout=remaining,
+        )
+    except TimeoutError:
+        return {"reason": "verify_failed", "detail": timeout_detail}
+    except BusinessException as exc:
+        reason = (
+            "no_api_key"
+            if exc.code in (BizCode.MODEL_NOT_FOUND, BizCode.NO_AVAILABLE_CHANNEL)
+            else "verify_failed"
+        )
+        return {"reason": reason, "detail": exc.message}
+    except Exception as exc:
+        return {"reason": "verify_failed", "detail": str(exc)}
     if not result.get("valid"):
         reason = (
             "quota_exceeded"
             if result.get("failure_reason") == "quota_exceeded"
             else "api_verify_failed"
         )
-        return _issue(
-            slot,
-            reason,
-            detail=result.get("error") or result.get("message"),
-            **issue_context,
-        )
+        return {
+            "reason": reason,
+            "detail": result.get("error") or result.get("message"),
+        }
+    return {"result": result}
 
+
+def _outcome_issue(
+    slot: str,
+    issue_context: dict[str, Any],
+    outcome: dict[str, Any],
+) -> dict[str, Any] | None:
+    reason = outcome.get("reason")
+    if reason:
+        return _issue(slot, reason, detail=outcome.get("detail"), **issue_context)
     if slot == "embedding":
+        result = outcome.get("result") or {}
         dimension = (result.get("usage") or {}).get("vector_dimension")
         if not isinstance(dimension, int) or dimension not in EMBEDDING_DIMENSIONS:
             return _issue(
@@ -278,13 +288,109 @@ async def validate_selection(
             BizCode.INVALID_PARAMETER,
         )
 
-    issues: list[dict[str, Any]] = []
+    total_timeout = float(current_settings().model_validation_total_timeout)
+    timeout_detail = f"validation exceeded total timeout of {total_timeout:g}s"
+
+    # Phase 1 (sequential sync DB): static checks and stored-credential
+    # resolution. Slots sharing (model, validate_type) share one resolution and
+    # one probe; the plan keeps request slot order for issue output.
+    plan: list[dict[str, Any]] = []
+    probe_inputs: dict[tuple[str, str], dict[str, Any]] = {}
+    outcomes: dict[tuple[str, str], dict[str, Any]] = {}
+
     for slot in probe_slots:
-        model_id = selection.get(slot)
-        if not model_id:
-            issues.append(_issue(slot, "not_configured"))
+        raw_model_id = selection.get(slot)
+        if not raw_model_id:
+            plan.append({"slot": slot, "issue": _issue(slot, "not_configured")})
             continue
-        issue = await _probe_slot(db, slot, str(model_id), tenant_id)
+        model_id = str(raw_model_id)
+        try:
+            model = ModelConfigService.get_model_by_id(
+                db, uuid.UUID(model_id), tenant_id
+            )
+        except BusinessException as exc:
+            reason = "deprecated" if exc.code == BizCode.MODEL_DEPRECATED else "not_found"
+            plan.append({
+                "slot": slot,
+                "issue": _issue(slot, reason, model_id=model_id, detail=exc.message),
+            })
+            continue
+        except Exception as exc:
+            plan.append({
+                "slot": slot,
+                "issue": _issue(slot, "not_found", model_id=model_id, detail=str(exc)),
+            })
+            continue
+
+        issue_context = {
+            "model_id": model_id,
+            "model_name": model.name,
+            "provider": _provider_value(model),
+            "model_type": str(model.type),
+        }
+        is_tenant_model = model.tenant_id == tenant_id
+        is_public_speedbear = (
+            model.provider == ModelProvider.SPEEDBEAR.value and bool(model.is_public)
+        )
+        if not (is_tenant_model or is_public_speedbear):
+            plan.append({
+                "slot": slot,
+                "issue": _issue(slot, "not_accessible", model_id=model_id),
+            })
+            continue
+        if not model.is_active:
+            plan.append({
+                "slot": slot,
+                "issue": _issue(slot, "inactive", **issue_context),
+            })
+            continue
+        if not _slot_matches(_SLOT_ALIASES.get(slot, slot), model):
+            plan.append({
+                "slot": slot,
+                "issue": _issue(slot, "capability_mismatch", **issue_context),
+            })
+            continue
+
+        validate_type = "llm" if slot in _VALIDATE_AS_LLM_SLOTS else slot
+        probe_key = (str(model.id), validate_type)
+        if probe_key not in probe_inputs and probe_key not in outcomes:
+            inputs, failure = _resolve_probe_inputs(
+                db, model, tenant_id, validate_type
+            )
+            if failure is not None:
+                outcomes[probe_key] = failure
+            else:
+                probe_inputs[probe_key] = inputs
+        plan.append({
+            "slot": slot,
+            "probe_key": probe_key,
+            "issue_context": issue_context,
+        })
+
+    # Phase 2: concurrent pure provider probes sharing an absolute deadline.
+    if probe_inputs:
+        deadline = asyncio.get_running_loop().time() + total_timeout
+        probed = await asyncio.gather(
+            *(
+                _probe_shared(
+                    inputs,
+                    deadline=deadline,
+                    timeout_detail=timeout_detail,
+                )
+                for inputs in probe_inputs.values()
+            )
+        )
+        outcomes.update(zip(probe_inputs.keys(), probed, strict=True))
+
+    issues: list[dict[str, Any]] = []
+    for entry in plan:
+        if "issue" in entry:
+            issues.append(entry["issue"])
+            continue
+        outcome = outcomes.get(entry["probe_key"])
+        if outcome is None:
+            continue
+        issue = _outcome_issue(entry["slot"], entry["issue_context"], outcome)
         if issue is not None:
             issues.append(issue)
     return {"issues": issues}

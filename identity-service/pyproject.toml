@@ -7,6 +7,7 @@ name = "identity-service"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
+    "anyio>=4.0",
     "auth-sdk>=0.1",
     "error-core",
     "fastapi>=0.110",

@@ -77,7 +77,7 @@ const VariableConfigModal = forwardRef<VariableConfigModalRef, VariableEditModal
     >
       <Form
         form={form}
-        layout="horizontal"
+        layout="vertical"
         scrollToFirstError={{ behavior: 'instant', block: 'end', focus: true }}
       >
         <Form.List name="variables">

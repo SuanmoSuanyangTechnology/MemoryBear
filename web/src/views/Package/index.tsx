@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-04-14 11:34:42 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-10-30 15:08:03
- */
 /**
  * Package Component
  * 
@@ -267,7 +261,7 @@ const Package: FC = () => {
 
                         {/* Subtitle */}
                         <Tooltip title={String(pkg[getKeyWithLanguage('core_value')] ?? '')}>
-                          <p className="rb:text-[#5B6167] rb:mb-4 rb:line-clamp-1">
+                          <p className="rb:text-gray-600 rb:mb-4 rb:line-clamp-1">
                             {String(pkg[getKeyWithLanguage('core_value')] ?? '')}
                           </p>
                         </Tooltip>
@@ -276,13 +270,13 @@ const Package: FC = () => {
                       {/* Price */}
                       <div className="rb:h-10 rb:mb-4">
                         {pkg.billing_cycle !== 'permanent_free' && <>
-                          <span className="rb:text-[#5B6167] rb:inline-block rb:leading-5 rb:pt-3.25 rb:pb-1.75 rb:mr-1">¥</span>
+                          <span className="rb:text-gray-600 rb:inline-block rb:leading-5 rb:pt-3.25 rb:pb-1.75 rb:mr-1">¥</span>
                           <span className="rb:text-[28px] rb:text-[MiSans-Bold] rb:font-bold rb:leading-10">{pkg.price}</span>
                         </>}
                         {pkg.billing_cycle && (
                           <span className={clsx({
                             'rb:text-[28px] rb:text-[MiSans-Bold] rb:font-bold rb:leading-10': pkg.billing_cycle === 'permanent_free',
-                            'rb:text-[#5B6167] rb:inline-block rb:leading-5 rb:pt-3.25 rb:pb-1.75 rb:ml-1': pkg.billing_cycle !== 'permanent_free'
+                            'rb:text-gray-600 rb:inline-block rb:leading-5 rb:pt-3.25 rb:pb-1.75 rb:ml-1': pkg.billing_cycle !== 'permanent_free'
                           })}>
                             {pkg.billing_cycle !== 'permanent_free' && ' /'}
                             {t(`package.${pkg.billing_cycle}`)}

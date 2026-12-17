@@ -83,6 +83,7 @@ const componentMap: Record<string, LazyExoticComponent<ComponentType<object>>> =
   Ontology: lazy(() => import('@/views/Ontology')),
   Prompt: lazy(() => import('@/views/Prompt')),
   PromptHistory: lazy(() => import('@/views/Prompt/pages/History')),
+  PromptTuning: lazy(() => import('@/views/PromptTuning')),
   Skills: lazy(() => import('@/views/Skills')),
   // SkillConfig: lazy(() => import('@/views/Skills/pages/SkillConfig')),
   Account: lazy(() => import('@/views/Account')),

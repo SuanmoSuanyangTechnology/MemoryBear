@@ -27,13 +27,17 @@ class PreferencePromptRunner:
         self.llm_client = llm_client
         self.ontology = ontology
         self._p1 = Template(
-            (_PROMPT_DIR / "p1_identify_preferences.jinja2").read_text(encoding="utf-8")
+            (_PROMPT_DIR / "p1_identify_preferences_domain_dynamic.jinja2").read_text(
+                encoding="utf-8"
+            )
         )
         self._p2 = Template(
-            (_PROMPT_DIR / "p2_plan_preference_update.jinja2").read_text(encoding="utf-8")
+            (_PROMPT_DIR / "p2_plan_preference_update_domain_dynamic.jinja2").read_text(
+                encoding="utf-8"
+            )
         )
         self._p3 = Template(
-            (_PROMPT_DIR / "p3_route_preference_recall.jinja2").read_text(
+            (_PROMPT_DIR / "p3_route_preference_recall_domain_dynamic.jinja2").read_text(
                 encoding="utf-8"
             )
         )
@@ -44,6 +48,7 @@ class PreferencePromptRunner:
         history_messages: list[dict],
     ) -> list:
         prompt = self._p1.render(
+            domain=self.ontology.domain,
             subjects_json=self.ontology.subjects_json,
             situation_keys_json=self.ontology.situation_keys_json,
             context_messages_json=json.dumps(
@@ -75,7 +80,8 @@ class PreferencePromptRunner:
             valid = [
                 item
                 for item in parsed.preferences
-                if item.subject in self.ontology.subjects
+                if item.mode in self.ontology.allowed_modes
+                and item.subject in self.ontology.subjects
                 and item.situation_key in self.ontology.situation_keys
             ]
             if len(valid) == len(parsed.preferences):
@@ -92,6 +98,7 @@ class PreferencePromptRunner:
         incoming: PreferenceItem,
     ) -> PreferenceOperations:
         prompt = self._p2.render(
+            domain=self.ontology.domain,
             existing_node_json=json.dumps(
                 {"preference_items": [item.model_dump() for item in existing_items]},
                 ensure_ascii=False,
@@ -119,6 +126,7 @@ class PreferencePromptRunner:
     ) -> list[PreferenceRecallTarget]:
         """Classify a task into validated, closed-set preference buckets."""
         prompt = self._p3.render(
+            domain=self.ontology.domain,
             current_user_message_json=json.dumps(
                 current_user_message, ensure_ascii=False
             ),

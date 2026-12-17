@@ -4,10 +4,9 @@
 第一级：记忆配置开关 `preference_engine_enabled`。
 第二级：应用当前生效本体的 `ontology.preference_domain`。
 
-Agent / Workflow 按 `conversation_id` 反查 `conversations.app_id` → 有效绑定本体；
-无绑定或悬空绑定回退系统默认本体（默认 coding）。自定义本体未勾选偏好时为 NULL，
-不继承默认 coding。Service API / MCP 没有应用上下文，只看记忆开关，默认 coding。
-召回接口不走这里。
+Agent / Workflow 通过会话查找应用绑定的本体。无绑定或绑定悬空时，使用系统默认本体的偏好域。
+绑定本体的偏好域为空时跳过写入。缺少本体支持或探测失败时，Agent / Workflow 跳过本次偏好写入。
+Service API / MCP 使用 coding。
 """
 
 from __future__ import annotations
@@ -18,24 +17,19 @@ import uuid
 from typing import Any, Optional, Tuple
 
 from sqlalchemy import text
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
+from app.core.memory.enums import MemoryMessageSource
 from app.db import get_db_context
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_PREFERENCE_DOMAIN = "coding"
-_APP_SCOPED_SOURCES = {"agent", "workflow"}
+API_MCP_PREFERENCE_DOMAIN = "coding"
+_APP_SCOPED_SOURCES = {MemoryMessageSource.AGENT, MemoryMessageSource.WORKFLOW}
 
 _ONTOLOGY_SUPPORT_STATE: Optional[tuple[bool, float]] = None
 _ONTOLOGY_SUPPORT_NEGATIVE_TTL_SECONDS = 60.0
-
-
-def _mark_ontology_unsupported() -> None:
-    """表/列缺失时记录负缓存，避免同一部署每条消息重复失败探测。"""
-    global _ONTOLOGY_SUPPORT_STATE
-    _ONTOLOGY_SUPPORT_STATE = (False, time.monotonic())
 
 
 def _ontology_support_status() -> Optional[bool]:
@@ -75,7 +69,7 @@ def _ontology_support_status() -> Optional[bool]:
                     )
                 ).scalar()
             )
-    except Exception:
+    except SQLAlchemyError:
         # 探测失败不缓存，下一次请求重试；由调用方按“未知”跳过偏好任务
         logger.warning("[PreferenceGate] ontology table probe failed", exc_info=True)
         return None
@@ -103,70 +97,55 @@ def _log(
     )
 
 
-def resolve_conversation_preference_domain(
-    conversation_id: str,
-) -> Tuple[Optional[str], bool, Optional[bool]]:
-    """按会话反查应用当前生效本体的偏好域。
-
-    Returns:
-        (domain, is_default_fallback, conversation_state)
-        - 会话不存在： (None, False, False)
-        - 查询异常：   (None, False, None)
-        - 无绑定 / 悬空绑定： (默认本体 domain, True, True)
-        - 绑定自定义本体： (该本体 domain 或 None, False, True)
+_APP_PREFERENCE_DOMAIN = text(
     """
-    try:
-        uuid.UUID(str(conversation_id))
-    except (TypeError, ValueError):
-        return None, False, False
+    SELECT CASE
+               WHEN o.ontology_id IS NULL
+                   THEN (SELECT d.preference_domain FROM ontology d
+                         WHERE d.tenant_id IS NULL AND d.is_system_default IS TRUE
+                         ORDER BY d.created_at ASC LIMIT 1)
+               ELSE o.preference_domain
+           END AS preference_domain,
+           o.ontology_id IS NULL AS is_default_fallback
+    FROM apps a
+    LEFT JOIN app_ontology_binding b ON b.app_id = a.id AND b.is_deleted IS FALSE
+    LEFT JOIN ontology o ON o.ontology_id = b.ontology_id
+    WHERE a.id = COALESCE(
+        CAST(:app_id AS uuid),
+        (SELECT app_id FROM conversations WHERE id = CAST(:conversation_id AS uuid))
+    )
+      AND a.workspace_id = :workspace_id
+      AND a.is_active IS TRUE
+    """
+)
 
+
+def _lookup_app_preference_domain(
+    *,
+    workspace_id: uuid.UUID,
+    app_id: uuid.UUID | None = None,
+    conversation_id: uuid.UUID | None = None,
+) -> Tuple[Optional[str], bool, Optional[bool]]:
     try:
         with get_db_context() as db:
             row = db.execute(
-                text(
-                    """
-                    SELECT CASE
-                             WHEN b.binding_id IS NULL OR o.ontology_id IS NULL
-                               THEN (SELECT d.preference_domain
-                                     FROM ontology d
-                                     WHERE d.tenant_id IS NULL AND d.is_system_default IS TRUE
-                                     ORDER BY d.created_at ASC
-                                     LIMIT 1)
-                             ELSE o.preference_domain
-                           END AS preference_domain,
-                           (b.binding_id IS NULL OR o.ontology_id IS NULL) AS is_default_fallback
-                    FROM conversations c
-                    LEFT JOIN app_ontology_binding b
-                           ON b.app_id = c.app_id AND b.is_deleted IS FALSE
-                    LEFT JOIN ontology o
-                           ON o.ontology_id = b.ontology_id
-                    WHERE c.id = CAST(:conversation_id AS uuid)
-                    LIMIT 1
-                    """
-                ),
-                {"conversation_id": conversation_id},
+                _APP_PREFERENCE_DOMAIN,
+                {
+                    "workspace_id": workspace_id,
+                    "app_id": app_id,
+                    "conversation_id": conversation_id,
+                },
             ).first()
-    except ProgrammingError:
-        # 表/列缺失：回写负缓存，避免同一部署每条消息重复失败查询
-        _mark_ontology_unsupported()
-        logger.error(
-            "[PreferenceGate] ontology schema missing conversation_id=%s",
+    except SQLAlchemyError:
+        logger.exception(
+            "[PreferenceGate] app domain query failed app_id=%s conversation_id=%s",
+            app_id,
             conversation_id,
-            exc_info=True,
         )
         return None, False, None
-    except Exception:
-        # 连接类异常统一在门控内降级，返回 None 表示“未知”
-        logger.error(
-            "[PreferenceGate] conversation domain query failed conversation_id=%s",
-            conversation_id,
-            exc_info=True,
-        )
-        return None, False, None
-
     if row is None:
         return None, False, False
-    return row[0], bool(row[1]), True
+    return row[0], row[1], True
 
 
 def resolve_effective_preference_domain(
@@ -184,7 +163,17 @@ def resolve_effective_preference_domain(
         _log(memory_config, conversation_id, source, None, "skipped", "workspace_missing")
         return None
 
-    # 社区版没有 ontology / app_ontology_binding 表，不执行反查，保持既有行为
+    if source in {MemoryMessageSource.SERVICE_API, MemoryMessageSource.MCP}:
+        _log(
+            memory_config, conversation_id, source,
+            API_MCP_PREFERENCE_DOMAIN, "enabled", "source_default",
+        )
+        return API_MCP_PREFERENCE_DOMAIN
+
+    if source not in _APP_SCOPED_SOURCES:
+        _log(memory_config, conversation_id, source, None, "skipped", "unknown_source")
+        return None
+
     ontology_support = _ontology_support_status()
     if ontology_support is None:
         # 探测失败时按“未知”处理：跳过偏好任务，避免用错误的本体写入
@@ -196,58 +185,55 @@ def resolve_effective_preference_domain(
     if ontology_support is False:
         _log(
             memory_config, conversation_id, source,
-            DEFAULT_PREFERENCE_DOMAIN, "enabled", "community_default",
+            None, "skipped", "ontology_unavailable",
         )
-        return DEFAULT_PREFERENCE_DOMAIN
+        return None
 
-    if source in _APP_SCOPED_SOURCES:
-        if not conversation_id:
-            _log(
-                memory_config, conversation_id, source,
-                None, "skipped", "conversation_missing",
-            )
-            return None
-
-        domain, is_default_fallback, found = resolve_conversation_preference_domain(
-            conversation_id
-        )
-        if found is None:
-            _log(
-                memory_config, conversation_id, source,
-                None, "skipped", "conversation_lookup_error",
-            )
-            return None
-        if not found:
-            _log(
-                memory_config, conversation_id, source,
-                None, "skipped", "conversation_missing",
-            )
-            return None
-        if domain is None:
-            reason = (
-                "default_ontology_missing"
-                if is_default_fallback
-                else "custom_ontology_not_configured"
-            )
-            _log(
-                memory_config, conversation_id, source,
-                None, "skipped", reason,
-            )
-            return None
-
+    if not conversation_id:
         _log(
-            memory_config,
-            conversation_id,
-            source,
-            domain,
-            "enabled",
-            "default_ontology_fallback" if is_default_fallback else "bound_ontology",
+            memory_config, conversation_id, source,
+            None, "skipped", "conversation_missing",
         )
-        return domain
+        return None
 
-    # service_api / mcp 以及无应用上下文的来源：只看记忆开关，默认 coding
-    _log(
-        memory_config, conversation_id, source,
-        DEFAULT_PREFERENCE_DOMAIN, "enabled", "source_default",
+    try:
+        conversation_uuid = uuid.UUID(conversation_id)
+    except ValueError:
+        _log(memory_config, conversation_id, source, None, "skipped", "invalid_conversation")
+        return None
+    domain, is_default_fallback, found = _lookup_app_preference_domain(
+        workspace_id=memory_config.workspace_id, conversation_id=conversation_uuid
     )
-    return DEFAULT_PREFERENCE_DOMAIN
+    if found is None:
+        _log(
+            memory_config, conversation_id, source,
+            None, "skipped", "conversation_lookup_error",
+        )
+        return None
+    if not found:
+        _log(
+            memory_config, conversation_id, source,
+            None, "skipped", "conversation_missing",
+        )
+        return None
+    if domain is None:
+        reason = (
+            "default_ontology_missing"
+            if is_default_fallback
+            else "custom_ontology_not_configured"
+        )
+        _log(
+            memory_config, conversation_id, source,
+            None, "skipped", reason,
+        )
+        return None
+
+    _log(
+        memory_config,
+        conversation_id,
+        source,
+        domain,
+        "enabled",
+        "default_ontology_fallback" if is_default_fallback else "bound_ontology",
+    )
+    return domain

@@ -24,6 +24,7 @@ import type { Package } from '@/views/Package/types'
 import type { ResourcePack } from '@/views/Package/types'
 import { billingUnits, getUnit } from '@/views/Package/constant'
 import { UnitWrapper } from '@/views/Package'
+import PackageIcon from '@/views/Package/PackageIcon'
 import { submitOrder, getPackageList, upgradePackagePreview } from '@/api/package'
 import Tag from '@/components/Tag'
 import { useSubscription } from '@/store/subscription'
@@ -81,6 +82,7 @@ const OrderPayment: React.FC = () => {
       business_type: jumpFrom === 'renewal' ? 'renewal' : jumpFrom === '/upgrade' ? 'upgrade' : 'purchase',
       pay_time: pay_time?.valueOf(),
       package_plan_id: pkg?.id,
+      payment_method: 'bank_transfer',
     };
     if (isResourcePackOrder) {
       submitData = {
@@ -89,9 +91,12 @@ const OrderPayment: React.FC = () => {
         items: resourcePacks.map(item => ({
           "resource_pack_id": item.id,
           "tier_id": item.tiers[0].tier_id,
-          "quantity": item.tiers[0].amount || 0
+          "quantity": item.tiers[0].amount || 0,
+          "duration_multiplier": item.tiers[0].duration_multiplier || 1
         }))
       }
+    } else {
+      submitData.multiplier = values.multiplier ?? 1
     }
     submitOrder(submitData)
       .then(() => {
@@ -153,6 +158,10 @@ const OrderPayment: React.FC = () => {
   const handleResourcePackQty = (index: number, qty: number | null) => {
     setResourcePacks(prev => prev.map((item, i) => i === index ? { ...item, tiers: item.tiers.map(tier => ({ ...tier, amount: qty && qty > 0 ? qty : 1 })) } : item))
   }
+  /** 修改某个资源包的购买时长倍数 */
+  const handleResourcePackDuration = (index: number, multiplier: number | null) => {
+    setResourcePacks(prev => prev.map((item, i) => i === index ? { ...item, tiers: item.tiers.map(tier => ({ ...tier, duration_multiplier: multiplier && multiplier > 0 ? multiplier : 1 })) } : item))
+  }
   const [upgradePreview, setUpgradePreview] = useState<UpgradePreview | null>(null)
   const getUpgradePreview = () => {
     if (!pkg?.id) return
@@ -167,7 +176,7 @@ const OrderPayment: React.FC = () => {
 
   useEffect(() => {
     form.resetFields()
-  }, [pkg?.id])
+  }, [pkg?.id, form])
 
   useEffect(() => {
     if (!multiplierValue || jumpFrom !== '/upgrade') return
@@ -188,20 +197,20 @@ const OrderPayment: React.FC = () => {
               <Tag>{t('pricing.upgrade')}</Tag>
               <div className="rb:flex-1">
                 <span className="rb:font-medium rb:text-[16px]">{String(pkg?.[getKeyWithLanguage('name')] ?? '')}</span>
-                <div className="rb:text-[#5B6167] rb:text-[12px] rb:mt-1">
+                <div className="rb:text-gray-600 rb:text-[12px] rb:mt-1">
                 {t('pricing.upgradeTip', { name: String(pkg?.[getKeyWithLanguage('name')] ?? ''), cycle: `${multiplierValue} ${t(`package.${pkg?.billing_cycle}`)}` })}
                 </div>
               </div>
             </Flex>
 
             <div className="rb:grid rb:grid-cols-2 rb:bg-[#F7F9FC] rb:gap-5 rb:p-3 rb:rounded-lg">
-              <div className="rb:text-[12px] rb:text-[#5B6167]">
+              <div className="rb:text-[12px] rb:text-gray-600">
                 {t('pricing.currentExpiredAt')}
                 <div className="rb:font-medium rb:text-[16px] rb:text-gray-900">{dayjs(pkg?.expired_at).format('YYYY-MM-DD')}</div>
               </div>
-              <div className="rb:text-[12px] rb:text-[#5B6167]">
+              <div className="rb:text-[12px] rb:text-gray-600">
                 {t('pricing.upgradeExpiredAt')}
-                <div className="rb:font-medium rb:text-[16px] rb:text-[#369F21]">{dayjs(upgradePreview?.target_expired_at).format('YYYY-MM-DD')}</div>
+                <div className="rb:font-medium rb:text-[16px] rb:text-green-600">{dayjs(upgradePreview?.target_expired_at).format('YYYY-MM-DD')}</div>
               </div>
             </div>
           </Flex>
@@ -212,20 +221,20 @@ const OrderPayment: React.FC = () => {
               <Tag>{t('pricing.renewal')}</Tag>
               <div>
                 <span className="rb:font-medium rb:text-[16px]">{String(pkg?.[getKeyWithLanguage('name')] ?? '')}</span>
-                <div className="rb:text-[#5B6167] rb:mt-1">
+                <div className="rb:text-gray-600 rb:mt-1">
                   {t('pricing.renewalTip', { cycle: `${multiplierValue} ${t(`package.${pkg?.billing_cycle}`)}` })}
                 </div>
               </div>
             </Flex>
 
             <div className="rb:grid rb:grid-cols-2 rb:bg-[#F7F9FC] rb:gap-5 rb:p-3 rb:rounded-lg">
-              <div className="rb:text-[12px] rb:text-[#5B6167]">
+              <div className="rb:text-[12px] rb:text-gray-600">
                 {t('pricing.currentExpiredAt')}
                 <div className="rb:font-medium rb:text-[16px] rb:text-gray-900">{dayjs(pkg?.expired_at).format('YYYY-MM-DD')}</div>
               </div>
-              <div className="rb:text-[12px] rb:text-[#5B6167]">
+              <div className="rb:text-[12px] rb:text-gray-600">
                 {t('pricing.renewalExpiredAt')}
-                <div className="rb:font-medium rb:text-[16px] rb:text-[#369F21]">{dayjs(pkg?.expired_at).add(multiplierValue, pkg?.billing_cycle === 'monthly' ? 'month' : 'year').format('YYYY-MM-DD')}</div>
+                <div className="rb:font-medium rb:text-[16px] rb:text-green-600">{dayjs(pkg?.expired_at).add(multiplierValue, pkg?.billing_cycle === 'monthly' ? 'month' : 'year').format('YYYY-MM-DD')}</div>
               </div>
             </div>
           </Flex>
@@ -237,22 +246,27 @@ const OrderPayment: React.FC = () => {
             
             <div className="rb:flex rb:flex-col rb:items-start rb:gap-8 rb:mb-6 rb:text-[12px] ">
               <div className="rb:flex rb:items-center rb:gap-2">
-                <span className="rb:text-[#5B6167]">{t('pricing.creationTime')}:</span>
+                <span className="rb:text-gray-600">{t('pricing.creationTime')}:</span>
                 <span className="">{dayjs(isResourcePackOrder ? orderCreatedAt : pkg?.created_at).format('YYYY-MM-DD HH:mm:ss')}</span>
               </div>
             </div>
 
             {/* Order Details Table */}
-            <div className="rb:border rb:border-[#DFE4ED] rb:rounded-2xl">
+            <div className="rb:border rb:border-gray-400 rb:rounded-2xl">
               <table className="rb:w-full">
                 <thead>
                   <tr>
-                    <th className="rb:px-4 rb:py-2 rb:w-50 rb:font-normal!">{t('pricing.comboName')}</th>
-                    <th className="rb:px-4 rb:py-2 rb:font-normal!">{t('pricing.versionInformation')}</th>
+                    <th className={`rb:px-4 rb:py-2 ${isResourcePackOrder ? 'rb:w-80' : 'rb:w-50'} rb:font-normal!`}>{t(isResourcePackOrder ? 'package.orderName' : 'pricing.comboName')}</th>
+                    <th className="rb:px-4 rb:py-2 rb:font-normal!">{t(isResourcePackOrder ? 'package.resources' : 'pricing.versionInformation')}</th>
                     <th className="rb:px-4 rb:py-2 rb:w-32 rb:text-left rb:font-normal!">
-                      {t(isResourcePackOrder ? 'pricing.orderQuantity' : 'pricing.orderCycle')}
+                      {t(isResourcePackOrder ? 'package.quantity' : 'pricing.orderCycle')}
                     </th>
-                    <th className="rb:px-4 rb:py-2 rb:w-32 rb:text-right rb:font-normal!">{t('pricing.orderAmount')}</th>
+                    {isResourcePackOrder && (
+                      <th className="rb:px-4 rb:py-2 rb:w-32 rb:text-left rb:font-normal!">
+                        {t('pricing.period')}
+                      </th>
+                    )}
+                    <th className="rb:px-4 rb:py-2 rb:w-32 rb:text-right rb:font-normal!">{t(isResourcePackOrder ? 'package.amount' : 'pricing.orderAmount')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -261,38 +275,45 @@ const OrderPayment: React.FC = () => {
                       const tier = item.tiers[0]
                       const key = item.billing_units[0]
                       return (
-                        <tr key={`${item.id}_${tier.tier_id}`} className="rb:border-t rb:border-[#DFE4ED]">
+                        <tr key={`${item.id}_${tier.tier_id}`} className="rb:border-t rb:border-gray-400">
                           <td className="rb:px-4 rb:py-4 rb:w-50 rb:align-top">
-                            <div className="rb:text-[18px] rb:font-bold rb:mb-1">{isZh ? item.name_zh : item.name_en}</div>
-                            <div className="rb:text-[12px] rb:text-[#5B6167]">{isZh ? item.description_zh : item.description_en}</div>
+                            <Flex gap={8} align="center" className="rb:mb-1">
+                              <Flex align="center" justify="center" className="rb:shrink-0 rb:size-8 rb:rounded-lg rb:bg-[#F4F5F7]">
+                                <PackageIcon iconKey={billingUnits.find(({ key: k }) => k === key)?.icon as string} />
+                              </Flex>
+                              <div className="rb:text-[18px] rb:font-bold">{isZh ? item.name_zh : item.name_en}</div>
+                            </Flex>
+                            <div className="rb:text-[12px] rb:text-gray-600">{isZh ? item.description_zh : item.description_en}</div>
                           </td>
                           <td className="rb:px-4 rb:py-4 rb:align-top">
-                            <div className="rb:grid rb:md:grid-cols-2 rb:gap-y-3 rb:gap-x-8 rb:text-[12px] rb:text-[#5B6167]">
-                              <div>
-                                <div className="rb:mb-1">{t('package.perShareAmount')}</div>
-                                <div className="rb:text-gray-900">
-                                  {tier.quota_grants[key]} {t(`package.${getUnit(key)}`)}
-                                </div>
-                              </div>
-                              <div>
-                                <div className="rb:mb-1">{t('package.validity')}</div>
-                                <div className="rb:text-gray-900">1{t(`package.${tier.billing_cycle}`)}</div>
-                              </div>
+                            <div className="rb:text-[12px] rb:text-gray-600 rb:text-center">
+                              <div className="rb:text-gray-900">+{tier.quota_grants[key]} {t(`package.${getUnit(key)}`)}</div>
+                              <div>{t('package.perShareAmount')}</div>
                             </div>
                           </td>
                           <td className="rb:px-4 rb:py-4 rb:w-32 rb:align-top">
                             <InputNumber
                               min={1}
-                              max={99}
+                              max={120}
                               precision={0}
                               value={tier.amount}
                               suffix={t('package.share')}
                               onChange={(value) => handleResourcePackQty(index, value as number | null)}
                             />
                           </td>
+                          <td className="rb:px-4 rb:py-4 rb:w-32 rb:align-top">
+                            <InputNumber
+                              min={1}
+                              max={120}
+                              precision={0}
+                              value={tier.duration_multiplier || 1}
+                              suffix={t(`package.${tier.billing_cycle}`)}
+                              onChange={(value) => handleResourcePackDuration(index, value as number | null)}
+                            />
+                          </td>
                           <td className="rb:px-4 rb:py-4 rb:align-top">
-                            <div className="rb:w-32 rb:text-right rb:font-bold rb:text-[20px]">
-                              ¥ {(Number(tier.unit_price) * (tier.amount || 0)).toFixed(2)}
+                            <div className={`rb:w-32 rb:text-right rb:font-bold ${isResourcePackOrder ? '' : 'rb:text-[20px]'}`}>
+                              ¥ {(Number(tier.unit_price) * (tier.amount || 0) * (tier.duration_multiplier || 1)).toFixed(2)}
                             </div>
                           </td>
                         </tr>
@@ -302,10 +323,10 @@ const OrderPayment: React.FC = () => {
                   <tr>
                     <td className="rb:px-4 rb:py-2 rb:w-50">
                       <div className="rb:text-[18px] rb:text-xl rb:font-bold rb:mb-1">{String(pkg?.[getKeyWithLanguage('name')] ?? '')}</div>
-                      <div className="rb:text-[12px]  rb:text-[#5B6167]">{String(pkg?.[getKeyWithLanguage('core_value')] ?? '')}</div>
+                      <div className="rb:text-[12px]  rb:text-gray-600">{String(pkg?.[getKeyWithLanguage('core_value')] ?? '')}</div>
                     </td>
                     <td className="rb:px-4 rb:py-2">
-                      <div className="b:flex-1! rb:grid rb:md:grid-cols-2 rb:gap-3 rb:text-[12px] rb:text-[#5B6167]">
+                      <div className="b:flex-1! rb:grid rb:md:grid-cols-2 rb:gap-3 rb:text-[12px] rb:text-gray-600">
                         {billingUnits.map(({ key, unit, icon }) => {
                           const value = pkg?.quotas?.[key as keyof Package['quotas']];
                           return (
@@ -337,13 +358,13 @@ const OrderPayment: React.FC = () => {
                         )}
                       </div>
                     </td>
-                    <td className="rb:px-4 rb:py-2 rb:w-32 rb:text-[#5B6167]">
+                    <td className="rb:px-4 rb:py-2 rb:w-32 rb:text-gray-600">
                       <Form.Item name="multiplier" initialValue={1}>
-                        <InputNumber 
-                          min={1} 
-                          max={100} 
-                          precision={0} 
-                          suffix={t(`package.${pkg?.billing_cycle}`)} 
+                        <InputNumber
+                          min={1}
+                          max={120}
+                          precision={0}
+                          suffix={t(`package.${pkg?.billing_cycle}`)}
                           onChange={(value) => {
                             if (value === null || value === undefined) {
                               form.setFieldsValue({ multiplier: 1 });
@@ -354,11 +375,22 @@ const OrderPayment: React.FC = () => {
                     </td>
                     <td className="rb:px-4 rb:py-2">
                       <div className="rb:w-32 rb:text-right rb:font-bold  rb:text-[20px] rb:text-2xl">
-                        <span className="rb:text-[#5B6167] rb:font-normal rb:text-[12px] rb:hidden">{t('pricing.orderAmount')}: </span>
+                        <span className="rb:text-gray-600 rb:font-normal rb:text-[12px] rb:hidden">{t('pricing.orderAmount')}: </span>
                         ¥ {typeof upgradePreview?.amount_due === 'number' ? upgradePreview?.amount_due : Number(pkg?.price || 0) * Number(multiplierValue)}
                       </div>
                     </td>
                   </tr>
+                  )}
+                  {isResourcePackOrder && (
+                    <tr className="rb:border-t rb:border-gray-400">
+                      <td colSpan={4} className="rb:px-4 rb:py-2 rb:text-right rb:text-gray-600">{t('package.subtotal')}</td>
+                      <td className="rb:px-4 rb:py-2 rb:text-right rb:font-bold rb:text-[20px]">
+                        ¥ {resourcePacks.reduce((sum, item) => {
+                          const tier = item.tiers[0]
+                          return sum + Number(tier.unit_price) * (tier.amount || 0) * (tier.duration_multiplier || 1)
+                        }, 0).toFixed(2)}
+                      </td>
+                    </tr>
                   )}
                 </tbody>
               </table>
@@ -368,7 +400,7 @@ const OrderPayment: React.FC = () => {
           {/* Payment Method and Payment Voucher */}
           <div className="rb:grid rb:grid-cols-2 rb:gap-6">
             {/* Payment Method */}
-            <div className="rb:border rb:border-[#DFE4ED] rb:rounded-2xl rb:p-4">
+            <div className="rb:border rb:border-gray-400 rb:rounded-2xl rb:p-4">
               <h2 className="rb:text-[16px] rb:text-lg rb:font-semibold rb:mb-4">{t('pricing.paymentMethod')}</h2>
               
               <div className="rb:bg-[rgba(255,255,255,0.12)] rb:rounded-2xl rb:p-3 rb:mb-6">
@@ -376,7 +408,7 @@ const OrderPayment: React.FC = () => {
                   <img src={corporateImg} className="rb:size-8" />
                   <div>
                     <div className="rb:text-[14px] rb:text-base  rb:font-medium">{t('pricing.corporateTransfer')}</div>
-                    <div className="rb:text-[12px] rb:text-[#5B6167]">{t('pricing.corporateTransferDesc')}</div>
+                    <div className="rb:text-[12px] rb:text-gray-600">{t('pricing.corporateTransferDesc')}</div>
                   </div>
                 </div>
               </div>
@@ -386,17 +418,17 @@ const OrderPayment: React.FC = () => {
                 
                 <div className="rb:space-y-4 ">
                   <div>
-                    <div className="rb:text-[#5B6167] rb:mb-1">{t('pricing.receivingEntity')}:</div>
+                    <div className="rb:text-gray-600 rb:mb-1">{t('pricing.receivingEntity')}:</div>
                     <div className="">{paymentInfo.payee}</div>
                   </div>
                   
                   <div>
-                    <div className="rb:text-[#5B6167] rb:mb-1">{t('pricing.bankName')}:</div>
+                    <div className="rb:text-gray-600 rb:mb-1">{t('pricing.bankName')}:</div>
                     <div className="">{paymentInfo.bankName}</div>
                   </div>
                   
                   <div>
-                    <div className="rb:text-[#5B6167] rb:mb-1">{t('pricing.bankAccountNumber')}:</div>
+                    <div className="rb:text-gray-600 rb:mb-1">{t('pricing.bankAccountNumber')}:</div>
                     <div className="rb:flex rb:items-center rb:gap-2">
                       <span className=" rb:break-all">{paymentInfo.bankAccount}</span>
                       <div
@@ -410,7 +442,7 @@ const OrderPayment: React.FC = () => {
             </div>
 
             {/* Payment Voucher */}
-            <div className="rb:border rb:border-[#DFE4ED] rb:rounded-2xl rb:p-4">
+            <div className="rb:border rb:border-gray-400 rb:rounded-2xl rb:p-4">
               <h2 className="rb:text-[16px] rb:text-lg rb:font-semibold rb:mb-4">{t('pricing.paymentVoucher')}</h2>
 
               <Form.Item 
@@ -445,14 +477,14 @@ const OrderPayment: React.FC = () => {
                 name="remarks"
                 label={t('pricing.remark')}
               >
-                <TextArea placeholder={t('pricing.remarkPlaceholder')} />
+                <TextArea placeholder={t('pricing.remarkPlaceholder')} maxLength={500} showCount />
               </Form.Item>
 
               <Button type="primary" htmlType="submit" loading={isSubmitting} block>
                 {t('pricing.confirm')}
               </Button>
 
-              <p className="rb:text-[12px] rb:text-[#5B6167] rb:text-left rb:mt-2">
+              <p className="rb:text-[12px] rb:text-gray-600 rb:text-left rb:mt-2">
                 {t('pricing.payInfo')}<br />
                 {t('pricing.paySuccess')}
               </p>

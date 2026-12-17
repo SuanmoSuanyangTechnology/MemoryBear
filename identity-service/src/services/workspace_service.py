@@ -25,7 +25,7 @@ from src.core.cache import invalidate_cache_sync
 from src.core.datetime_utils import utcnow_naive
 from src.core.exceptions import BusinessException
 from src.i18n import translate
-from src.integrations import model_service
+from src.integrations import memory_enterprise, model_service
 from src.invalidation_notify import notify_user_sync
 from src.models.memory_config_model import MemoryConfig
 from src.models.user_model import User
@@ -88,6 +88,89 @@ def _require_member(
             denied_code,
         )
     return workspace
+
+
+def list_user_workspaces(
+    db: Session, user_id: uuid.UUID, actor: User
+) -> list[dict[str, Any]]:
+    """用户在哪些空间、各是什么角色。
+
+    只给「用户详情 → 空间权限」用：调用方必须是本租户的租户超管，或查询自己。
+    """
+
+    target = db.get(User, user_id)
+    if target is None or target.tenant_id != actor.tenant_id:
+        raise BusinessException("用户不存在", code=BizCode.USER_NOT_FOUND)
+    if not actor.is_superuser and actor.id != user_id:
+        raise _denied(
+            f"用户 {actor.username} 没有查看用户 {user_id} 空间权限的权限",
+            BizCode.WORKSPACE_ACCESS_DENIED,
+        )
+
+    rows = workspace_repository.get_user_workspace_memberships(db, user_id)
+    return [
+        {
+            "member_id": str(member.id),
+            "workspace_id": str(workspace.id),
+            "name": workspace.name,
+            "role": member.role,
+        }
+        for workspace, member in rows
+    ]
+
+
+def assign_user_workspace(
+    db: Session,
+    user_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    role: str,
+    actor: User,
+) -> dict[str, Any]:
+    """给既有租户用户追加一个空间（用户详情 → 分配空间）。
+
+    权限：租户超管可分配 manager / member；空间 manager 只能分配 member。
+    """
+
+    target = db.get(User, user_id)
+    if target is None or target.tenant_id != actor.tenant_id:
+        raise BusinessException("用户不存在", code=BizCode.USER_NOT_FOUND)
+
+    if role not in (WorkspaceRole.manager, WorkspaceRole.member):
+        raise BusinessException("空间角色不合法", code=BizCode.INVALID_PARAMETER)
+    if not actor.is_superuser and role != WorkspaceRole.member:
+        raise _denied(
+            f"用户 {actor.username} 只能分配空间成员",
+            BizCode.WORKSPACE_ACCESS_DENIED,
+        )
+
+    workspace = _require_admin(db, workspace_id, actor)
+    if workspace.tenant_id != actor.tenant_id:
+        raise BusinessException("Workspace not found", code=BizCode.WORKSPACE_NOT_FOUND)
+
+    existing = workspace_repository.get_active_membership(db, user_id, workspace_id)
+    if existing is not None:
+        raise BusinessException(
+            "该用户已在此空间中", code=BizCode.INVALID_PARAMETER
+        )
+
+    member = workspace_repository.add_member_to_workspace(
+        db, user_id=user_id, workspace_id=workspace.id, role=role
+    )
+    db.commit()
+    notify_user_sync(str(user_id))
+    logger.info(
+        "用户 %s 被 %s 加入空间 %s，角色 %s",
+        user_id,
+        actor.username,
+        workspace.id,
+        role,
+    )
+    return {
+        "member_id": str(member.id),
+        "workspace_id": str(workspace.id),
+        "name": workspace.name,
+        "role": member.role,
+    }
 
 
 def _require_admin(db: Session, workspace_id: uuid.UUID, user: User) -> Workspace:
@@ -385,11 +468,37 @@ def create_workspace(
         db.refresh(db_workspace)
         db.commit()
         logger.info("工作空间 %s 及相关资源创建完成并已提交", db_workspace.id)
+        # 工作空间已提交后再补齐预设本体副本：失败只记日志，不回滚工作空间
+        # （初始化接口幂等，稍后可用原 ID 重试）。
+        _initialize_workspace_ontology_presets(tenant_id, db_workspace.id)
         return db_workspace
     except Exception as exc:
         logger.error("工作空间创建失败: %s - %s", workspace.name, exc)
         db.rollback()
         raise
+
+
+def _initialize_workspace_ontology_presets(
+    tenant_id: uuid.UUID, workspace_id: uuid.UUID
+) -> None:
+    """为已提交的工作空间补齐四套预设本体副本；失败只记日志，不回滚工作空间。"""
+    try:
+        data = memory_enterprise.initialize_workspace_ontology_presets(
+            tenant_id=tenant_id, workspace_id=workspace_id
+        )
+        logger.info(
+            "工作空间本体预设初始化成功: workspace_id=%s created=%s existing=%s",
+            workspace_id,
+            data.get("created_count"),
+            data.get("existing_count"),
+        )
+    except Exception:
+        logger.error(
+            "工作空间本体预设初始化失败，可稍后用原 ID 重试: tenant_id=%s workspace_id=%s",
+            tenant_id,
+            workspace_id,
+            exc_info=True,
+        )
 
 
 def _try_invalidate(prefix: str) -> None:
@@ -497,51 +606,64 @@ def get_workspace_members(
 
 def update_workspace_member_roles(
     db: Session,
-    workspace_id: uuid.UUID,
     updates: list[WorkspaceMemberUpdate],
     user: User,
 ) -> list[tuple[WorkspaceMember, User]]:
+    """修改空间成员角色。
+
+    workspace 取自目标成员行，与调用者当前停在哪个空间无关：用户管理页的
+    「修改角色」操作的是该用户被展示的那个空间。授权按目标空间判定。
+    """
+
+    if not updates:
+        return []
+
+    resolved: list[tuple[WorkspaceMemberUpdate, WorkspaceMember, User]] = []
+    for upd in updates:
+        pair = workspace_repository.get_member_row_by_id(db, upd.id)
+        if pair is None:
+            raise BusinessException(
+                f"成员 {upd.id} 不存在", code=BizCode.NOT_FOUND
+            )
+        member, target_user = pair
+        if not member.is_active or target_user.tenant_id != user.tenant_id:
+            # 已移出的成员不能改角色；跨租户按不存在处理，不泄露存在性
+            raise BusinessException(
+                f"成员 {upd.id} 不存在", code=BizCode.NOT_FOUND
+            )
+        resolved.append((upd, member, target_user))
+
+    workspace_ids = {member.workspace_id for _, member, _ in resolved}
+    if len(workspace_ids) > 1:
+        raise BusinessException(
+            "一次只能修改同一个空间的成员", code=BizCode.BAD_REQUEST
+        )
+    workspace_id = next(iter(workspace_ids))
+
     logger.info(
         "更新工作空间成员角色: workspace_id=%s, 操作者=%s, 更新数量=%s",
         workspace_id,
         user.username,
         len(updates),
     )
-    _require_admin(db, workspace_id, user)
+    workspace = _require_admin(db, workspace_id, user)
+    if workspace.tenant_id != user.tenant_id:
+        raise BusinessException(
+            f"成员 {updates[0].id} 不存在", code=BizCode.NOT_FOUND
+        )
 
-    pairs = workspace_repository.get_members_by_workspace(db, workspace_id)
-    all_members = [member for member, _user in pairs]
-    member_map = {member.id: member for member in all_members}
+    # 待改成员的取值来自上面已解析的成员行（get_member_row_by_id 口径，不过滤
+    # User.is_active）：账号被停用但成员关系还在时，管理员仍应能改他的角色，与
+    # DELETE 成员的口径一致。
+    #
+    # 这里不校验「至少保留一个空间管理员」：PRD 7.4 与 AUTH-05 明确空间管理员可以
+    # 为零（新建空间本就不强制指定管理员），租户管理员始终能进入并治理该空间。
+    target_members = {member.id: member for _, member, _ in resolved}
 
-    update_ids = set()
     for upd in updates:
-        if upd.id not in member_map:
-            raise BusinessException(
-                f"成员 {upd.id} 不存在于工作空间 {workspace_id}",
-                code=BizCode.NOT_FOUND,
-            )
-
-        member = member_map[upd.id]
-        if member.workspace_id != workspace_id:
-            raise BusinessException(
-                f"成员 {upd.id} 不属于工作空间 {workspace_id}",
-                code=BizCode.NOT_FOUND,
-            )
+        member = target_members[upd.id]
         if member.user_id == user.id:
             raise BusinessException("不能修改自己的角色", code=BizCode.BAD_REQUEST)
-        update_ids.add(upd.id)
-
-    managers_after_update = [
-        member
-        for member in all_members
-        if member.id not in update_ids and member.role == WorkspaceRole.manager
-    ]
-    for upd in updates:
-        if upd.role == WorkspaceRole.manager:
-            managers_after_update.append(member_map[upd.id])
-
-    if len(managers_after_update) == 0:
-        raise BusinessException("工作空间至少需要一个管理员", code=BizCode.BAD_REQUEST)
 
     try:
         for upd in updates:
@@ -556,7 +678,7 @@ def update_workspace_member_roles(
             len(updates),
         )
         for upd in updates:
-            notify_user_sync(str(member_map[upd.id].user_id))
+            notify_user_sync(str(target_members[upd.id].user_id))
         return updated_pairs
     except Exception as exc:
         db.rollback()
@@ -568,35 +690,111 @@ def update_workspace_member_roles(
         ) from exc
 
 
-def delete_workspace_member(
-    db: Session, workspace_id: uuid.UUID, member_id: uuid.UUID, user: User
-) -> None:
-    logger.info(
-        "用户 %s 请求删除工作空间 %s 的成员 %s", user.username, workspace_id, member_id
+def _reconcile_workspace_state(db: Session, target_user: User, actor: User) -> bool:
+    """成员关系变更后校正账号空间指针与启用状态，返回是否有改动。
+
+    - 仍有有效空间：指针为空或指向失效空间时回填到某个剩余空间，避免
+      /api/workspaces/storage 等读 current_workspace_id 的接口报 1002。
+    - 已无有效空间：普通账号自动禁用（超管、操作者本人、租户联系人除外）；
+      分配空间不反向自动启用账号。调用方负责提交事务。
+    """
+
+    # sync session 是 autoflush=False：先 flush 待提交的成员变更，下面的查询
+    # 才能看到最新成员关系，否则会读到刚被移除的旧状态。
+    db.flush()
+    memberships = workspace_repository.get_user_workspace_memberships(
+        db, target_user.id
     )
-    _require_admin(db, workspace_id, user)
-    pair = workspace_repository.get_member_by_id(db, member_id)
+    if memberships:
+        valid_ids = {workspace.id for workspace, _ in memberships}
+        if target_user.current_workspace_id not in valid_ids:
+            target_user.current_workspace_id = memberships[0][0].id
+            logger.info(
+                "用户 %s 的当前空间已失效，回退到剩余空间 %s",
+                target_user.username,
+                target_user.current_workspace_id,
+            )
+            return True
+        return False
+
+    if (
+        not target_user.is_active
+        or target_user.is_superuser
+        or target_user.id == actor.id
+    ):
+        return False
+    tenant = management.get_tenant_by_id(db, target_user.tenant_id)
+    if tenant and tenant.contact_email and tenant.contact_email == target_user.email:
+        logger.info(
+            "用户 %s 被移出最后一个有效空间，但为租户联系人，跳过自动禁用",
+            target_user.username,
+        )
+        return False
+
+    target_user.is_active = False
+    logger.info(
+        "用户 %s 被移出最后一个有效空间，账号已自动禁用", target_user.username
+    )
+    return True
+
+
+def delete_workspace_member(db: Session, member_id: uuid.UUID, user: User) -> None:
+    """移除空间成员。
+
+    workspace 取自目标成员行，与调用者当前停在哪个空间无关：用户详情里的「移除」
+    针对的是该用户被移除的那个空间。授权仍按目标空间判：租户超管可跨空间移除，
+    空间 manager 只能移除自己空间里的成员。
+
+    幂等：成员行已停用（重复点击、已移出）或账号已停用时直接返回成功。
+    """
+
+    logger.info("用户 %s 请求移除空间成员 %s", user.username, member_id)
+    pair = workspace_repository.get_member_row_by_id(db, member_id)
     if pair is None:
         raise BusinessException(
-            f"工作空间成员 {member_id} 不存在", code=BizCode.WORKSPACE_NOT_FOUND
+            f"工作空间成员 {member_id} 不存在", code=BizCode.NOT_FOUND
         )
     workspace_member, deleted_user = pair
-    if workspace_member.workspace_id != workspace_id:
+    if deleted_user.tenant_id != user.tenant_id:
+        # 跨租户按不存在处理，不泄露成员存在性
         raise BusinessException(
-            f"工作空间成员 {member_id} 不存在于工作空间 {workspace_id}",
-            code=BizCode.WORKSPACE_NOT_FOUND,
+            f"工作空间成员 {member_id} 不存在", code=BizCode.NOT_FOUND
         )
+
+    workspace_id = workspace_member.workspace_id
+    workspace = _require_admin(db, workspace_id, user)
+    if workspace.tenant_id != user.tenant_id:
+        # _require_admin 对超管直接放行、不看租户，这里补租户边界：
+        # 邀请流程只校验邮箱，库里可能出现跨租户成员行，超管不能借此跨租户移除。
+        # 按不存在处理，不泄露空间存在性。
+        raise BusinessException(
+            f"工作空间成员 {member_id} 不存在", code=BizCode.NOT_FOUND
+        )
+
+    if not workspace_member.is_active:
+        logger.info(
+            "空间成员 %s 已是停用状态，移除按幂等处理: 用户 %s",
+            member_id,
+            user.username,
+        )
+        # 幂等重试要能补齐清理：上一次成员关系已提交但踢下线/通知失败时，
+        # 重试只返回成功会让 token 与快照一直停在旧状态。
+        if _reconcile_workspace_state(db, deleted_user, user):
+            db.commit()
+        SessionService.invalidate_all_user_tokens(str(workspace_member.user_id))
+        notify_user_sync(str(workspace_member.user_id))
+        return
 
     try:
         workspace_member.is_active = False
-        deleted_user.current_workspace_id = None
+        # 只清指向被移除空间的指针：跨空间移除时用户可能仍是别的空间成员，
+        # 无条件清空会把他真正所在空间的上下文一起抹掉。
+        if deleted_user.current_workspace_id == workspace_id:
+            deleted_user.current_workspace_id = None
 
-        if not deleted_user.is_superuser:
-            remaining = workspace_repository.count_user_active_memberships_excluding(
-                db, deleted_user.id, workspace_id
-            )
-            if remaining == 0:
-                deleted_user.is_active = False
+        # 普通账号被移出最后一个有效空间时自动禁用；仍有剩余空间时把失效的
+        # 当前空间指针回填到剩余空间（分配空间不反向自动启用账号）。
+        _reconcile_workspace_state(db, deleted_user, user)
 
         db.commit()
         logger.info(

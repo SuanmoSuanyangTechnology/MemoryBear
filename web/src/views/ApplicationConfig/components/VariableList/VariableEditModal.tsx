@@ -125,7 +125,7 @@ const VariableEditModal = forwardRef<VariableEditModalRef, VariableEditModalProp
   return (
     <>
       <RbModal
-        title={t('application.editVariable')}
+        title={editVo ? t('application.editVariable') : t('application.addVariableModal')}
         open={visible}
         onCancel={handleClose}
         okText={t('common.save')}

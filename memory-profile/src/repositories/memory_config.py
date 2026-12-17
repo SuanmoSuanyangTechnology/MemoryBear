@@ -79,6 +79,11 @@ PERSONALITY_COLUMNS = _columns(
     "personality_anchor_sync_cycle",
     "personality_anchor_base_principles",
 )
+RETRIEVAL_ENGINE_COLUMNS = _columns("memory_recall_limit", "entity_recall_limit")
+RETRIEVAL_ENGINE_READ_COLUMNS = (
+    *RETRIEVAL_ENGINE_COLUMNS,
+    func.coalesce(MemoryConfigRow.is_default, False).label("is_default"),
+)
 SPATIOTEMPORAL_ANCHOR_COLUMNS = (
     func.coalesce(MemoryConfigRow.is_default, False).label("is_default"),
     *_columns(
@@ -283,6 +288,7 @@ class MemoryConfigReadRepository:
             MemoryConfigRow.config_id,
             MemoryConfigRow.config_name,
             MemoryConfigRow.workspace_id,
+            *RETRIEVAL_ENGINE_COLUMNS,
             Workspace.name.label("workspace_name"),
             Workspace.tenant_id,
             Workspace.storage_type,

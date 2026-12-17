@@ -1,14 +1,19 @@
 """Scene boundary and SceneSummary schemas."""
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.scene_community_schema import SceneValueSummaryOutput
 
-SceneBoundary = Literal["CONTINUE", "SHIFTED", "BERT_FAILED_CONTINUE"]
+SceneBoundary = Literal[
+    "CONTINUE", "SHIFTED", "BERT_FAILED_CONTINUE", "LLM_FALLBACK_FAILED_CONTINUE"
+]
+#: scene_boundary 列的合法取值，由上面的 Literal 派生。查询白名单必须用这一份：
+#: 漏掉任一值会让带该值的消息从场景历史里静默消失，后续判定就拿到错的上下文。
+SCENE_BOUNDARY_VALUES: tuple[str, ...] = get_args(SceneBoundary)
 SceneCloseReason = Literal["SHIFTED", "IDLE_TIMEOUT"]
 SceneDemoPrediction = Literal["CONTINUE", "SHIFTED"]
 SceneShortCircuit = Literal["first_scene", "min_turns", "max_turns"]

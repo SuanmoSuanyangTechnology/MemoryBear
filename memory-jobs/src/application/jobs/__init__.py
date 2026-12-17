@@ -14,6 +14,7 @@ Adding a job means a handler module here plus one entry in
 
 from src.application.jobs.admission_dispatch import DispatchAdmissionJob
 from src.application.jobs.admission_recover import RecoverAdmissionsJob
+from src.application.jobs.fast_write import FastWriteJob
 from src.application.jobs.flush_conversation import FlushConversationJob
 from src.application.jobs.health_ping import PingJob
 from src.application.jobs.interest_generate import GenerateInterestDistributionJob
@@ -26,10 +27,12 @@ from src.application.jobs.profile_cache_generate_workspace import (
     FanOutWorkspaceJob,
 )
 from src.application.jobs.profile_cache_scan import ScanProfileCachesJob
+from src.application.jobs.rag_write import RagWriteJob
 
 __all__ = [
     "DispatchAdmissionJob",
     "FanOutWorkspaceJob",
+    "FastWriteJob",
     "FlushConversationJob",
     "GenerateInterestDistributionJob",
     "GenerateProfileCacheJob",
@@ -37,6 +40,7 @@ __all__ = [
     "OutboxProjectionJob",
     "PingJob",
     "PrewarmInterestDistributionsJob",
+    "RagWriteJob",
     "RecoverAdmissionsJob",
     "ScanProfileCachesJob",
     "DoMetadataMigrationJob",

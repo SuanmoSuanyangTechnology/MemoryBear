@@ -210,46 +210,48 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
                 </span>
               </Flex>
             </RbAlert>
-            {Array.from(groups.entries()).map(([batchId, groupTasks]) => (
-              <Flex vertical gap={8} key={batchId}>
-                <span className="rb:text-xs rb:text-gray-600 rb:mb-1!">
-                  {t('knowledgeBase.uploadModal.uploadingTo', { name: groupTasks[0]?.kbName ?? '' })}
-                </span>
-                {groupTasks.map((task) => (
-                  <Flex vertical gap={4} key={task.id}>
-                    <Flex justify="space-between" gap={8} className="rb:py-1 rb:text-xs">
-                      <Flex align="center" gap={8} className="rb:min-w-0">
-                        <div
-                          className={clsx(
-                            'rb:size-6! rb:shrink-0 rb:bg-cover rb:opacity-65',
-                            getFileIconClassByMimeType(task.mimeType, task.fileName),
-                          )}
-                        />
-                        <div>
-                          <div className="rb:truncate">{task.fileName}</div>
-                          <div className="rb:mt-1 rb:text-gray-600">
-                            {task.status === 'uploading'
-                              ? t('knowledgeBase.uploadModal.fileImporting', {
-                                  percent: task.total > 0 ? Math.min(100, Math.round((task.loaded / task.total) * 100)) : 0,
-                                })
-                              : task.status === 'failed'
-                                ? t('knowledgeBase.uploadModal.fileFailed')
-                                : t('knowledgeBase.uploadModal.fileSuccess')
-                            }
+            <Flex vertical gap={8} className="rb:max-h-80 rb:overflow-x-hidden! rb:pr-1!">
+              {Array.from(groups.entries()).map(([batchId, groupTasks]) => (
+                <Flex vertical gap={8} key={batchId}>
+                  <span className="rb:text-xs rb:text-gray-600 rb:mb-1!">
+                    {t('knowledgeBase.uploadModal.uploadingTo', { name: groupTasks[0]?.kbName ?? '' })}
+                  </span>
+                  {groupTasks.map((task) => (
+                    <Flex vertical gap={4} key={task.id}>
+                      <Flex justify="space-between" gap={8} className="rb:py-1 rb:text-xs">
+                        <Flex align="center" gap={8} className="rb:min-w-0">
+                          <div
+                            className={clsx(
+                              'rb:size-6! rb:shrink-0 rb:bg-cover rb:opacity-65',
+                              getFileIconClassByMimeType(task.mimeType, task.fileName),
+                            )}
+                          />
+                          <div>
+                            <div className="rb:truncate">{task.fileName}</div>
+                            <div className="rb:mt-1 rb:text-gray-600">
+                              {task.status === 'uploading'
+                                ? t('knowledgeBase.uploadModal.fileImporting', {
+                                    percent: task.total > 0 ? Math.min(100, Math.round((task.loaded / task.total) * 100)) : 0,
+                                  })
+                                : task.status === 'failed'
+                                  ? t('knowledgeBase.uploadModal.fileFailed')
+                                  : t('knowledgeBase.uploadModal.fileSuccess')
+                              }
+                            </div>
                           </div>
-                        </div>
+                        </Flex>
+                        {task.status === 'uploading'
+                          ? <LoadingOutlined className="rb:text-blue-500!" />
+                          : task.status === 'failed'
+                            ? <WarningFilled className="rb:text-red-500!" />
+                            : <CheckCircleFilled className="rb:text-green-600!" />
+                        }
                       </Flex>
-                      {task.status === 'uploading'
-                        ? <LoadingOutlined className="rb:text-blue-500!" />
-                        : task.status === 'failed'
-                          ? <WarningFilled className="rb:text-red-500!" />
-                          : <CheckCircleFilled className="rb:text-green-600!" />
-                      }
                     </Flex>
-                  </Flex>
-                ))}
-              </Flex>
-            ))}
+                  ))}
+                </Flex>
+              ))}
+            </Flex>
           </Flex>
         </Flex>
       ) : undefined,

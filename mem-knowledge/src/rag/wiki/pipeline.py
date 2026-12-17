@@ -25,6 +25,7 @@ CITATION_DEFINITION = re.compile(
 )
 PAGE_LINK = re.compile(r"\[\[([^\]|]+)\|([^\]\n]+)\]\]")
 HTML = re.compile(r"<\s*/?\s*[A-Za-z][^>]*>")
+HTML_LINE_BREAK = re.compile(r"(?:<br[ \t]*(?:/[ \t]*)?>[ \t]*)+", re.I)
 UNSAFE_LINK = re.compile(r"\]\(\s*(?:[a-z][a-z0-9+.-]*:|//)", re.I)
 CODE_ISLANDS = re.compile(
     r"^ {0,3}(?P<backticks>`{3,})[^`\n]*\n.*?^ {0,3}(?P=backticks)`*[ \t]*$"
@@ -59,8 +60,16 @@ def require_refs(actual, allowed, *, complete=False):
         )
 
 
-def validate_markdown(text, source_refs, links):
-    text = "".join(part for code, part in markdown_parts(text) if not code)
+def normalize_markdown_breaks(text: str) -> str:
+    # 现有 Wiki 阅读器过滤 HTML，表格单元格用可见的分隔符保留各项内容。
+    return rewrite_markdown_text(text, lambda part: HTML_LINE_BREAK.sub(" / ", part))
+
+
+def validate_markdown(text, source_refs, links) -> str:
+    if HTML_LINE_BREAK.fullmatch(text.strip()):
+        raise ValueError("Wiki content must not consist only of line breaks")
+    normalized = normalize_markdown_breaks(text)
+    text = "".join(part for code, part in markdown_parts(normalized) if not code)
     if HTML.search(text) or UNSAFE_LINK.search(text):
         raise ValueError("Raw HTML and external or executable links are not allowed")
     cited = set(CITATION.findall(text))
@@ -73,6 +82,7 @@ def validate_markdown(text, source_refs, links):
             f"allowed targets={sorted(links)}. Use [[provided_handle|display name]]; "
             "never use names as handles. If no supplied target matches, use plain text."
         )
+    return normalized
 
 
 def readable_markdown(text, source_refs):
@@ -376,8 +386,10 @@ def generate_page(model, snapshot):
         require_refs(
             summary["source_refs"], [c["ref"] for c in source["chunk_refs"]], complete=True
         )
-        validate_markdown(summary["summary_markdown"], summary["source_refs"], topics)
-        text, links = render_links(summary["summary_markdown"], topics)
+        markdown = validate_markdown(
+            summary["summary_markdown"], summary["source_refs"], topics
+        )
+        text, links = render_links(markdown, topics)
         text = readable_markdown(text, summary["source_refs"])
         return {"content": text, "summary": summary["summary_line"], "links": links}
     items = [{"source_item_refs": [c["ref"]], "text": c["quote"], "qualifiers": [],
@@ -407,7 +419,9 @@ def generate_page(model, snapshot):
             raise ValueError("Wiki page has no valid evidence handles after filtering")
         if not value["content_markdown"].strip() or not value["summary"].strip():
             raise ValueError("Wiki page content and summary must not be blank")
-        validate_markdown(value["content_markdown"], value["source_refs"], links)
+        value["content_markdown"] = validate_markdown(
+            value["content_markdown"], value["source_refs"], links
+        )
 
     contexts = []
     for source in snapshot["sources"]:

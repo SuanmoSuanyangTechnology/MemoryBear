@@ -197,6 +197,7 @@ const Properties: FC<PropertiesProps> = ({
         }
         setIsRun(true)
       })
+      .catch(() => {})
   }
 
   const getNodeLastRun = () => {

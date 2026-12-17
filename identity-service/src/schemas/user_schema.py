@@ -10,8 +10,16 @@ from __future__ import annotations
 
 import datetime
 import uuid
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from src.core.datetime_utils import to_timestamp_ms
 from src.models.workspace_model import WorkspaceRole
@@ -23,7 +31,39 @@ class UserBase(BaseModel):
 
 
 class UserCreate(UserBase):
+    """新建用户。
+
+    ``role`` 与 ``workspace_id`` 是给「用户管理 → 创建用户」用的：租户管理员
+    只建号（``is_superuser=True``）；空间管理员/空间成员建号后直接写入一条
+    空间成员关系，因此必须带 ``workspace_id``。不传 role 时保持老行为（建租户
+    管理员），老调用方不需要改。
+    """
+
     password: str
+    role: Literal["tenant_admin", "manager", "member"] | None = Field(
+        default=None,
+        description="角色：租户管理员 / 空间管理员 / 空间成员",
+    )
+    workspace_id: uuid.UUID | None = Field(
+        default=None,
+        description="所属空间；角色为空间管理员或空间成员时必填",
+    )
+
+    @model_validator(mode="after")
+    def _require_workspace_for_space_role(self) -> "UserCreate":
+        role = self.role or "tenant_admin"
+        if role != "tenant_admin" and self.workspace_id is None:
+            raise ValueError("空间管理员/空间成员必须指定所属空间")
+        if role == "tenant_admin" and self.workspace_id is not None:
+            raise ValueError("租户管理员不分配空间")
+        return self
+
+
+class UserWorkspaceAssign(BaseModel):
+    """给既有用户追加一个空间（用户详情 → 空间权限 → 分配空间）。"""
+
+    workspace_id: uuid.UUID = Field(..., description="要加入的空间")
+    role: Literal["manager", "member"] = Field(..., description="空间角色")
 
 
 class ChangePasswordRequest(BaseModel):

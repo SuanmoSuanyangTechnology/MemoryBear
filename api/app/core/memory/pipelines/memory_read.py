@@ -434,10 +434,11 @@ class ReadPipeLine(ModelClientMixin, BasePipeline):
                     occurred_at=utcnow_naive(),
                 )
             )
-        except Exception:
+        except Exception as error:  # noqa: BLE001 - 展示投递失败不得中断读取
             logger.warning(
-                "[ReadPipeLine] %s 读取展示快照组装或投递失败", search_mode,
-                exc_info=True,
+                "[ReadPipeLine] %s 读取展示快照组装或投递失败: %s",
+                search_mode,
+                type(error).__name__,
             )
 
     async def _should_degrade_semantic(self) -> bool:
@@ -838,19 +839,23 @@ class ReadPipeLine(ModelClientMixin, BasePipeline):
             "count": len(results.memories),
             "order": "score_desc",
         })
+        generated_summary = None
         if not skip_summary:
-            results.content_str = await RetrievalSummaryProcessor.summary(
+            summary_outcome = await RetrievalSummaryProcessor.summary(
                 query,
                 results.content,
                 memory_l0.content if memory_l0 else '',
                 await self._get_llm_client(),
                 on_error=self._record_retrieval_error,
             )
+            results.content_str = summary_outcome.answer_text
+            generated_summary = summary_outcome.generated_summary
 
         await self._emit_stage("context_prepared", {"memory_count": len(results.memories)})
 
         combined = memory_l0 + results
         combined.execution_trace = hybrid_execution_trace
+        combined.generated_summary = generated_summary
         await self._emit_stage("result_ready", {
             "duration_ms": self._elapsed_ms() if hasattr(self, "_elapsed_ms") else 1,
             "total_count": len(combined.memories),
@@ -918,17 +923,21 @@ class ReadPipeLine(ModelClientMixin, BasePipeline):
             "count": len(results.memories),
             "order": "score_desc",
         })
+        generated_summary = None
         if not skip_summary:
-            results.content_str = await RetrievalSummaryProcessor.summary(
+            summary_outcome = await RetrievalSummaryProcessor.summary(
                 query,
                 results.content,
                 memory_l0.content if memory_l0 else '',
                 await self._get_llm_client(),
                 on_error=self._record_retrieval_error,
             )
+            results.content_str = summary_outcome.answer_text
+            generated_summary = summary_outcome.generated_summary
         await self._emit_stage("context_prepared", {"memory_count": len(results.memories)})
         combined = memory_l0 + results
         combined.execution_trace = results.execution_trace
+        combined.generated_summary = generated_summary
         items = project_result_items(memory_l0, results, limit=5)
         await self._emit_stage("result_ready", {
             "duration_ms": self._elapsed_ms() if hasattr(self, "_elapsed_ms") else 1,

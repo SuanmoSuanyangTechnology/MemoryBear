@@ -25,7 +25,12 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
+from typing import Any
 
+from auth_sdk.token import JwksUnavailableError
+from error_core.codes import BizCode, code_name
+from error_core.diagnostics import format_diagnostics
+from error_core.envelope import fail
 from fastapi import HTTPException, Request
 from observability_core.trace import TRACE_ID_HEADER
 from pydantic import ValidationError
@@ -39,7 +44,7 @@ from .api.dependencies import (
 )
 from .api.error_handlers import auth_rejection_content
 from .errors import BusinessException, http_status_for
-from .i18n import resolve_locale
+from .i18n import resolve_locale, translate
 from .request_logging import log_request_failure, safe_failure_detail
 
 logger = logging.getLogger(__name__)
@@ -181,6 +186,46 @@ def _auth_error(
     )
 
 
+def auth_unavailable_content(language: str) -> dict[str, Any]:
+    """Envelope for a transient credential-verification dependency outage."""
+
+    return fail(
+        code=BizCode.SERVICE_UNAVAILABLE.value,
+        msg=translate("errors.common.service_unavailable", language),
+        error=format_diagnostics(detail="authentication service unavailable"),
+    )
+
+
+def _auth_unavailable(request: Request, exc: BaseException) -> JSONResponse:
+    """503 when credential verification could not run (JWKS/identity unreachable).
+
+    Distinct from 401: the token was never checked, so the caller should retry
+    instead of treating its credentials as rejected.
+    """
+
+    language = resolve_locale(
+        explicit=request.query_params.get("lang"),
+        language_type=request.headers.get("X-Language-Type"),
+        accepted=request.headers.get("Accept-Language"),
+    )
+    code = BizCode.SERVICE_UNAVAILABLE
+    detail = "authentication service unavailable"
+    log_request_failure(
+        request,
+        status_code=503,
+        response_code=code.value,
+        error_code=code_name(code),
+        message=safe_failure_detail(detail, "Authentication unavailable"),
+        retryable=True,
+        exception=exc,
+    )
+    return JSONResponse(
+        status_code=503,
+        content=auth_unavailable_content(language),
+        headers={TRACE_ID_HEADER: request.state.trace_id},
+    )
+
+
 class AppAuthMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, app_auth: AppAuthConfig, gateway=None) -> None:
         super().__init__(app)
@@ -219,6 +264,8 @@ class AppAuthMiddleware(BaseHTTPMiddleware):
             ctx = await self._gateway.authenticate(request)
         except HTTPException as exc:
             return _auth_error(request, exc.status_code, str(exc.detail), exception=exc)
+        except JwksUnavailableError as exc:
+            return _auth_unavailable(request, exc)
         except Exception as exc:
             return _auth_error(request, 401, "invalid token", exception=exc)
         if ctx is None:
@@ -256,6 +303,7 @@ def build_app_auth_middleware(
 __all__ = [
     "AppAuthConfig",
     "AppAuthMiddleware",
+    "auth_unavailable_content",
     "build_app_auth_middleware",
     "is_public_path",
 ]

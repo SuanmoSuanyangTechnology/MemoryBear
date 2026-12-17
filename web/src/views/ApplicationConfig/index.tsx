@@ -82,16 +82,19 @@ const ApplicationConfig: React.FC = () => {
         .then(() => {
             setActiveTab(key)
         })
+        .catch(() => {})
     } else if (activeTab === 'arrangement' && application?.type === 'multi_agent' && clusterRef.current) {
       clusterRef.current.handleSave(false)
         .then(() => {
           setActiveTab(key)
         })
+        .catch(() => {})
     } else if (activeTab === 'arrangement' && application?.type.includes('workflow') && workflowRef.current) {
       workflowRef.current.handleSave(false)
         .then(() => {
           setActiveTab(key)
         })
+        .catch(() => {})
     } else {
       setActiveTab(key)
     }

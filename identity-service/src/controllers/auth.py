@@ -12,10 +12,12 @@ import logging
 from collections.abc import Callable
 from datetime import timedelta
 
+import anyio
 from error_core.codes import BizCode
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
+from src import redis as iredis
 from src.alert_metric_bridge import report_login_failure
 from src.config import settings
 from src.core import security
@@ -23,18 +25,45 @@ from src.core.datetime_utils import utcnow
 from src.core.deps import get_current_user, oauth2_scheme
 from src.core.exceptions import BusinessException
 from src.core.response_utils import success
-from src.db import get_db
+from src.db import get_async_db_context, get_db
 from src.i18n import get_translator
 from src.invalidation_notify import notify_user_sync
 from src.models.user_model import User
 from src.schemas.response_schema import ApiResponse
 from src.schemas.token_schema import RefreshTokenRequest, Token, TokenRequest
-from src.services import auth_service, invite_service, user_service
+from src.services import auth_service, invite_service, notify, user_service
 from src.services.session_service import SessionService
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Authentication"])
+
+# 登录/refresh 直写快照的耗时上限：一次 DB 装配 + 一次 SET，2s 内完不成说明
+# 依赖已降级，交由异步订阅路径重试，不能拖住登录响应
+_SNAPSHOT_WRITE_TIMEOUT_S = 2.0
+
+
+def _write_user_snapshot_sync(user_id: str) -> bool:
+    """登录/refresh 成功后同步直写用户快照；失败返回 False，由 notify 兜底。
+
+    路由是同步函数（跑在 anyio 线程池），用 from_thread.run 回到事件循环执行
+    异步装配；任何异常只记日志——快照写失败不应让登录失败，网关回源与订阅
+    重建仍是后续兜底。
+    """
+
+    async def rebuild() -> None:
+        with anyio.fail_after(_SNAPSHOT_WRITE_TIMEOUT_S):
+            async with get_async_db_context() as session:
+                await notify.handle_invalidation(
+                    iredis.redis, session, {"kind": "user", "id": user_id}
+                )
+
+    try:
+        anyio.from_thread.run(rebuild)
+        return True
+    except Exception:
+        logger.exception("同步写用户快照失败，回退失效通知: user_id=%s", user_id)
+        return False
 
 
 @router.post("/token", response_model=ApiResponse)
@@ -142,8 +171,10 @@ def login_for_access_token(
 
     logger.info("用户 %s 登录成功", user.username)
 
-    # 决策 #11 修订：登录成功即发通知，identity 重建/刷新快照（新用户首个请求可用）
-    notify_user_sync(str(user.id))
+    # 决策 #11 修订：登录成功同步直写快照（此前事务均已提交），首个请求即可用；
+    # 直写失败才发布失效通知，由订阅任务异步重建兜底
+    if not _write_user_snapshot_sync(str(user.id)):
+        notify_user_sync(str(user.id))
 
     return success(
         data=Token(
@@ -208,8 +239,10 @@ def refresh_token(
 
     logger.info("用户 %s token刷新成功", user.id)
 
-    # 决策 #11 修订：refresh 成功即发通知（会话滑动事件，覆盖快照已过期的回归用户）
-    notify_user_sync(str(user.id))
+    # 决策 #11 修订：refresh 成功同步直写快照（覆盖快照已过期的回归用户），
+    # 直写失败才发布失效通知，由订阅任务异步重建兜底
+    if not _write_user_snapshot_sync(str(user.id)):
+        notify_user_sync(str(user.id))
 
     return success(
         data=Token(

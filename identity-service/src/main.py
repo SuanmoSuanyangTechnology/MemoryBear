@@ -64,7 +64,7 @@ async def lifespan(app: FastAPI):
     # 自有表（acl_rules/audit_logs）由 alembic 迁移链管理（migrations/），部署时 upgrade head
     # 密钥为注入模式（决策 #15，K8s Secret 管理、不轮换）；
     # key_loader 在 controllers/jwks.py 模块级就位
-    notify_task = asyncio.create_task(notify.subscribe(iredis.redis))
+    notify_task = asyncio.create_task(notify.supervised_subscribe(iredis.redis))
     audit_task = asyncio.create_task(audit_consumer.audit_loop())
     reconcile_task = asyncio.create_task(reconcile.reconcile_loop())
     retention_task = asyncio.create_task(retention.retention_loop())

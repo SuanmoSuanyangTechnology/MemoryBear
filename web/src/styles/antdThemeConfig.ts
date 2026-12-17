@@ -29,7 +29,7 @@ export const lightTheme: ThemeConfig = {
   components: {
     Layout: {
       headerBg: 'transparent',
-      bodyBg: '#EEEFF4',
+      bodyBg: '#F2F4F7',
       siderBg: '#FAFCFF',
       headerPadding: '0 24px 0 20px',
       headerHeight: 56,

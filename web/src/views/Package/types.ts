@@ -86,6 +86,7 @@ export interface ResourcePackTier {
   unit_price: string;
   billing_cycle: string;
   amount?: number;
+  duration_multiplier?: number;
 }
 export interface ResourcePack {
   id: string;

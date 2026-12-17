@@ -10,6 +10,7 @@ class Conversation(Base):
     __tablename__ = "conversations"
     id = Column(UUID(as_uuid=True), primary_key=True)
     workspace_id = Column(UUID(as_uuid=True), nullable=False)
+    app_id = Column(UUID(as_uuid=True), nullable=False)
     user_id = Column(String, nullable=True)
     is_active = Column(Boolean, nullable=False)
     #: The seq this conversation's fallback write sweep has dispatched through.

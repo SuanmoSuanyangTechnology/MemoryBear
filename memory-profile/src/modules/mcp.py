@@ -215,7 +215,7 @@ def create_memory_mcp(runtime: ProfileRuntime) -> tuple[Mount, Lifespan[Starlett
             )
         except PreferenceRecallValidationError:
             return {"success": False, "error": "偏好召回请求参数不合法"}
-        service = PreferenceRecallService(runtime)
+        service = PreferenceRecallService(runtime, domain="coding")
         try:
             config = await service.authorized_config(target.principal, target.config_id)
             result = await service.recall_resolved(target.end_user_id, config, payload)

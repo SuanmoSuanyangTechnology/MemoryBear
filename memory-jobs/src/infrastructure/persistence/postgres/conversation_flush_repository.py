@@ -6,10 +6,9 @@ write_cursor``, which the API's own dispatcher also writes. Every query is the
 one the API's ``dispatch_flush_conversation`` ran, so the cursor claim and the
 context windows behave identically no matter which service is sweeping.
 
-``memory_messages`` is declared as a Core ``Table`` by
-``memory_message_model`` (no ORM class, no DDL); the mapping here reproduces the
-API's ``message_to_dict`` shape exactly, because that dict is the payload the
-API's write task consumes.
+``memory_messages`` is a reference ORM mapping in ``src.models`` (no DDL); the
+mapping here reproduces the API's ``message_to_dict`` shape exactly, because that
+dict is the payload the API's write task consumes.
 """
 
 from __future__ import annotations
@@ -23,10 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from src.application.ports.flush import ConversationFlushState, FlushStore
 from src.domain.shared.clock import to_iso_z
-from src.infrastructure.persistence.postgres.memory_message_model import (
-    MEMORY_MESSAGES,
-)
-from src.models import Conversation, EndUser, Workspace
+from src.models import Conversation, EndUser, MemoryMessage, Workspace
 
 logger = logging.getLogger(__name__)
 
@@ -44,8 +40,8 @@ def _parse_uuid(value: str) -> uuid.UUID | None:
 def message_to_dict(row: Any) -> dict[str, Any]:
     """Serialize one ``memory_messages`` row in the API's shape.
 
-    The input is a ``sqlalchemy.Row`` (the table is a Core ``Table``, not an ORM
-    class); ``_mapping`` addresses the columns by their declared names.
+    The input is a ``sqlalchemy.Row`` from a select over the ORM table; ``_mapping``
+    addresses the columns by their declared names.
     """
 
     data = row._mapping
@@ -103,11 +99,11 @@ class ConversationFlushRepository(FlushStore):
 
         max_seq = (
             sa.select(
-                MEMORY_MESSAGES.c.conversation_id,
-                sa.func.max(MEMORY_MESSAGES.c.message_seq).label("max_seq"),
+                MemoryMessage.conversation_id,
+                sa.func.max(MemoryMessage.message_seq).label("max_seq"),
             )
-            .where(MEMORY_MESSAGES.c.conversation_id.isnot(None))
-            .group_by(MEMORY_MESSAGES.c.conversation_id)
+            .where(MemoryMessage.conversation_id.isnot(None))
+            .group_by(MemoryMessage.conversation_id)
             .subquery()
         )
         statement = (
@@ -129,21 +125,21 @@ class ConversationFlushRepository(FlushStore):
             return []
         statement = (
             sa.select(
-                MEMORY_MESSAGES.c.message_seq,
-                MEMORY_MESSAGES.c.role,
-                MEMORY_MESSAGES.c.should_memorize,
+                MemoryMessage.message_seq,
+                MemoryMessage.role,
+                MemoryMessage.should_memorize,
             )
             .where(
-                MEMORY_MESSAGES.c.conversation_id == conversation_uuid,
-                MEMORY_MESSAGES.c.message_seq > write_cursor,
+                MemoryMessage.conversation_id == conversation_uuid,
+                MemoryMessage.message_seq > write_cursor,
             )
             # Same tie-break as ``seq_group``: the sweep groups adjacent rows by
             # seq, so a dirty history that collides on one seq must come back
             # in one contiguous run.
             .order_by(
-                MEMORY_MESSAGES.c.message_seq.asc(),
-                MEMORY_MESSAGES.c.created_at.asc(),
-                MEMORY_MESSAGES.c.id.asc(),
+                MemoryMessage.message_seq.asc(),
+                MemoryMessage.created_at.asc(),
+                MemoryMessage.id.asc(),
             )
         )
         with self._sessions() as session:
@@ -164,14 +160,14 @@ class ConversationFlushRepository(FlushStore):
         if conversation_uuid is None:
             return []
         statement = (
-            sa.select(MEMORY_MESSAGES)
+            sa.select(MemoryMessage.__table__)
             .where(
-                MEMORY_MESSAGES.c.conversation_id == conversation_uuid,
-                MEMORY_MESSAGES.c.message_seq == message_seq,
+                MemoryMessage.conversation_id == conversation_uuid,
+                MemoryMessage.message_seq == message_seq,
             )
             .order_by(
-                MEMORY_MESSAGES.c.created_at.asc(),
-                MEMORY_MESSAGES.c.id.asc(),
+                MemoryMessage.created_at.asc(),
+                MemoryMessage.id.asc(),
             )
         )
         with self._sessions() as session:
@@ -273,8 +269,8 @@ class ConversationFlushRepository(FlushStore):
             return False
         with self._sessions() as session:
             max_seq = session.execute(
-                sa.select(sa.func.max(MEMORY_MESSAGES.c.message_seq)).where(
-                    MEMORY_MESSAGES.c.conversation_id == conversation_uuid
+                sa.select(sa.func.max(MemoryMessage.message_seq)).where(
+                    MemoryMessage.conversation_id == conversation_uuid
                 )
             ).scalar()
             cursor = session.execute(
@@ -294,29 +290,29 @@ class ConversationFlushRepository(FlushStore):
             return []
         with self._sessions() as session:
             upstream = session.execute(
-                sa.select(MEMORY_MESSAGES.c.message_seq)
+                sa.select(MemoryMessage.message_seq)
                 .where(
-                    MEMORY_MESSAGES.c.conversation_id == conversation_uuid,
-                    MEMORY_MESSAGES.c.role == "user",
-                    MEMORY_MESSAGES.c.message_seq < target_seq,
+                    MemoryMessage.conversation_id == conversation_uuid,
+                    MemoryMessage.role == "user",
+                    MemoryMessage.message_seq < target_seq,
                 )
-                .order_by(MEMORY_MESSAGES.c.message_seq.desc())
+                .order_by(MemoryMessage.message_seq.desc())
                 .limit(window_size)
             ).scalars().all()
             if not upstream:
                 return []
             upper_bound = min(int(value) for value in upstream)
             rows = session.execute(
-                sa.select(MEMORY_MESSAGES)
+                sa.select(MemoryMessage.__table__)
                 .where(
-                    MEMORY_MESSAGES.c.conversation_id == conversation_uuid,
-                    MEMORY_MESSAGES.c.message_seq >= upper_bound,
-                    MEMORY_MESSAGES.c.message_seq < target_seq,
+                    MemoryMessage.conversation_id == conversation_uuid,
+                    MemoryMessage.message_seq >= upper_bound,
+                    MemoryMessage.message_seq < target_seq,
                 )
                 .order_by(
-                    MEMORY_MESSAGES.c.message_seq.asc(),
-                    MEMORY_MESSAGES.c.created_at.asc(),
-                    MEMORY_MESSAGES.c.id.asc(),
+                    MemoryMessage.message_seq.asc(),
+                    MemoryMessage.created_at.asc(),
+                    MemoryMessage.id.asc(),
                 )
             ).all()
         return [message_to_dict(row) for row in rows]
@@ -329,28 +325,28 @@ class ConversationFlushRepository(FlushStore):
             return []
         with self._sessions() as session:
             downstream = session.execute(
-                sa.select(MEMORY_MESSAGES.c.message_seq)
+                sa.select(MemoryMessage.message_seq)
                 .where(
-                    MEMORY_MESSAGES.c.conversation_id == conversation_uuid,
-                    MEMORY_MESSAGES.c.role == "user",
-                    MEMORY_MESSAGES.c.message_seq > target_seq,
+                    MemoryMessage.conversation_id == conversation_uuid,
+                    MemoryMessage.role == "user",
+                    MemoryMessage.message_seq > target_seq,
                 )
-                .order_by(MEMORY_MESSAGES.c.message_seq.asc())
+                .order_by(MemoryMessage.message_seq.asc())
                 .limit(window_size)
             ).scalars().all()
-            statement = sa.select(MEMORY_MESSAGES).where(
-                MEMORY_MESSAGES.c.conversation_id == conversation_uuid,
-                MEMORY_MESSAGES.c.message_seq > target_seq,
+            statement = sa.select(MemoryMessage.__table__).where(
+                MemoryMessage.conversation_id == conversation_uuid,
+                MemoryMessage.message_seq > target_seq,
             )
             if downstream:
                 lower_bound = max(int(value) for value in downstream)
                 statement = statement.where(
-                    MEMORY_MESSAGES.c.message_seq <= lower_bound
+                    MemoryMessage.message_seq <= lower_bound
                 )
             statement = statement.order_by(
-                MEMORY_MESSAGES.c.message_seq.asc(),
-                MEMORY_MESSAGES.c.created_at.asc(),
-                MEMORY_MESSAGES.c.id.asc(),
+                MemoryMessage.message_seq.asc(),
+                MemoryMessage.created_at.asc(),
+                MemoryMessage.id.asc(),
             )
             rows = session.execute(statement).all()
         return [message_to_dict(row) for row in rows]

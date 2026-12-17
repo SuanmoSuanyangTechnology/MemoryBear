@@ -40,6 +40,29 @@ settings = get_settings()
 setup_logging(settings)
 logger = get_logger(__name__)
 
+def _max_declared_time_limit(settings: JobsSettings) -> int:
+    """The longest hard limit any task may run with.
+
+    A per-registration override outlives the process-wide default, so the Redis
+    visibility window has to cover the largest of the two: a task still running
+    when its window expires can be delivered to a second worker, and a lowered
+    ``JOBS_TASK_TIME_LIMIT`` must not shorten the window of a task that declares
+    a longer budget of its own.
+    """
+
+    # Imported here rather than at module level: the registry builds task
+    # registrations, and this module is imported by the adapter that renders
+    # them.
+    from src.interfaces.tasks.registry import get_jobs
+
+    declared = [
+        registration.time_limit
+        for registration in get_jobs()
+        if registration.time_limit is not None
+    ]
+    return max([settings.task_time_limit_seconds, *declared])
+
+
 def _broker_transport_options(settings: JobsSettings) -> dict[str, object]:
     """Transport options the configured broker actually understands.
 
@@ -52,7 +75,7 @@ def _broker_transport_options(settings: JobsSettings) -> dict[str, object]:
     if not settings.resolved_celery_broker_url.startswith(("redis://", "rediss://")):
         return {}
     return {
-        "visibility_timeout": settings.task_time_limit_seconds + 600,
+        "visibility_timeout": _max_declared_time_limit(settings) + 600,
         "priority_steps": list(PRIORITY_STEPS),
     }
 
@@ -101,6 +124,10 @@ celery_app.conf.update(
             queue_arguments={"x-max-priority": settings.task_queue_max_priority},
         ),
         Queue(
+            QueueName.MEMORY_FAST.value,
+            queue_arguments={"x-max-priority": settings.task_queue_max_priority},
+        ),
+        Queue(
             QueueName.MEMORY_ADMISSION.value,
             queue_arguments={"x-max-priority": settings.task_queue_max_priority},
         ),
@@ -133,6 +160,14 @@ celery_app.conf.update(
     task_routes=dict(task_registry.TASK_ROUTES),
     beat_schedule=dict(task_registry.BEAT_SCHEDULE),
 )
+
+# Redis behind this deployment sits in front of a proxy that rejects HELLO,
+# while redis-py 8 defaults to RESP3: Celery's own result-backend client would
+# spend one failed handshake on every new connection. ``RedisManager`` pins
+# RESP2 by hand; kombu's broker connections expose no equivalent knob.
+_backend_connparams = getattr(celery_app.backend, "connparams", None)
+if isinstance(_backend_connparams, dict):
+    _backend_connparams.setdefault("protocol", 2)
 
 # Imported for their side effect: registering tasks with this app. The registry
 # import above already loads them, but keep the explicit call so a future switch
