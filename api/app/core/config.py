@@ -697,10 +697,6 @@ class Settings:
     WORKSPACE_STATISTICS_SCAN_MINUTE: int = TypeAdapter(
         Annotated[int, Field(ge=0, le=59, description="workspace statistics scan cron minute [0, 59]")]
     ).validate_python(int(os.getenv("WORKSPACE_STATISTICS_SCAN_MINUTE", "0")))
-    # One ownership switch is shared by both Beat processes.
-    JOBS_WORKSPACE_STATISTICS_SCAN_ENABLED: bool = TypeAdapter(bool).validate_python(
-        os.getenv("JOBS_WORKSPACE_STATISTICS_SCAN_ENABLED", "true")
-    )
     JOBS_USER_TAG_SCAN_ENABLED: bool = TypeAdapter(bool).validate_python(
         os.getenv("JOBS_USER_TAG_SCAN_ENABLED", "true")
     )

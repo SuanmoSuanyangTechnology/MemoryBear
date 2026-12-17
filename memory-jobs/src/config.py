@@ -187,9 +187,6 @@ class JobsSettings(BaseSettings):
         86400, ge=1, validation_alias="GDS_TOPOLOGY_INFLIGHT_TTL_SEC"
     )
 
-    workspace_statistics_scan_enabled: bool = Field(
-        True, validation_alias="JOBS_WORKSPACE_STATISTICS_SCAN_ENABLED"
-    )
     workspace_statistics_scan_hour: int = Field(
         17, ge=0, le=23, validation_alias="WORKSPACE_STATISTICS_SCAN_HOUR"
     )

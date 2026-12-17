@@ -87,9 +87,10 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
         PeriodicTask(
             key="scan-workspace-statistics-snapshots",
             task=TaskName.WORKSPACE_STATISTICS_SCAN.value,
-            schedule=crontab(hour=settings.workspace_statistics_scan_hour,
-                             minute=settings.workspace_statistics_scan_minute),
-            enabled=settings.workspace_statistics_scan_enabled,
+            schedule=crontab(
+                hour=settings.workspace_statistics_scan_hour,
+                minute=settings.workspace_statistics_scan_minute,
+            ),
             queue=QueueName.MEMORY_SWEEP.value,
             priority=TaskPriority.BACKGROUND,
         ),
