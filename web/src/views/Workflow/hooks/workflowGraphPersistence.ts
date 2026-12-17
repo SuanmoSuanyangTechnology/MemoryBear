@@ -7,7 +7,7 @@ import type { NodeProperties, WorkflowConfig } from '../types';
 import { normalizeAgentConfig } from '../utils/normalizeAgentConfig';
 import type { WorkflowGraphContext } from './types';
 
-export const createWorkflowGraphPersistence = ({ graphRef, config, setConfig, chatVariables, setChatVariables, envVariables, setEnvVariables, featuresRef, message, t, checkConsistency, syncCacheAfterSave }: Pick<WorkflowGraphContext, 'graphRef' | 'config' | 'setConfig' | 'chatVariables' | 'setChatVariables' | 'envVariables' | 'setEnvVariables' | 'featuresRef' | 'message' | 't' | 'checkConsistency' | 'syncCacheAfterSave'>) => {
+export const createWorkflowGraphPersistence = ({ graphRef, config, setConfig, chatVariables, setChatVariables, envVariables, setEnvVariables, featuresRef, message, t }: Pick<WorkflowGraphContext, 'graphRef' | 'config' | 'setConfig' | 'chatVariables' | 'setChatVariables' | 'envVariables' | 'setEnvVariables' | 'featuresRef' | 'message' | 't'>) => {
   const onDrop = (event: DragEvent) => {
     if (!graphRef.current) return;
     event.preventDefault();
@@ -101,10 +101,12 @@ export const createWorkflowGraphPersistence = ({ graphRef, config, setConfig, ch
     }
   };
   /**
-   * Serialize graph state and persist the workflow config to backend.
+   * Save workflow configuration to backend
+   * Serializes graph state (nodes, edges, variables) and sends to API
    * @param flag - Whether to show success message (default: true)
+   * @returns Promise that resolves when save is complete
    */
-  const doSave = (flag = true) => {
+  const handleSave = (flag = true) => {
     if (!graphRef.current || !config) return Promise.resolve()
     return new Promise((resolve, reject) => {
       const nodes = graphRef.current?.getNodes().filter((node: Node) => {
@@ -324,7 +326,6 @@ export const createWorkflowGraphPersistence = ({ graphRef, config, setConfig, ch
           if (flag) {
             message.success({ content: t('common.saveSuccess'), duration: 1 })
           }
-          syncCacheAfterSave(config.app_id, res)
           const { variables, environment_variables, ...rest } = res as WorkflowConfig
           const initChatVariables = variables.map(v => {
             const { default: _, ...cleanV } = v
@@ -342,25 +343,5 @@ export const createWorkflowGraphPersistence = ({ graphRef, config, setConfig, ch
         })
     })
   }
-
-  /**
-   * Save workflow configuration to backend
-   * Serializes graph state (nodes, edges, variables) and sends to API.
-   * Before saving it re-fetches the latest config and blocks the action when
-   * the config was modified by another page or user.
-   * @param flag - Whether to show success message (default: true)
-   * @returns Promise that resolves when save is complete
-   */
-  const handleSave = (flag = true) => {
-    if (!graphRef.current || !config) return Promise.resolve()
-
-    return checkConsistency(config.app_id).then((consistent) => {
-      if (!consistent) {
-        return Promise.reject(new Error('config-modified'))
-      }
-      return doSave(flag)
-    })
-  }
-
   return { onDrop, handleSave };
 };

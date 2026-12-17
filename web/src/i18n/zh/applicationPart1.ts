@@ -586,7 +586,6 @@ export const applicationPart1 = {
       category: '功能类别',
       categoryPlaceholder: '未设置功能类别',
       usageExamples: '使用示例',
-      configModifiedTip: '当前配置已被其他页面或用户修改，请重新加载最新配置后再操作。',
 }
 
 export type ApplicationPart1 = typeof applicationPart1
