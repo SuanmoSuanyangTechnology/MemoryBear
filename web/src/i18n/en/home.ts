@@ -144,6 +144,7 @@ export const home = {
       communityMarket: 'Community Market',
       personalityAnchor: 'Personality Anchor Engine',
       spatiotemporalEngine: 'Spatial-Temporal Memory Anchoring Engine',
+      confidenceEngine: 'Memory Confidence Calibration Engine',
       retrievalEngine: 'Memory Retrieval Engine',
     },
     dashboard: {

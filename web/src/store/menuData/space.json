@@ -317,7 +317,20 @@
             "subs": null
           },
           {
-            "id": 223,
+            "id": 224,
+            "parent": 21,
+            "code": "confidenceEngine",
+            "label": "记忆置信度动态校准引擎",
+            "i18nKey": "menu.confidenceEngine",
+            "path": "/memory-engine/confidence-engine/:id",
+            "enable": true,
+            "display": false,
+            "level": 1,
+            "sort": 0,
+            "subs": null
+          },
+          {
+            "id": 225,
             "parent": 21,
             "code": "retrievalEngine",
             "label": "记忆检索引擎",
