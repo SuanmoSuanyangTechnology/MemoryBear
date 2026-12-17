@@ -144,7 +144,7 @@ const EndUserProfile = forwardRef<EndUserProfileRef, EndUserProfileProps>(({ cla
             ]}
             renderItem={(item) => (
               <List.Item key={item.key} className={item.key === 'special_scene' ? 'rb:border-0! rb:mt-3!' : undefined}>
-                <div className="rb:w-24 rb:shrink-0 rb:mr-3 rb:text-[#7B8085]">{item.label}</div>
+                <div className="rb:w-24 rb:shrink-0 rb:mr-3 rb:text-[#7B8085] rb:break-all">{item.label}</div>
                 <div className="rb:flex-1 rb:min-w-0 rb:wrap-break-word">{item.value}</div>
               </List.Item>
             )}

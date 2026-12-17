@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import mimetypes
-import os
 import uuid
 from typing import Annotated, Any
 from urllib.parse import quote
 
+from error_core.knowledge_upload import UploadFailure
 from fastapi import APIRouter, Depends, Query, Request, UploadFile
 from fastapi import File as UploadBody
 from fastapi.responses import StreamingResponse
@@ -19,6 +19,7 @@ from ...errors import KnowledgeError
 from ...infrastructure.streaming import ClosingStreamingResponse
 from ...models.owned import FILE_ROLE_SOURCE, File, Knowledge
 from ...services import file as file_service
+from ...services.document_upload_policy import validate_document_upload_extension
 from ...services.knowledge_file_storage import KnowledgeFileStorage
 from ...services.qa_export import cleanup_export_file, iter_export_file, write_document_export
 from ..dependencies import (
@@ -27,6 +28,7 @@ from ..dependencies import (
     get_principal,
     get_runtime,
     get_source,
+    is_manager_request,
 )
 from ..knowledge_capacity import check_workspace_capacity
 from ..schemas.chunk import KnowledgeRetrievalSource
@@ -128,6 +130,7 @@ async def get_files(
             desc=desc,
             keywords=keywords,
             file_ext=file_ext,
+            include_has_children=file_ext == "folder" and is_manager_request(request),
         )
     return _success(
         request,
@@ -170,7 +173,11 @@ async def create_folder(
     )
 
 
-@router.post("/file", response_model=SuccessEnvelope[dict[str, Any]])
+@router.post(
+    "/file",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    responses={415: {"description": "不支持的普通文件后缀", "model": UploadFailure}},
+)
 async def upload_file(
     request: Request,
     principal: Annotated[Principal, Depends(get_principal)],
@@ -186,7 +193,7 @@ async def upload_file(
     if len(contents) > runtime.settings.max_file_size:
         raise KnowledgeError.from_code("KB_UPLOAD_FILE_SIZE_LIMIT")
     file_name = file.filename or ""
-    file_ext = os.path.splitext(file_name)[1].lower()
+    file_ext = validate_document_upload_extension(file_name)
     outcome = await _persist_upload(
         runtime,
         principal,

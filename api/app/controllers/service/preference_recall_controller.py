@@ -13,6 +13,7 @@ from app.core.error_codes import BizCode
 from app.core.memory.storage_services.preference_engine.full_recall_service import (
     execute_full_preference_recall,
 )
+from app.core.memory.storage_services.preference_engine.gating import API_MCP_PREFERENCE_DOMAIN
 from app.core.memory.storage_services.preference_engine.recall_service import (
     PreferenceRecallForbiddenError,
     PreferenceRecallValidationError,
@@ -81,6 +82,7 @@ async def recall_coding_preferences_http(request: Request) -> JSONResponse:
 
     try:
         preferences = await execute_preference_recall(
+            domain=API_MCP_PREFERENCE_DOMAIN,
             config_id=config_id,
             workspace_id=workspace_id,
             end_user_id=end_user_id,
@@ -121,6 +123,7 @@ async def recall_all_coding_preferences_http(request: Request) -> JSONResponse:
     workspace_id, end_user_id, config_id = caller
     try:
         result = await execute_full_preference_recall(
+            domain=API_MCP_PREFERENCE_DOMAIN,
             config_id=config_id, workspace_id=workspace_id, end_user_id=end_user_id
         )
     except PreferenceRecallForbiddenError:

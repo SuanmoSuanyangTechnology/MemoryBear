@@ -6,7 +6,8 @@
  */
 export const MAX_ITEMS = 50
 export const MAX_SHARES = 120
-export const MAX_QUANTITY = 99
+export const MAX_QUANTITY = 120
+export const MAX_DURATION = 120
 export const CART_LIMITS = { items: MAX_ITEMS, packs: MAX_SHARES }
 
 export const billingUnits = [

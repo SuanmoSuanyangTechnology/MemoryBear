@@ -8,7 +8,7 @@ import { getResourcePacks } from '@/api/package'
 import { getQuotaUsage } from '@/api/user'
 import PackageIcon from './PackageIcon'
 import type { CartItem, ResourcePack, ResourceUsageItem } from './types'
-import { getUnit, billingUnits, MAX_QUANTITY, CART_LIMITS } from './constant'
+import { getUnit, billingUnits, MAX_QUANTITY, MAX_DURATION, CART_LIMITS } from './constant'
 import {
   cartPrice,
   clampCount,
@@ -36,6 +36,7 @@ export default function ResourcePackage() {
   const [selectedId, setSelectedId] = useState('')
   const [tierId, setTierId] = useState('')
   const [quantity, setQuantity] = useState(1)
+  const [duration, setDuration] = useState(1)
   const [cart, setCart] = useState<CartItem[]>([])
   const [failed, setFailed] = useState(false)
   const [cartOpen, setCartOpen] = useState(false)
@@ -102,7 +103,7 @@ export default function ResourcePackage() {
   const tier = pack?.tiers.find((item) => item.tier_id === tierId) ?? pack?.tiers[0]
   const add = () => {
     if (!pack || !tier) return
-    const next = [...cart.filter((item) => item.pack.id !== pack.id), { pack, tier, quantity }]
+    const next = [...cart.filter((item) => item.pack.id !== pack.id), { pack, tier, quantity, duration }]
     if (!withinLimits(next)) {
       message.warning(t('package.cartLimit', CART_LIMITS))
       return
@@ -122,6 +123,7 @@ export default function ResourcePackage() {
     setSelectedId(item.id)
     setTierId(saved?.tier.tier_id ?? firstTier.tier_id)
     setQuantity(saved?.quantity ?? 1)
+    setDuration(saved?.duration ?? 1)
   }
   const update = (row: CartItem, quantity: number) => {
     setCart((rows) => rows.map((item) => (item === row ? { ...item, quantity } : item)))
@@ -242,6 +244,7 @@ export default function ResourcePackage() {
                     onClick={() => {
                       if (item.tier_id !== tier?.tier_id) {
                         setTierId(item.tier_id)
+                        setDuration(1)
                       }
                     }}
                     className={clsx(
@@ -285,12 +288,25 @@ export default function ResourcePackage() {
                       onChange={(value) => setQuantity(clampCount(value, MAX_QUANTITY))}
                     />
                   </label>
+                  <label className="rb:text-sm">
+                    {t('package.duration')}{' '}
+                    <InputNumber
+                      aria-label={t('package.duration')}
+                      min={1}
+                      max={MAX_DURATION}
+                      value={duration}
+                      precision={0}
+                      className="rb:w-35"
+                      suffix={t('package.' + tier.billing_cycle, { defaultValue: t('package.cycles') })}
+                      onChange={(value) => setDuration(clampCount(value, MAX_DURATION))}
+                    />
+                  </label>
                 </Flex>
                 <Flex align="center" gap={12}>
                   <div className="rb:text-right rb:text-sm">
                     {t('package.added')} {grantLabel(tier, quantity, t)}
                     <strong className="rb:block rb:text-xl">
-                      {money(lineAmount(tier.unit_price, quantity))}
+                      {money(lineAmount(tier.unit_price, quantity, duration))}
                     </strong>
                   </div>
                   <Button
@@ -330,6 +346,8 @@ export default function ResourcePackage() {
             title={t('package.clearCartConfirm')}
             onConfirm={() => {
               setCart([])
+              setQuantity(1)
+              setDuration(1)
               setCartOpen(false)
             }}
           >
@@ -354,7 +372,7 @@ export default function ResourcePackage() {
             >
               <span className="rb:flex-1 rb:text-sm">
                 {en ? item.pack.name_en : item.pack.name_zh} · {grantLabel(item.tier, item.quantity, t)} ·{' '}
-                {item.quantity} {t('package.packShares')} × 1{' '}
+                {item.quantity} {t('package.packShares')} × {item.duration}{' '}
                 {t('package.' + durationUnit(item.tier.billing_cycle))}
               </span>
               <InputNumber
@@ -365,7 +383,7 @@ export default function ResourcePackage() {
                 precision={0}
                 onChange={(v) => update(item, clampCount(v, MAX_QUANTITY))}
               />
-              <strong>{money(lineAmount(item.tier.unit_price, item.quantity))}</strong>
+              <strong>{money(lineAmount(item.tier.unit_price, item.quantity, item.duration))}</strong>
               <Button danger onClick={() => setCart((rows) => rows.filter((row) => row.pack.id !== item.pack.id))}>
                 {t('common.delete')}
               </Button>

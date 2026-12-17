@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import logging
+from uuid import uuid4
 
 from sqlalchemy import delete, select, update
 
@@ -36,6 +36,8 @@ from ...rag.wiki.identity import (
 from ...rag.wiki.ontology import ONTOLOGY_VERSION
 from ...rag.wiki.resolution import planned_ontology
 from ..parser_configuration import document_configuration, knowledge_configuration
+from .catalog import PageCatalog, directory_revision, page_identity
+from .claims import db_now, ensure_live
 from .common import (
     append_log,
     as_uuid,
@@ -47,8 +49,6 @@ from .common import (
     settle_progress,
 )
 from .state import affected_page_ids, dirty_pages
-
-logger = logging.getLogger(__name__)
 
 
 def _can_reuse_plan(state):
@@ -70,9 +70,11 @@ def load_map(session, delivery, *, failure_limit=None):
         delivery["requested_version"],
         allow_inactive=delivery["operation"] == "retract",
     )
-    if (state.task_id != delivery["task_id"] or
-            (delivery.get("batch_id") and str(state.batch_id) != delivery["batch_id"])):
+    batch_id = str(state.batch_id) if state.batch_id else None
+    if state.task_id != delivery["task_id"] or batch_id != delivery.get("batch_id"):
         raise WikiSuperseded("WIKI_TASK_SUPERSEDED", retryable=False)
+    if delivery.get("batch_id"):
+        ensure_live(state, db_now(session))
     if state.operation != delivery["operation"]:
         raise WikiSuperseded("WIKI_OPERATION_SUPERSEDED", retryable=False)
     if state.status in {"ready", "skipped", "failed"}:
@@ -145,13 +147,14 @@ def load_plan(session, state):
     return {"topics": topics, "summary_id": summary_id, "total": len(tasks)}
 
 
-def _folder(session, scope, path):
+def _folder(session, scope, path, folders=None):
     parent_id = None
     for name in path[:2]:
         normalized = normalize_name(name)
         if normalized in TYPE_GROUP_NAMES:
             continue
-        folder = session.scalar(
+        key = (parent_id, normalized)
+        folder = folders.get(key) if folders is not None else session.scalar(
             select(WikiFolder).where(
                 WikiFolder.kb_id == scope["kb_id"],
                 WikiFolder.parent_id == parent_id,
@@ -161,12 +164,34 @@ def _folder(session, scope, path):
         if folder is None:
             folder = WikiFolder(**scope, parent_id=parent_id, name=name, normalized_name=normalized)
             session.add(folder)
-            session.flush()
+            if folders is not None:
+                # 新目录需要立即获得 ID，其余待写页面留到文档结束时批量刷入。
+                session.flush([folder])
+                folders[key] = folder
+            else:
+                session.flush()
         parent_id = folder.id
     return parent_id
 
 
-def _assign_missing_folder(session, scope, page, candidate):
+def _page_for_candidate(session, scope, candidate, document_id, catalog: PageCatalog):
+    page = catalog.match(candidate, document_id)
+    if page is None:
+        key = fingerprint([
+            TOPIC_IDENTITY_VERSION, *topic_identity(candidate["kind"], candidate["name"]),
+        ])
+        page = catalog.by_key.get(key)
+        if page is None:
+            page = WikiPage(
+                **scope, id=uuid4(), canonical_key=key, title=candidate["name"],
+                normalized_name=normalize_name(candidate["name"]),
+                topic_scope=candidate["scope"], page_type=candidate["kind"],
+                semantic_type=candidate.get("semantic_type"),
+                ontology_version=ONTOLOGY_VERSION if candidate.get("semantic_type") else None,
+                aliases=candidate["aliases"],
+            )
+            catalog.add(page)
+            session.add(page)
     if page.folder_id is None:
         if "category_path" not in candidate:
             raise WikiDeferred("WIKI_TAXONOMY_CHANGED", diagnostics={
@@ -174,76 +199,8 @@ def _assign_missing_folder(session, scope, page, candidate):
                 "page_id": str(page.id),
                 "error_message": "页面目录在规划后被移除，当前候选缺少分类结果，需要重新规划",
             })
-        page.folder_id = _folder(session, scope, candidate["category_path"])
+        page.folder_id = _folder(session, scope, candidate["category_path"], catalog.folders)
     return page
-
-
-def _page_for_candidate(session, scope, candidate, document_id):
-    name = normalize_name(candidate["name"])
-    topic_scope = normalize_name(candidate["scope"])
-    names = {name, *(normalize_name(v) for v in candidate["aliases"])}
-    if candidate.get("existing_page_id"):
-        lookup = select(WikiPage).where(
-            WikiPage.id == as_uuid(candidate["existing_page_id"]),
-            WikiPage.kb_id == scope["kb_id"], WikiPage.page_type != "summary",
-        )
-        if not candidate.get("correct_type"):
-            lookup = lookup.where(WikiPage.page_type == candidate["kind"])
-        page = session.scalar(lookup)
-        if page is None:
-            raise WikiDeferred("WIKI_IDENTITY_CHANGED")
-        return _assign_missing_folder(session, scope, page, candidate)
-    existing = []
-    if not candidate.get("disambiguated"):
-        lookup = select(WikiPage).where(
-            WikiPage.kb_id == scope["kb_id"], WikiPage.page_type == candidate["kind"],
-        )
-        if semantic_type := candidate.get("semantic_type"):
-            lookup = lookup.where(
-                WikiPage.semantic_type.is_(None) | (WikiPage.semantic_type == semantic_type)
-            )
-        existing = list(session.scalars(lookup))
-    matches = [
-        page
-        for page in existing
-        if normalize_name(page.topic_scope) == topic_scope
-        and names.intersection({page.normalized_name, *(normalize_name(v) for v in page.aliases)})
-    ]
-    identities = [{"page_id": str(page.id), "kind": page.page_type, "name": page.title,
-                   "canonical_key": page.canonical_key} for page in existing]
-    target = same_name_target(
-        candidate, identities, kb_id=str(scope["kb_id"]), document_id=str(document_id),
-    )
-    if target is not None:
-        page = next(page for page in existing if str(page.id) == target["page_id"])
-        logger.info("Wiki 主题复用 knowledge_id=%s document_id=%s page_id=%s identity=%s",
-                    scope["kb_id"], document_id, page.id,
-                    topic_identity(candidate["kind"], candidate["name"]))
-        return _assign_missing_folder(session, scope, page, candidate)
-    if len(matches) == 1:
-        return _assign_missing_folder(session, scope, matches[0], candidate)
-    key = fingerprint([
-        TOPIC_IDENTITY_VERSION, *topic_identity(candidate["kind"], candidate["name"]),
-    ])
-    page = session.scalar(
-        select(WikiPage).where(WikiPage.kb_id == scope["kb_id"], WikiPage.canonical_key == key)
-    )
-    if page is None:
-        page = WikiPage(
-            **scope,
-            canonical_key=key,
-            title=candidate["name"],
-            normalized_name=name,
-            topic_scope=candidate["scope"],
-            page_type=candidate["kind"],
-            semantic_type=candidate.get("semantic_type"),
-            ontology_version=ONTOLOGY_VERSION if candidate.get("semantic_type") else None,
-            aliases=candidate["aliases"],
-            folder_id=_folder(session, scope, candidate["category_path"]),
-        )
-        session.add(page)
-        session.flush()
-    return _assign_missing_folder(session, scope, page, candidate)
 
 
 def fix_plan(
@@ -251,9 +208,20 @@ def fix_plan(
     planning_revision=None,
 ):
     knowledge, scope = lock_knowledge(session, delivery["kb_id"])
-    parser_config = to_runtime(knowledge_configuration(knowledge))
     document, state = lock_document(session, delivery["kb_id"], delivery["document_id"])
+    return fix_locked_plan(
+        session, knowledge, scope, document, state, delivery, candidates, input_hash,
+        has_text=has_text, document_title=document_title, planning_revision=planning_revision,
+    )
+
+
+def fix_locked_plan(
+    session, knowledge, scope, document, state, delivery, candidates, input_hash, *,
+    has_text, document_title, planning_revision=None, catalog: PageCatalog | None = None,
+):
+    """调用方已按库、文档、状态的顺序锁定本次涉及的全部文档。"""
     require_round(document, state, delivery["requested_version"])
+    parser_config = to_runtime(knowledge_configuration(knowledge))
     if state.plan_ready and state.input_hash != input_hash:
         raise WikiError("WIKI_SOURCE_CHANGED", retryable=False)
     if _can_reuse_plan(state):
@@ -297,7 +265,8 @@ def fix_plan(
     if state.mapped_version == state.requested_version:
         raise WikiSuperseded("WIKI_MAP_ALREADY_COMMITTED", retryable=False)
     if planning_revision is not None:
-        current_revision = planning_context(session, knowledge.id)["revision"]
+        catalog = PageCatalog(session, knowledge.id)
+        current_revision = catalog.revision()
         if current_revision != planning_revision:
             raise WikiDeferred("WIKI_TAXONOMY_CHANGED", diagnostics={
                 "stage": "taxonomy_register", "knowledge_id": str(knowledge.id),
@@ -330,7 +299,9 @@ def fix_plan(
             summary.normalized_name = fingerprint(document.file_name)
         new_ids.add(summary.id)
         for candidate in candidates:
-            page = _page_for_candidate(session, scope, candidate, document.id)
+            if catalog is None:
+                catalog = PageCatalog(session, knowledge.id)
+            page = _page_for_candidate(session, scope, candidate, document.id, catalog)
             if candidate.get("topic_ref"):
                 topic_pages[candidate["topic_ref"]] = str(page.id)
             if selected := planned_ontology(candidate):
@@ -351,6 +322,8 @@ def fix_plan(
                     "scope": page.topic_scope,
                 }
             )
+        # 同篇的候选可直接复用刚分配的 UUID，在创建外键任务之前统一落库。
+        session.flush()
     old_ids = affected_page_ids(session, document.id)
     targets = old_ids | new_ids
     session.execute(
@@ -397,22 +370,16 @@ def load_batch_context(session, kb_id):
 
 
 def planning_context(session, kb_id):
-    pages = [{"page_id": str(row.id), "name": row.title, "kind": row.page_type,
-              "canonical_key": row.canonical_key,
-              "scope": row.topic_scope, "aliases": row.aliases,
-              "description": row.summary, "status": row.status,
-              "semantic_type": row.semantic_type, "type_evidence": row.type_evidence or [],
-              "folder_id": str(row.folder_id) if row.folder_id else None}
-             for row in session.execute(select(
-                 WikiPage.id, WikiPage.title, WikiPage.page_type, WikiPage.topic_scope,
-                 WikiPage.aliases, WikiPage.folder_id, WikiPage.summary, WikiPage.status,
-                 WikiPage.canonical_key, WikiPage.semantic_type, WikiPageVersion.type_evidence,
-             ).outerjoin(WikiPageVersion, (
-                 (WikiPageVersion.kb_id == WikiPage.kb_id)
-                 & (WikiPageVersion.wiki_page_id == WikiPage.id)
-                 & (WikiPageVersion.page_version == WikiPage.version)
-             )).where(WikiPage.kb_id == kb_id, WikiPage.page_type != "summary")
-             .order_by(WikiPage.id))]
+    rows = session.execute(select(
+        WikiPage.id, WikiPage.title, WikiPage.page_type, WikiPage.topic_scope,
+        WikiPage.aliases, WikiPage.folder_id, WikiPage.summary, WikiPage.status,
+        WikiPage.canonical_key, WikiPage.semantic_type, WikiPageVersion.type_evidence,
+    ).outerjoin(WikiPageVersion, (
+        (WikiPageVersion.kb_id == WikiPage.kb_id)
+        & (WikiPageVersion.wiki_page_id == WikiPage.id)
+        & (WikiPageVersion.page_version == WikiPage.version)
+    )).where(WikiPage.kb_id == kb_id, WikiPage.page_type != "summary")
+    .order_by(WikiPage.id)).all()
     folders = {folder.id: folder for folder in session.scalars(
         select(WikiFolder).where(WikiFolder.kb_id == kb_id).order_by(WikiFolder.id)
     )}
@@ -422,18 +389,13 @@ def planning_context(session, kb_id):
         path = [parent.name, folder.name] if parent else [folder.name]
         paths.append(path)
         by_id[str(folder.id)] = path
-    for page in pages:
-        page["folder_path"] = by_id.get(page["folder_id"], [])
-    # 正文发布和状态推进不应使分类失效；只校验身份、目录归属及目录结构。
-    revision = fingerprint({
-        "pages": [{key: page[key] for key in (
-            "page_id", "name", "kind", "scope", "aliases", "folder_id", "canonical_key",
-            "semantic_type",
-        )} for page in pages],
-        "folders": [
-            [str(folder.id), str(folder.parent_id), folder.name] for folder in folders.values()
-        ],
-    })
+    pages = [page_identity(row) for row in rows]
+    revision = directory_revision(pages, folders.values())
+    for page, row in zip(pages, rows, strict=True):
+        page.update(
+            description=row.summary, status=row.status, type_evidence=row.type_evidence or [],
+            folder_path=by_id.get(page["folder_id"], []),
+        )
     return {"pages": pages, "folders": sorted(paths), "revision": revision}
 
 

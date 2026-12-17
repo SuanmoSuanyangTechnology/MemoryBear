@@ -241,7 +241,7 @@ class MemoryReadHandler:
             )
 
         options = ReadOptions(
-            limit=body.limit,
+            limit=body.limit if "limit" in body.model_fields_set else None,
             includes=tuple(body.includes) if body.includes else None,
             skip_summary=body.skip_summary,
             enable_rerank=body.enable_rerank,
@@ -356,7 +356,7 @@ class MemoryReadHandler:
             )
 
         options = ReadOptions(
-            limit=body.limit,
+            limit=body.limit if "limit" in body.model_fields_set else None,
             includes=tuple(body.includes) if body.includes else None,
             skip_summary=body.skip_summary,
             enable_rerank=body.enable_rerank,

@@ -10,6 +10,7 @@ const monthly = {
   pack: { id: 'space', kind: 'quota' },
   tier: { tier_id: 'm', unit_price: '680', billing_cycle: 'monthly', quota_grants: { workspace_quota: '12' } },
   quantity: 2,
+  duration: 1,
 }
 const annual = { ...monthly, tier: { ...monthly.tier, tier_id: 'y', unit_price: '4800', billing_cycle: 'yearly' } }
 const credit = {
@@ -31,7 +32,7 @@ test('cart totals and quota grants use the selected tier and quantity', () => {
 
 test('the original resource pack route receives one selected tier with its quantity', () => {
   const [pack, grant] = selectedPacks([annual, credit])
-  assert.deepEqual(pack.tiers, [{ ...annual.tier, amount: 2 }])
+  assert.deepEqual(pack.tiers, [{ ...annual.tier, amount: 2, duration_multiplier: 1 }])
   assert.equal(grant.tiers[0].tier_id, 'c')
   assert.equal(grant.tiers[0].amount, 2)
   assert.equal(grant.tiers[0].quota_grants[grant.billing_units[0]], '¥250.00')
@@ -39,8 +40,18 @@ test('the original resource pack route receives one selected tier with its quant
   assert.equal([pack, grant].reduce((sum, row) => sum + Number(row.tiers[0].unit_price) * row.tiers[0].amount, 0), cartPrice([annual, credit]))
 })
 
+test('duration reaches the payment page without multiplying the credit grant', () => {
+  const items = [{ ...credit, quantity: 2, duration: 3 }]
+  const [selected] = selectedPacks(items)
+  assert.equal(selected.tiers[0].duration_multiplier, 3)
+  assert.equal(selected.tiers[0].amount, 2)
+  assert.equal(cartPrice(items), 1200)
+  assert.equal(grantLabel(credit.tier, 2, translate), '¥500.00')
+  for (const duration of [0, 1.5, 121]) assert.equal(withinLimits([{ ...credit, duration }]), false)
+})
+
 test('invalid quantities and unsupported cart combinations are blocked', () => {
-  for (const quantity of [0, 1.5, 100]) assert.equal(withinLimits([{ ...monthly, quantity }]), false)
+  for (const quantity of [0, 1.5, 121]) assert.equal(withinLimits([{ ...monthly, quantity }]), false)
   assert.equal(withinLimits([]), false)
   assert.equal(withinLimits([monthly, annual]), false)
   assert.equal(withinLimits([{ ...monthly, quantity: 99 }, { ...credit, quantity: 21 }]), true)
@@ -52,8 +63,9 @@ test('invalid quantities and unsupported cart combinations are blocked', () => {
 })
 
 test('quantities stay within the payment page limits', () => {
-  assert.equal(clampCount(null, 99), 1)
-  assert.equal(clampCount(999, 99), 99)
+  assert.equal(clampCount(null, 120), 1)
+  assert.equal(clampCount(999, 120), 120)
+  assert.equal(withinLimits([{ ...credit, quantity: 120, duration: 120 }]), true)
   assert.equal(durationUnit(undefined), 'cycles')
 })
 

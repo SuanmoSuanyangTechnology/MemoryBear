@@ -1,12 +1,18 @@
 import { forwardRef, useImperativeHandle, useState } from 'react';
-import { message, Tabs, type TabsProps, Flex } from 'antd';
+import { Tabs, type TabsProps, Flex, App } from 'antd';
 import { useTranslation } from 'react-i18next';
 import RbModal from '@/components/RbModal';
 import RbMarkdown from '@/components/Markdown';
 import './index.css'
 
 export interface InsertModalRef {
-  handleOpen: (documentId: string, initialContent?: string, chunkId?: string, parentChunkId?: string) => void;
+  handleOpen: (
+    documentId: string,
+    initialContent?: string,
+    chunkId?: string,
+    parentChunkId?: string,
+    chunkType?: string,
+  ) => void;
   handleClose: () => void;
 }
 
@@ -20,6 +26,7 @@ interface InsertModalProps {
 
 const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, onSuccess, isParentChildMode, parserMode = 0 }, ref) => {
   const { t } = useTranslation();
+  const { message } = App.useApp()
   const [visible, setVisible] = useState(false);
   const [loading, setLoading] = useState(false);
   const [documentId, setDocumentId] = useState<string>('');
@@ -28,17 +35,35 @@ const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, on
   const [isEditMode, setIsEditMode] = useState(false);
   const [activeTab, setActiveTab] = useState<string>('normalMode');
   const [mode, setMode] = useState(0); // 0: 普通模式, 1: QA模式
+  const [editingChunkType, setEditingChunkType] = useState<string | undefined>(undefined);
   const [question, setQuestion] = useState<string>('');
   const [answer, setAnswer] = useState<string>('');
   const [parentChunkId, setParentChunkId] = useState<string | undefined>(undefined);
 
-  const handleOpen = (docId: string, initialContent?: string, chunkIdParam?: string, parentChunkId?: string) => {
+  const handleOpen = (
+    docId: string,
+    initialContent?: string,
+    chunkIdParam?: string,
+    parentChunkId?: string,
+    chunkType?: string,
+  ) => {
+    const editing = !!chunkIdParam || !!initialContent;
+    // In edit mode the chunk type locks the editor to a single tab.
+    const lockedTab = editing ? (chunkType === 'qa' ? 'qaMode' : 'normalMode') : undefined;
     setDocumentId(docId);
-    handleContent(initialContent || '')
+    setContent('');
+    setQuestion('');
+    setAnswer('');
     setChunkId(chunkIdParam);
-    setIsEditMode(!!initialContent);
-    setVisible(true);
+    setIsEditMode(editing);
+    setEditingChunkType(chunkType);
     setParentChunkId(parentChunkId);
+    handleContent(initialContent || '', lockedTab);
+    if (lockedTab) {
+      setActiveTab(lockedTab);
+      setMode(lockedTab === 'qaMode' ? 1 : 0);
+    }
+    setVisible(true);
   };
 
   const handleClose = () => {
@@ -47,6 +72,7 @@ const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, on
     setDocumentId('');
     setChunkId(undefined);
     setIsEditMode(false);
+    setEditingChunkType(undefined);
     setActiveTab('normalMode');
     setMode(0);
     setQuestion('');
@@ -54,39 +80,43 @@ const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, on
     setParentChunkId(undefined);
   };
 
-  // 解析 QA 格式内容
-  const parseQAContent = (content: string) => {
-    if (!content || parserMode !== 1) return null;
-    console.log('content', content)
+  // Parse a QA-formatted chunk into question and answer.
+  const parseQAContent = (value: string) => {
+    if (!value) return null;
     const qaRegex = /(?:question:|Q:)\s*(.*?)\s*(?:answer:|A:)\s*(.*?)$/s;
-    const match = content.match(qaRegex);
-    
+    const match = value.match(qaRegex);
+
     if (match) {
       const question = match[1]?.trim() || '';
       const answer = match[2]?.trim() || '';
       return { question, answer };
     }
-    
+
     return null;
   };
 
-  const handleContent = (value: string) => {
+  const handleContent = (value: string, lockedTab?: 'normalMode' | 'qaMode') => {
     if (value === '') return;
-    const qaContent = parseQAContent(value);
+    // QA parsing applies to QA chunks in edit mode and to QA-parser documents in create mode.
+    const shouldParseQA = lockedTab === 'qaMode' || (!lockedTab && parserMode === 1);
+    const qaContent = shouldParseQA ? parseQAContent(value) : null;
     if (qaContent) {
-      setMode(1); // 1 表示 QA 模式
+      setMode(1); // 1: QA mode
       setQuestion(qaContent.question);
       setAnswer(qaContent.answer);
-      setContent(qaContent.answer); // 保持原始内容用于提交
-      setActiveTab('qaMode')
+      setContent(qaContent.answer); // Keep the original content for submission
     } else {
-      setMode(0);
-      setAnswer(value)
+      setAnswer(value);
       setContent(value);
-      setActiveTab('normalMode')
+    }
+    if (!lockedTab) {
+      setMode(qaContent ? 1 : 0);
+      setActiveTab(qaContent ? 'qaMode' : 'normalMode');
     }
   };
   const handleTabsChange = (key: string) => {
+    // The tab is fixed by the chunk type while editing.
+    if (isEditMode) return;
     if(key === 'qaMode'){
       setMode(1);
     }else{
@@ -129,19 +159,10 @@ const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, on
           message.success(successMsg);
           handleClose();
           onSuccess?.();
-        } else {
-          const errorMsg = isEditMode
-            ? (t('knowledgeBase.updateFailed'))
-            : (t('knowledgeBase.insertFailed'));
-          message.error(errorMsg);
         }
       }
     } catch (error) {
       console.error('Operation failed:', error);
-      const errorMsg = isEditMode
-        ? (t('knowledgeBase.updateFailed'))
-        : (t('knowledgeBase.insertFailed'));
-      message.error(errorMsg);
     } finally {
       setLoading(false);
     }
@@ -172,7 +193,7 @@ const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, on
     {
       key: 'qaMode',
       label: t('knowledgeBase.qaMode'),
-      disabled: isParentChildMode,
+      disabled: isParentChildMode && !isEditMode,
       children: (
         // QA 模式的编辑界面
         <Flex vertical gap={16}>
@@ -204,6 +225,11 @@ const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, on
 
   ];
 
+  // In edit mode only the mode matching the chunk type is available.
+  const visibleTabItems = isEditMode
+    ? tabItems.filter(item => item.key === (editingChunkType === 'qa' ? 'qaMode' : 'normalMode'))
+    : tabItems;
+
   return (
     <RbModal
       title={isEditMode 
@@ -221,7 +247,7 @@ const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, on
       <Tabs
         activeKey={activeTab}
         onChange={handleTabsChange}
-        items={tabItems}
+        items={visibleTabItems}
       />
     </RbModal>
   );

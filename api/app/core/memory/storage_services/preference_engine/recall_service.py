@@ -1,4 +1,4 @@
-"""Application service for on-demand Coding Agent preference recall."""
+"""Application service for on-demand preference recall."""
 
 from __future__ import annotations
 
@@ -30,7 +30,6 @@ from .models import (
     PreferenceRecallTarget,
     RecalledPreference,
 )
-from .gating import DEFAULT_PREFERENCE_DOMAIN
 from .ontology_registry import load_preference_ontology
 from .prompt_runner import PreferencePromptRunner
 
@@ -250,6 +249,7 @@ class PreferenceRecallService:
 
         candidates = await self.storage.query_buckets(
             end_user_id=end_user_id,
+            domain=self.prompt_runner.ontology.domain,
             targets=targets,
         )
         selected, truncated = self._select_preferences(candidates)
@@ -361,6 +361,7 @@ async def execute_preference_recall(
     workspace_id: uuid.UUID | str,
     end_user_id: str,
     request_payload: Any,
+    domain: str,
 ) -> list[RecalledPreference]:
     """Validate and run recall with the application-managed model transport."""
     started = time.perf_counter()
@@ -391,7 +392,7 @@ async def execute_preference_recall(
             )
         # The reader is request-scoped; the API lifespan still owns its ES client.
         storage = PreferenceRecallStorage(get_storage_service()._backend_factory)
-        preference_ontology = load_preference_ontology(DEFAULT_PREFERENCE_DOMAIN)
+        preference_ontology = load_preference_ontology(domain)
         service = PreferenceRecallService(
             configured_workspace_id=memory_config.workspace_id,
             prompt_runner=PreferencePromptRunner(llm_client, preference_ontology),

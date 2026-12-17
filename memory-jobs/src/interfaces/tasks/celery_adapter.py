@@ -60,6 +60,8 @@ def _job_runner(registration: JobRegistration) -> Callable[..., dict[str, Any]]:
     def run(self: JobTask, *args: Any, **kwargs: Any) -> dict[str, Any]:
         payload = registration.bind_payload(*args, **kwargs)
         handler = registration.build()
+        if registration.run_attempt is not None:
+            return registration.run_attempt(self, handler, payload)
         response = serialize(handler.handle(payload, attempt_token=str(self.request.id or "")))
         # The admission dispatch report names the *work* task it published;
         # keep that id instead of overwriting it with this attempt's own.
@@ -88,6 +90,17 @@ def _register(registration: JobRegistration) -> Any:
         options["time_limit"] = registration.time_limit
     if registration.soft_time_limit is not None:
         options["soft_time_limit"] = registration.soft_time_limit
+    if registration.retry_policy is not None:
+        policy = registration.retry_policy
+        options.update(
+            autoretry_for=policy.autoretry_for,
+            dont_autoretry_for=policy.dont_autoretry_for,
+            max_retries=policy.max_retries,
+            retry_kwargs={"max_retries": policy.max_retries},
+            retry_backoff=policy.backoff,
+            retry_jitter=policy.jitter,
+            retry_backoff_max=policy.backoff_max,
+        )
     return shared_task(name=registration.name, **options)(_job_runner(registration))
 
 

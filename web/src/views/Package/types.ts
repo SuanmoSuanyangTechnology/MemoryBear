@@ -75,6 +75,7 @@ export interface ResourcePackTier {
   billing_cycle: string;
   amount?: number;
   credit_amount?: string | number | null;
+  duration_multiplier?: number;
 }
 export interface ResourcePack {
   kind?: 'quota' | 'credit';
@@ -112,6 +113,7 @@ export interface CartItem {
   pack: ResourcePack
   tier: ResourcePackTier
   quantity: number
+  duration: number
 }
 
 export interface PackInstance {

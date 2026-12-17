@@ -44,6 +44,7 @@ class RedisManager:
                     socket_timeout=self._settings.redis_socket_timeout_seconds,
                     socket_connect_timeout=self._settings.redis_connect_timeout_seconds,
                     health_check_interval=30,
+                    protocol=2
                 )
             return self._client
 

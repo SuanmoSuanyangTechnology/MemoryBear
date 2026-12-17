@@ -25,6 +25,12 @@ class Priority(StrEnum):
 class UnitPublisher(Protocol):
     def publish_gds_topology(self, *, end_user_id: str, inflight_token: str) -> None: ...
 
+    def publish_workspace_snapshot(self, workspace_id: str, inflight_token: str) -> None: ...
+
+    def publish_user_tags(
+        self, *, end_user_id: str, workspace_id: str, inflight_token: str, dispatch_index: int
+    ) -> None: ...
+
     def publish_profile_cache(
         self,
         *,
@@ -35,6 +41,15 @@ class UnitPublisher(Protocol):
         refresh_summary: bool,
         priority: Priority,
         dispatch_index: int,
+    ) -> None: ...
+
+    def publish_implicit_emotions(
+        self,
+        *,
+        end_user_id: str,
+        workspace_id: str | None,
+        inflight_token: str,
+        mode: str,
     ) -> None: ...
 
     def publish_interest_distribution(
@@ -60,5 +75,11 @@ class UnitPublisher(Protocol):
     ) -> None: ...
 
     def publish_scene_community(
-        self, *, end_user_id: str, trigger: str, priority: Priority,
+        self,
+        *,
+        end_user_id: str,
+        trigger: str,
+        priority: Priority,
     ) -> str: ...
+
+    def publish_scene_summary(self, *, payload: dict[str, object], priority: Priority) -> str: ...

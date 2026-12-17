@@ -2,10 +2,11 @@
 
 ``POST /memory/write``, the MCP write tool, and the two application-service
 callbacks (``ingest-workflow`` / ``ingest-agent``) used to run inside the
-monolith. This service owns the HTTP side now; the pipelines themselves stay
-with the API's workers, so every entry point reproduces the API's own
-pre-dispatch logic verbatim and then hands the resulting unit to the dispatch
-admission, which publishes the API's Celery task by name.
+monolith. This service owns the HTTP side now; the graph and RAG pipelines stay
+with the API's workers, while fast write runs in memory-jobs on its own queue,
+so every entry point reproduces the API's own pre-dispatch logic verbatim and
+then hands the resulting unit to the dispatch admission, which publishes the
+task by the name the owning worker registered.
 
 What is reproduced, in order:
 

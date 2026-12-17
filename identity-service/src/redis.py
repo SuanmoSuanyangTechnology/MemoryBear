@@ -21,7 +21,10 @@ redis = None
 
 async def init_redis():
     global redis
+    # RESP2: redis-py 8 defaults to RESP3, whose HELLO handshake is rejected
+    # by older or proxied Redis deployments.
     redis = aioredis.from_url(settings.REDIS_URL, decode_responses=False,
+                              protocol=2,
                               socket_connect_timeout=2.0, socket_timeout=5.0)
     await redis.ping()  # 启动 fail-fast：Redis 不可达时 lifespan 直接失败，不留半开连接
 
@@ -49,6 +52,9 @@ def get_thread_safe_sync_redis() -> sync_redis.StrictRedis:
         _sync_thread_local.pool = sync_redis.ConnectionPool.from_url(
             settings.REDIS_URL,
             decode_responses=True,
+            # RESP2: redis-py 8 defaults to RESP3, whose HELLO handshake is
+            # rejected by older or proxied Redis deployments.
+            protocol=2,
             max_connections=settings.REDIS_POOL_SIZE,
             health_check_interval=30,
             socket_connect_timeout=2.0,

@@ -14,6 +14,7 @@
     "install:private:prod": "node install-private.js prod"
   },
   "dependencies": {
+    "@aiden0z/pptx-renderer": "^1.4.0",
     "@antv/layout": "^1.2.14-beta.8",
     "@antv/x6": "^3.0.1",
     "@antv/x6-react-shape": "^3.0.1",

@@ -134,7 +134,7 @@ const SpaceConfig: FC = () => {
         if (!embeddingChanged) {
           return saveConfig(values)
         }
-        const modelName = getModelDisplayName(customModels.embedding?.find(model => model.id === values.embedding)) || values.embedding
+        const modelName = values.is_default_config ? getModelDisplayName(defaultModels.embedding) : getModelDisplayName(customModels.embedding?.find(model => model.id === values.embedding)) || values.embedding
         modal.confirm({
           width: 540,
           centered: true,

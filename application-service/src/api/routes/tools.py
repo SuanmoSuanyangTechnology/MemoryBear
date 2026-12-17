@@ -2,9 +2,10 @@
 
 Mirrors the monolith ``tool_controller`` endpoints: list, detail, CRUD, active
 toggle, method discovery, statistics, schema parsing, enums and the
-execution-plane trio (execute, connection test, MCP tool sync). The async
-service methods that bridge to MCP discovery or tool execution run through
-``asyncio.run`` on the sync threadpool handler.
+execution-plane trio (execute, connection test, MCP tool sync). Async service
+methods that bridge to MCP discovery or tool execution hop back to the server
+loop with ``anyio.from_thread.run`` — a fresh ``asyncio.run`` loop breaks the
+process-wide async DB pool, Redis and HTTP clients bound to that loop.
 """
 
 from __future__ import annotations
@@ -354,7 +355,12 @@ def execute_tool(request: ToolExecuteRequest, db: DbSession, principal: Caller):
 def sync_mcp_tools(tool_id: str, db: DbSession, principal: Caller):
     """Sync the MCP tool list"""
     try:
-        result = asyncio.run(ToolService(db).sync_mcp_tools(tool_id, principal.tenant_id))
+        # Same reason as ``execute_tool``: the MCP client's aiohttp session and the
+        # process-wide async clients are bound to the server loop, so hop back to it
+        # instead of opening a fresh loop with ``asyncio.run``.
+        result = anyio.from_thread.run(
+            ToolService(db).sync_mcp_tools, tool_id, principal.tenant_id
+        )
         if not result.get("success", False):
             raise BusinessException(
                 result.get("message", "工具列表同步失败"), BizCode.BAD_REQUEST

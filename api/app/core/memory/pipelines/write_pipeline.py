@@ -892,6 +892,8 @@ class WritePipeline:
             language=self.language,
             is_pilot_run=is_pilot_run,
             progress_callback=self.progress_callback,
+            llm_model_name=self.memory_config.llm_model_name,
+            embedding_name=self.memory_config.embedding_model_name,
         )
         # step1: 执行知识提取
         dialog_data_list = await new_orchestrator.run(chunked_dialogs)

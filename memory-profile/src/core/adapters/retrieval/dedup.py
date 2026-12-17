@@ -146,8 +146,7 @@ def filter_quick_retrieval_memories(
             else:
                 keep(memory)
         else:
-            # Entities (quota applied before the cross-type ranking) and ruleless
-            # families (Perceptual, Dialogue, RAG) pass through unchanged.
+            # Entity quotas are applied by retrieval after deduplication.
             keep(memory)
 
     return kept, suppression_records

@@ -47,8 +47,9 @@ class CeleryJobDispatcher(JobDispatcher):
         return self._app if self._app is not None else current_app
 
     def dispatch(self, message: QueuedUnitMessage) -> str:
-        # An admitted message may name its own queue: the API's write tasks run
-        # on the API's workers, so this service's routing table cannot know them.
+        # An admitted message may name its own queue: some of this service's
+        # tasks (fast write) have dedicated queues, and the API's write tasks
+        # run on the API's workers. The explicit queue always wins.
         queue = (
             message.queue
             or TASK_ROUTES.get(message.task_name, QueueName.MEMORY_JOBS.value)
@@ -59,13 +60,12 @@ class CeleryJobDispatcher(JobDispatcher):
                 f"{message.task_name!r} as admitted work"
             )
         kwargs = dict(message.params)
-        if not message.queue:
-            # Only this service's tasks declare the completion hook. A message
-            # that names its own queue belongs to another service (the API's
-            # write tasks): its handler has a fixed signature, so the extra
-            # keyword would make it raise before doing any work, and it could
-            # not report completion anyway. Such an attempt is finalized from
-            # the result backend by the recovery sweep instead.
+        if message.task_name.startswith("memory_jobs."):
+            # Only this service's tasks declare the completion hook. The hook
+            # is part of JobTask and survives a dedicated queue (fast write);
+            # a foreign task (the API's write tasks) has a fixed signature and
+            # would raise on the extra keyword. Such an attempt is finalized
+            # from the result backend by the recovery sweep instead.
             kwargs[ADMISSION_MSG_ID_KEY] = message.msg_id
         result = self._sender().send_task(
             message.task_name,

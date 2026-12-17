@@ -38,6 +38,7 @@ def _sync_client(url: str, pid: int) -> Redis:
         decode_responses=True,
         socket_timeout=10,
         socket_connect_timeout=5,
+        protocol=2,
     )
 
 

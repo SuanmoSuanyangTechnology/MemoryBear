@@ -26,6 +26,7 @@ from ...rag.wiki.config import (
     read_wiki_config,
 )
 from ...rag.wiki.identity import TOPIC_MAP_VERSION
+from ...rag.wiki.progress_errors import failure_message
 from ...repositories.parser_configuration import knowledge_configuration
 from ...utils.datetime_utils import utcnow_naive
 from .common import (
@@ -36,6 +37,7 @@ from .common import (
     lock_knowledge,
     require_round,
     settle_progress,
+    settle_wiki_failure,
     state_delivery,
 )
 
@@ -76,7 +78,7 @@ def _active_delivery(document, state, *, explicit, admission_id):
         state.last_progress = 0.0
         append_log(document, "Wiki dispatch retry queued.")
     if publish:
-        state.error_code = None
+        state.error_code = state.error_stage = None
         state.updated_at = utcnow_naive()
     return {**state_delivery(state), "publish": publish, "accepted": False}
 
@@ -135,6 +137,8 @@ def start_round(session, document, state, scope, *, source=False, reuse=False):
     state.plan_ready = False
     state.mapped_version = 0
     state.batch_id = state.claimed_at = None
+    state.lease_until = state.next_retry_at = None
+    state.worker_loss_count = 0
     state.task_id = None
     state.admission_id = None
     state.publish_confirmed = False
@@ -277,7 +281,13 @@ def admit(
             raise WikiError("WIKI_SOURCE_NOT_READY", retryable=False)
         return None
     if knowledge.llm_id is None:
-        raise WikiError("WIKI_MODEL_REQUIRED", retryable=False)
+        error = WikiError("WIKI_MODEL_REQUIRED", retryable=False)
+        if explicit:
+            raise error
+        state.status, state.error_code, state.error_stage = "failed", error.code, state.stage
+        settle_wiki_failure(document, state)
+        append_log(document, failure_message(error, retry=False, stage=state.stage))
+        return None
     if state.processing_mode == "wiki_only" and document.progress == 1:
         document.progress = 0.0
         state.last_progress = 0.0
@@ -305,6 +315,8 @@ def confirm_publish(session, delivery):
         and state.task_id == delivery["task_id"]
     ):
         state.publish_confirmed = True
+        if state.error_code == "WIKI_DISPATCH_FAILED":
+            state.error_code = state.error_stage = None
 
 
 def record_publish_failure(session, delivery, *, terminal=False):
@@ -316,13 +328,15 @@ def record_publish_failure(session, delivery, *, terminal=False):
         and state.task_id == delivery["task_id"]
         and state.stage == "map_pending"
         and state.status == "pending"
+        and state.batch_id is None
         and not state.publish_confirmed
     ):
         # Retain the task identity: an ambiguous broker error may still deliver it.
         # Explicit retry republishes the same round instead of duplicating its work.
         state.error_code = "WIKI_DISPATCH_FAILED"
+        state.error_stage = "map_pending" if terminal else "dispatch_pending"
         if terminal:
-            document.run, document.progress = 0, -1.0
+            settle_wiki_failure(document, state)
         append_log(document, "Wiki 任务未能加入处理队列，本次处理未完成，可重新发起 Wiki 处理。")
 
 
@@ -356,7 +370,10 @@ def chunks_changed(session, kb_id, document_id, *, incomplete=False):
     )
     if error_code:
         state.status, state.error_code, state.error_stage = "failed", error_code, "chunk_mutation"
-        document.run, document.progress = 0, -1.0
+        if incomplete:
+            document.run, document.progress = 0, -1.0
+        else:
+            settle_wiki_failure(document, state)
         for task in current_tasks(session, state):
             task.status, task.error_code, task.error_stage = "failed", error_code, "chunk_mutation"
         append_log(document, ("文档内容未完整写入，Wiki 缺少完整来源。" if incomplete else
@@ -494,6 +511,8 @@ def cancel(session, kb_id, document_id):
     if not state or state.status not in ACTIVE_STATUSES:
         return []
     state.status = "cancelled"
+    state.batch_id = state.claimed_at = None
+    state.lease_until = state.next_retry_at = None
     document.run = 2
     page_ids = set()
     for task in current_tasks(session, state):

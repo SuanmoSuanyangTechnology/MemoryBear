@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from error_core.codes import HTTP_STATUS_TO_BIZ_CODE, BizCode, http_status_for
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -10,7 +13,7 @@ from observability_core.request_logging import RequestLoggingMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .api.router import api_router
-from .auth import authenticate
+from .auth import authenticate, prefetch_jwks
 from .config import get_settings
 from .errors import BusinessException
 from .response import fail
@@ -23,8 +26,14 @@ def create_app() -> FastAPI:
         level=_settings.file_service_log_level,
         log_format=_settings.file_service_log_format,
     )
+
+    @asynccontextmanager
+    async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+        await prefetch_jwks()
+        yield
+
     app = FastAPI(title="file-service", docs_url=None, redoc_url=None,
-                  openapi_url="/openapi.json")
+                  openapi_url="/openapi.json", lifespan=_lifespan)
 
     # Starlette's ExceptionMiddleware sits below user middleware, so
     # BusinessException raised here must be turned into a response locally.

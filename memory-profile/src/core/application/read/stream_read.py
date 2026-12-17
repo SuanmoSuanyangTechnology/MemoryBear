@@ -34,7 +34,7 @@ from src.core.application.read.projection import (
     community_stage_collector,
     project_community_trace,
 )
-from src.core.application.read.read_pipeline import ReadPipeline
+from src.core.application.read.read_pipeline import ReadPipeline, resolve_retrieval_limit
 from src.core.application.read.stages import (
     VALIDATION_STAGE_ALLOWLIST,
     memory_stage_collector,
@@ -225,6 +225,7 @@ class StreamRead:
     ) -> AsyncIterator[StreamEvent]:
         running_task: asyncio.Task[Any] | None = None
         session_id = command.session_id
+        limit = resolve_retrieval_limit(ctx, command.search_switch, default=self._default_limit)
         try:
             yield StreamEvent(
                 "start",
@@ -234,7 +235,7 @@ class StreamRead:
                     "search_switch": command.search_switch.value,
                     "mode": SEARCH_MODE_NAMES.get(command.search_switch, "unknown"),
                     "backend": ctx.storage_type.value,
-                    "limit": self._default_limit,
+                    "limit": limit,
                 },
             )
 
@@ -259,7 +260,7 @@ class StreamRead:
                         command.search_switch,
                         history=history,
                         options=ReadOptions(
-                            limit=self._default_limit,
+                            limit=limit,
                             record_display=False,
                             include_metadata=True,
                         ),
@@ -311,7 +312,7 @@ class StreamRead:
                 limit=(
                     result.execution_trace.limit
                     if result.execution_trace
-                    else self._default_limit
+                    else limit
                 ),
             )
             yield StreamEvent(

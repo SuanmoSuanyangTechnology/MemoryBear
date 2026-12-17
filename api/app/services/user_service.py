@@ -210,6 +210,16 @@ def deactivate_user(db: Session, user_id_to_deactivate: uuid.UUID, current_user:
                 code=BizCode.USER_NOT_FOUND,
                 context={"user_id": str(user_id_to_deactivate)}
             )
+
+        # 不能停用自己（产品口径；重置自己密码仍允许走 admin/change-password）
+        if db_user.id == current_user.id:
+            from app.i18n.service import t
+            business_logger.warning(f"用户尝试停用自己: {current_user.username} (ID: {current_user.id})")
+            raise BusinessException(
+                t("users.errors.cannot_deactivate_self"),
+                code=BizCode.FORBIDDEN,
+                context={"user_id": str(user_id_to_deactivate)}
+            )
         
         # 权限检查 using permission service
         from app.core.permissions import permission_service, Subject, Resource, Action
@@ -333,7 +343,12 @@ def get_user(db: Session, user_id: uuid.UUID, current_user: User) -> User:
     try:
         # 查找用户
         business_logger.debug(f"查找用户: {user_id}")
-        db_user = user_repository.get_user_by_id(db, user_id=user_id)
+        # 详情读用不过滤 is_active 的查询：用户详情里承载「启用/禁用」按钮，
+        # 若按 is_active 过滤，账号一停用就查不到、也点不到启用（死锁）。
+        db_user = user_repository.get_user_by_id_regardless_active(db, user_id=user_id)
+        if db_user is not None and db_user.tenant is not None and not db_user.tenant.is_active:
+            # 租户被停用时仍按不存在处理，与 get_user_by_id 的口径一致
+            db_user = None
         if not db_user:
             business_logger.warning(f"用户不存在: {user_id}")
             raise BusinessException("用户不存在", code=BizCode.USER_NOT_FOUND)

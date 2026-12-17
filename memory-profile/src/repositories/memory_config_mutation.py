@@ -15,7 +15,7 @@ from sqlalchemy import select, update
 from src.common.timing import utcnow_naive
 from src.infrastructure.postgres import PostgresManager
 from src.models.references import MemoryConfigRow, Workspace
-from src.repositories.memory_config import SPATIOTEMPORAL_ANCHOR_COLUMNS
+from src.repositories.memory_config import RETRIEVAL_ENGINE_COLUMNS, SPATIOTEMPORAL_ANCHOR_COLUMNS
 
 
 class MemoryConfigMutationRepository:
@@ -85,6 +85,24 @@ class MemoryConfigMutationRepository:
         workspace_id: UUID,
         values: dict[str, Any],
     ) -> dict[str, Any] | None:
+        return await self._update_owned_returning(
+            config_id, workspace_id, values, SPATIOTEMPORAL_ANCHOR_COLUMNS
+        )
+
+    async def update_retrieval_engine(
+        self, config_id: UUID, workspace_id: UUID, values: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        return await self._update_owned_returning(
+            config_id, workspace_id, values, RETRIEVAL_ENGINE_COLUMNS
+        )
+
+    async def _update_owned_returning(
+        self,
+        config_id: UUID,
+        workspace_id: UUID,
+        values: dict[str, Any],
+        columns: tuple[Any, ...],
+    ) -> dict[str, Any] | None:
         """Lock the owned row via UPDATE and return this transaction's snapshot."""
         statement = (
             update(MemoryConfigRow)
@@ -93,7 +111,7 @@ class MemoryConfigMutationRepository:
                 MemoryConfigRow.workspace_id == workspace_id,
             )
             .values(**values, updated_at=utcnow_naive())
-            .returning(*SPATIOTEMPORAL_ANCHOR_COLUMNS)
+            .returning(*columns)
         )
         async with self.postgres.session() as session:
             row = (await session.execute(statement)).mappings().one_or_none()

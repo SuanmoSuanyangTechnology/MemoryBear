@@ -81,6 +81,8 @@ class WikiModel:
         try:
             response = AIMessageChunk(content="")
             with self.request_slots or nullcontext():
+                if self.check_deadline is not None:
+                    self.check_deadline()
                 for chunk in self.model.stream(messages, **params):
                     if self.check_deadline is not None:
                         self.check_deadline()

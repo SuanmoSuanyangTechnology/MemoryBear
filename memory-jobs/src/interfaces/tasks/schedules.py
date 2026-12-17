@@ -68,10 +68,40 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
     settings = settings or get_settings()
     open_build = (
         PeriodicTask(
+            key="scan-scene-summary-idle",
+            task=TaskName.SCENE_SUMMARY_SCAN_IDLE.value,
+            schedule=300.0,
+            queue=QueueName.MEMORY_SWEEP.value,
+            enabled=settings.scene_summary_scan_enabled,
+            priority=TaskPriority.BACKGROUND,
+            expires=55,
+        ),
+        PeriodicTask(
             key="run-gds-topology-score",
             task=TaskName.GDS_TOPOLOGY_SCAN.value,
             schedule=timedelta(minutes=settings.gds_topology_scan_interval_minutes),
             # Previously enabled unconditionally, with no expires or arguments.
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        PeriodicTask(
+            key="scan-workspace-statistics-snapshots",
+            task=TaskName.WORKSPACE_STATISTICS_SCAN.value,
+            schedule=crontab(
+                hour=settings.workspace_statistics_scan_hour,
+                minute=settings.workspace_statistics_scan_minute,
+            ),
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        PeriodicTask(
+            key="refresh-user-tags",
+            task=TaskName.USER_TAGS_SCAN.value,
+            schedule=crontab(
+                hour=settings.user_tag_refresh_hour,
+                minute=settings.user_tag_refresh_minute,
+            ),
+            enabled=settings.user_tag_scan_enabled,
             queue=QueueName.MEMORY_SWEEP.value,
             priority=TaskPriority.BACKGROUND,
         ),
@@ -92,6 +122,17 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             enabled=settings.profile_cache_scan_enabled,
             expires=3600,
             # The sweep must never delay a user-triggered refresh.
+            priority=TaskPriority.BACKGROUND,
+        ),
+        PeriodicTask(
+            key="scan-implicit-emotions-storage",
+            task=TaskName.IMPLICIT_EMOTIONS_SCAN.value,
+            schedule=crontab(
+                hour=settings.implicit_emotions_update_hour,
+                minute=settings.implicit_emotions_update_minute,
+            ),
+            enabled=settings.implicit_emotions_scan_enabled,
+            queue=QueueName.MEMORY_SWEEP.value,
             priority=TaskPriority.BACKGROUND,
         ),
         PeriodicTask(

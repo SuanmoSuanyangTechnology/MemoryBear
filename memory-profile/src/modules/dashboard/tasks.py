@@ -19,10 +19,15 @@ class DashboardTask:
     priority: int | None = None
 
 
-# These workers remain in the API for now. Keep their established task names,
-# payload signatures and unprioritized queue, rather than creating jobs aliases.
+# Keep the API address available until its queued initialization work drains.
 _IMPLICIT_EMOTIONS = DashboardTask(
     "app.tasks.init_implicit_emotions_for_users", "memory_heavy_tasks", ("end_user_ids",)
+)
+_IMPLICIT_EMOTIONS_JOBS = DashboardTask(
+    TaskName.IMPLICIT_EMOTIONS_INIT_FOR_USERS.value,
+    QueueName.MEMORY_JOBS.value,
+    ("workspace_id", "end_user_ids"),
+    TaskPriority.NORMAL,
 )
 _INTEREST = DashboardTask(
     TaskName.INTEREST_DISTRIBUTION_INIT_FOR_USERS.value,
@@ -35,10 +40,6 @@ _COMMUNITY = DashboardTask(
     "memory_heavy_tasks",
     ("end_user_ids", "workspace_id"),
 )
-TASK_GROUPS = (
-    ("init_tasks", (_IMPLICIT_EMOTIONS, _INTEREST)),
-    ("cluster_task", (_COMMUNITY,)),
-)
 
 
 async def publish_dashboard_tasks(
@@ -47,7 +48,13 @@ async def publish_dashboard_tasks(
     workspace_id = str(context.workspace_id)
     log_args = (context.trace_id, workspace_id, len(end_user_ids))
     page = {"workspace_id": workspace_id, "end_user_ids": end_user_ids}
-    for group, tasks in TASK_GROUPS:
+    target = runtime.settings.dashboard_implicit_emotions_target
+    implicit = {"api": (_IMPLICIT_EMOTIONS,), "paused": (), "jobs": (_IMPLICIT_EMOTIONS_JOBS,)}
+    task_groups = (
+        ("init_tasks", (*implicit[target], _INTEREST)),
+        ("cluster_task", (_COMMUNITY,)),
+    )
+    for group, tasks in task_groups:
         try:
             redis = await runtime.dashboard_redis.client()
             if not await redis.set(

@@ -40,14 +40,23 @@ class TaskName(StrEnum):
     INTEREST_DISTRIBUTION_INIT_FOR_USERS = "memory_jobs.interest_distribution.init_for_users"
     #: Periodic sweep that dispatches stale profile-cache units.
     PROFILE_CACHE_SCAN = "memory_jobs.profile_cache.scan"
+    WORKSPACE_STATISTICS_SCAN = "memory_jobs.workspace_statistics.scan"
+    WORKSPACE_STATISTICS_SNAPSHOT = "memory_jobs.workspace_statistics.snapshot"
+    USER_TAGS_SCAN = "memory_jobs.user_tags.scan"
+    USER_TAGS_REFRESH = "memory_jobs.user_tags.refresh"
     GDS_TOPOLOGY_SCAN = "memory_jobs.gds_topology.scan"
     GDS_TOPOLOGY_COMPUTE = "memory_jobs.gds_topology.compute"
     METADATA_MIGRATION_SCAN = "memory_jobs.metadata_migration.scan"
     METADATA_MIGRATION_DO = "memory_jobs.metadata_migration.do"
     RAG_PROFILE_GENERATE = "memory_jobs.dashboard.rag_profile_generate"
+    IMPLICIT_EMOTIONS_SCAN = "memory_jobs.implicit_emotions.scan"
+    IMPLICIT_EMOTIONS_REFRESH = "memory_jobs.implicit_emotions.refresh"
+    IMPLICIT_EMOTIONS_INIT_FOR_USERS = "memory_jobs.implicit_emotions.init_for_users"
     EMOTION_SUGGESTIONS_GENERATE = "memory_jobs.emotion.suggestions_generate"
     FORGETTING_TRIGGER = "memory_jobs.forgetting.trigger"
     WORKING_MEMORY_DETAIL_GENERATE = "memory_jobs.working_memory.detail_generate"
+    SCENE_SUMMARY_GENERATE = "memory_jobs.scene_summary.generate"
+    SCENE_SUMMARY_SCAN_IDLE = "memory_jobs.scene_summary.scan_idle"
     SCENE_COMMUNITY_INCREMENTAL = "memory_jobs.scene_community.incremental"
     SCENE_COMMUNITY_SCAN_PENDING = "memory_jobs.scene_community.scan_pending"
     #: Dispatch one admitted unit (producer trigger or completion advance).
@@ -121,6 +130,11 @@ class QueueName(StrEnum):
     #: so no other service's worker ever receives a task name it does not know.
     MEMORY_JOBS = "memory_jobs_tasks"
     METADATA_MIGRATION = "metadata_migration_tasks"
+    #: Fast-write queue. One message -> one :Dialogue; these units are I/O-bound
+    #: and must not queue behind graph extraction / LLM work. The name is
+    #: deliberately different from the API's legacy ``memory_fast_tasks``: the
+    #: API worker still consumes that queue and would reject this task name.
+    MEMORY_FAST = "memory_jobs_fast_tasks"
     #: Storage-outbox projection queue. The scan runs every few seconds and the
     #: projection calls Neo4j/Elasticsearch, so it gets its own worker instead of
     #: competing with memory work for the same threads.
@@ -191,10 +205,22 @@ _PROJECTION_TASKS = frozenset(
 #: Dispatch-only sweeps that run on their own queue, apart from the work queue.
 _SWEEP_TASKS = frozenset(
     {
+        TaskName.WORKSPACE_STATISTICS_SCAN.value,
+        TaskName.USER_TAGS_SCAN.value,
         TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
+        TaskName.SCENE_SUMMARY_SCAN_IDLE.value,
         TaskName.GDS_TOPOLOGY_SCAN.value,
+        TaskName.IMPLICIT_EMOTIONS_SCAN.value,
         TaskName.FLUSH_CONVERSATION.value,
     }
+)
+
+
+#: Fast writes get their own queue so a burst of single-message units cannot
+#: starve the graph-extraction work (and vice versa). The RAG index write is the
+#: same shape (one message, embedding + ES upsert), so it shares that queue.
+_FAST_TASKS = frozenset(
+    {TaskName.WRITE_FAST.value, TaskName.WRITE_RAG.value}
 )
 
 
@@ -205,6 +231,8 @@ def _queue_for(task: TaskName) -> str:
         return QueueName.MEMORY_PROJECTION.value
     if task.value in _SWEEP_TASKS:
         return QueueName.MEMORY_SWEEP.value
+    if task.value in _FAST_TASKS:
+        return QueueName.MEMORY_FAST.value
     return QueueName.MEMORY_JOBS.value
 
 

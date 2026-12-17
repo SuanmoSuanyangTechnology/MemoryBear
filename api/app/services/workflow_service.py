@@ -11,9 +11,10 @@ from typing import Any, Annotated, Optional
 
 import yaml
 from fastapi import Depends
-from sqlalchemy import desc, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import cast, desc, literal, select, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from app.core.utils.datetime_utils import (
     as_utc_aware,
@@ -5930,25 +5931,54 @@ class WorkflowService:
 
         树状分支模型：user.parent = 前驱 assistant（从哪条回复继续），assistant.parent = 本轮 user。
         沿链回溯得到当前分支的完整上下文，不受同轮其它版本切换影响。
+
+        用单条递归 CTE 一次取全链：长会话可达数百条消息，逐级查询会变成 N+1。
         """
+        if end_msg is None or end_msg.parent_message_id is None:
+            return []
+        rows = self.db.execute(
+            self._ancestor_chain_stmt(end_msg.parent_message_id)
+        ).all()
+        return [{"role": row.role, "content": row.content} for row in rows]
+
+    @staticmethod
+    def _ancestor_chain_stmt(start_parent_id):
+        """构造递归 CTE：按根在前的顺序取全部祖先的 role/content，遇缺失或已删除的
+        parent 即停止。"""
         from app.models import Message as MessageModel
-        chain: list[MessageModel] = []
-        visited: set = set()
-        cur = end_msg
-        while cur is not None and cur.parent_message_id:
-            if cur.id in visited:
-                break  # 防环
-            visited.add(cur.id)
-            parent = self.db.get(MessageModel, cur.parent_message_id)
-            if parent is None or parent.is_deleted:
-                break
-            chain.append(parent)
-            cur = parent
-        chain.reverse()  # 根在前
-        return [
-            {"role": m.role, "content": m.content}
-            for m in chain if m.role in ("user", "assistant")
-        ]
+
+        seed = select(
+            MessageModel.id.label("id"),
+            MessageModel.parent_message_id.label("parent_message_id"),
+            MessageModel.role.label("role"),
+            MessageModel.content.label("content"),
+            literal(1).label("depth"),
+        ).where(
+            MessageModel.id == start_parent_id,
+            MessageModel.is_deleted.is_not(True),
+        )
+        chain = seed.cte("message_ancestors", recursive=True)
+        ancestors = (
+            select(
+                MessageModel.id,
+                MessageModel.parent_message_id,
+                MessageModel.role,
+                MessageModel.content,
+                (chain.c.depth + 1).label("depth"),
+            )
+            .where(
+                MessageModel.is_deleted.is_not(True),
+                # 脏数据成环时的递归上限
+                chain.c.depth < 10000,
+            )
+            .join(chain, MessageModel.id == chain.c.parent_message_id)
+        )
+        full = chain.union_all(ancestors)
+        return (
+            select(full.c.role, full.c.content)
+            .where(full.c.role.in_(("user", "assistant")))
+            .order_by(full.c.depth.desc())
+        )
 
     def _load_branch_chain(self, message_id) -> list:
         """加载 message_id 所在分支的完整线性链（向上祖先 + message_id + 向下子孙）。
@@ -6342,25 +6372,12 @@ class WorkflowService:
         return conv_vars, conv_messages
 
     async def _trace_context_chain_async(self, db: AsyncSession, end_msg) -> list[dict[str, Any]]:
-        from app.models import Message as MessageModel
-
-        chain: list[MessageModel] = []
-        visited: set[uuid.UUID] = set()
-        cur = end_msg
-        while cur is not None and cur.parent_message_id:
-            if cur.id in visited:
-                break
-            visited.add(cur.id)
-            parent = await db.get(MessageModel, cur.parent_message_id)
-            if parent is None or parent.is_deleted:
-                break
-            chain.append(parent)
-            cur = parent
-        chain.reverse()
-        return [
-            {"role": m.role, "content": m.content}
-            for m in chain if m.role in ("user", "assistant")
-        ]
+        if end_msg is None or end_msg.parent_message_id is None:
+            return []
+        rows = (
+            await db.execute(self._ancestor_chain_stmt(end_msg.parent_message_id))
+        ).all()
+        return [{"role": row.role, "content": row.content} for row in rows]
 
     async def _get_history_info_async(self, conversation_id: uuid.UUID) -> tuple[dict, list] | None:
         """读取会话历史，并在消息异步落库期间回退到已完成执行快照。"""
@@ -6385,37 +6402,38 @@ class WorkflowService:
                 normalized.pop()
             return normalized
 
+        # 只取最新终态执行的 id/status；整行加载会把长会话数十 MB 的
+        # input_data/output_data 一起拉进内存。
+        conv_expr = WorkflowExecution.output_data["variables"]["conv"]
+        terminal_filter = (
+            WorkflowExecution.conversation_id == conversation_id,
+            WorkflowExecution.status.in_(["completed", "cancelled"]),
+        )
         async with get_async_db_context() as db:
-            result = await db.execute(
-                select(WorkflowExecution)
-                .where(
-                    WorkflowExecution.conversation_id == conversation_id,
-                    WorkflowExecution.status.in_(["completed", "cancelled"]),
+            latest_terminal = (
+                await db.execute(
+                    select(WorkflowExecution.execution_id, WorkflowExecution.status)
+                    .where(*terminal_filter)
+                    .order_by(desc(WorkflowExecution.started_at))
+                    .limit(1)
                 )
-                .order_by(desc(WorkflowExecution.started_at))
-                .limit(10)
-            )
-            executions = list(result.scalars().all())
-            latest_terminal = executions[0] if executions else None
-            if (
-                latest_terminal is not None
-                and latest_terminal.status == "completed"
-                and isinstance(latest_terminal.output_data, dict)
-            ):
-                execution_messages = normalize_completed_messages(
-                    latest_terminal.output_data.get("messages", [])
-                )
-                if execution_messages:
-                    snapshot_execution_id = str(latest_terminal.execution_id)
+            ).first()
+            if latest_terminal is not None and latest_terminal[1] == "completed":
+                snapshot_execution_id = str(latest_terminal[0])
 
-            for latest_execution in executions:
-                if not isinstance(latest_execution.output_data, dict):
-                    continue
-                variables = latest_execution.output_data.get("variables", {}) or {}
-                candidate_vars = variables.get("conv", {}) if isinstance(variables, dict) else {}
-                if isinstance(candidate_vars, dict) and candidate_vars:
-                    conv_vars = candidate_vars
-                    break
+            # 会话变量存放在 output_data.variables.conv：服务端投影该路径并
+            # 跳过空载荷，无需猜测回看深度，也不会物化大 JSON 列。
+            conv_value = (
+                await db.execute(
+                    select(conv_expr)
+                    .where(*terminal_filter)
+                    .where(conv_expr != cast({}, JSONB))
+                    .order_by(desc(WorkflowExecution.started_at))
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if isinstance(conv_value, dict):
+                conv_vars = conv_value
 
             result = await db.execute(
                 select(MessageModel)
@@ -6438,10 +6456,19 @@ class WorkflowService:
                     execution_id = latest.meta_data.get("execution_id")
                     persisted_execution_id = str(execution_id) if execution_id else None
 
-            # workflow_end 可能早于 BatchPersistQueue 提交消息。最新 completed 执行尚未
-            # 出现在 assistant.meta_data.execution_id 时，以其快照作为当前分支的完整历史；
+            # workflow_end 可能早于 BatchPersistQueue 提交消息。仅当最新 completed 执行
+            # 尚未出现在 assistant.meta_data.execution_id 时才加载其消息快照；
             # cancelled 快照不参与回退，避免把中间 assistant 当成完成回复。
-            if execution_messages and snapshot_execution_id != persisted_execution_id:
+            if snapshot_execution_id and snapshot_execution_id != persisted_execution_id:
+                snapshot_value = (
+                    await db.execute(
+                        select(WorkflowExecution.output_data["messages"]).where(
+                            WorkflowExecution.execution_id == snapshot_execution_id,
+                        )
+                    )
+                ).scalar_one_or_none()
+                execution_messages = normalize_completed_messages(snapshot_value or [])
+            if execution_messages:
                 conv_messages = execution_messages
             else:
                 conv_messages = persisted_messages

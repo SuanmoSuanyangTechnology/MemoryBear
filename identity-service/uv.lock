@@ -404,6 +404,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
+    { name = "anyio" },
     { name = "asyncpg" },
     { name = "auth-sdk" },
     { name = "celery" },
@@ -433,6 +434,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "alembic", specifier = ">=1.13" },
+    { name = "anyio", specifier = ">=4.0" },
     { name = "asyncpg", specifier = ">=0.29" },
     { name = "auth-sdk", directory = "../packages/auth-sdk" },
     { name = "celery", specifier = ">=5.5.2" },

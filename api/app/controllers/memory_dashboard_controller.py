@@ -13,6 +13,7 @@ from app.core.logging_config import get_api_logger
 from app.core.memory.analytics.user_card_tags import normalize_stored_user_card_tags
 from app.core.memory.enums import MemoryMessageSource
 from app.core.memory.rag import stats as rag_stats
+from app.core.config import settings
 from app.core.error_codes import BizCode
 from app.core.quota_manager import get_end_user_memory_limit
 from app.core.response_utils import fail, success
@@ -63,10 +64,20 @@ def _dispatch_dashboard_async_jobs(workspace_id: uuid.UUID, end_user_ids: List[s
         # 按需初始化任务（节流 60s）
         _throttle_key = f"dashboard:init_tasks:throttle:{workspace_id}"
         if _redis.set(_throttle_key, "1", nx=True, ex=60):
-            _celery_app.send_task(
-                "app.tasks.init_implicit_emotions_for_users",
-                kwargs={"end_user_ids": end_user_ids},
-            )
+            target = settings.DASHBOARD_IMPLICIT_EMOTIONS_TARGET
+            if target == "jobs":
+                _celery_app.send_task(
+                    TaskName.IMPLICIT_EMOTIONS_INIT_FOR_USERS.value,
+                    kwargs={"workspace_id": str(workspace_id), "end_user_ids": end_user_ids},
+                    queue=QueueName.MEMORY_JOBS.value,
+                    priority=int(TaskPriority.NORMAL),
+                    declare=[_MEMORY_JOBS_QUEUE],
+                )
+            elif target == "api":
+                _celery_app.send_task(
+                    "app.tasks.init_implicit_emotions_for_users",
+                    kwargs={"end_user_ids": end_user_ids},
+                )
             # Interest pre-warm runs in memory-jobs, on its own queue: the
             # API's workers no longer register that task.
             # FIXME: job not ready

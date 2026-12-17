@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import hmac
+import logging
 import re
 from dataclasses import dataclass
 
 import httpx
-from auth_sdk.token import TokenVerifier
+from auth_sdk.token import JwksUnavailableError, TokenVerifier
 from fastapi import Request
 from jose import JWTError
 
 from .config import settings
 from .errors import BizCode, BusinessException
+
+logger = logging.getLogger(__name__)
 
 _EXEMPT = frozenset({"/internal/v1/health/live", "/internal/v1/health/ready",
                      "/internal/v1/metrics", "/openapi.json"})
@@ -40,10 +43,17 @@ class Principal:
 
 
 async def _jwks() -> list[dict]:
-    async with httpx.AsyncClient(timeout=3.0) as client:
-        resp = await client.get(settings.identity_jwks_url)
-        resp.raise_for_status()
-        return resp.json()["keys"]
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.get(settings.identity_jwks_url)
+            resp.raise_for_status()
+            payload = resp.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise JwksUnavailableError(f"jwks fetch failed: {exc}") from exc
+    keys = payload.get("keys") if isinstance(payload, dict) else None
+    if not isinstance(keys, list):
+        raise JwksUnavailableError("signing keys malformed")
+    return keys
 
 
 _verifier: TokenVerifier | None = None
@@ -54,6 +64,24 @@ def _get_verifier() -> TokenVerifier:
     if _verifier is None:
         _verifier = TokenVerifier(jwks_fetch=_jwks)
     return _verifier
+
+
+async def prefetch_jwks() -> None:
+    """Warm the JWKS cache at startup so the first request does not need identity up.
+
+    Failure is non-fatal: the verifier retries on the first token and callers
+    get a retryable 503 until identity is reachable again.
+    """
+
+    global _verifier
+    if settings.auth_mode != "gateway" or not settings.identity_jwks_url:
+        return
+    try:
+        keys = await _jwks()
+    except JwksUnavailableError as exc:
+        logger.warning("jwks prefetch failed; will retry on first request: %s", exc)
+        return
+    _verifier = TokenVerifier(jwks_keys=keys, jwks_fetch=_jwks)
 
 
 def _unauthorized(msg: str) -> BusinessException:
@@ -89,6 +117,12 @@ async def authenticate(request: Request) -> None:
         try:
             payload = await _get_verifier().verify_jwt(
                 auth[7:], expected_aud="file-service")
+        except JwksUnavailableError as exc:
+            raise BusinessException(
+                "authentication service unavailable",
+                BizCode.SERVICE_UNAVAILABLE,
+                503,
+            ) from exc
         except (ValueError, JWTError):
             raise _unauthorized("invalid internal token")
         if not payload.get("sub") or not payload.get("tenant_id"):

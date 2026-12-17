@@ -13,6 +13,8 @@ from src.middleware.identity import require_memory_context
 from src.modules.preference_recall.handler import OTHER_ID_HEADER, PreferenceRecallHandler
 from src.schemas.preference_recall import FullPreferenceRecallResult, PreferenceRecallResult
 
+API_MCP_PREFERENCE_DOMAIN = "coding"
+
 router = APIRouter(prefix="/memory/preference", tags=["Preference Recall"])
 
 
@@ -33,7 +35,7 @@ OtherId = Annotated[str | None, Header(alias=OTHER_ID_HEADER)]
 async def recall_coding_preferences_http(
     request: Request, principal: Context, other_id: OtherId = None
 ) -> ApiResponse[PreferenceRecallResult] | JSONResponse:
-    handler = PreferenceRecallHandler(request.app.state.runtime)
+    handler = PreferenceRecallHandler(request.app.state.runtime, domain=API_MCP_PREFERENCE_DOMAIN)
     return await handler.recall(request, principal, other_id)
 
 
@@ -42,5 +44,5 @@ async def recall_coding_preferences_http(
 async def recall_all_coding_preferences_http(
     request: Request, principal: Context, other_id: OtherId = None
 ) -> ApiResponse[FullPreferenceRecallResult] | JSONResponse:
-    handler = PreferenceRecallHandler(request.app.state.runtime)
+    handler = PreferenceRecallHandler(request.app.state.runtime, domain=API_MCP_PREFERENCE_DOMAIN)
     return await handler.recall_full(request, principal, other_id)

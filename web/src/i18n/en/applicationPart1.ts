@@ -49,6 +49,7 @@ export const applicationPart1: ApplicationPart1 = {
       defaultValue: 'Default Value',
       options: 'Options',
       editVariable: 'Edit Variable',
+      addVariableModal: 'Add Variable',
 
       text: 'Text',
       paragraph: 'Paragraph',
@@ -588,4 +589,5 @@ export const applicationPart1: ApplicationPart1 = {
       category: 'Category',
       categoryPlaceholder: 'No category set',
       usageExamples: 'Usage Examples',
+      configModifiedTip: 'The configuration has been modified by another page or user. Please reload the latest configuration before proceeding.',
 }

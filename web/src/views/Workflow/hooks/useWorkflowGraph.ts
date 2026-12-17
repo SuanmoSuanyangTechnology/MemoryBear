@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router-dom';
 import { getWorkflowConfig } from '@/api/application';
+import { useConfigConsistency } from '@/views/ApplicationConfig/utils/useConfigConsistency';
 import { getMemoryConfigList } from '@/api/memory';
 import { useUser } from '@/store/user';
 import { useWorkflowStore } from '@/store/workflow';
@@ -34,6 +35,7 @@ export const useWorkflowGraph = ({
   const { id } = useParams();
   const { message } = App.useApp();
   const { t } = useTranslation()
+  const { cacheConfig, checkConsistency, syncCacheAfterSave } = useConfigConsistency(getWorkflowConfig)
   const { user } = useUser();
   const { chatHistoryMap } = useWorkflowStore()
   const lastExecuteId = Object.keys(chatHistoryMap).at(-1) ?? ''
@@ -108,6 +110,7 @@ export const useWorkflowGraph = ({
     if (!id) return
     getWorkflowConfig(id)
       .then(res => {
+        cacheConfig(res as WorkflowConfig)
         const { variables, environment_variables, ...rest } = res as WorkflowConfig
         const initChatVariables = variables.map(v => {
           const { default: _, ...cleanV } = v
@@ -217,7 +220,7 @@ export const useWorkflowGraph = ({
    * Creates new node at drop position
    * @param event - React drag event
    */
-  const { onDrop, handleSave } = createWorkflowGraphPersistence({ graphRef, config, setConfig, chatVariables, setChatVariables, envVariables, setEnvVariables, featuresRef, message, t });
+  const { onDrop, handleSave } = createWorkflowGraphPersistence({ graphRef, config, setConfig, chatVariables, setChatVariables, envVariables, setEnvVariables, featuresRef, message, t, checkConsistency, syncCacheAfterSave });
 
   useEffect(() => {
     if (!graphRef.current) return;

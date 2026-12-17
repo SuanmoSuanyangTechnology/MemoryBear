@@ -11,6 +11,8 @@ import logging
 from typing import Any
 from uuid import UUID
 
+from memory_contracts.metadata import merge_metadata_entries
+
 from src.common.errors import BizCode
 from src.common.responses import ApiResponse, failure, success
 from src.middleware.auth import SOURCE_EXTERNAL, MemoryPrincipal
@@ -67,7 +69,9 @@ class EndUserHandler:
                 "终端用户信息记录不存在",
             )
 
-        meta = row["meta_data_new"]
+        raw_meta = row["meta_data_new"]
+        domains = raw_meta.get("domain_specific_info") if isinstance(raw_meta, dict) else None
+        meta = merge_metadata_entries({"domain_specific_info": domains})
         scene_names = await resolve_scene_names(
             meta,
             postgres=self.runtime.postgres,
