@@ -4,9 +4,9 @@ import { useTranslation } from 'react-i18next'
 import { getPackInstances, getCreditRecords } from '@/api/package'
 import { formatDateTime } from '@/utils/format'
 import { durationUnit, lineAmount, money } from './billing'
-import type { PackInstance, CreditRecord } from './types'
+import type { PackInstance, CreditRecord, PackPage } from './types'
 
-type Page<T> = { items: T[]; page: { total: number }; summary?: { total_amount: string | number } }
+type PackRow = PackInstance & { rowKey: string }
 const date = (value?: number) => (value ? formatDateTime(value) : '—')
 const PAGE_SIZE = 10
 
@@ -17,8 +17,8 @@ export default function PackActivity({ admin }: { admin: boolean }) {
   const [filter, setFilter] = useState('all')
   const [packPage, setPackPage] = useState(1)
   const [ledgerPage, setLedgerPage] = useState(1)
-  const [packs, setPacks] = useState<Page<PackInstance>>()
-  const [records, setRecords] = useState<Page<CreditRecord>>()
+  const [packs, setPacks] = useState<PackPage<PackRow>>()
+  const [records, setRecords] = useState<Awaited<ReturnType<typeof getCreditRecords>>>()
   const [retry, setRetry] = useState(0)
   const [failed, setFailed] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -30,13 +30,21 @@ export default function PackActivity({ admin }: { admin: boolean }) {
     let active = true
     setLoading(true)
     setFailed(false)
-    const request = ledger ? getCreditRecords(page, PAGE_SIZE, recordType) : getPackInstances(page, PAGE_SIZE)
-    request
-      .then((res) => {
-        if (!active) return
-        if (ledger) setRecords(res as Page<CreditRecord>)
-        else setPacks(res as Page<PackInstance>)
-      })
+    async function loadPage() {
+      if (ledger) {
+        const result = await getCreditRecords(page, PAGE_SIZE, recordType)
+        if (active) setRecords(result)
+        return
+      }
+      const result = await getPackInstances(page, PAGE_SIZE)
+      if (!active) return
+      const items = result.items.map((row, index) => ({
+        ...row,
+        rowKey: row.resource_pack_instance_id || row.id || `missing-${page}-${index}`,
+      }))
+      setPacks({ ...result, items })
+    }
+    loadPage()
       .catch(() => {
         if (!active) return
         if (ledger) setRecords(undefined)
@@ -150,9 +158,9 @@ export default function PackActivity({ admin }: { admin: boolean }) {
             />
           </>
         ) : (
-          <Table<PackInstance>
+          <Table<PackRow>
             loading={loading}
-            rowKey={(row) => row.resource_pack_instance_id || [row.name_zh, row.name_en, row.started_at, row.expired_at, row.quantity].join('-')}
+            rowKey="rowKey"
             scroll={{ x: 1080 }}
             pagination={pagination}
             dataSource={packs?.items ?? []}
@@ -180,7 +188,7 @@ export default function PackActivity({ admin }: { admin: boolean }) {
                 render: (_, row) =>
                   row.duration_multiplier == null
                     ? '—'
-                    : row.duration_multiplier + ' ' + t('package.' + durationUnit(row.billing_cycle)),
+                    : t('package.duration_' + durationUnit(row.billing_cycle), { count: row.duration_multiplier }),
               },
               {
                 title: t('package.creditUnit'),

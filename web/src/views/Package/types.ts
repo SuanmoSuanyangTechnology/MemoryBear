@@ -70,7 +70,7 @@ export interface Package {
 
 export interface ResourcePackTier {
   tier_id: string;
-  quota_grants: Record<string, string>;
+  quota_grants: Record<string, string | number>;
   unit_price: string;
   billing_cycle: string;
   amount?: number;
@@ -116,7 +116,13 @@ export interface CartItem {
   duration: number
 }
 
+export interface PackPage<T> {
+  items: T[]
+  page: { page: number; pagesize: number; total: number; hasnext: boolean }
+}
+
 export interface PackInstance {
+  id?: string | null
   resource_pack_instance_id?: string | null
   kind?: 'quota' | 'credit'
   name_zh: string

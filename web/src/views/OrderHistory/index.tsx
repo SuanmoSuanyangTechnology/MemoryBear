@@ -10,7 +10,7 @@
  * Supports order detail viewing
  */
 
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useCallback, useMemo, useRef, useState, useEffect } from 'react';
 import { Button, Space, Select, Flex } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { ColumnsType } from 'antd/es/table';
@@ -26,6 +26,8 @@ import { useI18n } from '@/store/locale'
 import { productName } from './productName'
 import { OrderCredits } from './orderDisplay'
 import { STATUS } from './constant'
+import { orderLines } from './orders'
+import { money } from '../Package/billing'
 
 const OrderHistory: React.FC = () => {
   const { t } = useTranslation();
@@ -62,9 +64,6 @@ const OrderHistory: React.FC = () => {
     }
   }, [location.state])
 
-  const handleView = (order: Order | GroupOrder) => {
-    orderDetailRef.current?.handleOpen(order)
-  }
   /** Handle status filter change */
   const handleChangeStatus = (value: string) => {
     if (value !== query.status) {
@@ -92,10 +91,13 @@ const OrderHistory: React.FC = () => {
     }
   }
 
-  const getProductName = (data: Order | GroupOrder) => productName(data, t, language === 'en')
+  const getProductName = useCallback(
+    (data: Order | GroupOrder) => productName(data, t, language === 'en'),
+    [t, language]
+  )
 
   /** Table column configuration */
-  const columns: ColumnsType<Order | GroupOrder> = [
+  const columns = useMemo<ColumnsType<Order | GroupOrder>>(() => [
     {
       title: t('pricing.order_no'),
       dataIndex: 'order_no',
@@ -109,7 +111,7 @@ const OrderHistory: React.FC = () => {
       render: (_, record) => getProductName(record)
     },
     {
-      title: t('package.creditDue') + ' / ' + t('package.creditState'),
+      title: t('package.creditDueAndState'),
       key: 'credit',
       width: 200,
       render: (_, record) => <OrderCredits data={record} />,
@@ -118,33 +120,31 @@ const OrderHistory: React.FC = () => {
       title: t('pricing.payable_amount'),
       dataIndex: 'payable_amount',
       key: 'payable_amount',
-      render: (amount: string | number) => amount == null ? '-' : '￥' + Number(amount).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+      render: money,
     },
     {
       title: t('pricing.status'),
       dataIndex: 'status',
       key: 'status',
-      render: (status: Order['status']) => <StatusTag status={STATUS[status].status} text={t(`pricing.${STATUS[status].key}`)} />
+      render: (status: Order['status']) => {
+        const info = STATUS[status]
+        return <StatusTag status={info?.status ?? 'default'} text={info?.key ? t(`pricing.${info.key}`) : t('package.unknownStatus')} />
+      }
     },
     {
       title: t('pricing.business_type'),
       dataIndex: 'business_type',
       key: 'business_type',
-      render: (business_type, record) => {
-        return (record as GroupOrder).orders?.length
-          ? t(`pricing.${(record as GroupOrder).orders[0].business_type}`)
-          : t(`pricing.${business_type}`)
+      render: (_, record) => {
+        const type = orderLines(record)[0]?.business_type
+        return type ? t(`pricing.${type}`) : '—'
       }
     },
     {
       title: t('pricing.pay_time'),
       dataIndex: 'pay_time',
       key: 'pay_time',
-      render: (pay_time, record) => {
-        return (record as GroupOrder).orders?.length
-          ? formatDateTime((record as GroupOrder).orders[0].pay_time)
-          : formatDateTime(pay_time as string, 'YYYY-MM-DD HH:mm:ss')
-      }
+      render: (payTime) => payTime ? formatDateTime(payTime, 'YYYY-MM-DD HH:mm:ss') : '—'
     },
     {
       title: t('common.operation'),
@@ -154,14 +154,14 @@ const OrderHistory: React.FC = () => {
         <Space size="large">
           <Button
             type="link"
-            onClick={() => handleView(record)}
+            onClick={() => orderDetailRef.current?.handleOpen(record)}
           >
             {t(`common.viewDetail`)}
           </Button>
         </Space>
       ),
     },
-  ];
+  ], [t, getProductName])
 
   return (
     <Flex vertical gap={12} className="rb:h-full! rb:overflow-hidden! rb:bg-white rb:rounded-lg rb:pt-3! rb:px-3!">

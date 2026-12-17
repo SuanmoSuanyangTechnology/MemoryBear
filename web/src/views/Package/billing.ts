@@ -56,7 +56,7 @@ export const withinLimits = (items: CartItem[]) =>
       Number.isFinite(Number(tier.unit_price)) &&
       Number(tier.unit_price) > 0 &&
       lineAmount(tier.unit_price, quantity, duration) > 0 &&
-      (pack.kind !== 'credit' || Number(tier.credit_amount) > 0)
+      (pack.kind !== 'credit' || (Number.isFinite(Number(tier.credit_amount)) && Number(tier.credit_amount) > 0))
   )
 
 export function selectedPacks(items: CartItem[]) {
@@ -67,7 +67,7 @@ export function selectedPacks(items: CartItem[]) {
     return {
       ...pack,
       billing_units: ['modelCredit'],
-      tiers: [{ ...selected, quota_grants: { modelCredit: money(tier.credit_amount) } }],
+      tiers: [{ ...selected, quota_grants: { modelCredit: Number(tier.credit_amount) } }],
     }
   })
 }

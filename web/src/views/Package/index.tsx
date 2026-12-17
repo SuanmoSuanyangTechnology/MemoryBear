@@ -147,7 +147,7 @@ const Package: FC = () => {
     }
     let active = true
     getResourcePacks({ page: 1, pagesize: 1 }).then(res => {
-      if (active) setHasResourcePacks((res as { items: unknown[] })?.items?.length > 0)
+      if (active) setHasResourcePacks(res?.items?.length > 0)
     }).catch(() => { if (active) setFailed(true) })
     return () => { active = false }
   }, [canBuyPacks, retry])

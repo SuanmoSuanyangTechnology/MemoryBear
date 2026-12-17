@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { getTenantSubscription } from '@/api/user'
+import { useUser } from './user'
 import type { Subscription } from '@/components/SiderMenu'
 
 interface SubscriptionState {
@@ -8,25 +9,27 @@ interface SubscriptionState {
 }
 
 export const useSubscription = create<SubscriptionState>((set) => {
-  let latest: Promise<Subscription | null>
+  let inFlight: Promise<Subscription | null> | null = null
+  let owner: string | undefined
 
   return {
     subscription: null,
     fetchSubscription: () => {
-      // Superseded callers also need the latest result when preparing a renewal.
-      const request: Promise<Subscription | null> = getTenantSubscription().then(
-        (res) => {
-          if (latest !== request) return latest
-          const subscription = res as Subscription | null
+      const userId = useUser.getState().user.id
+      if (inFlight && owner === userId) return inFlight
+
+      owner = userId
+      const request = getTenantSubscription()
+        .then((result) => {
+          if (inFlight !== request || useUser.getState().user.id !== userId) return null
+          const subscription = (result ?? null) as Subscription | null
           set({ subscription })
           return subscription
-        },
-        (error) => {
-          if (latest !== request) return latest
-          throw error
-        }
-      )
-      latest = request
+        })
+        .finally(() => {
+          if (inFlight === request) inFlight = null
+        })
+      inFlight = request
       return request
     },
   }

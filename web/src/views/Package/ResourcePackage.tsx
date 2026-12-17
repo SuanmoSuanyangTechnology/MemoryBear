@@ -21,7 +21,6 @@ import {
   withinLimits,
 } from './billing'
 
-const MAX_CATALOG_PAGES = 50
 const PAGE_SIZE = 100
 
 export default function ResourcePackage() {
@@ -41,36 +40,36 @@ export default function ResourcePackage() {
   const [failed, setFailed] = useState(false)
   const [cartOpen, setCartOpen] = useState(false)
   const [loading, setLoading] = useState(true)
-  const [requestKey, setRequestKey] = useState(0)
+  const [hasNext, setHasNext] = useState(false)
+  const [request, setRequest] = useState({ page: 1, previous: [] as ResourcePack[] })
 
   useEffect(() => {
     let active = true
     setFailed(false)
     setLoading(true)
     async function loadPacks() {
-      const rows: ResourcePack[] = []
-      const seen = new Set<string>()
-      for (let page = 1; active && page <= MAX_CATALOG_PAGES; page++) {
-        const result = (await getResourcePacks({ page, pagesize: PAGE_SIZE })) as {
-          items: ResourcePack[]
-          page?: { hasnext: boolean }
-        }
-        if (!active) return
-        const fresh = result.items.filter((item) => !seen.has(item.id))
-        if (!fresh.length && result.page?.hasnext) throw new Error('Resource pack pagination did not advance')
-        fresh.forEach((item) => seen.add(item.id))
-        rows.push(
-          ...fresh.filter(
-            (p) => p.status !== false && p.tiers?.length && (!p.kind || ['credit', 'quota'].includes(p.kind))
-          )
-        )
-        if (!result.page?.hasnext) break
-        if (page === MAX_CATALOG_PAGES) throw new Error('Resource pack page limit exceeded')
-      }
+      const { page, previous } = request
+      const result = await getResourcePacks({ page, pagesize: PAGE_SIZE })
       if (!active) return
-      setPacks(rows)
-      setSelectedId(rows[0]?.id ?? '')
-      setTierId(rows[0]?.tiers[0]?.tier_id ?? '')
+      const seen = new Set(previous.map((item) => item.id))
+      const fresh = result.items.filter((item) => {
+        if (!item.id || seen.has(item.id)) return false
+        seen.add(item.id)
+        return true
+      })
+      if (result.page?.hasnext && !fresh.length) {
+        setFailed(true)
+        return
+      }
+      const available = fresh.filter(
+        (p) => p.status !== false && p.tiers?.length && (!p.kind || ['credit', 'quota'].includes(p.kind))
+      )
+      setPacks([...previous, ...available])
+      setHasNext(Boolean(result.page?.hasnext))
+      if (!previous.length) {
+        setSelectedId(available[0]?.id ?? '')
+        setTierId(available[0]?.tiers[0]?.tier_id ?? '')
+      }
     }
     loadPacks()
       .catch(() => {
@@ -82,7 +81,7 @@ export default function ResourcePackage() {
     return () => {
       active = false
     }
-  }, [requestKey])
+  }, [request])
 
   useEffect(() => {
     let active = true
@@ -99,6 +98,11 @@ export default function ResourcePackage() {
       active = false
     }
   }, [usageRetry])
+  const loadMore = hasNext && !failed && (
+    <Button loading={loading} onClick={() => setRequest({ page: request.page + 1, previous: packs })}>
+      {t('package.loadMorePacks')}
+    </Button>
+  )
   const pack = packs.find((item) => item.id === selectedId)
   const tier = pack?.tiers.find((item) => item.tier_id === tierId) ?? pack?.tiers[0]
   const add = () => {
@@ -126,7 +130,11 @@ export default function ResourcePackage() {
     setDuration(saved?.duration ?? 1)
   }
   const update = (row: CartItem, quantity: number) => {
-    setCart((rows) => rows.map((item) => (item === row ? { ...item, quantity } : item)))
+    setCart((rows) =>
+      rows.map((item) =>
+        item.pack.id === row.pack.id && item.tier.tier_id === row.tier.tier_id ? { ...item, quantity } : item
+      )
+    )
     if (row.pack.id === pack?.id && row.tier.tier_id === tier?.tier_id) setQuantity(quantity)
   }
   return (
@@ -141,15 +149,15 @@ export default function ResourcePackage() {
         <Alert
           type="error"
           showIcon
-          message={t('package.loadFailure')}
+          message={t('package.catalogLoadFailure', { page: request.page })}
           action={
-            <Button size="small" onClick={() => setRequestKey((x) => x + 1)}>
+            <Button size="small" onClick={() => setRequest({ ...request })}>
               {t('package.retryLoad')}
             </Button>
           }
         />
       )}
-      {loading ? (
+      {loading && !packs.length ? (
         <Spin className="rb:m-auto" />
       ) : packs.length > 0 ? (
         <Flex gap={14} className="rb:min-h-[380px] rb:flex-1 rb:max-md:flex-col! rb:max-md:min-h-[600px]">
@@ -192,6 +200,7 @@ export default function ResourcePackage() {
                 </button>
               )
             })}
+            {loadMore}
           </Flex>
           <Flex
             vertical
@@ -326,7 +335,7 @@ export default function ResourcePackage() {
           </Flex>
         </Flex>
       ) : (
-        !failed && <Empty className="rb:m-auto" description={t('package.noPacks')} />
+        loadMore || (!failed && <Empty className="rb:m-auto" description={t('package.noPacks')} />)
       )}
 
       <div className="rb:sticky rb:bottom-0 rb:flex rb:flex-wrap rb:items-center rb:justify-between rb:gap-3 rb:border-t rb:border-[#E5E7EB] rb:bg-white rb:px-2 rb:py-3">
@@ -337,7 +346,7 @@ export default function ResourcePackage() {
           className="rb:enabled:cursor-pointer rb:text-sm rb:text-[#5B6167] rb:focus-visible:outline-2"
           onClick={() => setCartOpen((value) => !value)}
         >
-          {t('package.packsSelected', { count: cart.length, shares: countPacks(cart) })} · {money(cartPrice(cart))}{' '}
+          {t('package.packsSelected', { count: cart.length, shares: t('package.packShares', { count: countPacks(cart) }) })} · {money(cartPrice(cart))}{' '}
           {cartOpen ? <MinusOutlined /> : <PlusOutlined />}
         </button>
         <Flex gap={8}>
@@ -372,8 +381,8 @@ export default function ResourcePackage() {
             >
               <span className="rb:flex-1 rb:text-sm">
                 {en ? item.pack.name_en : item.pack.name_zh} · {grantLabel(item.tier, item.quantity, t)} ·{' '}
-                {item.quantity} {t('package.packShares')} × {item.duration}{' '}
-                {t('package.' + durationUnit(item.tier.billing_cycle))}
+                {t('package.packShares', { count: item.quantity })} ×{' '}
+                {t('package.duration_' + durationUnit(item.tier.billing_cycle), { count: item.duration })}
               </span>
               <InputNumber
                 min={1}
