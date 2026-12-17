@@ -22,7 +22,7 @@ def build_automatic_forgetting_wiring(
         repository=PostgresAutomaticForgetting(sessions),
         coordination=RedisAutomaticForgetting(runtime.redis, runtime.result_backend_redis),
         quota=TenantAutomaticForgettingQuota(
-            runtime.memory_enterprise, shared.settings.free_end_user_memory_limit, runtime.redis
+            runtime.memory_enterprise, shared.settings.free_end_user_memory_limit
         ),
         publisher=shared.publisher,
         outbox=EnqueueOutboxEventsUseCase(PostgresOutboxWriter(sessions)),
