@@ -8,17 +8,21 @@ import { getResourcePacks } from '@/api/package'
 import { getQuotaUsage } from '@/api/user'
 import PackageIcon from './PackageIcon'
 import type { CartItem, ResourcePack, ResourceUsageItem } from './types'
-import { getUnit, billingUnits } from './constant'
+import { getUnit, billingUnits, MAX_QUANTITY, MAX_YEARS, CART_LIMITS } from './constant'
 import {
   cartPrice,
   clampCount,
   countPacks,
   durationUnit,
   lineAmount,
+  money,
   maxDuration,
   grantLabel,
   withinLimits,
 } from './billing'
+
+const MAX_CATALOG_PAGES = 50
+const PAGE_SIZE = 100
 
 export default function ResourcePackage() {
   const { t, i18n } = useTranslation()
@@ -27,6 +31,8 @@ export default function ResourcePackage() {
   const [packs, setPacks] = useState<ResourcePack[]>([])
   const { message } = App.useApp()
   const [usage, setUsage] = useState<Record<string, ResourceUsageItem>>({})
+  const [usageFailed, setUsageFailed] = useState(false)
+  const [usageRetry, setUsageRetry] = useState(0)
   const [selectedId, setSelectedId] = useState('')
   const [tierId, setTierId] = useState('')
   const [quantity, setQuantity] = useState(1)
@@ -43,17 +49,23 @@ export default function ResourcePackage() {
     setLoading(true)
     async function loadPacks() {
       const rows: ResourcePack[] = []
-      for (let page = 1; active; page++) {
-        const result = (await getResourcePacks({ page, pagesize: 100 })) as {
+      const seen = new Set<string>()
+      for (let page = 1; active && page <= MAX_CATALOG_PAGES; page++) {
+        const result = (await getResourcePacks({ page, pagesize: PAGE_SIZE })) as {
           items: ResourcePack[]
           page?: { hasnext: boolean }
         }
+        if (!active) return
+        const fresh = result.items.filter((item) => !seen.has(item.id))
+        if (!fresh.length && result.page?.hasnext) throw new Error('Resource pack pagination did not advance')
+        fresh.forEach((item) => seen.add(item.id))
         rows.push(
-          ...result.items.filter(
+          ...fresh.filter(
             (p) => p.status !== false && p.tiers?.length && (!p.kind || ['credit', 'quota'].includes(p.kind))
           )
         )
-        if (!result.page?.hasnext || !result.items.length) break
+        if (!result.page?.hasnext) break
+        if (page === MAX_CATALOG_PAGES) throw new Error('Resource pack page limit exceeded')
       }
       if (!active) return
       setPacks(rows)
@@ -67,17 +79,26 @@ export default function ResourcePackage() {
       .finally(() => {
         if (active) setLoading(false)
       })
-    getQuotaUsage()
-      .then((data) => {
-        if (active) setUsage(data as Record<string, ResourceUsageItem>)
-      })
-      .catch(() => {
-        /* Quota usage is optional. */
-      })
     return () => {
       active = false
     }
   }, [requestKey])
+
+  useEffect(() => {
+    let active = true
+    setUsageFailed(false)
+    getQuotaUsage()
+      .then((data) => {
+        if (!data || typeof data !== 'object') throw new Error('Invalid quota response')
+        if (active) setUsage(data as Record<string, ResourceUsageItem>)
+      })
+      .catch(() => {
+        if (active) setUsageFailed(true)
+      })
+    return () => {
+      active = false
+    }
+  }, [usageRetry])
   const pack = packs.find((item) => item.id === selectedId)
   const tier = pack?.tiers.find((item) => item.tier_id === tierId) ?? pack?.tiers[0]
   const cycle = tier?.billing_cycle
@@ -86,7 +107,7 @@ export default function ResourcePackage() {
     if (!pack || !tier) return
     const next = [...cart.filter((item) => item.pack.id !== pack.id), { pack, tier, quantity, duration }]
     if (!withinLimits(next)) {
-      message.warning(t('package.cartLimit'))
+      message.warning(t('package.cartLimit', CART_LIMITS))
       return
     }
     setCart(next)
@@ -94,9 +115,11 @@ export default function ResourcePackage() {
   }
   const go = () => navigate('/order-pay', { state: { cart, jumpFrom: '/pricing' } })
   const selectPack = (item: ResourcePack) => {
+    const firstTier = item.tiers?.[0]
+    if (!firstTier) return
     const saved = cart.find((row) => row.pack.id === item.id)
     setSelectedId(item.id)
-    setTierId(saved?.tier.tier_id ?? item.tiers[0].tier_id)
+    setTierId(saved?.tier.tier_id ?? firstTier.tier_id)
     setQuantity(saved?.quantity ?? 1)
     setDuration(saved?.duration ?? 1)
   }
@@ -190,13 +213,23 @@ export default function ResourcePackage() {
                       {en ? pack.description_en : pack.description_zh}
                     </div>
                   </div>
-                  {pack.kind !== 'credit' && (
+                  {pack.kind !== 'credit' && usageFailed && (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      message={t('package.quotaUnavailable')}
+                      action={<Button size="small" onClick={() => setUsageRetry((n) => n + 1)}>{t('package.retryLoad')}</Button>}
+                    />
+                  )}
+                  {pack.kind !== 'credit' && !usageFailed && (
                     <div className="rb:rounded-lg rb:bg-[#F4F5F7] rb:px-3 rb:py-2 rb:text-sm">
                       {t('package.currentTotalQuota')}{' '}
                       {pack.billing_units
-                        .map((key) =>
-                          usage[key]?.limit == null ? ' — ' : usage[key]?.limit + ' ' + t('package.' + getUnit(key))
-                        )
+                        .map((key) => {
+                          const limit = usage[key]?.limit
+                          if (limit === null) return t('package.unlimited')
+                          return limit === undefined ? '—' : limit + ' ' + t('package.' + getUnit(key))
+                        })
                         .join(' · ')}
                     </div>
                   )}
@@ -230,7 +263,7 @@ export default function ResourcePackage() {
                       {t(pack.kind === 'credit' ? 'package.creditUnit' : 'package.perShareQuota')}
                     </span>
                     <span className="rb:mt-3 rb:block rb:text-sm">
-                      {t('package.price')}: ¥{Number(item.unit_price).toFixed(2)} / {t('package.' + item.billing_cycle)}
+                      {t('package.price')}: {money(item.unit_price)} / {t('package.' + item.billing_cycle, { defaultValue: t('package.cycles') })}
                     </span>
                   </button>
                 ))}
@@ -251,9 +284,9 @@ export default function ResourcePackage() {
                       aria-label={t('package.buyQuantity')}
                       value={quantity}
                       min={1}
-                      max={100}
+                      max={MAX_QUANTITY}
                       precision={0}
-                      onChange={(value) => setQuantity(clampCount(value, 100))}
+                      onChange={(value) => setQuantity(clampCount(value, MAX_QUANTITY))}
                     />
                   </label>
                   <label className="rb:text-sm">
@@ -275,7 +308,7 @@ export default function ResourcePackage() {
                   <div className="rb:text-right rb:text-sm">
                     {t('package.added')} {grantLabel(tier, quantity, t)}
                     <strong className="rb:block rb:text-xl">
-                      ¥{lineAmount(tier.unit_price, quantity, duration).toFixed(2)}
+                      {money(lineAmount(tier.unit_price, quantity, duration))}
                     </strong>
                   </div>
                   <Button
@@ -291,7 +324,7 @@ export default function ResourcePackage() {
                   </Button>
                 </Flex>
                 {cycle === 'yearly' && (
-                  <div className="rb:w-full rb:text-xs rb:text-[#737780]">{t('package.periodLimit')}</div>
+                  <div className="rb:w-full rb:text-xs rb:text-[#737780]">{t('package.periodLimit', { years: MAX_YEARS })}</div>
                 )}
               </Flex>
             )}
@@ -309,7 +342,7 @@ export default function ResourcePackage() {
           className="rb:enabled:cursor-pointer rb:text-sm rb:text-[#5B6167] rb:focus-visible:outline-2"
           onClick={() => setCartOpen((value) => !value)}
         >
-          {t('package.packsSelected', { count: cart.length, shares: countPacks(cart) })} · ¥{cartPrice(cart).toFixed(2)}{' '}
+          {t('package.packsSelected', { count: cart.length, shares: countPacks(cart) })} · {money(cartPrice(cart))}{' '}
           {cartOpen ? <MinusOutlined /> : <PlusOutlined />}
         </button>
         <Flex gap={8}>
@@ -330,7 +363,7 @@ export default function ResourcePackage() {
       </div>
       {cartOpen && cart.length > 0 && (
         <div className="rb:shrink-0 rb:max-h-52 rb:overflow-auto rb:border-t rb:border-[#E5E7EB] rb:bg-white rb:p-3">
-          {!withinLimits(cart) && <Alert type="error" message={t('package.cartLimit')} />}
+          {!withinLimits(cart) && <Alert type="error" message={t('package.cartLimit', CART_LIMITS)} />}
           {cart.map((item) => (
             <Flex
               key={item.pack.id}
@@ -347,11 +380,11 @@ export default function ResourcePackage() {
               </span>
               <InputNumber
                 min={1}
-                max={100}
+                max={MAX_QUANTITY}
                 value={item.quantity}
                 aria-label={t('package.buyQuantity')}
                 precision={0}
-                onChange={(v) => update(item, { quantity: clampCount(v, 100) })}
+                onChange={(v) => update(item, { quantity: clampCount(v, MAX_QUANTITY) })}
               />
               <InputNumber
                 min={1}
@@ -362,7 +395,7 @@ export default function ResourcePackage() {
                 precision={0}
                 onChange={(v) => update(item, { duration: clampCount(v, maxDuration(item.tier.billing_cycle)) })}
               />
-              <strong>¥{lineAmount(item.tier.unit_price, item.quantity, item.duration).toFixed(2)}</strong>
+              <strong>{money(lineAmount(item.tier.unit_price, item.quantity, item.duration))}</strong>
               <Button danger onClick={() => setCart((rows) => rows.filter((row) => row.pack.id !== item.pack.id))}>
                 {t('common.delete')}
               </Button>

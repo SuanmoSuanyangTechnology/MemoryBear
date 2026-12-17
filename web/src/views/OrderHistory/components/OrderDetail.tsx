@@ -11,7 +11,7 @@
 
 import { OrderCredits } from '../orderDisplay'
 import { forwardRef, useRef, useImperativeHandle, useState, useMemo } from 'react';
-import { Descriptions, type DescriptionsProps } from 'antd';
+import { Alert, Button, Spin, Descriptions, type DescriptionsProps } from 'antd';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
 
@@ -30,22 +30,31 @@ const OrderDetail = forwardRef<OrderDetailRef, OrderDetailProps>(({ getProductNa
   const [visible, setVisible] = useState(false);
   const [data, setData] = useState<Order | GroupOrder | null>(null)
 
+  const [failed, setFailed] = useState(false)
+  const selected = useRef<Order | GroupOrder | null>(null)
   const requestId = useRef(0)
   /** Close modal */
   const handleClose = () => {
+    ++requestId.current
     setVisible(false);
   };
 
   /** Open modal and fetch order details */
   const handleOpen = (order: Order | GroupOrder) => {
     const current = ++requestId.current
+    selected.current = order
+    setFailed(false)
     setData(null)
     setVisible(true);
-    const order_no = (order as GroupOrder).orders?.length ? (order as GroupOrder).orders[0].id : (order as Order).id
-    getOrderDetail(order_no)
+    const orderId = 'orders' in order ? order.orders[0]?.id : order.id
+    if (!orderId) {
+      setFailed(true)
+      return
+    }
+    getOrderDetail(orderId)
       .then(res => {
         if (current === requestId.current) setData(res as Order | GroupOrder)
-      }).catch(() => { if (current === requestId.current) handleClose() })
+      }).catch(() => { if (current === requestId.current) setFailed(true) })
   };
 
   /** Format order information items */
@@ -134,19 +143,32 @@ const OrderDetail = forwardRef<OrderDetailRef, OrderDetailProps>(({ getProductNa
       onCancel={handleClose}
       width={600}
     >
-      <Descriptions
+      {failed && (
+        <Alert
+          type="error"
+          showIcon
+          message={t('package.loadFailure')}
+          action={
+            <Button onClick={() => selected.current && handleOpen(selected.current)}>
+              {t('package.retryLoad')}
+            </Button>
+          }
+        />
+      )}
+      {!failed && !data && <Spin />}
+      {data && <Descriptions
         title={t('pricing.orderInfo')}
         column={1}
         items={formatItems as DescriptionsProps['items']}
         classNames={{ label: 'rb:w-50 rb:text-[#5B6167]!', title: 'rb:font-medium! rb:text-[#5B6167]!' }}
-      />
-      <Descriptions
+      />}
+      {data && <Descriptions
         title={t('pricing.paymentVoucher')}
         column={1}
         items={formatPayItems as DescriptionsProps['items']}
         classNames={{ label: 'rb:w-50 rb:text-[#5B6167]!', title: 'rb:font-medium! rb:text-[#5B6167]!' }}
         className="rb:mt-6!"
-      />
+      />}
     </RbModal>
   );
 });

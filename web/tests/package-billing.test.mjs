@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cartPrice, clampCount, durationUnit, grantLabel, lineAmount, maxDuration, orderItems, planCredit, withinLimits } from '../src/views/Package/billing.ts'
+import i18next from 'i18next'
+import { detail as en } from '../src/i18n/en/detail.ts'
+import { detail as zh } from '../src/i18n/zh/detail.ts'
+import { beginCheckout, isDefiniteRejection, markPending, pendingOrder } from '../src/views/OrderPayment/submission.ts'
+import { cartPrice, money, orderDuration, renewalExpiry, clampCount, durationUnit, grantLabel, lineAmount, maxDuration, orderItems, planCredit, withinLimits } from '../src/views/Package/billing.ts'
 import { productName } from '../src/views/OrderHistory/productName.ts'
 
 const monthly = {
@@ -59,9 +63,9 @@ test('duration bounds follow the billing cycle', () => {
 })
 
 test('plan ratios, zero fixed grants and missing legacy values remain distinct', () => {
-  const values = (_, params) => params
-  assert.deepEqual(planCredit({calc_type: 'ratio',ratio: '0.145'}, values), {percent:14.5})
-  assert.deepEqual(planCredit({calc_type: 'fixed',fixed_amount: '0'}, values), {amount:'0.00'})
+  const values = (key, params) => ({ key, ...params })
+  assert.deepEqual(planCredit({calc_type: 'ratio',ratio: '0.145'}, values), {key:'package.percentOfPaid',percent:14.5})
+  assert.deepEqual(planCredit({calc_type: 'fixed',fixed_amount: '0'}, values), {key:'package.perCycle',amount:'0.00'})
   assert.equal(planCredit(null, values), '')
 })
 
@@ -71,4 +75,70 @@ test('grouped order display handles cycle multipliers, old periods and missing s
   assert.equal(productName(group, key=>key.split('.')[1],false),
     '年包 × 2 packShares · 3 years / 年包 × 2 packShares · 2 years / resource_pack × 1 packShares · 1 cycles')
   assert.equal(productName({package_snapshot:null}, key=>key,false), '- × 1')
+})
+
+test('decimal amounts handle fractional prices, scientific notation, floats and invalid inputs', () => {
+  assert.equal(lineAmount(0.1 + 0.2, 100, 1), 30)
+  assert.equal(lineAmount(1e-7, 100, 120), 0)
+  assert.equal(lineAmount('1e-3', 100, 1), 0.1)
+  assert.equal(lineAmount('0.105', 3, 1), 0.32)
+  for (const value of ['abc', '', 'Infinity', NaN, Infinity, null]) assert.equal(lineAmount(value, 1, 1), 0)
+  assert.equal(lineAmount('9007199254740992', 1, 1), 0)
+  assert.equal(money(null), '—')
+  assert.equal(money(undefined), '—')
+  assert.equal(money(0), '¥0.00')
+})
+
+test('old month counts remain consistent with their display unit', () => {
+  assert.deepEqual(orderDuration(undefined, null, 24), { duration: 24, unit: 'months' })
+  assert.deepEqual(orderDuration('quarterly', null, 12), { duration: 4, unit: 'quarters' })
+  assert.deepEqual(orderDuration('yearly', null, 18), { duration: 18, unit: 'months' })
+  assert.deepEqual(orderDuration('yearly', 3, 12), { duration: 3, unit: 'years' })
+  const old = { source_type: 'resource_pack', periods: 24, package_snapshot: null }
+  assert.match(productName(old, translate, true), /24 months$/)
+})
+
+test('renewals add complete months from the later of now and expiry', () => {
+  const now = new Date(2026, 0, 15, 12).getTime()
+  const expired = new Date(2025, 0, 15, 12).getTime()
+  assert.equal(renewalExpiry(expired, 'quarterly', 2, now), new Date(2026, 6, 15, 12).getTime())
+  const later = new Date(2026, 2, 15, 12).getTime()
+  assert.equal(renewalExpiry(later, 'yearly', 1, now), new Date(2027, 2, 15, 12).getTime())
+  assert.equal(renewalExpiry(later, 'unsupported', 1, now), undefined)
+})
+
+test('real translations render ratios, limits and unlimited values in both languages', async () => {
+  const instance = i18next.createInstance()
+  await instance.init({lng:'en',resources:{en:{translation:en},zh:{translation:zh}}})
+  for (const lng of ['en','zh']) {
+    const t = instance.getFixedT(lng)
+    const result = planCredit({calc_type:'ratio',ratio:'0.145'},t)
+    assert.match(result, /14.5%/)
+    assert.ok(!result.includes('package.'))
+    assert.ok(t('package.cartLimit', {items:51,packs:121}).includes('51'))
+    assert.ok(t('package.cartLimit', {items:51,packs:121}).includes('121'))
+    assert.ok(t('package.periodLimit', {years:11}).includes('11'))
+    assert.ok(!t('package.unlimited').includes('package.'))
+    assert.ok(!t('package.quarterly').includes('package.'))
+  }
+})
+
+test('only definite rejections allow submission to be retried', () => {
+  assert.equal(beginCheckout().length,32)
+  assert.notEqual(beginCheckout(),beginCheckout())
+  for (const status of [400,401,403,404,422]) assert.equal(isDefiniteRejection({response:{status}}),true)
+  for (const status of [408,409,500,502,504]) assert.equal(isDefiniteRejection({response:{status}}),false)
+  assert.equal(isDefiniteRejection(new Error('network failed')),false)
+  assert.equal(isDefiniteRejection({code:10001}),true)
+  assert.equal(isDefiniteRejection({code:500}),false)
+  assert.equal(isDefiniteRejection({code:50001}),false)
+})
+
+test('pending order protection isolates checkouts and works without session storage', () => {
+  const key = beginCheckout()
+  markPending('first', key)
+  assert.equal(pendingOrder('first'), key)
+  assert.equal(pendingOrder('second'), undefined)
+  markPending('first')
+  assert.equal(pendingOrder('first'), undefined)
 })

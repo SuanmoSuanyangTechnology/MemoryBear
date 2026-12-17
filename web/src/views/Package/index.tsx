@@ -59,7 +59,11 @@ export const UnitWrapper = ({ titleKey, value, icon, unit, theme_color = '#17171
       </Flex>
       <div className="rb:text-[13px] rb:leading-4.5">
         <div className="rb:text-[#5F6266]">{t(`package.${titleKey}`)}</div>
-        {value != null ? <div>{value} {unit ? t(`package.${unit}`) : ''}</div> : <div>—</div>}
+        <div>
+          {value === null && t('package.unlimited')}
+          {value === undefined && '—'}
+          {value != null && <>{value} {unit ? t(`package.${unit}`) : ''}</>}
+        </div>
       </div>
     </Flex>
   )
@@ -310,7 +314,7 @@ const Package: FC = () => {
                         type={['permanent_free', 'local_deployment'].includes(pkg.billing_cycle) ? 'default' : 'primary'}
                         block
                         className={btnClassNames[['permanent_free', 'local_deployment'].includes(pkg.billing_cycle) ? 'permanent_free' : 'default']}
-                        disabled={isPrivateAvailable && !subscriptionReady && ['monthly', 'yearly'].includes(pkg.billing_cycle)}
+                        disabled={isPrivateAvailable && !subscriptionReady && ['monthly', 'quarterly', 'yearly'].includes(pkg.billing_cycle)}
                         onClick={() => handleChoosePlan(pkg)}
                       >
                         {pkg.billing_cycle === 'permanent_free'

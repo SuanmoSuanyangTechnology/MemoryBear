@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "test:billing": "tsx --test tests/package-billing.test.mjs",
     "lint": "eslint .",
     "preview": "vite preview",
     "install:private": "node install-private.js",
@@ -43,6 +44,7 @@
     "crypto-js": "^4.2.0",
     "d3": "^7.9.0",
     "dayjs": "^1.11.18",
+    "decimal.js": "^10.6.0",
     "echarts": "^5.6.0",
     "echarts-for-react": "^3.0.2",
     "echarts-wordcloud": "^2.1.0",
@@ -103,6 +105,7 @@
     "globals": "^16.4.0",
     "less": "^4.4.2",
     "terser": "^5.44.0",
+    "tsx": "^4.21.0",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.45.0",
     "unplugin-auto-import": "^20.2.0",

@@ -19,7 +19,7 @@ export interface Package {
     // Plan price
     price: string | null;
     // Billing cycle
-    billing_cycle: "monthly" | "yearly" | "permanent_free" | "local_deployment";
+    billing_cycle: "monthly" | "quarterly" | "yearly" | "permanent_free" | "local_deployment";
     // Core value proposition
     core_value: string | null;
     core_value_en: string | null;
@@ -95,7 +95,7 @@ export interface ResourcePack {
 }
 export interface ResourceUsageItem {
   used: number;
-  limit: number;
+  limit: number | null;
   percentage: number;
   unit: string;
   per_workspace: {
@@ -115,7 +115,7 @@ export interface CartItem {
 }
 
 export interface PackInstance {
-  resource_pack_instance_id: string
+  resource_pack_instance_id?: string | null
   kind?: 'quota' | 'credit'
   name_zh: string
   name_en: string

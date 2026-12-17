@@ -51,6 +51,7 @@ export type OrderForm = {
   business_type: 'purchase' | 'upgrade' | 'renewal'
 } | {
   source_type: 'resource_pack'
+  business_type: 'purchase'
   items: Array<{
     resource_pack_id: string
     tier_id: string

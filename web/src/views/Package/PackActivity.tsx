@@ -3,33 +3,34 @@ import { Alert, Button, Drawer, Flex, Select, Table, Tabs, Typography } from 'an
 import { useTranslation } from 'react-i18next'
 import { getPackInstances, getCreditRecords } from '@/api/package'
 import { formatDateTime } from '@/utils/format'
-import { durationUnit, lineAmount } from './billing'
+import { durationUnit, lineAmount, money } from './billing'
 import type { PackInstance, CreditRecord } from './types'
 
 type Page<T> = { items: T[]; page: { total: number }; summary?: { total_amount: string | number } }
 const date = (value?: number) => (value ? formatDateTime(value) : '—')
-const money = (value?: string | number | null) => (value == null ? '—' : '¥' + Number(value).toFixed(2))
+const PAGE_SIZE = 10
 
 export default function PackActivity({ admin }: { admin: boolean }) {
   const { t, i18n } = useTranslation()
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState('packs')
   const [filter, setFilter] = useState('all')
-  const [page, setPage] = useState(1)
+  const [packPage, setPackPage] = useState(1)
+  const [ledgerPage, setLedgerPage] = useState(1)
   const [packs, setPacks] = useState<Page<PackInstance>>()
   const [records, setRecords] = useState<Page<CreditRecord>>()
   const [retry, setRetry] = useState(0)
   const [failed, setFailed] = useState(false)
   const [loading, setLoading] = useState(false)
   const ledger = admin && tab === 'ledger'
+  const page = ledger ? ledgerPage : packPage
+  const recordType = ledger && filter !== 'all' ? filter : undefined
   useEffect(() => {
     if (!open) return
     let active = true
     setLoading(true)
     setFailed(false)
-    setPacks(undefined)
-    setRecords(undefined)
-    const request = ledger ? getCreditRecords(page, 10, filter) : getPackInstances(page, 10)
+    const request = ledger ? getCreditRecords(page, PAGE_SIZE, recordType) : getPackInstances(page, PAGE_SIZE)
     request
       .then((res) => {
         if (!active) return
@@ -37,7 +38,10 @@ export default function PackActivity({ admin }: { admin: boolean }) {
         else setPacks(res as Page<PackInstance>)
       })
       .catch(() => {
-        if (active) setFailed(true)
+        if (!active) return
+        if (ledger) setRecords(undefined)
+        else setPacks(undefined)
+        setFailed(true)
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -45,12 +49,12 @@ export default function PackActivity({ admin }: { admin: boolean }) {
     return () => {
       active = false
     }
-  }, [ledger, filter, page, open, retry])
+  }, [ledger, recordType, page, open, retry])
   const pagination = {
     current: page,
-    pageSize: 10,
+    pageSize: PAGE_SIZE,
     total: (ledger ? records : packs)?.page?.total ?? 0,
-    onChange: setPage,
+    onChange: ledger ? setLedgerPage : setPackPage,
     showSizeChanger: false,
   }
   return (
@@ -59,7 +63,12 @@ export default function PackActivity({ admin }: { admin: boolean }) {
         onClick={() => {
           setOpen(true)
           setTab('packs')
-          setPage(1)
+          setPackPage(1)
+          setLedgerPage(1)
+          setFilter('all')
+          setFailed(false)
+          setRecords(undefined)
+          setPacks(undefined)
         }}
       >
         {t('package.myPacks')}
@@ -68,10 +77,7 @@ export default function PackActivity({ admin }: { admin: boolean }) {
         {admin && (
           <Tabs
             activeKey={tab}
-            onChange={(key) => {
-              setTab(key)
-              setPage(1)
-            }}
+            onChange={setTab}
             items={[
               { key: 'packs', label: t('package.myPacks') },
               { key: 'ledger', label: t('package.ledger') },
@@ -94,15 +100,14 @@ export default function PackActivity({ admin }: { admin: boolean }) {
                 style={{ width: 200 }}
                 onChange={(value) => {
                   setFilter(value)
-                  setPage(1)
+                  setLedgerPage(1)
                 }}
-                options={['all', 'gift', 'recharge', 'resource_pack_credit'].map((value) => ({
-                  value,
-                  label: t(
-                    'package.' +
-                      (value === 'all' ? 'allRecords' : value === 'resource_pack_credit' ? 'creditPack' : value)
-                  ),
-                }))}
+                options={[
+                  { value: 'all', label: t('package.allRecords') },
+                  { value: 'gift', label: t('package.gift') },
+                  { value: 'recharge', label: t('package.recharge') },
+                  { value: 'resource_pack_credit', label: t('package.creditPack') },
+                ]}
               />
               {records?.summary && (
                 <span>
@@ -147,7 +152,7 @@ export default function PackActivity({ admin }: { admin: boolean }) {
         ) : (
           <Table<PackInstance>
             loading={loading}
-            rowKey="resource_pack_instance_id"
+            rowKey={(row) => row.resource_pack_instance_id || [row.name_zh, row.name_en, row.started_at, row.expired_at, row.quantity].join('-')}
             scroll={{ x: 1080 }}
             pagination={pagination}
             dataSource={packs?.items ?? []}
@@ -159,9 +164,11 @@ export default function PackActivity({ admin }: { admin: boolean }) {
                   <>
                     {i18n.language.startsWith('en') ? row.name_en : row.name_zh}
                     <div>
-                      <Typography.Text type="secondary" copyable={{ text: row.resource_pack_instance_id }}>
-                        {row.resource_pack_instance_id.slice(0, 8)}…
-                      </Typography.Text>
+                      {row.resource_pack_instance_id ? (
+                        <Typography.Text type="secondary" copyable={{ text: row.resource_pack_instance_id }}>
+                          {row.resource_pack_instance_id.slice(0, 8)}…
+                        </Typography.Text>
+                      ) : '—'}
                     </div>
                   </>
                 ),

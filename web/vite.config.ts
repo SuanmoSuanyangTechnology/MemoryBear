@@ -87,7 +87,7 @@ export default defineConfig({
         assetFileNames: 'assets/[ext]/[name]-[hash].[ext]',
       },
     },
-    // Minification options
+    // Terser is installed as a devDependency for production builds.
     minify: 'terser',
     terserOptions: {
       compress: {

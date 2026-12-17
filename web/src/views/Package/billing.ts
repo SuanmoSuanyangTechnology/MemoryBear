@@ -1,17 +1,45 @@
 import type { TFunction } from 'i18next'
 import type { CartItem, Package, ResourcePackTier } from './types'
-import { getUnit } from './constant.ts'
+import Decimal from 'decimal.js'
+import dayjs from 'dayjs'
+import { getUnit, MAX_ITEMS, MAX_SHARES, MAX_QUANTITY, MAX_YEARS } from './constant.ts'
 
-export const maxDuration = (cycle?: string) => (cycle === 'yearly' ? 10 : cycle === 'quarterly' ? 40 : 120)
-export const durationUnit = (cycle?: string) =>
-  cycle === 'yearly' ? 'years' : cycle === 'quarterly' ? 'quarters' : cycle === 'monthly' ? 'months' : 'cycles'
+const cycles = new Map([
+  ['monthly', { months: 1, unit: 'months' }],
+  ['quarterly', { months: 3, unit: 'quarters' }],
+  ['yearly', { months: 12, unit: 'years' }],
+])
+const cycleMonths = (cycle = '') => cycles.get(cycle)?.months
+export const durationUnit = (cycle = '') => cycles.get(cycle)?.unit ?? 'cycles'
+export const maxDuration = (cycle?: string) => (MAX_YEARS * 12) / (cycleMonths(cycle) ?? 1)
+
+export function orderDuration(cycle?: string, multiplier?: number | null, periods?: number | null) {
+  if (multiplier != null) return { duration: multiplier, unit: durationUnit(cycle) }
+  const months = cycleMonths(cycle)
+  if (!periods) return { duration: 1, unit: durationUnit(cycle) }
+  if (!months || periods % months !== 0) return { duration: periods, unit: 'months' }
+  return { duration: periods / months, unit: durationUnit(cycle) }
+}
+
+export function renewalExpiry(expiry: number | null | undefined, cycle: string | undefined, count: number, now: number) {
+  const months = cycleMonths(cycle)
+  if (!months || expiry == null) return undefined
+  return dayjs(Math.max(now, expiry)).add(count * months, 'month').valueOf()
+}
+
 export const clampCount = (value: number | null, max: number) => Math.min(max, Math.max(1, Math.trunc(value || 1)))
 
-// Multiply in cents, then round the complete line once for fractional unit prices.
+// Round only after multiplying the entire line, including fractional unit prices.
 export function lineAmount(price: string | number | null, quantity: number, duration: number) {
-  const [integer, fraction = ''] = String(price ?? 0).split('.')
-  const factor = 10 ** fraction.length
-  return Math.round(((Number(integer) * factor + Number(fraction)) * quantity * duration * 100) / factor) / 100
+  if (price == null || !Number.isFinite(Number(price)) || !Number.isFinite(quantity * duration)) return 0
+  const amount = new Decimal(String(price).trim() || '0').times(quantity).times(duration)
+  const cents = amount.times(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber()
+  return Number.isSafeInteger(cents) ? cents / 100 : 0
+}
+
+export const money = (value: string | number | null | undefined) => {
+  if (value == null || !Number.isFinite(Number(value))) return '—'
+  return '¥' + Number(value).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
 export const itemPrice = ({ tier, quantity, duration }: CartItem) => lineAmount(tier.unit_price, quantity, duration)
@@ -20,8 +48,8 @@ export const cartPrice = (items: CartItem[]) =>
 export const countPacks = (items: CartItem[]) => items.reduce((sum, item) => sum + item.quantity, 0)
 export const withinLimits = (items: CartItem[]) =>
   items.length > 0 &&
-  items.length <= 50 &&
-  countPacks(items) <= 120 &&
+  items.length <= MAX_ITEMS &&
+  countPacks(items) <= MAX_SHARES &&
   new Set(items.map((item) => item.pack.id)).size === items.length &&
   items.every(
     ({ pack, tier, quantity, duration }) =>
@@ -29,12 +57,13 @@ export const withinLimits = (items: CartItem[]) =>
       !!tier.tier_id &&
       Number.isInteger(quantity) &&
       quantity >= 1 &&
-      quantity <= 100 &&
+      quantity <= MAX_QUANTITY &&
       Number.isInteger(duration) &&
       duration >= 1 &&
       duration <= maxDuration(tier.billing_cycle) &&
       Number.isFinite(Number(tier.unit_price)) &&
       Number(tier.unit_price) > 0 &&
+      lineAmount(tier.unit_price, quantity, duration) > 0 &&
       (pack.kind !== 'credit' || Number(tier.credit_amount) > 0)
   )
 
@@ -48,7 +77,7 @@ export function orderItems(items: CartItem[]) {
 }
 
 export function grantLabel(tier: ResourcePackTier, quantity: number, t: TFunction) {
-  if (tier.credit_amount != null) return '¥' + lineAmount(tier.credit_amount, quantity, 1).toFixed(2)
+  if (tier.credit_amount != null) return money(lineAmount(tier.credit_amount, quantity, 1))
   return (
     Object.entries(tier.quota_grants ?? {})
       .map(

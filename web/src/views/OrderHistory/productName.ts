@@ -1,4 +1,5 @@
 import type { TFunction } from 'i18next'
+import { durationUnit, money, orderDuration } from '../Package/billing.ts'
 import { typeMap } from './constant.ts'
 import type { GroupOrder, Order } from './types'
 import type { Package } from '@/views/Package/types'
@@ -20,22 +21,11 @@ export function productName(data: Order | GroupOrder, t: TFunction, en: boolean)
         pack?.billing_units
       ) {
         const quantity = order.quantity ?? order.multiplier ?? 1
-        const cycle = tier?.billing_cycle as string | undefined
-        const unit =
-          cycle === 'yearly'
-            ? 'years'
-            : cycle === 'quarterly'
-            ? 'quarters'
-            : cycle === 'monthly' || (order.duration_multiplier == null && order.periods)
-            ? 'months'
-            : 'cycles'
-        const duration =
-          order.duration_multiplier ??
-          (order.periods ? order.periods / (cycle === 'yearly' ? 12 : cycle === 'quarterly' ? 3 : 1) : 1)
+        const { duration, unit } = orderDuration(tier?.billing_cycle, order.duration_multiplier, order.periods)
         const name = (en ? pack?.name_en : pack?.name_zh) || pack?.name_zh || t('package.resource_pack')
         const grants =
           tier?.credit_amount != null
-            ? t('package.modelCredit') + ' ¥' + tier.credit_amount
+            ? t('package.modelCredit') + ' ' + money(tier.credit_amount)
             : Object.entries(tier?.quota_grants ?? {})
                 .map(([key, value]) => t('package.' + key, { defaultValue: key }) + ' +' + value)
                 .join(', ')
@@ -48,11 +38,9 @@ export function productName(data: Order | GroupOrder, t: TFunction, en: boolean)
         ? t('pricing.' + (typeMap[order.legacy_product_type] || 'biz') + '.type')
         : (en ? plan?.name_en : plan?.name) || plan?.name || '-'
       const cycle = plan?.billing_cycle
-      return `${name} × ${order.multiplier ?? 1}${
-        cycle === 'monthly' || cycle === 'yearly'
-          ? ' ' + t(cycle === 'yearly' ? 'package.years' : 'package.months')
-          : ''
-      }`
+      const unit = durationUnit(cycle)
+      const suffix = unit === 'cycles' ? '' : ' ' + t('package.' + unit)
+      return name + ' × ' + (order.multiplier ?? 1) + suffix
     })
     .join(' / ')
 }

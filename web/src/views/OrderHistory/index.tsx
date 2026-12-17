@@ -52,6 +52,7 @@ const OrderHistory: React.FC = () => {
     { label: t('pricing.renewal'), value: 'renewal' },
     { label: t('pricing.upgrade'), value: 'upgrade' },
     { label: t('pricing.downgrade'), value: 'downgrade' },
+    { label: t('pricing.recharge'), value: 'recharge' },
     { label: t('pricing.free'), value: 'free' }
   ]
 

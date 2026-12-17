@@ -67,6 +67,7 @@ export interface OrderDetailRef {
 export interface OrderItem extends Order {
   resource_pack_instance_id: string | null;
   source_type: 'resource_pack' | 'package_plan';
+  /** OrderResponse channels documented for direct and SSO orders. */
   source_channel: 'direct' | 'sso';
   source_id: string | null;
 }
