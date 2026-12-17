@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 from pypdf import PdfReader
@@ -240,14 +241,23 @@ def _estimate_pages(file_name: str, file_binary: bytes) -> int | None:
 def _media_file_url(
     runtime: ProcessRuntime,
     file_key: str,
-    file_name: str,
+    snapshot: ParseDocumentSnapshot,
 ) -> str:
+    # MinIO 的签名地址可能只在内网可达，复用知识库网关的匿名原文件下载入口。
+    if runtime.settings.storage_type == "minio":
+        prefix = runtime.settings.file_local_server_url.strip().rstrip("/")
+        parts = urlsplit(prefix)
+        if (
+            parts.scheme == "https" and parts.hostname and parts.username is None
+            and not parts.query and not parts.fragment
+        ):
+            return f"{prefix}/files/{snapshot.file_id}"
     storage = KnowledgeFileStorage(runtime.storage)
     url = runtime.run_async(
         lambda: storage.get_signed_url(
             file_key,
             expires=MEDIA_SIGNED_URL_EXPIRES_SECONDS,
-            file_name=file_name,
+            file_name=snapshot.source_file_name,
         )
     )
     if not url:
@@ -294,12 +304,12 @@ def build_document_vision_model(
     if field_name == "audio2text_id":
         return AudioTranscriptionChunkModel.for_invoke_sync_ref(
             ref, pool=runtime.model_runtime,
-            file_url=_media_file_url(runtime, file_key, snapshot.source_file_name),
+            file_url=_media_file_url(runtime, file_key, snapshot),
         )
     if field_name == "video2text_id":
         return VideoUnderstandingChunkModel.for_invoke_sync_ref(
             ref, pool=runtime.model_runtime,
-            video_url=_media_file_url(runtime, file_key, snapshot.source_file_name),
+            video_url=_media_file_url(runtime, file_key, snapshot),
             lang="Chinese",
         )
     return ImageQWenCV.for_invoke_sync_ref(ref, pool=runtime.model_runtime, lang="Chinese")
