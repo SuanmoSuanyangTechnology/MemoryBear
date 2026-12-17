@@ -125,7 +125,7 @@ class AutomaticForgettingUseCases:
                 total_active = self._graph.total_active_count(uid)
                 active_core = self._graph.active_core_count(uid)
                 self._repository.update_memory_count(scope, total_active)
-                # The API's count sync looks up quota again, including its tenant cache.
+                # Recheck the current quota before deciding whether to requeue the user.
                 current_limit = self._memory_limit(scope.tenant_id)
                 heartbeat()
                 finished = self._coordination.finish(
