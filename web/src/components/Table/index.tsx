@@ -60,6 +60,8 @@ interface TableComponentProps<T = Record<string, unknown>, Q = Record<string, un
   /** Auto fill parent container height, tbody scrolls when content overflows */
   fillHeight?: boolean;
   onLoad?: (res: any) => void;
+  /** Retry the failed page with the same query and page size. */
+  onLoadError?: (retry: () => void) => void;
 }
 
 /** Ref methods exposed to parent component */
@@ -100,6 +102,7 @@ const RbTable = forwardRef(<T = Record<string, unknown>, Q = Record<string, unkn
   currentPageKey = 'page',
   fillHeight = false,
   onLoad,
+  onLoadError,
   ...props
 }: TableComponentProps<T, Q>, ref: React.Ref<TableRef>) => {
   const { t } = useTranslation();
@@ -186,6 +189,7 @@ const RbTable = forwardRef(<T = Record<string, unknown>, Q = Record<string, unkn
     /** Build query parameters and call API */
     request.get(apiUrl, params, { signal: abortController.signal })
       .then((res: any) => {
+        if (abortController.signal.aborted) return
         /** Support two response formats: direct total or total in page object */
         const totalCount = res.page?.total ?? res.total ?? 0;
         setTotal(totalCount)
@@ -195,8 +199,14 @@ const RbTable = forwardRef(<T = Record<string, unknown>, Q = Record<string, unkn
         onLoad?.(res)
       })
       .catch(err => {
+        if (abortController.signal.aborted) return
         if (err.name !== 'AbortError') {
-          console.log('err', err)
+          if (onLoadError) {
+            setData([])
+            onLoadError(() => getList(pageData))
+          } else {
+            console.log('err', err)
+          }
         }
         setLoading(false)
       })
@@ -205,6 +215,10 @@ const RbTable = forwardRef(<T = Record<string, unknown>, Q = Record<string, unkn
   /** Reload data when initialized or apiParams changes */
   useEffect(() => {
     loadData()
+    return () => {
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current)
+      abortControllerRef.current?.abort()
+    }
   }, [apiParams])
 
   /** Handle page change event */

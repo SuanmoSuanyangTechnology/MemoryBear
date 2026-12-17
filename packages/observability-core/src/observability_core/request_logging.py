@@ -277,12 +277,15 @@ def log_request_failure(
         request.state.failure_logging_error = type(error).__name__
 
 
-def _trace_id(scope: Scope) -> str:
+def _scope_state(scope: Scope) -> dict:
     state = scope.get("state")
-    if isinstance(state, dict):
-        value = state.get("trace_id")
-        if isinstance(value, str) and value:
-            return value
+    return state if isinstance(state, dict) else {}
+
+
+def _trace_id(scope: Scope) -> str:
+    value = _scope_state(scope).get("trace_id")
+    if isinstance(value, str) and value:
+        return value
     return "<unresolved>"
 
 
@@ -356,7 +359,7 @@ class RequestLoggingMiddleware:
             raise
         except Exception as exc:
             completion = "error"
-            reported = scope.get("state", {}).get("app_logged_exception_ids", ())
+            reported = _scope_state(scope).get("app_logged_exception_ids", ())
             if id(exc) not in reported:
                 unreported_error = exc
             raise
@@ -369,7 +372,8 @@ class RequestLoggingMiddleware:
                 final_status = 0
             duration_ms = max(0, (time.perf_counter_ns() - started_at) // 1_000_000)
             trace_id = _trace_id(scope)
-            failure = scope.get("state", {}).get("app_failure")
+            state = _scope_state(scope)
+            failure = state.get("app_failure")
             transport_nodes = _exception_nodes(unreported_error)
             sensitive_transport = len(transport_nodes) >= MAX_FAILURE_FIELDS or any(
                 _sensitive_exception(item) for item in transport_nodes
@@ -406,7 +410,7 @@ class RequestLoggingMiddleware:
                     failure.get("response_code") if failure else None,
                     failure.get("error_code") if failure else None,
                     failure.get("message") if failure else None,
-                    scope.get("state", {}).get("failure_logging_error"),
+                    state.get("failure_logging_error"),
                     transport_diagnostics,
                     exc_info=(
                         type(unreported_error),

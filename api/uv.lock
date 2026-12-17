@@ -1973,6 +1973,11 @@ wheels = [
 ]
 
 [[package]]
+name = "memory-contracts"
+version = "0.1.0"
+source = { editable = "../packages/memory-contracts" }
+
+[[package]]
 name = "modelscope"
 version = "1.36.1"
 source = { registry = "https://mirrors.cloud.tencent.com/pypi/simple" }
@@ -3161,6 +3166,7 @@ dependencies = [
     { name = "markupsafe" },
     { name = "matplotlib" },
     { name = "mcp" },
+    { name = "memory-contracts" },
     { name = "modelscope" },
     { name = "neo4j" },
     { name = "networkx" },
@@ -3313,6 +3319,7 @@ requires-dist = [
     { name = "markupsafe", specifier = "==3.0.3" },
     { name = "matplotlib", specifier = ">=3.10.7" },
     { name = "mcp", specifier = ">=1.21.1" },
+    { name = "memory-contracts", editable = "../packages/memory-contracts" },
     { name = "modelscope", specifier = "==1.36.1" },
     { name = "neo4j", specifier = ">=6.0.3" },
     { name = "networkx", specifier = ">=3.4.2" },

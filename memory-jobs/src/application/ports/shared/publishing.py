@@ -23,7 +23,11 @@ class Priority(StrEnum):
 
 
 class UnitPublisher(Protocol):
+    def publish_automatic_forgetting(self, *, end_user_id: str, inflight_token: str) -> None: ...
+
     def publish_gds_topology(self, *, end_user_id: str, inflight_token: str) -> None: ...
+
+    def publish_workspace_snapshot(self, workspace_id: str, inflight_token: str) -> None: ...
 
     def publish_user_tags(
         self, *, end_user_id: str, workspace_id: str, inflight_token: str, dispatch_index: int

@@ -559,19 +559,23 @@ class ReadPipeline:
             "results_ranked",
             {"count": len(results.memories), "order": "score_desc"},
         )
+        generated_summary = None
         if not options.skip_summary:
-            results.content_str = await self._summary_processor.summary(
+            summary_outcome = await self._summary_processor.summary(
                 query,
                 results.content,
                 memory_l0.content if memory_l0 else "",
                 await self._get_llm_client(),
                 on_error=self._record_retrieval_error,
             )
+            results.content_str = summary_outcome.answer_text
+            generated_summary = summary_outcome.generated_summary
         self._emit_stage(
             "context_prepared", {"memory_count": len(results.memories)}
         )
         combined = memory_l0 + results
         combined.execution_trace = execution_trace
+        combined.generated_summary = generated_summary
         self._emit_stage(
             "result_ready",
             {
@@ -750,19 +754,23 @@ class ReadPipeline:
             "results_ranked",
             {"count": len(results.memories), "order": "score_desc"},
         )
+        generated_summary = None
         if not options.skip_summary:
-            results.content_str = await self._summary_processor.summary(
+            summary_outcome = await self._summary_processor.summary(
                 query,
                 results.content,
                 memory_l0.content if memory_l0 else "",
                 await self._get_llm_client(),
                 on_error=self._record_retrieval_error,
             )
+            results.content_str = summary_outcome.answer_text
+            generated_summary = summary_outcome.generated_summary
         self._emit_stage(
             "context_prepared", {"memory_count": len(results.memories)}
         )
         combined = memory_l0 + results
         combined.execution_trace = results.execution_trace
+        combined.generated_summary = generated_summary
         items = project_result_items(memory_l0, results, limit=5)
         self._emit_stage(
             "result_ready",

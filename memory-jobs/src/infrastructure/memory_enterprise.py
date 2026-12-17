@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 #: Scene-name resolution endpoint on the enterprise service.
 SCENE_NAMES_PATH = "/internal/v1/ontology/scene-names"
+TENANT_SCENE_NAMES_PATH = "/internal/v1/ontology/tenant-scene-names"
 #: Per-tenant memory limits (plan quota + purchased resource packs).
 MEMORY_LIMITS_PATH = "/internal/v1/quota/tenants/{tenant_id}/memory-limits"
 #: Extraction-failure alert receiver (memory-jobs fast writes).
@@ -131,10 +132,19 @@ class MemoryEnterpriseManager:
         scenes through this path.
         """
 
+        return self._fetch_scene_names(SCENE_NAMES_PATH, scene_ids, tenant_id)
+
+    def own_scene_names(self, scene_ids: Sequence[UUID], tenant_id: UUID) -> dict[str, str]:
+        """Resolve a single batch of tenant-owned scenes."""
+        return self._fetch_scene_names(TENANT_SCENE_NAMES_PATH, scene_ids, tenant_id)
+
+    def _fetch_scene_names(
+        self, path: str, scene_ids: Sequence[UUID], tenant_id: UUID | TenantId
+    ) -> dict[str, str]:
         response = self.client().post(
-            SCENE_NAMES_PATH,
+            path,
             json={"scene_ids": [str(scene_id) for scene_id in scene_ids]},
-            headers=self._auth_headers(tenant_id=tenant_id),
+            headers=self._auth_headers(tenant_id=str(tenant_id)),
         )
         response.raise_for_status()
         payload: Any = response.json()
@@ -215,14 +225,17 @@ class MemoryEnterpriseManager:
             )
         return data
 
-    def memory_limits(self, tenant_id: UUID) -> Mapping[str, Any]:
+    def memory_limits(
+        self, tenant_id: UUID, *, require_code: bool = False
+    ) -> Mapping[str, Any]:
         """The tenant's memory limits, split by source (plan vs resource packs).
 
         Raises on a transport failure or an unusable payload. The service answers
         HTTP 200 even for a business error, so a non-zero ``code`` is a failure
         here too: treating the empty ``data`` as "no subscription" would silently
         downgrade the tenant to the free plan. The tenant travels both in the
-        path and in ``X-Tenant-Id``.
+        path and in ``X-Tenant-Id``. Automatic forgetting requires an explicit
+        integer success code before using the response for deletion.
         """
 
         response = self.client().get(
@@ -238,7 +251,7 @@ class MemoryEnterpriseManager:
                 f"{type(payload).__name__}"
             ) from None
         code = payload.get("code")
-        if code not in (0, None):
+        if code not in (0, None) or (require_code and type(code) is not int):
             raise ValueError(
                 f"memory-enterprise quota error: code={code} msg={payload.get('msg')}"
             )

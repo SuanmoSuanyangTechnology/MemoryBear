@@ -176,6 +176,14 @@ class JobsSettings(BaseSettings):
     task_send_sent_event: bool = Field(True, validation_alias="JOBS_TASK_SEND_SENT_EVENT")
     result_expires_seconds: int = Field(3600, ge=0, validation_alias="JOBS_RESULT_EXPIRES")
 
+    free_end_user_memory_limit: float = Field(
+        300, validation_alias="QUOTA_END_USER_MEMORY_LIMIT", allow_inf_nan=False
+    )
+    forget_scan_enabled: bool = Field(True, validation_alias="JOBS_FORGET_SCAN_ENABLED")
+    forget_scan_interval_minutes: int = Field(
+        5, ge=1, validation_alias="FORGET_SCAN_INTERVAL_MINUTES"
+    )
+
     # ---------------------------------------------------------- GDS topology
     gds_topology_scan_interval_minutes: int = Field(
         60, ge=1, validation_alias="GDS_TOPOLOGY_SCAN_INTERVAL_MINUTES"
@@ -186,6 +194,14 @@ class JobsSettings(BaseSettings):
     gds_topology_inflight_ttl_sec: int = Field(
         86400, ge=1, validation_alias="GDS_TOPOLOGY_INFLIGHT_TTL_SEC"
     )
+
+    workspace_statistics_scan_hour: int = Field(
+        17, ge=0, le=23, validation_alias="WORKSPACE_STATISTICS_SCAN_HOUR"
+    )
+    workspace_statistics_scan_minute: int = Field(
+        0, ge=0, le=59, validation_alias="WORKSPACE_STATISTICS_SCAN_MINUTE"
+    )
+    memory_read_backend: str = Field("ELASTIC", validation_alias="MEMORY_READ_BACKEND")
 
     user_tag_scan_enabled: bool = Field(True, validation_alias="JOBS_USER_TAG_SCAN_ENABLED")
     user_tag_refresh_hour: int = Field(18, ge=0, le=23, validation_alias="USER_TAG_REFRESH_HOUR")
