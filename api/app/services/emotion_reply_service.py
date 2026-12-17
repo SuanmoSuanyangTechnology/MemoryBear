@@ -43,7 +43,7 @@ async def resolve_emotion_reply(message: str) -> EmotionReplyData:
     except DefaultPolicyLoadError as exc:
         return _log_result(data, exc.fault_type)
 
-    # 默认策略按叶子编码建键（与 ontology_emotion_strategy 一致）；一级只用于展示分组。
+    # 策略提供方将一级策略映射到已勾选的二级编码。
     policy = snapshot.policies.get(result.emotion)
     if policy is None:
         return _log_result(data)

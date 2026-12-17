@@ -18,6 +18,15 @@ class EmotionTagsRequest(BaseModel):
     limit: int = Field(10, ge=1, le=100)
 
 
+class AdminEmotionTagsRequest(BaseModel):
+    """Management distribution request: no ``limit`` returns the full distribution."""
+
+    end_user_id: str = Field(..., min_length=1)
+    start_date: str | None = None
+    end_date: str | None = None
+    limit: int | None = Field(None, ge=1, le=100)
+
+
 class EmotionWordcloudRequest(BaseModel):
     end_user_id: str = Field(..., min_length=1)
     limit: int = Field(50, ge=1, le=200)

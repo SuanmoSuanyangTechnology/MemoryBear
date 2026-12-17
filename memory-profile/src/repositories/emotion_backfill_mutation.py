@@ -1,8 +1,15 @@
-"""Read repair for the API-owned dialogue emotion projection."""
+"""Read repair for the API-owned dialogue emotion projection.
+
+Sync only fills rows the projection is missing. An existing row may already hold a
+newer classification (the API writer upserts the same conversation as it finishes
+a fast write), and this table carries no version column to compare, so the safe
+idempotent rule is: normalize on insert, never overwrite an existing row.
+"""
 
 from datetime import datetime
 from uuid import NAMESPACE_URL, UUID, uuid5
 
+from redbear_model.emotion.contracts import normalize_emotion_leaf
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
@@ -30,7 +37,7 @@ class EmotionBackfillMutationRepository:
             """
             MATCH (d:Dialogue)
             WHERE d.end_user_id = $end_user_id
-              AND d.emotion IS NOT NULL AND d.created_at IS NOT NULL
+              AND d.id IS NOT NULL AND d.emotion IS NOT NULL AND d.created_at IS NOT NULL
               AND d.created_at >= $start_dt AND d.created_at < $end_dt
             RETURN d.id AS id, d.created_at AS created_at, d.emotion AS emotion
             """,
@@ -40,7 +47,22 @@ class EmotionBackfillMutationRepository:
         )
         if not rows:
             return 0
-        # Use the same IDs and UTC timestamps as the API's scheduled sync.
+        values = self._to_values(user_id, rows)
+        async with self.postgres.session() as session:
+            for start_index in range(0, len(values), 1000):
+                await session.execute(
+                    self._upsert_statement(values[start_index : start_index + 1000])
+                )
+            await session.commit()
+        return len(values)
+
+    @staticmethod
+    def _to_values(user_id: UUID, rows: list[dict]) -> list[dict]:
+        """Project stored dialogue emotions onto their leaf; unknown values stay verbatim.
+
+        Uses the same IDs and UTC timestamps as the API's scheduled sync, so both
+        writers land on one row per dialogue.
+        """
         values = []
         for row in rows:
             dialogue_id = str(row["id"])
@@ -55,21 +77,14 @@ class EmotionBackfillMutationRepository:
                     "dialogue_id": dialogue_id,
                     "end_user_id": user_id,
                     "created_at": as_utc_naive(created_at),
-                    "emotion": row["emotion"],
+                    "emotion": normalize_emotion_leaf(row["emotion"]) or row["emotion"],
                 }
             )
-        async with self.postgres.session() as session:
-            for start_index in range(0, len(values), 1000):
-                stmt = insert(DialogueEmotionRaw).values(values[start_index : start_index + 1000])
-                await session.execute(
-                    stmt.on_conflict_do_update(
-                        index_elements=[DialogueEmotionRaw.id],
-                        set_={
-                            "end_user_id": stmt.excluded.end_user_id,
-                            "created_at": stmt.excluded.created_at,
-                            "emotion": stmt.excluded.emotion,
-                        },
-                    )
-                )
-            await session.commit()
-        return len(values)
+        return values
+
+    @staticmethod
+    def _upsert_statement(values: list[dict]):
+        """Insert-only upsert: an existing row may already hold a newer result."""
+        return insert(DialogueEmotionRaw).values(values).on_conflict_do_nothing(
+            index_elements=["id"]
+        )

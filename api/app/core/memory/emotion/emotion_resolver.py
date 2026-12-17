@@ -18,6 +18,7 @@ from redbear_model.emotion.contracts import FastWriteEmotionResult
 from redbear_model.emotion.client import EmotionFallback, classify_emotion
 
 from app.core.config import settings
+from app.integrations.model.errors import ModelServiceClientError
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +73,12 @@ async def detect_emotion(
     effective_timeout = (
         settings.FAST_WRITE_EMOTION_TOTAL_TIMEOUT_SECONDS if timeout is None else timeout
     )
-    return await classify_emotion(predict, text, effective_timeout, fallback=fallback)
+    try:
+        return await classify_emotion(predict, text, effective_timeout, fallback=fallback)
+    except ModelServiceClientError as exc:
+        # The API's LLM adapter raises local errors outside RedBearModelError.
+        logger.warning("Emotion LLM fallback unavailable: error=%s", type(exc).__name__)
+        return None
 
 
 def start_detection(features: Any, message: str, *, sub_agent: bool = False) -> Optional["asyncio.Task"]:

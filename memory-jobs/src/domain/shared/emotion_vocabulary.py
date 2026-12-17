@@ -1,8 +1,6 @@
-"""Emotion vocabulary: the ten read buckets plus the leaf-keyed keyword lexicon.
+"""Suggestions group normalized leaves by primary. Keywords remain leaf-specific.
 
-``EMOTION_CODES`` (ten buckets) is what analytics and display read. The lexicon
-and everything the write path matches keywords with are keyed by the 30
-hierarchical leaves, the same split the API's ``emotion_buckets`` uses.
+EMOTION_CODES is the legacy V1 vocabulary, not the set of eligible evidence.
 """
 
 import re
@@ -13,9 +11,15 @@ from typing import Literal
 from redbear_model.emotion.contracts import (
     LEAF_TO_PRIMARY,
     LEGACY_EMOTION_ALIASES,
+    PRIMARY_TO_LEAVES,
     V1_EMOTION_CODES,
+    leaf_display_name,
     normalize_emotion_leaf,
+    primary_display_name,
+    primary_of,
+    v1_code,
 )
+from redbear_model.emotion.taxonomy import primary_polarity
 
 EMOTION_CODES = V1_EMOTION_CODES
 
@@ -56,6 +60,31 @@ NEGATIVE_EMOTIONS: frozenset[str] = frozenset(
 )
 
 NEUTRAL_EMOTIONS: frozenset[str] = frozenset({"neutral", "confusion"})
+
+#: 分层报表的 7 个一级编码（声明顺序即展示顺序）。
+PRIMARY_EMOTION_CODES: tuple[str, ...] = tuple(PRIMARY_TO_LEAVES)
+
+__all__ = [
+    "EMOTION_CODES",
+    "EMOTION_NAMES_EN",
+    "EMOTION_NAMES_ZH",
+    "EMOTION_LEXICON",
+    "NEGATIVE_EMOTIONS",
+    "NEUTRAL_EMOTIONS",
+    "POSITIVE_EMOTIONS",
+    "PRIMARY_EMOTION_CODES",
+    "emotion_display_name",
+    "emotion_valence",
+    "leaf_display_name",
+    "match_emotion_keywords",
+    "normalize_emotion_leaf",
+    "normalize_emotion_type",
+    "normalize_emotion_type_or_raw",
+    "primary_display_name",
+    "primary_of",
+    "primary_polarity",
+    "v1_code",
+]
 
 LEGACY_EMOTION_MAP = LEGACY_EMOTION_ALIASES
 

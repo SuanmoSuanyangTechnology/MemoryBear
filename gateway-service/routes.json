@@ -121,7 +121,7 @@
     {"path_prefix": "/api/memory_config", "service": "memory-profile", "base_url": "http://mem-profile:8080", "aud": "memory-profile"},
     {"path_prefix": "/api/memory/analytics", "service": "memory-profile", "base_url": "http://mem-profile:8080", "aud": "memory-profile"},
     {"path_prefix": "/api/memory/configs/community", "service": "memory-profile", "base_url": "http://mem-profile:8080", "aud": "memory-profile"},
-    {"path_prefix": "/api/memory/emotion-memory", "service": "memory-profile", "base_url": "http://mem-profile:8080", "aud": "memory-profile"},
+    {"path_prefix": "/api/memory/emotion-memory", "service": "memory-profile", "base_url": "http://mem-profile:8080", "aud": "memory-profile", "path_mode": "preserve"},
     {"path_prefix": "/api/memory/episodic-memory", "service": "memory-profile", "base_url": "http://mem-profile:8080", "aud": "memory-profile"},
     {"path_prefix": "/api/memory/explicit-memory", "service": "memory-profile", "base_url": "http://mem-profile:8080", "aud": "memory-profile"},
     {"path_prefix": "/api/memory/forget-memory", "service": "memory-profile", "base_url": "http://mem-profile:8080", "aud": "memory-profile"},

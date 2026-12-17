@@ -16,7 +16,7 @@ from redbear_model.emotion.contracts import (
     PRIMARY_NAMES,
     PRIMARY_TO_LEAVES,
 )
-from redbear_model.emotion.taxonomy import LEAF_DEFAULT_POLICIES, PRIMARY_DEFAULT_POLICIES
+from redbear_model.emotion.taxonomy import PRIMARY_DEFAULT_POLICIES
 
 # `premium` lives at the repository root, `app` inside core/api.
 for _parent in (
@@ -27,10 +27,10 @@ for _parent in (
 
 
 def _row(code: str) -> SimpleNamespace:
-    _polarity, tone, do_list, avoid_list = LEAF_DEFAULT_POLICIES[code]
+    _polarity, tone, do_list, avoid_list = PRIMARY_DEFAULT_POLICIES[code]
     return SimpleNamespace(
         emotion_code=code,
-        emotion_label=LEAF_NAMES[code][0],
+        emotion_label=PRIMARY_NAMES[code][0],
         polarity=_polarity,
         default_tone=tone,
         default_do_list=list(do_list),
@@ -38,7 +38,7 @@ def _row(code: str) -> SimpleNamespace:
     )
 
 
-CATALOG = {code: _row(code) for code in LEAF_DEFAULT_POLICIES}
+CATALOG = {code: _row(code) for code in PRIMARY_TO_LEAVES}
 
 
 class FakeEmotionRepository:
@@ -77,9 +77,7 @@ async def test_catalog_answers_one_group_per_primary_with_all_its_leaves():
 
     assert data.total == 7
     assert [item.emotion_code for item in data.items] == list(PRIMARY_TO_LEAVES)
-    assert [child.emotion_code for item in data.items for child in item.children] == list(
-        LEAF_DEFAULT_POLICIES
-    )
+    assert [child.emotion_code for item in data.items for child in item.children] == [leaf for leaves in PRIMARY_TO_LEAVES.values() for leaf in leaves]
     for item in data.items:
         primary = item.emotion_code
         assert item.emotion_label == PRIMARY_NAMES[primary][0]
@@ -124,77 +122,38 @@ async def test_a_primary_detail_answers_its_static_default_and_has_no_parent():
 
 
 @pytest.mark.asyncio
-async def test_a_leaf_detail_still_answers_its_own_row_and_criteria():
+async def test_a_leaf_detail_answers_its_primary_policy_and_own_criteria():
     detail = await _emotion_service().get_emotion("frustration")
 
     assert detail.parent_emotion_code == "conflict_repair"
-    assert detail.default_tone == LEAF_DEFAULT_POLICIES["frustration"][1]
+    assert detail.default_tone == PRIMARY_DEFAULT_POLICIES["conflict_repair"][1]
+    assert detail.decision_criteria
 
 
-def test_expanding_a_primary_row_lands_every_leaf_on_one_policy():
+def test_expanding_a_primary_row_stores_policy_and_selection_together():
     from premium.memory.ontology.schemas import EmotionStrategyInput
     from premium.memory.ontology.services.ontology_service import OntologyService
 
     plan = OntologyService._plan_strategies(
-        [EmotionStrategyInput(emotion_code="conflict_repair", tone="t")], {},
+        [EmotionStrategyInput(emotion_code="conflict_repair", tone="t", selected_secondary_codes=[])], {},
     )
+    (row,) = plan.writes
+    assert row.emotion_code == "conflict_repair"
+    assert row.selected_secondary_codes == ()
+    assert row.tone == "t"
 
-    assert [row.emotion_code for row in plan.writes] == list(
-        PRIMARY_TO_LEAVES["conflict_repair"]
+
+def test_detail_returns_the_persisted_empty_selection_and_policy():
+    from premium.memory.ontology.services.ontology_service import OntologyService
+
+    row = SimpleNamespace(
+        emotion_code="conflict_repair", tone="saved", do_list=["d"], avoid_list=[],
+        selected_secondary_codes=[],
     )
-    assert {row.tone for row in plan.writes} == {"t"}
-    assert {tuple(row.do_list) for row in plan.writes} == {
-        tuple(PRIMARY_DEFAULT_POLICIES["conflict_repair"][2])
-    }
-
-
-def test_expanding_a_ticked_primary_row_covers_only_those_leaves():
-    from premium.memory.ontology.schemas import EmotionStrategyInput
-    from premium.memory.ontology.services.ontology_service import OntologyService
-
-    plan = OntologyService._plan_strategies([
-        EmotionStrategyInput(
-            emotion_code="conflict_repair",
-            tone="t",
-            selected_secondary_codes=["impatience", "frustration"],
-        )
-    ], {})
-
-    assert {row.emotion_code for row in plan.writes} == {"frustration", "impatience"}
-    assert plan.deletes == ()
-
-
-def test_an_invalid_secondary_selection_is_reported_as_a_parameter_error():
-    from premium.memory.ontology.errors import OntologyError
-    from premium.memory.ontology.schemas import EmotionStrategyInput
-    from premium.memory.ontology.services.ontology_service import OntologyService
-
-    with pytest.raises(OntologyError, match="selected_secondary_codes"):
-        OntologyService._plan_strategies([
-            EmotionStrategyInput(
-                emotion_code="conflict_repair", selected_secondary_codes=["joy"]
-            )
-        ], {})
-
-
-def test_detail_collapses_stored_leaf_rows_into_one_primary_row():
-    from premium.memory.ontology.services.ontology_service import OntologyService
-
-    rows = [
-        (
-            SimpleNamespace(emotion_code="frustration", tone="t", do_list=["d"], avoid_list=[]),
-            "挫折",
-            "negative",
-        )
-    ]
-
-    (item,) = OntologyService._primary_strategies(rows)
-
+    (item,) = OntologyService._primary_strategies([(row, "冲突", "negative")])
     assert item.emotion_code == "conflict_repair"
-    assert item.emotion_label == PRIMARY_NAMES["conflict_repair"][0]
-    assert item.polarity == PRIMARY_DEFAULT_POLICIES["conflict_repair"][0]
-    assert item.selected_secondary_codes == ["frustration"]
-    assert (item.tone, item.do_list, item.avoid_list) == ("t", ["d"], [])
+    assert item.selected_secondary_codes == []
+    assert (item.tone, item.do_list, item.avoid_list) == ("saved", ["d"], [])
 
 
 @pytest.mark.asyncio
@@ -237,3 +196,51 @@ async def test_custom_policy_uses_exact_leaf_even_when_default_has_the_missing_l
         }
     assert await provider.get_strategy(app, tenant, 'impatience') is None
     assert await provider.get_strategy(app, tenant, 'conflict_repair') is None
+
+
+def test_partial_selection_and_omitted_policy_fields_use_primary_catalog():
+    from premium.memory.ontology.schemas import EmotionStrategyInput
+    from premium.memory.ontology.services.ontology_service import OntologyService
+
+    primary = "conflict_repair"
+    edit = EmotionStrategyInput(
+        emotion_code=primary, tone="t", avoid_list=[],
+        selected_secondary_codes=["impatience", "frustration"],
+    )
+    (row,) = OntologyService._plan_strategies([edit], {}).writes
+    assert row.selected_secondary_codes == ("frustration", "impatience")
+    assert OntologyService._merged_strategy_values(row, CATALOG[primary]) == (
+        "t", CATALOG[primary].default_do_list, [],
+    )
+
+
+def test_invalid_selection_is_reported_as_a_parameter_error():
+    from premium.memory.ontology.errors import OntologyError
+    from premium.memory.ontology.schemas import EmotionStrategyInput
+    from premium.memory.ontology.services.ontology_service import OntologyService
+
+    with pytest.raises(OntologyError, match="selected_secondary_codes"):
+        OntologyService._plan_strategies([
+            EmotionStrategyInput(emotion_code="conflict_repair", selected_secondary_codes=["joy"])
+        ], {})
+
+
+@pytest.mark.asyncio
+async def test_runtime_projects_only_selected_leaves_and_skips_empty_neutral():
+    from unittest.mock import AsyncMock, MagicMock
+    from uuid import uuid4
+
+    from premium.memory.ontology.repositories.emotion_reply_policy_repository import (
+        EmotionReplyPolicyRepository,
+    )
+
+    db = AsyncMock()
+    result = db.execute.return_value = MagicMock()
+    result.scalars.return_value.all.return_value = [
+        SimpleNamespace(emotion_code="neutral", selected_secondary_codes=[]),
+        SimpleNamespace(emotion_code="conflict_repair", selected_secondary_codes=["anger"],
+                        tone="edited", do_list=[], avoid_list=[]),
+    ]
+    assert await EmotionReplyPolicyRepository(db).strategies(uuid4()) == {
+        "anger": {"tone": "edited", "do_list": [], "avoid_list": []},
+    }

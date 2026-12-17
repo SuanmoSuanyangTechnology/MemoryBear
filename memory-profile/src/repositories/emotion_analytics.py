@@ -7,10 +7,9 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from redbear_model.emotion.contracts import emotion_filter_values
+from redbear_model.emotion.contracts import emotion_filter_values, normalize_emotion_leaf
 from sqlalchemy import Date, cast, func, select
 
-from src.common.vocabulary import normalize_emotion_type_or_raw
 from src.infrastructure.neo4j import Neo4jManager
 from src.infrastructure.postgres import PostgresManager
 from src.models.references import DialogueEmotionRaw, ImplicitEmotionsStorage
@@ -55,32 +54,32 @@ class EmotionRepository:
         return await self.neo4j.read_query(query, **params)
 
     async def get_emotion_wordcloud(
-        self, end_user_id: str, emotion_type: str | None = None, limit: int = 50
+        self, end_user_id: str, emotion_type: str | None = None
     ) -> list[dict[str, Any]]:
-        # Keep grouping by keyword AND normalized emotion, as in the legacy API.
+        """Keyword rows grouped by keyword and stored emotion value.
+
+        No LIMIT here: aliases and primary expansion merge in the service, and a
+        SQL-side cut would drop rows before they are merged. The service truncates
+        after merging and re-ranking.
+        """
         query = """
         MATCH (s:Statement)
         WHERE s.end_user_id = $end_user_id
+          AND s.delete_at IS NULL
           AND s.emotion_keywords IS NOT NULL AND s.emotion_type IS NOT NULL
           AND ($emotion_types IS NULL OR s.emotion_type IN $emotion_types)
-        WITH s, CASE s.emotion_type WHEN 'fear' THEN 'anxiety'
-                 WHEN 'surprise' THEN 'neutral' ELSE s.emotion_type END AS emotion_type
         UNWIND s.emotion_keywords AS keyword
-        WITH keyword, emotion_type, count(*) AS frequency,
+        WITH keyword, s.emotion_type AS emotion_type, count(*) AS frequency,
              avg(s.emotion_intensity) AS avg_intensity
         WHERE keyword IS NOT NULL AND keyword <> ''
         RETURN keyword, frequency, emotion_type, avg_intensity
-        ORDER BY frequency DESC LIMIT $limit
         """
         rows = await self.neo4j.read_query(
             query,
             end_user_id=end_user_id,
             emotion_types=list(emotion_filter_values(emotion_type)) if emotion_type else None,
-            limit=limit,
         )
-        return [
-            {**row, "avg_intensity": round(float(row.get("avg_intensity") or 0), 3)} for row in rows
-        ]
+        return rows
 
     async def get_emotions_in_range(
         self, end_user_id: str, time_range: str = "30d"
@@ -102,7 +101,13 @@ class EmotionRepository:
             start=start.isoformat().replace("+00:00", "Z"),
         )
         return [
-            {**row, "emotion_type": normalize_emotion_type_or_raw(row.get("emotion_type"))}
+            {
+                **row,
+                # Keep the leaf so the admin surface can group by primary; the V1
+                # surface projects the same value down to its bucket itself.
+                "emotion_type": normalize_emotion_leaf(row.get("emotion_type"))
+                or row.get("emotion_type"),
+            }
             for row in rows
         ]
 

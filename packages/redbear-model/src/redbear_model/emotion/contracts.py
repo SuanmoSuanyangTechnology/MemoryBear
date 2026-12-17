@@ -109,9 +109,8 @@ V1_EMOTION_CODES = (
     "hope",
 )
 LEGACY_EMOTION_ALIASES = MappingProxyType({"fear": "anxiety", "surprise": "neutral"})
-# v2: six-class to hierarchical taxonomy move. The policy cache payload changed shape
-# (strategies keyed by leaf code, no selected_secondary_codes), so bumping this version
-# invalidates pre-migration entries instead of serving them as misses.
+# Classifier results and reply strategies have different invalidation cycles.
+EMOTION_POLICY_VERSION = "v3"
 EMOTION_TAXONOMY_VERSION = "v2"
 
 
@@ -121,6 +120,46 @@ def normalize_emotion_leaf(value: object) -> str | None:
         return None
     code = value.strip().lower()
     return code if code in LEAF_TO_PRIMARY else LEGACY_EMOTION_ALIASES.get(code)
+
+
+_V1_EMOTION_CODE_SET: frozenset[str] = frozenset(V1_EMOTION_CODES)
+
+
+def primary_of(value: object) -> str | None:
+    """The normalized leaf's primary, alias-aware; ``None`` for a value outside the taxonomy."""
+    leaf = normalize_emotion_leaf(value)
+    return None if leaf is None else LEAF_TO_PRIMARY[leaf]
+
+
+def v1_code(value: object) -> str | None:
+    """The legacy ten-bucket view of a stored value.
+
+    The twenty leaves added by the hierarchical taxonomy have no legacy bucket, so
+    they return ``None`` and every V1 read drops them instead of inventing a label.
+    """
+    leaf = normalize_emotion_leaf(value)
+    return leaf if leaf in _V1_EMOTION_CODE_SET else None
+
+
+def primary_display_name(value: object, language: str = "zh") -> str | None:
+    """Localized name of a primary code; a leaf code is resolved through its primary."""
+    code = value.strip().lower() if isinstance(value, str) else ""
+    name = PRIMARY_NAMES.get(code)
+    if name is None:
+        primary = primary_of(value)
+        if primary is None:
+            return None
+        name = PRIMARY_NAMES[primary]
+    return name[1] if language == "en" else name[0]
+
+
+def leaf_display_name(value: object, language: str = "zh") -> str | None:
+    """Localized name of a leaf code, alias-aware."""
+    leaf = normalize_emotion_leaf(value)
+    if leaf is None:
+        return None
+    name = LEAF_NAMES[leaf]
+    return name[1] if language == "en" else name[0]
 
 
 def emotion_filter_values(value: str) -> tuple[str, ...]:
@@ -137,7 +176,7 @@ def emotion_filter_values(value: str) -> tuple[str, ...]:
 
 
 def emotion_policy_cache_key(tenant_id: object, app_id: object) -> str:
-    return f"emotion_reply_policy:{EMOTION_TAXONOMY_VERSION}:{tenant_id}:{app_id}"
+    return f"emotion_reply_policy:{EMOTION_POLICY_VERSION}:{tenant_id}:{app_id}"
 
 
 EmotionScore = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]

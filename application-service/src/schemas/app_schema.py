@@ -551,6 +551,7 @@ class AppOntologyInfo(BaseModel):
     scene_name: Optional[str] = Field(default=None, description="本体关联场景名称")
     custom_field_labels: List[str] = Field(default_factory=list, description="场景自定义字段展示名列表")
     emotion_count: int = Field(default=0, description="本体情绪策略（emotion_code）数量")
+    #情绪本体已勾选叶子数（按一级分组规范化，0-30；系统默认 30）
 
 
 class App(BaseModel):

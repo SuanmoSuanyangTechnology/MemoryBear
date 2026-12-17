@@ -1,25 +1,13 @@
 """Emotion taxonomy content, the runtime source of truth for reply defaults.
 
-Leaf codes are the keys of the tables below; their Chinese and English labels
-live in ``contracts.py``. This module holds the rest of the content: the per-leaf
-classification criteria, the primary-level reply policies, and the leaf mapping
-that inherits them.
-
-The PostgreSQL seed migration carries its own frozen copy of this content and
-imports nothing from this module. Editing this module therefore changes runtime
-defaults and the content a future seed is written from, never the data an
-already-shipped revision produces.
-
-``PRIMARY_DEFAULT_POLICIES`` no longer seeds storage: the thirty-leaf migration
-seeds from its own copy of the leaf policies. It is retained for the primary
-polarity fallback in the read-side static view.
-
-This module carries no content version. ``contracts.EMOTION_TAXONOMY_VERSION``
-(currently ``"v2"``) namespaces the reply-policy cache and is not a taxonomy
-content version.
+The catalog stores primary policies. Leaf names and membership come from
+contracts.py. The leaf-level defaults below are derived for classifier clients.
 """
 
-from .contracts import PRIMARY_TO_LEAVES
+from types import MappingProxyType
+from typing import Literal
+
+from .contracts import LEAF_TO_PRIMARY, PRIMARY_TO_LEAVES, normalize_emotion_leaf
 
 # Polarity is an ontology catalog filter. Health analytics use their own scoring rules.
 PRIMARY_DEFAULT_POLICIES = {
@@ -131,13 +119,37 @@ PRIMARY_DEFAULT_POLICIES = {
 
 # Per-leaf reply policies. A leaf carries no policy text of its own: it inherits
 # the policy of the primary it belongs to, because the ontology CRUD edits one
-# primary at a time and the leaf only decides whether that policy applies. Keys
-# stay leaf-level because both catalogs store leaf codes.
+# primary at a time and the leaf only decides whether that policy applies.
 LEAF_DEFAULT_POLICIES = {
     leaf: PRIMARY_DEFAULT_POLICIES[primary]
     for primary, leaves in PRIMARY_TO_LEAVES.items()
     for leaf in leaves
 }
+
+# The polarity each primary declares in its own policy tuple. Health analytics read
+# this instead of the retired ten-bucket valence sets, so a new leaf inherits the
+# polarity of its primary without a second table to keep in sync.
+PRIMARY_POLARITY: MappingProxyType[str, Literal["positive", "negative", "neutral"]] = (
+    MappingProxyType(
+        {primary: policy[0] for primary, policy in PRIMARY_DEFAULT_POLICIES.items()}
+    )
+)
+
+EmotionPolarity = Literal["positive", "negative", "neutral"]
+
+
+def primary_polarity(value: object) -> EmotionPolarity | None:
+    """Polarity of a stored leaf or primary; ``None`` when the value is unrecognized."""
+    if isinstance(value, str) and value in PRIMARY_POLARITY:
+        return PRIMARY_POLARITY[value]
+    return leaf_polarity(value)
+
+
+def leaf_polarity(value: object) -> EmotionPolarity | None:
+    """Only stored leaves and their aliases have a leaf polarity."""
+    leaf = normalize_emotion_leaf(value)
+    return PRIMARY_POLARITY[LEAF_TO_PRIMARY[leaf]] if leaf else None
+
 
 # Leaf-only content: what a leaf means and where it stops. Kept apart from the
 # reply policies above because criteria describe the classifier's taxonomy rather

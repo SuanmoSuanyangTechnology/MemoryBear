@@ -21,6 +21,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from zoneinfo import ZoneInfo
 
+from redbear_model.emotion.contracts import normalize_emotion_leaf
 from sqlalchemy import DateTime, cast, exists, func, literal, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
@@ -119,7 +120,7 @@ class DialogueEmotionRawRepository:
     # ------------------------------------------------------------------
 
     def upsert_raw_batch(self, rows: List[Dict[str, Any]]) -> int:
-        """按 id 主键批量 Upsert 原始对话明细（事务由调用方提交）
+        """按 id 主键批量补齐缺失的原始对话明细（事务由调用方提交）
 
         超过 UPSERT_CHUNK_SIZE 行时自动分片（同一事务内多条语句），
         避免单语句过大导致 WAL 膨胀与索引维护开销集中。
@@ -141,7 +142,7 @@ class DialogueEmotionRawRepository:
                 "dialogue_id": str(r["id"]),
                 "end_user_id": _as_uuid(r["end_user_id"]),
                 "created_at": r["created_at"],
-                "emotion": r["emotion"],
+                "emotion": normalize_emotion_leaf(r["emotion"]) or r["emotion"],
             }
             for r in rows
         ]
@@ -149,16 +150,9 @@ class DialogueEmotionRawRepository:
         for i in range(0, len(values), self.UPSERT_CHUNK_SIZE):
             chunk = values[i : i + self.UPSERT_CHUNK_SIZE]
             stmt = pg_insert(DialogueEmotionRaw).values(chunk)
-            stmt = stmt.on_conflict_do_update(
-                index_elements=["id"],
-                set_={
-                    "end_user_id": stmt.excluded.end_user_id,
-                    "created_at": stmt.excluded.created_at,
-                    "emotion": stmt.excluded.emotion,
-                },
-            )
-            self.db.execute(stmt)
-            total += len(chunk)
+            # created_at 是对话时间，不是识别版本。补数只能补缺，不能覆盖已有结果。
+            result = self.db.execute(stmt.on_conflict_do_nothing(index_elements=["id"]))
+            total += result.rowcount
         logger.debug(f"批量 Upsert 对话情绪明细: {total} 行")
         return total
 
