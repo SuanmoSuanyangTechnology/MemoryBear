@@ -1,7 +1,7 @@
 import { request } from '@/utils/request'
 
 import type { Order, GroupOrder } from '../views/OrderHistory/types'
-import type { CreditRecord, PackInstance, ResourcePack, Package, PackPage } from '@/views/Package/types'
+import type { ResourcePack, Package, PackPage } from '@/views/Package/types'
 import type { OrderForm } from '@/views/OrderPayment/types'
 // Package list
 export const getPackageListUrl = `/package-plans`
@@ -29,11 +29,5 @@ export const getResourcePacks = (data?: { page?: number; pagesize?: number; }) =
   return request.get<PackPage<ResourcePack>>(getResourcePacksUrl, data)
 }
 
-export const getPackInstances = (page: number, pagesize: number) =>
-  request.get<PackPage<PackInstance>>('/tenant/resource-packs/instances', { page, pagesize })
-
-export const getCreditRecords = (page: number, pagesize: number, record_type?: string) =>
-  request.get<PackPage<CreditRecord> & { summary: { total_amount: string | number } }>(
-    '/tenant/speedbear/credit_records',
-    { page, pagesize, ...(record_type ? { record_type } : {}) }
-  )
+export const packInstancesUrl = '/tenant/resource-packs/instances'
+export const creditRecordsUrl = '/tenant/speedbear/credit_records'
