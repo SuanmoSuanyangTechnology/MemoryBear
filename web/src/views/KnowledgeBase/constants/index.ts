@@ -21,6 +21,20 @@ export const multimodalModelFields = [
   required: boolean;
 }[];
 
+// 工作空间的 audio 候选是聊天模型，知识库音频转写需要独立的 ASR 模型。
+export const mediaModelSelectProps = (type: string, models: Record<string, Model[]>) => {
+  if (type === 'audio') {
+    return { isAutoFetch: true, params: { type: 'asr', provider: 'dashscope' } };
+  }
+  const options = models[type] ?? [];
+  return {
+    isAutoFetch: false,
+    initialData: type === 'video'
+      ? options.filter(model => model.provider === 'dashscope')
+      : options,
+  };
+};
+
 // Get the icon by type
 export const getTypeIconClass = (type: string) => {
   const normalized = (type || '').toLowerCase();
