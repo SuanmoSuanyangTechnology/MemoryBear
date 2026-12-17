@@ -225,6 +225,7 @@ const DocumentDetails: FC = () => {
         page_content: item.page_content || item.content || '',
         vector: null,
         metadata: {
+          ...(item.metadata ?? {}),
           doc_id: item.metadata.doc_id || '',
           file_id: item.metadata.file_id || document?.file_id || '',
           file_name: item.metadata.file_name || document?.file_name || '',
@@ -233,7 +234,6 @@ const DocumentDetails: FC = () => {
           knowledge_id: item.metadata.knowledge_id || knowledgeBaseId || '',
           sort_id: item.metadata.sort_id || item.id || 0,
           score: item.metadata.score || null, // Chunk list has no similarity score
-          status: item.metadata.status,
         },
         children: item.children || [],
       }));
@@ -357,10 +357,10 @@ const DocumentDetails: FC = () => {
     if (isChildChunk) {
       // For child chunks, we still use the child's doc_id for editing
       // The parentDocId is stored in metadata for reference
-      insertModalRef.current?.handleOpen(documentId, item.page_content, chunkId);
+      insertModalRef.current?.handleOpen(documentId, item.page_content, chunkId, undefined, item.metadata?.chunk_type);
     } else {
       // For regular chunks
-      insertModalRef.current?.handleOpen(documentId, item.page_content, chunkId);
+      insertModalRef.current?.handleOpen(documentId, item.page_content, chunkId, undefined, item.metadata?.chunk_type);
     }
   };
 

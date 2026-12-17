@@ -17,6 +17,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Query
 from fastapi.responses import JSONResponse
+from memory_contracts.metadata import merge_metadata_entries
 from observability_core.trace import get_trace_id
 from sqlalchemy.orm import Session
 
@@ -165,8 +166,15 @@ def get_end_user_info(
     if info_record.aliases:
         selected_top["aliases"] = info_record.aliases
 
+    # Merge before dropping level-3 keys and applying the display cap.
+    profile = merge_metadata_entries(
+        {
+            "identity_background": raw_meta.get("identity_background"),
+            "relationships": raw_meta.get("relationships"),
+        }
+    )
     filtered_meta = project_display_profile(
-        raw_meta, limit_per_key=END_USER_INFO_PROFILE_KEY_LIMIT
+        profile, limit_per_key=END_USER_INFO_PROFILE_KEY_LIMIT
     )
     # The domain projection needs ontology configuration only the memory domain
     # can query, so it comes back already assembled (parsing, grouping, dedupe

@@ -27,6 +27,9 @@ from src.application.write.resolve_target import ResolveWriteTargetUseCase
 from src.composition.shared import SharedDependencies
 from src.infrastructure.fast_write_emotion import FastWriteEmotionClassifier
 from src.infrastructure.llm.embedding_factory import ModelServiceEmbeddingFactory
+from src.infrastructure.memory_enterprise_extraction_alerts import (
+    MemoryEnterpriseExtractionAlerts,
+)
 from src.infrastructure.persistence.neo4j.fast_dialogue_writer import (
     Neo4jFastDialogueWriter,
 )
@@ -47,7 +50,6 @@ from src.infrastructure.persistence.postgres.scene_context_store import (
     PostgresSceneContextStore,
 )
 from src.infrastructure.scene_continuity_bert import SceneContinuityBertClient
-from src.infrastructure.scene_summary_dispatch import CelerySceneSummaryDispatcher
 from src.runtime import JobsRuntime
 
 logger = logging.getLogger(__name__)
@@ -154,7 +156,7 @@ def build_fast_write_dependencies(
         activity=activity_projector,
         scene_store=PostgresSceneContextStore(session_factory),
         scene_predict=scene_predict,
-        scene_dispatcher=CelerySceneSummaryDispatcher(),
+        scene_summary_publisher=shared.publisher,
         # Emotion/scene switches are config-derived; the worker reads them by
         # config_id so a replayed message sees the current setting.
         config_reader=config_reader,
@@ -168,6 +170,9 @@ def build_fast_write_dependencies(
         scene_llm_timeout_seconds=settings.fast_write_scene_llm_timeout_seconds,
         scene_total_timeout_seconds=settings.fast_write_scene_total_timeout_seconds,
         scene_llm_max_retries=settings.fast_write_scene_llm_max_retries,
+        extraction_alerts=MemoryEnterpriseExtractionAlerts(
+            runtime.memory_enterprise
+        ),
     )
     embedding_factory = ModelServiceEmbeddingFactory(runtime.model_service)
 

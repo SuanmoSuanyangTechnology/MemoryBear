@@ -96,6 +96,7 @@ export const account = {
       createUserDesc: '非租户管理员首次只分配一个空间，之后可继续增加。',
       create: '创建',
       usernamePlaceholder: '请输入用户名',
+      usernameMaxLength: '用户名不能超过50个字符',
       initialPasswordPlaceholder: '请输入初始密码',
       emailPlaceholder: 'name@example.com',
       selectSpace: '请选择空间',

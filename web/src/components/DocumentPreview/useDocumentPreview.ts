@@ -5,6 +5,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
 import * as pdfjsLib from 'pdfjs-dist';
+import { PptxViewer, RECOMMENDED_ZIP_LIMITS } from '@aiden0z/pptx-renderer';
 import { useTranslation } from 'react-i18next';
 
 import { cookieUtils } from '@/utils/request';
@@ -28,6 +29,10 @@ import {
 
 // Configure the pdf.js worker via CDN to avoid Vite bundling dynamic import issues
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs';
+
+// pdf.js v5 assets for @aiden0z/pptx-renderer's EMF/SmartArt PDF-preview fallback
+const PPTX_PDFJS_MODULE = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/5.4.530/pdf.min.mjs';
+const PPTX_PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/5.4.530/pdf.worker.min.mjs';
 
 interface UseDocumentPreviewParams {
   fileUrl: string;
@@ -56,7 +61,8 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
   const pdfRenderingRef = useRef(false);
 
   // PPT state
-  const [pptSlides, setPptSlides] = useState<string[]>([]);
+  const pptContainerRef = useRef<HTMLDivElement>(null);
+  const pptViewerRef = useRef<PptxViewer | null>(null);
   const [pptCurrentPage, setPptCurrentPage] = useState(1);
   const [pptTotalPages, setPptTotalPages] = useState(0);
 
@@ -125,45 +131,51 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
     }
   };
 
-  // ========== PPT/PPTX preview (convert to PDF, then render each page as an image with pdfjs) ==========
+  // ========== PPT/PPTX preview (render the OOXML file client-side with @aiden0z/pptx-renderer) ==========
   const loadPptFile = useCallback(async () => {
     setLoading(true);
     setError(false);
     setErrorMessage('');
     try {
-      const arrayBuffer = await fetchFileBuffer(fileUrl);
-      // Try loading directly with pdfjs (some servers return a converted PDF)
-      // If that fails, fall back to the Office Online Viewer
-      try {
-        const doc = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-        // Parsed as PDF successfully, render each page as an image
-        const slides: string[] = [];
-        for (let i = 1; i <= doc.numPages; i++) {
-          const page = await doc.getPage(i);
-          const viewport = page.getViewport({ scale: 2 });
-          const canvas = document.createElement('canvas');
-          const context = canvas.getContext('2d');
-          if (!context) continue;
-          canvas.width = viewport.width;
-          canvas.height = viewport.height;
-          await page.render({ canvasContext: context, viewport }).promise;
-          slides.push(canvas.toDataURL('image/png'));
-        }
-        setPptSlides(slides);
-        setPptTotalPages(slides.length);
-        setPptCurrentPage(1);
+      // The renderer only supports the OOXML .pptx format; the legacy binary
+      // .ppt format is handled by a download prompt in the component.
+      if (ext === '.ppt') {
         setLoading(false);
-      } catch {
-        // Not a PDF format, use the Office Online Viewer
-        setPptSlides([]);
-        setPptTotalPages(0);
-        setLoading(false);
+        return;
       }
+      const arrayBuffer = await fetchFileBuffer(fileUrl);
+      const container = pptContainerRef.current;
+      if (!container) {
+        handleError(t('knowledgeBase.pptLoadFailedDesc'));
+        return;
+      }
+      // Clear the previous viewer before opening a new one.
+      pptViewerRef.current?.destroy();
+      pptViewerRef.current = null;
+      container.innerHTML = '';
+      const viewer = await PptxViewer.open(arrayBuffer, container, {
+        renderMode: 'slide',
+        zipLimits: RECOMMENDED_ZIP_LIMITS,
+        fitMode: 'contain',
+        // Optional: render EMF/SmartArt images that embed a PDF preview.
+        pdfjs: { moduleUrl: PPTX_PDFJS_MODULE, workerUrl: PPTX_PDFJS_WORKER },
+        onSlideChange: (index) => setPptCurrentPage(index + 1),
+      });
+      pptViewerRef.current = viewer;
+      setPptTotalPages(viewer.slideCount);
+      setPptCurrentPage(1);
+      setLoading(false);
     } catch (err: any) {
       console.error('Failed to load PPT file:', err);
       handleError(err.message || t('knowledgeBase.pptLoadFailedDesc'));
     }
-  }, [fileUrl, t]);
+  }, [fileUrl, ext, t]);
+
+  const handlePptPageChange = async (page: number) => {
+    const viewer = pptViewerRef.current;
+    if (!viewer || page < 1 || page > pptTotalPages) return;
+    await viewer.goToSlide(page - 1);
+  };
 
   // ========== Image loading ==========
   const loadImageFile = async () => {
@@ -350,6 +362,14 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
     }
   }, [pdfCurrentPage, pdfScale, pdfDoc]);
 
+  // Destroy the PPT viewer on unmount to release resources.
+  useEffect(() => {
+    return () => {
+      pptViewerRef.current?.destroy();
+      pptViewerRef.current = null;
+    };
+  }, []);
+
   return {
     ext,
     loading,
@@ -367,10 +387,10 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
     handlePdfPageChange,
     handlePdfZoom,
     // PPT
-    pptSlides,
+    pptContainerRef,
     pptCurrentPage,
     pptTotalPages,
-    setPptCurrentPage,
+    handlePptPageChange,
     // Image
     imageBlobUrl,
     // Common

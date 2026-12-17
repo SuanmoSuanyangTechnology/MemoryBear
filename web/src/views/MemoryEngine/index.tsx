@@ -2,6 +2,7 @@ import { type FC } from 'react'
 import { useParams } from 'react-router-dom'
 import {
     DynamicWeightEngine, AssociationEngine,
+    ConfidenceEngine,
     ConsolidationEvolutionEngine, PredictionEngineSettings, PredictionEngine,
     PreferenceEngine, SceneCommunityEngine, PersonalityAnchorEngine,
     SpatiotemporalEngine,
@@ -14,6 +15,10 @@ import RetrievalEngine from '@/views/RetrievalEngine'
 
 const MemoryEngine: FC = () => {
   const { type } = useParams()
+
+  if (type === 'confidence-engine') {
+      return <PrivateWrap>{() => <ConfidenceEngine request={request} />}</PrivateWrap>
+  }
 
   if (type === 'retrieval-engine') {
       return <RetrievalEngine />

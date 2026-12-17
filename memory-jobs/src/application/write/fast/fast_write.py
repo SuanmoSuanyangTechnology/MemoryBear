@@ -141,6 +141,10 @@ class FastWriteResult:
     scene_decision: str | None = None
     scene_summary_task_id: str | None = None
     stages: tuple[str, ...] = ()
+    #: Whether this attempt actually wrote the Dialogue content/vector (false
+    #: when a concurrent normal write already owns the node). Internal alert
+    #: gating; not part of the task response payload.
+    content_written: bool = True
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -241,7 +245,22 @@ class FastWriteMemoryUseCase:
         dialogue = self._build_dialogue(
             request, content, embedding, dialog_id, emotion, emotion_score
         )
-        previous = self._write(dialogue)
+        try:
+            previous = self._write(dialogue)
+        except Exception as exc:
+            state = getattr(exc, "dialogue_write_state", None)
+            if isinstance(state, Mapping):
+                # The primary write committed before the projection failed; let
+                # the executor know whether this attempt lacked an embedding.
+                exc.embedding_missing = embedding is None  # type: ignore[attr-defined]
+            raise
+        # Default to False: a missing pre-write state means the write result is
+        # unknown, so never claim the Dialogue content/vector was written.
+        content_written = False
+        if isinstance(previous, Mapping):
+            wrote = previous.get("content_written")
+            if isinstance(wrote, bool):
+                content_written = wrote
         backfilled = self._backfill(request, dialogue, previous, emotion, emotion_score)
         projected = False
         if self._project_activity is not None:
@@ -259,6 +278,7 @@ class FastWriteMemoryUseCase:
             activity_projected=bool(projected),
             scene_decision=decision,
             stages=("clean", "embed", "emotion", "scene", "merge"),
+            content_written=content_written,
         )
 
     def _collect(
@@ -393,7 +413,14 @@ class FastWriteMemoryUseCase:
                 exc,
             )
             return None
-        return list(vector) if vector else None
+        if not vector:
+            logger.warning(
+                "fast write embedding returned empty result, degrading to None: "
+                "text_len=%s",
+                len(content),
+            )
+            return None
+        return list(vector)
 
     def _build_dialogue(
         self,

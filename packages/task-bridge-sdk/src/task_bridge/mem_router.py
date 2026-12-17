@@ -41,6 +41,8 @@ class TaskName(StrEnum):
     #: Periodic sweep that dispatches stale profile-cache units.
     PROFILE_CACHE_SCAN = "memory_jobs.profile_cache.scan"
     MEMORY_INCREMENT_WRITE_ALL_WORKSPACES = "memory_jobs.memory_increment.write_all_workspaces"
+    WORKSPACE_STATISTICS_SCAN = "memory_jobs.workspace_statistics.scan"
+    WORKSPACE_STATISTICS_SNAPSHOT = "memory_jobs.workspace_statistics.snapshot"
     USER_TAGS_SCAN = "memory_jobs.user_tags.scan"
     USER_TAGS_REFRESH = "memory_jobs.user_tags.refresh"
     GDS_TOPOLOGY_SCAN = "memory_jobs.gds_topology.scan"
@@ -204,6 +206,7 @@ _PROJECTION_TASKS = frozenset(
 #: Dispatch-only sweeps that run on their own queue, apart from the work queue.
 _SWEEP_TASKS = frozenset(
     {
+        TaskName.WORKSPACE_STATISTICS_SCAN.value,
         TaskName.USER_TAGS_SCAN.value,
         TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
         TaskName.SCENE_SUMMARY_SCAN_IDLE.value,
@@ -215,8 +218,11 @@ _SWEEP_TASKS = frozenset(
 
 
 #: Fast writes get their own queue so a burst of single-message units cannot
-#: starve the graph-extraction work (and vice versa).
-_FAST_TASKS = frozenset({TaskName.WRITE_FAST.value})
+#: starve the graph-extraction work (and vice versa). The RAG index write is the
+#: same shape (one message, embedding + ES upsert), so it shares that queue.
+_FAST_TASKS = frozenset(
+    {TaskName.WRITE_FAST.value, TaskName.WRITE_RAG.value}
+)
 
 
 def _queue_for(task: TaskName) -> str:

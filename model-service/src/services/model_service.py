@@ -975,6 +975,15 @@ class ModelConfigService:
         return ModelConfigRepository.search_by_name(db, name, tenant_id=tenant_id, limit=limit)
 
     @staticmethod
+    def resolve_stored_probe_inputs(
+        db: Session,
+        model_config_id: uuid.UUID,
+        tenant_id: uuid.UUID,
+    ) -> Dict[str, Any]:
+        """既有配置 → 探活入参（同步取数，供去重后的并发探活编排先行解析）。"""
+        return _resolve_stored_probe_inputs(db, model_config_id, tenant_id)
+
+    @staticmethod
     async def validate_model_config(
         db: Session,
         *,
@@ -1027,7 +1036,9 @@ class ModelConfigService:
                 "error_type": "MediaValidationUnsupported",
             }
         if model_config_id is not None:
-            stored = _resolve_stored_probe_inputs(db, model_config_id, tenant_id)
+            stored = ModelConfigService.resolve_stored_probe_inputs(
+                db, model_config_id, tenant_id
+            )
             model_name = stored["model_name"]
             provider = stored["provider"]
             api_key = stored["api_key"]
@@ -1035,6 +1046,32 @@ class ModelConfigService:
             input_modalities = stored["input_modalities"]
             output_modalities = stored["output_modalities"]
             features = stored["features"]
+        return await ModelConfigService.validate_resolved_config(
+            model_name=model_name,
+            provider=provider,
+            api_key=api_key,
+            api_base=api_base,
+            model_type=model_type,
+            test_message=test_message,
+            input_modalities=input_modalities,
+            output_modalities=output_modalities,
+            features=features,
+        )
+
+    @staticmethod
+    async def validate_resolved_config(
+        *,
+        model_name: Optional[str] = None,
+        provider: Optional[str] = None,
+        api_key: Optional[str] = None,
+        api_base: Optional[str] = None,
+        model_type: Optional[str] = None,
+        test_message: str = "Hello",
+        input_modalities: Optional[list] = None,
+        output_modalities: Optional[list] = None,
+        features: Optional[list] = None,
+    ) -> Dict[str, Any]:
+        """供应商真实探活（纯异步，不触库；入参已解析）。"""
         import traceback
 
         model_type_lower = _enum_value(model_type)

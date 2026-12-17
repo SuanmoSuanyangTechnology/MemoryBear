@@ -15,14 +15,42 @@ from app.core.memory.storage.provider.neo4j.client import Neo4jClient
 logger = logging.getLogger(__name__)
 
 GDS_GRAPH_BUILD_WITH_AFFECTED_NODES = """
-MATCH (source)
-WHERE source.end_user_id = $end_user_id
-  AND source.delete_at IS NULL
-  AND source.id IS NOT NULL
-  AND any(label IN labels(source) WHERE label IN [
-      'Statement', 'MemorySummary', 'Chunk', 'ExtractedEntity', 'Perceptual'
-  ])
-  AND (source.name IS NULL OR source.name <> '用户')
+CALL {
+    MATCH (source:Statement)
+    WHERE source.end_user_id = $end_user_id
+      AND source.delete_at IS NULL
+      AND source.id IS NOT NULL
+      AND (source.name IS NULL OR source.name <> '用户')
+    RETURN source
+    UNION
+    MATCH (source:MemorySummary)
+    WHERE source.end_user_id = $end_user_id
+      AND source.delete_at IS NULL
+      AND source.id IS NOT NULL
+      AND (source.name IS NULL OR source.name <> '用户')
+    RETURN source
+    UNION
+    MATCH (source:Chunk)
+    WHERE source.end_user_id = $end_user_id
+      AND source.delete_at IS NULL
+      AND source.id IS NOT NULL
+      AND (source.name IS NULL OR source.name <> '用户')
+    RETURN source
+    UNION
+    MATCH (source:ExtractedEntity)
+    WHERE source.end_user_id = $end_user_id
+      AND source.delete_at IS NULL
+      AND source.id IS NOT NULL
+      AND (source.name IS NULL OR source.name <> '用户')
+    RETURN source
+    UNION
+    MATCH (source:Perceptual)
+    WHERE source.end_user_id = $end_user_id
+      AND source.delete_at IS NULL
+      AND source.id IS NOT NULL
+      AND (source.name IS NULL OR source.name <> '用户')
+    RETURN source
+}
 OPTIONAL MATCH (source)-[r]-(target)
 WHERE target.end_user_id = $end_user_id
   AND target.delete_at IS NULL
@@ -32,13 +60,15 @@ WHERE target.end_user_id = $end_user_id
       'Statement', 'MemorySummary', 'Chunk', 'ExtractedEntity', 'Perceptual'
   ])
   AND (target.name IS NULL OR target.name <> '用户')
+  AND elementId(source) < elementId(target)
 WITH source, target, count(r) AS parallel_count
 WITH
     gds.graph.project(
         $end_user_id,
         source,
         target,
-        {relationshipProperties: {weight: toFloat(parallel_count)}}
+        {relationshipProperties: {weight: toFloat(parallel_count)}},
+        {undirectedRelationshipTypes: ['*'], readConcurrency: 1}
     ) AS graph,
     collect(DISTINCT {
         label: head([

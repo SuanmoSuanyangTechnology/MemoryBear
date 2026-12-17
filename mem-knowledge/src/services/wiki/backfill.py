@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 
 from ...models.owned import Document, Knowledge, WikiDocumentState
 from ...parser_configuration import to_runtime
@@ -83,7 +83,14 @@ def confirm_batch_trigger(session, kb_id, admission_id):
         WikiDocumentState.admission_id == admission_id,
         WikiDocumentState.stage == "map_pending",
         WikiDocumentState.status == "pending",
-    ).values(publish_confirmed=True))
+    ).values(
+        publish_confirmed=True,
+        error_code=func.nullif(WikiDocumentState.error_code, "WIKI_DISPATCH_FAILED"),
+        error_stage=case(
+            (WikiDocumentState.error_code == "WIKI_DISPATCH_FAILED", None),
+            else_=WikiDocumentState.error_stage,
+        ),
+    ))
 
 
 def record_backfill_publish_failure(session, kb_id, admission_id, batch_size):
@@ -99,13 +106,15 @@ def record_backfill_publish_failure(session, kb_id, admission_id, batch_size):
 
 def execute_backfill(runtime, kb_id, upper_at_ms, admission_id, *, registered_only=False):
     # Resume already accepted children even when admission has since been disabled.
-    dispatched = 0
+    dispatched, after = 0, None
     while pending := transaction(
-        runtime, _unconfirmed, kb_id, admission_id, runtime.settings.kb_wiki_backfill_batch_size
+        runtime, _unconfirmed, kb_id, admission_id,
+        runtime.settings.kb_wiki_backfill_batch_size, after,
     ):
         for delivery in pending:
-            publish_map(runtime, delivery)
-            dispatched += 1
+            # 满额的记录保持未确认，由在途批次释放名额后接续，避免循环读同一页。
+            dispatched += bool(publish_map(runtime, delivery))
+            after = as_uuid(delivery["document_id"])
     if registered_only:
         return {"accepted_documents": 0, "dispatched_documents": dispatched}
     # 无标记的历史消息保留扫描入口，新消息只交接已同步登记的文档。
@@ -120,9 +129,9 @@ def execute_backfill(runtime, kb_id, upper_at_ms, admission_id, *, registered_on
                 admission_id=admission_id, admission_at_ms=upper_at_ms,
             )
             if delivery:
-                publish_map(runtime, delivery)
+                published = publish_map(runtime, delivery)
                 accepted += bool(delivery["accepted"])
-                dispatched += bool(delivery.get("publish", True))
+                dispatched += bool(published)
             cursor = (created_at, document_id)
     return {"accepted_documents": accepted, "dispatched_documents": dispatched}
 

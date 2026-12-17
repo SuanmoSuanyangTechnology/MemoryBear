@@ -30,7 +30,7 @@ from src.db import get_db, get_db_context
 from src.models.tenant_model import Tenants
 from src.models.user_model import User
 from src.models.workspace_model import Workspace
-from src.repositories import management
+from src.repositories import management, workspace_repository
 from src.services.session_service import SessionService
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
@@ -46,6 +46,30 @@ def _auth_exception(message: str, code: BizCode) -> BusinessException:
         code,
         context={"headers": dict(_AUTH_CHALLENGE_HEADERS)},
     )
+
+
+def _resolve_current_workspace(db: Session, user: User) -> None:
+    """把失效或为空的 current_workspace_id 解析到一个有效空间。
+
+    管理面所有接口都经 get_current_user 取当前用户，空格指针在这里统一校正，
+    避免各条写路径（移除成员、分配空间、新建用户等）漏维护字段时，
+    cur_workspace_access_guard 等读库字段的接口报 1002。
+    """
+
+    if user.is_superuser:
+        workspaces = workspace_repository.get_workspaces_by_user(db, user.id)
+        if not workspaces:
+            return
+        if user.current_workspace_id not in {w.id for w in workspaces}:
+            user.current_workspace_id = workspaces[0].id
+        return
+
+    memberships = workspace_repository.get_user_workspace_memberships(db, user.id)
+    if not memberships:
+        return
+    valid_ids = {workspace.id for workspace, _ in memberships}
+    if user.current_workspace_id not in valid_ids:
+        user.current_workspace_id = memberships[0][0].id
 
 
 def get_current_user(
@@ -96,6 +120,7 @@ def get_current_user(
             raise _auth_exception("User does not exist", BizCode.USER_NO_ACCESS)
         if not user.is_active:
             raise _auth_exception("User is inactive", BizCode.USER_NO_ACCESS)
+        _resolve_current_workspace(db, user)
         return user
     except BusinessException:
         raise

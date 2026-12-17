@@ -28,6 +28,7 @@ from ..dependencies import (
     get_principal,
     get_runtime,
     get_source,
+    is_manager_request,
 )
 from ..knowledge_capacity import check_workspace_capacity
 from ..schemas.chunk import KnowledgeRetrievalSource
@@ -129,6 +130,7 @@ async def get_files(
             desc=desc,
             keywords=keywords,
             file_ext=file_ext,
+            include_has_children=file_ext == "folder" and is_manager_request(request),
         )
     return _success(
         request,

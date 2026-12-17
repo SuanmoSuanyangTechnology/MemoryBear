@@ -58,6 +58,7 @@ def _previous_state(row: Mapping[str, Any]) -> dict[str, Any]:
         "write_mode": write_mode if isinstance(write_mode, str) else None,
         "emotion": emotion if isinstance(emotion, str) else None,
         "emotion_score": float(score) if score is not None else None,
+        "content_written": bool(row.get("wrote_content")),
     }
 
 
@@ -98,9 +99,17 @@ class Neo4jFastDialogueWriter:
                     dialogue.get("id"),
                 )
                 return None
+            state = _previous_state(row)
             if row.get("uuid"):
-                self._project(str(row["uuid"]))
-            return _previous_state(row)
+                try:
+                    self._project(str(row["uuid"]))
+                except Exception as exc:
+                    # The primary commit already happened; carry the committed
+                    # state so the caller can still report a degraded Embedding
+                    # before propagating the projection failure.
+                    exc.dialogue_write_state = state  # type: ignore[attr-defined]
+                    raise
+            return state
         raise RuntimeError("unreachable: MAX_COMMIT_ATTEMPTS must be positive")
 
     @staticmethod

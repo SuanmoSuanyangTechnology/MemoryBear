@@ -30,6 +30,7 @@ from src.application.jobs import (
     OutboxProjectionJob,
     PingJob,
     PrewarmInterestDistributionsJob,
+    RagWriteJob,
     RecoverAdmissionsJob,
     ScanMetadataMigrationJob,
     ScanProfileCachesJob,
@@ -51,9 +52,20 @@ from src.application.jobs.scene_community import (
 )
 from src.application.jobs.scene_summary import GenerateSceneSummaryJob, ScanSceneSummaryIdleJob
 from src.application.jobs.user_tags import RefreshUserTagsJob
+from src.application.jobs.workspace_statistics import (
+    RefreshWorkspaceSnapshot,
+    ScanWorkspaceStatistics,
+)
+from src.application.outbox.cleanup import (
+    CLEANUP_TIME_MARGIN_SECONDS,
+    MAX_CLEANUP_SECONDS,
+)
 from src.application.ports.jobs import JobHandler, JobSpec
+from src.application.ports.write.memory_config import MemoryConfigRejected
+from src.application.write.rag.rag_job import RagWriteRejected
 from src.composition import get_container
 from src.extensions import extension_jobs, load_extensions
+from src.interfaces.tasks.workspace_statistics import run_snapshot
 from src.runtime import get_runtime
 
 
@@ -72,6 +84,9 @@ class TaskRetryPolicy:
     backoff: bool = False
     jitter: bool = True
     backoff_max: int = 600
+    #: Deterministic failures that must not spend a retry even though
+    #: ``autoretry_for`` covers their base class (e.g. broad ``Exception``).
+    dont_autoretry_for: tuple[type[Exception], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +104,8 @@ class JobRegistration:
     #: The callable's signature defines producer and worker argument binding.
     bind_payload: Callable[..., dict[str, Any]] = _keyword_payload
     retry_policy: TaskRetryPolicy | None = None
+    # Override for attempts that must carry updated arguments across a Celery retry.
+    run_attempt: Callable[..., dict[str, Any]] | None = None
 
 
 def _container() -> Any:
@@ -119,7 +136,7 @@ JOBS: tuple[JobRegistration, ...] = (
     JobRegistration(
         name=TaskName.GDS_TOPOLOGY_SCAN.value,
         spec=ScanGdsTopologyJob.spec,
-        build=lambda: ScanGdsTopologyJob(get_container().gds_topology.scan()),
+        build=lambda: ScanGdsTopologyJob(_container().gds_topology.scan()),
         # The API's original global budget was fixed, independent of JOBS_*.
         time_limit=3600,
         soft_time_limit=3000,
@@ -128,28 +145,28 @@ JOBS: tuple[JobRegistration, ...] = (
     JobRegistration(
         name=TaskName.GDS_TOPOLOGY_COMPUTE.value,
         spec=ComputeGdsTopologyJob.spec,
-        build=lambda: ComputeGdsTopologyJob(get_container().gds_topology.compute()),
+        build=lambda: ComputeGdsTopologyJob(_container().gds_topology.compute()),
         bind_payload=ComputeGdsTopologyJob.bind_payload,
     ),
     JobRegistration(
         name=TaskName.RAG_PROFILE_GENERATE.value,
         spec=GenerateRAGProfileJob.spec,
-        build=lambda: GenerateRAGProfileJob(get_container().rag_profile.generate()),
+        build=lambda: GenerateRAGProfileJob(_container().rag_profile.generate()),
     ),
     JobRegistration(
         name=TaskName.EMOTION_SUGGESTIONS_GENERATE.value,
         spec=GenerateEmotionSuggestionsJob.spec,
-        build=lambda: GenerateEmotionSuggestionsJob(get_container().emotion.generate()),
+        build=lambda: GenerateEmotionSuggestionsJob(_container().emotion.generate()),
     ),
     JobRegistration(
         name=TaskName.FORGETTING_TRIGGER.value,
         spec=TriggerForgettingJob.spec,
-        build=lambda: TriggerForgettingJob(get_container().forgetting.trigger()),
+        build=lambda: TriggerForgettingJob(_container().forgetting.trigger()),
     ),
     JobRegistration(
         name=TaskName.WORKING_MEMORY_DETAIL_GENERATE.value,
         spec=GenerateConversationDetailJob.spec,
-        build=lambda: GenerateConversationDetailJob(get_container().working_memory.generate()),
+        build=lambda: GenerateConversationDetailJob(_container().working_memory.generate()),
     ),
     JobRegistration(
         name=TaskName.HEALTH_PING.value,
@@ -157,6 +174,21 @@ JOBS: tuple[JobRegistration, ...] = (
         # The health job probes infrastructure by definition; the runtime is the
         # probe, and importing it here is the one deliberate exception.
         build=lambda: PingJob(get_runtime()),
+    ),
+    JobRegistration(
+        name=TaskName.WORKSPACE_STATISTICS_SCAN.value,
+        spec=ScanWorkspaceStatistics.spec,
+        build=lambda: ScanWorkspaceStatistics(_container().workspace_statistics),
+        bind_payload=ScanWorkspaceStatistics.bind_payload,
+        time_limit=600, soft_time_limit=540, retry_policy=TaskRetryPolicy((), 0),
+    ),
+    JobRegistration(
+        name=TaskName.WORKSPACE_STATISTICS_SNAPSHOT.value,
+        spec=RefreshWorkspaceSnapshot.spec,
+        build=lambda: RefreshWorkspaceSnapshot(_container().workspace_statistics),
+        bind_payload=RefreshWorkspaceSnapshot.bind_payload,
+        time_limit=3600, soft_time_limit=3300, retry_policy=TaskRetryPolicy((), 1),
+        run_attempt=run_snapshot,
     ),
     JobRegistration(
         name=TaskName.USER_TAGS_SCAN.value,
@@ -262,6 +294,11 @@ JOBS: tuple[JobRegistration, ...] = (
         name=TaskName.OUTBOX_CLEANUP.value,
         spec=OutboxCleanupJob.spec,
         build=lambda: OutboxCleanupJob(_container().outbox.cleanup()),
+        # The run stops on its own wall-clock budget; these limits derive from
+        # the same constant so a raised budget cannot outlive the task. Both
+        # stay under the global task limit the broker's visibility timeout uses.
+        time_limit=int(MAX_CLEANUP_SECONDS) + 2 * CLEANUP_TIME_MARGIN_SECONDS,
+        soft_time_limit=int(MAX_CLEANUP_SECONDS) + CLEANUP_TIME_MARGIN_SECONDS,
     ),
     JobRegistration(
         name=TaskName.WRITE_FAST.value,
@@ -269,6 +306,20 @@ JOBS: tuple[JobRegistration, ...] = (
         build=lambda: FastWriteJob(
             _container().fast_write.run(),
             resolve_target=_container().fast_write.resolve_target(),
+        ),
+    ),
+    JobRegistration(
+        name=TaskName.WRITE_RAG.value,
+        spec=RagWriteJob.spec,
+        build=lambda: RagWriteJob(_container().rag_write.write()),
+        # API parity: ``process_rag_memory`` retried transient processing
+        # failures. The idempotent ES upsert makes a replay safe. Payload and
+        # config rejections are deterministic and must not spend a retry.
+        retry_policy=TaskRetryPolicy(
+            (Exception,),
+            3,
+            backoff=True,
+            dont_autoretry_for=(RagWriteRejected, MemoryConfigRejected),
         ),
     ),
     JobRegistration(
@@ -280,13 +331,13 @@ JOBS: tuple[JobRegistration, ...] = (
         name=TaskName.SCENE_COMMUNITY_INCREMENTAL.value,
         spec=RunSceneCommunityIncrementalJob.spec,
         build=lambda: RunSceneCommunityIncrementalJob(
-            get_container().scene_community.incremental()
+            _container().scene_community.incremental()
         ),
     ),
     JobRegistration(
         name=TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
         spec=ScanSceneCommunityPendingJob.spec,
-        build=lambda: ScanSceneCommunityPendingJob(get_container().scene_community.scan()),
+        build=lambda: ScanSceneCommunityPendingJob(_container().scene_community.scan()),
     ),
 )
 

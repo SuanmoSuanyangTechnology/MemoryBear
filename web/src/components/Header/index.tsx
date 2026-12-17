@@ -105,8 +105,8 @@ const AppHeader: FC<{ source?: 'space' | 'manage'; }> = ({ source = 'manage' }) 
         </Flex>
         : null,
       label: (<>
-        <div className="rb:text-gray-800 rb:leading-5">{user.username}</div>
-        <div className="rb:text-[12px] rb:text-[#7B8085] rb:leading-4.5 rb:mt-0.5 rb:mr-2">{user.email}</div>
+        <div className="rb:text-gray-800 rb:leading-5 rb:max-w-50 rb:truncate">{user.username}</div>
+        <div className="rb:text-[12px] rb:text-[#7B8085] rb:leading-4.5 rb:mt-0.5 rb:mr-2 rb:max-w-50 rb:truncate">{user.email}</div>
       </>),
     },
     {
@@ -244,7 +244,7 @@ const AppHeader: FC<{ source?: 'space' | 'manage'; }> = ({ source = 'manage' }) 
               {user.username && <Flex align="center" justify="center" className="rb:size-8 rb:rounded-xl rb:bg-blue-500 rb:text-white rb:mr-2!">
                 {/[\u4e00-\u9fa5]/.test(user.username) ? user.username.slice(-2) : user.username[0]}
               </Flex>}
-              <span className="rb:text-gray-800 rb:text-[12px] rb:leading-4 rb:mr-1">{user.username}</span>
+              <span className="rb:text-gray-800 rb:text-[12px] rb:leading-4 rb:mr-1 rb:max-w-30 rb:truncate">{user.username}</span>
               <div className={clsx("rb:size-3 rb:bg-cover rb:bg-[url('@/assets/images/common/arrow_up.svg')]", {
                 'rb:rotate-180': !open,
               })}></div>

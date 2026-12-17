@@ -187,6 +187,14 @@ class JobsSettings(BaseSettings):
         86400, ge=1, validation_alias="GDS_TOPOLOGY_INFLIGHT_TTL_SEC"
     )
 
+    workspace_statistics_scan_hour: int = Field(
+        17, ge=0, le=23, validation_alias="WORKSPACE_STATISTICS_SCAN_HOUR"
+    )
+    workspace_statistics_scan_minute: int = Field(
+        0, ge=0, le=59, validation_alias="WORKSPACE_STATISTICS_SCAN_MINUTE"
+    )
+    memory_read_backend: str = Field("ELASTIC", validation_alias="MEMORY_READ_BACKEND")
+
     user_tag_scan_enabled: bool = Field(True, validation_alias="JOBS_USER_TAG_SCAN_ENABLED")
     user_tag_refresh_hour: int = Field(18, ge=0, le=23, validation_alias="USER_TAG_REFRESH_HOUR")
     user_tag_refresh_minute: int = Field(
@@ -478,6 +486,15 @@ class JobsSettings(BaseSettings):
     outbox_cleanup_hour: int = Field(
         18, ge=0, le=23, validation_alias="OUTBOX_CLEANUP_HOUR"
     )
+    #: Round-trips one cleanup run may make. Each round-trip deletes at most
+    #: ``outbox_batch_size`` processed and as many failed rows, so one run removes
+    #: at most ``2 × batch_size × iterations`` rows. Raise it to drain a backlog
+    #: faster. The run also stops on its wall-clock budget
+    #: (``MAX_CLEANUP_SECONDS``), which sits below the task's soft time limit, so
+    #: the remaining rows simply keep for the next run.
+    outbox_cleanup_max_iterations: int = Field(
+        500, ge=1, le=10000, validation_alias="OUTBOX_CLEANUP_MAX_ITERATIONS"
+    )
     #: Longest error text persisted on a failed row; kept bounded so a driver
     #: message cannot bloat the event row or the logs.
     outbox_error_max_length: int = Field(
@@ -520,6 +537,11 @@ class JobsSettings(BaseSettings):
     )
     memory_enterprise_timeout_seconds: float = Field(
         3.0, gt=0, validation_alias="MEMORY_ENTERPRISE_TIMEOUT_SECONDS"
+    )
+    #: Extraction alerts are best-effort during a fast write; keep their HTTP
+    #: call short so a wide Embedding outage cannot tie up worker threads.
+    memory_enterprise_alert_timeout_seconds: float = Field(
+        1.0, gt=0, validation_alias="MEMORY_ENTERPRISE_ALERT_TIMEOUT_SECONDS"
     )
     #: Shared service credential memory-enterprise checks as ``X-Internal-Token``.
     #: The same value is configured on memory-enterprise and memory-profile;
