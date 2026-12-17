@@ -68,6 +68,7 @@ const Workflow = forwardRef<WorkflowRef, WorkflowProps>(({ appType }, ref) => {
         blankClick()
         setRunOpen(true)
       })
+      .catch(() => {})
   }
   const handleToggle = () => {
     setCollapsed(prev => !prev)

@@ -25,7 +25,7 @@ from src.core.cache import invalidate_cache_sync
 from src.core.datetime_utils import utcnow_naive
 from src.core.exceptions import BusinessException
 from src.i18n import translate
-from src.integrations import model_service
+from src.integrations import memory_enterprise, model_service
 from src.invalidation_notify import notify_user_sync
 from src.models.memory_config_model import MemoryConfig
 from src.models.user_model import User
@@ -468,11 +468,37 @@ def create_workspace(
         db.refresh(db_workspace)
         db.commit()
         logger.info("工作空间 %s 及相关资源创建完成并已提交", db_workspace.id)
+        # 工作空间已提交后再补齐预设本体副本：失败只记日志，不回滚工作空间
+        # （初始化接口幂等，稍后可用原 ID 重试）。
+        _initialize_workspace_ontology_presets(tenant_id, db_workspace.id)
         return db_workspace
     except Exception as exc:
         logger.error("工作空间创建失败: %s - %s", workspace.name, exc)
         db.rollback()
         raise
+
+
+def _initialize_workspace_ontology_presets(
+    tenant_id: uuid.UUID, workspace_id: uuid.UUID
+) -> None:
+    """为已提交的工作空间补齐四套预设本体副本；失败只记日志，不回滚工作空间。"""
+    try:
+        data = memory_enterprise.initialize_workspace_ontology_presets(
+            tenant_id=tenant_id, workspace_id=workspace_id
+        )
+        logger.info(
+            "工作空间本体预设初始化成功: workspace_id=%s created=%s existing=%s",
+            workspace_id,
+            data.get("created_count"),
+            data.get("existing_count"),
+        )
+    except Exception:
+        logger.error(
+            "工作空间本体预设初始化失败，可稍后用原 ID 重试: tenant_id=%s workspace_id=%s",
+            tenant_id,
+            workspace_id,
+            exc_info=True,
+        )
 
 
 def _try_invalidate(prefix: str) -> None:

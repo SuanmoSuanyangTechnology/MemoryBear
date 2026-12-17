@@ -37,6 +37,7 @@ import {
   normalizeSupervisorConfigForSave,
   enrichMissingModelFields,
 } from './utils/clusterConfig'
+import { useConfigConsistency } from './utils/useConfigConsistency'
 import FeaturesConfig from './components/FeaturesConfig'
 import { colorObj } from './constants';
 
@@ -50,6 +51,7 @@ const Cluster = forwardRef<ClusterRef, { onFeaturesLoad?: (features: FeaturesCon
   const { message } = App.useApp()
   const [form] = Form.useForm()
   const { id } = useParams()
+  const { cacheConfig, checkConsistency, syncCacheAfterSave } = useConfigConsistency(getMultiAgentConfig)
   const subAgentModalRef = useRef<SubAgentModalRef>(null)
   const [data, setData] = useState<Config | null>(null)
   const [subAgents, setSubAgents] = useState<SubAgentItem[]>([])
@@ -102,22 +104,28 @@ const Cluster = forwardRef<ClusterRef, { onFeaturesLoad?: (features: FeaturesCon
       }))
     }
 
-    return new Promise((resolve, reject) => {
-      form.validateFields().then(() => {
-        saveMultiAgentConfig(id as string, params)
-          .then((res) => {
-            if (flag) {
-              message.success({ content: t('common.saveSuccess'), duration: 1 })
-            }
-            resolve(res)
-          })
+    return checkConsistency(id as string).then((consistent) => {
+      if (!consistent) {
+        return Promise.reject(new Error('config-modified'))
+      }
+      return new Promise((resolve, reject) => {
+        form.validateFields().then(() => {
+          saveMultiAgentConfig(id as string, params)
+            .then((res) => {
+              if (flag) {
+                message.success({ content: t('common.saveSuccess'), duration: 1 })
+              }
+              syncCacheAfterSave(id as string, res)
+              resolve(res)
+            })
+            .catch(error => {
+              reject(error)
+            })
+        })
           .catch(error => {
             reject(error)
           })
       })
-        .catch(error => {
-          reject(error)
-        })
     })
   }
 
@@ -132,6 +140,7 @@ const Cluster = forwardRef<ClusterRef, { onFeaturesLoad?: (features: FeaturesCon
     setLoading(true)
     getMultiAgentConfig(id as string).then(async res => {
       const response = await enrichMissingModelFields(res as Config)
+      cacheConfig(response)
       setData(response)
       form.setFieldsValue({
         ...response,
@@ -299,7 +308,7 @@ const Cluster = forwardRef<ClusterRef, { onFeaturesLoad?: (features: FeaturesCon
                     <Form.Item name={['supervisor_config', 'features']} hidden noStyle />
                   </>
                 }
-                <Button type="primary" onClick={() => handleSave()}>
+                <Button type="primary" onClick={() => handleSave().catch(() => {})}>
                   {t('common.save')}
                 </Button>
               </Flex>

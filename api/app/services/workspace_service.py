@@ -1291,18 +1291,23 @@ async def create_workspace(
         db_workspace.memory_config = config_id
         db.flush()
         db.refresh(db_workspace)
-        # 统一提交所有更改
+        tenant_id, workspace_id = db_workspace.tenant_id, db_workspace.id
         db.commit()
-        business_logger.info(
-            f"工作空间 {db_workspace.id} 及相关资源创建完成并已提交"
-        )
-
-        return db_workspace
-
     except Exception as e:
         business_logger.error(f"工作空间创建失败: {workspace.name} - {str(e)}")
         db.rollback()
         raise
+
+    business_logger.info(f"工作空间 {workspace_id} 及相关资源创建完成并已提交")
+    try:
+        from premium.memory.memory_enterprise.presets import initialize_presets
+    except ModuleNotFoundError as exc:
+        if exc.name != "premium":
+            raise
+        # Community installations do not ship the enterprise plugin.
+    else:
+        await initialize_presets(tenant_id, workspace_id)
+    return db_workspace
 
 
 def update_workspace(
