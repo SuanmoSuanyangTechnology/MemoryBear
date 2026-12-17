@@ -67,8 +67,13 @@ def _workspace_model_row(session, parsed):
         .where(MemoryConfigRow.config_id == parsed)
         .limit(1)
     ).scalar_one_or_none()
-    if workspace is None:
-        return None
+    return effective_workspace_model_slots(session, workspace) if workspace is not None else None
+
+
+def effective_workspace_model_slots(
+    session: Session, workspace: Workspace
+) -> Workspace | SimpleNamespace:
+    """Use the singleton preset for default-config workspaces when it is present."""
     if workspace.is_default_config:
         preset = session.execute(
             sa.select(WorkspaceDefaultModelPreset)

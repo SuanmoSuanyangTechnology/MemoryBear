@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.composition.admission import build_admission_wiring
+from src.composition.automatic_forgetting import build_automatic_forgetting_wiring
 from src.composition.emotion import build_emotion_wiring
 from src.composition.fast_write import build_fast_write_wiring
 from src.composition.flush import build_flush_wiring
@@ -55,6 +56,7 @@ class DomainModule:
 
 MODULES: tuple[DomainModule, ...] = (
     DomainModule(name="rag_profile", build=build_rag_profile_wiring),
+    DomainModule(name="automatic_forgetting", build=build_automatic_forgetting_wiring),
     DomainModule(name="emotion", build=build_emotion_wiring),
     DomainModule(name="forgetting", build=build_forgetting_wiring),
     DomainModule(name="gds_topology", build=build_gds_topology_wiring),
