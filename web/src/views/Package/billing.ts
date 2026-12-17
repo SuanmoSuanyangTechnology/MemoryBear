@@ -1,6 +1,5 @@
 import type { TFunction } from 'i18next'
 import type { CartItem, Package, ResourcePackTier } from './types'
-import Decimal from 'decimal.js'
 import { getUnit, MAX_ITEMS, MAX_SHARES, MAX_QUANTITY, MAX_DURATION } from './constant.ts'
 
 const cycles = new Map([
@@ -21,22 +20,23 @@ export function orderDuration(cycle?: string, multiplier?: number | null, period
 
 export const clampCount = (value: number | null, max: number) => Math.min(max, Math.max(1, Math.trunc(value || 1)))
 
-// Round only after multiplying the entire line, including fractional unit prices.
-export function lineAmount(price: string | number | null, quantity: number, duration = 1) {
-  if (price == null || !Number.isFinite(Number(price)) || !Number.isFinite(quantity * duration)) return 0
-  const amount = new Decimal(String(price).trim() || '0').times(quantity).times(duration)
-  const cents = amount.times(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber()
-  return Number.isSafeInteger(cents) ? cents / 100 : 0
+function rawAmount(price: string | number | null, quantity: number, duration: number) {
+  const amount = Number(price) * quantity * duration
+  return Number.isFinite(amount) && Math.abs(amount) <= Number.MAX_SAFE_INTEGER / 100 ? amount : 0
 }
+
+export const lineAmount = (price: string | number | null, quantity: number, duration = 1) =>
+  Number(rawAmount(price, quantity, duration).toFixed(2))
 
 export const money = (value: string | number | null | undefined) => {
   if (value == null || !Number.isFinite(Number(value))) return '—'
   return '¥' + Number(value).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
-const itemPrice = ({ tier, quantity, duration }: CartItem) => lineAmount(tier.unit_price, quantity, duration)
-export const cartPrice = (items: CartItem[]) =>
-  items.reduce((sum, item) => sum + Math.round(itemPrice(item) * 100), 0) / 100
+export function cartPrice(items: CartItem[]) {
+  const total = items.reduce((sum, { tier, quantity, duration }) => sum + rawAmount(tier.unit_price, quantity, duration), 0)
+  return Number(total.toFixed(2))
+}
 export const countPacks = (items: CartItem[]) => items.reduce((sum, item) => sum + item.quantity, 0)
 export const withinLimits = (items: CartItem[]) =>
   items.length > 0 &&
