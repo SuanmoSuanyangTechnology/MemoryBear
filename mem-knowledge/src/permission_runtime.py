@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 
 from fastapi import Depends, HTTPException, Request, status
 from mem_permission import runtime
+from mem_permission.enforcement import mark_permission_session
 from mem_permission.providers import DatabaseGrantsProvider, configure_provider
 from sqlalchemy import Boolean, Column, String, Uuid, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,6 +41,7 @@ async def get_permission_db(request: Request) -> AsyncIterator[AsyncSession]:
 
     db_runtime = request.app.state.runtime
     async with db_runtime.database.async_session() as session:
+        mark_permission_session(session)
         yield session
 
 

@@ -15,8 +15,9 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from redis.exceptions import RedisError
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, attributes
 
 from src import redis as iredis
 from src.config import settings
@@ -53,6 +54,13 @@ async def _session_value(key: str) -> str | None:
         logging.getLogger(__name__).error("Redis get错误: %s", exc)
         return None
     return value.decode() if isinstance(value, bytes) else value
+
+
+@event.listens_for(User.current_workspace_id, "set")
+def _track_explicit_workspace_switch(user, value, old_value, initiator):
+    # An explicit switch to the request fallback is still a database change.
+    if user.__dict__.pop('_request_workspace_fallback', False) and value == old_value:
+        attributes.flag_modified(user, 'current_workspace_id')
 
 
 async def get_permission_user(
@@ -109,9 +117,11 @@ async def get_permission_user(
         if tenant is not None and not tenant.is_active:
             raise _auth_exception("User does not exist", BizCode.USER_NO_ACCESS)
         workspace = await db.scalar(workspace_repository.current_workspace_query(user))
-        # Detach before setting the request fallback to avoid permission-side writes.
+        # Reattaching the user must not flush the request-only fallback on unrelated commits.
         db.expunge(user)
-        user.current_workspace_id = workspace
+        if user.current_workspace_id != workspace:
+            attributes.set_committed_value(user, 'current_workspace_id', workspace)
+            user._request_workspace_fallback = True
         return user
     except BusinessException:
         raise

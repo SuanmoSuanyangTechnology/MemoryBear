@@ -322,7 +322,8 @@ def load_effective_permissions(
         for menu_id, code, tabs, _active, _deprecated in menu_rows
         if menu_id in usable_menu_ids
         for tab in tabs or []
-        if isinstance(tab, dict) and tab.get("code") and not tab.get("is_active", True)
+        if isinstance(tab, dict) and tab.get("code")
+        and (not tab.get("is_active", True) or tab.get("is_deprecated"))
     }
     effective_tab_keys = {
         key for key in grants.tab_keys

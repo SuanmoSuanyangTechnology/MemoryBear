@@ -103,13 +103,13 @@ class PresetGrantsProvider:
             tabs = frozenset(
                 tab["code"]
                 for tab in menu.get("tabs") or []
-                if tab.get("code") and tab.get("is_active", True)
+                if tab.get("code") and tab.get("is_active", True) and not tab.get("is_deprecated")
             )
             actions = {(None, action[0]) for action in menu.get("actions") or []}
             for tab in menu.get("tabs") or []:
                 for action in tab.get("actions") or []:
                     actions.add((tab["code"], action[0]))
-            # JSON 目录里的按钮都是登记项（无停用/废弃字段），对账口径等于可用口径。
+            # 页签不可用时仅过滤运行时按钮，保留目录登记用于对账。
             registered_tabs = frozenset(
                 tab["code"] for tab in menu.get("tabs") or [] if tab.get("code")
             )
@@ -119,7 +119,7 @@ class PresetGrantsProvider:
                 usable=bool(menu.get("is_active", True))
                 and not bool(menu.get("is_deprecated", False)),
                 tabs=tabs,
-                actions=frozenset(actions),
+                actions=frozenset((tab, code) for tab, code in actions if not tab or tab in tabs),
                 registered_tabs=registered_tabs,
                 registered_actions=frozenset(actions),
             )
@@ -129,9 +129,16 @@ class PresetGrantsProvider:
         if role_scope == ROLE_SCOPE_PLATFORM:
             # 社区版没有平台菜单，也没有平台角色授权。
             return Grants()
-        preset: PresetGrants = expand_intent(self._data(), role_key)
+        data = self._data()
+        preset: PresetGrants = expand_intent(data, role_key)
+        disabled = {
+            tab_key(menu['code'], tab['code'])
+            for menu in data.get('tenant_menus') or [] for tab in menu.get('tabs') or []
+            if tab.get('code') and (not tab.get('is_active', True) or tab.get('is_deprecated'))
+        }
         return Grants(
-            menus=set(preset.menus), tabs=set(preset.tabs), actions=set(preset.actions)
+            menus=set(preset.menus), tabs=set(preset.tabs) - disabled,
+            actions={key for key in preset.actions if key.rsplit(':', 1)[0] not in disabled},
         )
 
 
@@ -167,11 +174,13 @@ class DatabaseGrantsProvider:
             tab.get("code")
             for tab in (menu.tabs or [])
             if isinstance(tab, dict) and tab.get("code") and tab.get("is_active", True)
+            and not tab.get("is_deprecated")
         )
         actions = frozenset(
             (action.tab_code, action.code)
             for action in (menu.actions or [])
             if action.is_active and not action.is_deprecated
+            and (not action.tab_code or action.tab_code in tabs)
         )
         # 对账口径：已登记且未废弃即合法，停用（版本开关）不算未登记。
         registered_tabs = frozenset(
@@ -209,7 +218,8 @@ class DatabaseGrantsProvider:
         codes = {mid: code for mid, code, _ in menus}
         disabled = {
             tab_key(code, tab['code']) for _, code, tabs in menus for tab in tabs or []
-            if isinstance(tab, dict) and tab.get('code') and not tab.get('is_active', True)
+            if isinstance(tab, dict) and tab.get('code')
+            and (not tab.get('is_active', True) or tab.get('is_deprecated'))
         }
         names = set(codes.values())
         tabs = {key for key in grants.tab_keys if key.split(':', 1)[0] in names and key not in disabled}

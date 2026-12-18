@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import Depends, Request
 from mem_permission.enforcement import (
     exempt,
+    release_permission_session,
     require_tenant_action,
     require_tenant_menu,
 )
@@ -78,6 +79,7 @@ async def require_knowledge_retrieval_policy(
 ):
     """策略预加载只读；内部检索沿用原有来源规则。"""
     if source in _INTERNAL_RUNTIME_SOURCES:
+        await release_permission_session(db)
         return identity
     return await KNOWLEDGE_READ(request, current_identity=identity, db=db)
 
@@ -94,6 +96,7 @@ async def require_knowledge_retrieval(
     """应用运行时内部检索不受知识库菜单约束；管理端召回测试校验 test 按钮。"""
 
     if source in _INTERNAL_RUNTIME_SOURCES:
+        await release_permission_session(db)
         return identity
     return await _retrieval_action(
         request,
