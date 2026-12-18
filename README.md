@@ -567,15 +567,13 @@ This project is licensed under the [Apache License 2.0](LICENSE).
 
 ### 🤝 Contributors
 
-Thanks to our community contributors. Click an avatar to visit their GitHub profile.
+Thanks to everyone who contributes to MemoryBear! We welcome contributions through [GitHub Issues](https://github.com/SuanmoSuanyangTechnology/MemoryBear/issues) and pull requests.
 
-<p>
-  <a href="https://github.com/dlwlgnsrhy"><img src="./assets/contributors/dlwlgnsrhy.png" width="64" height="64" alt="@dlwlgnsrhy" title="@dlwlgnsrhy" /></a>
-  <a href="https://github.com/h55n"><img src="./assets/contributors/h55n.png" width="64" height="64" alt="@h55n" title="@h55n" /></a>
-  <a href="https://github.com/kbkb628"><img src="./assets/contributors/kbkb628.png" width="64" height="64" alt="@kbkb628" title="@kbkb628" /></a>
-  <a href="https://github.com/octo-patch"><img src="./assets/contributors/octo-patch.png" width="64" height="64" alt="@octo-patch" title="@octo-patch" /></a>
-  <a href="https://github.com/lpisu98"><img src="./assets/contributors/lpisu98.png" width="64" height="64" alt="@lpisu98" title="@lpisu98" /></a>
-</p>
+<a href="https://github.com/SuanmoSuanyangTechnology/MemoryBear/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=SuanmoSuanyangTechnology/MemoryBear" alt="MemoryBear contributors" />
+</a>
+
+**Special thanks to our community contributors:** [@dlwlgnsrhy](https://github.com/dlwlgnsrhy) · [@h55n](https://github.com/h55n) · [@kbkb628](https://github.com/kbkb628) · [@octo-patch](https://github.com/octo-patch) · [@lpisu98](https://github.com/lpisu98)
 
 - **Bug Reports & Feature Requests**: [GitHub Issues](https://github.com/SuanmoSuanyangTechnology/MemoryBear/issues)
 - **Contribute**: Please read our [Contributing Guide](CONTRIBUTING.md). Submit [Pull Requests](https://github.com/SuanmoSuanyangTechnology/MemoryBear/pulls) on a feature branch following Conventional Commits format
