@@ -6,6 +6,7 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
+from src.domain.shared.dialogue_id import DIALOGUE_ID_PREFIX
 from src.domain.shared.emotion_vocabulary import (
     match_emotion_keywords,
     normalize_emotion_leaf,
@@ -16,10 +17,6 @@ FAST_WRITE_MODE = "fast"
 
 #: API parity: the mode the normal path writes.
 NORMAL_WRITE_MODE = "normal"
-
-#: API parity: every Dialogue id starts with this, which is also how a fast
-#: slot is recognised before any query happens.
-DIALOGUE_ID_PREFIX = "Dialog_"
 
 
 @dataclass(frozen=True, slots=True)
