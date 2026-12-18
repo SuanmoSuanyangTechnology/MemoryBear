@@ -176,6 +176,14 @@ class JobsSettings(BaseSettings):
     task_send_sent_event: bool = Field(True, validation_alias="JOBS_TASK_SEND_SENT_EVENT")
     result_expires_seconds: int = Field(3600, ge=0, validation_alias="JOBS_RESULT_EXPIRES")
 
+    free_end_user_memory_limit: float = Field(
+        300, validation_alias="QUOTA_END_USER_MEMORY_LIMIT", allow_inf_nan=False
+    )
+    forget_scan_enabled: bool = Field(True, validation_alias="JOBS_FORGET_SCAN_ENABLED")
+    forget_scan_interval_minutes: int = Field(
+        5, ge=1, validation_alias="FORGET_SCAN_INTERVAL_MINUTES"
+    )
+
     # ---------------------------------------------------------- GDS topology
     gds_topology_scan_interval_minutes: int = Field(
         60, ge=1, validation_alias="GDS_TOPOLOGY_SCAN_INTERVAL_MINUTES"

@@ -727,6 +727,9 @@ class Settings:
         Annotated[int, Field(ge=0, le=59, description="forgetting cycle cron minute [0, 59]")]
     ).validate_python(int(os.getenv("FORGETTING_CYCLE_MINUTE", "0")))
 
+    JOBS_FORGET_SCAN_ENABLED: bool = TypeAdapter(bool).validate_python(
+        os.getenv("JOBS_FORGET_SCAN_ENABLED", "true")
+    )
     # scan-forget-candidates 定时任务扫描间隔（分钟）
     FORGET_SCAN_INTERVAL_MINUTES: int = TypeAdapter(
         Annotated[int, Field(ge=1, description="forget candidates scan interval in minutes, must be >= 1")]

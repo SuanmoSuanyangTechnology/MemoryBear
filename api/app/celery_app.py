@@ -288,6 +288,8 @@ layer2_dedup_full_scan_schedule = crontab(hour=settings.LAYER2_DEDUP_FULL_SCAN_H
 reflection_retry_schedule = timedelta(minutes=settings.REFLECTION_RETRY_SCAN_INTERVAL_MINUTES)
 gds_topology_scan_schedule = timedelta(minutes=settings.GDS_TOPOLOGY_SCAN_INTERVAL_MINUTES)
 draft_data_clean_schedule = crontab(hour=settings.DRAFT_DATA_CLEAN_HOUR, minute=0)
+if settings.JOBS_FORGET_SCAN_ENABLED:
+    _jobs_owned_schedules.add("scan-forget-candidates")
 forget_scan_schedule = timedelta(minutes=settings.FORGET_SCAN_INTERVAL_MINUTES)
 # 构建定时任务配置
 beat_schedule_config = {
