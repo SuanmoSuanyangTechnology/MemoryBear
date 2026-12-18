@@ -20,6 +20,7 @@ RUNTIME_READS = {
     ("api/routes/knowledge.py", "dispatch_knowledge_update", "outcome"),
     ("api/routes/knowledge.py", "get_knowledge_graph", "snapshot"),
     ("services/chunk.py", "preview_document", "snapshot"),
+    ("services/chunk_document_deletion.py", "finish_deletion", "snapshot"),
     ("services/document.py", "create_document", "create_data"),
     ("services/document.py", "delete_document_resources", "snapshot"),
     ("services/document_processing.py", "build_document_vision_model", "snapshot"),

@@ -53,6 +53,9 @@ def snapshot_graph_runtime(runtime: object, knowledge_id: str) -> GraphIndexRunt
         tenant_id = workspace.tenant_id
         llm_id = knowledge.llm_id
         embedding_id = knowledge.embedding_id
+        chunk_index_name = (
+            knowledge.chunk_index_name or collection_name_for_knowledge(knowledge_uuid)
+        )
         entity_types = tuple(value for item in raw_entity_types if (value := str(item).strip()))
         scene_name = str(graph_config.get("scene_name") or "")
 
@@ -61,7 +64,7 @@ def snapshot_graph_runtime(runtime: object, knowledge_id: str) -> GraphIndexRunt
         knowledge_id=str(knowledge_uuid),
         workspace_id=workspace_id,
         graph_index_name=graph_index_name(workspace_id),
-        chunk_index_name=collection_name_for_knowledge(knowledge_uuid),
+        chunk_index_name=chunk_index_name,
         entity_types=entity_types,
         scene_name=scene_name,
         llm=ModelRuntimeSnapshot.from_view(

@@ -350,7 +350,7 @@ def fix_locked_plan(
     state.map_progress = progress
     state.plan_ready, state.input_hash = True, input_hash
     state.stage = "materials"
-    append_log(document, f"Wiki page plan ready: pages={len(targets)}.")
+    append_log(document, f"已整理 Wiki 主题，计划处理 {len(targets)} 页")
     session.flush()
     return {**load_plan(session, state), "topic_pages": topic_pages}
 
@@ -457,7 +457,7 @@ def commit_map(
     dirty_pages(session, {t.page_id for t in tasks} - preserved)
     state.mapped_version = state.requested_version
     state.stage = "reducing"
-    append_log(document, "Wiki Map committed; page generation pending.")
+    append_log(document, "Wiki 内容提取完成")
     session.flush()
     settle_progress(session, document, state)
     return pending_page_ids(session, state)
@@ -507,7 +507,7 @@ def _settle_uncited_pages(session, document, state, tasks, page_ids, catalog):
             if verified is None:
                 by_page[page_id].operation = "retract"
                 append_log(document,
-                           f"Wiki 引用降级：主题 {page_id} 的旧证据已变化，按原流程撤回。")
+                           "部分 Wiki 引用的原文已变化，将移除失效引用")
                 continue
             old_version, old_hash = source.document_wiki_version, source.content_hash
             already_published = any(
@@ -550,7 +550,7 @@ def _settle_uncited_pages(session, document, state, tasks, page_ids, catalog):
             page.error_code = "WIKI_TOPIC_WITHOUT_EVIDENCE"
         page.row_version += 1
     append_log(document,
-               f"Wiki 引用降级：跳过 {skipped_count} 个已计划主题，保留已验证的历史正文。")
+               f"跳过 {skipped_count} 个 Wiki 主题，保留已核实的原有内容")
     return retained
 
 
@@ -581,7 +581,7 @@ def confirm_reused_map(session, delivery, input_hash, config_hash, *, document_t
     state.mapped_version = state.requested_version
     state.stage = "reducing"
     state.map_progress = {"reused": True, "identity_version": TOPIC_MAP_VERSION}
-    append_log(document, "Wiki Map reused after source and configuration verification.")
+    append_log(document, "原文和配置未变化，沿用上次提取的 Wiki 内容")
     session.flush()
     settle_progress(session, document, state)
     return pending_page_ids(session, state)
@@ -666,7 +666,8 @@ def load_reduce(session, kb_id, page_id, *, redelivered=False, failure_limit=Non
         if not state or task.requested_version != state.requested_version:
             task.status = "superseded"
             continue
-        if state.status == "cancelled" or document.run == 2:
+        if (state.status == "cancelled" or document.run == 2
+                or document.chunks_delete_requested_at is not None):
             task.status = "cancelled"
             continue
         if state.status == "failed":
@@ -714,6 +715,7 @@ def load_reduce(session, kb_id, page_id, *, redelivered=False, failure_limit=Non
         document, state = documents[source.document_id], states[source.document_id]
         if (
             document.status != 1
+            or document.chunks_delete_requested_at is not None
             or state is None
             or not state.source_ready
             or state.mapped_version != state.requested_version
@@ -845,6 +847,7 @@ def commit_reduce(session, snapshot, result):
         doc, state = documents[source["document_id"]], states[source["document_id"]]
         if (
             doc.status != 1
+            or doc.chunks_delete_requested_at is not None
             or not state
             or not state.source_ready
             or state.requested_version != source["version"]
@@ -858,6 +861,7 @@ def commit_reduce(session, snapshot, result):
             or state.requested_version != participant["requested_version"]
             or state.status == "cancelled"
             or doc.run == 2
+            or doc.chunks_delete_requested_at is not None
         ):
             raise WikiDeferred("WIKI_PARTICIPANT_CHANGED")
         task = session.get(WikiDocumentPageTask, as_uuid(participant["subtask_id"]))

@@ -145,6 +145,7 @@ class GraphEvidenceHit(BaseModel):
 
 class SourceChunkVectorHit(BaseModel):
     source_chunk_id: str
+    document_id: str = ""
     score: float
 
 

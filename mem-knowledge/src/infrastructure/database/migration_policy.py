@@ -29,7 +29,8 @@ KNOWLEDGE_TABLE_NAMES = (
     | LEGACY_KNOWLEDGE_TABLE_NAMES
     | {
         "knowledge_upload_fingerprints", "wiki_faq_import_jobs",
-        "knowledge_parser_configs", "document_parser_configs",
+        "knowledge_parser_configs", "document_parser_configs", "chunks",
+        "chunk_document_cleanups", "chunk_index_builds", "knowledge_file_cleanups",
     }
 )
 

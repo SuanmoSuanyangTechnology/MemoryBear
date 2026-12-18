@@ -32,6 +32,20 @@ from .structured_output import (
 logger = logging.getLogger(__name__)
 
 
+def _key(document_id, chunk_id):
+    # 在一次检索中知识库已限定。内部用文档 UUID 和原始 ID 区分证据，输出仍用原值。
+    return f"{document_id}:{chunk_id}" if document_id and chunk_id else ""
+
+
+def _id_of(chunk):
+    meta = chunk.metadata or {}
+    return _key(meta.get("document_id"), meta.get("doc_id"))
+
+
+def _raw_keys(keys):
+    return tuple(dict.fromkeys(key.partition(":")[2] for key in keys))
+
+
 @dataclass(frozen=True)
 class _DirectSeed:
     branch: str
@@ -64,6 +78,7 @@ class _EvidencePath:
             self.seed.key,
             self.evidence_type,
             self.evidence_key,
+            self.document_id,
             self.source_chunk_id,
             self.expansion_type,
             str(self.expansion_rank),
@@ -87,6 +102,7 @@ class _EvidencePath:
             "evidence_key": self.evidence_key,
             "evidence_confidence": self.evidence_confidence,
             "source_chunk_id": self.source_chunk_id,
+            "document_id": self.document_id,
         }
 
 
@@ -478,7 +494,7 @@ class KnowledgeGraphRetrievalPipeline:
             chunks = await self._store.hydrate_source_chunks(
                 chunk_index_name=request.runtime.chunk_index_name,
                 knowledge_id=request.runtime.knowledge_id,
-                source_chunk_ids=tuple(candidate_ids),
+                source_chunk_ids=_raw_keys(candidate_ids),
                 allowed_document_ids=request.allowed_document_ids,
                 file_names=request.file_names,
             )
@@ -517,7 +533,7 @@ class KnowledgeGraphRetrievalPipeline:
                 )
             )
             for chunk in scoped_chunks:
-                source_id = str((chunk.metadata or {}).get("doc_id") or "")
+                source_id = _id_of(chunk)
                 match = matches.get(source_id)
                 if match is not None:
                     vector_score = source_vector_scores.get(source_id)
@@ -864,8 +880,9 @@ class KnowledgeGraphRetrievalPipeline:
                 via_relation=via_relation,
                 endpoint_entity=endpoint_entity,
             )
-            matches.setdefault(source_id, _ChunkMatch()).add(path)
-            seed_candidates.add(source_id)
+            key = _key(document_id, source_id)
+            matches.setdefault(key, _ChunkMatch()).add(path)
+            seed_candidates.add(key)
 
     @staticmethod
     def _build_source_groups(
@@ -886,7 +903,7 @@ class KnowledgeGraphRetrievalPipeline:
                 continue
             source_ids: list[str] = []
             for evidence in group.evidence:
-                source_id = str(evidence.source_chunk_id).strip()
+                source_id = _key(evidence.document_id, evidence.source_chunk_id)
                 if (
                     not source_id
                     or source_id in excluded
@@ -937,7 +954,7 @@ class KnowledgeGraphRetrievalPipeline:
             try:
                 ranked = await ranker(
                     request.runtime,
-                    tuple(candidates),
+                    _raw_keys(candidates),
                     query_vector,
                     vector_limit,
                     allowed_document_ids=request.allowed_document_ids,
@@ -1003,7 +1020,7 @@ class KnowledgeGraphRetrievalPipeline:
     @staticmethod
     def _extract_source_vector_hit(hit: Any) -> tuple[str, float | None]:
         if isinstance(hit, SourceChunkVectorHit):
-            return hit.source_chunk_id, float(hit.score)
+            return _key(hit.document_id, hit.source_chunk_id), float(hit.score)
         if isinstance(hit, Mapping):
             source_id = str(
                 hit.get("source_chunk_id")
@@ -1128,7 +1145,7 @@ class KnowledgeGraphRetrievalPipeline:
         by_source_id: dict[str, DocumentChunk] = {}
         for chunk in chunks:
             metadata = chunk.metadata or {}
-            source_id = str(metadata.get("doc_id") or "")
+            source_id = _id_of(chunk)
             document_id = str(metadata.get("document_id") or "")
             if not source_id or source_id not in matches:
                 continue
@@ -1161,8 +1178,8 @@ class KnowledgeGraphRetrievalPipeline:
             metadata = chunk.metadata or {}
             if metadata.get("chunk_type") != "child":
                 continue
-            parent_id = str(metadata.get("parent_id") or "")
-            source_id = str(metadata.get("doc_id") or "")
+            parent_id = _key(metadata.get("document_id"), metadata.get("parent_id"))
+            source_id = _id_of(chunk)
             match = matches.get(source_id)
             if not parent_id or match is None:
                 continue
@@ -1199,7 +1216,7 @@ class KnowledgeGraphRetrievalPipeline:
         attached: list[tuple[DocumentChunk, _ChunkMatch, int, float | None]] = []
         for chunk in chunks:
             metadata = chunk.metadata or {}
-            source_id = str(metadata.get("doc_id") or "")
+            source_id = _id_of(chunk)
             document_id = str(metadata.get("document_id") or "")
             direct_match = source_matches.get(source_id)
             parent_match = parent_matches.get(source_id)
@@ -1250,7 +1267,7 @@ class KnowledgeGraphRetrievalPipeline:
         seen_source_ids: set[str] = set()
         for item in attached:
             chunk = item[0]
-            source_id = str((chunk.metadata or {}).get("doc_id") or "")
+            source_id = _id_of(chunk)
             if not source_id or source_id in seen_source_ids:
                 continue
             seen_source_ids.add(source_id)
@@ -1353,7 +1370,7 @@ class KnowledgeGraphRetrievalPipeline:
         selected: list[DocumentChunk] = []
         seen_source_ids: set[str] = set()
         for chunk, match, _, vector_score in attached:
-            source_id = str((chunk.metadata or {}).get("doc_id") or "")
+            source_id = _id_of(chunk)
             if not source_id or source_id in seen_source_ids:
                 continue
             seen_source_ids.add(source_id)

@@ -399,7 +399,6 @@ def claim_legacy(session, manifest, items, settings):
     for item in items:
         append_log(
             documents[item.document_id],
-            f"Wiki Map recovery {manifest.operation_id} "
-            f"from {item.batch_id} to {docs[0]['batch_id']}.",
+            "已恢复 Wiki 处理任务，等待重新提取内容",
         )
     return docs

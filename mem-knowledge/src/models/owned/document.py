@@ -2,8 +2,8 @@
 
 import uuid
 
-from sqlalchemy import JSON, Column, DateTime, Float, Integer, String
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy import JSON, Boolean, Column, DateTime, Float, Index, Integer, String, Text, text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import relationship
 
 from ...infrastructure.database.manager import KnowledgeBase
@@ -13,6 +13,16 @@ from ...utils.datetime_utils import utcnow_naive
 
 class Document(KnowledgeBase):
     __tablename__ = "documents"
+    __table_args__ = (
+        Index(
+            "ix_documents_chunk_handoffs", "chunks_handoff_retry_at", "id",
+            postgresql_where=text("cardinality(pending_handoffs) > 0"),
+        ),
+        Index(
+            "ix_documents_chunk_deletion", "chunks_delete_requested_at", "id",
+            postgresql_where=text("chunks_delete_requested_at IS NOT NULL"),
+        ),
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     kb_id = Column(UUID(as_uuid=True), nullable=False, comment="knowledges.id")
@@ -49,6 +59,16 @@ class Document(KnowledgeBase):
         comment="start to run processing or cancel.(1: run it; 2: cancel)",
     )
     status = Column(Integer, default=1, comment="is it validate(0: wasted, 1: validate)")
+    chunks_initialized = Column(Boolean, nullable=False, server_default=text("false"))
+    active_batch_id = Column(String(128))
+    active_batch_mode = Column(String(8))
+    active_batch_sealed_at = Column(DateTime)
+    active_batch_handoffs = Column(ARRAY(Text), nullable=False, server_default=text("'{}'::text[]"))
+    last_completed_batch_id = Column(String(128))
+    pending_handoffs = Column(ARRAY(Text), nullable=False, server_default=text("'{}'::text[]"))
+    chunks_handoff_retry_at = Column(DateTime)
+    chunks_delete_requested_at = Column(DateTime)
+    graph_source_batch_id = Column(String(128))
     created_at = Column(DateTime, default=utcnow_naive)
     updated_at = Column(DateTime, default=utcnow_naive)
     configuration = relationship(

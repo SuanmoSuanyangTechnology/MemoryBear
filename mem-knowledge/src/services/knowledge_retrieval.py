@@ -59,9 +59,8 @@ from ..rag.retrieval.candidates import (
     merge_candidates,
 )
 from ..rag.retrieval.elasticsearch_queries import (
-    build_filter_clauses,
+    VectorQuery,
     build_full_text_query,
-    build_vector_script_query,
     full_text_hits_to_chunks,
     normalize_vector,
     vector_hits_to_chunks,
@@ -86,6 +85,14 @@ from ..rag.retrieval.unit_collapse import (
     collapse_units_to_chunks,
     select_units_for_rerank,
 )
+from ..repositories.chunk_reads import (
+    current_hit,
+    ready_document_ids,
+    resolve_references,
+    return_reference,
+    scoped_identity,
+    visible_records,
+)
 from . import wiki_faq_retrieval
 from .knowledge_retrieval_preparation import KnowledgeRetrievalPreparation
 from .multimodal_image import resolve_storage_images_async, validate_image_data_uri
@@ -97,7 +104,8 @@ _MAX_MULTIMODAL_RERANK_TEXT_VIEWS = 100
 _MAX_MULTIMODAL_RERANK_IMAGE_VIEWS = 40
 _UNIT_CONTENT = "_unit_content"
 _UNIT_METADATA_KEYS = (
-    _UNIT_CONTENT, "_unit_id", "_unit_kind", "_chunk_id", "_return_chunk_id", "_asset_file_id",
+    "_pg_revision", "_index_revision", _UNIT_CONTENT, "_unit_id", "_unit_kind", "_chunk_id",
+    "_return_chunk_id", "_asset_file_id",
 )
 
 
@@ -133,9 +141,14 @@ class _TimedElasticSearchRetrieval(AsyncElasticSearchRetrieval):
         timings: RetrievalTimings | None,
         *,
         track_parent_matches: bool = False,
+        runtime: ProcessRuntime | None = None,
     ) -> None:
         self._timings = timings
-        super().__init__(client, track_parent_matches=track_parent_matches)
+        self._runtime = runtime
+        super().__init__(
+            client, track_parent_matches=track_parent_matches,
+            vector_policy=runtime.elasticsearch.vector_search if runtime is not None else None,
+        )
 
     async def search_by_vector(
         self,
@@ -155,74 +168,87 @@ class _TimedElasticSearchRetrieval(AsyncElasticSearchRetrieval):
         query_vector: Sequence[float],
         options: RetrievalSearchOptions,
     ) -> list[DocumentChunk]:
-        vector = normalize_vector(query_vector)
-        search_started_at = time.perf_counter()
-        try:
-            response = await self.client.search(
-                index=options.indices,
-                from_=0,
-                size=options.top_k,
-                query=build_vector_script_query(
-                    vector,
-                    build_filter_clauses(
-                        options.file_names_filter,
-                        options.document_ids_include,
-                        require_vector=True,
-                    )
-                    + list(options.extra_filters),
-                ),
-                allow_partial_search_results=False,
-            )
-        finally:
-            _record_elapsed(self._timings, "es_vector_ms", search_started_at)
-        self._raise_on_failed_response(response, "vector search")
-        return await self.resolve_parent_chunks(
-            vector_hits_to_chunks(response, options.score_threshold),
-            options.indices,
+        if options.indices.startswith("wiki_faq_"):
+            return await super().search_by_query_vector(query_vector, options)
+        search = await self._vector_query(query_vector, options)
+        return await self._ranked_hits(
+            options, search, partial(vector_hits_to_chunks, divisor=search.divisor), "es_vector_ms",
         )
 
     async def search_by_full_text(
-        self,
-        query: str,
-        options: RetrievalSearchOptions,
+        self, query: str, options: RetrievalSearchOptions,
     ) -> list[DocumentChunk]:
-        search_started_at = time.perf_counter()
-        try:
-            response = await self.client.search(
-                index=options.indices,
-                from_=0,
-                size=options.top_k,
-                query=build_full_text_query(
-                    query,
-                    options.file_names_filter,
-                    options.document_ids_include,
-                ),
-                allow_partial_search_results=False,
-            )
-        finally:
-            _record_elapsed(self._timings, "es_fulltext_ms", search_started_at)
-        return await self.resolve_parent_chunks(
-            full_text_hits_to_chunks(response, options.score_threshold),
-            options.indices,
+        search = build_full_text_query(
+            query, options.file_names_filter, options.document_ids_include,
+        )
+        return await self._ranked_hits(
+            options, search, full_text_hits_to_chunks, "es_fulltext_ms",
         )
 
-    async def resolve_parent_chunks(
-        self,
-        chunks: list[DocumentChunk],
-        index: str,
-    ) -> list[DocumentChunk]:
-        has_parent = any(
-            (chunk.metadata or {}).get("chunk_type") == "child"
-            and (chunk.metadata or {}).get("parent_id")
-            for chunk in chunks
-        )
-        if not has_parent:
-            return chunks
+    async def _ranked_hits(self, options, search, to_chunks, timing):
+        limit = options.top_k
+        kb = uuid.UUID(options.indices.removeprefix("vector_index_").split("_node", 1)[0])
         started_at = time.perf_counter()
         try:
-            return await super().resolve_parent_chunks(chunks, index)
+            while True:
+                response = await self._search_page(options.indices, limit, search)
+                hits = response["hits"]["hits"]
+                dedup = {}
+                for hit in hits:
+                    src = hit["_source"]
+                    metadata = src.get("metadata") or {}
+                    key = (metadata.get("document_id"), metadata.get("doc_id"))
+                    if key not in dedup or src.get("content_revision", -1) > dedup[key][0]:
+                        dedup[key] = (src.get("content_revision", -1), hit)
+                representatives = sorted(
+                    (item[1] for item in dedup.values()),
+                    key=lambda hit: float(hit.get("_score") or 0), reverse=True,
+                )
+                payload = {"hits": {**response["hits"], "hits": representatives}}
+                chunks = to_chunks(payload, options.score_threshold)
+                if self._runtime is not None:
+                    records = await visible_records(self._runtime, {
+                        key for chunk in chunks if (key := scoped_identity(chunk, kb)) is not None
+                    })
+                    chunks = [chunk for chunk in chunks if current_hit(chunk, kb, records)]
+                result = await self.resolve_parent_chunks(chunks, options.indices)
+                if (
+                    len(result) >= options.top_k or len(hits) < limit or limit >= 10_000
+                    or (
+                        isinstance(search, VectorQuery) and options.score_threshold is not None
+                        and hits
+                        and float(hits[-1]["_score"]) / search.divisor <= options.score_threshold
+                    )
+                ):
+                    return result[:options.top_k]
+                # 过渡期的重复投影、父子归并或刚变化的文档会减少有效结果。
+                limit = min(10_000, max(limit * 2, limit + 1))
         finally:
-            _record_elapsed(self._timings, "parent_resolution_ms", started_at)
+            _record_elapsed(self._timings, timing, started_at)
+
+    async def resolve_parent_chunks(
+        self, chunks: list[DocumentChunk], index: str,
+    ) -> list[DocumentChunk]:
+        if self._runtime is None:
+            return await super().resolve_parent_chunks(chunks, index)
+        def remember(key, child):
+            if self._track_parent_matches and (child_id := child.metadata.get("doc_id")):
+                ref = (index, str(key[1]), key[2])
+                self._parent_matches.setdefault(ref, set()).add(str(child_id))
+
+        return await resolve_references(self._runtime, chunks, remember)
+
+    async def filter_current_units(self, units, index):
+        if self._runtime is None or not units:
+            return units
+        kb = uuid.UUID(index.removeprefix("vector_index_").split("_node", 1)[0])
+        keys = {scoped_identity(unit.chunk, kb, unit.chunk_id) for unit in units}
+        records = await visible_records(self._runtime, keys - {None})
+        return [
+            unit for unit in units
+            if (stored := records.get(scoped_identity(unit.chunk, kb, unit.chunk_id)))
+            and stored.metadata["_pg_revision"] == max(0, unit.content_revision)
+        ]
 
 
 class KnowledgeRetrievalService:
@@ -296,6 +322,7 @@ class KnowledgeRetrievalService:
         store = _TimedElasticSearchRetrieval(
             client,
             timings,
+            runtime=runtime,
             track_parent_matches=bool(
                 preparation.global_rerank and preparation.global_rerank.recompute_keywords
             ),
@@ -382,13 +409,18 @@ class KnowledgeRetrievalService:
             target: RetrievalTarget,
         ) -> tuple[int, TargetRetrievalResult]:
             async with semaphore:
+                eligible = document_ids
+                if target.faq is None:
+                    eligible = await ready_document_ids(runtime, target.knowledge_id, document_ids)
+                    if not eligible:
+                        return index, TargetRetrievalResult(candidates=())
                 result = await cls._retrieve_target(
                     runtime,
                     client,
                     store,
                     request,
                     target,
-                    document_ids,
+                    eligible,
                     graph_target=graph_targets.get(target.knowledge_id),
                     use_request_reranker=(
                         request.rerank_id is not None
@@ -402,9 +434,17 @@ class KnowledgeRetrievalService:
                     log_id=log_id,
                 )
                 result = await cls._complete_weighted_target_scores(
-                    runtime, store, request, target, result, document_ids,
+                    runtime, store, request, target, result, eligible,
                     global_rerank=preparation.global_rerank, timings=timings,
                 )
+                if target.faq is None:
+                    scope = {scoped_identity(candidate.chunk, target.knowledge_id)
+                             for candidate in result.candidates}
+                    records = await visible_records(runtime, scope - {None})
+                    result = replace(result, candidates=tuple(
+                        candidate for candidate in result.candidates
+                        if current_hit(candidate.chunk, target.knowledge_id, records)
+                    ))
                 return index, result
 
         tasks = [
@@ -922,15 +962,16 @@ class KnowledgeRetrievalService:
                 cls._record_timing(timings, "embedding_ms", started_at)
         multimodal = is_qwen3_vl_embedding_view(target.embedding)
 
-        def score_key(candidate: RetrievalCandidate) -> tuple[str, str]:
+        def score_key(candidate: RetrievalCandidate) -> tuple[str, str | tuple[str, str]]:
             metadata = candidate.chunk.metadata or {}
             unit_id = metadata.get("_unit_id") if multimodal else None
             if unit_id:
                 return "unit", str(unit_id)
             chunk_id = metadata.get("_chunk_id") if multimodal else None
-            return "chunk", str(chunk_id or metadata.get("doc_id") or "")
+            return "chunk", (str(metadata.get("document_id") or ""),
+                             str(chunk_id or metadata.get("doc_id") or ""))
 
-        scores: dict[tuple[str, str], float] = {}
+        scores: dict[tuple[str, str | tuple[str, str]], float] = {}
         options = cls._search_options(request, target, document_ids, len(missing), None)
         started_at = time.perf_counter()
         try:
@@ -1292,29 +1333,33 @@ class KnowledgeRetrievalService:
 
         children_by_kb: dict[uuid.UUID, list[DocumentChunk]] = {}
         for candidate, chunk in zip(candidates, chunks, strict=True):
-            if chunk.metadata.get("chunk_type") == "child" and chunk.metadata.get("parent_id"):
+            if return_reference(chunk):
                 children_by_kb.setdefault(candidate.knowledge_id, []).append(chunk)
         if not children_by_kb:
             return chunks
         indices = {target.knowledge_id: target.index_name for target in targets}
-        resolved_by_id: dict[tuple[uuid.UUID, str], DocumentChunk] = {}
+        resolved_by_id: dict[tuple[uuid.UUID, str, str], DocumentChunk] = {}
         for knowledge_id, children in children_by_kb.items():
             resolved = await store.resolve_parent_chunks(children, indices[knowledge_id])
             for chunk in resolved:
-                resolved_by_id[(knowledge_id, str(chunk.metadata.get("doc_id")))] = chunk
+                resolved_by_id[(knowledge_id, str(chunk.metadata.get("document_id")),
+                                str(chunk.metadata.get("doc_id")))] = chunk
 
         result: list[DocumentChunk] = []
-        seen: set[tuple[uuid.UUID, str]] = set()
+        seen: set[tuple[uuid.UUID, str, str]] = set()
         for candidate, chunk in zip(candidates, chunks, strict=True):
-            if chunk.metadata.get("chunk_type") == "child" and chunk.metadata.get("parent_id"):
+            if return_reference(chunk):
                 parent = resolved_by_id.get(
-                    (candidate.knowledge_id, str(chunk.metadata["parent_id"]))
+                    (candidate.knowledge_id, str(chunk.metadata.get("document_id")),
+                     str(return_reference(chunk)))
                 )
-                if parent is not None:
-                    parent = parent.model_copy(deep=True)
-                    parent.metadata["score"] = chunk.metadata["score"]
-                    chunk = parent
-            key = (candidate.knowledge_id, str(chunk.metadata.get("doc_id")))
+                if parent is None:
+                    continue
+                parent = parent.model_copy(deep=True)
+                parent.metadata["score"] = chunk.metadata["score"]
+                chunk = parent
+            key = (candidate.knowledge_id, str(chunk.metadata.get("document_id")),
+                   str(chunk.metadata.get("doc_id")))
             if key not in seen:
                 seen.add(key)
                 result.append(chunk)

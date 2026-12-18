@@ -19,6 +19,8 @@ from enum import StrEnum
 from types import TracebackType
 from typing import Protocol, Self
 
+from ..utils.progress import merge_progress, progress_line
+
 _OBSERVABILITY_LOGGER = logging.getLogger("knowledge.tasks.observability")
 _MAIN_PID = os.getpid()
 _TASK_TIMING_LOCK = threading.Lock()
@@ -212,7 +214,7 @@ class DocumentProgressSink:
     """Persist throttled task progress through short database sessions."""
 
     _TERMINAL_EVENTS = {"kb_task_finished", "kb_task_failed"}
-    _ABORTED_MESSAGE = "Task aborted (deleted or cancelled)."
+    _ABORTED_MESSAGE = "本次处理已停止"
 
     def __init__(
         self,
@@ -235,12 +237,7 @@ class DocumentProgressSink:
 
     @staticmethod
     def _append_message(current: str | None, messages: Sequence[str]) -> str:
-        current_text = current.rstrip("\n") if current else ""
-        pending_text = "\n".join(message.rstrip("\n") for message in messages if message)
-        # Legacy processors may persist the complete snapshot before terminal flush.
-        if pending_text and f"\n{pending_text}\n" not in f"\n{current_text}\n":
-            current_text = "\n".join(text for text in (current_text, pending_text) if text)
-        return f"{current_text}\n" if current_text else ""
+        return merge_progress(current, messages)
 
     def _should_flush(self, event: TaskEvent, now: float) -> bool:
         return (
@@ -262,13 +259,14 @@ class DocumentProgressSink:
             return
         now = self._clock()
         with self._lock:
-            if event.display_message:
+            # 模型 ID 和来源只用于内部诊断。
+            if event.display_message and event.detail != "document_models_resolved":
                 self._pending_messages.append(event.display_message)
             elif (
                 event.event == "kb_task_finished"
                 and event.business_outcome is BusinessOutcome.ABORTED
             ):
-                self._pending_messages.append(self._ABORTED_MESSAGE)
+                self._pending_messages.append(progress_line(self._ABORTED_MESSAGE))
             if not self._should_flush(event, now):
                 return
             pending_messages = tuple(self._pending_messages)
@@ -277,40 +275,27 @@ class DocumentProgressSink:
             self._last_flush_at = now
 
     def _persist(self, event: TaskEvent, messages: Sequence[str]) -> None:
-        from ..models.owned import Document
-        from ..utils.datetime_utils import utcnow_naive
+        from ..repositories.chunks import document_for_update
+        from ..services.chunk_batches import batch_identity
 
-        database = self._runtime.database
-        with database.sync_session() as session:
-            document = session.get(Document, self._document_id)
-            if document is None:
+        task_kind = "qa" if event.context.role == "qa_import_worker" else "parse"
+        batch = batch_identity(task_kind, event.context.task_id)
+        with self._runtime.database.sync_session() as session, session.begin():
+            document = document_for_update(session, self._document_id)
+            if (
+                document is None or document.chunks_delete_requested_at is not None
+                or document.active_batch_id != batch or document.active_batch_sealed_at is not None
+                or document.run != 1
+            ):
                 return
-            from ..services.wiki.source import handle_source_event
-
-            if handle_source_event(session, document, event, messages):
-                session.commit()
-                return
-            if event.event == "kb_task_started":
-                document.run = 1
-                document.progress = 0.0
-                document.process_begin_at = utcnow_naive()
-            elif event.event == "kb_task_failed":
-                document.run = 0
-                document.progress = -1.0
-            elif event.event == "kb_task_finished":
-                document.run = 0
-                if event.business_outcome is BusinessOutcome.SUCCESS:
-                    document.progress = 1.0
-            else:
-                document.run = 1
-                if event.progress is not None:
-                    document.progress = float(event.progress)
+            if event.progress is not None:
+                fraction = min(0.7, float(event.progress) * 0.7)
+                document.progress = max(document.progress or 0, fraction)
             if messages:
                 document.progress_msg = self._append_message(
-                    document.progress_msg,
-                    messages,
+                    document.progress_msg, [message.replace("\x00", "") for message in messages],
                 )
-            session.commit()
+
 
 
 class CeleryStateSink:

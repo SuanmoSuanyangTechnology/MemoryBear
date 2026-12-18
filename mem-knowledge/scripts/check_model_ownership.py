@@ -8,9 +8,13 @@ import sys
 from pathlib import Path
 
 EXPECTED_OWNED_TABLES = {
+    "chunks",
+    "chunk_document_cleanups",
+    "chunk_index_builds",
     "knowledge_parser_configs",
     "document_parser_configs",
     "knowledge_upload_fingerprints",
+    "knowledge_file_cleanups",
     "wiki_faqs",
     "wiki_faq_generation_jobs",
     "wiki_faq_import_jobs",
@@ -39,9 +43,13 @@ EXPECTED_REFERENCE_TABLES = {
 }
 
 OWNED_MODEL_NAMES = {
+    "Chunk",
+    "ChunkCleanup",
+    "ChunkIndexBuild",
     "KnowledgeParserConfig",
     "DocumentParserConfig",
     "UploadFingerprint",
+    "FileCleanup",
     "WikiFAQ",
     "WikiFAQGenerationJob",
     "WikiFAQImportJob",

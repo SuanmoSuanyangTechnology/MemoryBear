@@ -183,18 +183,21 @@ async def update_document(
             update_data,
             principal,
         )
-    if plan.status_changed:
-        await document_service.change_document_status(
-            await runtime.elasticsearch.client(),
-            plan.knowledge_id,
-            plan.document_id,
-            plan.update_fields["status"],
-        )
     async with runtime.database.async_session() as db:
         document, wiki_pages, wiki_delivery, graph_config = (
             await document_service.apply_document_update(db, plan, principal)
         )
         data = document_service.document_to_data(document)
+    if "status" in plan.update_fields:
+        from sqlalchemy import select
+
+        from ...models.owned import Chunk
+        from ...services.chunk_management import Mutation, wait_indexed
+
+        async with runtime.database.async_session() as db:
+            rows = (await db.execute(select(Chunk.chunk_id, Chunk.revision, Chunk.index_status)
+                    .where(Chunk.document_id == plan.document_id, Chunk.deleted.is_(False)))).all()
+        await wait_indexed(runtime, plan.document_id, [Mutation(*row, {}) for row in rows])
     from ...services.wiki.execution import publish_map, publish_pages
 
     await asyncio.to_thread(publish_pages, runtime, plan.knowledge_id, wiki_pages)
@@ -226,51 +229,15 @@ async def delete_document(
     principal: Annotated[Principal, Depends(get_principal)],
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
 ) -> SuccessEnvelope[None]:
+    from ...services.chunk_document_deletion import request_deletion
+
     async with runtime.database.async_session() as db:
-        snapshot = await document_service.prepare_document_deletion(
-            db,
-            document_id,
-            principal,
-        )
-    redis = await runtime.redis.client()
-    search = await runtime.elasticsearch.client()
-
-    async def delete_search() -> None:
-        await document_service.delete_document_search_data(
-            search,
-            snapshot.knowledge_id,
-            snapshot.document_id,
-        )
-
-    async def refresh_assets() -> document_service.DocumentDeletionSnapshot:
-        async with runtime.database.async_session() as db:
-            return await document_service.prepare_document_deletion(db, document_id, principal)
-
-    async def delete_records(final_snapshot: document_service.DocumentDeletionSnapshot) -> None:
-        async with runtime.database.async_session() as db:
-            wiki_pages = await document_service.delete_document_records(db, final_snapshot)
-        from ...services.wiki.execution import publish_pages
-
-        try:
-            await asyncio.to_thread(publish_pages, runtime, final_snapshot.knowledge_id, wiki_pages)
-        except Exception as exc:
-            logger.error(
-                "Document deleted; Wiki cleanup dispatch failed kb_id=%s page_ids=%s error_type=%s",
-                final_snapshot.knowledge_id, wiki_pages, type(exc).__name__,
-            )
-
-    await document_service.delete_document_resources(
-        snapshot,
-        redis=redis,
-        dispatcher=TaskDispatcher(runtime=runtime),
-        storage=KnowledgeFileStorage(runtime.storage),
-        delete_search=delete_search,
-        delete_records=delete_records,
-        refresh_assets=refresh_assets,
-    )
+        async with db.begin():
+            kb_id = await document_service.prepare_document_deletion(db, document_id, principal)
+            await db.run_sync(request_deletion, kb_id, document_id)
     return _success(
         request,
-        msg="The document has been successfully deleted",
+        msg="Document removed from access. Cleanup accepted.",
     )
 
 
