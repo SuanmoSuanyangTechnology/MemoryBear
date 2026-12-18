@@ -569,9 +569,14 @@ This project is licensed under the [Apache License 2.0](LICENSE).
 
 Thanks to everyone who contributes to MemoryBear! We welcome contributions through [GitHub Issues](https://github.com/SuanmoSuanyangTechnology/MemoryBear/issues) and pull requests.
 
-<a href="https://github.com/SuanmoSuanyangTechnology/MemoryBear/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=SuanmoSuanyangTechnology/MemoryBear" alt="MemoryBear contributors" />
-</a>
+<p>
+  <a href="https://github.com/SuanmoSuanyangTechnology/MemoryBear/graphs/contributors">
+    <img src="https://contrib.rocks/image?repo=SuanmoSuanyangTechnology/MemoryBear" width="744" alt="MemoryBear contributors" />
+  </a>
+  <a href="https://github.com/lpisu98">
+    <img src="./assets/contributors/lpisu98.png" width="59" height="59" align="bottom" alt="@lpisu98" title="@lpisu98" />
+  </a>
+</p>
 
 **Special thanks to our community contributors:** [@dlwlgnsrhy](https://github.com/dlwlgnsrhy) · [@h55n](https://github.com/h55n) · [@kbkb628](https://github.com/kbkb628) · [@octo-patch](https://github.com/octo-patch) · [@lpisu98](https://github.com/lpisu98)
 

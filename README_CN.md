@@ -569,9 +569,14 @@ MemoryBear 开源版面向开发者和开源社区，提供基础记忆管理、
 
 感谢所有为 MemoryBear 作出贡献的开发者！欢迎通过 [GitHub Issues](https://github.com/SuanmoSuanyangTechnology/MemoryBear/issues) 和 Pull Request 参与项目建设。
 
-<a href="https://github.com/SuanmoSuanyangTechnology/MemoryBear/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=SuanmoSuanyangTechnology/MemoryBear" alt="MemoryBear contributors" />
-</a>
+<p>
+  <a href="https://github.com/SuanmoSuanyangTechnology/MemoryBear/graphs/contributors">
+    <img src="https://contrib.rocks/image?repo=SuanmoSuanyangTechnology/MemoryBear" width="744" alt="MemoryBear contributors" />
+  </a>
+  <a href="https://github.com/lpisu98">
+    <img src="./assets/contributors/lpisu98.png" width="59" height="59" align="bottom" alt="@lpisu98" title="@lpisu98" />
+  </a>
+</p>
 
 **特别感谢社区贡献者：** [@dlwlgnsrhy](https://github.com/dlwlgnsrhy) · [@h55n](https://github.com/h55n) · [@kbkb628](https://github.com/kbkb628) · [@octo-patch](https://github.com/octo-patch) · [@lpisu98](https://github.com/lpisu98)
 
