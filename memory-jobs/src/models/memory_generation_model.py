@@ -95,12 +95,26 @@ class ModelConfig(Base):
     __tablename__ = "model_configs"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    model_id = Column(UUID(as_uuid=True), nullable=True)
     tenant_id = Column(UUID(as_uuid=True), nullable=False)
     name = Column(String, nullable=False)
     type = Column(String, nullable=False)
     provider = Column(String, nullable=False, server_default="composite")
     is_active = Column(Boolean, nullable=False, default=True)
     is_public = Column(Boolean, nullable=False, default=False)
+    input_modalities = Column(ARRAY(String), nullable=True)
+    output_modalities = Column(ARRAY(String), nullable=True)
+    features = Column(ARRAY(String), nullable=True)
+    capability = Column(ARRAY(String), nullable=True)
+    is_omni = Column(Boolean, nullable=True, default=False)
+    config = Column(JSONB, nullable=True)
+
+
+class ModelBase(Base):
+    __tablename__ = "model_bases"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    is_deprecated = Column(Boolean, nullable=False, default=False)
 
 
 class EndUserInfo(Base):

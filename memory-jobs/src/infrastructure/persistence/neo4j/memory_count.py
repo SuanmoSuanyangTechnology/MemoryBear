@@ -22,6 +22,14 @@ WHERE n.end_user_id = $end_user_id AND n.delete_at IS NULL
 RETURN count(n) AS total
 """
 
+#: API parity: ``FORGET_COUNT_ACTIVE_NODES`` (Statement/Chunk/ExtractedEntity).
+_FORGET_ACTIVE_NODE_COUNT = """
+MATCH (n {end_user_id: $end_user_id})
+WHERE n.delete_at IS NULL
+  AND (n:Statement OR n:Chunk OR n:ExtractedEntity)
+RETURN count(n) AS cnt
+"""
+
 
 class Neo4jMemoryNodeCount:
     """Read the authoritative node total for one end user."""
@@ -45,6 +53,23 @@ class Neo4jMemoryNodeCount:
             return int(total or 0)
         except (TypeError, ValueError):
             logger.warning("memory node count was not numeric: %r", total)
+            return 0
+
+    def forget_candidate_count(self, end_user_id: str) -> int:
+        """Active Statement/Chunk/ExtractedEntity count used by the forget gate."""
+
+        if not end_user_id:
+            return 0
+        records, _, _ = self._driver().execute_query(
+            _FORGET_ACTIVE_NODE_COUNT, end_user_id=end_user_id
+        )
+        if not records:
+            return 0
+        count = records[0].get("cnt")
+        try:
+            return int(count or 0)
+        except (TypeError, ValueError):
+            logger.warning("forget candidate node count was not numeric: %r", count)
             return 0
 
 

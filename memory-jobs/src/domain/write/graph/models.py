@@ -19,7 +19,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from src.domain.shared.emotion_vocabulary import normalize_emotion_type
+from src.domain.shared.emotion_vocabulary import normalize_emotion_leaf
 
 #: ISO 8601 with a 1-4 digit year, so historical dates (e.g. 755 AD) survive.
 _ISO_PATTERN = re.compile(
@@ -32,8 +32,9 @@ def parse_historical_datetime(value: Any) -> Any:
     """Parse an ISO string into ``datetime``, tolerating historical years.
 
     ``datetime.fromisoformat`` rejects 1-3 digit years and Neo4j hands back its
-    own ``DateTime`` type, so both are normalised here. Anything unparseable is
-    returned as-is (the writer serialises it, Neo4j stores it as a property).
+    own ``DateTime`` type, so both are normalised here. Unparseable strings
+    become ``None``, matching the API parser: an invalid date from the LLM
+    degrades to null instead of failing node validation.
     """
 
     if value is None:
@@ -66,8 +67,24 @@ def parse_historical_datetime(value: Any) -> Any:
 
     try:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except Exception:  # noqa: BLE001 - unparseable input is stored verbatim
-        return value
+    except Exception:  # noqa: BLE001 - API parity: unparseable becomes null
+        return None
+
+
+def validate_aliases(value: Any) -> list[str]:
+    """API ``validate_aliases``: keep trimmed unique non-empty strings."""
+
+    if value is None or not isinstance(value, list):
+        return []
+    seen: set[str] = set()
+    result: list[str] = []
+    for alias in value:
+        if alias and isinstance(alias, (str, int, float)):
+            cleaned = str(alias).strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                result.append(cleaned)
+    return result
 
 
 def _as_property(value: Any) -> Any:
@@ -102,8 +119,7 @@ class StatementChunkEdge(Edge):
 class StatementEntityEdge(Edge):
     """``Statement -[:REFERENCES_ENTITY]-> ExtractedEntity``."""
 
-    #: ``strong`` / ``weak`` / ``both`` — matches the entity property vocabulary.
-    connect_strength: str = "strong"
+    connect_strength: str = "Strong"
 
 
 class EntityEntityEdge(Edge):
@@ -179,7 +195,7 @@ class DialogueNode(Node):
     def _normalize_emotion(cls, value: Any) -> Any:
         # Unknown legacy labels collapse to None instead of raising: a bad
         # emotion must never fail a write that is otherwise valid.
-        return normalize_emotion_type(value)
+        return normalize_emotion_leaf(value)
 
 
 class ChunkNode(Node):
@@ -190,8 +206,7 @@ class ChunkNode(Node):
     speaker: str | None = None
     chunk_embedding: list[float] | None = None
     sequence_number: int = 0
-    start_index: int = 0
-    end_index: int = 0
+    metadata: dict = Field(default_factory=dict)
 
 
 class StatementNode(Node):
@@ -208,7 +223,7 @@ class StatementNode(Node):
     emotion_type: str | None = None
     emotion_keywords: list[str] = Field(default_factory=list)
 
-    #: Extracted temporal metadata. Stored as a map; callers may pass a model.
+    #: API ``TemporalInfo`` value (``STATIC``/``DYNAMIC``/``ATEMPORAL``).
     temporal_info: Any = None
     valid_at: datetime | None = None
     invalid_at: datetime | None = None
@@ -219,7 +234,7 @@ class StatementNode(Node):
 
     statement_embedding: list[float] | None = None
     chunk_embedding: list[float] | None = None
-    connect_strength: str = "strong"
+    connect_strength: str = "Strong"
     config_id: int | str | None = None
     relevence_info: Any = None
 
@@ -237,7 +252,28 @@ class StatementNode(Node):
     @field_validator("emotion_type", mode="before")
     @classmethod
     def _normalize_emotion(cls, value: Any) -> Any:
-        return normalize_emotion_type(value)
+        return normalize_emotion_leaf(value)
+
+    @field_validator("emotion_subject", mode="before")
+    @classmethod
+    def _validate_emotion_subject(cls, value: Any) -> Any:
+        if value is None:
+            return value
+        valid_subjects = ["self", "other", "object"]
+        if value not in valid_subjects:
+            raise ValueError(
+                f"emotion_subject must be one of {valid_subjects}, got {value}"
+            )
+        return value
+
+    @field_validator("emotion_keywords", mode="before")
+    @classmethod
+    def _validate_emotion_keywords(cls, value: Any) -> Any:
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            return []
+        return value[:3]
 
     @field_validator("temporal_info", "relevence_info", mode="before")
     @classmethod
@@ -248,7 +284,7 @@ class StatementNode(Node):
 class ExtractedEntityNode(Node):
     """A person, object, concept or event mentioned by statements."""
 
-    entity_idx: int | None = None
+    entity_idx: int = 0
     entity_type: str = ""
     type_id: int | None = None
     type_description: str = ""
@@ -257,21 +293,27 @@ class ExtractedEntityNode(Node):
     statement_id: str = ""
     aliases: list[str] = Field(default_factory=list)
     name_embedding: list[float] | None = None
-    connect_strength: str = "strong"
+    connect_strength: str = "Strong"
     importance_score: float | None = Field(default=0.5, ge=0.0, le=1.0)
     activation_value: float | None = Field(default=None, ge=0.0, le=1.0)
     access_history: list[str] = Field(default_factory=list)
     last_access_time: str | None = None
     access_count: int = 0
-    is_explicit_memory: bool | None = None
-    extraction_count: int | None = None
+    is_explicit_memory: bool = False
+    extraction_count: int = 1
     delete_at: datetime | None = None
+    config_id: int | str | None = None
+
+    @field_validator("aliases", mode="before")
+    @classmethod
+    def _validate_aliases_field(cls, value: Any) -> Any:
+        return validate_aliases(value)
 
 
 class PerceptualNode(Node):
     """A multimodal file summarised into a perceptual memory."""
 
-    perceptual_type: str = ""
+    perceptual_type: int = 0
     file_path: str = ""
     file_name: str = ""
     file_ext: str = ""
@@ -289,14 +331,15 @@ class MemorySummaryNode(Node):
     dialog_id: str = ""
     chunk_ids: list[str] = Field(default_factory=list)
     content: str = ""
-    memory_type: str = ""
+    memory_type: str | None = None
     summary_embedding: list[float] | None = None
+    metadata: dict = Field(default_factory=dict)
     config_id: int | str | None = None
-    importance_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    importance_score: float = Field(default=0.5, ge=0.0, le=1.0)
     activation_value: float | None = Field(default=None, ge=0.0, le=1.0)
     access_history: list[str] = Field(default_factory=list)
     last_access_time: str | None = None
-    access_count: int = 0
+    access_count: int = 1
 
 
 class AssistantOriginalNode(Node):

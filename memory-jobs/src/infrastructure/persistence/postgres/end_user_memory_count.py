@@ -44,7 +44,9 @@ class PostgresEndUserMemoryCount:
             with self._session_factory() as session:
                 session.execute(
                     sa.update(EndUser)
-                    .where(EndUser.id == parsed)
+                    # API parity: ``update_memory_count`` only touches active
+                    # users; a merged/deactivated row keeps its old count.
+                    .where(EndUser.id == parsed, EndUser.is_active.is_(True))
                     .values(memory_count=max(0, int(count)))
                 )
                 session.commit()

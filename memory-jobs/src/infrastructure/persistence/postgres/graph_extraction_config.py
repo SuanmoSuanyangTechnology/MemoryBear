@@ -1,14 +1,10 @@
-"""Read the statement-extraction settings one graph write needs.
+"""Read the memory-config fields one graph write needs.
 
-The extraction prompts are shaped by config columns, not by anything the
-producer knows: granularity, whether the surrounding window is sent, and how much
-of it. The API's worker reads them from the loaded ``MemoryConfig``; this adapter
-reads the same three columns by ``config_id`` at execution time, so a config
-change between queueing and running is honoured.
-
-Unlike the fast-write switches, these cannot degrade to defaults: an unknown
-config means there is no model to extract with, and writing a Dialogue nobody
-can read back is worse than rejecting the unit.
+The extraction, chunking, pruning and multimodal file steps are shaped by
+``memory_config`` columns and the workspace's model slots, not by anything the
+producer knows. The API's worker reads them from the loaded ``MemoryConfig``;
+this adapter reads the same columns by ``config_id`` at execution time, so a
+config change between queueing and running is honoured.
 """
 
 from __future__ import annotations
@@ -26,6 +22,14 @@ from src.models import MemoryConfigRow, ModelConfig, Workspace, WorkspaceDefault
 
 logger = logging.getLogger(__name__)
 
+_MODEL_SLOTS = (
+    ("llm", "llm_model_config_id", True),
+    ("embedding", "embedding_model_config_id", True),
+    ("vision", "vision_model_config_id", False),
+    ("audio", "audio_model_config_id", False),
+    ("video", "video_model_config_id", False),
+)
+
 
 @dataclass(frozen=True, slots=True)
 class GraphExtractionConfig:
@@ -38,24 +42,30 @@ class GraphExtractionConfig:
     statement_granularity: int
     include_dialogue_context: bool
     max_dialogue_context_chars: int
-    #: API parity: gates the fast/normal emotion hand-shake (Steps 3.4 and 4.1).
     emotion_enabled: bool = False
+    workspace_id: str = ""
+    chunker_strategy: str = "RecursiveChunker"
+    pruning_enabled: bool = False
+    pruning_threshold: float = 0.5
+    preference_engine_enabled: bool = False
+    preference_custom_keywords: tuple[str, ...] = ()
+    llm_model_name: str = ""
+    embedding_model_name: str = ""
+    vision_model_id: str | None = None
+    audio_model_id: str | None = None
+    video_model_id: str | None = None
+    vision_model_name: str = ""
+    audio_model_name: str = ""
+    video_model_name: str = ""
 
 
 class PostgresGraphExtractionConfigReader:
-    """Resolve a config's llm model and extraction shape in one query."""
+    """Resolve a config's models and write-shape settings in one query."""
 
     def __init__(self, session_factory: Callable[[], Session]) -> None:
         self._session_factory = session_factory
 
     def read(self, config_id: str) -> GraphExtractionConfig:
-        """Return the extraction settings, or reject the unit.
-
-        A malformed id is rejected before touching the database; a read error
-        propagates unchanged so the worker's retry policy — not an empty
-        extraction — decides what happens to a transient database failure.
-        """
-
         try:
             parsed = uuid.UUID(str(config_id))
         except (TypeError, ValueError) as exc:
@@ -68,21 +78,40 @@ class PostgresGraphExtractionConfigReader:
                 .where(MemoryConfigRow.config_id == parsed)
                 .limit(1)
             ).first()
-
             if row is None:
                 raise MemoryConfigRejected(f"memory config not found: {config_id}")
-
             config_row, workspace = row
-            llm_model_id = self._model_id(session, workspace, slot="llm")
-            embedding_model_id = self._model_id(
-                session, workspace, slot="embedding"
-            )
+            preset = None
+            if workspace.is_default_config:
+                preset = session.execute(
+                    sa.select(WorkspaceDefaultModelPreset)
+                    .where(WorkspaceDefaultModelPreset.singleton_key == "default")
+                    .limit(1)
+                ).scalar_one_or_none()
+            models: dict[str, ModelConfig | None] = {}
+            for slot, preset_column, required in _MODEL_SLOTS:
+                if preset is not None:
+                    raw = getattr(preset, preset_column, None)
+                else:
+                    raw = getattr(workspace, slot, None)
+                models[slot] = _resolve_model(
+                    session, raw, slot, workspace.tenant_id, required=required
+                )
 
+        llm = models["llm"]
+        embedding = models["embedding"]
+        assert llm is not None and embedding is not None
+        vision = models.get("vision")
+        audio = models.get("audio")
+        video = models.get("video")
         return GraphExtractionConfig(
             config_id=str(parsed),
             tenant_id=str(workspace.tenant_id),
-            llm_model_id=llm_model_id,
-            embedding_model_id=embedding_model_id,
+            workspace_id=str(workspace.id),
+            llm_model_id=str(llm.id),
+            embedding_model_id=str(embedding.id),
+            llm_model_name=llm.name,
+            embedding_model_name=embedding.name,
             statement_granularity=_as_int(
                 getattr(config_row, "statement_granularity", None), 2
             ),
@@ -93,37 +122,58 @@ class PostgresGraphExtractionConfigReader:
                 getattr(config_row, "max_context", None), 1000
             ),
             emotion_enabled=_as_bool(getattr(config_row, "emotion_enabled", None)),
+            preference_engine_enabled=_as_bool(
+                getattr(config_row, "preference_engine_enabled", None)
+            ),
+            preference_custom_keywords=tuple(
+                getattr(config_row, "preference_custom_keywords", None) or ()
+            ),
+            chunker_strategy=(
+                getattr(config_row, "chunker_strategy", None) or "RecursiveChunker"
+            ),
+            pruning_enabled=(
+                bool(config_row.pruning_enabled)
+                if getattr(config_row, "pruning_enabled", None) is not None
+                else False
+            ),
+            pruning_threshold=_as_float(
+                getattr(config_row, "pruning_threshold", None), 0.5
+            ),
+            vision_model_id=str(vision.id) if vision is not None else None,
+            audio_model_id=str(audio.id) if audio is not None else None,
+            video_model_id=str(video.id) if video is not None else None,
+            vision_model_name=vision.name if vision is not None else "",
+            audio_model_name=audio.name if audio is not None else "",
+            video_model_name=video.name if video is not None else "",
         )
 
-    @staticmethod
-    def _model_id(session: Session, workspace, *, slot: str) -> str:
-        """The workspace's ``slot`` model, honouring the default-preset indirection.
 
-        A workspace flagged as the default config takes its models from the
-        preset row, which is the same rule the read paths follow.
-        """
-
-        if getattr(workspace, "is_default_config", False):
-            preset = session.execute(
-                sa.select(WorkspaceDefaultModelPreset)
-                .where(WorkspaceDefaultModelPreset.singleton_key == "default")
-                .limit(1)
-            ).scalar_one_or_none()
-            model_id = getattr(preset, f"{slot}_model_config_id", None)
-        else:
-            model_id = getattr(workspace, slot, None)
-
-        if not model_id:
+def _resolve_model(
+    session: Session,
+    raw: object,
+    slot: str,
+    tenant_id: uuid.UUID,
+    *,
+    required: bool,
+) -> ModelConfig | None:
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        if required:
             raise MemoryConfigRejected(f"the workspace has no {slot} model configured")
-
-        exists = session.execute(
-            sa.select(ModelConfig.id)
-            .where(ModelConfig.id == model_id)
-            .limit(1)
-        ).scalar_one_or_none()
-        if exists is None:
-            raise MemoryConfigRejected(f"llm model not found: {model_id}")
-        return str(model_id)
+        return None
+    try:
+        model_id = raw if isinstance(raw, uuid.UUID) else uuid.UUID(str(raw).strip())
+    except (TypeError, ValueError) as exc:
+        raise MemoryConfigRejected(f"invalid {slot} model id: {raw!r}") from exc
+    model = session.get(ModelConfig, model_id)
+    if model is None:
+        raise MemoryConfigRejected(f"{slot} model not found: {model_id}")
+    if tenant_id and not model.is_public and model.tenant_id != tenant_id:
+        raise MemoryConfigRejected(
+            f"{slot} model {model_id} belongs to a different tenant"
+        )
+    if not model.is_active:
+        raise MemoryConfigRejected(f"{slot} model {model_id} is inactive")
+    return model
 
 
 def _as_bool(value: object) -> bool:
@@ -139,6 +189,15 @@ def _as_int(value: object, default: int) -> int:
         return default
     try:
         return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_float(value: object, default: float) -> float:
+    if value is None:
+        return default
+    try:
+        return float(value)
     except (TypeError, ValueError):
         return default
 

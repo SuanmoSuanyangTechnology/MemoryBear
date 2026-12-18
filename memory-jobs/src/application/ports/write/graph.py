@@ -147,17 +147,28 @@ class GraphExtractionPrompts(Protocol):
         self,
         *,
         chunk_content: str,
-        input_json: Mapping[str, Any],
-        language: str,
+        definitions: Mapping[str, Any],
+        json_schema: Mapping[str, Any],
+        granularity: int | None = None,
+        include_dialogue_context: bool = False,
+        dialogue_content: str | None = None,
+        max_dialogue_chars: int | None = None,
+        language: str = "zh",
+        input_json: Mapping[str, Any] | None = None,
     ) -> str: ...
 
     def triplet_extraction(
         self,
         *,
         statement: str,
-        speaker: str,
-        input_json: Mapping[str, Any],
-        language: str,
+        chunk_content: str | None = None,
+        json_schema: Mapping[str, Any] | None = None,
+        predicate_instructions: Mapping[str, Any] | None = None,
+        language: str = "zh",
+        ontology_types: Any = None,
+        speaker: str | None = None,
+        input_json: Mapping[str, Any] | None = None,
+        has_unsolved_reference: bool = False,
     ) -> str: ...
 
     def statement_classification(
@@ -185,9 +196,9 @@ class GenerateSummary(Protocol):
         content: str,
         end_user_id: str,
         run_id: str,
-        created_at: Any,
         config_id: str,
         language: str,
+        ref_id: str = "",
     ) -> Any: ...
 
 
@@ -249,19 +260,24 @@ class PublishNodeEvent(Protocol):
     def __call__(self, label: str, node_id: str, operation: str) -> None: ...
 
 
-class DispatchIncrementalClustering(Protocol):
-    """Ask the scene-community worker to update one user's communities."""
+class PublishNodeEvents(Protocol):
+    """Queue projection events for a commit in one atomic outbox batch.
 
-    def __call__(self, end_user_id: str, config_id: str) -> None: ...
+    API parity: ``WriteRouter._enqueue_graph_result`` enqueues every changed
+    node of a graph/summary commit through a single ``enqueue_events`` call, so
+    a failure persists no event and a success persists all of them.
+    """
+
+    def __call__(self, events: Sequence[tuple[str, str, str]]) -> None: ...
 
 
 __all__ = [
-    "DispatchIncrementalClustering",
     "ExecuteGraphWrite",
     "ExtractGraph",
     "ExtractedUnit",
     "GraphStore",
     "PublishNodeEvent",
+    "PublishNodeEvents",
     "WriteGraphPayload",
     "WriteGraphRejected",
     "WriteGraphResult",

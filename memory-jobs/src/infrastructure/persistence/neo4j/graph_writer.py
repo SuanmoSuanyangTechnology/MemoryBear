@@ -3,9 +3,10 @@
 Port of the API's ``app/core/memory/storage/provider/neo4j/graph_writer.py`` to
 this service's blocking driver. Differences from the original are deliberate:
 
-* the transaction is retried on a lock cycle (the API relies on a single managed
-  transaction), because graph writes here run beside fast writes on the same
-  nodes;
+* a graph commit retries a lock cycle like the API's ``WritePipeline._store``
+  (3 attempts, linear 1s/2s backoff); summary commits use one managed
+  transaction like ``save_memory_summaries`` (the driver handles transient
+  retries);
 * a ``null`` identity means the statement changed nothing — those ids are dropped
   instead of projected, so no ``UPSERT`` is published for an unchanged node;
 * ``session.execute_write`` returns one managed transaction, and the caller
@@ -31,11 +32,12 @@ from src.domain.write.graph.models import (
     MemorySummaryNode,
 )
 from src.infrastructure.persistence.neo4j import graph_write_queries as queries
-from src.infrastructure.persistence.neo4j.deadlock import (
-    DEADLOCK_BACKOFF_SECONDS,
-    MAX_COMMIT_ATTEMPTS,
-    is_deadlock,
-)
+from src.infrastructure.persistence.neo4j.deadlock import is_deadlock
+
+#: API parity: ``WritePipeline._store`` retries a deadlocked graph commit three
+#: attempts in total with ``sleep(1 * (attempt + 1))`` -> 1s, then 2s.
+MAX_GRAPH_WRITE_ATTEMPTS = 3
+GRAPH_WRITE_DEADLOCK_BACKOFF_SECONDS = 1.0
 
 logger = logging.getLogger(__name__)
 
@@ -405,19 +407,24 @@ _NODE_RESULT_LABELS: dict[str, MemoryNodeType] = {
 
 
 def _commit_with_retry(driver: Driver, work: Any) -> Any:
-    """Run one managed write transaction, retrying a lock cycle a few times."""
+    """Run one graph commit with the API's deadlock retry and 1s/2s backoff."""
 
-    last_error: BaseException | None = None
-    for attempt in range(MAX_COMMIT_ATTEMPTS):
+    for attempt in range(MAX_GRAPH_WRITE_ATTEMPTS):
         try:
             with driver.session() as session:
                 return session.execute_write(work)
         except Exception as exc:  # noqa: BLE001 - re-raised when not a deadlock
-            if not is_deadlock(exc) or attempt == MAX_COMMIT_ATTEMPTS - 1:
+            if not is_deadlock(exc) or attempt == MAX_GRAPH_WRITE_ATTEMPTS - 1:
                 raise
-            last_error = exc
-            time.sleep(DEADLOCK_BACKOFF_SECONDS * (attempt + 1))
-    raise last_error  # pragma: no cover - loop always returns or raises
+            time.sleep(GRAPH_WRITE_DEADLOCK_BACKOFF_SECONDS * (attempt + 1))
+    raise RuntimeError("unreachable: MAX_GRAPH_WRITE_ATTEMPTS must be positive")
+
+
+def _commit_once(driver: Driver, work: Any) -> Any:
+    """Run one managed summary transaction (no extra outer retry, API parity)."""
+
+    with driver.session() as session:
+        return session.execute_write(work)
 
 
 def write_memory_graph(
@@ -491,11 +498,17 @@ def write_memory_summaries(
             relationship_ids = [i for i in (_uuid(r["uuid"]) for r in rows) if i]
         return summary_ids, relationship_ids
 
-    summary_ids, relationship_ids = _commit_with_retry(driver, _save)
+    summary_ids, relationship_ids = _commit_once(driver, _save)
     return GraphWriteResult(
         node_ids={MemoryNodeType.MEMORY_SUMMARY.value: summary_ids},
         relationship_count=len(relationship_ids),
     )
 
 
-__all__ = ["SPECIAL_ENTITY_NAMES", "write_memory_graph", "write_memory_summaries"]
+__all__ = [
+    "GRAPH_WRITE_DEADLOCK_BACKOFF_SECONDS",
+    "MAX_GRAPH_WRITE_ATTEMPTS",
+    "SPECIAL_ENTITY_NAMES",
+    "write_memory_graph",
+    "write_memory_summaries",
+]
