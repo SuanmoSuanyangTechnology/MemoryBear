@@ -25,6 +25,7 @@ from memory_contracts.preferences import (
 
 from src.infrastructure.postgres import PostgresManager
 from src.repositories.memory_config import (
+    CONFIDENCE_CALIBRATION_COLUMNS,
     EMOTION_COLUMNS,
     EXTRACTED_COLUMNS,
     FORGETTING_COLUMNS,
@@ -35,7 +36,6 @@ from src.repositories.memory_config import (
     RETRIEVAL_ENGINE_READ_COLUMNS,
     SCENE_COLUMNS,
     SCENE_COMMUNITY_COLUMNS,
-    CONFIDENCE_CALIBRATION_COLUMNS,
     SPATIOTEMPORAL_ANCHOR_COLUMNS,
     WORKSPACE_LLM_COLUMN,
     WORKSPACE_MODEL_COLUMNS,

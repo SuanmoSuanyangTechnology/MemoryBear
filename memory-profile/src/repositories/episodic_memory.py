@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from elasticsearch import NotFoundError
 
+from src.infrastructure.cypher.scene_community import (
+    COMMUNITY_DETAILS_QUERY,
+    COMMUNITY_OVERVIEW_QUERY,
+)
 from src.infrastructure.elasticsearch import ElasticsearchManager
 from src.infrastructure.neo4j import Neo4jManager
 
@@ -28,59 +32,6 @@ SCENE_FIELDS = (
     "created_at",
 )
 
-COMMUNITY_OVERVIEW_QUERY = """
-MATCH (c:SceneCommunity {end_user_id: $uid})
-WHERE c.delete_at IS NULL
-WITH collect(c) AS communities
-CALL {
-    WITH communities
-    UNWIND communities AS c
-    WITH c
-    WHERE ($category IS NULL OR c.category_l1 = $category)
-      AND ($keyword = ''
-           OR toLower(coalesce(c.topic_name, '')) CONTAINS $keyword
-           OR toLower(coalesce(c.topic_scope, '')) CONTAINS $keyword
-           OR toLower(coalesce(c.summary, '')) CONTAINS $keyword
-           OR EXISTS {
-               MATCH (s:SceneSummary {end_user_id: $uid})
-               WHERE s.scene_community_id = c.id AND s.delete_at IS NULL
-                 AND toLower(coalesce(s.content, '')) CONTAINS $keyword
-           })
-    WITH c, coalesce(c.member_count, 0) AS scene_count
-    ORDER BY
-        CASE WHEN $sort = 'scene_count_desc' THEN scene_count END DESC,
-        CASE WHEN $sort IN ['scene_count_desc', 'updated_at_desc']
-             THEN c.updated_at IS NULL END ASC,
-        CASE WHEN $sort IN ['scene_count_desc', 'updated_at_desc'] THEN c.updated_at END DESC,
-        CASE WHEN $sort = 'created_at_desc' THEN c.created_at IS NULL END ASC,
-        CASE WHEN $sort = 'created_at_desc' THEN c.created_at END DESC,
-        c.id ASC
-    RETURN collect({community: properties(c), scene_count: scene_count}) AS matched
-}
-RETURN size(communities) AS total, size(matched) AS filtered_total,
-       matched[$skip..($skip + $limit)] AS items
-"""
-
-COMMUNITY_DETAILS_QUERY = """
-MATCH (c:SceneCommunity {end_user_id: $uid, id: $id})
-WHERE c.delete_at IS NULL
-CALL {
-    WITH c
-    MATCH (s:SceneSummary {end_user_id: $uid})
-    WHERE s.scene_community_id = c.id AND s.delete_at IS NULL
-    RETURN count(s) AS scene_count
-}
-CALL {
-    WITH c
-    MATCH (s:SceneSummary {end_user_id: $uid})
-    WHERE s.scene_community_id = c.id AND s.delete_at IS NULL
-    WITH s, coalesce(s.ended_at, s.started_at, s.created_at) AS scene_time
-    ORDER BY scene_time IS NULL ASC, scene_time DESC, s.id ASC
-    SKIP $skip LIMIT $limit
-    RETURN collect(properties(s)) AS items
-}
-RETURN properties(c) AS community, items, scene_count
-"""
 
 SCENE_SORT = [
     {

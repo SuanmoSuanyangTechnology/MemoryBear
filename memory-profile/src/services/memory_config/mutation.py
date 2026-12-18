@@ -25,8 +25,8 @@ from src.repositories.memory_config import (
 from src.repositories.memory_config_mutation import MemoryConfigMutationRepository
 from src.repositories.workspace import WorkspaceRepository
 from src.schemas.memory_config import (
-    ConfidenceCalibrationData,
     ActiveConfigResult,
+    ConfidenceCalibrationData,
     ConfigCreateResult,
     ConfigUpdateResult,
     EmotionConfigData,

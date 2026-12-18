@@ -22,8 +22,8 @@ from src.middleware.auth import MemoryPrincipal
 from src.middleware.identity import require_memory_context
 from src.modules.memory_config.handler import MemoryConfigHandler
 from src.schemas.memory_config import (
-    ConfidenceCalibrationData,
     ActiveConfigResult,
+    ConfidenceCalibrationData,
     ConfigCreateResult,
     ConfigSummaryData,
     ConfigUpdateResult,
@@ -43,8 +43,8 @@ from src.schemas.memory_config import (
     WorkspaceActiveConfigData,
 )
 from src.schemas.memory_config_requests import (
-    ConfidenceCalibrationUpdate,
     CommunityPreviewBody,
+    ConfidenceCalibrationUpdate,
     ConfigCreateBody,
     ConfigUpdateBody,
     EmotionUpdateBody,

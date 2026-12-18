@@ -13,6 +13,19 @@ from datetime import UTC, datetime
 from typing import Any
 
 from src.common.vocabulary import normalize_emotion_type_or_raw
+from src.infrastructure.cypher.entity import (
+    SEMANTIC_DETAIL_RECORD_QUERY,
+    SEMANTIC_EXPLICIT_RECORDS_QUERY,
+)
+from src.infrastructure.cypher.memory_summary import (
+    EPISODIC_DETAIL_RECORD_QUERY,
+    EPISODIC_EMOTION_QUERY,
+    EPISODIC_OVERVIEW_RECORDS_QUERY,
+    EPISODIC_TOTAL_QUERY,
+    build_episodic_filtered_count_query,
+    build_episodic_page_query,
+    build_episodic_where,
+)
 from src.infrastructure.neo4j import Neo4jManager
 
 logger = logging.getLogger(__name__)
@@ -36,42 +49,16 @@ class ExplicitMemoryRepository:
     # ── T07 / T09: full lists ────────────────────────────────────────────────
 
     async def episodic_overview_records(self, end_user_id: str) -> list[dict[str, Any]]:
-        query = """
-        MATCH (s:MemorySummary)
-        WHERE s.end_user_id = $end_user_id
-          AND s.delete_at IS NULL
-        RETURN elementId(s) AS id,
-               s.name AS title,
-               s.content AS content,
-               s.created_at AS created_at
-        ORDER BY s.created_at DESC
-        """
-        return await self.neo4j.read_query(query, end_user_id=end_user_id)
+        return await self.neo4j.read_query(EPISODIC_OVERVIEW_RECORDS_QUERY, end_user_id=end_user_id)
 
     async def semantic_explicit_records(self, end_user_id: str) -> list[dict[str, Any]]:
-        query = """
-        MATCH (e:ExtractedEntity)
-        WHERE e.end_user_id = $end_user_id
-          AND e.is_explicit_memory = true
-        RETURN elementId(e) AS id,
-               e.name AS name,
-               e.entity_type AS entity_type,
-               e.description AS core_definition
-        ORDER BY e.name ASC
-        """
-        return await self.neo4j.read_query(query, end_user_id=end_user_id)
+        return await self.neo4j.read_query(SEMANTIC_EXPLICIT_RECORDS_QUERY, end_user_id=end_user_id)
 
     # ── T08: paged + filtered list ───────────────────────────────────────────
 
     async def episodic_total(self, end_user_id: str) -> int:
         """Unfiltered total — monolith step 1 (not affected by filters)."""
-        query = """
-        MATCH (s:MemorySummary)
-        WHERE s.end_user_id = $end_user_id
-          AND s.delete_at IS NULL
-        RETURN count(s) AS total
-        """
-        result = await self.neo4j.read_query(query, end_user_id=end_user_id)
+        result = await self.neo4j.read_query(EPISODIC_TOTAL_QUERY, end_user_id=end_user_id)
         return result[0]["total"] if result else 0
 
     def episodic_where(
@@ -82,10 +69,6 @@ class ExplicitMemoryRepository:
         episodic_type: str,
     ) -> tuple[str, dict[str, Any]]:
         """Mirror the monolith's WHERE-clause assembly, clause order included."""
-        where_clauses = [
-            "s.end_user_id = $end_user_id",
-            "s.delete_at IS NULL",
-        ]
         params: dict[str, Any] = {"end_user_id": end_user_id}
 
         if start_date is not None and end_date is not None:
@@ -93,34 +76,25 @@ class ExplicitMemoryRepository:
             end_dt = datetime.fromtimestamp(end_date / 1000, tz=UTC)
             start_iso = start_dt.strftime("%Y-%m-%dT") + "00:00:00.000000"
             end_iso = end_dt.strftime("%Y-%m-%dT") + "23:59:59.999999"
-            where_clauses.append(
-                "datetime(s.created_at) >= datetime($start_iso) "
-                "AND datetime(s.created_at) <= datetime($end_iso)"
-            )
             params["start_iso"] = start_iso
             params["end_iso"] = end_iso
 
         if episodic_type != "all":
             chinese_type = _EPISODIC_TYPE_CN.get(episodic_type)
+            params["episodic_type"] = episodic_type
             if chinese_type:
-                where_clauses.append(
-                    "(s.memory_type = $episodic_type OR s.memory_type = $chinese_type)"
-                )
-                params["episodic_type"] = episodic_type
                 params["chinese_type"] = chinese_type
-            else:
-                where_clauses.append("s.memory_type = $episodic_type")
-                params["episodic_type"] = episodic_type
 
-        return " AND ".join(where_clauses), params
+        return build_episodic_where(
+            filter_dates="start_iso" in params,
+            filter_type="episodic_type" in params,
+            match_translated_type="chinese_type" in params,
+        ), params
 
     async def episodic_filtered_count(self, where_str: str, params: dict[str, Any]) -> int:
-        query = f"""
-        MATCH (s:MemorySummary)
-        WHERE {where_str}
-        RETURN count(s) AS total
-        """
-        result = await self.neo4j.read_query(query, **params)
+        result = await self.neo4j.read_query(
+            build_episodic_filtered_count_query(where_str), **params
+        )
         return result[0]["total"] if result else 0
 
     async def episodic_page_records(
@@ -130,72 +104,33 @@ class ExplicitMemoryRepository:
         skip: int,
         limit: int,
     ) -> list[dict[str, Any]]:
-        query = f"""
-        MATCH (s:MemorySummary)
-        WHERE {where_str}
-        RETURN elementId(s) AS id,
-            s.name AS title,
-            s.memory_type AS memory_type,
-            s.content AS content,
-            s.created_at AS created_at
-        ORDER BY s.created_at DESC
-        SKIP $skip LIMIT $limit
-        """
-        return await self.neo4j.read_query(query, **params, skip=skip, limit=limit)
+        return await self.neo4j.read_query(
+            build_episodic_page_query(where_str), **params, skip=skip, limit=limit
+        )
 
     # ── T10: point lookups ───────────────────────────────────────────────────
 
     async def episodic_detail_record(
         self, end_user_id: str, memory_id: str
     ) -> dict[str, Any] | None:
-        query = """
-        MATCH (s:MemorySummary)
-        WHERE elementId(s) = $memory_id AND s.end_user_id = $end_user_id
-          AND s.delete_at IS NULL
-        RETURN s.name AS title,
-               s.content AS content,
-               s.created_at AS created_at
-        """
         result = await self.neo4j.read_query(
-            query, memory_id=memory_id, end_user_id=end_user_id
+            EPISODIC_DETAIL_RECORD_QUERY, memory_id=memory_id, end_user_id=end_user_id
         )
         return result[0] if result else None
 
     async def semantic_detail_record(
         self, end_user_id: str, memory_id: str
     ) -> dict[str, Any] | None:
-        query = """
-        MATCH (e:ExtractedEntity)
-        WHERE elementId(e) = $memory_id
-          AND e.end_user_id = $end_user_id
-          AND e.is_explicit_memory = true
-        RETURN e.name AS name,
-               e.description AS core_definition,
-               e.example AS detailed_notes,
-               e.created_at AS created_at
-        """
         result = await self.neo4j.read_query(
-            query, memory_id=memory_id, end_user_id=end_user_id
+            SEMANTIC_DETAIL_RECORD_QUERY, memory_id=memory_id, end_user_id=end_user_id
         )
         return result[0] if result else None
 
     async def episodic_emotion(self, end_user_id: str, summary_id: str) -> Any:
         """Monolith ``MemoryBaseService.extract_episodic_emotion``, verbatim."""
-        query = """
-        MATCH (s:MemorySummary)
-        WHERE elementId(s) = $summary_id AND s.end_user_id = $end_user_id
-          AND s.delete_at IS NULL
-        MATCH (s)-[:DERIVED_FROM_STATEMENT]->(stmt:Statement)
-        WHERE stmt.emotion_type IS NOT NULL
-          AND stmt.emotion_intensity IS NOT NULL
-        RETURN stmt.emotion_type AS emotion_type,
-               stmt.emotion_intensity AS emotion_intensity
-        ORDER BY emotion_intensity DESC
-        LIMIT 1
-        """
         try:
             result = await self.neo4j.read_query(
-                query, summary_id=summary_id, end_user_id=end_user_id
+                EPISODIC_EMOTION_QUERY, summary_id=summary_id, end_user_id=end_user_id
             )
             if result:
                 return normalize_emotion_type_or_raw(result[0].get("emotion_type"))
