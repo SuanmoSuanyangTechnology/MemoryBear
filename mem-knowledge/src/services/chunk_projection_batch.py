@@ -18,7 +18,7 @@ from ..repositories.chunks import (
     record_slots,
     settle_count,
 )
-from .chunk_batches import complete_batch
+from .chunk_batches import complete_batch, note_index_retry
 from .chunk_indexing import (
     MANAGED_ID_PREFIXES,
     ProjectionError,
@@ -197,6 +197,8 @@ def project_group(runtime, claims):
         for row, claim, now in _owned_rows(db, reserved):
             error = errors.get(row.chunk_id)
             apply_receipt(row, claim, error, runtime.settings.kb_chunk_es_max_attempts, now)
+            if error:
+                note_index_retry(doc, row)
             independent = row.batch_id is None or row.batch_id != doc.active_batch_id
             replacing = doc.active_batch_mode == "replace" and row.deleted
             if not error and independent and not replacing:

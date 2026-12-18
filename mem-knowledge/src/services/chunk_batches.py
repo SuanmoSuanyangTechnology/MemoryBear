@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
-from ..errors.i18n import translate
 from ..models.owned import Chunk, Document, Knowledge
 from ..rag.models.chunk import DocumentChunk
 from ..repositories.chunks import (
@@ -29,6 +28,7 @@ from ..repositories.chunks import (
 )
 from ..utils.datetime_utils import utcnow_naive
 from ..utils.progress import add_progress, progress_line
+from ..utils.progress_errors import failure, model_advice, update_retry
 
 
 def batch_identity(kind: str, task_id: str) -> str:
@@ -92,8 +92,8 @@ def dispatch_failed(
             return
         document.progress = -1.0
         document.progress_msg = progress_line(
-            "未能开始处理，请稍后重试" if unpublished
-            else "暂时无法确认任务是否已提交，请稍后刷新查看"
+            "未能开始处理，请稍后重试。如问题持续，请联系管理员" if unpublished
+            else "暂时无法确认任务是否已提交，请稍后刷新，避免重复提交"
         )
         if unpublished:
             document.active_batch_id = None
@@ -302,9 +302,20 @@ def cancel_batch(db: Session, document: Document) -> None:
     document.pending_handoffs = []
 
 
-def _index_failure_message(error: str | None) -> str:
+def note_index_retry(document: Document, row: Chunk) -> None:
+    """仅在已通过批次与租约校验的回执事务中记录已安排的重试。"""
+    if (
+        row.index_status == "pending" and row.next_index_at is not None
+        and document.run == 1 and document.active_batch_id
+        and document.active_batch_sealed_at is not None
+        and (row.batch_id == document.active_batch_id or row.deleted)
+    ):
+        document.progress_msg = update_retry(document.progress_msg, "建立索引", retry=True)
+
+
+def _index_failure_message(error: str | None, *, qa: bool = False) -> str:
     # 兼容旧回执，绝不直接把 index_error 中的 ES 诊断写入文档进度。
-    fallback = "部分分块未能建立索引，请稍后重新处理文档"
+    fallback = failure("问答入库" if qa else "文档入库")
     if not error or not error.startswith("{"):
         return fallback
     try:
@@ -314,10 +325,12 @@ def _index_failure_message(error: str | None) -> str:
     if not isinstance(payload, dict):
         return fallback
     if payload.get("code") == "KB_CHUNK_MODEL_INPUT_RANGE":
-        return translate("KB_CHUNK_MODEL_INPUT_RANGE", "zh")
+        if qa:
+            return "问答长度不符合模型要求，请检查问题和答案的长度后重新导入"
+        return "分块长度不符合向量模型要求，请调整分块长度后重试"
     message = payload.get("model_message")
     if isinstance(message, str) and message.strip():
-        return f"分块向量化失败：{message}"
+        return failure("问答向量化" if qa else "分块向量化", model_advice(message))
     return fallback
 
 
@@ -342,7 +355,8 @@ def complete_batch(db: Session, document: Document) -> None:
         document.run = 0
         document.progress = -1.0
         document.progress_msg = add_progress(
-            document.progress_msg, _index_failure_message(failed.index_error)
+            update_retry(document.progress_msg, "建立索引", retry=False),
+            _index_failure_message(failed.index_error, qa=batch.startswith("qa:")),
         )
         return
     if db.scalar(select(Chunk.chunk_id).where(*pending).limit(1)):
@@ -399,4 +413,6 @@ def complete_batch(db: Session, document: Document) -> None:
         seconds = int(document.process_duration)
         if seconds >= 0:
             result += f"，用时 {seconds} 秒" if seconds else "，用时不足 1 秒"
-    document.progress_msg = add_progress(document.progress_msg, result)
+    document.progress_msg = add_progress(
+        update_retry(document.progress_msg, "建立索引", retry=False), result
+    )

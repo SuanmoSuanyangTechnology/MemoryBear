@@ -29,6 +29,7 @@ from .observability import (
     BusinessOutcome,
     CeleryStateSink,
     StructuredLogSink,
+    TaskEvent,
     TaskRun,
     observe_task,
     task_context_from_current_task,
@@ -500,11 +501,36 @@ def _run_guarded_rebuild(
     return result
 
 
+class _GraphProgressSink:
+    """复用任务真实终态。提示写入失败由 TaskRun 隔离，不参与业务重试。"""
+
+    def __init__(self, batch: str):
+        self.batch = batch
+
+    def emit(self, event: TaskEvent) -> None:
+        if event.event not in {"kb_task_failed", "kb_task_retry"}:
+            return
+        from ..errors.mapping import model_progress_reason
+        from ..services.chunk_handoffs import handoff_progress
+        from ..utils.progress_errors import MODEL_CONFIG, model_advice
+
+        advice = None
+        if event.error_code in {"KB_GRAPH_CONFIG_INVALID", "KB_GRAPH_MODEL_UNAVAILABLE"}:
+            advice = MODEL_CONFIG
+        elif event.exception is not None:
+            advice = model_advice(model_progress_reason(event.exception))
+        handoff_progress(
+            get_worker_runtime(), event.context.knowledge_id, event.context.document_id,
+            self.batch, sink="graph", retry=event.event == "kb_task_retry", advice=advice,
+        )
+
+
 def _observe_graph_task(
     task: Any,
     *,
     knowledge_id: object,
     document_id: object | None = None,
+    source_batch_id: str | None = None,
 ) -> TaskRun:
     context = task_context_from_current_task(
         role="graphrag_worker",
@@ -516,6 +542,7 @@ def _observe_graph_task(
         sinks=[
             StructuredLogSink(),
             CeleryStateSink(task.update_state, task_id=context.task_id),
+            *([_GraphProgressSink(source_batch_id)] if source_batch_id else []),
         ],
         heartbeat_seconds=get_settings().kb_task_heartbeat_seconds,
     )
@@ -571,6 +598,7 @@ def sync_evidence_graph_document(
         self,
         knowledge_id=knowledge_id,
         document_id=document_id,
+        source_batch_id=source_batch_id,
     ) as run:
         runtime = get_worker_runtime()
         return _run_observed(

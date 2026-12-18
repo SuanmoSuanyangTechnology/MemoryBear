@@ -37,7 +37,7 @@ from ..repositories.chunks import (
     write_receipt,
 )
 from ..repositories.parser_configuration import knowledge_configuration
-from .chunk_batches import complete_batch
+from .chunk_batches import complete_batch, note_index_retry
 from .multimodal_image import StorageImageResolver
 
 logger = logging.getLogger(__name__)
@@ -353,6 +353,8 @@ def acknowledge(
         replacing = document.active_batch_mode == "replace"
         if error is None and manual and not (replacing and row.deleted):
             settle_count(document, row)
+        if error is not None:
+            note_index_retry(document, row)
         complete_batch(db, document)
         return (
             error is None

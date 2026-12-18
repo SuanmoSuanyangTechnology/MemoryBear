@@ -17,7 +17,8 @@ from ..rag.wiki.config import WikiError
 from ..repositories.chunks import database_now, document_for_update
 from ..repositories.parser_configuration import knowledge_configuration
 from ..tasks.dispatch import TaskDispatcher
-from ..utils.progress import add_progress
+from ..utils.progress import add_progress, without_progress
+from ..utils.progress_errors import failure, update_retry
 from .wiki import source
 from .wiki.execution import publish_map
 
@@ -70,12 +71,47 @@ def graph_handoff_pending(runtime, kb_id: str, document_id: str, batch: str) -> 
         )
 
 
+def handoff_progress(
+    runtime: ProcessRuntime, kb_id, document_id, batch: str, *,
+    sink: str, retry: bool, advice: str | None = None,
+) -> None:
+    """只更新当前文档的待处理批次，行被占用时跳过，避免干扰业务事务。"""
+    with runtime.database.sync_session() as db, db.begin():
+        doc = db.scalar(
+            select(Document).options(lazyload("*"))
+            .where(
+                Document.id == uuid.UUID(str(document_id)),
+                Document.kb_id == uuid.UUID(str(kb_id)),
+            )
+            .with_for_update(skip_locked=True)
+        )
+        if not _matching(doc, batch, sink) or doc.run == 2 or doc.status != 1:
+            return
+        if sink != "graph":
+            doc.progress_msg = update_retry(doc.progress_msg, "提交 Wiki 任务", retry=True)
+            return
+        message = _clear_graph_notice(doc.progress_msg)
+        if retry:
+            doc.progress_msg = update_retry(message, "知识图谱更新", retry=True)
+        else:
+            doc.progress_msg = add_progress(message, failure("知识图谱更新", advice))
+
+
+def _clear_graph_notice(current: str | None) -> str:
+    return without_progress(current, "知识图谱更新失败", "知识图谱更新暂未完成")
+
+
 def acknowledge_handoff(runtime, document_id: uuid.UUID, batch: str, sink: str) -> None:
     with runtime.database.sync_session() as db, db.begin():
         document = document_for_update(db, document_id)
         if _matching(document, batch, sink):
             if sink == "graph":
                 document.graph_source_batch_id = batch
+                document.progress_msg = _clear_graph_notice(document.progress_msg)
+            else:
+                document.progress_msg = update_retry(
+                    document.progress_msg, "提交 Wiki 任务", retry=False
+                )
             document.pending_handoffs = [key for key in document.pending_handoffs if key != sink]
 
 
@@ -118,9 +154,18 @@ def _fail_wiki_handoff(runtime, kb_id, doc_id, batch, sink, error_code):
         doc.run = 0
         doc.progress = -1.0
         doc.progress_msg = add_progress(
-            doc.progress_msg, "分块已保存，未能启动 Wiki 生成，请稍后重试 Wiki 处理"
+            update_retry(doc.progress_msg, "提交 Wiki 任务", retry=False),
+            "分块已保存，Wiki 暂未生成。如问题持续，请联系管理员",
         )
         doc.pending_handoffs = [key for key in doc.pending_handoffs if key != sink]
+
+
+def _handoff_retry_notice(runtime, kb, doc, batch, sink) -> None:
+    # resume_handoffs 已登记下次处理时间。提示写入失败不影响其余任务的派发。
+    try:
+        handoff_progress(runtime, kb, doc, batch, sink=sink, retry=True)
+    except Exception:
+        logger.exception("未能更新下游重试提示 document_id=%s", doc)
 
 
 def resume_handoffs(runtime: ProcessRuntime) -> None:
@@ -167,6 +212,8 @@ def resume_handoffs(runtime: ProcessRuntime) -> None:
             except WikiError as exc:
                 if not exc.retryable and sink.startswith("wiki"):
                     _fail_wiki_handoff(runtime, kb, doc, batch, sink, exc.code)
+                else:
+                    _handoff_retry_notice(runtime, kb, doc, batch, sink)
                 logger.warning(
                     "Wiki 交接失败 document_id=%s batch=%s code=%s retryable=%s",
                     doc,
@@ -175,6 +222,7 @@ def resume_handoffs(runtime: ProcessRuntime) -> None:
                     exc.retryable,
                 )
             except Exception:
+                _handoff_retry_notice(runtime, kb, doc, batch, sink)
                 logger.exception(
                     "分块下游交接失败 document_id=%s batch=%s sink=%s", doc, batch, sink
                 )

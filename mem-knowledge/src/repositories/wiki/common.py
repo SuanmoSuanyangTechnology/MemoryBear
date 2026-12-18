@@ -11,7 +11,8 @@ from ...models.owned import Document, Knowledge, WikiDocumentPageTask, WikiDocum
 from ...models.references import Workspace
 from ...rag.wiki.config import WikiError, WikiSuperseded
 from ...utils.datetime_utils import utcnow_naive
-from ...utils.progress import add_progress
+from ...utils.progress import add_progress, without_progress
+from ...utils.progress_errors import failure, update_retry
 
 
 def as_uuid(value) -> uuid.UUID:
@@ -97,7 +98,19 @@ def require_round(document, state, version, *, allow_inactive=False):
 
 
 def append_log(document, message):
-    document.progress_msg = add_progress(document.progress_msg, message)
+    current = document.progress_msg
+    if message == failure("Wiki 生成", retry=True):
+        document.progress_msg = update_retry(current, "Wiki 生成", retry=True)
+    else:
+        # 同一轮多个页面可能同时上报相同故障。只保留一条提示及最新汇总。
+        if message.startswith("Wiki ") and ("失败：" in message or "生成失败。" in message):
+            current = without_progress(current, message)
+            current = update_retry(current, "Wiki 生成", retry=False)
+        elif message.startswith((
+            "Wiki 内容提取完成", "已取消本次 Wiki", "Wiki 页面处理结束", "Wiki 整理完成",
+        )):
+            current = update_retry(current, "Wiki 生成", retry=False)
+        document.progress_msg = add_progress(current, message)
     document.updated_at = utcnow_naive()
 
 

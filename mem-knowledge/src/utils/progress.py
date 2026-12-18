@@ -41,3 +41,11 @@ def merge_progress(current: str | None, entries: Iterable[str]) -> str:
 
 def add_progress(current: str | None, message: str) -> str:
     return merge_progress(current, [progress_line(message)])
+
+
+def without_progress(current: str | None, *prefixes: str) -> str:
+    """仅移除已结束的临时提示，保留其他阶段及其原时间。"""
+    return "\n".join(
+        line for line in (current or "").splitlines()
+        if not _message_text(line).startswith(prefixes)
+    )

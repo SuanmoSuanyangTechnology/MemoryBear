@@ -16,6 +16,7 @@ from typing import Any, cast
 
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 from pypdf import PdfReader
+from pypdf.errors import FileNotDecryptedError, PdfReadError, WrongPasswordError
 from redbear_model import ModelConfigSnapshot
 
 from ..application.runtime import ProcessRuntime
@@ -54,6 +55,7 @@ from ..repositories.parser_configuration import (
 from ..tasks.observability import BusinessOutcome, TaskRun
 from ..utils.datetime_utils import to_timestamp_ms
 from ..utils.progress import merge_progress, progress_line
+from ..utils.progress_errors import MODEL_CONFIG, failure, model_advice
 from .chunk_batches import batch_identity, fail_batch, persist_batch, start_batch
 from .document_models import load_workspace_media_models, resolve_document_models
 from .document_task_lifecycle import DocumentTaskAborted, ensure_document_active
@@ -140,20 +142,38 @@ class _ParseAborted(RuntimeError):
     pass
 
 
+def _parse_failure_hint(exc: Exception) -> str | None:
+    # 只根据确定的类型提示解密或检查文件，不能把服务异常一概归咎于原文件。
+    for cause in (exc, exc.__cause__):
+        if isinstance(cause, (FileNotDecryptedError, WrongPasswordError)):
+            return "PDF 已加密，请解除密码保护后重新上传"
+        if isinstance(cause, PdfReadError):
+            return "无法读取 PDF，请确认文件能正常打开，或重新导出后上传"
+    if isinstance(exc, ValueError) and exc.args in (
+        ("MinerU returned no text content for image OCR mode.",),
+        ("MinerU returned empty Markdown for image OCR mode.",),
+    ):
+        return "未识别到文字，请检查图片清晰度或调整图片解析设置"
+    if isinstance(exc, RuntimeError) and exc.args == ("llm model config is unavailable",):
+        return MODEL_CONFIG
+    return None
+
+
 def _parser_message(message: str | None) -> str | None:
     """只展示可确认的解析事件。内部回调可能带路径、任务标识或异常原文。"""
     if not isinstance(message, str):
         return None
     image = re.search(r" image vision (finished|failed): (\d+)/(\d+)\.$", message)
     if image:
-        label = "部分图片未能识别" if image[1] == "failed" else "图片识别进度"
-        return f"{label}，已处理 {image[2]}/{image[3]} 张"
+        if image[1] == "failed":
+            return "部分图片未能识别，请检查图片内容和识别结果"
+        return f"图片识别进度，已处理 {image[2]}/{image[3]} 张"
     if message.startswith("Audio transcription failed:"):
         return "音频转写失败，请检查音频内容和转写模型"
     if message.startswith("Video transcription failed:"):
         return "视频解析失败，请检查视频内容和视频模型"
     if message.startswith("Failed to chunk embed "):
-        return "有附件未能解析，已继续处理文档正文"
+        return "部分附件未能解析，正文将继续处理。请检查附件能否正常打开"
     return {
         "Convert presentation to PDF.": "正在转换演示文稿",
         "Use TextLn to recognize the PDF.": "正在识别 PDF 内容",
@@ -162,7 +182,7 @@ def _parser_message(message: str | None) -> str | None:
         "Use media model to transcribe audio.": "正在转写音频",
         "Finish audio transcription.": "音频转写完成",
         "Finish video transcription.": "视频内容提取完成",
-        "Tika is unavailable; legacy DOC returned no chunks.": "Word 解析服务暂时不可用，请稍后重试",
+        "Tika is unavailable; legacy DOC returned no chunks.": "Word 文档暂时无法解析，请稍后重试或另存为 DOCX 后上传",
     }.get(message)
 
 
@@ -533,11 +553,14 @@ def _generate_qa_map(
     items: list[dict],
     topn: int,
     custom_prompt: str | None,
+    failures: list[str | None],
 ) -> dict[int, list[dict[str, str]]]:
     redis = runtime.redis.sync_client()
     model_name = _model_name(model)
 
-    def generate(index_and_item: tuple[int, dict]) -> tuple[int, list[dict[str, str]]]:
+    def generate(
+        index_and_item: tuple[int, dict],
+    ) -> tuple[int, list[dict[str, str]] | str | None]:
         index, item = index_and_item
         content = item["content_with_weight"]
         cache_params: dict[str, Any] = {"topn": topn}
@@ -564,7 +587,7 @@ def _generate_qa_map(
                 index,
                 type(exc).__name__,
             )
-            return index, []
+            return index, model_advice(model_progress_reason(exc))
         set_llm_cache(
             redis,
             model_name,
@@ -581,6 +604,9 @@ def _generate_qa_map(
         futures = [executor.submit(generate, item) for item in indexed_items]
         for future in futures:
             index, pairs = future.result()
+            if pairs is None or isinstance(pairs, str):
+                failures.append(pairs)
+                pairs = []
             qa_map[index] = pairs
     return qa_map
 
@@ -592,10 +618,11 @@ def _auto_qa_chunks(
     items: list[dict],
     topn: int,
     custom_prompt: str | None,
+    failures: list[str | None],
 ) -> list[DocumentChunk]:
     if model is None:
         raise RuntimeError("llm model config is unavailable")
-    qa_map = _generate_qa_map(runtime, model, items, topn, custom_prompt)
+    qa_map = _generate_qa_map(runtime, model, items, topn, custom_prompt, failures)
     source_chunks: list[DocumentChunk] = []
     qa_chunks: list[DocumentChunk] = []
     qa_sort_id = 0
@@ -667,6 +694,7 @@ def process_document(
     progress_lines = [progress_line("已接收文档处理任务")]
     failure_stage = "读取文档配置"
     failure_hint = None
+    parser_hint = None
     document_label = file_name or str(document_id)
     normalized_document_id: uuid.UUID | None = None
     all_chunks: list[DocumentChunk] = []
@@ -725,9 +753,12 @@ def process_document(
         pages = f"，共 {estimated_pages} 页" if estimated_pages else ""
 
         def progress_callback(prog=None, msg=None):
+            nonlocal parser_hint
             text = f"正在解析文档{pages}" if msg == "Start to parse." else _parser_message(msg)
+            if text and text.startswith(("音频转写失败", "视频解析失败", "Word 文档暂时无法解析")):
+                parser_hint = text
             display_message = progress_line(text) if text else None
-            if display_message and msg != "Start to parse.":
+            if display_message and msg != "Start to parse." and text != parser_hint:
                 progress_lines.append(display_message)
             fraction = (
                 float(prog)
@@ -777,8 +808,12 @@ def process_document(
         with run.stage("prepare_chunks"):
             # 空批次一旦提交会替换旧分块，并触发索引完成和下游交接。
             if not total_chunks:
-                failure_hint = "文档未解析出有效分块，请检查文件内容或调整解析设置后重试"
+                failure_hint = parser_hint or "未提取到可用内容，请检查原文件是否有正文，或调整解析设置后重试"
+                if not parser_hint and snapshot.file_name.lower().endswith(".pdf"):
+                    failure_hint = "未提取到有效内容。如果是扫描件，请选择支持文字识别的解析方式后重试"
                 raise ValueError("文档解析结果为空")
+            if parser_hint:
+                progress_lines.append(progress_line(parser_hint))
             if snapshot.parent_child_mode:
                 progress_lines.append(progress_line(
                     f"已生成 {len(parent_result)} 个父分块、{total_chunks} 个子分块"
@@ -790,13 +825,23 @@ def process_document(
             elif preflight.auto_questions_topn:
                 failure_stage = "生成问答"
                 progress_lines.append(progress_line("开始根据文档生成问答"))
+                qa_failures: list[str | None] = []
                 with run.stage("generate_qa"):
                     all_chunks = _auto_qa_chunks(
                         runtime, snapshot, preflight.chat_model, child_result,
                         preflight.auto_questions_topn, snapshot.parser_config.get("qa_prompt"),
+                        qa_failures,
                     )
                 qa_count = len(all_chunks) - total_chunks
-                progress_lines.append(progress_line(f"已生成 {qa_count} 组问答" if qa_count else "未生成问答"))
+                summary = f"已生成 {qa_count} 组问答" if qa_count else "未生成问答"
+                if qa_failures:
+                    advice = next((hint for hint in qa_failures if hint), None)
+                    summary = f"{len(qa_failures)} 个分块未能生成问答"
+                    if qa_count:
+                        summary += f"，其余分块已生成 {qa_count} 组问答"
+                    if advice:
+                        summary += f"。{advice}"
+                progress_lines.append(progress_line(summary))
             else:
                 all_chunks = _normal_chunks(snapshot, child_result)
         if _should_abort(runtime, normalized_document_id):
@@ -835,13 +880,8 @@ def process_document(
             normalized_document_id or document_id,
             type(exc).__name__,
         )
-        reason = model_progress_reason(exc)
-        if failure_hint:
-            message = failure_hint
-        elif reason:
-            message = f"{failure_stage}失败：{reason}"
-        else:
-            message = f"{failure_stage}失败，请稍后重试"
+        advice = model_advice(model_progress_reason(exc))
+        message = failure_hint or _parse_failure_hint(exc) or failure(failure_stage, advice)
         progress_lines.append(progress_line(message))
         if normalized_document_id is not None:
             try:

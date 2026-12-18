@@ -339,8 +339,8 @@ def record_publish_failure(session, delivery, *, terminal=False):
             settle_wiki_failure(document, state)
         append_log(
             document,
-            "未能启动 Wiki 生成，请重新发起 Wiki 处理" if terminal
-            else "暂时无法确认 Wiki 任务是否已提交，请稍后查看",
+            "Wiki 暂未生成，请稍后重试。如问题持续，请联系管理员" if terminal
+            else "正在确认 Wiki 处理进度，请稍后查看，无需重复提交",
         )
 
 
@@ -382,7 +382,7 @@ def chunks_changed(session, kb_id, document_id, *, incomplete=False):
             task.status, task.error_code, task.error_stage = "failed", error_code, "chunk_mutation"
         append_log(
             document,
-            "文档内容不完整，请重新解析后再生成 Wiki" if incomplete
+            "文档内容不完整，请先检查文档处理结果" if incomplete
             else "请先配置语言模型，再重新生成 Wiki",
         )
         return None
@@ -446,7 +446,7 @@ def source_completed(session, kb_id, document_id, source_task_id):
             task.status, task.error_code, task.error_stage = (
                 "failed", state.error_code, "chunk_mutation"
             )
-        append_log(document, "文档分块不完整，已停止生成 Wiki。请重新处理文档")
+        append_log(document, "文档内容不完整，未生成 Wiki，请先检查文档处理结果")
         return None
     if state.source_ready and state.stage not in {"waiting_source", "waiting_wiki"}:
         return {**state_delivery(state), "publish": not state.publish_confirmed, "accepted": False}

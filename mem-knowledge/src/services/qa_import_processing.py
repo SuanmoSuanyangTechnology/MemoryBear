@@ -15,6 +15,7 @@ from ..repositories.chunks import BatchSuperseded
 from ..tasks.observability import BusinessOutcome, TaskRun
 from ..utils.datetime_utils import to_timestamp_ms
 from ..utils.progress import merge_progress, progress_line
+from ..utils.progress_errors import failure
 from .chunk_batches import batch_identity, fail_batch, persist_batch, start_batch
 from .document_task_lifecycle import (
     DocumentTaskAborted,
@@ -41,11 +42,11 @@ class _QAImportSnapshot:
 
 _IMPORT_HINTS = {
     "document or knowledge not found": "找不到文档或知识库，请刷新后查看",
-    "QA storage download failed": "读取问答文件失败，请稍后重试",
+    "QA storage download failed": failure("读取问答文件"),
     "Downloaded empty QA file from storage": "问答文件为空，请检查文件后重新上传",
-    "No valid QA pairs found": "未找到有效问答，请检查表头和问答列",
-    "Excel parse failed": "无法读取工作簿，请检查文件格式和内容",
-    "QA file parsing failed": "无法解析问答文件，请检查文件格式和内容",
+    "No valid QA pairs found": "未找到有效问答。请用首行作为表头，第一列填问题，第二列填答案",
+    "Excel parse failed": "无法读取工作簿，请确认文件能正常打开，或另存为 XLSX 后上传",
+    "QA file parsing failed": "无法解析问答文件，请检查表头和前两列的内容后重新上传",
     QA_UNSUPPORTED_FORMAT_ERROR: "请上传 CSV 或 Excel 格式的问答文件",
 }
 
@@ -225,7 +226,13 @@ def process_qa_import(
         ensure_document_active(runtime, normalized_document_id)
         summary = f"已识别 {len(pairs)} 组问答"
         if failed_rows:
-            summary = f"跳过 {len(failed_rows)} 行，请检查原表。{summary}"
+            # 多工作表没有可靠的全局行号，只对 CSV 展示记录序号。
+            if filename.endswith(".csv"):
+                rows = "、".join(map(str, failed_rows[:5]))
+                location = f"第 {rows} 行" if len(failed_rows) <= 5 else f"第 {rows} 行等"
+            else:
+                location = "各工作表"
+            summary = f"跳过 {len(failed_rows)} 行，请检查{location}的前两列。{summary}"
         progress_lines.append(progress_line(summary))
         run.progress(
             stage="parse_file",
@@ -280,7 +287,7 @@ def process_qa_import(
             type(exc).__name__,
         )
         if normalized_document_id is not None:
-            hint = _IMPORT_HINTS.get(str(safe_error), "问答导入失败，请稍后重试")
+            hint = _IMPORT_HINTS.get(str(safe_error), failure("问答导入"))
             progress_lines.append(progress_line(hint))
             fail_batch(runtime, normalized_document_id, batch, merge_progress(None, progress_lines))
         run.finish(
