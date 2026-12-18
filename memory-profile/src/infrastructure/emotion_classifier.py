@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import httpx
-from redbear_model.emotion.contracts import FastWriteEmotionResult
 from redbear_model.emotion.client import (
     EmotionFallback,
     classify_emotion,
     predict_emotion,
 )
+from redbear_model.emotion.contracts import FastWriteEmotionResult
 
 from src.config import ProfileSettings
 

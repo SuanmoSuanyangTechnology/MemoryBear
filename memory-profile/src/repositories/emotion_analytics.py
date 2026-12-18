@@ -10,7 +10,6 @@ from zoneinfo import ZoneInfo
 from redbear_model.emotion.contracts import emotion_filter_values, normalize_emotion_leaf
 from sqlalchemy import Date, cast, func, select
 
-from src.common.vocabulary import normalize_emotion_type_or_raw
 from src.emotion.emotion_buckets import emotion_storage_aliases, normalize_emotion_type
 from src.infrastructure.cypher.statement import (
     EMOTION_WORDCLOUD_QUERY,

@@ -335,7 +335,7 @@ def legacy_case_cypher(expr: str) -> str:
     return f"CASE {expr} {whens} ELSE {expr} END"
 
 # 统计情绪关键词词云：将旧情绪类型归一化后，按关键词 + 情绪类型聚合出现频次和平均情绪强度。
-EMOTION_WORDCLOUD_QUERY = f"""
+EMOTION_WORDCLOUD_QUERY = """
         MATCH (s:Statement)
         WHERE s.end_user_id = $end_user_id
           AND s.delete_at IS NULL

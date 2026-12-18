@@ -43,7 +43,10 @@ class EmotionBackfillMutationRepository:
             end_dt=end,
         )
         if not rows:
-            logger.info("Emotion backfill: user=%s window=[%s, %s) scanned=0 upserted=0", user_id, start, end)
+            logger.info(
+                "Emotion backfill: user=%s window=[%s, %s) scanned=0 upserted=0",
+                user_id, start, end,
+            )
             return 0
         values = self._to_values(user_id, rows)
         upserted = 0
