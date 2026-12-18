@@ -22,9 +22,11 @@ interface InsertModalProps {
   isParentChildMode?: boolean;
   /** Parser mode, 1 means QA format */
   parserMode?: number;
+  /** Default to Q&A mode when adding a new pair (legacy Q&A document) */
+  defaultQaMode?: boolean;
 }
 
-const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, onSuccess, isParentChildMode, parserMode = 0 }, ref) => {
+const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, onSuccess, isParentChildMode, parserMode = 0, defaultQaMode = false }, ref) => {
   const { t } = useTranslation();
   const { message } = App.useApp()
   const [visible, setVisible] = useState(false);
@@ -34,7 +36,7 @@ const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, on
   const [chunkId, setChunkId] = useState<string | undefined>(undefined);
   const [isEditMode, setIsEditMode] = useState(false);
   const [activeTab, setActiveTab] = useState<string>('normalMode');
-  const [mode, setMode] = useState(0); // 0: 普通模式, 1: QA模式
+  const [mode, setMode] = useState(0); // 0: normal mode, 1: Q&A mode
   const [editingChunkType, setEditingChunkType] = useState<string | undefined>(undefined);
   const [question, setQuestion] = useState<string>('');
   const [answer, setAnswer] = useState<string>('');
@@ -62,6 +64,10 @@ const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, on
     if (lockedTab) {
       setActiveTab(lockedTab);
       setMode(lockedTab === 'qaMode' ? 1 : 0);
+    } else if (defaultQaMode && !initialContent) {
+      // Legacy Q&A documents default to Q&A mode when adding a new pair.
+      setMode(1);
+      setActiveTab('qaMode');
     }
     setVisible(true);
   };
@@ -80,7 +86,7 @@ const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, on
     setParentChunkId(undefined);
   };
 
-  // Parse a QA-formatted chunk into question and answer.
+  // Parse a Q&A-formatted chunk into question and answer.
   const parseQAContent = (value: string) => {
     if (!value) return null;
     const qaRegex = /(?:question:|Q:)\s*(.*?)\s*(?:answer:|A:)\s*(.*?)$/s;
@@ -101,7 +107,7 @@ const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, on
     const shouldParseQA = lockedTab === 'qaMode' || (!lockedTab && parserMode === 1);
     const qaContent = shouldParseQA ? parseQAContent(value) : null;
     if (qaContent) {
-      setMode(1); // 1: QA mode
+      setMode(1); // 1: Q&A mode
       setQuestion(qaContent.question);
       setAnswer(qaContent.answer);
       setContent(qaContent.answer); // Keep the original content for submission
@@ -115,8 +121,9 @@ const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, on
     }
   };
   const handleTabsChange = (key: string) => {
-    // The tab is fixed by the chunk type while editing.
+    // The tab is fixed by the chunk type while editing; legacy Q&A pairs only allow Q&A mode.
     if (isEditMode) return;
+    if (defaultQaMode && key === 'normalMode') return;
     if(key === 'qaMode'){
       setMode(1);
     }else{
@@ -124,7 +131,7 @@ const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, on
     }
     setActiveTab(key);
   };
-  // 获取当前要提交的内容
+  // Get the current content to submit
   const getCurrentContent = () => {
     if (mode === 1) {
       // return `Q: ${question}\n A: ${answer}`;
@@ -168,17 +175,18 @@ const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, on
     }
   };
 
-  // 暴露给父组件的方法
+  // Methods exposed to the parent component
   useImperativeHandle(ref, () => ({
     handleOpen,
     handleClose,
   }));
 
-  // 构建标签页项目
+  // Build tab items
   const tabItems: TabsProps['items'] = [
       {
       key: 'normalMode',
       label: t('knowledgeBase.normalMode'),
+      disabled: defaultQaMode,
       children: (
         // <div className='rb:border rb:border-[#D9D9D9] rb:rounded rb:p-4 rb:min-h-[280px] rb:max-h-[400px] rb:overflow-y-auto rb:bg-white'>
           <RbMarkdown 
@@ -195,7 +203,7 @@ const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, on
       label: t('knowledgeBase.qaMode'),
       disabled: isParentChildMode && !isEditMode,
       children: (
-        // QA 模式的编辑界面
+        // Q&A mode editing UI
         <Flex vertical gap={16}>
           <div>
             <div className='rb:w-full rb:font-medium rb:leading-8 rb:mb-2'>{t('knowledgeBase.question')}</div>
