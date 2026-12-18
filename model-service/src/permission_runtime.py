@@ -4,10 +4,11 @@ import logging
 from fastapi import Depends, HTTPException
 from mem_permission import runtime
 from mem_permission.providers import DatabaseGrantsProvider, configure_provider
-from sqlalchemy import Boolean, Column, String, Uuid
-from sqlalchemy.orm import DeclarativeBase, Session
+from sqlalchemy import Boolean, Column, String, Uuid, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import DeclarativeBase
 
-from .api.dependencies import Principal, get_principal, get_sync_db
+from .api.dependencies import Principal, get_async_db, get_principal
 
 
 class _IdentityRead(DeclarativeBase):
@@ -30,12 +31,12 @@ class _Member(_IdentityRead):
     is_active = Column(Boolean)
 
 
-def get_permission_user(
-    principal: Principal = Depends(get_principal), db: Session = Depends(get_sync_db),
+async def get_permission_user(
+    principal: Principal = Depends(get_principal), db: AsyncSession = Depends(get_async_db),
 ) -> _User:
-    user = db.query(_User).filter_by(
+    user = await db.scalar(select(_User).filter_by(
         id=principal.actor_id, tenant_id=principal.tenant_id, is_active=True,
-    ).first()
+    ))
     if user is None:
         raise HTTPException(status_code=401, detail='Could not validate credentials')
     user.current_workspace_id = principal.workspace_id
@@ -45,7 +46,7 @@ def get_permission_user(
 def configure_permission_runtime() -> None:
     provider = DatabaseGrantsProvider()
     runtime.configure(
-        get_db=get_sync_db, get_current_user=get_permission_user,
+        get_db=get_async_db, get_current_user=get_permission_user,
         workspace_member_model=_Member, service='model-service',
         logger=logging.getLogger(__name__), grants_provider=provider,
     )

@@ -178,12 +178,16 @@ def _platform_catalog(db: Session) -> RoleGrants:
     """平台可授权节点。子级必须挂在有效父级下。"""
     menus = db.query(PermissionMenu.id, PermissionMenu.code, PermissionMenu.tabs).filter_by(
         scope=SCOPE_PLATFORM, is_active=True, is_deprecated=False).all()
+    actions = db.query(PermissionAction.id, PermissionAction.menu_id, PermissionAction.tab_code).filter(
+        PermissionAction.menu_id.in_([row[0] for row in menus]), PermissionAction.is_active.is_(True),
+        PermissionAction.is_deprecated.is_(False))
+    return _platform_grants(menus, actions)
+
+
+def _platform_grants(menus, actions) -> RoleGrants:
     codes = {mid: code for mid, code, _ in menus}
     tabs = {f"{code}:{tab['code']}" for _, code, entries in menus for tab in entries or []
             if tab.get('code') and tab.get('is_active', True) and not tab.get('is_deprecated')}
-    actions = db.query(PermissionAction.id, PermissionAction.menu_id, PermissionAction.tab_code).filter(
-        PermissionAction.menu_id.in_(codes.keys()), PermissionAction.is_active.is_(True),
-        PermissionAction.is_deprecated.is_(False))
     return RoleGrants(menu_ids=set(codes), tab_keys=tabs, action_ids={
         aid for aid, mid, tab in actions if not tab or f'{codes[mid]}:{tab}' in tabs})
 
@@ -220,8 +224,15 @@ def load_role_grants(
         .all()
     )
 
-    grants = RoleGrants()
     allowed = _platform_catalog(db) if role_scope == ROLE_SCOPE_PLATFORM else None
+    grants = _role_grants(rows, allowed)
+    if use_cache:
+        permission_cache.put(cache_key, grants, generation)
+    return grants
+
+
+def _role_grants(rows, allowed) -> RoleGrants:
+    grants = RoleGrants()
     for menu_id, tab_code, action_id, menu_code, owner, parent in rows:
         if allowed is not None:
             if menu_id not in allowed.menu_ids:
@@ -237,8 +248,47 @@ def load_role_grants(
         if action_id:
             grants.action_ids.add(action_id)
 
-    if use_cache:
-        permission_cache.put(cache_key, grants, generation)
+    return grants
+
+
+async def load_role_grants_async(db, role_scope: str, role_key: str) -> RoleGrants:
+    """请求期异步读取；管理员全量按当前目录计算，不写入角色缓存。"""
+    from sqlalchemy import select
+
+    key = (role_scope, role_key)
+    admin = key == (ROLE_SCOPE_PLATFORM, ROLE_CODE_PLATFORM_ADMIN)
+    cacheable = not admin and not any(key in keys for keys in db.info.get(_PENDING, {}).values())
+    if cacheable:
+        generation = permission_cache.generation
+        cached = permission_cache.get(key)
+        if cached is not None:
+            return cached
+
+    allowed = None
+    if role_scope == ROLE_SCOPE_PLATFORM:
+        menus = (await db.execute(select(
+            PermissionMenu.id, PermissionMenu.code, PermissionMenu.tabs,
+        ).filter_by(scope=SCOPE_PLATFORM, is_active=True, is_deprecated=False))).all()
+        actions = await db.execute(select(
+            PermissionAction.id, PermissionAction.menu_id, PermissionAction.tab_code,
+        ).where(
+            PermissionAction.menu_id.in_([row[0] for row in menus]),
+            PermissionAction.is_active.is_(True), PermissionAction.is_deprecated.is_(False),
+        ))
+        allowed = _platform_grants(menus, actions)
+        if admin:
+            return allowed
+
+    rows = await db.execute(
+        select(RolePermission.menu_id, RolePermission.tab_code, RolePermission.action_id,
+               PermissionMenu.code, PermissionAction.menu_id, PermissionAction.tab_code)
+        .join(PermissionMenu, PermissionMenu.id == RolePermission.menu_id)
+        .outerjoin(PermissionAction, PermissionAction.id == RolePermission.action_id)
+        .where(RolePermission.role_scope == role_scope, RolePermission.role_key == role_key)
+    )
+    grants = _role_grants(rows, allowed)
+    if cacheable:
+        permission_cache.put(key, grants, generation)
     return grants
 
 

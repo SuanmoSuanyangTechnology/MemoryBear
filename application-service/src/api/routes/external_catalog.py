@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from ...api.dependencies import Principal, get_principal, get_runtime, get_sync_db
 from ...api.schemas.common import success
 from ...external_catalog.types import ResourceType
-from ...permission_runtime import get_permission_user
+from ...permission_runtime import PermissionDb, get_permission_user
 from ...runtime import ProcessRuntime
 from ...schemas.external_catalog_schema import InstallRequest, PublicationRequest
 from ...services.external_catalog_service import ExternalCatalogService
@@ -91,12 +91,13 @@ _INSTALL_CHECKS = {
 async def _authorized_install(
     payload: InstallRequest,
     request: Request,
-    db: DbSession,
+    db: PermissionDb,
     user=Depends(get_permission_user),
 ) -> InstallRequest:
     # Authorize before idempotency replay. The service also validates the downloaded
     # bundle against this exact type before dispatching to the install adapter.
     await _INSTALL_CHECKS[payload.resource_type](request, user, db)
+    await db.rollback()
     return payload
 
 

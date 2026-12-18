@@ -50,7 +50,7 @@ from ...models import (
     ModelConfig,
     Workspace,
 )
-from ...permission_runtime import application_write_guard, get_permission_user
+from ...permission_runtime import PermissionDb, application_write_guard, get_permission_user
 from ...schemas.app_schema import (
     AppChatRequest,
     MessageFavoriteResponse,
@@ -460,8 +460,9 @@ def get_message_report_types():
     return success(data=MessageReportType.get_all_types_with_labels(), msg="获取举报类型成功")
 
 
-def _require_message_write(request: Request, db: DbSession, user=Depends(get_permission_user)):
-    application_write_guard(request, user, db)
+async def _require_message_write(request: Request, db: PermissionDb, user=Depends(get_permission_user)):
+    await application_write_guard(request, user, db)
+    await db.rollback()
 
 
 @router.delete(

@@ -32,7 +32,7 @@ _DEFAULT_PRESET_KEY = "default"
 _RETENTION_GRACE_PERIOD_DAYS = 3
 
 
-def resolve_current_workspace_id(db: Session, user: User) -> uuid.UUID | None:
+def current_workspace_query(user: User):
     """优先保留有效的当前空间，否则只取最近更新的一个有效空间。"""
     eligible = select(Workspace.id).where(
         Workspace.tenant_id == user.tenant_id, Workspace.is_active.is_(True)
@@ -43,9 +43,13 @@ def resolve_current_workspace_id(db: Session, user: User) -> uuid.UUID | None:
         ).where(WorkspaceMember.user_id == user.id, WorkspaceMember.is_active.is_(True))
 
     current = user.current_workspace_id
-    if current is not None and db.scalar(eligible.where(Workspace.id == current)):
-        return current
-    return db.scalar(eligible.order_by(Workspace.updated_at.desc(), Workspace.id).limit(1))
+    if current is not None:
+        eligible = eligible.order_by((Workspace.id == current).desc())
+    return eligible.order_by(Workspace.updated_at.desc(), Workspace.id).limit(1)
+
+
+def resolve_current_workspace_id(db: Session, user: User) -> uuid.UUID | None:
+    return db.scalar(current_workspace_query(user))
 
 
 def get_workspaces_by_user(db: Session, user_id: uuid.UUID) -> list[Workspace]:

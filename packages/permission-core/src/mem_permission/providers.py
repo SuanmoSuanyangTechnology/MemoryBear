@@ -148,6 +148,19 @@ class DatabaseGrantsProvider:
         from .model import PermissionMenu
 
         menu = db.query(PermissionMenu).filter(PermissionMenu.code == menu_code).first()
+        return self._menu_target(menu)
+
+    async def resolve_target_async(self, db, menu_code: str) -> Optional[MenuTarget]:
+        from sqlalchemy import select
+        from sqlalchemy.orm import selectinload
+        from .model import PermissionMenu
+
+        menu = await db.scalar(select(PermissionMenu).where(PermissionMenu.code == menu_code)
+                               .options(selectinload(PermissionMenu.actions)))
+        return self._menu_target(menu)
+
+    @staticmethod
+    def _menu_target(menu) -> Optional[MenuTarget]:
         if menu is None:
             return None
         tabs = frozenset(
@@ -180,6 +193,35 @@ class DatabaseGrantsProvider:
             registered_tabs=registered_tabs,
             registered_actions=registered_actions,
         )
+
+    async def load_async(self, db, role_scope: str, role_key: str) -> Grants:
+        from sqlalchemy import select
+        from .grants import load_role_grants_async
+        from .model import PermissionAction, PermissionMenu
+
+        grants = await load_role_grants_async(db, role_scope, role_key)
+        if not grants.menu_ids:
+            return Grants()
+        menus = (await db.execute(select(
+            PermissionMenu.id, PermissionMenu.code, PermissionMenu.tabs,
+        ).where(PermissionMenu.id.in_(grants.menu_ids), PermissionMenu.is_active.is_(True),
+                PermissionMenu.is_deprecated.is_(False)))).all()
+        codes = {mid: code for mid, code, _ in menus}
+        disabled = {
+            tab_key(code, tab['code']) for _, code, tabs in menus for tab in tabs or []
+            if isinstance(tab, dict) and tab.get('code') and not tab.get('is_active', True)
+        }
+        names = set(codes.values())
+        tabs = {key for key in grants.tab_keys if key.split(':', 1)[0] in names and key not in disabled}
+        actions = set()
+        if grants.action_ids and codes:
+            rows = await db.execute(select(
+                PermissionAction.menu_id, PermissionAction.tab_code, PermissionAction.code,
+            ).where(PermissionAction.id.in_(grants.action_ids), PermissionAction.menu_id.in_(codes.keys()),
+                    PermissionAction.is_active.is_(True), PermissionAction.is_deprecated.is_(False)))
+            actions = {action_key(codes[mid], tab, code) for mid, tab, code in rows
+                       if not tab or tab_key(codes[mid], tab) not in disabled}
+        return Grants(menus=names, tabs=tabs, actions=actions)
 
     def load(self, db: Any, role_scope: str, role_key: str) -> Grants:
         from .grants import load_effective_permissions

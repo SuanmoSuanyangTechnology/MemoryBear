@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
 from mem_permission.enforcement import require_tenant_read
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.common.external_api import external_api
 from src.common.memory_privacy import check_memory_privacy
@@ -54,12 +54,12 @@ def _console_read(permission):
     async def authorize(
         request: Request,
         context: Context,
-        db: Annotated[Session, Depends(get_db)],
+        db: Annotated[AsyncSession, Depends(get_db)],
     ):
         # The external face already authenticates API keys; it has no console user.
         if context.source == SOURCE_EXTERNAL and context.actor_kind == "apikey":
             return
-        await permission(request, get_current_user(request), db)
+        await permission(request, await get_current_user(request, db), db)
 
     authorize.__permission_spec__ = permission.__permission_spec__
     return authorize
