@@ -15,19 +15,7 @@ class ImplicitMemorySummaryRepository:
     async def count_by_end_user_id(self, end_user_id: str) -> int:
         """Count non-empty summaries without fetching their content."""
         results = await self.connector.read_query(
-            """
-            CALL {
-                MATCH (scene:SceneSummary {end_user_id: $end_user_id})
-                WHERE trim(coalesce(scene.content, '')) <> ''
-                RETURN count(scene) AS summary_count
-                UNION ALL
-                MATCH (scene:MemorySummary {end_user_id: $end_user_id})
-                WHERE scene.delete_at IS NULL
-                  AND trim(coalesce(scene.content, '')) <> ''
-                RETURN count(scene) AS summary_count
-            }
-            RETURN sum(summary_count) AS count
-            """,
+            IMPLICIT_SUMMARY_COUNT_QUERY,
             end_user_id=end_user_id,
         )
         return int(results[0]["count"]) if results else 0

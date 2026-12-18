@@ -15,232 +15,6 @@ from src.infrastructure.neo4j import Neo4jManager
 
 logger = logging.getLogger(__name__)
 
-SEARCH_FOR_ALL_BATCH = """
-    MATCH (n) WHERE n.end_user_id IN $end_user_ids AND n.delete_at is NULL
-    RETURN 
-        n.end_user_id as user_id,
-        count(n) as total
-    ORDER BY user_id
-    """
-
-FORGET_COUNT_ACTIVE_NODES = """
-    MATCH (n {end_user_id: $end_user_id})
-    WHERE n.delete_at IS NULL
-      AND (n:Statement OR n:Chunk OR n:ExtractedEntity)
-    RETURN count(n) AS cnt
-"""
-
-Memory_Timeline_Entity_Events = """
-MATCH (e:ExtractedEntity)
-WHERE elementId(e) = $id
-  AND e.delete_at IS NULL
-RETURN e.name AS entity_name,
-       e.entity_type AS entity_type,
-       e.description_summary AS description_summary,
-       e.event_timeline AS event_timeline
-"""
-
-Memory_Timeline_ExtractedEntity = """
-MATCH (n)-[r1]-(e)-[r2]-(ms)
-WHERE elementId(n) = $id
-  AND (ms:ExtractedEntity OR ms:MemorySummary)
-  AND n.delete_at IS NULL
-  AND e.delete_at IS NULL
-  AND ms.delete_at IS NULL
-  AND e.end_user_id = n.end_user_id
-  AND ms.end_user_id = n.end_user_id
-
-RETURN
-  collect(
-    DISTINCT
-    CASE
-      WHEN ms:ExtractedEntity THEN {
-        text: ms.name,
-        created_at: ms.created_at,
-     type: "情景记忆"
-      }
-    END
-  ) AS ExtractedEntity,
-
-  collect(
-    DISTINCT
-    CASE
-      WHEN ms:MemorySummary THEN {
-        text: ms.content,
-        created_at: ms.created_at,
-       type: "长期沉淀"
-      }
-    END
-  ) AS MemorySummary,
-
-  collect(
-    DISTINCT {
-      text: e.statement,
-      created_at: e.created_at,
-      type: "情绪记忆"
-    }
-  ) AS statement;
-
-
-"""
-
-Memory_Timeline_MemorySummary = """
-MATCH (n)-[r1]-(e)-[r2]-(ms)
-WHERE elementId(n) =$id
-  AND (ms:MemorySummary OR ms:ExtractedEntity)
-  AND n.delete_at IS NULL
-  AND e.delete_at IS NULL
-  AND ms.delete_at IS NULL
-RETURN
-  collect(
-    DISTINCT
-    CASE
-      WHEN ms:ExtractedEntity THEN {
-        text: ms.name,
-        created_at: ms.created_at,
-        type: "情景记忆"
-      }
-    END
-  ) AS ExtractedEntity,
-
-  collect(
-    DISTINCT
-    CASE
-      WHEN n:MemorySummary THEN {
-        text: n.content,
-        created_at: n.created_at,
-        type: "长期沉淀"
-      }
-    END
-  ) AS MemorySummary,
-
-  collect(
-    DISTINCT {
-      text: e.statement,
-      created_at: e.created_at,
-      type: "情绪记忆"
-    }
-  ) AS statement;
-"""
-
-Memory_Timeline_Statement = """
-MATCH (n)
-WHERE elementId(n) = $id
-  AND n.delete_at IS NULL
-
-CALL (n) {
-  WITH n
-  MATCH (n)-[]-(m:ExtractedEntity)
-  WHERE NOT m:MemorySummary AND NOT m:Chunk
-    AND m.delete_at IS NULL
-  RETURN collect(
-    DISTINCT {
-      text: m.name,
-      created_at: m.created_at,
-      type: "情景记忆"
-    }
-  ) AS ExtractedEntity
-}
-
-CALL (n) {
-  WITH n
-  MATCH (n)-[]-(m:MemorySummary)
-  WHERE NOT m:Chunk
-    AND m.delete_at IS NULL
-  RETURN collect(
-    DISTINCT {
-      text: m.content,
-      created_at: m.created_at,
-       type: "长期沉淀"
-    }
-  ) AS MemorySummary
-}
-
-RETURN
-  ExtractedEntity,
-  MemorySummary,
-  {
-    text: n.statement,
-    created_at: n.created_at,
-     type: "情绪记忆"
-  } AS statement;
-
-
-"""
-
-Memory_Space_Emotion_Statement = """
-MATCH (n)
-WHERE elementId(n) = $id
-  AND n.delete_at IS NULL
-RETURN
-  n.emotion_intensity AS emotion_intensity,
-  n.created_at        AS created_at,
-  n.emotion_type      AS emotion_type,
-  n.statement         AS statement;
-
-"""
-
-Memory_Space_Emotion_MemorySummary = """
-MATCH (n)-[]-(e)
-WHERE elementId(n) = $id
-  AND n.delete_at IS NULL
-  AND e.delete_at IS NULL
-  AND EXISTS {
-    MATCH (e)-[]-(ms)
-    WHERE (ms:MemorySummary OR ms:ExtractedEntity)
-      AND ms.delete_at IS NULL
-  }
-RETURN DISTINCT
-  e.emotion_intensity AS emotion_intensity,
-  e.created_at        AS created_at,
-  e.emotion_type      AS emotion_type,
-  e.statement         AS statement;
-"""
-
-Memory_Space_Emotion_ExtractedEntity = """
-MATCH (n)-[]-(e)
-WHERE elementId(n) = $id
-  AND n.delete_at IS NULL
-  AND e.delete_at IS NULL
-  AND EXISTS {
-    MATCH (e)-[]-(ms:ExtractedEntity)
-    WHERE ms.delete_at IS NULL
-  }
-RETURN DISTINCT
-  e.emotion_intensity AS emotion_intensity,
-  e.created_at        AS created_at,
-  e.emotion_type      AS emotion_type,
-  e.statement         AS statement;
-"""
-
-Memory_Space_User = """
-MATCH (n)-[r]->(m)
-WHERE n.end_user_id = $end_user_id  AND m.name="用户"
-  AND n.delete_at IS NULL
-  AND m.delete_at IS NULL
-return DISTINCT elementId(m) as id
-"""
-
-Memory_Space_Entity = """
-MATCH (n)-[]-(m)
-WHERE elementId(m) = $id AND  m.entity_type = "Person"
-  AND n.delete_at IS NULL
-  AND m.delete_at IS NULL
-RETURN
-DISTINCT m.name as name,m.end_user_id as end_user_id
-"""
-
-Memory_Space_Associative = """
-MATCH (u)-[]-(x)-[]-(h)
-WHERE elementId(u) = $user_id
-  AND elementId(h) = $id
-  AND u.delete_at IS NULL
-  AND x.delete_at IS NULL
-  AND h.delete_at IS NULL
-RETURN DISTINCT
- x.statement as statement,x.created_at as created_at
-"""
-
 
 class MemoryStorageRepository:
     def __init__(self, neo4j: Neo4jManager, postgres=None, elasticsearch=None):
@@ -250,8 +24,7 @@ class MemoryStorageRepository:
 
     async def owner(self, element_id):
         rows = await self.neo4j.read_query(
-            "MATCH (n) WHERE elementId(n) = $id AND n.delete_at IS NULL "
-            "RETURN n.end_user_id AS end_user_id",
+            MEMORY_NODE_OWNER_QUERY,
             id=element_id,
         )
         return rows[0]["end_user_id"] if rows else None
@@ -274,9 +47,7 @@ class MemoryStorageRepository:
 
     async def user_entities(self, end_user_id):
         return await self.neo4j.read_query(
-            "MATCH (e:ExtractedEntity {end_user_id: $end_user_id}) "
-            "WHERE e.delete_at IS NULL AND (e.entity_type = '用户' OR toLower(e.name) IN ['用户', '我', 'user', 'i']) "
-            "RETURN elementId(e) AS element_id LIMIT 2",
+            MEMORY_USER_ENTITIES_QUERY,
             end_user_id=end_user_id,
         )
 
@@ -417,11 +188,7 @@ class MemoryStorageRepository:
         from uuid import UUID
 
         rows = await self.execute_query(
-            "MATCH (n) WHERE elementId(n) = $id AND n.end_user_id = $owner "
-            "AND any(label IN labels(n) WHERE label IN $labels) "
-            "RETURN n.id AS node_id, labels(n) AS labels, "
-            "n.content AS content, n.statement AS statement, n.text AS text, "
-            "n.name AS name, n.preference_text_all AS preference_text_all",
+            MANUAL_DELETE_TARGET_QUERY,
             id=element_id,
             owner=end_user_id,
             labels=[label.value for label in MemoryNodeType],
@@ -543,7 +310,7 @@ class MemoryStorageRepository:
     async def assistant_aliases(self, end_user_id, names):
         try:
             rows = await self.neo4j.read_query(
-                "MATCH (e:ExtractedEntity) WHERE e.end_user_id = $end_user_id AND e.name IN $names RETURN e.aliases AS aliases",
+                ASSISTANT_ENTITY_ALIASES_QUERY,
                 end_user_id=end_user_id,
                 names=names,
             )

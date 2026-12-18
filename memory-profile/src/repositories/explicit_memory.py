@@ -36,42 +36,16 @@ class ExplicitMemoryRepository:
     # ── T07 / T09: full lists ────────────────────────────────────────────────
 
     async def episodic_overview_records(self, end_user_id: str) -> list[dict[str, Any]]:
-        query = """
-        MATCH (s:MemorySummary)
-        WHERE s.end_user_id = $end_user_id
-          AND s.delete_at IS NULL
-        RETURN elementId(s) AS id,
-               s.name AS title,
-               s.content AS content,
-               s.created_at AS created_at
-        ORDER BY s.created_at DESC
-        """
-        return await self.neo4j.read_query(query, end_user_id=end_user_id)
+        return await self.neo4j.read_query(EPISODIC_OVERVIEW_RECORDS_QUERY, end_user_id=end_user_id)
 
     async def semantic_explicit_records(self, end_user_id: str) -> list[dict[str, Any]]:
-        query = """
-        MATCH (e:ExtractedEntity)
-        WHERE e.end_user_id = $end_user_id
-          AND e.is_explicit_memory = true
-        RETURN elementId(e) AS id,
-               e.name AS name,
-               e.entity_type AS entity_type,
-               e.description AS core_definition
-        ORDER BY e.name ASC
-        """
-        return await self.neo4j.read_query(query, end_user_id=end_user_id)
+        return await self.neo4j.read_query(SEMANTIC_EXPLICIT_RECORDS_QUERY, end_user_id=end_user_id)
 
     # ── T08: paged + filtered list ───────────────────────────────────────────
 
     async def episodic_total(self, end_user_id: str) -> int:
         """Unfiltered total — monolith step 1 (not affected by filters)."""
-        query = """
-        MATCH (s:MemorySummary)
-        WHERE s.end_user_id = $end_user_id
-          AND s.delete_at IS NULL
-        RETURN count(s) AS total
-        """
-        result = await self.neo4j.read_query(query, end_user_id=end_user_id)
+        result = await self.neo4j.read_query(EPISODIC_TOTAL_QUERY, end_user_id=end_user_id)
         return result[0]["total"] if result else 0
 
     def episodic_where(
@@ -148,54 +122,24 @@ class ExplicitMemoryRepository:
     async def episodic_detail_record(
         self, end_user_id: str, memory_id: str
     ) -> dict[str, Any] | None:
-        query = """
-        MATCH (s:MemorySummary)
-        WHERE elementId(s) = $memory_id AND s.end_user_id = $end_user_id
-          AND s.delete_at IS NULL
-        RETURN s.name AS title,
-               s.content AS content,
-               s.created_at AS created_at
-        """
         result = await self.neo4j.read_query(
-            query, memory_id=memory_id, end_user_id=end_user_id
+            EPISODIC_DETAIL_RECORD_QUERY, memory_id=memory_id, end_user_id=end_user_id
         )
         return result[0] if result else None
 
     async def semantic_detail_record(
         self, end_user_id: str, memory_id: str
     ) -> dict[str, Any] | None:
-        query = """
-        MATCH (e:ExtractedEntity)
-        WHERE elementId(e) = $memory_id
-          AND e.end_user_id = $end_user_id
-          AND e.is_explicit_memory = true
-        RETURN e.name AS name,
-               e.description AS core_definition,
-               e.example AS detailed_notes,
-               e.created_at AS created_at
-        """
         result = await self.neo4j.read_query(
-            query, memory_id=memory_id, end_user_id=end_user_id
+            SEMANTIC_DETAIL_RECORD_QUERY, memory_id=memory_id, end_user_id=end_user_id
         )
         return result[0] if result else None
 
     async def episodic_emotion(self, end_user_id: str, summary_id: str) -> Any:
         """Monolith ``MemoryBaseService.extract_episodic_emotion``, verbatim."""
-        query = """
-        MATCH (s:MemorySummary)
-        WHERE elementId(s) = $summary_id AND s.end_user_id = $end_user_id
-          AND s.delete_at IS NULL
-        MATCH (s)-[:DERIVED_FROM_STATEMENT]->(stmt:Statement)
-        WHERE stmt.emotion_type IS NOT NULL
-          AND stmt.emotion_intensity IS NOT NULL
-        RETURN stmt.emotion_type AS emotion_type,
-               stmt.emotion_intensity AS emotion_intensity
-        ORDER BY emotion_intensity DESC
-        LIMIT 1
-        """
         try:
             result = await self.neo4j.read_query(
-                query, summary_id=summary_id, end_user_id=end_user_id
+                EPISODIC_EMOTION_QUERY, summary_id=summary_id, end_user_id=end_user_id
             )
             if result:
                 return normalize_emotion_type_or_raw(result[0].get("emotion_type"))

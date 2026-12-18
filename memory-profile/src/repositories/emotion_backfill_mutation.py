@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from src.common.normalization import as_utc_naive
+from src.infrastructure.cypher.dialogue import DIALOGUE_EMOTION_BACKFILL_QUERY
 from src.infrastructure.neo4j import Neo4jManager
 from src.infrastructure.postgres import PostgresManager
 from src.models.references import DialogueEmotionRaw
@@ -36,13 +37,7 @@ class EmotionBackfillMutationRepository:
 
     async def backfill(self, user_id: UUID, start: datetime, end: datetime) -> int:
         rows = await self.neo4j.read_query(
-            """
-            MATCH (d:Dialogue)
-            WHERE d.end_user_id = $end_user_id
-              AND d.id IS NOT NULL AND d.emotion IS NOT NULL AND d.created_at IS NOT NULL
-              AND d.created_at >= $start_dt AND d.created_at < $end_dt
-            RETURN d.id AS id, d.created_at AS created_at, d.emotion AS emotion
-            """,
+            DIALOGUE_EMOTION_BACKFILL_QUERY,
             end_user_id=str(user_id),
             start_dt=start,
             end_dt=end,

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.common.timing import utcnow_naive
+from src.infrastructure.cypher.entity import UPDATE_USER_ENTITY_ALIASES_QUERY
 from src.infrastructure.graph.client import Neo4jGraphWriter
 from src.repositories.outbox import (
     OutboxEventInput,
@@ -31,15 +32,6 @@ logger = logging.getLogger(__name__)
 #: Node names the API treats as "the end user's own entity" (host parity with
 #: ``node_queries.update_user_entity_aliases``).
 USER_ENTITY_NAMES = ("用户", "我", "User", "I")
-
-_UPDATE_USER_ALIASES = """
-MATCH (n:ExtractedEntity)
-WHERE n.end_user_id = $end_user_id
-  AND n.name IN $names
-SET n.aliases = $aliases,
-    n.updated_at = $updated_at
-RETURN toString(n.id) AS node_id
-"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,7 +65,7 @@ async def update_user_entity_aliases(
 
     async def _update(tx: Any) -> list[str]:
         result = await tx.run(
-            _UPDATE_USER_ALIASES,
+            UPDATE_USER_ENTITY_ALIASES_QUERY,
             end_user_id=end_user_id,
             names=list(names),
             aliases=list(aliases),

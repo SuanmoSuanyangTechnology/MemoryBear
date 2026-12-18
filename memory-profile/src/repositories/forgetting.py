@@ -8,14 +8,18 @@ from uuid import UUID
 
 from sqlalchemy import func, select
 
-from src.infrastructure.neo4j import Neo4jManager
-from src.infrastructure.postgres import PostgresManager
-from src.models.references import ForgetAudit, MemoryConfigRow, Workspace
-from src.repositories.forgetting_queries import (
+from src.infrastructure.cypher.forgetting import (
     FORGET_AUXILIARY_CANDIDATES,
     FORGET_CORE_CANDIDATES,
     FORGET_QUOTA_BREAKDOWN,
-    ISO_DATETIME_PATTERN,
+)
+from src.infrastructure.neo4j import Neo4jManager
+from src.infrastructure.postgres import PostgresManager
+from src.models.references import ForgetAudit, MemoryConfigRow, Workspace
+
+# 来自于forgetting_queries.py
+ISO_DATETIME_PATTERN = (
+    "^\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})?$"
 )
 
 
