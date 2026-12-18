@@ -212,6 +212,7 @@ class ModelServiceManager:
         tenant_id: UUID,
         *,
         timeout_seconds: float | None = None,
+        default_params: dict[str, Any] | None = None,
     ) -> SyncChatModel:
         """Build a model bound to one configuration and tenant."""
 
@@ -219,6 +220,7 @@ class ModelServiceManager:
             config_id,
             transport=self._transport(timeout_seconds),
             target=self._target(tenant_id),
+            default_params=default_params,
         )
 
     def embedding_model(

@@ -20,4 +20,5 @@ class ChatModelFactory(Protocol):
         tenant_id: TenantId,
         *,
         timeout_seconds: float | None = None,
+        default_params: dict[str, object] | None = None,
     ) -> ChatModel: ...

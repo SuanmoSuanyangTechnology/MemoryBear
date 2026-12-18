@@ -33,9 +33,11 @@ from task_bridge.mem_router import QueueName, TaskName, TaskPriority
 
 logger = logging.getLogger(__name__)
 
-#: Registered by ``api/app/tasks.py``; consumed on the API's write queue.
-WRITE_MESSAGE_TASK = "app.core.memory.agent.write_message"
-WRITE_MESSAGE_QUEUE = "memory_tasks"
+#: Graph write (extraction → Neo4j → projection events); runs in memory-jobs.
+#: The wire name/queue come from the shared contract, never hardcoded, so the
+#: producer and the worker cannot drift apart on a rename.
+GRAPH_WRITE_TASK = TaskName.WRITE_GRAPH.value
+GRAPH_WRITE_QUEUE = QueueName.MEMORY_JOBS.value
 
 #: Fast write (one Dialogue node per user message); runs in memory-jobs on its
 #: own queue. The wire name/queue come from the shared contract, never hardcoded.
@@ -65,8 +67,8 @@ class WriteTaskRule:
 #: this table is the same pairing for the three write tasks this service
 #: publishes (fast write and RAG now run in memory-jobs).
 WRITE_TASK_RULES: dict[str, WriteTaskRule] = {
-    WRITE_MESSAGE_TASK: WriteTaskRule(
-        queue=WRITE_MESSAGE_QUEUE, priority=int(TaskPriority.NORMAL)
+    GRAPH_WRITE_TASK: WriteTaskRule(
+        queue=GRAPH_WRITE_QUEUE, priority=int(TaskPriority.NORMAL)
     ),
     FAST_WRITE_TASK: WriteTaskRule(
         queue=FAST_WRITE_QUEUE, priority=int(TaskPriority.INTERACTIVE)
@@ -77,7 +79,7 @@ WRITE_TASK_RULES: dict[str, WriteTaskRule] = {
 }
 
 #: Only the graph write is throttled, exactly like the API's QPS resolver table.
-_THROTTLED_TASKS = frozenset({WRITE_MESSAGE_TASK})
+_THROTTLED_TASKS = frozenset({GRAPH_WRITE_TASK})
 
 
 class WriteAdmission:
@@ -173,10 +175,10 @@ class WriteAdmission:
 __all__ = [
     "FAST_WRITE_QUEUE",
     "FAST_WRITE_TASK",
+    "GRAPH_WRITE_QUEUE",
+    "GRAPH_WRITE_TASK",
     "RAG_WRITE_QUEUE",
     "RAG_WRITE_TASK",
-    "WRITE_MESSAGE_QUEUE",
-    "WRITE_MESSAGE_TASK",
     "WRITE_QPS_LIMIT_KEY",
     "WRITE_TASK_RULES",
     "WriteAdmission",
