@@ -185,7 +185,7 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
                   format={(options) => {
                     return options.map(item => ({
                       value: item.ontology_id,
-                      label: <div> {item.ontology_name} ({item.scene_name} · {t('application.ontologyEmotionCount', { count: item.emotion_count })}) </div>
+                      label: <div> {item.ontology_name} ({item.scene_name || '系统默认场景'} · {t('application.ontologyEmotionCount', { count: item.emotion_count })}) </div>
                     }))
                   }}
                 />

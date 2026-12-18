@@ -44,20 +44,39 @@ export const OLD_META_DATA_KEY_FIELDS: ProfileMetaDataKey[] = ['alias', 'relatio
 export const NEW_META_DATA_KEY_FIELDS: ProfileMetaDataKey[] = ['name', 'age', 'from', 'residence', 'education', 'occupation', 'family', 'religion_or_politics', 'health', 'person', 'group', 'object', 'pet']
 
 
+/** 叶子级情绪编码配色（词云、显性记忆详情等处使用叶子编码）。 */
 const EmotionColor: Record<string, string> = {
-  joy: '#FF8A4C',
-  anger: '#FF5D34', 
-  sadness: '#155EEF',
-  fear: '#9C6FFF',
   neutral: '#4DA8FF',
-  surprise: '#369F21',
+  approval: '#4FA274',
+  gratitude: '#36B5A0',
   relief: '#36B5A0',
-  anxiety: '#D99026',
+  realization: '#65A30D',
+  affection: '#F472B6',
+  dependency: '#60A5FA',
+  hope: '#65A30D',
+  joy: '#FF8A4C',
+  pride: '#EAB308',
+  touched: '#F59E0B',
+  playfulness: '#22C55E',
+  caring: '#14B8A6',
+  anger: '#FF5D34',
   frustration: '#C75B7A',
+  impatience: '#F97316',
+  disappointment: '#94A3B8',
+  guardedness: '#64748B',
+  disapproval: '#DC2626',
+  disgust: '#A16207',
+  sadness: '#155EEF',
   loneliness: '#667085',
+  anxiety: '#D99026',
+  guilt: '#7C3AED',
+  embarrassment: '#D946EF',
   confusion: '#8B6BB1',
-  hope: '#65A30D'
+  skepticism: '#0891B2',
+  curiosity: '#0EA5E9',
+  gaming: '#8B5CF6',
+  boredom: '#6B7280',
 }
 export const getEmotionColor = (emotionType: string) => {
-  return EmotionColor[emotionType] || '#8c8c8c'
+  return EmotionColor[emotionType.trim().toLowerCase()] || '#8c8c8c'
 }

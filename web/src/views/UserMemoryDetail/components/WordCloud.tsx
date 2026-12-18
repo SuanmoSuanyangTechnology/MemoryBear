@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router-dom'
 import ReactEcharts from 'echarts-for-react'
 import { Progress, Row, Col, Flex} from 'antd'
+import { DownOutlined } from '@ant-design/icons'
 
 import Empty from '@/components/Empty'
 import RbCard from '@/components/RbCard/Card'
@@ -13,14 +14,17 @@ import { getEmotionTags } from '@/api/memory'
  * @property {Array} tags - Emotion tags with statistics
  * @property {number} total_count - Total count of tags
  */
+interface EmotionTagItem {
+  emotion_type: string;
+  display_name: string;
+  count: number;
+  percentage: number;
+}
+
 interface WordCloud {
-  tags: Array<{
-    emotion_type: string;
-    count: number;
-    percentage: number;
-    avg_intensity: number;
-  }>;
+  tags: Array<EmotionTagItem & { children?: EmotionTagItem[] }>;
   total_count: number;
+  time_range?: string | null;
 }
 
 /**
@@ -34,6 +38,7 @@ const WordCloudCard: FC = () => {
   const chartRef = useRef<ReactEcharts>(null);
   const resizeScheduledRef = useRef(false)
   const [wordCloud, setWordCloud] = useState<WordCloud | null>(null)
+  const [expandedTypes, setExpandedTypes] = useState<string[]>([])
 
   useEffect(() => {
     getWordCloudData()
@@ -73,9 +78,8 @@ const WordCloudCard: FC = () => {
   const radarOption = useMemo(() => {
     if (!wordCloud?.tags.length) return {}
     
-    // Convert avg_intensity to 1-100 range
     const radarData = wordCloud.tags.map(item => ({
-      name: item.emotion_type,
+      name: item.display_name,
       value: item.percentage,
       count: item.count,
       percentage: item.percentage
@@ -92,7 +96,7 @@ const WordCloudCard: FC = () => {
       color: ['#155EEF'],
       radar: {
         indicator: radarData.map(item => ({
-          name: t(`statementDetail.${item.name}`),
+          name: item.name,
           max: outerMax,
           min: 1,
           color: '#5B6167',
@@ -148,19 +152,57 @@ const WordCloudCard: FC = () => {
             </div>
           </Col>
           <Col span={12} className="rb:h-full! rb:overflow-hidden!">
-            <Flex vertical gap={8} className="rb:pt-1! rb:h-full!">
-              {wordCloud.tags.map(item => (
-                <div key={item.emotion_type}>
-                  <Flex align="center" justify="space-between">
-                    <div>
-                      <span className="rb:font-medium rb:text-gray-800">{t(`statementDetail.${item.emotion_type}`)}</span>
-                      <span className="rb:font-regular rb:text-gray-600">({item.count} {t('statementDetail.pieces')})</span>
-                    </div>
-                    <div className="rb:font-medium">{item.percentage.toFixed(1)}%</div>
-                  </Flex>
-                  <Progress strokeColor="#155EEF" percent={item.percentage} showInfo={false} />
-                </div>
-              ))}
+            <Flex vertical gap={8} className="rb:pt-1! rb:h-full! rb:max-h-101.25! rb:overflow-y-auto!">
+              {wordCloud.tags.map(item => {
+                const hasChildren = Boolean(item.children && item.children.length > 0)
+                const expanded = expandedTypes.includes(item.emotion_type)
+                return (
+                  <div key={item.emotion_type}>
+                    <Flex
+                      align="center"
+                      justify="space-between"
+                      className={hasChildren ? 'rb:cursor-pointer' : undefined}
+                      onClick={() => {
+                        if (!hasChildren) return
+                        setExpandedTypes(prev =>
+                          prev.includes(item.emotion_type)
+                            ? prev.filter(type => type !== item.emotion_type)
+                            : [...prev, item.emotion_type]
+                        )
+                      }}
+                    >
+                      <div>
+                        <span className="rb:font-medium rb:text-gray-800">{item.display_name}</span>
+                        <span className="rb:font-regular rb:text-gray-600">({item.count} {t('statementDetail.pieces')})</span>
+                      </div>
+                      <Flex align="center" gap={4}>
+                        <div className="rb:font-medium">{item.percentage.toFixed(1)}%</div>
+                        {hasChildren && (
+                          <DownOutlined
+                            className={`rb:text-gray-400 rb:text-[10px] rb:transition-transform ${expanded ? '' : 'rb:-rotate-90'}`}
+                          />
+                        )}
+                      </Flex>
+                    </Flex>
+                    <Progress strokeColor="#155EEF" percent={item.percentage} showInfo={false} />
+                    {expanded && hasChildren && (
+                      <Flex vertical gap={4} className="rb:pl-5 rb:pt-2 rb:mt-1 rb:rounded-md rb:bg-[#FAFBFD] rb:px-2.5! rb:py-2!">
+                        {(item.children ?? []).map(child => (
+                          <div key={child.emotion_type}>
+                            <Flex align="center" justify="space-between" className="rb:text-[11px]">
+                              <div>
+                                <span className="rb:font-regular rb:text-gray-600">{child.display_name}</span>
+                              </div>
+                              <div className="rb:font-regular rb:text-gray-600">{child.count} {t('statementDetail.pieces')} · {child.percentage.toFixed(1)}%</div>
+                            </Flex>
+                            <Progress strokeColor="#155EEF" percent={child.percentage} showInfo={false} strokeWidth={3} className="" />
+                          </div>
+                        ))}
+                      </Flex>
+                    )}
+                  </div>
+                )
+              })}
             </Flex>
           </Col>
         </Row>
