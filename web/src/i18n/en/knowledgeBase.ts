@@ -502,6 +502,7 @@ export const knowledgeBase = {
       participle:'Participle',
       semantic:'Semantic',
       hybrid:'Hybrid',
+      vector:'Vector',
       'wiki-FAQ': 'FAQ',
       updateEmbeddingContent:'Are you sure about updating the embedding model? After the update, will the block vector data need to be reconstructed?',
       question: 'Question',

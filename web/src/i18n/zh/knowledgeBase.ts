@@ -501,6 +501,7 @@ export const knowledgeBase = {
       participle: '分词',
       semantic: '语义',
       hybrid: '混合',
+      vector: '向量',
       'wiki-FAQ': 'FAQ',
       updateEmbeddingContent: '确定要更新嵌入模型吗？更新后，分块向量数据需要重新构建？',
       question: '问题',
