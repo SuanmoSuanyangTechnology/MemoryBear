@@ -704,6 +704,8 @@ def main() -> int:
     if args.mode == "migrate":
         if not args.report or args.confirm_empty_index or args.manifest:
             parser.error("migrate 需要新报告路径，范围使用 --all 或 --knowledge-id")
+        if bool(args.repository) != bool(args.snapshot):
+            parser.error("--repository 与 --snapshot 必须成对提供")
         if not args.dry_run and not (args.repository and args.snapshot):
             parser.error("执行前请停止写入，指定成功的 ES 备份 --repository 和 --snapshot")
     elif args.dry_run or args.snapshot or args.repository:

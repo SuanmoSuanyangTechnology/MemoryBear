@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 import tempfile
 import uuid
@@ -34,14 +35,14 @@ def _require(ok, reason):
 
 
 @contextmanager
-def _restore(client, index, repository, snapshot, row):
+def _restore(client, index, row, checkpoint):
     """只恢复当前指定的物理索引，不继承别名。仅回收本次成功创建的临时副本。"""
-    _require(repository and snapshot, "snapshot_required_for_cleanup")
-    receipt = _snapshot(client, repository, snapshot, index)
+    backup = row["backup"]
+    repository, snapshot = backup["repository"], backup["snapshot"]
     name = f"restore_chunk_{uuid.uuid4().hex}_{index}"
     _require(not client.indices.exists(index=name), "restore_name_in_use")
-    row["backup"] = {"repository": repository, "snapshot": snapshot, "uuid": receipt}
     row["restore_index"] = name
+    checkpoint(row)
     result = client.options(request_timeout=3600).snapshot.restore(
         repository=repository,
         snapshot=snapshot,
@@ -60,7 +61,9 @@ def _restore(client, index, repository, snapshot, row):
     copy_id = bf.index_uuid(client, name)
     _require(copy_id and copy_id != row["index_uuid"], "restore_identity_invalid")
     try:
-        _require(receipt == _snapshot(client, repository, snapshot, index), "snapshot_replaced")
+        _require(
+            backup["uuid"] == _snapshot(client, repository, snapshot, index), "snapshot_replaced"
+        )
         yield name
     finally:
         _require(bf.index_uuid(client, name) == copy_id, "restore_identity_changed")
@@ -159,11 +162,11 @@ def _cleanup_pages(entries):
         )
 
 
-def _clean(rt, kb_id, row, spool, repository, snapshot, emit):
+def _clean(rt, kb_id, row, emit, checkpoint):
     entries = row["cleanup"]
     client = rt.elasticsearch.sync_client()
     index = row["index"]
-    with _restore(client, index, repository, snapshot, row) as restored:
+    with _restore(client, index, row, checkpoint) as restored:
         # 全清单内容和归属无误才开始删除。每批继续核对版本，防止误删新写。
         for page in batched(entries, 100):
             _checked_deletes(client, kb_id, index, restored, page)
@@ -174,8 +177,12 @@ def _clean(rt, kb_id, row, spool, repository, snapshot, emit):
                 _unchanged_owners(db, docs, page)
             _require(bf.index_uuid(client, index) == row["index_uuid"], "index_changed")
             ops = _checked_deletes(client, kb_id, index, restored, page)
+            # 回执里的 pending_delete 表示已准备发送、结果待确认。断线后按 ID 重扫。
+            row["pending_delete"] = [r["id"] for r in page]
+            checkpoint(row)
             _checked_bulk(client, ops, deleting=True)
             row["deleted"] += len(ops)
+            del row["pending_delete"]
             emit(
                 {"type": "cleanup_progress", "knowledge_id": str(kb_id), "deleted": row["deleted"]}
             )
@@ -301,7 +308,13 @@ def _classify(db, spool, docs, *, legacy, verify, row):
     return writes
 
 
-def _library(rt, kb_id, row, spool, *, repository, snapshot, dry_run, emit):
+def _library(rt, kb_id, row, spool, *, repository, snapshot, dry_run, emit, checkpoint):
+    def record_source(item):
+        # 正常缺省值、已确认清理项另有统计。其余问题须能从回执定位到具体源记录。
+        if item["type"] not in {"default_fields", "deleted_document_residual", "non_hierarchical"}:
+            row.setdefault("source_issues", []).append(item)
+        emit(item)
+
     with rt.database.sync_session() as db:
         index, stamp, docs, _ = bf._scope(db, kb_id)
         row.update(index=index, pg_stamp=stamp, documents=len(docs))
@@ -316,7 +329,7 @@ def _library(rt, kb_id, row, spool, *, repository, snapshot, dry_run, emit):
     if index_id is None:
         _require(not client.indices.exists(index=index), "index_unresolved")
     else:
-        ok = bf._read_index(rt, spool, kb_id, emit, index, False, release=True)
+        ok = bf._read_index(rt, spool, kb_id, record_source, index, False, release=True)
         _require(ok, "invalid_snapshot")
     row["snapshot"] = bf._snapshot_digest(spool)
     row["source"] = spool.execute("SELECT count(*) FROM logical").fetchone()[0]
@@ -327,29 +340,38 @@ def _library(rt, kb_id, row, spool, *, repository, snapshot, dry_run, emit):
         _unchanged_owners(db, docs, row["cleanup"])
         writes = _classify(db, spool, docs, legacy=legacy, verify=False, row=row)
         row["planned"] = len(writes)
+        if writes:
+            row["write_documents"] = [str(d.id) for d in writes]
     if mutation_busy and (writes or row["cleanup"]):
         raise bf.StopLibrary("index_build_busy", "retryable")
-    if dry_run:
-        return "planned" if writes or row["cleanup"] else "verified"
-    if writes and not row["cleanup"]:
+    changing = bool(writes or row["cleanup"])
+    if changing and (not dry_run or repository or snapshot):
         _require(repository and snapshot, "backup_required")
+        try:
+            backup_id = _snapshot(client, repository, snapshot, index)
+        except ValueError as exc:
+            raise bf.StopLibrary("snapshot_not_covered") from exc
         row["backup"] = {
             "repository": repository,
             "snapshot": snapshot,
-            "uuid": _snapshot(client, repository, snapshot, index),
+            "uuid": backup_id,
         }
+    if dry_run:
+        return "planned" if changing else "verified"
     if row["cleanup"]:
-        _clean(rt, kb_id, row, spool, repository, snapshot, emit)
-    if row["cleanup"] or writes:
+        _clean(rt, kb_id, row, emit, checkpoint)
+    if changing:
         _recheck_snapshot(client, index, spool, row)
     _require(index_id == bf.index_uuid(client, index), "index_changed")
     if writes:
         for did in running:
             _require(not get_parse_task(rt.redis.sync_client(), did), "parse_lease_active")
+        checkpoint(row)
         with rt.database.sync_session() as db, db.begin():
             db.execute(text("SET LOCAL lock_timeout = '3s'"))
             docs, _ = _scope_guard(db, kb_id, index, stamp, lock=True)
             writes = _classify(db, spool, docs, legacy=legacy, verify=False, row=row)
+            _require([str(d.id) for d in writes] == row["write_documents"], "write_scope_changed")
             before = {d.id: (d.chunk_num, d.run, d.progress, d.status) for d in docs}
             inserted = sum(audit.write_document(db, spool, doc) for doc in writes)
             db.expire_all()
@@ -380,7 +402,11 @@ def run_migration(rt, kb_id, emit, *, report_path, repository=None, snapshot=Non
             receipt["orphan_indexes"].append(item["index"])
         emit(item)
 
-    def save():
+    def save(current=None):
+        if current is not None:
+            receipt["in_progress"] = current
+        else:
+            receipt.pop("in_progress", None)
         libraries = receipt["libraries"]
         receipt["summary"] = dict(Counter(v["status"] for v in libraries))
         receipt["total"] = {
@@ -391,7 +417,7 @@ def run_migration(rt, kb_id, emit, *, report_path, repository=None, snapshot=Non
             Counter(doc["state"] for lib in libraries for doc in lib.get("review", []))
         )
         receipt["complete"] = len(libraries) == receipt["library_count"]
-        receipt["needs_review"] = any(
+        receipt["needs_review"] = not receipt["complete"] or any(
             v["status"] in bf.BAD_STATES or v.get("outcomes", {}).get("qa_review")
             for v in libraries
         )
@@ -399,12 +425,14 @@ def run_migration(rt, kb_id, emit, *, report_path, repository=None, snapshot=Non
             mode="w", dir=report_path.parent, encoding="utf-8", delete=False
         ) as f:
             json.dump({**receipt, "sha256": audit.fingerprint(receipt)}, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
         Path(f.name).replace(report_path)
 
-    if report_path.exists():
-        raise ValueError("报告已存在，请使用新路径")
     targets = bf._targets(rt, kb_id, None, event)
     receipt["library_count"] = len(targets)
+    # 并发误用同一路径时，只允许取得该文件的一次执行写入回执。
+    report_path.touch(mode=0o600, exist_ok=False)
     save()
     for key in targets:
         row = {"knowledge_id": str(key), "inserted": 0, "deleted": 0}
@@ -421,6 +449,7 @@ def run_migration(rt, kb_id, emit, *, report_path, repository=None, snapshot=Non
                         snapshot=snapshot,
                         dry_run=dry_run,
                         emit=event,
+                        checkpoint=save,
                     )
             if row["status"] == "verified" and row.get("review"):
                 row["status"] = "review" if row["outcomes"].get("qa_review") else "preserved"
