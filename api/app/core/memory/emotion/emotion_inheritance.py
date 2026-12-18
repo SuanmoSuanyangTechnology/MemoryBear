@@ -345,6 +345,7 @@ async def backfill_statement_emotions(
             {"id": row["id"], "event_id": str(uuid4()),
              **(build_statement_emotion_fields(row["statement"], inherited) if inherited else {})}
             for row in await result.data()
+            if row.get("id")
         ]
         if not rows:
             return []
@@ -354,7 +355,10 @@ async def backfill_statement_emotions(
             end_user_id=end_user_id,
             project_only=project_only,
         )
-        return await saved.data()
+        return [
+            row for row in await saved.data()
+            if row.get("id") and row.get("event_id")
+        ]
 
     try:
         projected = await connector.execute_write_transaction(_save)

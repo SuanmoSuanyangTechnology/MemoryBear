@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 from redbear_model.emotion.contracts import FastWriteEmotionResult
 from redbear_model.emotion.client import EmotionFallback, classify_emotion
+from redbear_model.emotion.lifecycle import start_emotion_task
 from redbear_model.errors import RemoteInvokeCancelledError
 
 from app.core.config import settings
@@ -93,7 +94,7 @@ def start_detection(features: Any, message: str, *, sub_agent: bool = False) -> 
         logger.debug("[EmotionReply] skipped event=detect reason=feature_disabled")
         return None
     try:
-        return asyncio.ensure_future(detect_emotion(message))
+        return start_emotion_task(detect_emotion(message))
     except Exception as e:
         logger.warning(
             "[EmotionReply] failed event=detect_start reason=task_start_error error_type=%s",
@@ -294,6 +295,6 @@ async def resolve_and_inject(
     ``write_cache`` 语义同 :func:`apply_detection`。
     """
     return await apply_detection(
-        base_prompt, asyncio.create_task(detect_emotion(message)), message_id,
+        base_prompt, start_emotion_task(detect_emotion(message)), message_id,
         app_id=app_id, tenant_id=tenant_id, write_cache=write_cache,
     )

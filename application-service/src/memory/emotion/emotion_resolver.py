@@ -17,6 +17,7 @@ from typing import Any, Optional
 from redbear_model.emotion.contracts import FastWriteEmotionResult, normalize_emotion_leaf
 from redbear_model.emotion.taxonomy import LEAF_DEFAULT_POLICIES
 from redbear_model.emotion.client import classify_emotion
+from redbear_model.emotion.lifecycle import start_emotion_task
 from redbear_model.errors import RemoteInvokeCancelledError
 
 from ...config import current_settings
@@ -190,7 +191,7 @@ def start_detection(
     if not is_emotion_reply_enabled(features):
         logger.debug("[EmotionReply] skipped event=detect reason=feature_disabled")
         return None
-    return asyncio.create_task(detect_emotion(message))
+    return start_emotion_task(detect_emotion(message))
 
 async def apply_detection(
     base_prompt: str,
@@ -288,7 +289,7 @@ async def resolve_and_inject(
     ``write_cache`` has the same semantics as in :func:`apply_detection`.
     """
     return await apply_detection(
-        base_prompt, asyncio.create_task(detect_emotion(message)), message_id,
+        base_prompt, start_emotion_task(detect_emotion(message)), message_id,
         app_id=app_id, tenant_id=tenant_id, workspace_id=workspace_id, db=db,
         write_cache=write_cache,
     )
