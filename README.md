@@ -4,14 +4,12 @@
 
 # MemoryBear — Empowering AI with Human-Like Memory
 
-<!-- webhook test: v0.3.10 release notification -->
-
 **Next-Generation AI Memory Management System · Perceive · Extract · Associate · Forget**
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Python](https://img.shields.io/badge/Python-3.12+-green?logo=python&logoColor=white)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.100+-teal?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![Neo4j](https://img.shields.io/badge/Neo4j-5.13+-blue?logo=neo4j&logoColor=white)](https://neo4j.com/)
+[![Python](https://img.shields.io/badge/Python-3.12-green?logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.119.0-teal?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![Neo4j](https://img.shields.io/badge/Neo4j-5.26-blue?logo=neo4j&logoColor=white)](https://neo4j.com/)
 [![Gitee Sync](https://img.shields.io/github/actions/workflow/status/SuanmoSuanyangTechnology/MemoryBear/sync-to-gitee.yml?label=Gitee%20Sync&logo=gitee&logoColor=white)](https://github.com/SuanmoSuanyangTechnology/MemoryBear/actions/workflows/sync-to-gitee.yml)
 
 [中文](./README_CN.md) | English
@@ -24,11 +22,11 @@
 
 ## Overview
 
-MemoryBear is a next-generation AI memory system developed by RedBear AI. Its core breakthrough lies in moving beyond the limitations of traditional "static knowledge storage". Inspired by the cognitive mechanisms of biological brains, MemoryBear builds an intelligent knowledge-processing framework that spans the full lifecycle of **perception → extraction → association → forgetting**.
-
-Unlike traditional memory tools that treat knowledge as static data to be retrieved, MemoryBear emulates the hippocampus's memory encoding, the neocortex's knowledge consolidation, and synaptic pruning-based forgetting — enabling knowledge to dynamically evolve with life-like properties. This shifts the relationship between AI and users from **passive lookup** to **proactive cognitive assistance**.
+MemoryBear is an AI memory system developed by RedBear AI. With the Community Edition, applications can write conversations through the API and retrieve relevant history in later interactions. Each workspace can select graph or RAG storage and configure its models and retrieval settings.
 
 ## Papers
+
+These papers describe related research. See [Core Features](#core-features) for the open-source implementation and [Benchmarks](#benchmarks) for the evaluated version.
 
 | Paper | Description |
 |-------|-------------|
@@ -42,9 +40,9 @@ Unlike traditional memory tools that treat knowledge as static data to be retrie
 
 ### Knowledge Forgetting in Single Models
 
-- **Context window limits**: Mainstream LLMs have 8k–32k token windows. In long conversations, early messages are pushed out, causing responses to lose historical context
+- **Context limits**: Long conversations can exceed the model’s context window. Retrieval can bring relevant earlier details back into the conversation.
 - **Static knowledge gap**: Training data is a static snapshot — it cannot absorb personalized information (preferences, history) from live interactions
-- **Recency bias**: Transformer self-attention weakens on long-range dependencies, overweighting recent input and ignoring earlier critical information
+- **Missed details**: A model may overlook earlier details even when they are still in the context window.
 
 ### Memory Gaps in Multi-Agent Collaboration
 
@@ -63,83 +61,74 @@ Unlike traditional memory tools that treat knowledge as static data to be retrie
 
 ## Core Features
 
-<img width="2294" height="1154" alt="MemoryBear Core Features" src="https://github.com/user-attachments/assets/5ae1e2bf-24be-4487-9065-7209f2a57f65" />
+![MemoryBear Community Edition engines for memory extraction, retrieval, forgetting, emotion and self-reflection](./assets/readme/memorybear-engines-en.png)
+
+The Community Edition includes five memory engines. Each memory database has separate settings for extraction, retrieval, forgetting, emotion analysis and self-reflection.
 
 ### Memory Extraction Engine
 
-Performs **semantic-level parsing** of unstructured conversations and documents to extract:
+The engine extracts statements, entities, relationships and time references from conversations. For example, from “Last September, I moved from Shanghai to Hangzhou,” it can identify when the move happened, where it started and where it ended.
 
-- **Core declarative information**: Strips redundant modifiers, preserving subject-action-object logic
-- **Structured triples**: Automatically extracts entity relationships (e.g., `MemoryBear → core function → knowledge extraction`) as atomic units for graph storage
-- **Temporal anchoring**: Automatically extracts and tags timestamps, enabling time-based knowledge tracing
-- **Intelligent summarization**: Customizable length (50–500 words) and focus; generates concise summaries of 10-page documents in under 3 seconds
+In Neo4j workspaces, Fast Write can save the conversation first. Regular writes link extracted facts to the original messages. RAG workspaces use a separate indexing pipeline to store messages.
 
-### Graph Storage (Neo4j)
+### Memory Retrieval Engine
 
-**Graph-first architecture** integrated with Neo4j, overcoming the weak relational modeling of traditional databases:
+Users can search the original text by keyword or retrieve memories by meaning. For example, they can search for “Shanghai” or ask “Which city did I live in before moving to Hangzhou?”
 
-- Supports millions of entities and tens of millions of relational edges
-- Covers 12 core relationship types: hierarchical, causal, temporal, logical, and more
-- Extracted triples sync directly to Neo4j, automatically building the initial knowledge graph
-- Interactive graph visualization with "machine-generated + human-optimized" collaborative management
+[Hybrid search](./memory-profile/src/core/adapters/retrieval/search.py) runs full-text and vector searches in parallel, combines the results and applies deduplication and reranking according to the configuration. It can use full-text search alone while the vector index is being rebuilt.
 
-### Hybrid Search
+### Forgetting Engine
 
-**Keyword retrieval + semantic vector retrieval** dual-engine fusion:
+The engine manages the size of long-term memory through node merging and quotas. It uses ACT-R activation, time since last access and graph relationships to select statement–entity pairs for consolidation into summaries. When the active node count exceeds the quota, a background task calculates a retention target from the configured forgetting ratio and soft-deletes candidates in batches.
 
-- Keyword search powered by Elasticsearch for millisecond-level exact matching of structured information
-- Semantic vector search via BERT embeddings, recognizing synonyms, near-synonyms, and implicit intent
-- Semantic retrieval expands the candidate space; keyword retrieval then performs precise filtering
-- Retrieval accuracy reaches **92%**, improving **35%** over single-mode retrieval
+### Emotion Engine
 
-### Memory Forgetting Engine
-
-Inspired by the brain's **synaptic pruning** mechanism, using a dual-dimension model of memory strength and time decay:
-
-- Each knowledge item is assigned an initial memory strength, updated dynamically by usage frequency and association activity
-- When strength falls below threshold, knowledge enters a **dormancy → decay → clearance** three-stage lifecycle
-- Redundant knowledge maintained below **8%**, reducing waste by over **60%** compared to systems without forgetting
+The engine records the emotion expressed in a message and its intensity alongside the conversation. This lets applications review how the user’s feelings about an event changed over time. When emotion analysis is enabled, Fast Write can reuse an existing classification or call the configured emotion model. If neither yields a valid result, the emotion fields stay empty.
 
 ### Self-Reflection Engine
 
-Scheduled daily reflection process, mimicking human review and retrospection:
+The engine periodically reviews stored memories, identifies duplicate entities, merges scattered descriptions and revisits statements with previously ambiguous references. Recent writes, the last review time and the configured interval determine when it reviews each user’s memories.
 
-- **Consistency checks**: Detects logical conflicts across related knowledge, flags suspicious records for human review
-- **Value assessment**: Evaluates invocation frequency and association contribution; reinforces high-value knowledge, accelerates decay of low-value knowledge
-- **Association optimization**: Adjusts relationship weights based on recent usage, strengthening high-frequency association paths
+### FastAPI Interfaces
 
-### FastAPI Service Layer
+| Prefix | Typical authentication | Purpose |
+|---|---|---|
+| `/api` | User JWT | Workspace, model and system management. Setup and login have separate rules |
+| `/v1` | API key | Memory writes, retrieval, configuration and knowledge base operations, subject to endpoint scopes |
 
-Unified service architecture exposing two API surfaces:
-
-| API Type | Path Prefix | Auth | Purpose |
-|----------|-------------|------|---------|
-| Management API | `/api` | JWT | System config, permissions, log queries |
-| Service API | `/v1` | API Key | Knowledge extraction, graph ops, search, forgetting control |
-
-- Average response latency below **50ms**, single instance sustaining **1000 QPS**
-- Auto-generated Swagger documentation
-- Docker-ready, compatible with enterprise microservice ecosystems (CRM, OA, R&D management)
+The API also serves interactive documentation at `/docs`, health probes under `/health` and MCP at `/v1/mcp`.
 
 ---
 
 ## Architecture
 
-<img src="https://github.com/user-attachments/assets/61a442b8-19d6-423b-918f-9932f3d26447" alt="MemoryBear System Architecture" width="100%"/>
+| Component | Role in memory operations |
+|---|---|
+| [web](./web/) | Management console. Its development server proxies `/api` requests to the backend |
+| [api](./api/) | Exposes HTTP endpoints, checks identity and workspace access, dispatches writes and forwards reads |
+| [model-service](./model-service/) | Manages models and channel credentials and handles inference requests |
+| [memory-profile](./memory-profile/) | Handles synchronous memory reads and user profiles |
+| [memory-jobs](./memory-jobs/) | Updates search indexes, generates profile caches and runs background scans |
+| [packages](./packages/) | Shared dependencies for models, storage, error handling and task routing |
 
-**Celery Multi-Queue Async Architecture (7 worker types in docker-compose):**
+**Writes** enter through `POST /v1/memory/write`. The scheduler controls admission to the queue. API workers process messages according to the workspace storage type. For graph memory searched through Elasticsearch, `memory-jobs` processes pending storage outbox records to update the index.
 
-| Queue | Worker Type | Concurrency | Purpose |
-|-------|-------------|-------------|---------|
-| `memory_tasks` | threads | 100 | Memory read/write (asyncio-friendly) |
-| `memory_fast_tasks` | threads | 32 | High-frequency fast writes + RAG memory index writes (dedicated queue to avoid mutual blocking) |
-| `document_tasks` | prefork | 4 | Document parsing (CPU-bound) |
-| `periodic_tasks` | prefork | 2 | Scheduled tasks, reflection engine, various scanners |
-| `workflow_trigger_tasks` | prefork | 2 | Workflow scheduled triggers |
-| `subscription_state_tasks` | prefork | 4 | Subscription state transitions (Enterprise) |
-| `subscription_email_tasks` | prefork | 4 | Subscription expiry reminder emails (Enterprise) |
+**Reads** enter through `POST /v1/memory/read/sync`. The API verifies the key and forwards the request to `memory-profile`, which retrieves results using the workspace settings.
 
-Additional task queues such as `graphrag_tasks`, `reflection_tasks`, and `memory_heavy_tasks` (GraphRAG construction, second-layer reflection/deduplication, forgetting and insight generation, and other heavy-compute tasks) work together with the standalone task scheduler `celery_task_scheduler` and Celery Beat.
+The repository also includes [knowledge](./mem-knowledge/), [file](./file-service/), [application](./application-service/), [identity](./identity-service/), [gateway](./gateway-service/) and [sandbox](./sandbox-service/) services. The local example below covers text memory. Features such as file uploads require the corresponding services, addresses and credentials.
+
+### Celery Tasks
+
+| Process | Queues | Main tasks |
+|---|---|---|
+| API worker | `memory_tasks` | Regular memory reads and writes |
+| API worker | `memory_fast_tasks`, `memory_rag_tasks` | Graph Fast Write and RAG indexing |
+| API worker | `periodic_tasks`, `reflection_tasks`, `memory_heavy_tasks` | Scheduled scans, reflection, forgetting and insight generation |
+| API worker | `document_tasks`, `graphrag_tasks`, `workflow_trigger_tasks` | Document parsing, GraphRAG builds and workflow triggers |
+| Jobs worker | `memory_projection_tasks` | Storage outbox projection and cleanup |
+| Jobs worker | `memory_jobs_tasks`, `memory_sweep_tasks`, `memory_admission_tasks` | Profile caching, background scans and task admission |
+
+The API and Jobs have separate schedules. Run one Beat instance per schedule. `app.celery_task_scheduler` controls admission for API tasks. See the [API routes and schedules](./api/app/celery_app.py), [Jobs schedules](./memory-jobs/src/interfaces/tasks/schedules.py) and [shared queue definitions](./packages/task-bridge-sdk/src/task_bridge/mem_router.py).
 
 ---
 
@@ -149,7 +138,7 @@ Additional task queues such as `graphrag_tasks`, `reflection_tasks`, and `memory
 
 We evaluate MemoryBear on two widely used long-term memory benchmarks: **LongMemEval** (ICLR 2025) and **LoCoMo** (ACL 2024). Evaluation metrics include **LLM-as-a-Judge accuracy (J)** and **token-level F1 (F1)** — higher values indicate better performance.
 
-MemoryBear achieves state-of-the-art overall performance on both benchmarks, reaching **95.00%** LLM-judge accuracy on LongMemEval and **91.54%** LLM-judge accuracy with **67.49** token-F1 on LoCoMo. It demonstrates particularly strong long-term memory capabilities in single-hop retrieval, multi-hop reasoning, temporal reasoning, knowledge updates, and adversarial robustness.
+The internal version scored **95.00%** LLM-judge accuracy on LongMemEval and **91.54%** LLM-judge accuracy with **67.49** token-F1 on LoCoMo.
 
 <img width="2256" height="1500" alt="MemoryBear Long-Term Memory Benchmark Results: LoCoMo Overall Judge 91.54% and Overall F1 67.49" src="./assets/benchmark-assets/memorybear-benchmark-en.png" />
 
@@ -177,153 +166,61 @@ For LoCoMo, MemoryBear queries both speakers' memory stores, retrieves the top 5
 
 ## Quick Start
 
-### Docker Compose (Recommended)
-
-**Prerequisites**: [Docker Desktop](https://www.docker.com/products/docker-desktop/) installed.
+For local development, run the infrastructure in Docker and the Python services and frontend on the host. This example uses a fresh clone and a dedicated test database on one machine. If you already have a checkout, go to [Installation](#installation).
 
 ```bash
-# 1. Clone the repository
 git clone https://github.com/SuanmoSuanyangTechnology/MemoryBear.git
-cd MemoryBear/api
-
-# 2. Start base services (PostgreSQL / Neo4j / Redis / Elasticsearch)
-# Pull and start these images via Docker Desktop first (see Installation section 3.2)
-
-# 3. Configure environment variables
-cp env.example .env
-# Edit .env with your database connections and LLM API keys
-
-# 4. Initialize the database
-pip install uv && uv sync
-alembic upgrade head
-
-# 5. Start API + Celery Workers + Beat scheduler
-docker-compose up -d
-
-# 6. Initialize the system and get the admin account
-curl -X POST http://127.0.0.1:8002/api/setup
+cd MemoryBear
 ```
 
-> **Note**: `docker-compose.yml` includes the API service, Celery Workers, the standalone task scheduler (`celery_task_scheduler`), and the sandbox service. Base services (PostgreSQL, Neo4j, Redis, Elasticsearch) must be started separately.
->
-> **Port info**: Docker Compose defaults to port `8002`; manual startup defaults to port `8000`. The installation guide below uses manual startup (`8000`) as the example.
+1. Install Python 3.12, uv, Node.js, Docker and OpenSSL. Start PostgreSQL, Neo4j, Redis and Elasticsearch with the plugins described below.
+2. Configure the four backend directories, migrate the database and start the model service, Profile and API.
+3. Start the scheduler, workers and Beat. Initialize the administrator. Point the frontend `/api` proxy at `http://127.0.0.1:8000` before starting the web app.
+4. Configure workspace models and verify an asynchronous write followed by a read.
 
-After startup:
-- API docs: http://localhost:8002/docs
-- Frontend: http://localhost:5175 (after starting the web app)
+### Docker Compose limitations
 
-**Default admin credentials:**
-- Account: `admin@example.com`
-- Password: `admin_password`
+The current [Compose file](./api/docker-compose.yml) documents the API port mapping (`8002:8000`) and some worker settings. It cannot start a complete deployment on its own.
 
-### Manual Start
-
-> Quick commands below — see [Installation](#installation) for detailed steps.
-
-```bash
-# Backend
-cd api
-pip install uv && uv sync
-alembic upgrade head
-uv run -m app.main
-
-# Frontend (new terminal)
-cd web
-npm install && npm run dev
-```
+- `worker-workflow-trigger` depends on an undefined `redis` service. Even with external Redis running and `api/.env` in place, `(cd api && docker compose config --services)` reports `undefined service "redis"`.
+- Compose references `redbear-mem-open:latest` and `redbear_sandbox:latest` without build steps. The [API Dockerfile](./api/Dockerfile) requires additional InfiniFlow, NLTK, Tika and tiktoken assets. Its copy rules and build context also omit the local `task-bridge-sdk` dependency.
+- The file omits the separate model, Profile and Jobs services and consumers for GraphRAG, reflection and heavy tasks. Subscription workers depend on Enterprise task modules.
 
 ---
 
 ## Installation
 
-### 1. Environment Requirements
+Run the Bash commands from the repository root containing `api/`, `packages/` and `web/`. Parentheses keep directory changes local to each command.
 
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| Python | 3.12 (3.13+ not supported) | Backend runtime |
-| Node.js | 20.19+ or 22.12+ | Frontend runtime |
-| PostgreSQL | 13+ | Primary database |
-| Neo4j | 4.4+ | Knowledge graph storage |
-| Redis | 6.0+ | Cache and message queue |
-| Elasticsearch | 8.x | Hybrid search engine |
+### 1. Prerequisites
 
-### 2. Get the Project
+Use Python 3.12 (`>=3.12,<3.13`) with uv, and Node.js 20.19+ or 22.12+ with npm. Keep `packages/` in place because the services install shared dependencies by relative path.
 
 ```bash
-git clone https://github.com/SuanmoSuanyangTechnology/MemoryBear.git
+for service in api model-service memory-profile memory-jobs; do
+  (cd "$service" && uv sync) || break
+done
 ```
 
-<img src="https://github.com/SuanmoSuanyangTechnology/MemoryBear/releases/download/assets-v1.0/assets__directory-structure.svg" alt="Directory Structure" width="100%"/>
+### 2. Start infrastructure
 
-### 3. Backend API Service
-
-#### 3.1 Install Python Dependencies
+These examples bind to loopback. Use unauthenticated Redis and Elasticsearch only for isolated development. Skip containers you already run and use their connection settings. Set `PG_PASSWORD` and `GRAPH_PASSWORD` for PostgreSQL and Neo4j. The example generates random hex values to avoid special characters in connection strings. Keep this terminal open until you finish step 3.
 
 ```bash
-# Install uv package manager
-pip install uv
+PG_PASSWORD=$(openssl rand -hex 24)
+GRAPH_PASSWORD=$(openssl rand -hex 24)
 
-# Switch to the API directory
-cd api
-
-# Install dependencies
-uv sync
-
-# Activate virtual environment
-# Windows (PowerShell, inside /api)
-.venv\Scripts\Activate.ps1
-# Windows (cmd, inside /api)
-.venv\Scripts\activate.bat
-# macOS / Linux
-source .venv/bin/activate
+docker run -d --name memorybear-postgres -p 127.0.0.1:5432:5432 \
+  -e POSTGRES_DB=redbear-mem -e POSTGRES_PASSWORD="$PG_PASSWORD" postgres:16
+docker run -d --name memorybear-redis -p 127.0.0.1:6379:6379 redis:7
+docker run -d --name memorybear-neo4j \
+  -p 127.0.0.1:7474:7474 -p 127.0.0.1:7687:7687 \
+  -e NEO4J_AUTH="neo4j/$GRAPH_PASSWORD" -e NEO4J_PLUGINS='["apoc"]' neo4j:5.26
+docker run -d --name elasticsearch -p 127.0.0.1:9200:9200 \
+  -e discovery.type=single-node -e xpack.security.enabled=false elasticsearch:8.15.0
 ```
 
-#### 3.2 Install Base Services (Docker Images)
-
-Download [Docker Desktop](https://www.docker.com/products/docker-desktop/) and pull the required images.
-
-**PostgreSQL** — search → select → pull
-
-<img width="1280" height="731" alt="PostgreSQL Pull" src="https://github.com/user-attachments/assets/96272efe-50ca-4a32-9686-5f23bc3f6c93" />
-
-<img width="1280" height="731" alt="PostgreSQL Container" src="https://github.com/user-attachments/assets/074ea9da-9a3d-401b-b14b-89b81e05487e" />
-
-<img width="1280" height="731" alt="PostgreSQL Running" src="https://github.com/user-attachments/assets/a14744cd-9350-4a2f-87dd-6105b072487d" />
-
-**Neo4j** — pull the same way. When creating the container, map two required ports and set an initial password:
-- `7474`: Neo4j Browser
-- `7687`: Bolt protocol
-
-> **Important**: You must also add the environment variable `NEO4J_PLUGINS=["apoc"]` to install the APOC plugin (a hard dependency of the backend graph engine; not included in the official image by default). If configuring this via the Docker Desktop GUI is inconvenient, create the container from the command line instead:
->
-> ```bash
-> docker run -d --name memorybear-neo4j \
->   -p 7474:7474 -p 7687:7687 \
->   -e NEO4J_AUTH=neo4j/<initial password, at least 8 chars> \
->   -e NEO4J_PLUGINS='["apoc"]' \
->   neo4j:5
-> ```
-
-<img width="1280" height="731" alt="Neo4j Container" src="https://github.com/user-attachments/assets/881dca96-aec0-4d43-82d0-bb0402eadaf8" />
-
-<img width="1280" height="731" alt="Neo4j Running" src="https://github.com/user-attachments/assets/87423c90-22e8-44a9-a00a-df5d4dce4909" />
-
-**Redis** — same steps as above.
-
-**Elasticsearch**
-
-Pull the Elasticsearch 8.x image and create a container, mapping ports `9200` (HTTP API) and `9300` (cluster communication). For initial setup, disable security to simplify configuration:
-
-```bash
-docker run -d --name elasticsearch \
-  -p 9200:9200 -p 9300:9300 \
-  -e "discovery.type=single-node" \
-  -e "xpack.security.enabled=false" \
-  elasticsearch:8.15.0
-```
-
-Install the matching [IK Analysis](https://github.com/infinilabs/analysis-ik) plugin
-so Elasticsearch can run MemoryBear's full-text queries with `ik_max_word`.
+Neo4j uses vector indexes and APOC. Once Elasticsearch is reachable, install the matching [IK Analysis](https://github.com/infinilabs/analysis-ik) plugin and restart the container. Reinstall it if you recreate the container from the stock image.
 
 ```bash
 docker exec elasticsearch bin/elasticsearch-plugin install --batch \
@@ -331,181 +228,173 @@ docker exec elasticsearch bin/elasticsearch-plugin install --batch \
 docker restart elasticsearch
 ```
 
-Once Elasticsearch is back up, verify that it can analyze text with `ik_max_word`.
-The response should contain a non-empty `tokens` array.
+After the restart, verify that the response contains a nonempty `tokens` array.
 
 ```bash
-curl -fsS http://localhost:9200/_analyze \
+curl -fsS http://127.0.0.1:9200/_analyze \
   -H 'Content-Type: application/json' \
   -d '{"analyzer":"ik_max_word","text":"数据库备份"}'
 ```
 
-Use the matching plugin version when changing Elasticsearch versions. If you recreate
-the container from the stock image, reinstall the plugin before running searches.
+### 3. Configure the services
 
-#### 3.3 Configure Environment Variables
+Copy the templates only on first setup. Keep existing `.env` files. The two OpenSSL commands generate the JWT signing secret and model credential encryption key, respectively. Store them separately and keep them out of Git.
 
 ```bash
-cp env.example .env
+test -f api/.env || cp api/env.example api/.env
+for service in model-service memory-profile memory-jobs; do
+  test -f "$service/.env" || cp "$service/.env.example" "$service/.env"
+done
+openssl rand -hex 32
+openssl rand -base64 32
 ```
 
-Fill in the core configuration in `.env`:
+Update or add these entries in `api/.env`. Replace each angle-bracket placeholder with its value. Use the database passwords from the shell variables in step 2 and choose your own administrator password. Startup rejects an empty `SECRET_KEY`, a known public placeholder or a value shorter than 32 bytes. Set `SMTP_PORT` even if email is disabled. Empty integer fields such as timeouts, retry counts and ports cause configuration errors.
 
-```bash
-# Neo4j Graph Database
-NEO4J_URI=bolt://localhost:7687
-NEO4J_USERNAME=neo4j
-NEO4J_PASSWORD=your-password
-
-# PostgreSQL Database
+```dotenv
 DB_HOST=127.0.0.1
 DB_PORT=5432
 DB_USER=postgres
-DB_PASSWORD=your-password
+DB_PASSWORD=<PG_PASSWORD>
 DB_NAME=redbear-mem
-
-# Set to true on first startup to auto-migrate the database
-DB_AUTO_UPGRADE=true
-
-# Redis
+DB_AUTO_UPGRADE=false
+NEO4J_URI=bolt://127.0.0.1:7687
+NEO4J_USERNAME=neo4j
+NEO4J_PASSWORD=<GRAPH_PASSWORD>
 REDIS_HOST=127.0.0.1
 REDIS_PORT=6379
-REDIS_DB=1
 REDIS_PASSWORD=
-
-# Celery
-REDIS_DB_CELERY_BROKER=1
-REDIS_DB_CELERY_BACKEND=2
-
-# Elasticsearch
-ELASTICSEARCH_HOST=127.0.0.1
+REDIS_DB=1
+REDIS_DB_CELERY_BROKER=3
+REDIS_DB_CELERY_BACKEND=4
+ELASTICSEARCH_HOST=http://127.0.0.1
 ELASTICSEARCH_PORT=9200
-
-# JWT Secret Key (required). Generate a unique value for this deployment
-# with `openssl rand -hex 32` and paste it below. The API refuses to start
-# if it is empty, a published placeholder, or shorter than 32 bytes.
-SECRET_KEY=
+ELASTICSEARCH_REQUEST_TIMEOUT=120
+ELASTICSEARCH_MAX_RETRIES=10
+SMTP_PORT=587
+MEMORY_READ_BACKEND=ELASTIC
+MEMORY_PROFILE_BASE_URL=http://127.0.0.1:8083
+MODEL_SERVICE_BASE_URL=http://127.0.0.1:8080
+SECRET_KEY=<JWT_SECRET_HEX>
+MODEL_CREDENTIALS_KEY=<MODEL_KEY_BASE64>
+FIRST_SUPERUSER_EMAIL=admin@example.com
+FIRST_SUPERUSER_PASSWORD=<ADMIN_PASSWORD>
 ```
 
-#### 3.4 Initialize the PostgreSQL Database
+`MEMORY_PROFILE_BASE_URL` must be an HTTP(S) origin with only the scheme, host and optional port. Profile uses `8083` here to avoid a collision with the model service on `8080`. Include the HTTP scheme for this Elasticsearch setup because the API assumes HTTPS when it is missing.
 
-The database connection is read automatically from the `DB_*` environment variables in `.env` (`migrations/env.py` builds the connection string dynamically) — no need to modify `alembic.ini`.
+| Service template | Changes in the corresponding `.env` |
+|---|---|
+| [model-service](./model-service/.env.example) | Match the API’s `DB_*`, Redis settings and `MODEL_CREDENTIALS_KEY`. Set `LOAD_MODEL=true` to seed predefined models on first startup |
+| [memory-profile](./memory-profile/.env.example) | Set `PROFILE_PORT=8083` and `REDIS_URL=redis://127.0.0.1:6379/1`. Add `TASK_BRIDGE_BROKER_URL=redis://127.0.0.1:6379/3` and `TASK_BRIDGE_RESULT_BACKEND=redis://127.0.0.1:6379/4` |
+| [memory-jobs](./memory-jobs/.env.example) | Match the API’s `REDIS_*` settings and keep `JOBS_OUTBOX_PROJECTION_ENABLED=true` |
 
-Apply all migrations to create the full schema:
+Both Profile and Jobs use `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USER`, `DATABASE_PASSWORD` and `DB_NAME` in their templates. Point them at the same database as the API. Match `NEO4J_*`, `ELASTICSEARCH_*` and `MODEL_SERVICE_BASE_URL` across these services. Clear the Elasticsearch username and password in each template for the unauthenticated local example.
+
+### 4. Migrate and start HTTP services
+
+Confirm that the target is a dedicated local test database. Run the migrations in order and stop on failure. The model tables depend on the `tenants` table created by the API migrations. The two migration chains use separate version tables. This example disables automatic API migrations.
 
 ```bash
-alembic upgrade head
+(cd api && uv run --env-file .env alembic upgrade head)
+(cd model-service && uv run --env-file .env alembic upgrade head)
 ```
 
-> **Tip**: When `DB_AUTO_UPGRADE=true` is set in `.env`, the API service automatically runs `alembic upgrade head` on startup.
-> Migration scripts are located in `api/migrations/versions/` — make sure that directory contains migration files before running the command.
-
-<img width="1076" height="341" alt="Alembic Migration" src="https://github.com/user-attachments/assets/6970a8e6-712b-4f49-937a-f5870a2d1a2a" />
-
-<img width="1280" height="680" alt="Database Tables" src="https://github.com/user-attachments/assets/8bbec421-de0c-472b-a7ce-8b89cc1e2efd" />
-
-#### 3.5 Start the API Service
+Run each long-running command in a separate terminal from the repository root. Start the model service and Profile before the API.
 
 ```bash
-uv run -m app.main
+(cd model-service && uv run --env-file .env uvicorn src.main:app --host 127.0.0.1 --port 8080)
+(cd memory-profile && uv run --env-file .env uvicorn src.entry:app --host 127.0.0.1 --port 8083)
+(cd api && uv run --env-file .env uvicorn app.main:app --host 127.0.0.1 --port 8000)
 ```
 
-Access API documentation at http://localhost:8000/docs
-
-<img width="1280" height="675" alt="API Docs" src="https://github.com/user-attachments/assets/6d1c71b7-9ee8-4f80-9bed-19c410d6e85f" />
-
-#### 3.6 Start Celery Workers (Optional, for async tasks)
+Check each service separately. The API readiness probe checks PostgreSQL, Redis, Neo4j, Elasticsearch and the message broker. Step 7 checks asynchronous writes and retrieval.
 
 ```bash
-# Memory worker (thread pool, asyncio-friendly, high concurrency)
-celery -A app.celery_worker.celery_app worker -E --loglevel=info --pool=threads --concurrency=100 --queues=memory_tasks -n memory_worker@%h
-
-# Fast-write worker (thread pool, dedicated queue to avoid blocking normal writes; also consumes memory_rag_tasks)
-celery -A app.celery_worker.celery_app worker -E --loglevel=info --pool=threads --concurrency=32 --queues=memory_fast_tasks,memory_rag_tasks -n memory_fast_worker@%h
-
-# Document parsing worker (prefork, CPU-bound)
-celery -A app.celery_worker.celery_app worker -E --loglevel=info --pool=prefork --concurrency=4 --queues=document_tasks --max-tasks-per-child=100 -n document_worker@%h
-
-# Periodic tasks worker (reflection engine, various scanners)
-celery -A app.celery_worker.celery_app worker -E --loglevel=info --pool=prefork --concurrency=2 --queues=periodic_tasks --max-tasks-per-child=50 -n periodic_worker@%h
-
-# Workflow trigger worker
-celery -A app.celery_worker.celery_app worker -E --loglevel=info --pool=prefork --concurrency=2 --queues=workflow_trigger_tasks --max-tasks-per-child=50 -n workflow_trigger_worker@%h
-
-# Beat scheduler
-celery -A app.celery_worker.celery_app beat --loglevel=info
-
-# Task scheduler service (enqueue rate limiting and admission control)
-python -m app.celery_task_scheduler
+curl -fsS http://127.0.0.1:8080/internal/v1/health/ready
+curl -fsS http://127.0.0.1:8083/internal/v1/health/ready
+curl -fsS http://127.0.0.1:8000/health/ready
 ```
 
-> **Tip**: The above are the core workers. For a full deployment (including GraphRAG, subscription/notification, and other Enterprise-edition queue workers), `docker-compose up -d` is recommended.
+### 5. Start background processing
 
-### 4. Frontend Web Application
-
-#### 4.1 Install Dependencies
+Start the API scheduler and write workers. Regular writes, Fast Write and RAG indexing all require workers. Concurrency values here are examples for local development.
 
 ```bash
-cd web
-npm install
+(cd api && uv run --env-file .env python -m app.celery_task_scheduler)
+(cd api && uv run --env-file .env celery -A app.celery_worker.celery_app worker -l INFO -P threads -c 4 -Q memory_tasks -n memory@%h)
+(cd api && uv run --env-file .env celery -A app.celery_worker.celery_app worker -l INFO -P threads -c 4 -Q memory_fast_tasks,memory_rag_tasks -n fast@%h)
 ```
 
-> **Note**: In a corporate intranet, run `npm run install:private` to install the private component `@redbear/memory-brick` (use `npm run install:private:dev` in development). On the public internet, the script auto-detects the environment and skips silently, without affecting startup.
-
-#### 4.2 Update API Proxy Configuration
-
-Edit `web/vite.config.ts` and point the `/api` proxy `target` to the backend API service (the frontend dev server runs on port `5175` by default):
-
-```typescript
-proxy: {
-  '/api': {
-    target: 'http://127.0.0.1:8000',  // Backend API address — change to your actual deployment address
-    changeOrigin: true,
-  },
-}
-```
-
-#### 4.3 Start the Frontend Service
+Start the Jobs workers for projection, general tasks and scans, then start Jobs Beat. When searching graph memory through Elasticsearch, check that the projection worker consumes `memory_projection_tasks`.
 
 ```bash
-npm run dev
+(cd memory-jobs && uv run --env-file .env celery -A src.entry:celery_app worker -l INFO -P threads -c 4 -Q memory_projection_tasks -n projection@%h)
+(cd memory-jobs && uv run --env-file .env celery -A src.entry:celery_app worker -l INFO -P threads -c 4 -Q memory_jobs_tasks -n jobs@%h)
+(cd memory-jobs && uv run --env-file .env celery -A src.entry:celery_app worker -l INFO -P threads -c 4 -Q memory_sweep_tasks,memory_admission_tasks -n sweep@%h)
+(cd memory-jobs && uv run --env-file .env celery -A src.entry:celery_app beat -l INFO --schedule=/tmp/memorybear-jobs-beat)
 ```
 
-<img width="935" height="311" alt="Frontend Start" src="https://github.com/user-attachments/assets/9f339423-19e5-4ba6-bfb5-c03e0953fded" />
-
-<img width="1280" height="652" alt="Frontend UI" src="https://github.com/user-attachments/assets/542dbee3-8cd4-4b16-a8e5-36f8d6153820" />
-
-### 5. Initialize the System
+For periodic reflection, forgetting or workflow triggers, start the API workers and API Beat below. The last command handles document parsing and GraphRAG. The local example groups some queues together. Split them as needed for your workload.
 
 ```bash
-# Initialize the database and obtain the super admin account
-curl -X POST http://127.0.0.1:8000/api/setup
+(cd api && uv run --env-file .env celery -A app.celery_worker.celery_app worker -l INFO -P prefork -c 2 -Q periodic_tasks,workflow_trigger_tasks -n periodic@%h)
+(cd api && uv run --env-file .env celery -A app.celery_worker.celery_app worker -l INFO -P prefork -c 2 -Q reflection_tasks,memory_heavy_tasks -n heavy@%h)
+(cd api && uv run --env-file .env celery -A app.celery_worker.celery_app beat -l INFO --schedule=/tmp/memorybear-api-beat)
+(cd api && uv run --env-file .env celery -A app.celery_worker.celery_app worker -l INFO -P prefork -c 2 -Q document_tasks,graphrag_tasks -n document@%h)
 ```
 
-**Super admin credentials:**
-- Account: `admin@example.com`
-- Password: `admin_password`
+### 6. Initialize the administrator and start the frontend
 
-### 6. Full Startup Checklist
+Before first setup, set your own `FIRST_SUPERUSER_EMAIL` and `FIRST_SUPERUSER_PASSWORD` in `api/.env`. Restart the API after changes. The endpoint returns the creation status only and skips creation if a superuser already exists.
 
+```bash
+curl -fsS -X POST http://127.0.0.1:8000/api/setup
 ```
-Step 1  Clone the repository
-Step 2  Start base services (PostgreSQL / Neo4j / Redis / Elasticsearch)
-Step 3  Configure .env environment variables
-Step 4  Run alembic upgrade head to initialize the database
-Step 5  uv run -m app.main to start the backend API
-Step 6  npm run dev to start the frontend
-Step 7  curl -X POST http://127.0.0.1:8000/api/setup to initialize the system
-Step 8  Log in to the frontend with the admin account
+
+Edit [web/vite.config.ts](./web/vite.config.ts). In the existing `/api` proxy, change `target` from the frontend’s own `http://localhost:5175` to `http://127.0.0.1:8000`. Keep the remaining options.
+
+```bash
+(cd web && npm install && npm run dev)
 ```
+
+Sign in to the [management console](http://127.0.0.1:5175) with the configured credentials. Browse the [API documentation](http://127.0.0.1:8000/docs) for available endpoints.
+
+### 7. Verify memory writes and retrieval
+
+Use a test workspace with Neo4j storage. Configure a working model channel, LLM, embedding model and default memory configuration. Set the shell variable `API_KEY` to a workspace key with the `memory` scope. Create or retrieve a test user.
+
+```bash
+curl -fsS http://127.0.0.1:8000/v1/end_user/create \
+  -H "X-API-Key: $API_KEY" -H 'Content-Type: application/json' \
+  -d '{"other_id":"readme-demo"}'
+```
+
+Set `END_USER_ID` to the UUID in `data.id` and use it to write a user message.
+
+```bash
+curl -fsS http://127.0.0.1:8000/v1/memory/write \
+  -H "X-API-Key: $API_KEY" -H 'Content-Type: application/json' \
+  -d '{"end_user_id":"'"$END_USER_ID"'","messages":[{"role":"user","content":"My favorite tea is Longjing."}]}'
+```
+
+Check that `data.task_ids` is nonempty. Follow the worker logs until writing and index projection complete. Query the same user and check for a successful response with a memory about Longjing in `data.intermediate_outputs`. If the first read misses, check the asynchronous tasks in the FAQ before retrying the read.
+
+```bash
+curl -fsS http://127.0.0.1:8000/v1/memory/read/sync \
+  -H "X-API-Key: $API_KEY" -H 'Content-Type: application/json' \
+  -d '{"end_user_id":"'"$END_USER_ID"'","message":"Longjing","search_switch":"5"}'
+```
+
+This request uses full-text search only. Set `search_switch` to `"2"` to check hybrid retrieval and inspect the embedding logs to confirm that the vector search succeeded.
 
 ---
 
 ## FAQ
 
-### How do the open-source and Enterprise editions differ?
+### How do the Community and Enterprise editions differ?
 
-The open-source edition of MemoryBear provides core memory management, knowledge extraction, and memory retrieval for developers and the open-source community, with support for self-hosting and customization. The Enterprise edition offers a broader set of algorithms and product features, with optimizations for enterprise use cases. Feature availability and implementation vary by edition and release; see the corresponding release notes and product documentation.
+The Community Edition is open source, supports self-hosting and customization, and includes the five memory engines described in [Core Features](#core-features). The Enterprise Edition adds features for enterprise deployments. See the release notes for the specific version you use.
 
 ### Which version produced the published benchmark results?
 
@@ -518,9 +407,9 @@ In workspaces using Neo4j graph storage, eligible user messages are dispatched t
 If a newly written memory is temporarily unavailable in search, check the following:
 
 1. Make sure the message role is `user`, writing and retrieval use the same `end_user_id`, and any applicable memory settings are enabled. RAG storage does not use this Fast Write workflow.
-2. Check the containers and queue. Run `docker compose ps worker-memory-fast celery-task-scheduler` in the `api/` directory to verify that the Fast Write worker and scheduler are running. Use `docker compose logs --tail=100 worker-memory-fast` to check the worker's broker connection, subscription to the `memory_fast_tasks` queue, and Fast Write task execution.
+2. Check API scheduler and worker logs. Confirm that `app.celery_task_scheduler` is running, the regular and Fast Write workers consume `memory_tasks` and `memory_fast_tasks` respectively, and the tasks for this message completed.
 3. Check Redis health and connectivity from the API, scheduler, and Fast Write worker. A `PING` using the deployment connection settings should return `PONG`. Verify the services' Redis host, port, authentication, and corresponding `REDIS_DB`, `REDIS_DB_CELERY_BROKER`, and `REDIS_DB_CELERY_BACKEND` settings. If `CELERY_BROKER_URL` is set, ensure the task producer and consumer use the same broker.
-4. Check the embedding model configuration, confirm the `Dialogue` node was stored in Neo4j, and check its `write_mode`. If retrieval uses Elasticsearch, also check the storage outbox index projection tasks (the `memory_projection_tasks` queue in releases where `memory-jobs` handles projection).
+4. Check the embedding model and the Neo4j `Dialogue` node, including its `write_mode`. For Elasticsearch, check Jobs Beat, the `memory_projection_tasks` worker and the storage outbox for pending or failed records.
 5. Call `POST /v1/memory/read/sync` with `search_switch="5"` (Express keyword search) to check keywords from the original text, or `search_switch="2"` (Quick hybrid search), and inspect the returned `intermediate_outputs`. Once the regular write pipeline takes over, the `Dialogue` has `write_mode="normal"`. At that point, assess the retrieved structured memories as well.
 
 ### Why can historical memories remain after a knowledge update?
@@ -542,11 +431,11 @@ Response time depends on the version, hardware, dataset size, retrieval mode, co
 | Layer | Technology |
 |-------|------------|
 | Backend Framework | FastAPI + Uvicorn |
-| Async Tasks | Celery (multi-queue: memory / document / periodic / graphrag, etc.) |
-| Primary Database | PostgreSQL 13+ |
-| Graph Database | Neo4j 5.13+ (5.26 LTS recommended, APOC plugin required) |
+| Async Tasks | Celery (multi-queue: memory_tasks / memory_projection_tasks / memory_jobs_tasks, etc.) |
+| Primary Database | PostgreSQL (example uses 16) |
+| Graph Database | Neo4j (local example uses 5.26 with APOC) |
 | Search Engine | Elasticsearch 8.x (keyword + semantic vector hybrid) |
-| Cache / Queue | Redis 6.0+ |
+| Cache / Queue | Redis (example uses 7) |
 | ORM | SQLAlchemy 2.0 + Alembic |
 | LLM Integration | LangChain / OpenAI / DashScope / AWS Bedrock |
 | MCP Integration | fastmcp + langchain-mcp-adapters |
