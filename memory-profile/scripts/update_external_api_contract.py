@@ -16,6 +16,7 @@ SERVICE_ROOT = Path(__file__).resolve().parents[1]
 
 def main() -> int:
     sys.path.insert(0, str(SERVICE_ROOT))
+    sys.path.insert(1, str(SERVICE_ROOT.parent / "packages" / "permission-core" / "src"))
 
     from src.common.external_api import (  # noqa: E402
         SNAPSHOT_PATH,
