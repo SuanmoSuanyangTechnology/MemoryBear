@@ -6,12 +6,37 @@ import logging
 
 from sqlalchemy import select
 
-from src.storage.outbox.exceptions import OutboxEnqueueError
-from src.storage.enums import MemoryNodeType
-from src.storage.outbox.types import OutboxEventInput, OutboxOperation
-from src.storage.outbox.producer import enqueue_events
-from src.storage.custom.end_user_delete import delete_end_user_memory_nodes
+from src.infrastructure.cypher.entity import (
+    ASSISTANT_ENTITY_ALIASES_QUERY,
+    ENTITY_EMOTIONS_QUERY,
+    ENTITY_TIMELINE_EVENTS_QUERY,
+    ENTITY_TIMELINE_QUERY,
+    INTERACTION_ENTITY_QUERY,
+    MEMORY_USER_ENTITIES_QUERY,
+)
+from src.infrastructure.cypher.graph import (
+    FORGET_COUNT_ACTIVE_NODES,
+    INTERACTION_ASSOCIATIVE_QUERY,
+    INTERACTION_USER_QUERY,
+    MANUAL_DELETE_TARGET_QUERY,
+    MEMORY_NODE_OWNER_QUERY,
+    SEARCH_FOR_ALL_BATCH,
+    build_manual_delete_query,
+)
+from src.infrastructure.cypher.memory_summary import (
+    SUMMARY_EMOTIONS_QUERY,
+    SUMMARY_TIMELINE_QUERY,
+)
+from src.infrastructure.cypher.statement import (
+    STATEMENT_EMOTIONS_QUERY,
+    STATEMENT_TIMELINE_QUERY,
+)
 from src.infrastructure.neo4j import Neo4jManager
+from src.storage.custom.end_user_delete import delete_end_user_memory_nodes
+from src.storage.enums import MemoryNodeType
+from src.storage.outbox.exceptions import OutboxEnqueueError
+from src.storage.outbox.producer import enqueue_events
+from src.storage.outbox.types import OutboxEventInput, OutboxOperation
 
 logger = logging.getLogger(__name__)
 
@@ -30,20 +55,16 @@ class MemoryStorageRepository:
         return rows[0]["end_user_id"] if rows else None
 
     async def events(self, element_id):
-        return await self.neo4j.read_query(Memory_Timeline_Entity_Events, id=element_id)
+        return await self.neo4j.read_query(ENTITY_TIMELINE_EVENTS_QUERY, id=element_id)
 
     async def timeline(self, element_id, label):
-        # 根据表类型选择查询
-        if   label == 'Statement':
-            # Statement只需要输入ID，使用简化查询
-            results = await self.neo4j.read_query(Memory_Timeline_Statement, id=element_id)
-        elif  label == 'ExtractedEntity':
-            # ExtractedEntity类型查询
-            results = await self.neo4j.read_query(Memory_Timeline_ExtractedEntity, id=element_id)
+        if label == "Statement":
+            query = STATEMENT_TIMELINE_QUERY
+        elif label == "ExtractedEntity":
+            query = ENTITY_TIMELINE_QUERY
         else:
-            # MemorySummary类型查询
-            results = await self.neo4j.read_query(Memory_Timeline_MemorySummary, id=element_id)
-        return results
+            query = SUMMARY_TIMELINE_QUERY
+        return await self.neo4j.read_query(query, id=element_id)
 
     async def user_entities(self, end_user_id):
         return await self.neo4j.read_query(
@@ -53,19 +74,19 @@ class MemoryStorageRepository:
 
     async def emotions(self, element_id, label):
         query = {
-            "Statement": Memory_Space_Emotion_Statement,
-            "ExtractedEntity": Memory_Space_Emotion_ExtractedEntity,
-        }.get(label, Memory_Space_Emotion_MemorySummary)
+            "Statement": STATEMENT_EMOTIONS_QUERY,
+            "ExtractedEntity": ENTITY_EMOTIONS_QUERY,
+        }.get(label, SUMMARY_EMOTIONS_QUERY)
         return await self.neo4j.read_query(query, id=element_id)
 
     async def interaction_entity(self, element_id):
-        return await self.neo4j.read_query(Memory_Space_Entity, id=element_id)
+        return await self.neo4j.read_query(INTERACTION_ENTITY_QUERY, id=element_id)
 
     async def interaction_user(self, end_user_id):
-        return await self.neo4j.read_query(Memory_Space_User, end_user_id=end_user_id)
+        return await self.neo4j.read_query(INTERACTION_USER_QUERY, end_user_id=end_user_id)
 
     async def interaction_associative(self, element_id, user_id):
-        return await self.neo4j.read_query(Memory_Space_Associative, id=element_id, user_id=user_id)
+        return await self.neo4j.read_query(INTERACTION_ASSOCIATIVE_QUERY, id=element_id, user_id=user_id)
 
     async def execute_query(self, query, **params):
         driver = await self.neo4j.driver()
@@ -224,8 +245,7 @@ class MemoryStorageRepository:
             return rows
 
         deleted = await self.execute_validated_write_query(
-            f"MATCH (n:`{label.value}`) WHERE n.id = $node_id AND n.end_user_id = $owner "
-            "WITH n, n.id AS node_id DETACH DELETE n RETURN node_id",
+            build_manual_delete_query(label.value),
             validate,
             node_id=node_id,
             owner=end_user_id,

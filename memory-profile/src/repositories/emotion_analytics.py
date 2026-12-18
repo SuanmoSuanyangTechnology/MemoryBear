@@ -10,6 +10,13 @@ from zoneinfo import ZoneInfo
 from redbear_model.emotion.contracts import emotion_filter_values, normalize_emotion_leaf
 from sqlalchemy import Date, cast, func, select
 
+from src.common.vocabulary import normalize_emotion_type_or_raw
+from src.emotion.emotion_buckets import emotion_storage_aliases, normalize_emotion_type
+from src.infrastructure.cypher.statement import (
+    EMOTION_WORDCLOUD_QUERY,
+    EMOTIONS_IN_RANGE_QUERY,
+    build_emotion_tags_query,
+)
 from src.infrastructure.neo4j import Neo4jManager
 from src.infrastructure.postgres import PostgresManager
 from src.models.references import DialogueEmotionRaw, ImplicitEmotionsStorage
@@ -27,31 +34,25 @@ class EmotionRepository:
         start_date: str | None = None,
         end_date: str | None = None,
     ) -> list[dict[str, Any]]:
-        clauses = [
-            "s.end_user_id = $end_user_id",
-            "s.delete_at IS NULL",
-            "s.emotion_type IS NOT NULL",
-        ]
         params: dict[str, Any] = {"end_user_id": end_user_id}
         if emotion_type:
-            clauses.append("s.emotion_type IN $emotion_types")
-            params["emotion_types"] = list(emotion_filter_values(emotion_type))
+            params["emotion_types"] = self._aliases(emotion_type)
         if start_date:
-            clauses.append(
-                "s.created_at IS NOT NULL AND datetime(s.created_at) >= datetime($start)"
-            )
             params["start"] = start_date
         if end_date:
-            clauses.append("s.created_at IS NOT NULL AND datetime(s.created_at) <= datetime($end)")
             params["end"] = end_date
-        query = f"""
-        MATCH (s:Statement)
-        WHERE {" AND ".join(clauses)}
-        RETURN s.emotion_type AS emotion_type, count(*) AS count,
-               sum(s.emotion_intensity) AS intensity_sum,
-               count(s.emotion_intensity) AS intensity_count
-        """
+        query = build_emotion_tags_query(
+            filter_emotion="emotion_types" in params,
+            filter_start="start" in params,
+            filter_end="end" in params,
+        )
         return await self.neo4j.read_query(query, **params)
+
+    @staticmethod
+    def _aliases(value: str) -> list[str]:
+        # 先归一化为 10 类 code（旧值按统一映射转换，无法识别返回 None）；归一化失败则回退原值保持兜底行为；
+        # 再取该 code 及其对应的旧存储别名元组并转回 list，供 Cypher 的 IN 过滤复用（如 anxiety → ["anxiety", "fear"]）。
+        return list(emotion_storage_aliases(normalize_emotion_type(value) or value))
 
     async def get_emotion_wordcloud(
         self, end_user_id: str, emotion_type: str | None = None

@@ -14,7 +14,9 @@ from src.services.metadata_merge import (
     normalize_legacy_metadata_values,
 )
 
-
+# 说明：旧 API 的 LEGACY_METADATA_MERGE_CLAUSES 仅用于在 Cypher 里合并 keeper/loser 实体时同步旧画像字段；
+# 迁移到 memory-profile 后，实体去重合并在提取链路内存中完成（见 deduped_and_disamb.accurate_match），
+# 用户归并的旧字段合并则在此用 Python 算好后经 SET n += $merged_properties 整批写回，故不再需要该 Cypher 片段。
 def merge_legacy_user_properties(
     target: dict[str, Any], source: dict[str, Any]
 ) -> dict[str, list[str]]:
@@ -36,26 +38,4 @@ def merge_legacy_user_properties(
     return merged
 
 
-#: Cypher fragment that folds one entity's legacy fields into its keeper.
-LEGACY_METADATA_MERGE_CLAUSES = "\n".join(
-    f"""
-WITH keeper, loser,
-     CASE WHEN keeper.{field} IS NULL THEN []
-          WHEN keeper.{field} IS :: LIST<ANY> THEN keeper.{field}
-          ELSE [keeper.{field}] END
-     + CASE WHEN loser.{field} IS NULL THEN []
-            WHEN loser.{field} IS :: LIST<ANY> THEN loser.{field}
-            ELSE [loser.{field}] END AS legacy_items
-WITH keeper, loser,
-     [value IN legacy_items
-      WHERE value IS NOT NULL AND toString(value) <> '' | toString(value)] AS legacy_values
-FOREACH (_ IN CASE WHEN size(legacy_values) > 0 THEN [1] ELSE [] END |
-  SET keeper.{field} = reduce(values = [], value IN legacy_values |
-      CASE WHEN value IN values THEN values ELSE values + value END)
-)
-"""
-    for field in LEGACY_METADATA_FIELDS
-)
-
-
-__all__ = ["LEGACY_METADATA_MERGE_CLAUSES", "merge_legacy_user_properties"]
+__all__ = ["merge_legacy_user_properties"]

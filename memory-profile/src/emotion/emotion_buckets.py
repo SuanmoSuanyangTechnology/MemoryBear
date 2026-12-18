@@ -8,7 +8,6 @@
 - 效价分区：``POSITIVE_EMOTIONS`` / ``NEGATIVE_EMOTIONS`` / ``NEUTRAL_EMOTIONS``
 - 旧 6 类中不在 10 类内的值：``LEGACY_EMOTION_MAP``（fear→anxiety、surprise→neutral，仅读取时映射）
 - 关键词词典与匹配：``EMOTION_LEXICON`` / ``match_emotion_keywords``
-- Cypher 读取归一化片段：``legacy_case_cypher``
 
 所有容器均不可变（tuple / frozenset / MappingProxyType），可在线程池中安全共享。
 """
@@ -233,27 +232,6 @@ def match_emotion_keywords(text: Optional[str], emotion_type: Optional[str], lim
         if len(result) >= limit:
             break
     return result
-
-
-_CYPHER_EXPR_RE = re.compile(r"^[a-z_]+\.[a-z_]+$")
-
-
-def legacy_case_cypher(expr: str) -> str:
-    """生成把旧值归一化为 10 类的 Cypher CASE 表达式。
-
-    Args:
-        expr: 属性表达式，必须形如 ``s.emotion_type``（只允许小写字母和下划线）。
-
-    Returns:
-        ``CASE expr WHEN 'fear' THEN 'anxiety' WHEN 'surprise' THEN 'neutral' ELSE expr END``
-
-    Raises:
-        ValueError: ``expr`` 不是合法的属性表达式（防止拼接注入，调用参数应全为代码常量）。
-    """
-    if not isinstance(expr, str) or not _CYPHER_EXPR_RE.match(expr):
-        raise ValueError(f"invalid cypher property expression: {expr!r}")
-    whens = " ".join(f"WHEN '{old}' THEN '{new}'" for old, new in LEGACY_EMOTION_MAP.items())
-    return f"CASE {expr} {whens} ELSE {expr} END"
 
 
 def _check_consistency() -> None:

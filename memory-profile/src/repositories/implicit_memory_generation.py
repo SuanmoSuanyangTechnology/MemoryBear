@@ -3,6 +3,10 @@
 from datetime import datetime
 from typing import Any
 
+from src.infrastructure.cypher.memory_summary import (
+    IMPLICIT_SUMMARY_COUNT_QUERY,
+    build_implicit_summary_list_query,
+)
 from src.infrastructure.neo4j import Neo4jManager
 
 
@@ -28,35 +32,18 @@ class ImplicitMemorySummaryRepository:
         end_date: datetime | None = None,
     ) -> list[dict[str, Any]]:
         """Return both non-empty summary types in a single limited result set."""
-        query = """
-        CALL {
-            MATCH (scene:SceneSummary {end_user_id: $end_user_id})
-            RETURN scene
-            UNION ALL
-            MATCH (scene:MemorySummary {end_user_id: $end_user_id})
-            WHERE scene.delete_at IS NULL
-            RETURN scene
-        }
-        WITH scene
-        WHERE trim(coalesce(scene.content, '')) <> ''
-        """
         params: dict[str, Any] = {"end_user_id": end_user_id, "limit": limit}
 
         if start_date:
-            query += " AND coalesce(scene.ended_at, scene.created_at) >= $start_date"
             params["start_date"] = start_date
 
         if end_date:
-            query += " AND coalesce(scene.ended_at, scene.created_at) <= $end_date"
             params["end_date"] = end_date
 
-        query += """
-        RETURN properties(scene) AS scene,
-               CASE WHEN scene:SceneSummary THEN 'scene_summary'
-                    ELSE 'memory_summary' END AS summary_type
-        ORDER BY coalesce(scene.ended_at, scene.created_at) DESC, scene.id ASC
-        LIMIT $limit
-        """
+        query = build_implicit_summary_list_query(
+            filter_start="start_date" in params,
+            filter_end="end_date" in params,
+        )
         results = await self.connector.read_query(query, **params)
         return [
             {**dict(result["scene"]), "summary_type": result["summary_type"]} for result in results
