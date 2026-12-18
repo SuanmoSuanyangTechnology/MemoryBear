@@ -1,5 +1,11 @@
-"""Read-only queries matching the automatic forgetting candidate policy."""
+"""Queries used by memory forgetting and recovery."""
 
+ISO_DATETIME_PATTERN = (
+    r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$"
+)
+
+# 统计指定用户未删除节点按类型（Statement/Chunk/ExtractedEntity/MemorySummary/Dialogue）的数量分布，
+# 用于遗忘配额分解。
 FORGET_QUOTA_BREAKDOWN = """
     MATCH (n {end_user_id: $end_user_id})
     WHERE n.delete_at IS NULL
@@ -11,6 +17,14 @@ FORGET_QUOTA_BREAKDOWN = """
       sum(CASE WHEN n:Dialogue THEN 1 ELSE 0 END) AS dialogue
 """
 
+
+# 查询可遗忘的核心记忆候选：分别从 Chunk、Statement、ExtractedEntity 中筛选未删除且 topology_score
+# 非空的节点；
+# $isolated_only 为 true 时仅保留无有效邻居的孤立节点；排除永久 Statement、
+# ExtractedEntity 中 name='用户' 及
+# extraction_count 达到 $protection_threshold 的受保护实体；topology_score 截断到 [0,1] 且只取 g<1，
+# created_at 按 30 天半衰期计算衰减系数 t，forgetting_activation 取 t（g 权重为 0）；
+# 三类结果 UNION ALL 后按遗忘激活值、创建时间、elementId 升序取前 $batch_size 条。
 FORGET_CORE_CANDIDATES = """
 CALL () {
     MATCH (c:Chunk {end_user_id: $end_user_id})
@@ -138,6 +152,13 @@ RETURN *
 ORDER BY forgetting_activation ASC, created_epoch ASC, element_id ASC
 LIMIT $batch_size
 """
+
+
+# 查询可遗忘的辅助记忆候选：筛选指定用户未删除、created_at 为合法 ISO 时间字符串的 MemorySummary / D
+# ialogue，
+# 按创建时间升序（越旧越靠前）返回节点类型、elementId、内容（Dialogue 内容按 $content_max_len 截断）
+# 与创建时间戳，
+# 取前 $batch_size 条。
 FORGET_AUXILIARY_CANDIDATES = """
     MATCH (n {end_user_id: $end_user_id})
     WHERE n.delete_at IS NULL
@@ -153,6 +174,3 @@ FORGET_AUXILIARY_CANDIDATES = """
     ORDER BY created_epoch ASC, element_id ASC
     LIMIT $batch_size
 """
-ISO_DATETIME_PATTERN = (
-    "^\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})?$"
-)

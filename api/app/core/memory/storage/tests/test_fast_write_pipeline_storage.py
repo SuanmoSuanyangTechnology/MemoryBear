@@ -389,3 +389,28 @@ async def test_fast_write_cleanup_clears_service_when_close_fails() -> None:
 
     service.close.assert_awaited_once_with()
     assert pipeline._storage_service is None
+
+
+async def test_late_fast_retry_respects_the_committed_emotion(monkeypatch):
+    from app.core.memory.emotion import emotion_inheritance
+    from app.core.memory.storage.models import DialogueWriteState
+
+    config = Mock(emotion_enabled=True)
+    pipeline = FastWritePipeline(config, "user-1")
+    pipeline._neo4j_connector = Mock()
+    publish = AsyncMock(return_value=1)
+    monkeypatch.setattr(emotion_inheritance, "backfill_statement_emotions", publish)
+
+    pipeline._last_dialogue_write_state = DialogueWriteState(
+        prev_write_mode="normal", prev_emotion="frustration", prev_emotion_score=0.7,
+    )
+    assert await pipeline._backfill_statement_emotions_if_superseded(_dialogue_node()) == 0
+    publish.assert_not_awaited()
+
+    pipeline._last_dialogue_write_state = DialogueWriteState(
+        prev_write_mode="normal", prev_emotion="frustration", prev_emotion_score=None,
+    )
+    assert await pipeline._backfill_statement_emotions_if_superseded(_dialogue_node()) == 1
+    assert publish.await_args.kwargs["emotion"] == "joy"
+    assert publish.await_args.kwargs["emotion_score"] == 0.8
+    assert "project_only" not in publish.await_args.kwargs

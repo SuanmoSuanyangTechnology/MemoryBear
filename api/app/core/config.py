@@ -401,7 +401,8 @@ class Settings:
         0.1, float(os.getenv("EXTRACT_PRUNING_REQUEST_TIMEOUT_SECONDS", "60"))
     )
 
-    # Fast Write emotion BERT
+    # Dedicated GPUStack emotion prediction URL.
+    FAST_WRITE_EMOTION_URL: str = os.getenv("FAST_WRITE_EMOTION_URL", "")
     FAST_WRITE_EMOTION_MODEL: str = os.getenv("FAST_WRITE_EMOTION_MODEL", "")
     FAST_WRITE_EMOTION_API_KEY: str = os.getenv("FAST_WRITE_EMOTION_API_KEY", "")
     # HTTPX 网络阶段超时；业务总耗时由调用方单独限制。
@@ -697,9 +698,6 @@ class Settings:
     WORKSPACE_STATISTICS_SCAN_MINUTE: int = TypeAdapter(
         Annotated[int, Field(ge=0, le=59, description="workspace statistics scan cron minute [0, 59]")]
     ).validate_python(int(os.getenv("WORKSPACE_STATISTICS_SCAN_MINUTE", "0")))
-    JOBS_USER_TAG_SCAN_ENABLED: bool = TypeAdapter(bool).validate_python(
-        os.getenv("JOBS_USER_TAG_SCAN_ENABLED", "true")
-    )
     # 用户名片 Tag 定时刷新时间（UTC，默认 18:30，北京时间次日 02:30）
     USER_TAG_REFRESH_HOUR: int = TypeAdapter(
         Annotated[int, Field(ge=0, le=23, description="user tag refresh cron hour [0, 23]")]
@@ -727,9 +725,6 @@ class Settings:
         Annotated[int, Field(ge=0, le=59, description="forgetting cycle cron minute [0, 59]")]
     ).validate_python(int(os.getenv("FORGETTING_CYCLE_MINUTE", "0")))
 
-    JOBS_FORGET_SCAN_ENABLED: bool = TypeAdapter(bool).validate_python(
-        os.getenv("JOBS_FORGET_SCAN_ENABLED", "true")
-    )
     # scan-forget-candidates 定时任务扫描间隔（分钟）
     FORGET_SCAN_INTERVAL_MINUTES: int = TypeAdapter(
         Annotated[int, Field(ge=1, description="forget candidates scan interval in minutes, must be >= 1")]
@@ -743,9 +738,6 @@ class Settings:
         Annotated[int, Field(ge=0, le=59, description="expired end user scan cron minute [0, 59]")]
     ).validate_python(int(os.getenv("EXPIRED_END_USER_SCAN_MINUTE", "0")))
 
-    JOBS_IMPLICIT_EMOTIONS_SCAN_ENABLED: bool = TypeAdapter(bool).validate_python(
-        os.getenv("JOBS_IMPLICIT_EMOTIONS_SCAN_ENABLED", "true")
-    )
     DASHBOARD_IMPLICIT_EMOTIONS_TARGET: Literal["api", "paused", "jobs"] = TypeAdapter(
         Literal["api", "paused", "jobs"]
     ).validate_python(os.getenv("DASHBOARD_IMPLICIT_EMOTIONS_TARGET", "jobs"))

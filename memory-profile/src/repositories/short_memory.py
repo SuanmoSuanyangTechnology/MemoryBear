@@ -10,10 +10,11 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select
 
+from src.infrastructure.cypher.entity import SHORT_MEMORY_ENTITY_COUNT_QUERY
+from src.infrastructure.cypher.statement import SHORT_TERM_MEMOS_QUERY
 from src.models.references.end_user_model import EndUser
 from src.models.references.conversation_model import Conversation
 from src.models.references.memory_statistics_model import MemoryMessage, ShortTermMemory
-from src.repositories.graph import _ELIGIBLE_STATEMENTS
 from src.repositories.search import _INDEX_STATEMENT, _short_term_body, _validate_response
 
 if TYPE_CHECKING:
@@ -22,13 +23,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _SHORT_TERM_MEMO_BATCH_SIZE = 500
-_SHORT_TERM_MEMOS_QUERY = (
-    _ELIGIBLE_STATEMENTS
-    + """
-RETURN s.id AS id, s.statement AS statement,
-       start_at, end_at, mentioned_at, is_time_unspecified
-"""
-)
 
 
 def _elasticsearch_memo_projection(hit: Mapping[str, Any]) -> dict[str, Any]:
@@ -110,8 +104,7 @@ class ShortRepository:
 
     async def entity_count(self, end_user_id: str) -> int:
         rows = await self.runtime.neo4j.read_query(
-            "MATCH (n:ExtractedEntity) WHERE n.end_user_id = $end_user_id "
-            "AND n.delete_at is NULL RETURN COUNT(n) AS num",
+            SHORT_MEMORY_ENTITY_COUNT_QUERY,
             end_user_id=end_user_id,
         )
         return rows[0]["num"]
@@ -135,7 +128,7 @@ class ShortTermMemoRepository:
 
     async def neo4j_memos(self, end_user_id: str, now: datetime) -> list[dict[str, Any]]:
         return await self.runtime.neo4j.read_query(
-            _SHORT_TERM_MEMOS_QUERY,
+            SHORT_TERM_MEMOS_QUERY,
             end_user_ids=[end_user_id],
             now=now,
             window_start=now - timedelta(hours=72),

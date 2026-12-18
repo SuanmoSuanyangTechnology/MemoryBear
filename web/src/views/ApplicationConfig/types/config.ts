@@ -171,6 +171,7 @@ export interface SubAgentConfigResponse extends SubAgentConfigInputBase {
  * Multi-agent configuration returned by the API
  */
 export interface MultiAgentConfig {
+  config_version?: number;
   /** Configuration ID; absent when the API returns the default template */
   id?: string;
   /** Application ID */

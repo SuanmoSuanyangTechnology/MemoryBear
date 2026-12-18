@@ -63,8 +63,10 @@ class ProfileRuntime:
         self.quota = QuotaEntitlements(settings, self.memory_enterprise)
         self.emotion_classifier = EmotionClassifier(settings)
         self.emotion_reply = EmotionReplyService(
-            self.emotion_classifier.predict,
+            self.emotion_classifier,
             self.memory_enterprise.emotion_policy,
+            postgres=self.postgres,
+            model_service=self.model_service,
             policy_enabled=self.memory_enterprise.enabled,
         )
         self.http_metrics = HttpMetrics()

@@ -129,6 +129,26 @@ class MemoryConfigRow(ReadOnlyBase):
     personality_anchor_sync_cycle = Column(String(16), nullable=False, default="daily")
     personality_anchor_base_principles = Column(Text, nullable=False, default="")
 
+    # Confidence calibration engine
+    confidence_calibration_enabled = Column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    confidence_auto_adjust_by_usage = Column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    confidence_suspicious_threshold = Column(
+        Integer, nullable=False, default=30, server_default=text("30")
+    )
+    confidence_decay_half_life_days = Column(
+        Integer, nullable=False, default=30, server_default=text("30")
+    )
+    confidence_max_pending = Column(
+        Integer, nullable=False, default=500, server_default=text("500")
+    )
+    confidence_pending_in_retrieval = Column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+
     # Spatiotemporal anchor engine
     spatiotemporal_enabled = Column(Boolean, nullable=False, default=True)
     spatiotemporal_auto_extract = Column(Boolean, nullable=False, default=True)

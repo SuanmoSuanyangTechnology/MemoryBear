@@ -25,6 +25,7 @@ from memory_contracts.preferences import (
 
 from src.infrastructure.postgres import PostgresManager
 from src.repositories.memory_config import (
+    CONFIDENCE_CALIBRATION_COLUMNS,
     EMOTION_COLUMNS,
     EXTRACTED_COLUMNS,
     FORGETTING_COLUMNS,
@@ -43,6 +44,7 @@ from src.repositories.memory_config import (
 from src.repositories.scene import SceneRepository
 from src.repositories.workspace import WorkspaceRepository
 from src.schemas.memory_config import (
+    ConfidenceCalibrationData,
     EmotionConfigData,
     ExtractedConfigData,
     ForgettingConfigData,
@@ -102,6 +104,16 @@ class MemoryConfigQueryService:
             SimpleSceneData(scene_id=row["scene_id"], scene_name=row["scene_name"])
             for row in rows
         ]
+
+    async def confidence_calibration(
+        self, config_id: UUID, workspace_id: UUID
+    ) -> ConfidenceCalibrationData:
+        row = await self.repository.get_owned(
+            config_id, workspace_id, columns=CONFIDENCE_CALIBRATION_COLUMNS
+        )
+        if row is None:
+            raise ConfigNotFoundError(str(config_id))
+        return ConfidenceCalibrationData.model_validate(row)
 
     async def spatiotemporal_anchor(
         self, config_id: UUID, workspace_id: UUID

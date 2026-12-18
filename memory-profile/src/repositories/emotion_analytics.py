@@ -7,9 +7,15 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from redbear_model.emotion.contracts import emotion_filter_values, normalize_emotion_leaf
 from sqlalchemy import Date, cast, func, select
 
-from src.common.vocabulary import normalize_emotion_type_or_raw
+from src.emotion.emotion_buckets import emotion_storage_aliases, normalize_emotion_type
+from src.infrastructure.cypher.statement import (
+    EMOTION_WORDCLOUD_QUERY,
+    EMOTIONS_IN_RANGE_QUERY,
+    build_emotion_tags_query,
+)
 from src.infrastructure.neo4j import Neo4jManager
 from src.infrastructure.postgres import PostgresManager
 from src.models.references import DialogueEmotionRaw, ImplicitEmotionsStorage
@@ -27,66 +33,38 @@ class EmotionRepository:
         start_date: str | None = None,
         end_date: str | None = None,
     ) -> list[dict[str, Any]]:
-        clauses = [
-            "s.end_user_id = $end_user_id",
-            "s.delete_at IS NULL",
-            "s.emotion_type IS NOT NULL",
-        ]
         params: dict[str, Any] = {"end_user_id": end_user_id}
         if emotion_type:
-            clauses.append("s.emotion_type IN $emotion_types")
             params["emotion_types"] = self._aliases(emotion_type)
         if start_date:
-            clauses.append(
-                "s.created_at IS NOT NULL AND datetime(s.created_at) >= datetime($start)"
-            )
             params["start"] = start_date
         if end_date:
-            clauses.append("s.created_at IS NOT NULL AND datetime(s.created_at) <= datetime($end)")
             params["end"] = end_date
-        query = f"""
-        MATCH (s:Statement)
-        WHERE {" AND ".join(clauses)}
-        RETURN s.emotion_type AS emotion_type, count(*) AS count,
-               sum(s.emotion_intensity) AS intensity_sum,
-               count(s.emotion_intensity) AS intensity_count
-        """
+        query = build_emotion_tags_query(
+            filter_emotion="emotion_types" in params,
+            filter_start="start" in params,
+            filter_end="end" in params,
+        )
         return await self.neo4j.read_query(query, **params)
 
     @staticmethod
     def _aliases(value: str) -> list[str]:
-        code = normalize_emotion_type_or_raw(value)
-        return [code] + [
-            old for old, new in {"fear": "anxiety", "surprise": "neutral"}.items() if new == code
-        ]
+        # 先归一化为 10 类 code（旧值按统一映射转换，无法识别返回 None）；
+        # 归一化失败则回退原值保持兜底行为；
+        # 再取该 code 及其对应的旧存储别名元组并转回 list，供 Cypher 的 IN 过滤复用（如 anxiety → ["
+        # anxiety", "fear"]）。
+        return list(emotion_storage_aliases(normalize_emotion_type(value) or value))
 
     async def get_emotion_wordcloud(
-        self, end_user_id: str, emotion_type: str | None = None, limit: int = 50
+        self, end_user_id: str, emotion_type: str | None = None
     ) -> list[dict[str, Any]]:
         # Keep grouping by keyword AND normalized emotion, as in the legacy API.
-        query = """
-        MATCH (s:Statement)
-        WHERE s.end_user_id = $end_user_id
-          AND s.emotion_keywords IS NOT NULL AND s.emotion_type IS NOT NULL
-          AND ($emotion_types IS NULL OR s.emotion_type IN $emotion_types)
-        WITH s, CASE s.emotion_type WHEN 'fear' THEN 'anxiety'
-                 WHEN 'surprise' THEN 'neutral' ELSE s.emotion_type END AS emotion_type
-        UNWIND s.emotion_keywords AS keyword
-        WITH keyword, emotion_type, count(*) AS frequency,
-             avg(s.emotion_intensity) AS avg_intensity
-        WHERE keyword IS NOT NULL AND keyword <> ''
-        RETURN keyword, frequency, emotion_type, avg_intensity
-        ORDER BY frequency DESC LIMIT $limit
-        """
         rows = await self.neo4j.read_query(
-            query,
+            EMOTION_WORDCLOUD_QUERY,
             end_user_id=end_user_id,
-            emotion_types=self._aliases(emotion_type) if emotion_type else None,
-            limit=limit,
+            emotion_types=list(emotion_filter_values(emotion_type)) if emotion_type else None,
         )
-        return [
-            {**row, "avg_intensity": round(float(row.get("avg_intensity") or 0), 3)} for row in rows
-        ]
+        return rows
 
     async def get_emotions_in_range(
         self, end_user_id: str, time_range: str = "30d"
@@ -95,20 +73,18 @@ class EmotionRepository:
         # Health uses Statement intensity and chronological transitions, not BERT
         # Dialogue rows (which contain no intensity).
         rows = await self.neo4j.read_query(
-            """
-            MATCH (s:Statement)
-            WHERE s.end_user_id = $end_user_id AND s.delete_at IS NULL
-              AND s.emotion_type IS NOT NULL AND s.created_at IS NOT NULL
-              AND datetime(s.created_at) >= datetime($start)
-            RETURN s.id AS statement_id, s.emotion_type AS emotion_type,
-                   s.emotion_intensity AS emotion_intensity, s.created_at AS created_at
-            ORDER BY datetime(s.created_at) ASC
-            """,
+            EMOTIONS_IN_RANGE_QUERY,
             end_user_id=end_user_id,
             start=start.isoformat().replace("+00:00", "Z"),
         )
         return [
-            {**row, "emotion_type": normalize_emotion_type_or_raw(row.get("emotion_type"))}
+            {
+                **row,
+                # Keep the leaf so the admin surface can group by primary; the V1
+                # surface projects the same value down to its bucket itself.
+                "emotion_type": normalize_emotion_leaf(row.get("emotion_type"))
+                or row.get("emotion_type"),
+            }
             for row in rows
         ]
 

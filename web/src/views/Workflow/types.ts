@@ -88,6 +88,7 @@ export interface EdgesItem {
   label: string;
 }
 export interface WorkflowConfig {
+  config_version?: number;
   id: string;
   app_id: string;
   nodes: NodeItem[],

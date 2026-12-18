@@ -7,9 +7,8 @@ renders those declarations into ``celery_app.conf.beat_schedule`` through
 
 Rules for a new periodic task:
 
-1. Declare it in :func:`periodic_tasks` with a unique ``key``, bind its enable
-   switch to a ``JobsSettings`` field rather than hardcoding ``True``, and pick
-   a ``priority`` (sweeps are ``BACKGROUND``).
+1. Declare it in :func:`periodic_tasks` with a unique ``key`` and a ``priority``
+   (sweeps are ``BACKGROUND``). Omit ``enabled`` for unconditional schedules.
 2. Keep it dispatch-only when it fans work out: the queued unit carries the
    real work, so a missed sweep needs no replay and ``expires`` can drop it.
 3. It routes to this service's own queue (``DEFAULT_BEAT_QUEUE``); beat only
@@ -80,7 +79,6 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             key="scan-forget-candidates",
             task=TaskName.FORGETTING_SCAN.value,
             schedule=timedelta(minutes=settings.forget_scan_interval_minutes),
-            enabled=settings.forget_scan_enabled,
             queue=QueueName.MEMORY_SWEEP.value,
             priority=TaskPriority.BACKGROUND,
         ),
@@ -109,8 +107,16 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
                 hour=settings.user_tag_refresh_hour,
                 minute=settings.user_tag_refresh_minute,
             ),
-            enabled=settings.user_tag_scan_enabled,
             queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        PeriodicTask(
+            key="write-all-workspaces-memory",
+            task=TaskName.MEMORY_INCREMENT_WRITE_ALL_WORKSPACES.value,
+            schedule=crontab(
+                hour=settings.memory_increment_hour,
+                minute=settings.memory_increment_minute,
+            ),
             priority=TaskPriority.BACKGROUND,
         ),
         # Nightly sweep for stale insight/summary caches, taken over from the
@@ -139,7 +145,6 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
                 hour=settings.implicit_emotions_update_hour,
                 minute=settings.implicit_emotions_update_minute,
             ),
-            enabled=settings.implicit_emotions_scan_enabled,
             queue=QueueName.MEMORY_SWEEP.value,
             priority=TaskPriority.BACKGROUND,
         ),

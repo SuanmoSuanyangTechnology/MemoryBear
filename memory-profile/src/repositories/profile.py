@@ -17,6 +17,7 @@ from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from task_bridge.metadata_migration import metadata_read_expression
 
 from src.common.vocabulary import COUNT_KEYS
+from src.infrastructure.cypher.entity import TOP_PROFILE_ENTITIES_QUERY
 from src.infrastructure.neo4j import Neo4jManager
 from src.infrastructure.postgres import PostgresManager
 from src.models.references import (
@@ -404,17 +405,8 @@ class UserProfileRepository:
         ``end_user_id`` 为空时保留 api 的全局语义（``$end_user_id IS NULL`` 分支）。
         """
 
-        query = (
-            "MATCH (e:ExtractedEntity) "
-            "WHERE ($end_user_id IS NULL OR e.end_user_id = $end_user_id) "
-            "AND e.entity_type <> '生命体' "
-            "AND e.name IS NOT NULL "
-            "AND NOT e.name IN $names_to_exclude "
-            "RETURN e.name AS name, count(e) AS frequency "
-            "ORDER BY frequency DESC LIMIT $limit"
-        )
         rows = await self.neo4j.read_query(
-            query,
+            TOP_PROFILE_ENTITIES_QUERY,
             end_user_id=end_user_id,
             names_to_exclude=HOT_TAG_EXCLUDED_NAMES,
             limit=limit,

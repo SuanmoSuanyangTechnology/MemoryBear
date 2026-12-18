@@ -84,6 +84,18 @@ RETRIEVAL_ENGINE_READ_COLUMNS = (
     *RETRIEVAL_ENGINE_COLUMNS,
     func.coalesce(MemoryConfigRow.is_default, False).label("is_default"),
 )
+CONFIDENCE_CALIBRATION_COLUMNS = (
+    func.coalesce(MemoryConfigRow.is_default, False).label("is_default"),
+    *_columns(
+        "config_id",
+        "confidence_calibration_enabled",
+        "confidence_auto_adjust_by_usage",
+        "confidence_suspicious_threshold",
+        "confidence_decay_half_life_days",
+        "confidence_max_pending",
+        "confidence_pending_in_retrieval",
+    ),
+)
 SPATIOTEMPORAL_ANCHOR_COLUMNS = (
     func.coalesce(MemoryConfigRow.is_default, False).label("is_default"),
     *_columns(

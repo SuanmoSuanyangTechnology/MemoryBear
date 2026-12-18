@@ -123,7 +123,6 @@ def build_fast_write_dependencies(
         try:
             enqueue_outbox.execute(drafts)
         except Exception as exc:  # noqa: BLE001 - re-raised as the typed failure
-            logger.exception("statement outbox enqueue failed count=%s", len(drafts))
             raise OutboxEnqueueError(
                 [draft.id for draft in drafts], type(exc).__name__
             ) from None
@@ -140,10 +139,13 @@ def build_fast_write_dependencies(
     )
     emotion_classifier = FastWriteEmotionClassifier(
         redis_provider=lambda: runtime.redis.client(),
-        url=settings.bert_url,
+        url=settings.fast_write_emotion_url,
         api_key=settings.fast_write_emotion_api_key,
         model=settings.fast_write_emotion_model,
         timeout_seconds=settings.fast_write_emotion_timeout_seconds,
+        # API parity: GPUStack and the LLM fallback share this budget, not the
+        # HTTP client timeout.
+        total_timeout_seconds=settings.fast_write_emotion_total_timeout_seconds,
     )
     config_reader = PostgresMemoryConfigReader(session_factory)
 

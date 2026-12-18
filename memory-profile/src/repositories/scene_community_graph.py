@@ -4,22 +4,15 @@ from uuid import UUID
 
 from neo4j import Query
 
+from src.infrastructure.cypher.scene_community import build_probe_query
 from src.infrastructure.neo4j import Neo4jManager
 from src.schemas.scene_community_graph import COMMUNITY_FIELDS, SCENE_FIELDS
 
+# 社区节点探测查询：以 SceneCommunity 节点和 COMMUNITY_FIELDS 投影生成。
+COMMUNITIES_QUERY = build_probe_query("SceneCommunity", "c", COMMUNITY_FIELDS)
 
-def _query(label: str, variable: str, fields: tuple[str, ...]) -> str:
-    # label/fields only come from constants, never from a request parameter.
-    projection = ", ".join(f".{field}" for field in fields)
-    return (
-        f"MATCH ({variable}:{label} {{end_user_id: $end_user_id}}) "
-        f"RETURN {variable}.id AS id, {variable} {{{projection}}} AS properties "
-        "LIMIT $probe_limit"
-    )
-
-
-COMMUNITIES_QUERY = _query("SceneCommunity", "c", COMMUNITY_FIELDS)
-SCENES_QUERY = _query("SceneSummary", "s", SCENE_FIELDS)
+# 场景摘要探测查询：以 SceneSummary 节点和 SCENE_FIELDS 投影生成。
+SCENES_QUERY = build_probe_query("SceneSummary", "s", SCENE_FIELDS)
 
 
 class Neo4jRepository:

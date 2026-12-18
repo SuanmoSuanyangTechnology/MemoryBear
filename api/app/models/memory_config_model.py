@@ -20,6 +20,18 @@ class MemoryConfig(Base):
     __tablename__ = "memory_config"
     __table_args__ = (
         CheckConstraint(
+            "confidence_suspicious_threshold BETWEEN 0 AND 100",
+            name="ck_memory_config_confidence_suspicious_threshold",
+        ),
+        CheckConstraint(
+            "confidence_decay_half_life_days BETWEEN 1 AND 365",
+            name="ck_memory_config_confidence_decay_half_life_days",
+        ),
+        CheckConstraint(
+            "confidence_max_pending BETWEEN 10 AND 2000",
+            name="ck_memory_config_confidence_max_pending",
+        ),
+        CheckConstraint(
             "memory_recall_limit BETWEEN 5 AND 50", name="ck_memory_config_memory_recall_limit"
         ),
         CheckConstraint(
@@ -276,6 +288,26 @@ class MemoryConfig(Base):
             """'["工作与职业","学习与技能","健康与照护","财务与资产","居住与日常事务","人际与亲密关系","休闲与个人体验","其他"]'::jsonb"""
         ),
         comment="场景标签受控词表",
+    )
+
+    # 置信度动态校准引擎配置
+    confidence_calibration_enabled = Column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    confidence_auto_adjust_by_usage = Column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    confidence_suspicious_threshold = Column(
+        Integer, nullable=False, default=30, server_default=text("30")
+    )
+    confidence_decay_half_life_days = Column(
+        Integer, nullable=False, default=30, server_default=text("30")
+    )
+    confidence_max_pending = Column(
+        Integer, nullable=False, default=500, server_default=text("500")
+    )
+    confidence_pending_in_retrieval = Column(
+        Boolean, nullable=False, default=True, server_default=text("true")
     )
 
     # 时间戳
