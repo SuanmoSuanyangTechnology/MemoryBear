@@ -22,7 +22,7 @@ from ...services.qa_import import (
     validate_qa_upload,
 )
 from ...tasks.dispatch import TaskDispatcher
-from ..dependencies import Principal, get_principal, get_runtime, get_source
+from ..dependencies import Principal, get_principal, get_runtime, get_source, is_manager_request
 from ..permission_dependencies import (
     KNOWLEDGE_READ,
     exempt,
@@ -137,6 +137,10 @@ async def get_chunks(
     result = await chunk_management.list_chunks(
         runtime, snapshot, page=page, pagesize=pagesize, keywords=keywords, versioned=False,
     )
+    # 旧版对外分块列表保留已发布的分页字段。
+    if not is_manager_request(request):
+        pagination = result["page"]
+        pagination["has_next"] = pagination.pop("hasnext")
     return _success(request, result, "Query of document chunk list succeeded")
 
 

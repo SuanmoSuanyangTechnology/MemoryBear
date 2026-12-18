@@ -566,7 +566,7 @@ def _page(items: list, page: int, pagesize: int, total: int) -> dict:
             "page": page,
             "pagesize": pagesize,
             "total": total,
-            "has_next": page * pagesize < total,
+            "hasnext": page * pagesize < total,
         },
     }
 

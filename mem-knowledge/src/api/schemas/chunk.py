@@ -282,7 +282,7 @@ class ChunkPageInfo(BaseModel):
     page: int
     pagesize: int
     total: int
-    has_next: bool
+    hasnext: bool
 
 
 class ChunkPage(BaseModel):
