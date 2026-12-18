@@ -110,27 +110,19 @@ def build_fast_write_dependencies(
             logger.exception("dialogue outbox enqueue failed node_id=%s", node_id)
             raise OutboxEnqueueError([draft.id], type(exc).__name__) from None
 
-    def emit_statement_upserts(projected) -> None:
-        """Publish the projections Neo4j just committed for backfilled Statements.
-
-        Each event reuses the id Neo4j stored on the node, so a failed publish
-        can be resumed by the next write attempt and a successful one clears
-        exactly the markers it published.
-        """
-
+    def emit_statement_upserts(statement_ids) -> None:
         drafts = [
             OutboxEventDraft(
-                id=uuid.UUID(str(event_id)),
+                id=uuid.uuid4(),
                 label="Statement",
-                node_id=node_id,
+                node_id=statement_id,
                 operation="upsert",
             )
-            for node_id, event_id in projected
+            for statement_id in statement_ids
         ]
         try:
             enqueue_outbox.execute(drafts)
         except Exception as exc:  # noqa: BLE001 - re-raised as the typed failure
-            logger.exception("statement outbox enqueue failed count=%s", len(drafts))
             raise OutboxEnqueueError(
                 [draft.id for draft in drafts], type(exc).__name__
             ) from None
