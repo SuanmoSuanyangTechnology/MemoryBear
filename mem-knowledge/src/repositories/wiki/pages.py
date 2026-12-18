@@ -30,8 +30,10 @@ from ...rag.wiki.config import (
 from ...rag.wiki.identity import (
     TOPIC_IDENTITY_VERSION,
     TOPIC_MAP_VERSION,
+    normalize_topic_name,
     same_name_target,
     topic_identity,
+    topic_names,
 )
 from ...rag.wiki.ontology import ONTOLOGY_VERSION
 from ...rag.wiki.resolution import planned_ontology
@@ -179,12 +181,13 @@ def _page_for_candidate(session, scope, candidate, document_id, catalog: PageCat
     if page is None:
         key = fingerprint([
             TOPIC_IDENTITY_VERSION, *topic_identity(candidate["kind"], candidate["name"]),
+            candidate.get("semantic_type"),
         ])
         page = catalog.by_key.get(key)
         if page is None:
             page = WikiPage(
                 **scope, id=uuid4(), canonical_key=key, title=candidate["name"],
-                normalized_name=normalize_name(candidate["name"]),
+                normalized_name=normalize_topic_name(candidate["name"]),
                 topic_scope=candidate["scope"], page_type=candidate["kind"],
                 semantic_type=candidate.get("semantic_type"),
                 ontology_version=ONTOLOGY_VERSION if candidate.get("semantic_type") else None,
@@ -227,36 +230,36 @@ def fix_locked_plan(
     if _can_reuse_plan(state):
         plan = load_plan(session, state)
         mapping = {}
+        page_ids = {topic["page_id"] for topic in plan["topics"]}
         for candidate in candidates:
-            if candidate.get("page_id"):
-                fixed = [topic for topic in plan["topics"]
-                         if topic["page_id"] == candidate["page_id"]]
-                if len(fixed) != 1:
-                    raise WikiDeferred("WIKI_PLAN_CHANGED")
-                mapping[candidate["topic_ref"]] = fixed[0]["page_id"]
+            page_id = candidate.get("page_id") or candidate.get("existing_page_id")
+            if page_id in page_ids:
+                if candidate.get("topic_ref"):
+                    mapping[candidate["topic_ref"]] = page_id
                 continue
-            names = {normalize_name(candidate["name"]),
-                     *(normalize_name(alias) for alias in candidate["aliases"])}
-            matches = [topic for topic in plan["topics"]
-                       if topic["page_id"] == candidate.get("existing_page_id")]
-            if not matches:
-                target = same_name_target(
-                    candidate, plan["topics"], kb_id=str(knowledge.id),
-                    document_id=str(document.id),
-                )
-                if target is not None:
-                    matches = [target]
-            if not matches:
-                matches = [topic for topic in plan["topics"] if (
+            if candidate.get("page_id"):
+                raise WikiDeferred("WIKI_PLAN_CHANGED")
+            # 重投沿用明确的页面归属。按名称或别名找回时必须与首次登记的类型兼容。
+            semantic = candidate.get("semantic_type")
+            compatible = [
+                t for t in plan["topics"]
+                if not semantic or t.get("semantic_type") in (None, semantic)
+            ]
+            target = same_name_target(
+                candidate, compatible, kb_id=str(knowledge.id), document_id=str(document.id),
+            )
+            if target is None:
+                names = topic_names(candidate)
+                matches = [topic for topic in compatible if (
                     topic["kind"] == candidate["kind"]
                     and normalize_name(topic["scope"]) == normalize_name(candidate["scope"])
-                    and names & {normalize_name(topic["title"]),
-                                 *(normalize_name(alias) for alias in topic["aliases"])}
+                    and names & topic_names(topic)
                 )]
-            if len(matches) != 1:
-                raise WikiDeferred("WIKI_PLAN_CHANGED")
+                if len(matches) != 1:
+                    raise WikiDeferred("WIKI_PLAN_CHANGED")
+                target = matches[0]
             if candidate.get("topic_ref"):
-                mapping[candidate["topic_ref"]] = matches[0]["page_id"]
+                mapping[candidate["topic_ref"]] = target["page_id"]
         return {**plan, "topic_pages": mapping}
     if document.file_name != document_title:
         raise WikiDeferred("WIKI_SOURCE_CHANGED")

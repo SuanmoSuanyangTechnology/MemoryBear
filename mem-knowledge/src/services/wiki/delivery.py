@@ -98,10 +98,11 @@ def run_delivery(runtime, message, *, claim_lease=None):
                     send_page(runtime, successor)
                 raise
 
+    # 重试退避和后续通知不消耗执行预算。实际发布仍由领取后的数据库截止时间约束。
+    remaining = math.ceil((deadline - utcnow()).total_seconds()) if delay else None
     # 释放当前页 Redis 锁后再通知后继，避免刚发出的尝试争抢上一轮的锁。
     publish_pending(runtime, message["kb_id"], message["page_id"])
     if successor and not (delay and settings.wiki_recovery_enabled(message["kb_id"])):
-        remaining = math.ceil((deadline - utcnow()).total_seconds()) - delay if delay else None
         send_page(runtime, successor, delay, remaining)
     return result
 

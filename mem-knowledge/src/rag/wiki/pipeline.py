@@ -24,9 +24,14 @@ CITATION_DEFINITION = re.compile(
     r"^ {0,3}\[\^([A-Za-z0-9_-]+)\]:[^\n]*(?:\n(?: {4}|\t)[^\n]*)*(?:\n|$)", re.M
 )
 PAGE_LINK = re.compile(r"\[\[([^\]|]+)\|([^\]\n]+)\]\]")
-HTML = re.compile(r"<\s*/?\s*[A-Za-z][^>]*>")
 HTML_LINE_BREAK = re.compile(r"(?:<br[ \t]*(?:/[ \t]*)?>[ \t]*)+", re.I)
-UNSAFE_LINK = re.compile(r"\]\(\s*(?:[a-z][a-z0-9+.-]*:|//)", re.I)
+EXECUTABLE_LINK = re.compile(r"\]\(\s*(?:javascript|vbscript|data):", re.I)
+# 补链只处理正文，避免把现有链接、图片地址或 HTML 属性中的同名主题改成 Wiki 链接。
+EXISTING_MARKUP = re.compile(
+    r"\[\[.*?\]\]|\[\^[^\]]+\]"
+    r"|!?\[(?:\\.|[^\]\\\n])*\]\((?:\\.|[^()\\\n]|\([^()\n]*\))*\)"
+    r"|(?is:<a\b[^>]*>.*?</a\s*>)|<[^>\n]+>"
+)
 CODE_ISLANDS = re.compile(
     r"^ {0,3}(?P<backticks>`{3,})[^`\n]*\n.*?^ {0,3}(?P=backticks)`*[ \t]*$"
     r"|^ {0,3}(?P<tildes>~{3,})[^\n]*\n.*?^ {0,3}(?P=tildes)~*[ \t]*$"
@@ -68,21 +73,20 @@ def normalize_markdown_breaks(text: str) -> str:
 def validate_markdown(text, source_refs, links) -> str:
     if HTML_LINE_BREAK.fullmatch(text.strip()):
         raise ValueError("Wiki content must not consist only of line breaks")
-    normalized = normalize_markdown_breaks(text)
+    # 无法绑定的内链仅保留显示文字，代码示例原样保留。
+    normalized = rewrite_markdown_text(
+        normalize_markdown_breaks(text),
+        lambda part: PAGE_LINK.sub(
+            lambda match: match[0] if match[1] in links else match[2], part
+        ),
+    )
     text = "".join(part for code, part in markdown_parts(normalized) if not code)
-    if HTML.search(text) or UNSAFE_LINK.search(text):
-        raise ValueError("Raw HTML and external or executable links are not allowed")
+    if EXECUTABLE_LINK.search(text):
+        raise ValueError("Executable Markdown links are not allowed")
     cited = set(CITATION.findall(text))
     # Structured source_refs owns coverage; visible footnotes are optional legacy input.
     require_refs(cited, source_refs)
-    unknown_links = sorted({match[0] for match in PAGE_LINK.findall(text)} - set(links))
-    if unknown_links:
-        raise ValueError(
-            f"Invalid Wiki page links: unknown targets={unknown_links}; "
-            f"allowed targets={sorted(links)}. Use [[provided_handle|display name]]; "
-            "never use names as handles. If no supplied target matches, use plain text."
-        )
-    return normalized
+    return readable_markdown(normalized, source_refs)
 
 
 def readable_markdown(text, source_refs):
@@ -123,8 +127,30 @@ def model_topics(topics):
     ]
 
 
+# 每个原始分段最多拆两层，串行处理子批次，不扩大线程池并发。
+_CANDIDATE_SPLIT_DEPTH = 2
+
+
+def _split_candidate_sources(segment: list[dict]) -> tuple[list[dict], list[dict]] | None:
+    if len(segment) > 1:
+        middle = len(segment) // 2
+        return segment[:middle], segment[middle:]
+    if not segment:
+        return None
+    # 单个长来源仍可能生成过多主题。优先在中部句末断开，保留原引用与全部正文。
+    source = segment[0]
+    text = source["text"]
+    middle = len(text) // 2
+    boundaries = (m.end() for m in re.finditer(r"[\n。！？.!?]", text)
+                  if len(text) // 3 <= m.end() <= 2 * len(text) // 3)
+    cut = min(boundaries, key=lambda i: abs(i - middle), default=middle)
+    if not text[:cut].strip() or not text[cut:].strip():
+        return None
+    return [{**source, "text": text[:cut]}], [{**source, "text": text[cut:]}]
+
+
 def extract_candidates(model, snapshot, segments):
-    def extract(segment):
+    def extract_batch(segment):
         source_text = {s["ref"]: s["text"] for s in segment}
 
         def validate(value):
@@ -158,6 +184,24 @@ def extract_candidates(model, snapshot, segments):
             validate,
         )
         return result
+
+    def extract(segment, depth=0):
+        try:
+            return extract_batch(segment)
+        except WikiError as exc:
+            if exc.code != "WIKI_MODEL_OUTPUT_TRUNCATED":
+                raise
+            parts = _split_candidate_sources(segment) if depth < _CANDIDATE_SPLIT_DEPTH else None
+            if not parts:
+                raise WikiError(exc.code, retryable=False, diagnostics=exc.diagnostics) from exc
+            logger.warning(
+                "Wiki 候选输出截断，拆分后重新提取 document_id=%s sources=%s depth=%s",
+                snapshot.get("document_id"), len(segment), depth + 1,
+            )
+        # 子批次各自校验证据。任一失败都不能将部分结果当作完整分段交付。
+        return {"candidates": [
+            item for part in parts for item in extract(part, depth + 1)["candidates"]
+        ]}
 
     results = parallel([lambda segment=segment: extract(segment) for segment in segments],
                        model.settings)
@@ -336,6 +380,8 @@ def render_links(text, mapping):
     links = []
 
     def substitute(match):
+        if match[1] not in mapping:
+            return match[2]
         target = mapping[match[1]]
         links.append(target)
         return f"[[{target}|{match[2]}]]"
@@ -366,7 +412,7 @@ def link_mentions(text, choices):
             targets.append(target)
             return f"[[{target}|{match[0]}]]"
 
-        for match in re.finditer(r"\[\[.*?\]\]|\[\^[^\]]+\]", part):
+        for match in EXISTING_MARKUP.finditer(part):
             result.extend([pattern.sub(replace, part[offset:match.start()]), match[0]])
             offset = match.end()
         result.append(pattern.sub(replace, part[offset:]))
@@ -390,7 +436,6 @@ def generate_page(model, snapshot):
             summary["summary_markdown"], summary["source_refs"], topics
         )
         text, links = render_links(markdown, topics)
-        text = readable_markdown(text, summary["source_refs"])
         return {"content": text, "summary": summary["summary_line"], "links": links}
     items = [{"source_item_refs": [c["ref"]], "text": c["quote"], "qualifiers": [],
               "source_refs": [c["ref"]]} for c in catalog]
@@ -417,11 +462,11 @@ def generate_page(model, snapshot):
             }))
         if not value["source_refs"]:
             raise ValueError("Wiki page has no valid evidence handles after filtering")
-        if not value["content_markdown"].strip() or not value["summary"].strip():
-            raise ValueError("Wiki page content and summary must not be blank")
         value["content_markdown"] = validate_markdown(
             value["content_markdown"], value["source_refs"], links
         )
+        if not value["content_markdown"].strip() or not value["summary"].strip():
+            raise ValueError("Wiki page content and summary must not be blank")
 
     contexts = []
     for source in snapshot["sources"]:
@@ -481,7 +526,6 @@ def generate_page(model, snapshot):
     data["evidence"] = page_evidence(items)
     result = model.call("wiki_page_original_v2", data, EvidencePage, validate)
     content, targets = render_links(result["content_markdown"], links)
-    content = readable_markdown(content, allowed_refs)
     content, added = link_mentions(content, snapshot["allowed_links"])
     targets.extend(added)
     return {"content": content, "summary": result["summary"], "links": targets}

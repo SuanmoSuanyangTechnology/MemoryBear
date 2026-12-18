@@ -13,15 +13,39 @@ from langchain_core.messages import AIMessageChunk
 from pydantic import ValidationError
 
 from ...integrations.model.chat import RedBearChatModel
+from ...integrations.model.errors import ModelInvokeFailedError
 from ...integrations.model.invoke_backend import RemoteInvokeRef
 from ..chunk.token_utils import get_encoder
 from .config import WikiError
+from .contracts import Output
 from .diagnostics import diagnostic_json, exception_details
 from .prompts import COMMON, TEMPLATES
 
 logger = logging.getLogger(__name__)
 _MAX_REPAIR_ERROR_CHARS = 1500
 _JSON_CODE_FENCE = re.compile(r"```(?:json)?[ \t]*\r?\n(.*?)```", re.IGNORECASE | re.DOTALL)
+
+
+def _parse_output(content: str, schema):
+    fenced = _JSON_CODE_FENCE.fullmatch(content.strip())
+    raw = fenced.group(1) if fenced else content
+    if not issubclass(schema, Output):
+        # FAQ 也复用模型客户端，保留它自己的输出契约。
+        return schema.model_validate(json.loads(raw))
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        # 仅处理字符串内的换行、制表符和容器尾逗号，不补全截断的字段或证据。
+        def clean(match: re.Match) -> str:
+            if match[0].startswith('"'):
+                return match[0].replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+            # 保留 [,] 等缺失元素的错误，不能误判为模型明确返回的空列表。
+            return "" if match[0] == "," else match[0]
+
+        pattern = r'"(?:[^"\\]|\\.)*"|[\[{]\s*,|,(?=\s*[\]}])'
+        data = json.loads(re.sub(pattern, clean, raw, flags=re.S))
+    # 仍向模型提供严格 schema，仅在读取模型结果时忽略额外字段。
+    return schema.model_validate(data, extra="ignore")
 
 
 def tokens(value) -> int:
@@ -92,7 +116,18 @@ class WikiModel:
         except Exception as exc:
             from ...errors.mapping import map_model_error
 
-            mapped = map_model_error(exc)
+            # 结构化流可能在返回 finish_reason 前就抛出长度异常。通用 10001
+            # 也用于其他调用失败，只按明确的输出截断信号拆分候选提取请求。
+            truncated = (
+                stage == "wiki_candidates_v1"
+                and isinstance(exc, ModelInvokeFailedError)
+                and (
+                    "LengthFinishReasonError" in exc.message
+                    or "could not parse response content as the length limit was reached"
+                    in exc.message.lower()
+                )
+            )
+            mapped = WikiError("WIKI_MODEL_OUTPUT_TRUNCATED") if truncated else map_model_error(exc)
             details = {
                 **exception_details(exc), "stage": stage, "model_id": self.model_id,
                 "model_attempt": attempt, "continuation": continuation,
@@ -157,7 +192,9 @@ class WikiModel:
             result += content
         return result
 
-    def text(self, stage: str, data: dict, validate: Callable | None = None) -> str:
+    def text(
+        self, stage: str, data: dict, validate: Callable[[str], str | None] | None = None
+    ) -> str:
         """正文校验失败时只修复当前批次，使用已有模型修复预算。"""
         from ...tasks.observability import current_parent_task_id
         from .prompts import TEXT_COMMON
@@ -178,11 +215,11 @@ class WikiModel:
                     "finish_reason": finish, "raw_output": content,
                 })
             try:
-                if not content.strip():
+                content = content.strip()
+                if not content:
                     raise ValueError("模型摘要正文为空")
-                if validate:
-                    validate(content.strip())
-                return content.strip()
+                normalized = validate(content) if validate else None
+                return content if normalized is None else normalized
             except ValueError as exc:
                 details = {
                     **exception_details(exc), "stage": stage, "model_id": self.model_id,
@@ -241,9 +278,7 @@ class WikiModel:
                 })
             content = self._complete(stage, system, payload, attempt)
             try:
-                fenced = _JSON_CODE_FENCE.fullmatch(content.strip())
-                json_text = fenced.group(1) if fenced else content
-                result = schema.model_validate(json.loads(json_text))
+                result = _parse_output(content, schema)
                 value = result.model_dump()
                 if validate:
                     validate(value)
