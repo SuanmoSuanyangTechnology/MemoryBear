@@ -26,8 +26,8 @@ from src.common.responses import ApiResponse
 from src.i18n import get_request_language
 from src.middleware.auth import SOURCE_INTERNAL, MemoryPrincipal
 from src.middleware.identity import require_memory_context
-from src.permission_runtime import require_tenant_action, require_tenant_tab
 from src.modules.workspace.handler import WorkspaceHandler
+from src.permission_runtime import require_tenant_action, require_tenant_tab
 from src.schemas.workspace import (
     WorkspaceRetentionPolicyResponse,
     WorkspaceRetentionPolicyResult,

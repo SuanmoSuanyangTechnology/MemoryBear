@@ -3,7 +3,7 @@
 三件事：
 
 1. 读取：把角色已授权行聚成 {(menu_id), (menu_code:tab_code), (action_id)} 三个集合，
-   带进程内 TTL 缓存，保存即失效。页签下沉到菜单 jsonb 后没有独立主键，
+   带进程内 TTL 缓存，事务提交后失效。页签下沉到菜单 jsonb 后没有独立主键，
    页签身份用 `menu_code:tab_code` 字符串表达。
 2. 归一化：保存时按依赖规则补齐与清理，保证库里永远不存在
    「有按钮、无页签或无菜单」的孤儿授权。
@@ -20,7 +20,8 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 from uuid import UUID
 
-from sqlalchemy.orm import Session
+from sqlalchemy import event
+from sqlalchemy.orm import Session, SessionTransaction
 
 from .constants import (
     ROLE_CODE_PLATFORM_ADMIN,
@@ -106,6 +107,7 @@ class _PermissionCache:
         self._ttl = ttl
         self._data: Dict[Tuple[str, str], Tuple[float, RoleGrants]] = {}
         self._lock = threading.Lock()
+        self.generation = 0
 
     def get(self, key: Tuple[str, str]) -> Optional[RoleGrants]:
         with self._lock:
@@ -118,12 +120,16 @@ class _PermissionCache:
                 return None
             return grants
 
-    def put(self, key: Tuple[str, str], grants: RoleGrants) -> None:
+    def put(self, key: Tuple[str, str], grants: RoleGrants, generation: Optional[int] = None) -> None:
         with self._lock:
+            # 旧查询可能跨越提交点，失效后不能再回填其结果。
+            if generation is not None and generation != self.generation:
+                return
             self._data[key] = (time.monotonic() + self._ttl, grants)
 
     def invalidate(self, key: Optional[Tuple[str, str]] = None) -> None:
         with self._lock:
+            self.generation += 1
             if key is None:
                 self._data.clear()
             else:
@@ -131,6 +137,38 @@ class _PermissionCache:
 
 
 permission_cache = _PermissionCache()
+_PENDING = 'mem_permission.pending_grants'
+
+
+def _grants_committed(db: Session) -> None:
+    # SAVEPOINT 释放也触发 after_commit；此时只把待失效键交给父事务。
+    tx = db.get_nested_transaction() or db.get_transaction()
+    pending = db.info.get(_PENDING)
+    if not pending or tx not in pending:
+        return
+    keys = pending.pop(tx)
+    if tx.parent is not None:
+        pending.setdefault(tx.parent, set()).update(keys)
+    else:
+        for key in keys:
+            permission_cache.invalidate(key)
+
+
+def _grants_ended(db: Session, tx: SessionTransaction) -> None:
+    # 回滚和 close 不触发 after_commit，丢弃对应的待办，避免污染复用的会话。
+    pending = db.info.get(_PENDING)
+    if pending is not None:
+        pending.pop(tx, None)
+        if not pending:
+            db.info.pop(_PENDING, None)
+
+
+def _invalidate_on_commit(db: Session, key: Tuple[str, str]) -> None:
+    if not event.contains(db, 'after_commit', _grants_committed):
+        event.listen(db, 'after_commit', _grants_committed)
+        event.listen(db, 'after_transaction_end', _grants_ended)
+    tx = db.get_nested_transaction() or db.get_transaction()
+    db.info.setdefault(_PENDING, {}).setdefault(tx, set()).add(key)
 
 
 # ─── 读取 ───────────────────────────────────────────────────────────────
@@ -155,7 +193,11 @@ def load_role_grants(
 ) -> RoleGrants:
     """读取角色已授权集合。"""
     cache_key = (role_scope, role_key)
+    # 写事务内读自己的变更，且不向其它请求发布未提交授权。
+    if any(cache_key in keys for keys in db.info.get(_PENDING, {}).values()):
+        use_cache = False
     if use_cache:
+        generation = permission_cache.generation
         cached = permission_cache.get(cache_key)
         if cached is not None:
             return cached
@@ -196,7 +238,7 @@ def load_role_grants(
             grants.action_ids.add(action_id)
 
     if use_cache:
-        permission_cache.put(cache_key, grants)
+        permission_cache.put(cache_key, grants, generation)
     return grants
 
 
@@ -620,10 +662,13 @@ def save_role_grants(
 
     state.revision = state.revision + 1
     state.updated_by = updated_by
+    _invalidate_on_commit(db, (role_scope, role_key))
     if commit:
         db.commit()
+    else:
+        # 宿主可能关闭 autoflush；保证同一事务后续查询可见新行。
+        db.flush()
 
-    permission_cache.invalidate((role_scope, role_key))
     logger.info(
         f"角色授权保存完成: {role_scope}:{role_key} revision={state.revision} "
         f"menus={len(grants.menu_ids)} tabs={len(grants.tab_keys)} actions={len(grants.action_ids)}"

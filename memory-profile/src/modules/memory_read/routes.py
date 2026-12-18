@@ -26,7 +26,6 @@ from src.common.responses import ApiResponse
 from src.middleware.auth import SOURCE_INTERNAL, MemoryPrincipal
 from src.middleware.identity import require_memory_context
 from src.modules.memory_read.handler import MemoryReadHandler
-from src.permission_runtime import require_tenant_menu
 from src.modules.memory_read.schemas import (
     AppServiceReadBody,
     PredictionStatementReadBody,
@@ -34,6 +33,7 @@ from src.modules.memory_read.schemas import (
     ReadStreamBody,
     ReadSyncBody,
 )
+from src.permission_runtime import require_tenant_menu
 
 router = APIRouter(prefix="/memory/read", tags=["Memory Read"])
 Context = Annotated[MemoryPrincipal, Depends(require_memory_context)]
@@ -87,7 +87,13 @@ async def read_prediction_statements(
 
 @router.post(
     "/stream",
-    dependencies=[Depends(require_tenant_menu("business.memory_verification", resource_guard="current_workspace"))],
+    dependencies=[
+        Depends(
+            require_tenant_menu(
+                "business.memory_verification", resource_guard="current_workspace"
+            )
+        )
+    ],
     response_model=None,
     responses={
         200: {"content": {"text/event-stream": {}}},

@@ -152,8 +152,8 @@ def target_member_action(
         current_user: User = Depends(get_current_user),
         db: Session = Depends(get_db),
     ):
-        from mem_permission.enforcement import _check
         from mem_permission.constants import ROLE_SCOPE_TENANT
+        from mem_permission.enforcement import _authorize
 
         targets: set = set()
         ws = _target_member_workspace(request, db)
@@ -191,7 +191,10 @@ def target_member_action(
                     if getattr(member.role, "value", member.role) == WorkspaceRole.manager.value
                     else "space_member"
                 )
-            _check(db, ROLE_SCOPE_TENANT, role_key, menu_code, tab_code, action_code)
+            _authorize(
+                ROLE_SCOPE_TENANT, db, current_user, menu_code, tab_code, action_code,
+                target_tenant_role=role_key,
+            )
         return current_user
 
     setattr(

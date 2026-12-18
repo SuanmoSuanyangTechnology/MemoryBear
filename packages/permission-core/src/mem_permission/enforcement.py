@@ -241,8 +241,10 @@ def _authorize(
     menu_code: str,
     tab_code: Optional[str],
     action_code: Optional[str],
+    *,
+    target_tenant_role: Optional[str] = None,
 ) -> None:
-    """执行一次权限判定：`off` 放行、`shadow` 只记录、`enforce` 抛 403。"""
+    """按模式判权；跨空间操作可传入已按目标空间解析的租户角色。"""
 
     mode = _enforcement_mode(menu_code)
     if mode == ENFORCEMENT_OFF:
@@ -254,6 +256,8 @@ def _authorize(
                 raise _forbidden(
                     f"platform_role_missing:{getattr(current_identity, 'username', '')}"
                 )
+        elif target_tenant_role is not None:
+            role_key = target_tenant_role
         else:
             role_key = resolve_tenant_role(db, current_identity)
         _check(db, scope, role_key, menu_code, tab_code, action_code)

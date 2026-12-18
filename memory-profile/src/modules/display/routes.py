@@ -50,7 +50,11 @@ def _handler(request: Request) -> MemoryDisplayHandler:
 _HOME = Depends(require_tenant_menu("business.home", resource_guard="current_workspace"))
 
 
-@router.get("/activity-statistics", response_model=ApiResponse[ActivityStatisticsData | dict], dependencies=[_HOME])
+@router.get(
+    "/activity-statistics",
+    response_model=ApiResponse[ActivityStatisticsData | dict],
+    dependencies=[_HOME],
+)
 async def get_yearly_activity_statistics(
     request: Request,
     context: Context,
@@ -60,7 +64,11 @@ async def get_yearly_activity_statistics(
     return await _handler(request).get_yearly_activity_statistics(context, year, timezone_name)
 
 
-@router.get("/activity-composition", response_model=ApiResponse[ActivityCompositionData | dict], dependencies=[_HOME])
+@router.get(
+    "/activity-composition",
+    response_model=ApiResponse[ActivityCompositionData | dict],
+    dependencies=[_HOME],
+)
 async def get_monthly_activity_composition(
     request: Request,
     context: Context,

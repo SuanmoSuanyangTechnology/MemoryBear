@@ -21,9 +21,6 @@ import logging
 from types import SimpleNamespace
 
 from fastapi import HTTPException, Request, status
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-
 from mem_permission import runtime
 from mem_permission.enforcement import (
     collect_declarations,
@@ -33,6 +30,8 @@ from mem_permission.enforcement import (
     validate_declarations,
 )
 from mem_permission.providers import DatabaseGrantsProvider, configure_provider
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 from src.bootstrap import get_settings
 from src.middleware.auth import SOURCE_INTERNAL

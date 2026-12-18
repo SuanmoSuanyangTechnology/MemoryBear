@@ -1255,7 +1255,19 @@ async def draft_run(
         from app.schemas.multi_agent_schema import MultiAgentRunRequest
 
         draft_config = None
-        if payload.config_version is not None and workspace_id == app.workspace_id:
+        if workspace_id != app.workspace_id:
+            from app.models import AppRelease
+            from app.utils.app_config_utils import multi_agent_config_4_app_release
+
+            # 共享空间使用安装时解析的发布版本，不能回退到源空间草稿。
+            if not app.current_release_id:
+                raise BusinessException("该应用尚未发布，无法使用", BizCode.APP_NOT_PUBLISHED)
+            async with get_async_db_context() as db:
+                release = await db.get(AppRelease, app.current_release_id)
+                if not release:
+                    raise BusinessException("发布版本不存在", BizCode.RELEASE_NOT_FOUND)
+                draft_config = multi_agent_config_4_app_release(release)
+        elif payload.config_version is not None:
             from app.models.multi_agent_model import MultiAgentConfig
             async with get_async_db_context() as db:
                 draft_config = await _load_versioned_draft(db, MultiAgentConfig, app_id, payload.config_version)
