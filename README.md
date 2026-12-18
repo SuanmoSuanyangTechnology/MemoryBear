@@ -143,6 +143,8 @@ Additional task queues such as `graphrag_tasks`, `reflection_tasks`, and `memory
 
 ## Benchmarks
 
+> **Evaluated version:** The results below were obtained using a full internal version of MemoryBear that includes algorithms and features not yet released in the open-source edition.
+
 We evaluate MemoryBear on two widely used long-term memory benchmarks: **LongMemEval** (ICLR 2025) and **LoCoMo** (ACL 2024). Evaluation metrics include **LLM-as-a-Judge accuracy (J)** and **token-level F1 (F1)** — higher values indicate better performance.
 
 MemoryBear achieves state-of-the-art overall performance on both benchmarks, reaching **95.00%** LLM-judge accuracy on LongMemEval and **91.54%** LLM-judge accuracy with **67.49** token-F1 on LoCoMo. It demonstrates particularly strong long-term memory capabilities in single-hop retrieval, multi-hop reasoning, temporal reasoning, knowledge updates, and adversarial robustness.
@@ -497,6 +499,34 @@ Step 8  Log in to the frontend with the admin account
 
 ---
 
+## FAQ
+
+### How do the open-source and Enterprise editions differ?
+
+The open-source edition of MemoryBear provides core memory management, knowledge extraction, and memory retrieval for developers and the open-source community, with support for self-hosting and customization. The Enterprise edition offers a broader set of algorithms and product features, with optimizations for enterprise use cases. Feature availability and implementation vary by edition and release; see the corresponding release notes and product documentation.
+
+### Which version produced the published benchmark results?
+
+The published LongMemEval and LoCoMo results were obtained using a full internal version of MemoryBear that includes algorithms and features not yet released in the open-source edition. Results from an open-source deployment depend on its version, model configuration, and runtime environment. See the [MemoryBearBenchmark FAQ](https://github.com/SuanmoSuanyangTechnology/MemoryBearBenchmark#faq) for evaluation and reproduction details.
+
+### Why might newly written memories take time to become searchable?
+
+Some memory-writing workflows run asynchronously. After a request is accepted, background processing still needs to complete extraction, knowledge association, and index updates. If a newly written memory remains unavailable, check the task status, relevant Celery workers, task scheduler, and model service.
+
+### Why can historical memories remain after a knowledge update?
+
+Long-term memory should support both current facts and historical recall. For example, after someone moves to a new city, their previous place of residence may remain relevant. When evaluating knowledge updates, test current-fact retrieval, historical recall, and whether the final answer matches the requested time frame.
+
+### Why might forgetting leave memories unchanged after a trigger?
+
+Forgetting workflows have different trigger conditions. Manual node merging selects candidates based on activation values, time since last access, and relationships. Background quota-based forgetting runs when the active memory count exceeds the trigger threshold and uses a separate target count to determine how much to clear. Check the endpoint, threshold, forgetting configuration, and background task status when testing.
+
+### How should I evaluate API performance?
+
+Response time depends on the version, hardware, dataset size, retrieval mode, concurrency, and external model calls. Measure LLM-assisted question answering, memory-only retrieval, and complete HTTP request latency separately. Report average latency, P50, P95, and QPS under comparable workloads.
+
+---
+
 ## Tech Stack
 
 | Layer | Technology |
@@ -524,6 +554,10 @@ This project is licensed under the [Apache License 2.0](LICENSE).
 ---
 
 ## Community & Support
+
+Thanks to the following community developers for their code contributions:
+
+[@dlwlgnsrhy](https://github.com/dlwlgnsrhy) · [@h55n](https://github.com/h55n) · [@kbkb628](https://github.com/kbkb628) · [@octo-patch](https://github.com/octo-patch)
 
 - **Bug Reports & Feature Requests**: [GitHub Issues](https://github.com/SuanmoSuanyangTechnology/MemoryBear/issues)
 - **Contribute**: Please read our [Contributing Guide](CONTRIBUTING.md). Submit [Pull Requests](https://github.com/SuanmoSuanyangTechnology/MemoryBear/pulls) on a feature branch following Conventional Commits format

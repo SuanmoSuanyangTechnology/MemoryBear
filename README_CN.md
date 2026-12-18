@@ -140,6 +140,8 @@ MemoryBear 是红熊 AI 自主研发的新一代 AI 记忆系统，核心突破�
 
 ## 实验室指标
 
+> **评测适用版本**：以下成绩来自 MemoryBear 内部完整版本，包含部分尚未随开源版发布的算法与功能。
+
 我们在两项广泛使用的长期记忆基准上评估 MemoryBear：**LongMemEval**（ICLR 2025）和 **LoCoMo**（ACL 2024）。评估指标包括 **LLM-as-a-Judge 准确率（J）**和 **Token 级 F1 分数（F1）**，数值越高表示性能越好。
 
 MemoryBear 在两项基准中均取得领先的综合表现：LongMemEval 的 LLM Judge 准确率达到 **95.00%**，LoCoMo 的 LLM Judge 准确率达到 **91.54%**、Token-F1 达到 **67.49**。MemoryBear 尤其在单跳检索、多跳推理、时序推理、知识更新和对抗性问题等任务上展现出突出的长期记忆能力。
@@ -498,6 +500,34 @@ Step 8  使用管理员账号登录前端页面
 
 ---
 
+## FAQ
+
+### 开源版和企业版有什么区别？
+
+MemoryBear 开源版面向开发者和开源社区，提供基础记忆管理、知识萃取和记忆检索能力，支持自主部署和二次开发。企业版提供更完整的算法与产品功能，并针对企业业务场景进行优化。不同版本的功能范围和实现存在差异，具体以对应版本的发布说明及产品文档为准。
+
+### 公开的 Benchmark 成绩对应哪个版本？
+
+当前公布的 LongMemEval 和 LoCoMo 成绩来自 MemoryBear 内部完整版本，其中包含部分尚未随开源版发布的算法与功能。开源版的实测结果取决于具体版本、模型配置和运行环境。评测方法和复现范围请参阅 [MemoryBearBenchmark FAQ](https://github.com/SuanmoSuanyangTechnology/MemoryBearBenchmark/blob/main/README.zh-CN.md#faq)。
+
+### 为什么写入记忆后暂时无法检索到对应内容？
+
+部分记忆写入流程采用异步处理。接口受理请求后，仍需等待后台完成记忆萃取、知识关联和索引更新。若长时间无法检索到新写入的内容，请检查任务执行状态、对应 Celery Worker、任务调度器及模型服务的运行情况。
+
+### 为什么记忆更新后仍可能保留历史记录？
+
+长期记忆需要支持当前事实查询和历史事实追溯。例如在居住地发生变化后，过去的居住经历仍可能有价值。评估记忆更新能力时，建议分别验证当前事实的检索、历史事实的检索，以及最终回答是否符合询问的时间范围。
+
+### 为什么遗忘机制没有立即清理记忆？
+
+不同遗忘路径有各自的触发条件。手动节点融合根据激活值、未访问时间及关联关系筛选候选；后台配额遗忘在活跃记忆数量超过触发阈值时执行清理，目标保留数量用于确定清理目标。测试时请确认所使用的接口、触发阈值、遗忘配置及后台任务执行情况。
+
+### 如何评估 MemoryBear 的接口性能？
+
+接口响应时间受版本、硬件、数据规模、检索模式、并发量及外部模型调用影响。建议分别测量包含大模型生成的问答链路、纯记忆检索和完整 HTTP 请求的耗时，并在相同负载条件下报告平均延迟、P50、P95 和 QPS。
+
+---
+
 ## 技术栈
 
 | 层级 | 技术 |
@@ -525,6 +555,10 @@ Step 8  使用管理员账号登录前端页面
 ---
 
 ## 致谢与交流
+
+感谢以下社区开发者的代码贡献：
+
+[@dlwlgnsrhy](https://github.com/dlwlgnsrhy) · [@h55n](https://github.com/h55n) · [@kbkb628](https://github.com/kbkb628) · [@octo-patch](https://github.com/octo-patch)
 
 - **问题反馈**：请提交 [Issue](https://github.com/SuanmoSuanyangTechnology/MemoryBear/issues)
 - **贡献代码**：请阅读 [贡献指南](CONTRIBUTING.md)，提交 [Pull Request](https://github.com/SuanmoSuanyangTechnology/MemoryBear/pulls) 前请先创建功能分支并遵循 Conventional Commits 格式
