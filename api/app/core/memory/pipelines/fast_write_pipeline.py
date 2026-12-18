@@ -31,6 +31,7 @@ from app.core.memory.models.graph_models import DialogueNode
 from app.core.memory.utils.dialogue_id_utils import build_dialogue_id
 from app.core.memory.utils.log.bear_logger import BearLogger
 from app.core.utils.datetime_utils import ensure_dialog_at, parse_iso_to_utc_naive
+from redbear_model.errors import RemoteInvokeCancelledError
 
 logger = logging.getLogger(__name__)
 # 与 WritePipeline 共用同一个结构化步骤日志器（同名 logger，输出风格一致）
@@ -163,7 +164,20 @@ class FastWritePipeline:
                         emotion_result=emotion_result,
                     )
                     dialog_id = await self._persist(node)
-                    emotion_backfilled = await self._backfill_statement_emotions_if_superseded(node)
+                    try:
+                        emotion_backfilled = await self._backfill_statement_emotions_if_superseded(node)
+                    except RemoteInvokeCancelledError:
+                        raise
+                    except Exception as e:
+                        logger.warning(
+                            "[FastWrite] statement emotion backfill failed "
+                            "(dialogue persisted): dialogue_id=%s, end_user_id=%s, "
+                            "error_type=%s",
+                            dialog_id,
+                            self.end_user_id,
+                            type(e).__name__,
+                        )
+                        emotion_backfilled = 0
                     activity_saved = await self._project_fast_dialogue_activity(
                         dialog_id
                     )
@@ -359,7 +373,20 @@ class FastWritePipeline:
         from app.core.memory.emotion.emotion_resolver import detect_emotion
 
         started_at = perf_counter()
-        result = await detect_emotion(text, self.EMOTION_TIMEOUT_SEC, fallback=self._classify_with_llm)
+        try:
+            result = await detect_emotion(text, self.EMOTION_TIMEOUT_SEC, fallback=self._classify_with_llm)
+        except RemoteInvokeCancelledError:
+            raise
+        except Exception as e:
+            logger.warning(
+                "[FastWrite] emotion detection failed: mid=%s, end_user_id=%s, "
+                "config_id=%s, error_type=%s",
+                message_id,
+                self.end_user_id,
+                self.memory_config.config_id,
+                type(e).__name__,
+            )
+            return None
         if result is None:
             logger.warning(
                 "[FastWrite] emotion unclassified: mid=%s, end_user_id=%s, "

@@ -6346,7 +6346,7 @@ def sync_emotion_stats_for_user(
         result["status"] = "SUCCESS"
         logger.info(
             f"sync_emotion_stats_for_user 完成 user={end_user_id} "
-            f"rows={result.get('total_dialogues', 0)} "
+            f"upserted={result.get('total_dialogues', 0)} "
             f"耗时={time.time() - start_time:.1f}s"
         )
     except Exception as exc:

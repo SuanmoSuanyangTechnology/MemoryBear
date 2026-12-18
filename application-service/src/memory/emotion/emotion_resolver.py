@@ -17,6 +17,7 @@ from typing import Any, Optional
 from redbear_model.emotion.contracts import FastWriteEmotionResult, normalize_emotion_leaf
 from redbear_model.emotion.taxonomy import LEAF_DEFAULT_POLICIES
 from redbear_model.emotion.client import classify_emotion
+from redbear_model.errors import RemoteInvokeCancelledError
 
 from ...config import current_settings
 from ..emotion_policy import EMOTION_POLICY_PLUGIN
@@ -211,7 +212,17 @@ async def apply_detection(
             tenant_id, app_id, (perf_counter() - started) * 1000,
         )
         return base_prompt
-    result = await detection
+    try:
+        result = await detection
+    except RemoteInvokeCancelledError:
+        raise
+    except Exception as e:
+        logger.warning(
+            "[EmotionReply] failed event=prompt_injection tenant_id=%s app_id=%s "
+            "reason=detect_error error_type=%s elapsed_ms=%.1f",
+            tenant_id, app_id, type(e).__name__, (perf_counter() - started) * 1000,
+        )
+        return base_prompt
     emotion_code = result.emotion if result is not None else None
     score = result.score if result is not None else None
     safe_score = f"{score:.3f}" if score is not None else "unavailable"

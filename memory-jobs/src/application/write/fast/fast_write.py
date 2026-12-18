@@ -23,6 +23,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
+from redbear_model.errors import RemoteInvokeCancelledError
+
 from src.application.write.dialogue_ids import build_dialogue_id
 from src.application.write.fast.scene_boundary import LLM_FALLBACK_FAILED_CONTINUE
 
@@ -409,7 +411,10 @@ class FastWriteMemoryUseCase:
                 project_only=project_only,
             )
         except Exception as exc:  # noqa: BLE001 - the fast result must survive
-            logger.warning("fast write emotion backfill failed: %s", exc)
+            logger.warning(
+                "fast write emotion backfill failed: dialogue_id=%s error_type=%s",
+                dialogue["id"], type(exc).__name__,
+            )
             return 0
 
     def _emotion(
@@ -419,8 +424,13 @@ class FastWriteMemoryUseCase:
             return None, None
         try:
             result = self._classify_emotion(content, request.message_id)
+        except RemoteInvokeCancelledError:
+            raise
         except Exception as exc:  # noqa: BLE001 - degrade, never fail the write
-            logger.warning("fast write emotion failed: %s", exc)
+            logger.warning(
+                "fast write emotion failed: mid=%s error_type=%s",
+                request.message_id, type(exc).__name__,
+            )
             return None, None
         if result is None:
             return None, None

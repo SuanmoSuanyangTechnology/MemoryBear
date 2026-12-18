@@ -12,6 +12,7 @@ from redbear_model.emotion.contracts import (
     FastWriteEmotionResult,
     normalize_emotion_leaf,
 )
+from redbear_model.errors import RemoteInvokeCancelledError
 
 from src.common.errors import BizCode, ProfileError
 from src.infrastructure.emotion_classifier import EmotionClassifier
@@ -91,7 +92,16 @@ class EmotionReplyService:
             )
 
         trace_id = context.trace_id
-        result = await self._predict_emotion(context.workspace_id, message)
+        try:
+            result = await self._predict_emotion(context.workspace_id, message)
+        except RemoteInvokeCancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "emotion reply degraded: request_id=%s fault=detect_error error_type=%s",
+                trace_id, type(exc).__name__,
+            )
+            return EmotionReplyData()
         if result is None:
             logger.warning(
                 "emotion reply degraded: request_id=%s fault=emotion_unavailable", trace_id

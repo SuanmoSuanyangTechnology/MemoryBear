@@ -3,6 +3,8 @@
 import logging
 from typing import cast
 
+from redbear_model.errors import RemoteInvokeCancelledError
+
 from app.core.error_codes import BizCode
 from app.core.exceptions import BusinessException
 from app.core.memory.emotion import emotion_resolver
@@ -33,7 +35,12 @@ async def resolve_emotion_reply(message: str) -> EmotionReplyData:
         _log_result(EmotionReplyData(), "provider_unavailable")
         raise BusinessException("情绪回应策略能力不可用", BizCode.SERVICE_UNAVAILABLE)
 
-    result = await emotion_resolver.detect_emotion(message)
+    try:
+        result = await emotion_resolver.detect_emotion(message)
+    except RemoteInvokeCancelledError:
+        raise
+    except Exception as exc:
+        return _log_result(EmotionReplyData(), type(exc).__name__)
     if result is None:
         return _log_result(EmotionReplyData(), "emotion_unavailable")
 

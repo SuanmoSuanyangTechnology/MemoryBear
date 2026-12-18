@@ -8,8 +8,7 @@ Parity with the API's ``FastWritePipeline._extract_emotion``:
 * A miss classifies through GPUStack ``/predict`` into the shared hierarchical
   taxonomy (7 primaries / 30 leaves) and shares one total budget with the LLM
   fallback, exactly like ``redbear_model.emotion.client.classify_emotion``.
-* Any failure degrades to ``None`` -- a service outage must never look like
-  ``neutral`` (the caller only writes emotion when a real result exists).
+* Classification failures return ``None``, never ``neutral``. Cancellation propagates.
 
 The worker is synchronous and calls this from the fast-write thread pool, so
 each classification runs its coroutine on a fresh event loop there. The HTTP
@@ -33,6 +32,7 @@ from redbear_model.emotion.client import (
     predict_emotion,
 )
 from redbear_model.emotion.contracts import FastWriteEmotionResult
+from redbear_model.errors import RemoteInvokeCancelledError
 
 logger = logging.getLogger(__name__)
 
@@ -92,11 +92,8 @@ class FastWriteEmotionClassifier:
             return None
         try:
             result = asyncio.run(self._classify(text, fallback))
-        except RuntimeError as exc:
-            # ``asyncio.run`` refuses to nest inside a running loop; the worker
-            # never has one, so this is a wiring error rather than an outage.
-            logger.warning("fast write emotion cannot run here: %s", exc)
-            return None
+        except RemoteInvokeCancelledError:
+            raise
         except Exception as exc:  # noqa: BLE001 - degrade, never fail the write
             logger.warning(
                 "fast write emotion failed, degrading to None: text_len=%s error_type=%s",

@@ -3,8 +3,7 @@
 - 只在 App 开关 ``features.emotion_reply.enabled`` 打开时工作。
 - 对当前 user 消息调用 GPUStack，默认总超时读取
   ``FAST_WRITE_EMOTION_TOTAL_TIMEOUT_SECONDS``；
-  超时/异常/未配置一律降级为 None，绝不影响正常回复。
-- 本模块**永不抛异常**，返回值始终 ≥ base_prompt。
+  未配置、超时或识别失败时保留原提示词。外部任务取消和远程调用取消继续传播。
 """
 
 from __future__ import annotations
@@ -16,6 +15,7 @@ from typing import Any, Optional
 
 from redbear_model.emotion.contracts import FastWriteEmotionResult
 from redbear_model.emotion.client import EmotionFallback, classify_emotion
+from redbear_model.errors import RemoteInvokeCancelledError
 
 from app.core.config import settings
 from app.integrations.model.errors import ModelServiceClientError
@@ -210,7 +210,17 @@ async def _apply_detection_inner(
             tenant_id, app_id, (perf_counter() - started) * 1000,
         )
         return base_prompt
-    result = await detection
+    try:
+        result = await detection
+    except RemoteInvokeCancelledError:
+        raise
+    except Exception as e:
+        logger.warning(
+            "[EmotionReply] failed event=prompt_injection tenant_id=%s app_id=%s "
+            "reason=detect_error error_type=%s elapsed_ms=%.1f",
+            tenant_id, app_id, type(e).__name__, (perf_counter() - started) * 1000,
+        )
+        return base_prompt
     emotion_code = result.emotion if result is not None else None
     score = result.score if result is not None else None
     safe_score = f"{score:.3f}" if score is not None else "unavailable"

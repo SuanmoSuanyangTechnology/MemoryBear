@@ -120,7 +120,7 @@ class DialogueEmotionRawRepository:
     # ------------------------------------------------------------------
 
     def upsert_raw_batch(self, rows: List[Dict[str, Any]]) -> int:
-        """按 id 主键批量补齐缺失的原始对话明细（事务由调用方提交）
+        """按 id 主键批量 Upsert 原始对话明细（事务由调用方提交）
 
         超过 UPSERT_CHUNK_SIZE 行时自动分片（同一事务内多条语句），
         避免单语句过大导致 WAL 膨胀与索引维护开销集中。
@@ -132,7 +132,7 @@ class DialogueEmotionRawRepository:
                   created_at 为 naive UTC，end_user_id 为 uuid 或其字符串
 
         Returns:
-            int: 写入行数
+            int: 写入或更新的行数
         """
         if not rows:
             return 0
@@ -150,8 +150,17 @@ class DialogueEmotionRawRepository:
         for i in range(0, len(values), self.UPSERT_CHUNK_SIZE):
             chunk = values[i : i + self.UPSERT_CHUNK_SIZE]
             stmt = pg_insert(DialogueEmotionRaw).values(chunk)
-            # created_at 是对话时间，不是识别版本。补数只能补缺，不能覆盖已有结果。
-            result = self.db.execute(stmt.on_conflict_do_nothing(index_elements=["id"]))
+            # 同一对话可能被重新识别或跨用户修正，冲突时无条件以本次结果为准。
+            result = self.db.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=["id"],
+                    set_={
+                        "end_user_id": stmt.excluded.end_user_id,
+                        "created_at": stmt.excluded.created_at,
+                        "emotion": stmt.excluded.emotion,
+                    },
+                )
+            )
             total += result.rowcount
         logger.debug(f"批量 Upsert 对话情绪明细: {total} 行")
         return total

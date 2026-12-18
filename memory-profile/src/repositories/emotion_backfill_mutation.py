@@ -1,11 +1,11 @@
 """Read repair for the API-owned dialogue emotion projection.
 
-Sync only fills rows the projection is missing. An existing row may already hold a
-newer classification (the API writer upserts the same conversation as it finishes
-a fast write), and this table carries no version column to compare, so the safe
-idempotent rule is: normalize on insert, never overwrite an existing row.
+Both writers upsert by dialogue id: an existing row is corrected in place when the
+stored dialogue's emotion, owner or timestamp changes. Leaf normalization applies
+to every written value.
 """
 
+import logging
 from datetime import datetime
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -17,6 +17,8 @@ from src.common.normalization import as_utc_naive
 from src.infrastructure.neo4j import Neo4jManager
 from src.infrastructure.postgres import PostgresManager
 from src.models.references import DialogueEmotionRaw
+
+logger = logging.getLogger(__name__)
 
 
 class EmotionBackfillMutationRepository:
@@ -46,15 +48,22 @@ class EmotionBackfillMutationRepository:
             end_dt=end,
         )
         if not rows:
+            logger.info("Emotion backfill: user=%s window=[%s, %s) scanned=0 upserted=0", user_id, start, end)
             return 0
         values = self._to_values(user_id, rows)
+        upserted = 0
         async with self.postgres.session() as session:
             for start_index in range(0, len(values), 1000):
-                await session.execute(
+                result = await session.execute(
                     self._upsert_statement(values[start_index : start_index + 1000])
                 )
+                upserted += result.rowcount
             await session.commit()
-        return len(values)
+        logger.info(
+            "Emotion backfill: user=%s window=[%s, %s) scanned=%s upserted=%s",
+            user_id, start, end, len(values), upserted,
+        )
+        return upserted
 
     @staticmethod
     def _to_values(user_id: UUID, rows: list[dict]) -> list[dict]:
@@ -84,7 +93,13 @@ class EmotionBackfillMutationRepository:
 
     @staticmethod
     def _upsert_statement(values: list[dict]):
-        """Insert-only upsert: an existing row may already hold a newer result."""
-        return insert(DialogueEmotionRaw).values(values).on_conflict_do_nothing(
-            index_elements=["id"]
+        """Upsert by dialogue id: a conflicting row takes the latest stored values."""
+        stmt = insert(DialogueEmotionRaw).values(values)
+        return stmt.on_conflict_do_update(
+            index_elements=["id"],
+            set_={
+                "end_user_id": stmt.excluded.end_user_id,
+                "created_at": stmt.excluded.created_at,
+                "emotion": stmt.excluded.emotion,
+            },
         )
