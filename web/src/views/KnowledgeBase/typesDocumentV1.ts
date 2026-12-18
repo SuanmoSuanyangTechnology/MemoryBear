@@ -331,6 +331,7 @@ export interface V1ChunkListResponse {
     pagesize: number;
     total: number;
     has_next: boolean;
+    hasnext: boolean;
   };
 }
 

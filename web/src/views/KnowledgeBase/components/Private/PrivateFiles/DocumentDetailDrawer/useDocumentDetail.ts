@@ -62,7 +62,7 @@ const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords }: U
         const items = Array.isArray(response?.items) ? response.items : [];
         setChunks((previous) => append ? [...previous, ...items] : items);
         setChunkTotal(response?.page?.total ?? 0);
-        setChunkHasMore(Boolean(response?.page?.has_next));
+        setChunkHasMore(Boolean(response?.page?.has_next ?? response?.page?.hasnext));
         chunkPageRef.current = pageNum;
       })
       .catch(() => message.error(t('common.loadFailed')))
