@@ -2,17 +2,18 @@ import { useEffect, useMemo, useState, useRef, type FC } from 'react';
 import { useNavigate, useParams, useLocation, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button, Spin, message, Switch, App, Divider, Flex } from 'antd';
+import { InfoCircleOutlined } from '@ant-design/icons';
 import copy from 'copy-to-clipboard'
 
 import { useBreadcrumbManager, type BreadcrumbPath } from '@/hooks/useBreadcrumbManager';
-import { getDocumentChunkList, downloadFile, updateDocument } from '@/api/knowledgeBase';
-import { createDocumentChunkV1, updateDocumentChunkV1 } from '@/api/knowledgeBaseV1';
+import { downloadFile, updateDocument } from '@/api/knowledgeBase';
+import { createDocumentChunkV1, updateDocumentChunkV1, getDocumentChunkListV1 } from '@/api/knowledgeBaseV1';
 import { getDocumentDetailV1 } from '@/api/knowledgeBaseDocument'
-import type { RecallTestData } from '@/views/KnowledgeBase/types';
-import type { V1DocumentsItem } from '@/views/KnowledgeBase/typesDocumentV1';
+import type { V1ChunkItem, V1DocumentsItem } from '@/views/KnowledgeBase/typesDocumentV1';
+import { isQaDocument } from '@/views/KnowledgeBase/typesDocumentV1';
 import { formatDateTime } from '@/utils/format';
 import InfoPanel, { type InfoItem } from '../components/InfoPanel';
-import RecallTestResult from '../components/RecallTestResult';
+import DocumentChunkList from '../components/DocumentChunkList';
 import SearchInput from '@/components/SearchInput';
 import DocumentPreview from '@/components/DocumentPreview';
 import InsertModal, { type InsertModalRef } from '../components/InsertModal';
@@ -66,7 +67,7 @@ const DocumentDetails: FC = () => {
   };
   const [loading, setLoading] = useState(false);
   const [document, setDocument] = useState<V1DocumentsItem | null>(null);
-  const [chunkList, setChunkList] = useState<RecallTestData[]>([]);
+  const [chunkList, setChunkList] = useState<V1ChunkItem[]>([]);
   const [infoItems, setInfoItems] = useState<InfoItem[]>([]);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
@@ -211,41 +212,22 @@ const DocumentDetails: FC = () => {
     }
     setChunkLoading(true);
     try {
-      const response = await getDocumentChunkList({ 
-        kb_id: knowledgeBaseId, 
-        document_id: documentId,
+      const response = await getDocumentChunkListV1(knowledgeBaseId || '', documentId, {
         keywords: keywords || undefined,
         page: pageNum,
         pagesize: 20,
-        _t: force ? Date.now() : undefined, // Add timestamp to break cache when force refresh
       });
       
-      // Convert data format to match RecallTestData
-      const formattedChunks: RecallTestData[] = response.items.map((item: any) => ({
-        page_content: item.page_content || item.content || '',
-        vector: null,
-        metadata: {
-          doc_id: item.metadata.doc_id || '',
-          file_id: item.metadata.file_id || document?.file_id || '',
-          file_name: item.metadata.file_name || document?.file_name || '',
-          file_created_at: item.metadata.file_created_at || item.metadata.created_at || '',
-          document_id: item.metadata.document_id || documentId || '',
-          knowledge_id: item.metadata.knowledge_id || knowledgeBaseId || '',
-          sort_id: item.metadata.sort_id || item.id || 0,
-          score: item.metadata.score || null, // Chunk list has no similarity score
-          status: item.metadata.status,
-        },
-        children: item.children || [],
-      }));
+      const items = Array.isArray(response?.items) ? response.items : [];
       
       if (append) {
-        setChunkList(prev => [...prev, ...formattedChunks]);
+        setChunkList(prev => [...prev, ...items]);
       } else {
-        setChunkList(formattedChunks);
+        setChunkList(items);
       }
       
-      setHasMore(response.page?.has_next ?? false);
-      setTotal(response.page?.total ?? 0);
+      setHasMore(Boolean(response?.page?.has_next));
+      setTotal(response?.page?.total ?? 0);
     } catch (error) {
       console.error('Failed to fetch document details:', error);
       message.error(t('common.loadFailed'));
@@ -286,87 +268,61 @@ const DocumentDetails: FC = () => {
     insertModalRef.current?.handleOpen(documentId, undefined, undefined, parentChunkId);
   };
 
+  const reloadChunks = () => {
+    setPage(1);
+    ChunkList(1, false, true);
+  };
+
+  const handleEditChunk = (item: V1ChunkItem, index: number) => {
+    if (!documentId) return;
+    const chunkId = String(item.chunk_id || item.metadata?.doc_id || index);
+    const initialContent = isQaDocument(document)
+      ? `Q: ${item.question || item.content || ''}\n A: ${item.answer || ''}`
+      : (item.content || item.page_content);
+    insertModalRef.current?.handleOpen(documentId, initialContent, chunkId);
+  };
+
   // Handle insert/edit content
   const handleInsertContent = async (_docId: string, content: string | Record<string, string>, chunkId?: string, parentChunkId?: string): Promise<boolean> => {
     try {
       if (chunkId) {
         // Edit mode: Update existing chunk
-        const response = await updateDocumentChunkV1(knowledgeBaseId || '', documentId, chunkId, { content });
-
-        // Handle both regular chunks and child chunks
-        setChunkList(prev => prev.map(item => {
-          // Check if current item is the target chunk
-          if (item.metadata?.doc_id === chunkId) {
-            return {
-              ...item,
-              page_content: typeof content === 'object'
-                ? `Q: ${response.metadata.question}\n A: ${response.metadata.answer}`
-                :  response.page_content || content
-            };
-          }
-          
-          // Check if target chunk is a child of current item
-          if (item.children && item.children.length > 0) {
-            const updatedChildren = item.children.map(child => {
-              if (child.metadata?.doc_id === chunkId) {
-                return { 
-                  ...child, 
-                  page_content: typeof content === 'object' 
-                    ? `Q: ${response.metadata.question}\n A: ${response.metadata.answer}` 
-                    : response.page_content || content 
-                };
-              }
-              return child;
-            });
-            
-            // Check if any children were updated
-            const hasUpdates = updatedChildren.some((child, i) => child !== item.children?.[i]);
-            if (hasUpdates) {
-              return { ...item, children: updatedChildren };
-            }
-          }
-          
-          return item;
-        }));
-        
-        return true;
-      } else {
-        // Insert mode: Create new chunk
-        await createDocumentChunkV1(knowledgeBaseId || '', documentId, {
-          content,
-          chunk_type: parentChunkId ? 'child' : isParentChildMode ? 'parent' : undefined,
-          parent_id: parentChunkId
-        });
+        await updateDocumentChunkV1(knowledgeBaseId || '', documentId, chunkId, { content });
+        reloadChunks();
         return true;
       }
+      // Insert mode: Create new chunk
+      await createDocumentChunkV1(knowledgeBaseId || '', documentId, {
+        content,
+        chunk_type: isQaDocument(document) ? 'qa' : (parentChunkId ? 'child' : isParentChildMode ? 'parent' : undefined),
+        parent_id: parentChunkId,
+      });
+      reloadChunks();
+      return true;
     } catch (error) {
       console.error('Operation failed:', error);
       return false;
     }
   };
 
-  // Handle click on text chunk
-  const handleChunkClick = (item: RecallTestData, index: number) => {
-    if (!documentId) return;
-    
-    const chunkId = String(item.metadata?.doc_id || index);
-    
-    // Check if this is a child chunk (sub-section)
-    const isChildChunk = index !== undefined;
-    
-    if (isChildChunk) {
-      // For child chunks, we still use the child's doc_id for editing
-      // The parentDocId is stored in metadata for reference
-      insertModalRef.current?.handleOpen(documentId, item.page_content, chunkId);
-    } else {
-      // For regular chunks
-      insertModalRef.current?.handleOpen(documentId, item.page_content, chunkId);
-    }
+  const handleInsertChildChunk = async (parentId: string, content: string): Promise<void> => {
+    if (!documentId) throw new Error('documentId required');
+    await createDocumentChunkV1(knowledgeBaseId || '', documentId, {
+      content,
+      chunk_type: 'child',
+      parent_id: parentId,
+    });
+    reloadChunks();
   };
 
   const handleDownload = () => {
     if (!document) return;
-    downloadFile(document.file_id || '', document.file_name, document.parser_id === 'qa')
+    downloadFile(document.file_id || '', document.file_name, true)
+  };
+
+  const handleExportQa = () => {
+    if (!document) return;
+    downloadFile(document.file_id || '', document.file_name, false)
   };
   const onChange = (checked: boolean) => {
       updateDocument(documentId, {
@@ -440,6 +396,22 @@ const DocumentDetails: FC = () => {
         {/* Left: Document info */}
         <Flex vertical className='rb:w-80 rb:h-full! rb:overflow-hidden'>
           <div className='rb:h-full rb-border-r rb:p-4 rb:overflow-y-auto'>
+            {isQaDocument(document) && (
+              <Flex align="flex-start" gap={2} className="rb:mb-4 rb:rounded-[10px] rb:border rb:border-[#FEDF89] rb:bg-[#FFFAEB] rb:px-3 rb:py-2.5">
+                <InfoCircleOutlined className="rb:mt-0.5 rb:text-[14px] rb:text-[#B54708]" />
+                <Flex vertical gap={0.5} className="rb:min-w-0 rb:flex-1">
+                  <strong className="rb:text-[13px] rb:font-semibold rb:leading-5 rb:text-[#7A2E0E]">
+                    {t('knowledgeBase.legacyQaNoticeTitle')}
+                  </strong>
+                  <span className="rb:text-[12px] rb:leading-4 rb:text-[#5B6167]">
+                    {t('knowledgeBase.legacyQaNoticeDesc')}
+                  </span>
+                </Flex>
+                <Button type="link" size="small" disabled className="rb:shrink-0 rb:!px-0">
+                  {t('knowledgeBase.goCreateQaKb')}
+                </Button>
+              </Flex>
+            )}
             <DocumentMetadata 
               documentId={documentId} 
               knowledgeBaseId={knowledgeBaseId || ''}
@@ -452,6 +424,11 @@ const DocumentDetails: FC = () => {
             <Button type='primary' onClick={handleDownload} className="rb:mt-4 rb:w-full">
               {t('knowledgeBase.downloadOriginal')}
             </Button>
+            {isQaDocument(document) && (
+              <Button onClick={handleExportQa} className="rb:mt-2 rb:w-full">
+                {t('knowledgeBase.exportQaPairs')}
+              </Button>
+            )}
           </div>
         </Flex>
         
@@ -460,24 +437,23 @@ const DocumentDetails: FC = () => {
           id="chunkScrollableDiv"
           className="rb:flex-1 rb:bg-white rb:rounded-lg rb:p-4 rb:overflow-y-auto"
         >
-          <h2 className="rb:text-lg rb:font-medium rb:mb-4">
-            {t('knowledgeBase.chunkList')}
-          </h2>
-          <RecallTestResult 
-            refresh={handleBack}
-            data={chunkList} 
-            total={total}
-            showEmpty={false}
-            hasMore={hasMore}
-            loadMore={loadMoreChunks}
-            loading={chunkLoading}
+          <DocumentChunkList
+            chunks={chunkList}
+            chunkTotal={total}
+            chunkHasMore={hasMore}
+            chunkLoading={chunkLoading}
+            isParentChildMode={!!isParentChildMode}
+            isQa={isQaDocument(document)}
+            keywords={keywords}
+            knowledgeBaseId={knowledgeBaseId || ''}
+            documentId={documentId}
             scrollableTarget="chunkScrollableDiv"
-            editable={true}
-            onItemClick={handleChunkClick}
-            parserMode={parserMode}
-            handleCopy={handleCopy}
-            handleInsert={handleInsert}
-            isParentChildMode={isParentChildMode}
+            onSearch={handleSearch}
+            onLoadMore={loadMoreChunks}
+            onEditChunk={handleEditChunk}
+            onInsertChunk={handleInsert}
+            onInsertChildChunk={handleInsertChildChunk}
+            refresh={reloadChunks}
           />
         </div>
       </Flex>
@@ -485,10 +461,11 @@ const DocumentDetails: FC = () => {
       {/* Insert content modal */}
       <InsertModal 
         ref={insertModalRef}
-        isParentChildMode={isParentChildMode}
-        parserMode={parserMode}
+        isParentChildMode={!!isParentChildMode}
+        parserMode={isQaDocument(document) ? 1 : parserMode}
+        defaultQaMode={isQaDocument(document)}
         onInsert={handleInsertContent}
-        onSuccess={handleBack}
+        onSuccess={reloadChunks}
       />
     </Flex>
   );

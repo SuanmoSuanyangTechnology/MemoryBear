@@ -260,3 +260,86 @@ export interface V1DocumentListResponse {
   items: V1DocumentsItem[];
   page: V1DocumentPagination;
 }
+
+/** Chunk type: chunk, parent, child, source, qa */
+export type V1ChunkType = 'chunk' | 'parent' | 'child' | 'source' | 'qa';
+/** Chunk index status: pending, indexing, done, failed, not_required */
+export type V1IndexStatus = 'pending' | 'indexing' | 'done' | 'failed' | 'not_required';
+
+export interface V1ChunkMetadata {
+  knowledge_id?: string;
+  document_id?: string;
+  sort_id?: number;
+  status?: number;
+  is_enabled?: boolean;
+  chunk_type?: V1ChunkType | null;
+  block_type?: string | null;
+  parent_id?: string | null;
+  source_chunk_id?: string | null;
+  question?: string | null;
+  answer?: string | null;
+  asset_file_ids?: string[];
+  vision_text?: string | null;
+  heading?: string | null;
+  /** Logical chunk id; same as chunk_id, use this value for the doc_id in the operation path */
+  doc_id?: string;
+  file_id?: string;
+  file_name?: string;
+  file_created_at?: number;
+  score?: number | null;
+}
+
+/** v1 chunk object (items element of GET /chunks/v1/{kb_id}/{document_id}/chunks etc.) */
+export interface V1ChunkItem {
+  /** Logical chunk id; same as metadata.doc_id */
+  chunk_id: string;
+  knowledge_id?: string;
+  document_id?: string;
+  /** Raw content for editing; for Q&A chunks it is the question text, the answer is taken from answer */
+  content?: string;
+  sort_id?: number;
+  status?: number;
+  is_enabled?: boolean;
+  chunk_type?: V1ChunkType | null;
+  block_type?: string | null;
+  parent_id?: string | null;
+  source_chunk_id?: string | null;
+  question?: string | null;
+  answer?: string | null;
+  asset_file_ids?: string[];
+  vision_text?: string | null;
+  heading?: string | null;
+  index_status?: V1IndexStatus;
+  /** Backward-compatible display content */
+  page_content?: string;
+  vector?: number[] | null;
+  metadata?: V1ChunkMetadata;
+  /** Child chunks; children do not nest further */
+  children?: V1ChunkItem[] | null;
+}
+
+export interface V1ChunkListQuery {
+  page?: number;
+  pagesize?: number;
+  keywords?: string;
+}
+
+export interface V1ChunkListResponse {
+  items: V1ChunkItem[];
+  page: {
+    page: number;
+    pagesize: number;
+    total: number;
+    has_next: boolean;
+  };
+}
+
+/** Delete chunk v1 response */
+export interface V1ChunkDeleteResult {
+  chunk_id: string;
+  index_status: V1IndexStatus;
+}
+
+/** Whether this is a legacy Q&A document: parser_id=qa or processing_configuration.parsing.document_kind=qa */
+export const isQaDocument = (doc?: V1DocumentsItem | null): boolean =>
+  Boolean(doc && (doc.parser_id === 'qa' || doc.processing_configuration?.parsing?.document_kind === 'qa'));

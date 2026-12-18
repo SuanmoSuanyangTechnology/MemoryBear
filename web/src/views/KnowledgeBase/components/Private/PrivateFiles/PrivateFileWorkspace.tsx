@@ -39,7 +39,9 @@ import RelatedWikiDrawer, { type RelatedWikiDrawerRef } from './RelatedWikiDrawe
 import CreateFolderModal from '../../CreateFolderModal';
 import UploadFileModalV1, { type UploadFileModalV1Ref } from '../../UploadFileModalV1';
 import type { V1DocumentListQuery, V1DocumentsItem } from '../../../typesDocumentV1'
+import { isQaDocument } from '../../../typesDocumentV1'
 import DocumentDetailDrawer, { type DocumentDetailDrawerRef } from './DocumentDetailDrawer';
+import Tag from '@/components/Tag';
 
 export interface PrivateFileWorkspaceRef {
   refreshTable: () => void;
@@ -218,7 +220,13 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   };
 
   const getOptMenuItems = (row: V1DocumentsItem): MenuProps['items'] => {
+    const isQa = isQaDocument(row);
     const options: MenuProps['items'] = [
+      ...(isQa ? [{
+        key: 'exportQaPairs',
+        label: t('knowledgeBase.exportQaPairs'),
+        onClick: () => void downloadFile(row.file_id ?? '', row.file_name ?? '', false),
+      }] : []),
       {
         key: 'download',
         label: t('knowledgeBase.download'),
@@ -230,7 +238,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
         onClick: () => handleDelete(row),
       },
     ];
-    if (row.processing_configuration?.parsing.document_kind === 'qa') return options;
+    if (isQa) return options;
     return [{
       key: 'rechunking',
       label: t('knowledgeBase.reparseTitle'),
@@ -258,6 +266,11 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
             >
               {stripFileNameExtension(record.file_name || text, record.file_ext)}
             </span>
+            {isQaDocument(record) && (
+              <Tag color="warning">
+                {t('knowledgeBase.legacyQa')}
+              </Tag>
+            )}
           </Flex>
         );
       },
