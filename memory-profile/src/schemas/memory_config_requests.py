@@ -245,3 +245,15 @@ class EmptyBody(BaseModel):
     """Placeholder for endpoints that take no body."""
 
     model_config = ConfigDict(extra="ignore")
+
+
+class ConfidenceCalibrationUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    config_id: UUID
+    confidence_calibration_enabled: StrictBool
+    confidence_auto_adjust_by_usage: StrictBool
+    confidence_suspicious_threshold: int = Field(strict=True, ge=0, le=100)
+    confidence_decay_half_life_days: int = Field(strict=True, ge=1, le=365)
+    confidence_max_pending: int = Field(strict=True, ge=10, le=2000)
+    confidence_pending_in_retrieval: StrictBool

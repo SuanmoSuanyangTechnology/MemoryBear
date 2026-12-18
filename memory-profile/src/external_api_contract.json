@@ -3607,6 +3607,117 @@
         "status_code": 200
       }
     },
+    "GET /internal/v1/memory_config/read_config_confidence_calibration": {
+      "endpoint": "read_config_confidence_calibration",
+      "parameters": {
+        "query:config_id": {
+          "in": "query",
+          "annotation": "uuid.UUID",
+          "required": true,
+          "default": null,
+          "constraints": []
+        }
+      },
+      "response": {
+        "model": "src.common.responses.ApiResponse[ConfidenceCalibrationData]",
+        "status_code": 200,
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "required": false,
+            "default": 0,
+            "constraints": []
+          },
+          "msg": {
+            "annotation": "str",
+            "required": false,
+            "default": "OK",
+            "constraints": []
+          },
+          "data": {
+            "annotation": "src.schemas.memory_config.ConfidenceCalibrationData",
+            "required": true,
+            "default": null,
+            "constraints": [],
+            "fields": {
+              "config_id": {
+                "annotation": "uuid.UUID",
+                "required": true,
+                "default": null,
+                "constraints": []
+              },
+              "is_default": {
+                "annotation": "bool",
+                "required": true,
+                "default": null,
+                "constraints": []
+              },
+              "confidence_calibration_enabled": {
+                "annotation": "bool",
+                "required": true,
+                "default": null,
+                "constraints": []
+              },
+              "confidence_auto_adjust_by_usage": {
+                "annotation": "bool",
+                "required": true,
+                "default": null,
+                "constraints": []
+              },
+              "confidence_suspicious_threshold": {
+                "annotation": "int",
+                "required": true,
+                "default": null,
+                "constraints": [
+                  "Ge(ge=0)",
+                  "Le(le=100)"
+                ]
+              },
+              "confidence_decay_half_life_days": {
+                "annotation": "int",
+                "required": true,
+                "default": null,
+                "constraints": [
+                  "Ge(ge=1)",
+                  "Le(le=365)"
+                ]
+              },
+              "confidence_max_pending": {
+                "annotation": "int",
+                "required": true,
+                "default": null,
+                "constraints": [
+                  "Ge(ge=10)",
+                  "Le(le=2000)"
+                ]
+              },
+              "confidence_pending_in_retrieval": {
+                "annotation": "bool",
+                "required": true,
+                "default": null,
+                "constraints": []
+              }
+            },
+            "config": {
+              "from_attributes": true
+            }
+          },
+          "error": {
+            "annotation": "str",
+            "required": false,
+            "default": "",
+            "constraints": []
+          },
+          "time": {
+            "annotation": "int",
+            "required": false,
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "constraints": []
+          }
+        }
+      }
+    },
     "GET /internal/v1/memory_config/read_all_config": {
       "endpoint": "read_all_config",
       "parameters": {},
@@ -5399,6 +5510,182 @@
         },
         "model": "src.common.responses.ApiResponse[dict[str, Any]]",
         "status_code": 200
+      }
+    },
+    "POST /internal/v1/memory_config/update_config_confidence_calibration": {
+      "endpoint": "update_config_confidence_calibration",
+      "parameters": {
+        "body:body": {
+          "in": "body",
+          "annotation": "src.schemas.memory_config_requests.ConfidenceCalibrationUpdate",
+          "required": true,
+          "default": null,
+          "constraints": [],
+          "fields": {
+            "config_id": {
+              "annotation": "uuid.UUID",
+              "required": true,
+              "default": null,
+              "constraints": []
+            },
+            "confidence_calibration_enabled": {
+              "annotation": "bool",
+              "required": true,
+              "default": null,
+              "constraints": [
+                "Strict(strict=True)"
+              ]
+            },
+            "confidence_auto_adjust_by_usage": {
+              "annotation": "bool",
+              "required": true,
+              "default": null,
+              "constraints": [
+                "Strict(strict=True)"
+              ]
+            },
+            "confidence_suspicious_threshold": {
+              "annotation": "int",
+              "required": true,
+              "default": null,
+              "constraints": [
+                "Strict(strict=True)",
+                "Ge(ge=0)",
+                "Le(le=100)"
+              ]
+            },
+            "confidence_decay_half_life_days": {
+              "annotation": "int",
+              "required": true,
+              "default": null,
+              "constraints": [
+                "Strict(strict=True)",
+                "Ge(ge=1)",
+                "Le(le=365)"
+              ]
+            },
+            "confidence_max_pending": {
+              "annotation": "int",
+              "required": true,
+              "default": null,
+              "constraints": [
+                "Strict(strict=True)",
+                "Ge(ge=10)",
+                "Le(le=2000)"
+              ]
+            },
+            "confidence_pending_in_retrieval": {
+              "annotation": "bool",
+              "required": true,
+              "default": null,
+              "constraints": [
+                "Strict(strict=True)"
+              ]
+            }
+          },
+          "config": {
+            "extra": "forbid"
+          }
+        }
+      },
+      "response": {
+        "model": "src.common.responses.ApiResponse[ConfidenceCalibrationData]",
+        "status_code": 200,
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "required": false,
+            "default": 0,
+            "constraints": []
+          },
+          "msg": {
+            "annotation": "str",
+            "required": false,
+            "default": "OK",
+            "constraints": []
+          },
+          "data": {
+            "annotation": "src.schemas.memory_config.ConfidenceCalibrationData",
+            "required": true,
+            "default": null,
+            "constraints": [],
+            "fields": {
+              "config_id": {
+                "annotation": "uuid.UUID",
+                "required": true,
+                "default": null,
+                "constraints": []
+              },
+              "is_default": {
+                "annotation": "bool",
+                "required": true,
+                "default": null,
+                "constraints": []
+              },
+              "confidence_calibration_enabled": {
+                "annotation": "bool",
+                "required": true,
+                "default": null,
+                "constraints": []
+              },
+              "confidence_auto_adjust_by_usage": {
+                "annotation": "bool",
+                "required": true,
+                "default": null,
+                "constraints": []
+              },
+              "confidence_suspicious_threshold": {
+                "annotation": "int",
+                "required": true,
+                "default": null,
+                "constraints": [
+                  "Ge(ge=0)",
+                  "Le(le=100)"
+                ]
+              },
+              "confidence_decay_half_life_days": {
+                "annotation": "int",
+                "required": true,
+                "default": null,
+                "constraints": [
+                  "Ge(ge=1)",
+                  "Le(le=365)"
+                ]
+              },
+              "confidence_max_pending": {
+                "annotation": "int",
+                "required": true,
+                "default": null,
+                "constraints": [
+                  "Ge(ge=10)",
+                  "Le(le=2000)"
+                ]
+              },
+              "confidence_pending_in_retrieval": {
+                "annotation": "bool",
+                "required": true,
+                "default": null,
+                "constraints": []
+              }
+            },
+            "config": {
+              "from_attributes": true
+            }
+          },
+          "error": {
+            "annotation": "str",
+            "required": false,
+            "default": "",
+            "constraints": []
+          },
+          "time": {
+            "annotation": "int",
+            "required": false,
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "constraints": []
+          }
+        }
       }
     },
     "POST /internal/v1/memory_config/create_config": {
