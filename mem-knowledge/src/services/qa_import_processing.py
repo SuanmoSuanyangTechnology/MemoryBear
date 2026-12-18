@@ -225,7 +225,7 @@ def process_qa_import(
         ensure_document_active(runtime, normalized_document_id)
         summary = f"已识别 {len(pairs)} 组问答"
         if failed_rows:
-            summary += f"，跳过 {len(failed_rows)} 行，请检查原表"
+            summary = f"跳过 {len(failed_rows)} 行，请检查原表。{summary}"
         progress_lines.append(progress_line(summary))
         run.progress(
             stage="parse_file",

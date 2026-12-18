@@ -7,7 +7,7 @@ from .datetime_utils import utcnow
 
 _DISPLAY_ZONE = timezone(timedelta(hours=8), name="北京时间")
 _SEPARATOR = "  ·  "
-_COUNTERS = ("图片识别进度，", "Wiki 页面进度，")
+_COUNTERS = ("图片识别进度，", "Wiki 页面处理")
 
 
 def progress_line(message: str) -> str:

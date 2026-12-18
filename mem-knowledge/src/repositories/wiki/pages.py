@@ -457,7 +457,7 @@ def commit_map(
     dirty_pages(session, {t.page_id for t in tasks} - preserved)
     state.mapped_version = state.requested_version
     state.stage = "reducing"
-    append_log(document, "Wiki 内容提取完成，等待处理页面")
+    append_log(document, "Wiki 内容提取完成")
     session.flush()
     settle_progress(session, document, state)
     return pending_page_ids(session, state)

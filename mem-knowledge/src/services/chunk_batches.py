@@ -386,15 +386,16 @@ def complete_batch(db: Session, document: Document) -> None:
     if document.process_begin_at is not None:
         document.process_duration = (utcnow_naive() - document.process_begin_at).total_seconds()
     result = f"分块处理完成，共 {document.chunk_num} 个分块"
-    if batch.startswith("qa:"):
-        result = f"问答已保存，文档共 {document.chunk_num} 组问答"
+    is_qa = batch.startswith("qa:")
+    if is_qa:
+        result = f"共保存 {document.chunk_num} 组问答"
     if "wiki_incomplete" in document.pending_handoffs:
         result += "，部分问答未导入"
     elif "wiki" in document.pending_handoffs:
         result += "，等待整理 Wiki"
     if "graph" in document.pending_handoffs:
         result += "，知识图谱将单独更新"
-    if document.process_begin_at and not document.pending_handoffs:
+    if not is_qa and document.process_begin_at and not document.pending_handoffs:
         seconds = int(document.process_duration)
         if seconds >= 0:
             result += f"，用时 {seconds} 秒" if seconds else "，用时不足 1 秒"

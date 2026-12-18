@@ -159,7 +159,7 @@ def settle_progress(session, document, state):
         if not total:
             message = "Wiki 整理完成，本次没有需要更新的页面"
         elif finished < total:
-            message = f"Wiki 页面进度，已处理 {finished}/{total} 页"
+            message = f"Wiki 页面处理中，已处理 {finished}/{total} 页"
             if counts["failed"]:
                 message += f"，其中 {counts['failed']} 页失败，其余页面仍在处理"
         else:
