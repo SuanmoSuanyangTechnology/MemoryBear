@@ -372,43 +372,13 @@ class FastWriteMemoryUseCase:
         prev_mode = state.get("write_mode") if state else None
         prev_emotion = state.get("emotion") if state else None
         prev_score = state.get("emotion_score") if state else None
-        if prev_mode != NORMAL_WRITE_MODE:
-            return 0
-        if prev_emotion is not None and prev_score is not None:
-            # API parity: a redelivery reuses the decision already committed on
-            # the Dialogue and only resumes the projections Neo4j marked; it
-            # never rewrites a Statement emotion.
-            return self._run_backfill(
-                request,
-                dialogue,
-                prev_emotion,
-                prev_score,
-                project_only=True,
-            )
         if not should_backfill_on_fast_side(
             prev_mode, prev_emotion, prev_score, emotion, emotion_score
         ):
             return 0
-        return self._run_backfill(
-            request, dialogue, emotion, emotion_score, project_only=False
-        )
-
-    def _run_backfill(
-        self,
-        request: FastWriteRequest,
-        dialogue: dict[str, Any],
-        emotion: Any,
-        emotion_score: Any,
-        *,
-        project_only: bool,
-    ) -> int:
         try:
             return self._backfill_emotions(
-                request.end_user_id,
-                dialogue["id"],
-                emotion,
-                emotion_score,
-                project_only=project_only,
+                request.end_user_id, dialogue["id"], emotion, emotion_score
             )
         except Exception as exc:  # noqa: BLE001 - the fast result must survive
             logger.warning(

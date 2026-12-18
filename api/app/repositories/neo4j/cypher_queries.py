@@ -18,16 +18,18 @@ from app.core.memory.storage.provider.neo4j.graph_write_queries import (
     DIALOGUE_NODE_SAVE as DIALOGUE_NODE_SAVE,
 )
 
-# 握手补写候选。已经补写但尚未入队的 Statement 也可重试投影。
+# 握手补写候选：某 Dialogue 下尚无情绪的 user Statement。
+# Dialogue 与 Chunk 之间无关系边，Chunk 通过属性 dialog_id 指向 Dialogue；Chunk → Statement 为 CONTAINS 边。
 STATEMENT_EMOTION_BACKFILL_CANDIDATES = """
     MATCH (c:Chunk {dialog_id: $dialogue_id})-[:CONTAINS]->(s:Statement)
     WHERE c.end_user_id = $end_user_id AND c.delete_at IS NULL
-      AND s.end_user_id = $end_user_id AND s.delete_at IS NULL AND s.speaker = 'user'
-      AND (s._emotion_backfill_event_id IS NOT NULL OR (NOT $project_only AND s.emotion_type IS NULL))
+      AND s.end_user_id = $end_user_id AND s.delete_at IS NULL
+      AND s.speaker = 'user' AND s.emotion_type IS NULL
     RETURN DISTINCT s.id AS id, s.statement AS statement
 """
 
-# 拿到 Statement 写锁后再判是否仍待补写。事件 ID 和情绪字段一起提交。
+# 握手补写写入：先写一个临时属性拿到节点写锁，再判断 emotion_type IS NULL（只补空、不覆盖），
+# 防止并发补写 / 正写 Statement 重写时互相覆盖。RETURN 实际更新的 id，供 outbox 精确入队。
 STATEMENT_EMOTION_BACKFILL_SAVE = """
     UNWIND $rows AS row
     MATCH (s:Statement {id: row.id})
@@ -35,25 +37,13 @@ STATEMENT_EMOTION_BACKFILL_SAVE = """
     SET s._emotion_backfill_lock = true
     REMOVE s._emotion_backfill_lock
     WITH s, row
-    WHERE s.delete_at IS NULL
-    FOREACH (_ IN CASE WHEN NOT $project_only AND s.emotion_type IS NULL THEN [1] ELSE [] END |
-        SET s.emotion_type = row.emotion_type,
-            s.emotion_intensity = row.emotion_intensity,
-            s.emotion_keywords = row.emotion_keywords,
-            s.emotion_subject = row.emotion_subject,
-            s.emotion_target = row.emotion_target,
-            s._emotion_backfill_event_id = row.event_id
-    )
-    WITH s
-    WHERE s._emotion_backfill_event_id IS NOT NULL
-    RETURN s.id AS id, s._emotion_backfill_event_id AS event_id
-"""
-
-STATEMENT_EMOTION_BACKFILL_PROJECTED = """
-    UNWIND $rows AS row
-    MATCH (s:Statement {id: row.id})
-    WHERE s.end_user_id = $end_user_id AND s._emotion_backfill_event_id = row.event_id
-    REMOVE s._emotion_backfill_event_id
+    WHERE s.delete_at IS NULL AND s.emotion_type IS NULL
+    SET s.emotion_type = row.emotion_type,
+        s.emotion_intensity = row.emotion_intensity,
+        s.emotion_keywords = row.emotion_keywords,
+        s.emotion_subject = row.emotion_subject,
+        s.emotion_target = row.emotion_target
+    RETURN s.id AS id
 """
 
 STATEMENT_NODE_SAVE = """
