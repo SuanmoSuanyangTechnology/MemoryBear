@@ -123,10 +123,12 @@ The repository also includes [knowledge](./mem-knowledge/), [file](./file-servic
 |---|---|---|
 | API worker | `memory_tasks` | Regular memory reads and writes |
 | API worker | `memory_fast_tasks`, `memory_rag_tasks` | Graph Fast Write and RAG indexing |
-| API worker | `periodic_tasks`, `reflection_tasks`, `memory_heavy_tasks` | Scheduled scans, reflection, forgetting and insight generation |
+| API worker | `periodic_tasks`, `reflection_tasks`, `memory_heavy_tasks` | Scheduled scans, reflection and forgetting |
 | API worker | `document_tasks`, `graphrag_tasks`, `workflow_trigger_tasks` | Document parsing, GraphRAG builds and workflow triggers |
 | Jobs worker | `memory_projection_tasks` | Storage outbox projection and cleanup |
-| Jobs worker | `memory_jobs_tasks`, `memory_sweep_tasks`, `memory_admission_tasks` | Profile caching, background scans and task admission |
+| Jobs worker | `memory_jobs_tasks`, `memory_sweep_tasks`, `memory_admission_tasks` | Cache refreshes for memory insights and user summaries, background scans and task admission |
+
+By default, the Beat instance for `memory-jobs` schedules `profile-cache-scan`. Jobs workers check for stale memory insights and user summaries and refresh their caches. The API still registers the scan and refresh tasks, but API Beat no longer schedules this scan.
 
 The API and Jobs have separate schedules. Run one Beat instance per schedule. `app.celery_task_scheduler` controls admission for API tasks. See the [API routes and schedules](./api/app/celery_app.py), [Jobs schedules](./memory-jobs/src/interfaces/tasks/schedules.py) and [shared queue definitions](./packages/task-bridge-sdk/src/task_bridge/mem_router.py).
 
@@ -184,7 +186,8 @@ The current [Compose file](./api/docker-compose.yml) documents the API port mapp
 
 - `worker-workflow-trigger` depends on an undefined `redis` service. Even with external Redis running and `api/.env` in place, `(cd api && docker compose config --services)` reports `undefined service "redis"`.
 - Compose references `redbear-mem-open:latest` and `redbear_sandbox:latest` without build steps. The [API Dockerfile](./api/Dockerfile) requires additional InfiniFlow, NLTK, Tika and tiktoken assets. Its copy rules and build context also omit the local `task-bridge-sdk` dependency.
-- The file omits the separate model, Profile and Jobs services and consumers for GraphRAG, reflection and heavy tasks. Subscription workers depend on Enterprise task modules.
+- The file omits the separate model, Profile and Jobs services and consumers for GraphRAG, reflection and heavy tasks.
+- Community Edition deployments can skip `worker-subscription-state` and `worker-subscription-email`. Both workers depend on the Enterprise Edition subscription module.
 
 ---
 

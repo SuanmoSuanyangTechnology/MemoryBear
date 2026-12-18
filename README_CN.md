@@ -123,10 +123,12 @@ API 还提供 `/docs` 接口文档、`/health` 健康检查和 `/v1/mcp` 挂载�
 |---|---|---|
 | API Worker | `memory_tasks` | 常规记忆读写 |
 | API Worker | `memory_fast_tasks`、`memory_rag_tasks` | 图记忆快写、RAG 索引写入 |
-| API Worker | `periodic_tasks`、`reflection_tasks`、`memory_heavy_tasks` | 周期扫描、反思、遗忘及洞察生成 |
+| API Worker | `periodic_tasks`、`reflection_tasks`、`memory_heavy_tasks` | 周期扫描、反思和遗忘 |
 | API Worker | `document_tasks`、`graphrag_tasks`、`workflow_trigger_tasks` | 文档解析、GraphRAG 构建和工作流触发 |
 | Jobs Worker | `memory_projection_tasks` | 存储 outbox 投影和清理 |
-| Jobs Worker | `memory_jobs_tasks`、`memory_sweep_tasks`、`memory_admission_tasks` | 画像缓存、后台扫描、任务准入 |
+| Jobs Worker | `memory_jobs_tasks`、`memory_sweep_tasks`、`memory_admission_tasks` | 刷新记忆洞察和用户摘要缓存、后台扫描、任务准入 |
+
+默认情况下，`memory-jobs` 的 Beat 定时触发 `profile-cache-scan`，由 Jobs Worker 扫描并刷新需要更新的记忆洞察和用户摘要缓存。API 保留扫描和刷新任务的入口，API Beat 不再调度这项扫描。
 
 API 和 Jobs 各有独立的 Beat 排期，每套排期运行一个 Beat 实例。`app.celery_task_scheduler` 负责 API 任务入队控制。详见 [API 路由和排期](./api/app/celery_app.py)、[Jobs 排期](./memory-jobs/src/interfaces/tasks/schedules.py)及[共享队列定义](./packages/task-bridge-sdk/src/task_bridge/mem_router.py)。
 
@@ -184,7 +186,8 @@ cd MemoryBear
 
 - `worker-workflow-trigger` 依赖文件中未定义的 `redis` 服务。即使外部 Redis 正在运行，在准备好 `api/.env` 后执行 `(cd api && docker compose config --services)` 仍会报 `undefined service "redis"`。
 - Compose 引用 `redbear-mem-open:latest` 和 `redbear_sandbox:latest`，没有构建步骤。[API Dockerfile](./api/Dockerfile) 需要额外准备 InfiniFlow、NLTK、Tika 和 tiktoken 资源，构建上下文还缺少本地依赖 `task-bridge-sdk` 的复制与放行规则。
-- 文件没有启动下文的独立模型、Profile 和 Jobs 服务，也没有为 GraphRAG、反思和重计算队列配置消费者。订阅 Worker 依赖企业版任务模块。
+- 文件没有启动下文的独立模型、Profile 和 Jobs 服务，也没有为 GraphRAG、反思和重计算队列配置消费者。
+- 社区版无需启动 `worker-subscription-state` 和 `worker-subscription-email`。这两个 Worker 依赖企业版的订阅任务模块。
 
 ---
 
