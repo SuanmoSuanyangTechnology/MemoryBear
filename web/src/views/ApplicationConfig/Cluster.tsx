@@ -30,6 +30,7 @@ import { configFields } from './components/ModelConfigModal/constants';
 import type { Model } from '@/views/ModelManagement/types'
 import ChatVariableConfigModal from './components/ChatVariableConfigModal'
 import SupervisorCapabilityConfig from './components/SupervisorCapabilityConfig'
+import { useConfigVersion } from './hooks/useConfigVersion'
 import { useClusterFeatureSync } from './hooks/useClusterFeatureSync'
 import type { Application } from '@/views/ApplicationManagement/types'
 import {
@@ -46,7 +47,7 @@ const MAX_LENGTH = 5;
  * Manages multi-agent orchestration, sub-agents, and collaboration modes
  */
 const Cluster = forwardRef<ClusterRef, { onFeaturesLoad?: (features: FeaturesConfigForm | undefined) => void }>(({ onFeaturesLoad }, ref) => {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { message } = App.useApp()
   const [form] = Form.useForm()
   const { id } = useParams()
@@ -61,6 +62,11 @@ const Cluster = forwardRef<ClusterRef, { onFeaturesLoad?: (features: FeaturesCon
   const [loading, setLoading] = useState(false)
   const chatVariableConfigModalRef = useRef<ChatVariableConfigModalRef>(null)
   const values = Form.useWatch([], form)
+  const version = useConfigVersion()
+  const latest = useRef({ values, subAgents })
+  useEffect(() => {
+    latest.current = { values, subAgents }
+  }, [values, subAgents])
   const {
     chatVariables,
     handleSaveChatVariable,
@@ -82,11 +88,11 @@ const Cluster = forwardRef<ClusterRef, { onFeaturesLoad?: (features: FeaturesCon
    * @param flag - Whether to show success message
    * @returns Promise that resolves when save is complete
    */
-  const handleSave = (flag = true) => {
-    if (!data) return Promise.resolve()
+  const handleSave = async (flag = true) => {
+    if (!data || !values || loading) throw new Error('Cluster configuration unavailable')
     if (!values.default_model_config_id && values.orchestration_mode !== 'collaboration') {
       message.warning(t('common.selectPlaceholder', { title: t('application.model') }))
-      return Promise.resolve()
+      throw new Error('Model required')
     }
     const params = {
       id: data.id,
@@ -102,23 +108,12 @@ const Cluster = forwardRef<ClusterRef, { onFeaturesLoad?: (features: FeaturesCon
       }))
     }
 
-    return new Promise((resolve, reject) => {
-      form.validateFields().then(() => {
-        saveMultiAgentConfig(id as string, params)
-          .then((res) => {
-            if (flag) {
-              message.success({ content: t('common.saveSuccess'), duration: 1 })
-            }
-            resolve(res)
-          })
-          .catch(error => {
-            reject(error)
-          })
-      })
-        .catch(error => {
-          reject(error)
-        })
-    })
+    await form.validateFields()
+    await version.save(
+      config_version => saveMultiAgentConfig(data.app_id, { ...params, config_version }),
+      () => latest.current.values !== values || latest.current.subAgents !== subAgents,
+    )
+    if (flag) message.success({ content: t('common.saveSuccess'), duration: 1 })
   }
 
   /**
@@ -132,14 +127,16 @@ const Cluster = forwardRef<ClusterRef, { onFeaturesLoad?: (features: FeaturesCon
     setLoading(true)
     getMultiAgentConfig(id as string).then(async res => {
       const response = await enrichMissingModelFields(res as Config)
+      version.check(response)
       setData(response)
       form.setFieldsValue({
         ...response,
         supervisor_config: normalizeSupervisorConfigForForm(response.supervisor_config),
       })
       const sub_agents = response.sub_agents || []
+      setSubAgents(sub_agents)
       if (sub_agents.length > 0) {
-        getApplicationList({ ids: sub_agents?.map(item => item.agent_id).join(',')})
+        await getApplicationList({ ids: sub_agents?.map(item => item.agent_id).join(',')})
           .then(res => {
             const applicationList = ((res as { items: Application[] }).items) || []
 
@@ -151,7 +148,7 @@ const Cluster = forwardRef<ClusterRef, { onFeaturesLoad?: (features: FeaturesCon
                   name: (
                     <Space align="center" size={8} data-name={filterVO.name}>
                       {filterVO.name}
-                      <RbTag color={colorObj[filterVO.type]}>{t(`application.${filterVO.type}`)}</RbTag>
+                      <RbTag color={colorObj[filterVO.type]}>{i18n.t(`application.${filterVO.type}`)}</RbTag>
                     </Space>
                   ),
                   is_active: filterVO.is_active
@@ -160,15 +157,14 @@ const Cluster = forwardRef<ClusterRef, { onFeaturesLoad?: (features: FeaturesCon
               return vo
             }))
           })
-      } else {
-        setSubAgents(sub_agents)
       }
       onFeaturesLoad?.(response?.supervisor_config?.features)
     })
+    .catch(() => {})
     .finally(() => {
       setLoading(false)
     })
-  }, [onFeaturesLoad, form, id, t])
+  }, [onFeaturesLoad, form, id, i18n, version])
   useEffect(() => {
     getData()
   }, [id, getData])
@@ -299,7 +295,7 @@ const Cluster = forwardRef<ClusterRef, { onFeaturesLoad?: (features: FeaturesCon
                     <Form.Item name={['supervisor_config', 'features']} hidden noStyle />
                   </>
                 }
-                <Button type="primary" onClick={() => handleSave()}>
+                <Button type="primary" onClick={() => handleSave().catch(() => {})}>
                   {t('common.save')}
                 </Button>
               </Flex>

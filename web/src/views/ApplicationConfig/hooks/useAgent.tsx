@@ -23,6 +23,7 @@ import type { Memory } from '@/views/MemoryManagement/types'
 import { getListLogoUrl, getModelDisplayName } from '@/views/ModelManagement/utils';
 import Tag from '@/components/Tag'
 import { appendMissingOpeningStatementVariables, buildAgentSaveParams, extractPromptVariables, buildVariablesFromNames, findInvalidVariables } from './agentHelpers'
+import { useConfigVersion } from './useConfigVersion'
 import { useOpeningStatementSync } from './useOpeningStatementSync'
 import { normalizeSavedAgent } from './modelContract'
 
@@ -47,20 +48,11 @@ export function useAgent(
   const [defaultModel, setDefaultModel] = useState<Model | null>(null)
   const [chatList, setChatList] = useState<ChatData[]>([])
   const values = Form.useWatch<Config>([], form)
-  const [isSave, setIsSave] = useState(false)
-  const initialized = useRef(false)
-
-  // Initialization flag
+  const version = useConfigVersion()
+  const lastSaved = useRef<Config | undefined>(undefined)
+  const latestValues = useRef(values)
   useEffect(() => {
-    if (data) {
-      initialized.current = true
-    }
-  }, [data])
-
-  useEffect(() => {
-    if (!initialized.current) return
-    if (isSave) return
-    setIsSave(true)
+    latestValues.current = values
   }, [values])
 
   useEffect(() => {
@@ -89,6 +81,7 @@ export function useAgent(
   const getData = () => {
     getApplicationConfig(id as string).then(res => {
       const response = normalizeSavedAgent(res as Config)
+      version.check(response)
       const { skills, variables } = response
       const allSkills = Array.isArray(skills?.skill_ids) ? skills?.skill_ids.map(vo => ({ id: vo })) : []
       const allTools = Array.isArray(response.tools) ? response.tools : []
@@ -114,7 +107,7 @@ export function useAgent(
         tools: allTools
       })
       onFeaturesLoad?.(response.features)
-    })
+    }).catch(() => {})
   }
 
   /**
@@ -195,22 +188,17 @@ export function useAgent(
    * @param flag - Whether to show success message
    * @returns Promise that resolves when save is complete
    */
-  const handleSave = (flag = true) => {
-    if (!isSave || !data) return Promise.resolve()
+  const handleSave = async (flag = true) => {
+    if (!data || !values) throw new Error('Agent configuration unavailable')
+    const changed = () => latestValues.current !== values
+    if (lastSaved.current === values) return version.verify(changed)
     const params = buildAgentSaveParams(data, values)
-
-    return new Promise((resolve, reject) => {
-      saveAgentConfig(data.app_id, params)
-      .then((res) => {
-        if (flag) {
-          message.success({ content: t('common.saveSuccess'), duration: 1 })
-        }
-        setIsSave(false)
-        resolve(res)
-      }).catch(error => {
-        reject(error)
-      })
-    })
+    await version.save(
+      config_version => saveAgentConfig(data.app_id, { ...params, config_version }),
+      changed,
+    )
+    lastSaved.current = values
+    if (flag) message.success({ content: t('common.saveSuccess'), duration: 1 })
   }
   /**
    * Fetch available models list

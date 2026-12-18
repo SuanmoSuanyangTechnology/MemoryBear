@@ -67,7 +67,7 @@ const Workflow = forwardRef<WorkflowRef, WorkflowProps>(({ appType }, ref) => {
       .then(() => {
         blankClick()
         setRunOpen(true)
-      })
+      }).catch(() => {})
   }
   const handleToggle = () => {
     setCollapsed(prev => !prev)
@@ -135,7 +135,7 @@ const Workflow = forwardRef<WorkflowRef, WorkflowProps>(({ appType }, ref) => {
           onAddVariable={addVariable}
           onAddEnvVariable={addEnvVariable}
           onRun={handleRun}
-          onSave={handleSave}
+          onSave={() => handleSave().catch(() => {})}
         />
         <div ref={containerRef} className="rb:w-full rb:h-full" />
         {/* 地图工具栏 */}

@@ -18,6 +18,7 @@ export interface Query {
  * Application data structure
  */
 export interface Application {
+  config_version?: number;
   /** Application ID */
   id: string;
   /** Workspace ID */
