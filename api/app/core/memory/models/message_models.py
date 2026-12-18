@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, field_validator
 from uuid import uuid4
 from datetime import datetime
 
-from app.core.memory.emotion.emotion_buckets import normalize_emotion_type
+from redbear_model.emotion.contracts import normalize_emotion_leaf
 from app.core.utils.datetime_utils import utcnow_naive
 from app.core.memory.utils.data.ontology import StatementType, TemporalInfo, RelevenceInfo
 from app.core.memory.models.triplet_models import TripletExtractionResponse, Triplet
@@ -69,7 +69,7 @@ class Statement(BaseModel):
         connect_strength: Optional connection strength ('Strong' or 'Weak')
         temporal_validity: Optional temporal validity range
         triplet_extraction_info: Optional triplet extraction results
-        emotion_type: Optional emotion type (10 buckets: neutral/joy/relief/anxiety/sadness/anger/
+        emotion_type: Optional emotion type (hierarchical leaves: neutral/joy/relief/anxiety/sadness/anger/
             frustration/loneliness/confusion/hope; legacy fear/surprise normalized)
         emotion_intensity: Optional emotion intensity (0.0-1.0)
         emotion_keywords: Optional list of emotion keywords
@@ -118,8 +118,8 @@ class Statement(BaseModel):
     @field_validator("emotion_type", mode="before")
     @classmethod
     def validate_emotion_type(cls, v):
-        """Normalize emotion type to the 10 buckets (legacy fear/surprise mapped; unknown → None, never raises)"""
-        return normalize_emotion_type(v)
+        """Normalize emotion type to the hierarchical leaves (legacy fear/surprise mapped; unknown → None, never raises)"""
+        return normalize_emotion_leaf(v)
 
 
 class ConversationContext(BaseModel):

@@ -3,7 +3,8 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from redbear_model.emotion.contracts import round_reply_score
 
 
 class EmotionReplyRequest(BaseModel):
@@ -21,6 +22,12 @@ class EmotionReplyData(BaseModel):
     do: list[str] = Field(default_factory=list)
     avoid: list[str] = Field(default_factory=list)
     prompt_injection: str | None = None
+
+    @field_validator("score")
+    @classmethod
+    def keep_reply_precision(cls, value: float | None) -> float | None:
+        """API contract is four decimals; Redis/Neo4j/ES keep the raw model value."""
+        return round_reply_score(value)
 
 
 class EmotionPolicy(BaseModel):

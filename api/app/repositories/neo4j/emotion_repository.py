@@ -10,31 +10,18 @@ Classes:
 
 from typing import List, Dict, Optional, Any
 from datetime import datetime, timedelta, timezone
-import json
+
+from redbear_model.emotion.contracts import emotion_filter_values
 
 from app.repositories.neo4j.neo4j_connector import Neo4jConnector
 from app.core.memory.emotion.emotion_buckets import (
-    emotion_storage_aliases,
     legacy_case_cypher,
-    normalize_emotion_type,
     normalize_emotion_type_or_raw,
 )
 from app.core.utils.datetime_utils import to_iso_z, utcnow_naive
 from app.core.logging_config import get_business_logger
 
 logger = get_business_logger()
-
-
-def _emotion_filter_values(emotion_type: str) -> List[str]:
-    """情绪过滤参数 → Cypher `IN $emotion_types` 的取值列表
-
-    已知类别（含旧值）展开为 code + 旧值别名（如 anxiety → [anxiety, fear]）；
-    未知值原样传入，保持既有「查不到」行为。
-    """
-    code = normalize_emotion_type(emotion_type)
-    if code is None:
-        return [emotion_type]
-    return list(emotion_storage_aliases(code))
 
 
 def _to_naive_utc(value: Any) -> datetime:
@@ -110,7 +97,7 @@ class EmotionRepository:
 
         if emotion_type:
             where_clauses.append("s.emotion_type IN $emotion_types")
-            params["emotion_types"] = _emotion_filter_values(emotion_type)
+            params["emotion_types"] = list(emotion_filter_values(emotion_type))
         
         if start_date:
             where_clauses.append("s.created_at IS NOT NULL AND datetime(s.created_at) >= datetime($start_date)")
@@ -177,7 +164,7 @@ class EmotionRepository:
 
         if emotion_type:
             where_clauses.append("s.emotion_type IN $emotion_types")
-            params["emotion_types"] = _emotion_filter_values(emotion_type)
+            params["emotion_types"] = list(emotion_filter_values(emotion_type))
 
         where_str = " AND ".join(where_clauses)
 

@@ -47,9 +47,23 @@ export function virtualMemoryBrickPlugin(options: VirtualMemoryBrickOptions = {}
   return {
     name: 'virtual-memory-brick',
     enforce: 'pre',
-    resolveId(id: string) {
-      if (id !== packageId) return null
-      return packageInstalled ? entry : virtualId
+    resolveId(id: string, importer?: string) {
+      if (id === packageId) return packageInstalled ? entry : virtualId
+      if (!packageInstalled || packageId !== DEFAULT_PACKAGE_ID) return null
+
+      // Keep the private ontology shell and its form state. Extend only the
+      // two emotion views that consume the hierarchical catalog contract.
+      const ontology = resolve(packageDir, 'dist/business/Ontology')
+      if (importer === resolve(ontology, 'index.js') && id === './components/EmotionCards') {
+        return resolve(srcDir, 'views/Ontology/EmotionCatalog.tsx')
+      }
+      if (importer === resolve(ontology, 'components/OntologyItemModal.js') && id === './EmotionOntologyForm') {
+        return resolve(srcDir, 'views/Ontology/EmotionStrategyForm.tsx')
+      }
+      if (id === 'memory-brick-emotion-strategy-form') {
+        return resolve(ontology, 'components/EmotionOntologyForm.js')
+      }
+      return null
     },
     load(id: string) {
       if (id !== virtualId) return null

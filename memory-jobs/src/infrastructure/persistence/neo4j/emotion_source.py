@@ -6,9 +6,9 @@ from typing import Any
 
 from src.domain.shared.clock import to_iso_z
 from src.domain.shared.emotion_vocabulary import (
-    EMOTION_CODES,
-    normalize_emotion_type,
-    normalize_emotion_type_or_raw,
+    PRIMARY_EMOTION_CODES,
+    normalize_emotion_leaf,
+    primary_of,
 )
 from src.infrastructure.neo4j import Neo4jManager
 
@@ -74,9 +74,11 @@ class Neo4jEmotionSource:
             start=(datetime.now(UTC) - timedelta(days=days)).isoformat(),
             format_in_neo4j=format_in_neo4j,
         )
-        for row in rows:
-            row["emotion_type"] = normalize_emotion_type_or_raw(row["emotion_type"])
-        return rows
+        return [
+            {**row, "emotion_type": leaf}
+            for row in rows
+            if (leaf := normalize_emotion_leaf(row["emotion_type"]))
+        ]
 
     def _background_emotions_in_range(self, user_id: str, days: int) -> list[dict[str, Any]]:
         try:
@@ -90,7 +92,9 @@ class Neo4jEmotionSource:
                 )
             return rows
         except Exception:
-            logger.warning("Emotion evidence unavailable user=%s days=%s", user_id, days, exc_info=True)
+            logger.warning(
+                "Emotion evidence unavailable user=%s days=%s", user_id, days, exc_info=True
+            )
             return []
 
     def _all_counts(self, user_id: str) -> dict[str, int]:
@@ -102,15 +106,16 @@ class Neo4jEmotionSource:
             """,
             uid=user_id,
         )
-        return {row["type"]: int(row["count"]) for row in rows}
+        counts: dict[str, int] = {}
+        for row in rows:
+            primary = primary_of(row["type"])
+            if primary is not None:
+                counts[primary] = counts.get(primary, 0) + int(row["count"])
+        return counts
 
     def _background_counts(self, user_id: str) -> dict[str, int]:
-        counts = dict.fromkeys(EMOTION_CODES, 0)
-        for raw_emotion, count in self._all_counts(user_id).items():
-            emotion = normalize_emotion_type(raw_emotion)
-            if emotion is not None:
-                counts[emotion] += count
-        return counts if any(counts.values()) else {}
+        counts = self._all_counts(user_id)
+        return dict.fromkeys(PRIMARY_EMOTION_CODES, 0) | counts if counts else {}
 
     def _interests(self, user_id: str, *, include_deleted: bool) -> list[str]:
         entities = self.neo4j.execute_query(

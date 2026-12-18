@@ -1,3 +1,3 @@
-from src.modules.emotion_analytics.routes import router
+from src.modules.emotion_analytics.routes import admin_router, router
 
-__all__ = ["router"]
+__all__ = ["admin_router", "router"]

@@ -34,6 +34,11 @@ Celery 的 prefork/pool 与 asyncio 事件循环天然冲突：worker 进程 for
 默认 Worker 使用 `--pool=threads --concurrency=100`，各队列沿用已有的进程池配置。
 `scripts/check_sync_only.py` 会在 CI 中拦截 async 驱动和跨服务 import。
 
+唯一例外是快写情绪分支：它复用 `redbear_model` 的异步分类器，从而与 API 共用同一份
+GPUStack / LLM 兜底预算与失败语义。每次分类在 worker 线程内用 `asyncio.run` 新建事件循环
+并随即关闭，HTTP 客户端也在同一次调用内创建，不跨线程、不跨进程复用连接，因此不会出现
+上表要避免的 `Event loop is closed` / `attached to a different loop`。
+
 ## 目录结构
 
 ```
