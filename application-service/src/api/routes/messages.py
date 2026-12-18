@@ -34,7 +34,6 @@ from starlette.responses import JSONResponse
 
 from mem_permission.enforcement import (
     exempt,
-    require_tenant_action,
     require_tenant_menu,
     require_tenant_tab,
 )
@@ -51,6 +50,7 @@ from ...models import (
     ModelConfig,
     Workspace,
 )
+from ...permission_runtime import application_write_guard, get_permission_user
 from ...schemas.app_schema import (
     AppChatRequest,
     MessageFavoriteResponse,
@@ -460,21 +460,17 @@ def get_message_report_types():
     return success(data=MessageReportType.get_all_types_with_labels(), msg="获取举报类型成功")
 
 
+def _require_message_write(request: Request, db: DbSession, user=Depends(get_permission_user)):
+    application_write_guard(request, user, db)
+
+
 @router.delete(
     "/{app_id}/messages/{message_id}",
     summary="删除消息",
     response_model=ApiResponse,
-    dependencies=[
-        Depends(
-            require_tenant_action(
-                "business.application",
-                "annotation_delete",
-                "log_annotation",
-                resource_guard="application_write",
-            )
-        )
-    ],
+    dependencies=[Depends(_require_message_write)],
 )
+@exempt("删除会话消息没有对应按钮，保留空间访问和应用写入校验")
 def delete_message(
     app_id: UUID,
     message_id: UUID,

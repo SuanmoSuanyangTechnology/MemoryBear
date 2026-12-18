@@ -615,11 +615,20 @@ def save_role_grants(
     )
 
     if state is None:
-        state = RolePermissionState(role_scope=role_scope, role_key=role_key, revision=0)
-        db.add(state)
-        db.flush()
+        # FOR UPDATE 无法锁住缺失行。只处理同一角色的首次插入竞争，保留外层事务。
+        if db.get_bind(mapper=RolePermissionState).dialect.name == 'sqlite':
+            from sqlalchemy.dialects.sqlite import insert
+        else:
+            from sqlalchemy.dialects.postgresql import insert
 
-    if expected_revision is not None and expected_revision != state.revision:
+        state = db.scalar(
+            insert(RolePermissionState)
+            .values(role_scope=role_scope, role_key=role_key, revision=0)
+            .on_conflict_do_nothing(index_elements=['role_scope', 'role_key'])
+            .returning(RolePermissionState)
+        )
+
+    if state is None or (expected_revision is not None and expected_revision != state.revision):
         raise PermissionError_(
             "权限映射已被他人修改，请刷新后重试",
             code="revision_conflict",

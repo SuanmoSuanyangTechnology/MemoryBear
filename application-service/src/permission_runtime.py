@@ -111,7 +111,11 @@ def _app_of(request: Request, db: Session) -> App | None:
     app_id = request.path_params.get("app_id")
     if app_id is None:
         return None
-    return db.get(App, UUID(str(app_id)))
+    try:
+        app_uuid = UUID(str(app_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="应用不存在") from exc
+    return db.get(App, app_uuid)
 
 
 def application_read_guard(request: Request, user: PermissionUser, db: Session) -> bool:
