@@ -178,14 +178,6 @@ cd MemoryBear
 3. 启动任务调度器、Worker 和 Beat，初始化管理员。将前端 `/api` 代理改为 `http://127.0.0.1:8000` 后启动前端。
 4. 配置工作空间模型，完成一次异步写入和检索。
 
-### Docker Compose 的适用范围
-
-当前 [Compose 文件](./api/docker-compose.yml)记录了 API 的端口映射（`8002:8000`）和部分 Worker 配置，暂时无法独立启动完整环境。
-
-- `worker-workflow-trigger` 依赖文件中未定义的 `redis` 服务。即使外部 Redis 正在运行，在准备好 `api/.env` 后执行 `(cd api && docker compose config --services)` 仍会报 `undefined service "redis"`。
-- Compose 引用 `redbear-mem-open:latest` 和 `redbear_sandbox:latest`，没有构建步骤。[API Dockerfile](./api/Dockerfile) 需要额外准备 InfiniFlow、NLTK、Tika 和 tiktoken 资源，构建上下文还缺少本地依赖 `task-bridge-sdk` 的复制与放行规则。
-- 文件没有启动下文的独立模型、Profile 和 Jobs 服务，也没有为 GraphRAG、反思和重计算队列配置消费者。订阅 Worker 依赖企业版任务模块。
-
 ---
 
 ## 安装教程

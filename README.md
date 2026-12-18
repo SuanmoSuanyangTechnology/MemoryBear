@@ -178,14 +178,6 @@ cd MemoryBear
 3. Start the scheduler, workers and Beat. Initialize the administrator. Point the frontend `/api` proxy at `http://127.0.0.1:8000` before starting the web app.
 4. Configure workspace models and verify an asynchronous write followed by a read.
 
-### Docker Compose limitations
-
-The current [Compose file](./api/docker-compose.yml) documents the API port mapping (`8002:8000`) and some worker settings. It cannot start a complete deployment on its own.
-
-- `worker-workflow-trigger` depends on an undefined `redis` service. Even with external Redis running and `api/.env` in place, `(cd api && docker compose config --services)` reports `undefined service "redis"`.
-- Compose references `redbear-mem-open:latest` and `redbear_sandbox:latest` without build steps. The [API Dockerfile](./api/Dockerfile) requires additional InfiniFlow, NLTK, Tika and tiktoken assets. Its copy rules and build context also omit the local `task-bridge-sdk` dependency.
-- The file omits the separate model, Profile and Jobs services and consumers for GraphRAG, reflection and heavy tasks. Subscription workers depend on Enterprise task modules.
-
 ---
 
 ## Installation
