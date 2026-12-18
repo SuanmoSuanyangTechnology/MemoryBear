@@ -415,8 +415,8 @@ def test_fast_side_backfill_skips_unclassified_and_absent_state(jobs):
 
     calls = []
 
-    def backfill(end_user_id, dialogue_id, emotion, score, *, project_only=False):
-        calls.append((end_user_id, dialogue_id, emotion, score, project_only))
+    def backfill(end_user_id, dialogue_id, emotion, score):
+        calls.append((end_user_id, dialogue_id, emotion, score))
         return 1
 
     use_case = FastWriteMemoryUseCase(
@@ -439,43 +439,27 @@ def test_fast_side_backfill_skips_unclassified_and_absent_state(jobs):
     assert calls == []
 
     assert use_case._backfill(request, dialogue, {"write_mode": "normal"}, "impatience", 0.9) == 1
-    assert calls == [("u1", "Dialog_1", "impatience", 0.9, False)]
+    assert calls == [("u1", "Dialog_1", "impatience", 0.9)]
 
+    calls.clear()
+    assert use_case._backfill(
+        request,
+        dialogue,
+        {"write_mode": "normal", "emotion": "anger", "emotion_score": None},
+        "impatience",
+        0.9,
+    ) == 1
+    assert calls == [("u1", "Dialog_1", "impatience", 0.9)]
 
-def test_redelivery_resumes_the_projection_with_the_committed_decision(jobs):
-    """The API never rewrites Statement emotion on a repeat delivery."""
-
-    from datetime import UTC, datetime
-
-    from src.application.write.fast.fast_write import (
-        FastWriteMemoryUseCase,
-        FastWriteRequest,
-    )
-
-    calls = []
-
-    def backfill(end_user_id, dialogue_id, emotion, score, *, project_only=False):
-        calls.append((emotion, score, project_only))
-        return 2
-
-    use_case = FastWriteMemoryUseCase(
-        embed=lambda text: None, write=lambda dialogue: None, backfill_emotions=backfill
-    )
-    request = FastWriteRequest(
-        end_user_id="u1",
-        config_id="c1",
-        workspace_id="w1",
-        content="等太久了",
-        message_seq=1,
-        source="chat",
-        language="zh",
-        created_at=datetime(2026, 1, 1, tzinfo=UTC).replace(tzinfo=None),
-    )
-
-    state = {"write_mode": "normal", "emotion": "anger", "emotion_score": 0.7}
-    assert use_case._backfill(request, {"id": "Dialog_1"}, state, "impatience", 0.9) == 2
-
-    assert calls == [("anger", 0.7, True)]
+    calls.clear()
+    assert use_case._backfill(
+        request,
+        dialogue,
+        {"write_mode": "normal", "emotion": "anger", "emotion_score": 0.7},
+        "impatience",
+        0.9,
+    ) == 0
+    assert calls == []
 
 
 class _FakeResult:
@@ -490,18 +474,18 @@ class _FakeResult:
 
 
 class _FakeTx:
-    def __init__(self):
+    def __init__(self, saved_rows=None, candidate_rows=None):
         self.calls = []
+        self._saved_rows = saved_rows
+        self._candidate_rows = candidate_rows or [{"id": "s1", "statement": "等太久了，快点"}]
 
     def run(self, query, **params):
         self.calls.append((query, params))
-        if params.get("rows") is not None and "REMOVE s._emotion_backfill_event_id" in query:
-            return _FakeResult()
         if params.get("rows") is not None:
-            return _FakeResult(
-                [{"id": row["id"], "event_id": row["event_id"]} for row in params["rows"]]
-            )
-        return _FakeResult([{"id": "s1", "statement": "等太久了，快点"}])
+            if self._saved_rows is not None:
+                return _FakeResult(self._saved_rows)
+            return _FakeResult([{"id": row["id"]} for row in params["rows"]])
+        return _FakeResult(self._candidate_rows)
 
 
 class _FakeSession:
@@ -536,14 +520,13 @@ def _backfill_adapter(jobs, tx, emitted):
     )
 
 
-def test_backfill_marks_the_projection_with_the_published_event_id(jobs):
+def test_backfill_emits_only_actually_updated_statement_ids(jobs):
     from src.infrastructure.persistence.neo4j.statement_emotion_backfill import (
         CANDIDATES_CYPHER,
-        PROJECTED_CYPHER,
         SAVE_CYPHER,
     )
 
-    tx = _FakeTx()
+    tx = _FakeTx(saved_rows=[{"id": "s1"}, {"id": None}])
     emitted = []
     adapter = _backfill_adapter(jobs, tx, emitted)
 
@@ -554,66 +537,95 @@ def test_backfill_marks_the_projection_with_the_published_event_id(jobs):
         emotion_score=0.9,
     ) == 1
 
-    _save_query, save_params = next(
-        (query, params) for query, params in tx.calls if query is SAVE_CYPHER
-    )
-    assert save_params["project_only"] is False
-    assert save_params["rows"][0]["emotion_type"] == "impatience"
-    assert save_params["rows"][0]["event_id"]
-    assert emitted == [[("s1", save_params["rows"][0]["event_id"])]]
-    assert any(query is PROJECTED_CYPHER for query, _ in tx.calls)
     assert tx.calls[0][0] is CANDIDATES_CYPHER
-    assert tx.calls[0][1]["project_only"] is False
+    assert set(tx.calls[0][1]) == {"dialogue_id", "end_user_id"}
+    _save_query, save_params = tx.calls[1]
+    assert _save_query is SAVE_CYPHER
+    assert set(save_params) == {"rows", "end_user_id"}
+    assert save_params["rows"][0]["emotion_type"] == "impatience"
+    assert "event_id" not in save_params["rows"][0]
+    assert emitted == [["s1"]]
+    assert len(tx.calls) == 2
 
 
-def test_failed_outbox_publish_leaves_the_marker_for_the_next_attempt(jobs):
+@pytest.mark.parametrize(
+    ("saved_ids", "expected"),
+    [(["s2"], ["s2"]), ([], []), (["s2", "s2", None, "", "s1"], ["s2", "s1"])],
+)
+def test_backfill_only_emits_unique_saved_ids(jobs, saved_ids, expected):
+    tx = _FakeTx(
+        candidate_rows=[{"id": "s1", "statement": "先说的"}, {"id": "s2", "statement": "后说的"}],
+        saved_rows=[{"id": sid} for sid in saved_ids],
+    )
+    emitted = []
+    adapter = _backfill_adapter(jobs, tx, emitted)
+    assert adapter.backfill(
+        end_user_id="u1", dialogue_id="Dialog_1", emotion="impatience", emotion_score=0.9
+    ) == len(expected)
+    assert [row["id"] for row in tx.calls[1][1]["rows"]] == ["s1", "s2"]
+    assert emitted == ([expected] if expected else [])
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_failed_outbox_publish_reports_zero(jobs, caplog, wrapped):
+    from src.application.ports.outbox.outbox_write import OutboxEnqueueError
     from src.infrastructure.persistence.neo4j.statement_emotion_backfill import (
-        PROJECTED_CYPHER,
-        SAVE_CYPHER,
         Neo4jStatementEmotionBackfill,
     )
 
-    tx = _FakeTx()
+    tx = _FakeTx(saved_rows=[{"id": "s1"}, {"id": "s1"}])
 
-    def emit(_projected):
-        raise RuntimeError("postgres is down")
+    def emit(_statement_ids):
+        if wrapped:
+            raise OutboxEnqueueError([], "RuntimeError")
+        error = RuntimeError("private-sql-params")
+        error.reason = "private-sql-params"
+        raise error
 
     adapter = Neo4jStatementEmotionBackfill(lambda: _FakeClient(tx), emit_upsert=emit)
 
     assert adapter.backfill(
         end_user_id="u1", dialogue_id="Dialog_1", emotion="impatience", emotion_score=0.9
     ) == 0
-    assert any(query is SAVE_CYPHER for query, _ in tx.calls)
-    assert not any(query is PROJECTED_CYPHER for query, _ in tx.calls)
+    assert len(tx.calls) == 2
+    assert "dialogue_id=Dialog_1" in caplog.text and "end_user_id=u1" in caplog.text
+    assert "neo4j_updated=1" in caplog.text and "error=RuntimeError" in caplog.text
+    assert "private-sql-params" not in caplog.text
 
 
-def test_project_only_retry_never_rewrites_statement_emotion(jobs):
+def test_backfill_failure_degrades_without_raising(jobs, caplog):
     from src.infrastructure.persistence.neo4j.statement_emotion_backfill import (
-        CANDIDATES_CYPHER,
-        SAVE_CYPHER,
+        Neo4jStatementEmotionBackfill,
     )
 
     tx = _FakeTx()
+
+    class FailingSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute_write(self, fn):
+            raise RuntimeError("neo4j is down")
+
+    class FailingClient:
+        def session(self):
+            return FailingSession()
+
     emitted = []
-    adapter = _backfill_adapter(jobs, tx, emitted)
+    adapter = Neo4jStatementEmotionBackfill(
+        lambda: FailingClient(), emit_upsert=emitted.append
+    )
 
     assert adapter.backfill(
-        end_user_id="u1",
-        dialogue_id="Dialog_1",
-        emotion=None,
-        emotion_score=None,
-        project_only=True,
-    ) == 1
-
-    candidates_query, candidates_params = tx.calls[0]
-    assert candidates_query is CANDIDATES_CYPHER
-    assert candidates_params["project_only"] is True
-    _save_query, save_params = next(
-        (query, params) for query, params in tx.calls if query is SAVE_CYPHER
-    )
-    assert save_params["project_only"] is True
-    assert "emotion_type" not in save_params["rows"][0]
-    assert emitted and emitted[0][0][1] == save_params["rows"][0]["event_id"]
+        end_user_id="u1", dialogue_id="Dialog_1", emotion="impatience", emotion_score=0.9
+    ) == 0
+    assert emitted == []
+    assert tx.calls == []
+    assert "dialogue_id=Dialog_1" in caplog.text and "end_user_id=u1" in caplog.text
+    assert "error=RuntimeError" in caplog.text and "neo4j is down" not in caplog.text
 
 
 def test_backfill_queries_match_the_api(monkeypatch):
@@ -625,7 +637,9 @@ def test_backfill_queries_match_the_api(monkeypatch):
     for api_query, jobs_query in (
         (api_queries.STATEMENT_EMOTION_BACKFILL_CANDIDATES, jobs.CANDIDATES_CYPHER),
         (api_queries.STATEMENT_EMOTION_BACKFILL_SAVE, jobs.SAVE_CYPHER),
-        (api_queries.STATEMENT_EMOTION_BACKFILL_PROJECTED, jobs.PROJECTED_CYPHER),
     ):
         normalize = lambda text: " ".join(text.split())
         assert normalize(api_query) == normalize(jobs_query)
+        assert "_emotion_backfill_event_id" not in api_query
+        assert "project_only" not in api_query
+    assert not hasattr(jobs, "PROJECTED_CYPHER")

@@ -255,8 +255,7 @@ except ImportError:
     _HAS_AI_PERSONALITY = False
 
 # Celery Beat schedule for periodic tasks
-_jobs_owned_schedules: set[str] = set()
-memory_increment_schedule = crontab(hour=settings.MEMORY_INCREMENT_HOUR, minute=settings.MEMORY_INCREMENT_MINUTE)
+# memory_increment_schedule = crontab(hour=settings.MEMORY_INCREMENT_HOUR, minute=settings.MEMORY_INCREMENT_MINUTE)
 memory_cache_regeneration_schedule = crontab(
     hour=settings.MEMORY_CACHE_REGENERATION_HOUR,
     minute=settings.MEMORY_CACHE_REGENERATION_MINUTE,
@@ -266,31 +265,25 @@ memory_cache_regeneration_schedule = crontab(
 #     hour=settings.WORKSPACE_STATISTICS_SCAN_HOUR,
 #     minute=settings.WORKSPACE_STATISTICS_SCAN_MINUTE,
 # )
-if settings.JOBS_USER_TAG_SCAN_ENABLED:
-    _jobs_owned_schedules.add("refresh-user-tags")
-user_tag_refresh_schedule = crontab(
-    hour=settings.USER_TAG_REFRESH_HOUR,
-    minute=settings.USER_TAG_REFRESH_MINUTE,
-)
+# user_tag_refresh_schedule = crontab(
+#     hour=settings.USER_TAG_REFRESH_HOUR,
+#     minute=settings.USER_TAG_REFRESH_MINUTE,
+# )
 workspace_reflection_schedule = timedelta(seconds=settings.WORKSPACE_REFLECTION_INTERVAL_SECONDS)
 forgetting_cycle_schedule = crontab(
     hour=settings.FORGETTING_CYCLE_HOUR,
     minute=settings.FORGETTING_CYCLE_MINUTE,
 )
-if settings.JOBS_IMPLICIT_EMOTIONS_SCAN_ENABLED:
-    _jobs_owned_schedules.add("scan-implicit-emotions-storage")
-implicit_emotions_update_schedule = crontab(
-    hour=settings.IMPLICIT_EMOTIONS_UPDATE_HOUR,
-    minute=settings.IMPLICIT_EMOTIONS_UPDATE_MINUTE,
-)
+# implicit_emotions_update_schedule = crontab(
+#     hour=settings.IMPLICIT_EMOTIONS_UPDATE_HOUR,
+#     minute=settings.IMPLICIT_EMOTIONS_UPDATE_MINUTE,
+# )
 layer2_reflection_schedule = timedelta(minutes=settings.LAYER2_REFLECTION_INTERVAL_MINUTES)
 layer2_dedup_full_scan_schedule = crontab(hour=settings.LAYER2_DEDUP_FULL_SCAN_HOUR, minute=0)
 reflection_retry_schedule = timedelta(minutes=settings.REFLECTION_RETRY_SCAN_INTERVAL_MINUTES)
 gds_topology_scan_schedule = timedelta(minutes=settings.GDS_TOPOLOGY_SCAN_INTERVAL_MINUTES)
 draft_data_clean_schedule = crontab(hour=settings.DRAFT_DATA_CLEAN_HOUR, minute=0)
-if settings.JOBS_FORGET_SCAN_ENABLED:
-    _jobs_owned_schedules.add("scan-forget-candidates")
-forget_scan_schedule = timedelta(minutes=settings.FORGET_SCAN_INTERVAL_MINUTES)
+# forget_scan_schedule = timedelta(minutes=settings.FORGET_SCAN_INTERVAL_MINUTES)
 # 构建定时任务配置
 beat_schedule_config = {
     # storage-outbox 投影/清理由 memory-jobs 的 outbox-projection / outbox-cleanup
@@ -319,15 +312,16 @@ beat_schedule_config = {
     #     "schedule": memory_cache_regeneration_schedule,
     #     "args": (),
     # },
-    "refresh-user-tags": {
-        "task": "app.tasks.scan_refresh_user_tags",
-        "schedule": user_tag_refresh_schedule,
-        "args": (),
-    },
-    "scan-forget-candidates": {
-        "task": "app.tasks.scan_forget_candidates",
-        "schedule": forget_scan_schedule,
-    },
+    # 用户标签刷新和自动遗忘扫描仅由 memory-jobs Beat 调度。
+    # "refresh-user-tags": {
+    #     "task": "app.tasks.scan_refresh_user_tags",
+    #     "schedule": user_tag_refresh_schedule,
+    #     "args": (),
+    # },
+    # "scan-forget-candidates": {
+    #     "task": "app.tasks.scan_forget_candidates",
+    #     "schedule": forget_scan_schedule,
+    # },
     "scan-expired-end-users": {
         "task": "app.tasks.scan_expired_end_users",
         "schedule": crontab(
@@ -353,11 +347,11 @@ beat_schedule_config = {
     #     "schedule": workspace_statistics_scan_schedule,
     #     "args": (),
     # },
-    "scan-implicit-emotions-storage": {
-        "task": "app.tasks.scan_implicit_emotions_storage",
-        "schedule": implicit_emotions_update_schedule,
-        "args": (),
-    },
+    # "scan-implicit-emotions-storage": {
+    #     "task": "app.tasks.scan_implicit_emotions_storage",
+    #     "schedule": implicit_emotions_update_schedule,
+    #     "args": (),
+    # },
     "run-layer2-reflection": {
         "task": "app.tasks.scan_layer2_reflection",
         "schedule": layer2_reflection_schedule,
@@ -420,10 +414,6 @@ beat_schedule_config = {
         "options": {"queue": "periodic_tasks", "expires": 270},
     },
 }
-
-
-for _entry in _jobs_owned_schedules:
-    beat_schedule_config.pop(_entry)
 
 
 def _apply_workflow_scan_gate(schedule: dict, enabled: bool) -> dict:

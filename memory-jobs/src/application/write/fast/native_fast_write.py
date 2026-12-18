@@ -235,14 +235,11 @@ class NativeFastWriteExecutor:
             ),
             backfill_emotions=(
                 (
-                    lambda end_user_id, dialogue_id, emotion, score, project_only=False: (
-                        self._backfill.backfill(
-                            end_user_id=end_user_id,
-                            dialogue_id=dialogue_id,
-                            emotion=emotion,
-                            emotion_score=score,
-                            project_only=project_only,
-                        )
+                    lambda end_user_id, dialogue_id, emotion, score: self._backfill.backfill(
+                        end_user_id=end_user_id,
+                        dialogue_id=dialogue_id,
+                        emotion=emotion,
+                        emotion_score=score,
                     )
                 )
                 if self._backfill is not None

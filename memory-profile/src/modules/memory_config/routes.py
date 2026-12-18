@@ -22,6 +22,7 @@ from src.middleware.auth import MemoryPrincipal
 from src.middleware.identity import require_memory_context
 from src.modules.memory_config.handler import MemoryConfigHandler
 from src.schemas.memory_config import (
+    ConfidenceCalibrationData,
     ActiveConfigResult,
     ConfigCreateResult,
     ConfigSummaryData,
@@ -42,6 +43,7 @@ from src.schemas.memory_config import (
     WorkspaceActiveConfigData,
 )
 from src.schemas.memory_config_requests import (
+    ConfidenceCalibrationUpdate,
     CommunityPreviewBody,
     ConfigCreateBody,
     ConfigUpdateBody,
@@ -138,6 +140,19 @@ async def list_simple_scenes(
     context: Context,
 ) -> ApiResponse[list[SimpleSceneData]] | JSONResponse:
     return await _handler(request).list_simple_scenes(context, request)
+
+
+@router.get(
+    "/read_config_confidence_calibration",
+    response_model=ApiResponse[ConfidenceCalibrationData],
+)
+@external_api
+async def read_config_confidence_calibration(
+    request: Request,
+    context: Context,
+    config_id: Annotated[UUID, Query()],
+) -> ApiResponse[ConfidenceCalibrationData] | JSONResponse:
+    return await _handler(request).read_confidence_calibration(context, config_id, request)
 
 
 @router.get(
@@ -263,6 +278,19 @@ async def read_config_prediction(
 
 
 # ── Writes ───────────────────────────────────────────────────────────────────
+
+
+@router.post(
+    "/update_config_confidence_calibration",
+    response_model=ApiResponse[ConfidenceCalibrationData],
+)
+@external_api
+async def update_config_confidence_calibration(
+    request: Request,
+    context: Context,
+    body: ConfidenceCalibrationUpdate,
+) -> ApiResponse[ConfidenceCalibrationData] | JSONResponse:
+    return await _handler(request).update_confidence_calibration(context, body, request)
 
 
 @router.post(

@@ -524,24 +524,17 @@ class FastWritePipeline:
                 await asyncio.sleep(0.1 * (attempt + 1))
 
     async def _backfill_statement_emotions_if_superseded(self, node: DialogueNode) -> int:
-        """Apply late classification or resume a pending projection after redelivery."""
+        """Fill missing Statement emotions when the normal write committed first."""
         if not self.memory_config.emotion_enabled:
             return 0
 
         from app.core.memory.emotion import emotion_inheritance
         from app.repositories.neo4j.neo4j_connector import Neo4jConnector
 
-        state = self._last_dialogue_write_state
-        if state is None or state.prev_write_mode != emotion_inheritance.NORMAL_WRITE_MODE:
-            return 0
         emotion, score = node.emotion, node.emotion_score
-        previously_classified = state.prev_emotion is not None and state.prev_emotion_score is not None
-        project_only = previously_classified
-        if previously_classified:
-            # Redelivery reuses the committed decision and only resumes the
-            # projections Neo4j already marked; it never rewrites Statement emotion.
-            emotion, score = state.prev_emotion, state.prev_emotion_score
-        elif not emotion_inheritance.should_backfill_on_fast_side(state, emotion, score):
+        if not emotion_inheritance.should_backfill_on_fast_side(
+            self._last_dialogue_write_state, emotion, score
+        ):
             return 0
         if self._neo4j_connector is None:
             self._neo4j_connector = Neo4jConnector()
@@ -552,7 +545,6 @@ class FastWritePipeline:
             emotion=emotion,
             emotion_score=score,
             source=emotion_inheritance.BACKFILL_SOURCE_FAST_SIDE,
-            project_only=project_only,
         )
 
     async def _project_fast_dialogue_activity(self, dialogue_id: str) -> bool:

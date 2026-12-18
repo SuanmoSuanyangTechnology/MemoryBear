@@ -3,7 +3,8 @@ import { App } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router-dom';
-import { getWorkflowConfig } from '@/api/application';
+import { useConfigVersion } from '@/views/ApplicationConfig/hooks/useConfigVersion'
+import { getWorkflowConfig, saveWorkflowConfig } from '@/api/application';
 import { getMemoryConfigList } from '@/api/memory';
 import { useUser } from '@/store/user';
 import { useWorkflowStore } from '@/store/workflow';
@@ -33,6 +34,7 @@ export const useWorkflowGraph = ({
   // Hooks
   const { id } = useParams();
   const { message } = App.useApp();
+  const version = useConfigVersion()
   const { t } = useTranslation()
   const { user } = useUser();
   const { chatHistoryMap } = useWorkflowStore()
@@ -108,6 +110,7 @@ export const useWorkflowGraph = ({
     if (!id) return
     getWorkflowConfig(id)
       .then(res => {
+        version.check(res as WorkflowConfig)
         const { variables, environment_variables, ...rest } = res as WorkflowConfig
         const initChatVariables = variables.map(v => {
           const { default: _, ...cleanV } = v
@@ -120,7 +123,7 @@ export const useWorkflowGraph = ({
         setEnvVariables(environment_variables ?? [])
         setConfig({ ...rest, variables: initChatVariables, environment_variables: environment_variables ?? [] })
         featuresRef.current = rest.features
-      })
+      }).catch(() => {})
   }
 
   console.log('workflowInitializedRef', workflowInitializedRef.current)
@@ -217,7 +220,27 @@ export const useWorkflowGraph = ({
    * Creates new node at drop position
    * @param event - React drag event
    */
-  const { onDrop, handleSave } = createWorkflowGraphPersistence({ graphRef, config, setConfig, chatVariables, setChatVariables, envVariables, setEnvVariables, featuresRef, message, t });
+  const { onDrop, serialize } = createWorkflowGraphPersistence({ graphRef, config, chatVariables, envVariables, featuresRef, t })
+  const latestSerialize = useRef(serialize)
+  useEffect(() => {
+    latestSerialize.current = serialize
+  }, [serialize])
+
+  const handleSave = async (flag = true) => {
+    const snapshot = JSON.stringify(serialize())
+    // X6 node values can mutate in place while the preflight GET is pending.
+    const params: WorkflowConfig = JSON.parse(snapshot)
+    const result = await version.save(
+      config_version => saveWorkflowConfig(params.app_id, { ...params, config_version }),
+      () => JSON.stringify(latestSerialize.current()) !== snapshot,
+    )
+    // Keep the live graph and editable variables intact during the network round trip.
+    setConfig({
+      ...result,
+      variables: result.variables.map(({ default: value, ...v }) => ({ ...v, defaultValue: value ?? '' })),
+    })
+    if (flag) message.success({ content: t('common.saveSuccess'), duration: 1 })
+  }
 
   useEffect(() => {
     if (!graphRef.current) return;

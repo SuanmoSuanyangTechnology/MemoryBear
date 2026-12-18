@@ -4,13 +4,14 @@
  * Supports three application types: agent, multi_agent, and workflow
  */
 
-import { forwardRef, useImperativeHandle, useState } from 'react';
+import { useContext, forwardRef, useImperativeHandle, useState } from 'react';
 import { Form, Input, Select } from 'antd';
 import { useTranslation } from 'react-i18next';
 
 import RadioGroupCard from '@/components/RadioGroupCard'
 import type { ApplicationModalData, ApplicationModalRef, Application } from '../types'
 import RbModal from '@/components/RbModal'
+import { ConfigVersionContext } from '@/views/ApplicationConfig/hooks/useConfigVersion'
 import { addApplication, updateApplication } from '@/api/application'
 import { stringRegExp } from '@/utils/validator';
 import { getMemoryConfigList } from '@/api/memory'
@@ -44,7 +45,7 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
   const [loading, setLoading] = useState(false)
   const [editVo, setEditVo] = useState<Application | null>(null)
 
-  const values = Form.useWatch([], form);
+  const version = useContext(ConfigVersionContext)
 
   /** Close modal and reset form */
   const handleClose = () => {
@@ -71,27 +72,27 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
     setVisible(true);
   };
   /** Save application (create or update) */
-  const handleSave = () => {
-    form
-      .validateFields()
-      .then(() => {
-        setLoading(true)
-
-        const response = editVo?.id ? updateApplication(editVo.id, {
-          ...editVo,
-          ...values,
-        }) : addApplication(values)
-        response.then(() => {
-          refresh()
-          handleClose()
-        })
-        .finally(() => {
-          setLoading(false)
-        });
-      })
-      .catch((err) => {
-        console.log('err', err)
-      });
+  const handleSave = async () => {
+    if (loading) return
+    setLoading(true)
+    try {
+      const values = await form.validateFields()
+      if (editVo) {
+        if (!version) throw new Error('Missing application configuration provider')
+        version.check(editVo)
+        await version.save(config_version => updateApplication(editVo.id, {
+          ...editVo, ...values, config_version,
+        }))
+      } else {
+        await addApplication(values)
+        refresh()
+      }
+      handleClose()
+    } catch {
+      // Keep input visible on validation, network and version errors.
+    } finally {
+      setLoading(false)
+    }
   }
   const [activeMemoryConfig, setActiveMemoryConfig] = useState<Memory | null>(null)
   const getActiveMemoryConfig = () => {
@@ -121,6 +122,7 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
     >
       <Form
         form={form}
+        disabled={loading}
         layout="vertical"
         initialValues={{
           ontology_id: null

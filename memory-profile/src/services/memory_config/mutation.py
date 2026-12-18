@@ -25,6 +25,7 @@ from src.repositories.memory_config import (
 from src.repositories.memory_config_mutation import MemoryConfigMutationRepository
 from src.repositories.workspace import WorkspaceRepository
 from src.schemas.memory_config import (
+    ConfidenceCalibrationData,
     ActiveConfigResult,
     ConfigCreateResult,
     ConfigUpdateResult,
@@ -37,6 +38,7 @@ from src.schemas.memory_config import (
     SceneConfigData,
 )
 from src.schemas.memory_config_requests import (
+    ConfidenceCalibrationUpdate,
     ConfigCreateBody,
     ConfigUpdateBody,
     EmotionUpdateBody,
@@ -181,6 +183,27 @@ class MemoryConfigMutationService:
         if row is None:
             raise ConfigNotFoundError(str(body.config_id))
         return RetrievalEngineSettings.model_validate(row)
+
+    async def update_confidence_calibration(
+        self, body: ConfidenceCalibrationUpdate, workspace_id: UUID
+    ) -> ConfidenceCalibrationData:
+        config_id = body.config_id
+        row = await self.mutations.update_confidence_calibration(
+            config_id, workspace_id, body.model_dump(exclude={"config_id"})
+        )
+        if row is None:
+            raise ConfigNotFoundError(str(config_id))
+        try:
+            await invalidate_cache(prefix=f"memory_config:{config_id}")
+        except Exception:
+            logger.exception(
+                "Confidence calibration configuration saved but cache invalidation failed: "
+                "config_id=%s workspace_id=%s trace_id=%s",
+                config_id,
+                workspace_id,
+                get_trace_id(),
+            )
+        return ConfidenceCalibrationData.model_validate(row)
 
     async def update_spatiotemporal_anchor(
         self, body: SpatiotemporalAnchorUpdate, workspace_id: UUID

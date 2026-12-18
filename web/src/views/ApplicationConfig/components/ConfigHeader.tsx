@@ -98,25 +98,15 @@ const ConfigHeader: FC<ConfigHeaderProps> = ({
         applicationModalRef.current?.handleOpen(application)
         break;
       case 'copy':
-        if (appRef?.current?.handleSave) {
-          appRef?.current?.handleSave(false)
-            .then(() => {
-              copyModalRef.current?.handleOpen()
-            })
-        } else {
-          copyModalRef.current?.handleOpen()
+      case 'export': {
+        const proceed = () => {
+          if (key === 'copy') copyModalRef.current?.handleOpen()
+          else appExport(application.id, application.name)
         }
-        break;
-      case 'export':
-        if (appRef?.current?.handleSave) {
-          appRef?.current?.handleSave(false)
-            .then(() => {
-              appExport(application.id, application.name)
-            })
-        } else {
-          appExport(application.id, application.name)
-        }
-        break;
+        if (appRef?.current) appRef.current.handleSave(false).then(proceed, () => {})
+        else proceed()
+        break
+      }
       case 'delete':
         handleDelete()
         break;
