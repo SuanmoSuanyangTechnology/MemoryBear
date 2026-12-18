@@ -17,7 +17,6 @@ from sqlalchemy import select
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
 from ..models.owned import (
-    FILE_ROLE_DERIVED_IMAGE,
     FILE_ROLE_SOURCE,
     Document,
     File,
@@ -31,6 +30,7 @@ from ..rag.integrations.feishu.models import FileInfo
 from ..rag.integrations.web import WebCrawler
 from ..rag.integrations.yuque import YuqueAPIClient
 from ..rag.integrations.yuque.models import YuqueDocInfo
+from ..repositories.file import bindable_file
 from ..repositories.parser_configuration import (
     ParserConfigurationRepository,
     knowledge_configuration,
@@ -91,7 +91,6 @@ class _DocumentSnapshot:
 class _StaleFileSnapshot:
     file: _FileSnapshot
     document_id: uuid.UUID | None
-    derived_files: tuple[_FileSnapshot, ...]
 
 
 @dataclass
@@ -293,6 +292,10 @@ def _create_document(
     configuration: KnowledgeConfiguration,
 ) -> _DocumentSnapshot:
     with runtime.database.sync_session() as session:
+        if session.get(Knowledge, knowledge.id, with_for_update=True) is None:
+            raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
+        if session.scalar(bindable_file(knowledge.id, file_record.id)) is None:
+            raise KnowledgeError.from_code("KB_FILE_NOT_FOUND")
         record = Document(
             id=uuid.uuid4(),
             kb_id=knowledge.id,
@@ -438,36 +441,34 @@ def _snapshot_stale_files(
             ):
                 continue
             document = _document_for_file(documents, kb_id, record.id)
-            derived = tuple(
-                _snapshot_file(candidate)
-                for candidate in files
-                if document is not None
-                and candidate.file_role == FILE_ROLE_DERIVED_IMAGE
-                and candidate.source_document_id == document.id
-            )
             stale.append(
                 _StaleFileSnapshot(
                     file=_snapshot_file(record),
                     document_id=document.id if document is not None else None,
-                    derived_files=derived,
                 )
             )
         return tuple(stale)
 
 
-def _delete_stale_records(
-    runtime: ProcessRuntime,
-    stale_files: tuple[_StaleFileSnapshot, ...],
-) -> None:
-    with runtime.database.sync_session() as session, session.begin():
-        for stale in stale_files:
-            for derived in stale.derived_files:
-                record = session.get(File, derived.id)
-                if record is not None:
-                    session.delete(record)
-            record = session.get(File, stale.file.id)
-            if record is not None:
-                session.delete(record)
+async def _delete_unbound_file(runtime: ProcessRuntime, snapshot: _FileSnapshot) -> bool:
+    from .file_cleanup import enqueue_locked, finish_file_deletion
+
+    async with runtime.database.async_session() as db, db.begin():
+        if await db.get(Knowledge, snapshot.kb_id, with_for_update=True) is None:
+            return False
+        current = await db.get(File, snapshot.id, with_for_update=True)
+        # 从同步清单生成到真正清理之间可能出现新绑定、换源或目录变化。
+        if current is None or current.file_ext == "folder" or _snapshot_file(current) != snapshot:
+            return False
+        try:
+            pending = await enqueue_locked(db, snapshot.id, snapshot.kb_id)
+        except KnowledgeError as exc:
+            if exc.code == "KB_FILE_IN_USE":
+                return False
+            raise
+    if pending:
+        await finish_file_deletion(runtime, KnowledgeFileStorage(runtime.storage), snapshot.id)
+    return True
 
 
 def _delete_stale_files(
@@ -478,27 +479,21 @@ def _delete_stale_files(
     stale_files = _snapshot_stale_files(runtime, kb_id, current_urls)
     if not stale_files:
         return 0
-    storage = KnowledgeFileStorage(runtime.storage)
     from .chunk_document_deletion import request_deletion
+
+    deleted = 0
 
     with runtime.database.sync_session() as db, db.begin():
         for stale in sorted(stale_files, key=lambda item: str(item.document_id)):
             if stale.document_id is not None:
                 request_deletion(db, kb_id, stale.document_id)
+                deleted += 1
     for stale in stale_files:
         if stale.document_id is not None:
             continue
-        for record in (*stale.derived_files, stale.file):
-            if record.file_key:
-                try:
-                    runtime.run_async(lambda key=record.file_key: storage.delete(key))
-                except Exception as exc:
-                    logger.warning(
-                        "Failed to delete synchronized storage object: "
-                        "file=%s error_type=%s",
-                        record.id,
-                        type(exc).__name__,
-                    )
+        if not runtime.run_async(lambda f=stale.file: _delete_unbound_file(runtime, f)):
+            continue
+        deleted += 1
         parent_id = stale.file.parent_id or stale.file.kb_id
         legacy_path = _legacy_file_path(
             runtime,
@@ -509,8 +504,7 @@ def _delete_stale_files(
         )
         if legacy_path.exists():
             legacy_path.unlink()
-    _delete_stale_records(runtime, [item for item in stale_files if item.document_id is None])
-    return len(stale_files)
+    return deleted
 
 
 def _sync_web(

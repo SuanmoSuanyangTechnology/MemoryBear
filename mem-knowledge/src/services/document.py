@@ -38,6 +38,7 @@ from ..rag.knowledge_graph import (
 )
 from ..rag.parser_config import normalize_document_parser_config
 from ..repositories import document as document_repository
+from ..repositories.file import bindable_file
 from ..repositories.parser_configuration import (
     AsyncParserConfigurationRepository,
     document_configuration,
@@ -46,13 +47,18 @@ from ..repositories.parser_configuration import (
 from ..repositories.wiki import read as wiki_read
 from ..tasks.dispatch import TaskDispatcher, TaskNotPublishedError
 from ..tasks.state import PARSE_CLAIM_PREFIX
-from ..utils.datetime_utils import utcnow_naive
+from ..utils.datetime_utils import (
+    normalize_progress_message_timestamps,
+    to_timestamp_ms,
+    utcnow_naive,
+)
 from . import file as file_service
 from . import knowledge as knowledge_service
 from .document_mutation_guard import (
     DocumentMutationLeaseLost,
     async_document_mutation_guard,
 )
+from .file_cleanup import lock_library
 from .knowledge_file_storage import KnowledgeFileStorage
 from .legacy_projection import document_to_data as document_to_data
 from .qa_export import collection_name_for_knowledge
@@ -165,25 +171,14 @@ async def create_document(
     create_data: DocumentCreate,
     principal: Principal,
 ) -> Document:
-    knowledge = await knowledge_service.get_knowledge(db, create_data.kb_id, principal)
-    if knowledge is None:
-        raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
-    if (
-        await file_service.get_file(
-            db,
-            create_data.file_id,
-            principal,
-            create_data.kb_id,
-        )
-        is None
-    ):
-        raise KnowledgeError.from_code("KB_FILE_NOT_FOUND")
     try:
         parser_config = normalize_document_parser_config(create_data.parser_config)
     except (ValueError, GraphPipelineConfigError) as exc:
         raise KnowledgeError.from_code("KB_DOCUMENT_PARSER_CONFIG_INVALID") from exc
     validate_write_fields(create_data.model_dump(), integers=("file_size",))
-    await db.refresh(knowledge, with_for_update=True)
+    knowledge = await lock_library(db, create_data.kb_id, principal.workspace_id)
+    if await db.scalar(bindable_file(create_data.kb_id, create_data.file_id)) is None:
+        raise KnowledgeError.from_code("KB_FILE_NOT_FOUND")
     current_knowledge = knowledge_configuration(knowledge)
     configuration = document_configuration_from_legacy(parser_config, current_knowledge)
     validate_document_chunk_mode(current_knowledge, configuration)
@@ -200,6 +195,44 @@ class DocumentUpdatePlan:
     update_fields: dict[str, Any]
     status_changed: bool
     existing_chunk_method: str | None = None
+    cancel_requested: bool = False
+    expected_batch: str | None = None
+
+
+_EDITABLE_FIELDS = frozenset({"file_name", "file_meta", "parser_id", "parser_config", "status"})
+_SYSTEM_FIELDS = frozenset({
+    "file_id", "file_ext", "file_size", "chunk_num", "progress", "progress_msg",
+    "process_duration", "process_begin_at", "run",
+})
+
+
+def _validate_document_update(document: Document, fields: dict[str, Any]) -> bool:
+    """旧客户端可回传只读字段。按接口精度比较，永远不将回传值写回。"""
+    cancel = False
+    for name, value in fields.items():
+        if name in _EDITABLE_FIELDS:
+            continue
+        if name not in _SYSTEM_FIELDS:
+            raise KnowledgeError.from_code("KB_VALIDATION_ERROR", diagnostic=name)
+        current = getattr(document, name)
+        if name == "process_begin_at":
+            current, value = to_timestamp_ms(current), to_timestamp_ms(value)
+        if name == "progress_msg" and value != current:
+            current = normalize_progress_message_timestamps(current, document.process_begin_at)
+        if value == current and value is not None:
+            continue
+        if name == "file_id":
+            raise KnowledgeError.from_code("KB_DOCUMENT_FILE_IMMUTABLE")
+        if name == "run" and value == 2:
+            queued = document.active_batch_id and document.run == 0 and document.progress == 0
+            if document.run != 1 and not queued:
+                raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="no cancellable task")
+            cancel = True
+            continue
+        raise KnowledgeError.from_code(
+            "KB_DOCUMENT_READ_ONLY_FIELD", params={"field_name": name}
+        )
+    return cancel
 
 
 async def prepare_document_update(
@@ -216,10 +249,7 @@ async def prepare_document_update(
         raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
 
     update_fields = update_data.model_dump(exclude_unset=True)
-    file_id = update_fields.get("file_id")
-    if file_id is not None:
-        if await file_service.get_file(db, file_id, principal, document.kb_id) is None:
-            raise KnowledgeError.from_code("KB_FILE_NOT_FOUND")
+    cancel_requested = _validate_document_update(document, update_fields)
 
     current_knowledge = knowledge_configuration(knowledge)
     existing_chunk_method = None
@@ -264,6 +294,8 @@ async def prepare_document_update(
         update_fields=update_fields,
         status_changed=status_changed,
         existing_chunk_method=existing_chunk_method,
+        cancel_requested=cancel_requested,
+        expected_batch=document.active_batch_id,
     )
 
 
@@ -286,6 +318,11 @@ async def apply_document_update(
     await db.refresh(document, with_for_update=True)
     if document.chunks_delete_requested_at is not None:
         raise _not_found()
+    cancel = _validate_document_update(document, plan.update_fields)
+    if cancel != plan.cancel_requested or (
+        cancel and document.active_batch_id != plan.expected_batch
+    ):
+        raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="task changed before cancellation")
     status_before = document.status
     parser_config = plan.update_fields.get("parser_config")
     if parser_config is not None:
@@ -311,20 +348,25 @@ async def apply_document_update(
             ))
         await repository.write_document(plan.knowledge_id, document, lambda _: next_document)
     graph_config = to_runtime(knowledge_configuration(knowledge))
-    for field, value in plan.update_fields.items():
-        if field != "parser_config" and hasattr(document, field):
-            setattr(document, field, value)
+    for name in _EDITABLE_FIELDS.intersection(plan.update_fields) - {"parser_config"}:
+        setattr(document, name, plan.update_fields[name])
+    if cancel:
+        document.run = 2
+    if not cancel and not _EDITABLE_FIELDS.intersection(plan.update_fields):
+        return document, [], None, graph_config
     await db.flush()
 
     wiki_pages = []
     wiki_delivery = None
-    if plan.update_fields.get("run") == 2:
-        from ..repositories.wiki.state import cancel
+    if cancel:
+        from ..repositories.wiki.state import cancel as cancel_wiki
         from .chunk_batches import cancel_batch
 
         await db.run_sync(cancel_batch, document)
 
-        wiki_pages = await db.run_sync(lambda session: cancel(session, knowledge.id, document.id))
+        wiki_pages = await db.run_sync(
+            lambda session: cancel_wiki(session, knowledge.id, document.id)
+        )
     if "status" in plan.update_fields:
         from ..models.owned import Chunk
         from ..repositories.chunks import chunk_rows, retry_failed, revise
@@ -339,7 +381,7 @@ async def apply_document_update(
                 revise(row, needs_es=needs_es)
             else:
                 retry_failed(row)
-    if document.status != status_before and plan.update_fields.get("run") != 2:
+    if document.status != status_before and not cancel:
         from ..application.bootstrap import get_settings
         from ..repositories.wiki.state import reenable, withdraw
 
@@ -582,6 +624,7 @@ async def build_document_deletion_snapshot(
 ) -> DocumentDeletionSnapshot:
     file_result = await db.execute(
         select(File).where(File.id == document.file_id, File.kb_id == document.kb_id)
+        .with_for_update().execution_options(populate_existing=True)
     )
     source_file = file_result.scalars().first()
     files = [source_file] if source_file is not None else []

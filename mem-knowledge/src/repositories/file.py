@@ -11,7 +11,7 @@ from sqlalchemy.orm import aliased
 
 from ..api.query_validation import execute_list_page
 from ..api.schemas.file import FileCreate
-from ..models.owned import Document, File, Knowledge
+from ..models.owned import FILE_ROLE_SOURCE, Document, File, Knowledge
 
 logger = logging.getLogger(__name__)
 
@@ -43,10 +43,30 @@ async def get_document_folder(
 
 def visible_file():
     """原件、派生图片和直链共用删除屏障。"""
-    return ~select(Document.id).where(
+    deleting = select(Document.id).where(
         Document.chunks_delete_requested_at.is_not(None),
         or_(Document.file_id == File.id, Document.id == File.source_document_id),
     ).correlate(File).exists()
+    shared = select(Document.id).where(
+        Document.file_id == File.id,
+        Document.kb_id == File.kb_id,
+        Document.chunks_delete_requested_at.is_(None),
+    ).correlate(File).exists()
+    return or_(~deleting, and_(File.file_role == FILE_ROLE_SOURCE, shared))
+
+
+def bindable_file(kb_id: uuid.UUID, file_id: uuid.UUID):
+    """创建文档与清理原件共用文件行锁，删除中的原件不再接受新引用。"""
+    deleting = select(Document.id).where(
+        Document.file_id == File.id, Document.chunks_delete_requested_at.is_not(None)
+    ).correlate(File).exists()
+    return select(File).where(
+        File.id == file_id,
+        File.kb_id == kb_id,
+        File.file_role == FILE_ROLE_SOURCE,
+        File.file_ext != "folder",
+        ~deleting,
+    ).with_for_update().execution_options(populate_existing=True)
 
 
 async def get_files_paginated_async(

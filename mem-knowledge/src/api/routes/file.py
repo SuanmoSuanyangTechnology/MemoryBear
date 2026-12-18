@@ -20,6 +20,7 @@ from ...infrastructure.streaming import ClosingStreamingResponse
 from ...models.owned import FILE_ROLE_SOURCE, File, Knowledge
 from ...repositories.file import visible_file
 from ...services import file as file_service
+from ...services import file_cleanup
 from ...services.document_upload_policy import validate_document_upload_extension
 from ...services.knowledge_file_storage import KnowledgeFileStorage
 from ...services.qa_export import cleanup_export_file, iter_export_file, write_document_export
@@ -398,10 +399,10 @@ async def delete_file(
     principal: Annotated[Principal, Depends(get_principal)],
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
 ) -> SuccessEnvelope[None]:
-    storage = KnowledgeFileStorage(runtime.storage)
-    async with runtime.database.async_session() as db:
-        plan = await file_service.prepare_file_deletion(db, file_id, principal)
-    await file_service.delete_file_storage(storage, plan)
-    async with runtime.database.async_session() as db:
-        await file_service.persist_file_deletion(db, plan)
+    async with runtime.database.async_session() as db, db.begin():
+        pending = await file_cleanup.request_file_deletion(db, file_id, principal.workspace_id)
+    if pending:
+        await file_cleanup.finish_file_deletion(
+            runtime, KnowledgeFileStorage(runtime.storage), file_id
+        )
     return _success(request, msg="File deleted successfully")

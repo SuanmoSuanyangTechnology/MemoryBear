@@ -141,6 +141,7 @@ def run_worker(runtime: ProcessRuntime, stop: Event) -> None:
     from ..services.chunk_document_deletion import resume_deletions
     from ..services.chunk_handoffs import resume_handoffs
     from ..services.chunk_rebuild import rebuild_once
+    from ..services.file_cleanup import resume_file_deletions
 
     path = Path(runtime.settings.kb_worker_health_state_file)
     state = build_worker_state(role=ROLE, queues={"chunks"}, phase=WorkerPhase.STARTING)
@@ -150,8 +151,12 @@ def run_worker(runtime: ProcessRuntime, stop: Event) -> None:
         _check_dependencies(runtime)
         transition_worker_state(path, WorkerPhase.READY)
         workers = min(10, runtime.settings.kb_chunk_es_fetch_size)
-        with ThreadPoolExecutor(max_workers=workers) as pool, ThreadPoolExecutor(3) as jobs:
-            for action in (resume_handoffs, resume_deletions, rebuild_once):
+        background = (resume_handoffs, resume_deletions, resume_file_deletions, rebuild_once)
+        with (
+            ThreadPoolExecutor(max_workers=workers) as pool,
+            ThreadPoolExecutor(len(background)) as jobs,
+        ):
+            for action in background:
                 jobs.submit(_background, runtime, stop, action, HANDOFF_SCAN_SECONDS)
             while not stop.is_set():
                 try:
