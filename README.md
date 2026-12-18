@@ -511,7 +511,15 @@ The published LongMemEval and LoCoMo results were obtained using a full internal
 
 ### Why might newly written memories take time to become searchable?
 
-Some memory-writing workflows run asynchronously. After a request is accepted, background processing still needs to complete extraction, knowledge association, and index updates. If a newly written memory remains unavailable, check the task status, relevant Celery workers, task scheduler, and model service.
+In workspaces using Neo4j graph storage, eligible user messages are dispatched to two independent asynchronous workflows. **Fast Write** performs lightweight text cleaning and embedding to create a searchable conversation memory (`Dialogue`). The regular write pipeline performs more comprehensive memory extraction and knowledge association and can take over the same dialogue node once complete. The `task_ids` returned by the write API refer to regular write tasks. Check Fast Write and index update completion independently.
+
+If a newly written memory is temporarily unavailable in search, check the following:
+
+1. Make sure the message role is `user`, writing and retrieval use the same `end_user_id`, and any applicable memory settings are enabled. RAG storage does not use this Fast Write workflow.
+2. Check the containers and queue. Run `docker compose ps worker-memory-fast celery-task-scheduler` in the `api/` directory to verify that the Fast Write worker and scheduler are running. Use `docker compose logs --tail=100 worker-memory-fast` to check the worker's broker connection, subscription to the `memory_fast_tasks` queue, and Fast Write task execution.
+3. Check Redis health and connectivity from the API, scheduler, and Fast Write worker. A `PING` using the deployment connection settings should return `PONG`. Verify the services' Redis host, port, authentication, and corresponding `REDIS_DB`, `REDIS_DB_CELERY_BROKER`, and `REDIS_DB_CELERY_BACKEND` settings. If `CELERY_BROKER_URL` is set, ensure the task producer and consumer use the same broker.
+4. Check the embedding model configuration, confirm the `Dialogue` node was stored in Neo4j, and check its `write_mode`. If retrieval uses Elasticsearch, also check the storage outbox index projection tasks (the `memory_projection_tasks` queue in releases where `memory-jobs` handles projection).
+5. Call `POST /v1/memory/read/sync` with `search_switch="5"` (Express keyword search) to check keywords from the original text, or `search_switch="2"` (Quick hybrid search), and inspect the returned `intermediate_outputs`. Once the regular write pipeline takes over, the `Dialogue` has `write_mode="normal"`. At that point, assess the retrieved structured memories as well.
 
 ### Why can historical memories remain after a knowledge update?
 

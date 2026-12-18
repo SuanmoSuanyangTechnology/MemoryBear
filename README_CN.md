@@ -512,7 +512,15 @@ MemoryBear 开源版面向开发者和开源社区，提供基础记忆管理、
 
 ### 为什么写入记忆后暂时无法检索到对应内容？
 
-部分记忆写入流程采用异步处理。接口受理请求后，仍需等待后台完成记忆萃取、知识关联和索引更新。若长时间无法检索到新写入的内容，请检查任务执行状态、对应 Celery Worker、任务调度器及模型服务的运行情况。
+在采用 Neo4j 图存储的工作空间中，符合记忆条件的用户消息会派发两条独立的异步链路。**快写（Fast Write）** 对消息进行轻量清洗和向量化，优先形成可检索的对话记忆（`Dialogue`）。常规写入负责更完整的记忆萃取和知识关联，完成后可接管同一对话节点。写入接口返回的 `task_ids` 对应常规写入任务。快写及索引更新的完成状态需独立确认。
+
+如果新写入的内容暂时无法检索，建议按以下顺序排查：
+
+1. 确认消息角色为 `user`，写入和检索使用同一 `end_user_id`，并检查适用的记忆开关。RAG 存储不走上述快写链路。
+2. 检查容器和队列。在 `api/` 目录执行 `docker compose ps worker-memory-fast celery-task-scheduler`，确认快写 Worker 和调度器正常运行。执行 `docker compose logs --tail=100 worker-memory-fast` 查看 Worker 是否已连接 Broker、是否消费 `memory_fast_tasks` 队列及快写任务执行情况。
+3. 检查 Redis 服务是否正常，确认 API、任务调度器及快写 Worker 均能连接 Redis，使用部署配置连接 Redis 执行 `PING`，预期返回 `PONG`。核对各服务的 Redis 地址、端口、认证信息及对应的 `REDIS_DB`、`REDIS_DB_CELERY_BROKER` 和 `REDIS_DB_CELERY_BACKEND` 配置。若设置了 `CELERY_BROKER_URL`，应确认任务生产端和消费端使用同一 Broker。
+4. 检查 Embedding 模型配置，确认 Neo4j 中 `Dialogue` 节点已落库及其 `write_mode`。若检索使用 Elasticsearch，还需检查存储 outbox 的索引投影任务（由 `memory-jobs` 负责的版本中，检查 `memory_projection_tasks` 队列）。
+5. 调用 `POST /v1/memory/read/sync`，使用 `search_switch="5"`（极速关键词检索）验证原文关键词，或使用 `search_switch="2"`（快速混合检索），检查返回的 `intermediate_outputs`。常规写入接管后，`Dialogue` 的 `write_mode` 会变为 `normal`，此时应结合已萃取的结构化记忆判断召回情况。
 
 ### 为什么记忆更新后仍可能保留历史记录？
 
