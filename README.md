@@ -555,9 +555,9 @@ This project is licensed under the [Apache License 2.0](LICENSE).
 
 ## Community & Support
 
-Thanks to the following community developers for their code contributions:
+Thanks to the following community contributors:
 
-[@dlwlgnsrhy](https://github.com/dlwlgnsrhy) · [@h55n](https://github.com/h55n) · [@kbkb628](https://github.com/kbkb628) · [@octo-patch](https://github.com/octo-patch)
+[@dlwlgnsrhy](https://github.com/dlwlgnsrhy) · [@h55n](https://github.com/h55n) · [@kbkb628](https://github.com/kbkb628) · [@octo-patch](https://github.com/octo-patch) · [@lpisu98](https://github.com/lpisu98)
 
 - **Bug Reports & Feature Requests**: [GitHub Issues](https://github.com/SuanmoSuanyangTechnology/MemoryBear/issues)
 - **Contribute**: Please read our [Contributing Guide](CONTRIBUTING.md). Submit [Pull Requests](https://github.com/SuanmoSuanyangTechnology/MemoryBear/pulls) on a feature branch following Conventional Commits format
