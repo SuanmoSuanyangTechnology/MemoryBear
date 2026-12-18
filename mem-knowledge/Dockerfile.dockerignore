@@ -14,12 +14,20 @@
 !packages/redbear-model/**
 !packages/error-core/
 !packages/error-core/**
+!packages/permission-core/
+!packages/permission-core/**
+!packages/observability-core/
+!packages/observability-core/**
 !packages/storage-core/
 !packages/storage-core/**
 !packages/auth-sdk/
 !packages/auth-sdk/**
 !packages/memorybear-grpc/
 !packages/memorybear-grpc/**
+!packages/observability-core/
+!packages/observability-core/**
+!packages/permission-core/
+!packages/permission-core/**
 
 **/__pycache__/**
 **/__pycache__
