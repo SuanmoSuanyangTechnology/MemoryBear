@@ -15,7 +15,7 @@ from pathlib import Path
 
 from sqlalchemy import or_, select, text
 
-from ..models.owned import Chunk, Document
+from ..models.owned import FILE_ROLE_SOURCE, Chunk, Document, File
 from ..models.owned.chunk_jobs import KNN_BUSY
 from ..rag.vdb.snapshot import iter_snapshot, require_complete
 from ..rag.vdb.vector_store import collection_name_for_knowledge
@@ -74,11 +74,12 @@ def _restore(client, index, row, checkpoint):
 
 def _residuals(spool):
     rows = spool.execute("""
-        SELECT r.doc,r.chunk,r.id,r.reason,s.seq,s.term,c.parent,k.keep_id,w.owner,w.file
+        SELECT r.doc,r.chunk,r.id,r.reason,s.seq,s.term,c.parent,k.keep_id,
+               w.owner,w.file,w.current_file
         FROM residual r JOIN snapshot s ON s.id=r.id
         LEFT JOIN legacy_child c ON r.doc=c.doc AND r.chunk=c.chunk
         LEFT JOIN keeper k ON r.id=k.id
-        LEFT JOIN wrong_library w ON r.id=w.id ORDER BY r.id
+        LEFT JOIN old_binding w ON r.id=w.id ORDER BY r.id
     """)
     return [
         {
@@ -86,8 +87,9 @@ def _residuals(spool):
             **({"parent_id": parent} if reason.startswith("orphan_child") else {}),
             **({"keep_id": keeper} if keeper is not None else {}),
             **({"owner_knowledge_id": owner, "file_id": file} if owner is not None else {}),
+            **({"current_file_id": current} if current != file else {}),
         }
-        for doc, chunk, key, reason, seq, term, parent, keeper, owner, file in rows
+        for doc, chunk, key, reason, seq, term, parent, keeper, owner, file, current in rows
     ]
 
 
@@ -119,6 +121,35 @@ def _check_wrong_library(db, kb_id, rows):
         )
 
 
+def _check_replaced_files(db, kb_id, by_id, rows):
+    """仅接受旧原件可定位、当前文件登记缺失、文档未产出新块的历史换绑。"""
+    bindings = {
+        (r["doc"], uuid.UUID(r["file_id"]), uuid.UUID(r["current_file_id"]))
+        for r in rows if r["reason"] in {"replaced_file", "replaced_file_unit"}
+    }
+    for page in batched(bindings, 500):
+        previous = {old for _, old, _ in page}
+        current = {new for _, _, new in page}
+        for doc_id, old, new in page:
+            doc = by_id.get(doc_id)
+            _require(
+                doc and doc.kb_id == kb_id and doc.file_id == new and new != old
+                and not doc.chunk_num and not doc.chunks_initialized,
+                "file_binding_changed",
+            )
+        sources = db.scalars(
+            select(File.id).where(
+                File.id.in_(previous), File.kb_id == kb_id, File.file_role == FILE_ROLE_SOURCE
+            )
+        )
+        _require(set(sources) == previous, "old_file_unverified")
+        _require(not db.scalar(select(File.id).where(File.id.in_(current)).limit(1)),
+                 "current_file_exists")
+        docs = [uuid.UUID(d) for d, _, _ in page]
+        _require(not db.scalar(select(Chunk.chunk_id).where(Chunk.document_id.in_(docs)).limit(1)),
+                 "replacement_pg_conflict")
+
+
 def _unchanged_owners(db, kb_id, docs, rows):
     _check_wrong_library(db, kb_id, rows)
     missing = {uuid.UUID(r["doc"]) for r in rows if r["reason"] == "missing_document"}
@@ -132,9 +163,10 @@ def _unchanged_owners(db, kb_id, docs, rows):
             "chunk_recreated",
         )
     by_id = {str(doc.id): doc for doc in docs}
+    _check_replaced_files(db, kb_id, by_id, rows)
     parents, chunks = set(), set()
     for r in rows:
-        if r["reason"] in {"missing_document", "duplicate", "wrong_library", "wrong_library_unit"}:
+        if r["reason"] in {"missing_document", "duplicate"} or "owner_knowledge_id" in r:
             continue
         doc = by_id.get(r["doc"])
         _require(doc and doc.parent_child_mode, "document_mode_changed")
@@ -147,11 +179,12 @@ def _unchanged_owners(db, kb_id, docs, rows):
     _require(not chunks.intersection(existing), "live_pg_chunk")
 
 
-def _copy_values(client, index, ids):
+def _copy_values(client, index, ids, *, doc_values=False):
     # 旧索引可能从 _source 中排除向量。额外读取字段，并核实所有有向量的记录都可比较。
     result = client.search(
         index=index, query={"ids": {"values": ids}}, size=len(ids),
-        source=True, fields=["vector"], track_total_hits=True, seq_no_primary_term=True,
+        source=True, track_total_hits=True, seq_no_primary_term=True,
+        **({"docvalue_fields": ["vector"]} if doc_values else {"fields": ["vector"]}),
         allow_partial_search_results=False,
         aggregations={"vectors": {"filter": {"exists": {"field": "vector"}}}},
     )
@@ -162,12 +195,14 @@ def _copy_values(client, index, ids):
     for hit in hits:
         source = hit["_source"]
         vector = hit.get("fields", {}).get("vector", source.get("vector"))
+        if isinstance(vector, list) and len(vector) == 1 and isinstance(vector[0], list):
+            vector = vector[0]
         values[hit["_id"]] = (source, vector, hit["_seq_no"], hit["_primary_term"])
     _require(set(values) == set(ids), "duplicate_identity_changed")
-    _require(
-        sum(bool(v[1]) for v in values.values()) == result["aggregations"]["vectors"]["doc_count"],
-        "vector_unavailable",
-    )
+    if sum(bool(v[1]) for v in values.values()) != result["aggregations"]["vectors"]["doc_count"]:
+        # ES 8.x 在 _source 排除向量时，fields 可能漏掉实际存在的 dense_vector。
+        _require(not doc_values, "vector_unavailable")
+        return _copy_values(client, index, ids, doc_values=True)
     return values
 
 
@@ -213,14 +248,15 @@ def _checked_deletes(client, kb_id, index, restored, page):
             "residual_changed",
         )
         _require(str(_owner(source, kb_id)) == r["doc"], "residual_owner_changed")
-        if r["reason"] in {"wrong_library", "wrong_library_unit"}:
+        if "owner_knowledge_id" in r:
             meta = source["metadata"]
+            replaced = r["reason"] in {"replaced_file", "replaced_file_unit"}
             _require(
-                r["owner_knowledge_id"] != str(kb_id)
+                (r["owner_knowledge_id"] == str(kb_id)) == replaced
                 and str(bf._identity(meta.get("file_id"), "file_id")) == r["file_id"]
                 and bf._source_key(source, meta) == r["chunk"]
                 and not source.get("content_revision"),
-                "cross_library_record_changed",
+                "binding_record_changed",
             )
         if r["reason"] in {"non_hierarchical", "non_hierarchical_unit"}:
             meta = source["metadata"]
@@ -280,6 +316,76 @@ def _cleanup_pages(entries):
         yield from batched((r for r in entries if order(r) == phase), 100)
 
 
+def _qa_changes(client, kb_id, index, spool, item, restored=None):
+    """检查同一问答的正文和检索单元。返回去掉失效引用后的完整 ES 数据。"""
+    ids = [*item["units"], item["es_id"]]
+    current = _copy_values(client, index, ids)
+    backup = _copy_values(client, restored, ids) if restored else None
+    changes = []
+    for key in ids:
+        source, vector, seq, term = current[key]
+        meta = source["metadata"]
+        _require(
+            str(_owner(source, kb_id)) == item["document_id"]
+            and bf._source_key(source, meta) == item["chunk_id"]
+            and not source.get("content_revision")
+            and not key.startswith(("pg1:p:", "pg1:u:"))
+            and source.get("chunk_type", meta.get("chunk_type")) == "qa",
+            "qa_identity_changed",
+        )
+        refs = {obj.get("source_chunk_id") for obj in (source, meta)} - {None, ""}
+        if not refs and key != item["es_id"]:
+            continue  # 单元本来没有来源，或上次中断前已处理。
+        _require(refs == {item["source_chunk_id"]}, "qa_source_changed")
+        version = spool.execute("SELECT seq,term FROM snapshot WHERE id=?", (key,)).fetchone()
+        _require(version == (seq, term), "qa_version_changed")
+        if backup is not None:
+            _require(current[key][:2] == backup[key][:2], "qa_backup_changed")
+        updated = {**source, "metadata": dict(meta)}
+        updated.pop("source_chunk_id", None)
+        updated["metadata"].pop("source_chunk_id", None)
+        # 部分旧索引从 _source 排除了向量。重写原物理 ID 时必须显式带回原向量。
+        if vector is not None:
+            updated["vector"] = vector
+        changes.append((key, updated, vector, seq, term))
+    return changes
+
+
+def _detach_qa(rt, kb_id, row, spool, restored, checkpoint):
+    client = rt.elasticsearch.sync_client()
+    index = row["index"]
+    for item in row["standalone_qa"]:
+        with rt.database.sync_session() as db:
+            _scope_guard(db, kb_id, index, row["pg_stamp"], lock=False)
+            ref = (uuid.UUID(item["document_id"]), item["source_chunk_id"])
+            _require(db.get(Chunk, ref) is None, "qa_source_recreated")
+        _require(bf.index_uuid(client, index) == row["index_uuid"], "index_changed")
+        for key, updated, vector, seq, term in _qa_changes(
+            client, kb_id, index, spool, item, restored
+        ):
+            row["pending_qa"] = key
+            checkpoint(row)
+            result = client.index(
+                index=index, id=key, document=updated, if_seq_no=seq,
+                if_primary_term=term, refresh="wait_for",
+            )
+            require_complete(result, "standalone_qa")
+            actual, saved_vector, new_seq, new_term = _copy_values(client, index, [key])[key]
+            _require(
+                result["result"] == "updated" and result["_id"] == key
+                and (new_seq, new_term) == (result["_seq_no"], result["_primary_term"])
+                and saved_vector == vector
+                and {k: v for k, v in actual.items() if k != "vector"}
+                == {k: v for k, v in updated.items() if k != "vector"},
+                "qa_rewrite_unconfirmed",
+            )
+            spool.execute(
+                "UPDATE snapshot SET seq=?,term=? WHERE id=?", (new_seq, new_term, key)
+            )
+            del row["pending_qa"]
+        row["converted"] += 1
+
+
 def _clean(rt, kb_id, row, spool, emit, checkpoint):
     entries = row["cleanup"]
     client = rt.elasticsearch.sync_client()
@@ -288,7 +394,11 @@ def _clean(rt, kb_id, row, spool, emit, checkpoint):
         # 全清单内容和归属无误才开始删除。每批继续核对版本，防止误删新写。
         for page in batched(entries, 100):
             _checked_deletes(client, kb_id, index, restored, page)
-        if any(r["reason"] in {"orphan_child", "duplicate"} for r in entries):
+        for item in row["standalone_qa"]:
+            _qa_changes(client, kb_id, index, spool, item, restored)
+        if row["standalone_qa"] or any(
+            r["reason"] in {"orphan_child", "duplicate"} for r in entries
+        ):
             # 快照恢复期间可能重新出现父块，删除前再对一次全量 ID 与版本。
             _recheck_snapshot(client, index, spool, row, before=True)
         # 先撤下检索单元，最后删逻辑记录。批量部分失败后仍可按逻辑记录重新识别剩余单元。
@@ -307,6 +417,7 @@ def _clean(rt, kb_id, row, spool, emit, checkpoint):
             emit(
                 {"type": "cleanup_progress", "knowledge_id": str(kb_id), "deleted": row["deleted"]}
             )
+        _detach_qa(rt, kb_id, row, spool, restored, checkpoint)
 
 
 def _recheck_snapshot(client, index, spool, row, *, before=False):
@@ -435,14 +546,15 @@ def _classify(db, spool, docs, *, legacy, verify, row):
 def _library(rt, kb_id, row, spool, *, repository, snapshot, dry_run, emit, checkpoint):
     def record_source(item):
         # 正常缺省值、已确认清理项另有统计。其余问题须能从回执定位到具体源记录。
-        if item["type"] == "edited_qa":
-            row.setdefault("edited_qa", []).append(item)
+        if item["type"] in {"edited_qa", "standalone_qa"}:
+            row.setdefault(item["type"], []).append(item)
         elif item["type"] not in {
             "default_fields", "deleted_document_residual", "non_hierarchical"
         }:
             row.setdefault("source_issues", []).append(item)
         emit(item)
 
+    row.update(standalone_qa=[], converted=0)
     with rt.database.sync_session() as db:
         index, stamp, docs, _ = bf._scope(db, kb_id)
         row.update(index=index, pg_stamp=stamp, documents=len(docs))
@@ -472,9 +584,11 @@ def _library(rt, kb_id, row, spool, *, repository, snapshot, dry_run, emit, chec
         row["planned"] = len(writes)
         if writes:
             row["write_documents"] = [str(d.id) for d in writes]
-    if mutation_busy and (writes or row["cleanup"]):
+    for item in row["standalone_qa"]:
+        _qa_changes(client, kb_id, index, spool, item)
+    changing = bool(writes or row["cleanup"] or row["standalone_qa"])
+    if mutation_busy and changing:
         raise bf.StopLibrary("index_build_busy", "retryable")
-    changing = bool(writes or row["cleanup"])
     if changing and (not dry_run or repository or snapshot):
         _require(repository and snapshot, "backup_required")
         try:
@@ -488,7 +602,7 @@ def _library(rt, kb_id, row, spool, *, repository, snapshot, dry_run, emit, chec
         }
     if dry_run:
         return "planned" if changing else "verified"
-    if row["cleanup"]:
+    if row["cleanup"] or row["standalone_qa"]:
         _clean(rt, kb_id, row, spool, emit, checkpoint)
     if changing:
         _recheck_snapshot(client, index, spool, row)
@@ -532,16 +646,38 @@ def run_migration(rt, kb_id, emit, *, report_path, repository=None, snapshot=Non
             receipt["orphan_indexes"].append(item["index"])
         emit(item)
 
-    def save(current=None):
-        if current is not None:
-            receipt["in_progress"] = current
+    # 多库回执可能包含数十万条清理记录。中间批次只追加进度，不反复重写全部清单。
+    journal = report_path.with_name(report_path.name + ".journal")
+    started = set()
+
+    def checkpoint(current):
+        key = current["knowledge_id"]
+        if "status" in current:
+            phase, item = "result", current
+        elif key not in started:
+            phase, item = "begin", current
+            started.add(key)
         else:
-            receipt.pop("in_progress", None)
+            phase = "progress"
+            item = {
+                name: current[name]
+                for name in ("knowledge_id", "restore_removed", "deleted", "pending_delete",
+                             "verified_snapshot", "pending_qa", "converted")
+                if name in current
+            }
+        with journal.open("a", encoding="utf-8") as f:
+            entry = {"phase": phase, "record": item}
+            json.dump({**entry, "sha256": audit.fingerprint(entry)}, f, ensure_ascii=False)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+
+    def save():
         libraries = receipt["libraries"]
         receipt["summary"] = dict(Counter(v["status"] for v in libraries))
         receipt["total"] = {
             k: sum(v.get(k, 0) for v in libraries)
-            for k in ("documents", "planned", "inserted", "cleanup_planned", "deleted")
+            for k in ("documents", "planned", "inserted", "cleanup_planned", "deleted", "converted")
         }
         receipt["decisions"] = dict(
             Counter(doc["state"] for lib in libraries for doc in lib.get("review", []))
@@ -563,6 +699,8 @@ def run_migration(rt, kb_id, emit, *, report_path, repository=None, snapshot=Non
     receipt["library_count"] = len(targets)
     # 并发误用同一路径时，只允许取得该文件的一次执行写入回执。
     report_path.touch(mode=0o600, exist_ok=False)
+    journal.touch(mode=0o600, exist_ok=False)
+    receipt["journal"] = journal.name
     save()
     for key in targets:
         row = {"knowledge_id": str(key), "inserted": 0, "deleted": 0}
@@ -579,7 +717,7 @@ def run_migration(rt, kb_id, emit, *, report_path, repository=None, snapshot=Non
                         snapshot=snapshot,
                         dry_run=dry_run,
                         emit=event,
-                        checkpoint=save,
+                        checkpoint=checkpoint,
                     )
             if row["status"] == "verified" and row.get("review"):
                 row["status"] = "review" if row["outcomes"].get("qa_review") else "preserved"
@@ -589,8 +727,11 @@ def run_migration(rt, kb_id, emit, *, report_path, repository=None, snapshot=Non
             logger.error("迁移执行异常 knowledge_id=%s type=%s", key, type(exc).__name__)
             row.update(status="failed", reason=type(exc).__name__)
         receipt["libraries"].append(row)
-        save()
+        checkpoint(row)
         event({"type": "library_result", **row})
+    del receipt["journal"]
+    save()
+    journal.unlink()
     event(
         {
             "type": "migration_result",

@@ -57,12 +57,20 @@ def _edited_qa(source, metadata, version, revision):
         not revision
         and source.get("unit_kind") is None
         and source.get("chunk_type") == "qa"
-        and isinstance(version, int) and version > 1
+        and isinstance(version, int) and version >= 1
         and source.get("question") == source.get("page_content")
         and all(
             isinstance(record.get(field), str) and record[field].strip()
             for record in (source, metadata)
             for field in ("question", "answer")
+        )
+        and (
+            version > 1
+            or (
+                source["answer"] == metadata["answer"]
+                and source["question"].startswith(metadata["question"])
+                and source["question"][len(metadata["question"]):].strip() != ""
+            )
         )
     )
 
@@ -114,9 +122,10 @@ def _prepare_spool(spool: sqlite3.Connection) -> None:
         CREATE INDEX ix_residual_key ON residual(doc, chunk);
         CREATE TABLE protected_unit (id TEXT PRIMARY KEY);
         CREATE TABLE legacy_child (doc TEXT, chunk TEXT, parent TEXT, PRIMARY KEY(doc, chunk));
+        CREATE TABLE qa_link (doc TEXT, chunk TEXT, ref TEXT, PRIMARY KEY(doc, chunk));
         CREATE TABLE duplicate (doc TEXT, chunk TEXT, id TEXT PRIMARY KEY);
         CREATE TABLE keeper (id TEXT PRIMARY KEY, keep_id TEXT);
-        CREATE TABLE wrong_library (id TEXT PRIMARY KEY, owner TEXT, file TEXT);
+        CREATE TABLE old_binding (id TEXT PRIMARY KEY, owner TEXT, file TEXT, current_file TEXT);
     """)
 
 
@@ -194,6 +203,35 @@ def _separate_orphan_children(runtime, spool):
         """, (doc, chunk))
         for table in ("logical", "unit"):
             spool.execute(f"DELETE FROM {table} WHERE doc=? AND chunk=?", (doc, chunk))
+
+
+def _standalone_qa(runtime, spool, emit):
+    # 只在整库扫描后处理。不同文档的同名块不是来源，PG 专属来源仍然有效。
+    missing = spool.execute("""
+        SELECT q.doc,q.chunk,q.ref,l.es_id,l.payload
+        FROM qa_link q JOIN logical l ON l.doc=q.doc AND l.chunk=q.chunk
+        LEFT JOIN logical s ON s.doc=q.doc AND s.chunk=q.ref
+        WHERE s.chunk IS NULL
+    """)
+    for page in batched(missing, 500):
+        with runtime.database.sync_session() as db:
+            present = _pg_chunk_keys(db, {(uuid.UUID(d), r) for d, _, r, _, _ in page})
+        for doc, chunk, ref, es_id, payload in page:
+            if (uuid.UUID(doc), ref) in present:
+                continue
+            fields = json.loads(payload)
+            fields["source_chunk_id"] = None
+            spool.execute(
+                "UPDATE logical SET payload=? WHERE doc=? AND chunk=?",
+                (json.dumps(fields, ensure_ascii=True, sort_keys=True), doc, chunk),
+            )
+            units = [r[0] for r in spool.execute(
+                "SELECT id FROM unit WHERE doc=? AND chunk=? ORDER BY id", (doc, chunk)
+            )]
+            emit({
+                "type": "standalone_qa", "document_id": doc, "chunk_id": chunk,
+                "source_chunk_id": ref, "es_id": es_id, "units": units,
+            })
 
 
 def _read_index(
@@ -280,23 +318,27 @@ def _read_index(
                 continue
             try:
                 owner = owners[doc]
+                file_id = owner.file_id
                 if release and (misplaced or metadata.get("file_id") is not None):
-                    if _identity(metadata.get("file_id"), "file_id") != owner.file_id:
-                        raise InvalidChunk("file_id")
+                    file_id = _identity(metadata.get("file_id"), "file_id")
+                replaced = file_id != owner.file_id
+                if replaced and (misplaced or not legacy_cleanup):
+                    raise InvalidChunk("file_id")
                 chunk_id = _source_key(source, metadata)
                 revision = integer_field(source.get("content_revision", 0), "content_revision")
                 kind = source.get("unit_kind")
-                if misplaced:
-                    # 旧接口曾把请求库 ID 和另一库的文档、文件 ID 一起写入请求库索引。
-                    # 只登记错误索引里的原始物理记录，绝不挪回来源库或修改文档计数。
+                if misplaced or replaced:
+                    # 错库与旧文件引用分开核实。仅清理旧索引的物理记录，不修改文档或原件。
                     if revision or es_id.startswith(("pg1:p:", "pg1:u:")):
-                        raise InvalidChunk("protected_cross_library")
+                        raise InvalidChunk("protected_binding")
                     if kind not in (*LOGICAL_KINDS, "text", "image"):
                         raise InvalidChunk("unit_kind")
-                    reason = "wrong_library_unit" if kind in ("text", "image") else "wrong_library"
+                    reason = "wrong_library" if misplaced else "replaced_file"
+                    if kind in ("text", "image"):
+                        reason += "_unit"
                     spool.execute(
-                        "INSERT INTO wrong_library VALUES (?, ?, ?)",
-                        (es_id, str(owner.kb_id), str(owner.file_id)),
+                        "INSERT INTO old_binding VALUES (?, ?, ?, ?)",
+                        (es_id, str(owner.kb_id), str(file_id), str(owner.file_id)),
                     )
                     spool.execute(
                         "INSERT INTO residual VALUES (?, ?, ?, ?)", (key, chunk_id, es_id, reason)
@@ -376,6 +418,16 @@ def _read_index(
             ).fetchone()
             if old is None:
                 if (
+                    legacy_cleanup and not revision and role == "qa" and data.source_chunk_id
+                    and data.question and data.question.strip()
+                    and data.answer and data.answer.strip()
+                    and not es_id.startswith(("pg1:p:", "pg1:u:"))
+                ):
+                    spool.execute(
+                        "INSERT INTO qa_link VALUES (?, ?, ?)",
+                        (key, chunk_id, data.source_chunk_id),
+                    )
+                if (
                     legacy_cleanup and role == "child"
                     and owner.chunk_method == "parent_child" and not revision
                 ):
@@ -418,6 +470,7 @@ def _read_index(
         if valid:
             _register_duplicates(spool)
             _separate_orphan_children(runtime, spool)
+            _standalone_qa(runtime, spool, emit)
     for doc, chunk_id, es_id in spool.execute("""
         SELECT u.doc, u.chunk, u.id FROM unit u LEFT JOIN logical l
         ON u.doc=l.doc AND u.chunk=l.chunk AND l.record=1 WHERE l.chunk IS NULL

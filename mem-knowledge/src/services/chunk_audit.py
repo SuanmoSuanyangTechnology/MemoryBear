@@ -123,23 +123,32 @@ def processing(
 
 
 def snapshot_chunks(spool: sqlite3.Connection, doc_id: uuid.UUID):
-    source = {}
     for key, payload, revision in spool.execute(
-        "SELECT chunk,payload,revision FROM logical WHERE doc=?", (str(doc_id),)
+        "SELECT chunk,payload,revision FROM logical WHERE doc=? ORDER BY chunk", (str(doc_id),)
     ):
         values = json.loads(payload)
         values["asset_file_ids"] = tuple(values["asset_file_ids"])
-        source[key] = (ChunkData(**values), revision)
-    return source
+        yield key, ChunkData(**values), revision
 
 
-def broken_references(chunks: dict[str, ChunkData]) -> list[dict]:
-    errors = []
-    for key, data in chunks.items():
-        for ref, role in ((data.parent_id, "parent"), (data.source_chunk_id, "source")):
-            if ref and (ref not in chunks or chunks[ref].chunk_type != role):
-                errors.append({"chunk_id": key, "reference_id": ref, "expected_type": role})
-    return errors
+def _paired_chunks(db, spool, doc_id):
+    # SQLite BINARY 和 UTF-8 PostgreSQL 的 C 排序均按字节比较，逐条归并，避免加载整篇正文。
+    source = snapshot_chunks(spool, doc_id)
+    stmt = chunk_rows(doc_id).order_by(Chunk.chunk_id.collate("C")).execution_options(yield_per=500)
+    current = next(source, None)
+    for row in db.scalars(stmt):
+        while current and current[0] < row.chunk_id:
+            yield *current, None
+            current = next(source, None)
+        if current and current[0] == row.chunk_id:
+            yield *current, row
+            current = next(source, None)
+        else:
+            yield row.chunk_id, None, None, row
+    if current:
+        yield *current, None
+    for item in source:
+        yield *item, None
 
 
 @dataclass
@@ -154,50 +163,66 @@ def inspect_document(
     release: bool = False,
 ) -> Check:
     """历史来源需要完整，运行态的父块及 QA 来源只要求在 PG 可定位。"""
-    source = snapshot_chunks(spool, doc.id)
-    rows = {row.chunk_id: row for row in db.scalars(chunk_rows(doc.id))}
-    live = {k: ChunkData.from_row(r) for k, r in rows.items() if not r.deleted}
-    incoming = {k: v for k, (v, _) in source.items()}
-    expected = {k for k, v in live.items() if not (projection and v.pg_only)}
-    absent = sorted(incoming.keys() - live.keys())
-    extra = sorted(expected - incoming.keys())
-    changed = sorted(
-        k
-        for k in incoming.keys() & live.keys()
-        if incoming[k] != live[k]
-        or rows[k].revision != source[k][1]
-        or (projection and live[k].pg_only and not legacy_index)
-    )
-    stale = []
-    for k, row in rows.items():
-        local = row.deleted or live[k].pg_only
-        aligned = row.index_status == "done" and row.indexed_revision == row.revision
-        skipped = local and row.index_status == "not_required" and row.indexed_revision is None
-        if row.knowledge_id != doc.kb_id or not (aligned or skipped):
-            stale.append(k)
-    protected = (
-        []
-        if projection
-        else sorted(k for k, row in rows.items() if row.deleted or row.revision > 0)
-    )
-    refs = broken_references(live if projection else incoming)
-    count = sum(c.counts for c in (live if projection else incoming).values())
+    absent, extra, changed, stale, protected = [], [], [], [], []
+    roles, links = {}, []
+    source_count = row_count = live_count = count = 0
+    revised = False
+    for key, incoming, revision, row in _paired_chunks(db, spool, doc.id):
+        live = ChunkData.from_row(row) if row is not None and not row.deleted else None
+        if incoming is not None:
+            source_count += 1
+            revised |= revision != 0
+            if live is None:
+                absent.append(key)
+            elif (
+                incoming != live
+                or row.revision != revision
+                or (projection and live.pg_only and not legacy_index)
+            ):
+                changed.append(key)
+        elif live is not None and not (projection and live.pg_only):
+            extra.append(key)
+        if row is not None:
+            row_count += 1
+            live_count += not row.deleted
+            local = row.deleted or live.pg_only
+            aligned = row.index_status == "done" and row.indexed_revision == row.revision
+            skipped = local and row.index_status == "not_required" and row.indexed_revision is None
+            if row.knowledge_id != doc.kb_id or not (aligned or skipped):
+                stale.append(key)
+            if not projection and (row.deleted or row.revision > 0):
+                protected.append(key)
+        data = live if projection else incoming
+        if data is not None:
+            count += data.counts
+            if data.chunk_type in {"parent", "source"}:
+                roles[key] = data.chunk_type
+            if data.parent_id:
+                links.append((key, data.parent_id, "parent"))
+            if data.source_chunk_id:
+                links.append((key, data.source_chunk_id, "source"))
+    refs = [
+        {"chunk_id": key, "reference_id": ref, "expected_type": role}
+        for key, ref, role in links if roles.get(ref) != role
+    ]
     recorded = doc.chunk_num or 0
     issues = []
     # 旧计数本身不能证明正文存在。只有 ES 和 PG 都确实为空、未初始化、
     # 无活动写入的历史文档可以按原样保留，投影核验和既有 PG 数据仍严格检查。
-    kept_empty = not projection and not doc.chunks_initialized and not incoming and not rows
-    if recorded > 0 and not (live if projection else incoming) and not kept_empty:
+    kept_empty = (
+        not projection and not doc.chunks_initialized and not source_count and not row_count
+    )
+    if recorded > 0 and not (live_count if projection else source_count) and not kept_empty:
         issues.append("missing_document_source")
-    if not projection and any(rev != 0 for _, rev in source.values()):
+    if not projection and revised:
         issues.append("source_has_live_revision")
     if projection and not doc.chunks_initialized and recorded > 0 and recorded != count:
         issues.append("unverified_count")
-    if not doc.chunks_initialized and not incoming and not recorded and not confirm_empty:
+    if not doc.chunks_initialized and not source_count and not recorded and not confirm_empty:
         if doc.run != 0 or doc.progress != 1:
             issues.append("unconfirmed_empty")
     if (verify or projection) and not kept_empty and not doc.chunks_initialized and (
-        incoming or live or recorded
+        source_count or live_count or recorded
     ):
         issues.append("not_initialized")
     if (doc.active_batch_id or doc.chunks_delete_requested_at
@@ -211,8 +236,8 @@ def inspect_document(
     return Check(
         {
             "document_id": str(doc.id),
-            "source": len(source),
-            "pg": len(rows),
+            "source": source_count,
+            "pg": row_count,
             "counted": count,
             "recorded": recorded,
             "count_mismatch": count != recorded,
@@ -235,7 +260,7 @@ def inspect_document(
 def write_document(db, spool, doc):
     existing = set(db.scalars(select(Chunk.chunk_id).where(Chunk.document_id == doc.id)))
     inserted = 0
-    for key, (data, _) in snapshot_chunks(spool, doc.id).items():
+    for key, data, _ in snapshot_chunks(spool, doc.id):
         if key in existing:
             continue
         insert_chunk(db, doc, data, historical=True)
