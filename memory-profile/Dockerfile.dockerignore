@@ -26,6 +26,11 @@ packages/scripts/
 !packages/error-core/
 !packages/error-core/pyproject.toml
 !packages/error-core/src/**
+!packages/permission-core/
+!packages/permission-core/src/
+!packages/permission-core/src/**
+!packages/memory-storage-schema/
+!packages/memory-storage-schema/**
 !packages/memory-contracts/
 !packages/memory-contracts/pyproject.toml
 !packages/memory-contracts/src/**

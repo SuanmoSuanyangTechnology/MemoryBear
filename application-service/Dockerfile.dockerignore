@@ -11,6 +11,14 @@
 !packages/redbear-model/**
 !packages/error-core/
 !packages/error-core/**
+!packages/permission-core/
+!packages/permission-core/**
+!packages/observability-core/
+!packages/observability-core/**
+!packages/storage-core/
+!packages/storage-core/**
+!packages/memory-contracts/
+!packages/memory-contracts/**
 !packages/auth-sdk/
 !packages/auth-sdk/**
 !packages/memorybear-grpc/

@@ -11,6 +11,8 @@
 !packages/redbear-model/**
 !packages/error-core/
 !packages/error-core/**
+!packages/observability-core/
+!packages/observability-core/**
 !packages/permission-core/
 !packages/permission-core/**
 !packages/auth-sdk/
