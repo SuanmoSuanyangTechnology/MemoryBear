@@ -11,7 +11,8 @@ def require_complete(response: Mapping[str, Any], operation: str) -> None:
 
 
 def iter_snapshot(
-    client: Any, index: str, *, query: dict | None = None, page_size: int = 500
+    client: Any, index: str, *, query: dict | None = None, page_size: int = 500,
+    include_version: bool = False,
 ) -> Iterator[dict]:
     response = client.open_point_in_time(
         index=index, keep_alive="2m", allow_partial_search_results=False,
@@ -25,6 +26,7 @@ def iter_snapshot(
                 pit={"id": pit, "keep_alive": "2m"},
                 query=query or {"match_all": {}}, sort=["_shard_doc"],
                 size=page_size, search_after=after, seq_no_primary_term=True,
+                version=include_version,
                 source_excludes=["vector"], track_total_hits=False,
                 allow_partial_search_results=False,
             )

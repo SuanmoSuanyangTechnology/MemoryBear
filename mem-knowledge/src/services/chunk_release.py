@@ -17,7 +17,7 @@ from sqlalchemy import or_, select, text
 
 from ..models.owned import Chunk, Document
 from ..models.owned.chunk_jobs import KNN_BUSY
-from ..rag.vdb.snapshot import iter_snapshot
+from ..rag.vdb.snapshot import iter_snapshot, require_complete
 from ..rag.vdb.vector_store import collection_name_for_knowledge
 from ..repositories.chunks import PARENT_CHILD_TYPES
 from ..tasks.state import get_parse_task
@@ -74,11 +74,18 @@ def _restore(client, index, row, checkpoint):
 
 def _residuals(spool):
     rows = spool.execute("""
-        SELECT doc,chunk,id,reason,seq,term FROM residual JOIN snapshot USING(id) ORDER BY id
+        SELECT r.doc,r.chunk,r.id,r.reason,s.seq,s.term,c.parent,k.keep_id
+        FROM residual r JOIN snapshot s ON s.id=r.id
+        LEFT JOIN legacy_child c ON r.doc=c.doc AND r.chunk=c.chunk
+        LEFT JOIN keeper k ON r.id=k.id ORDER BY r.id
     """)
     return [
-        {"doc": doc, "chunk": chunk, "id": key, "reason": reason, "seq": seq, "term": term}
-        for doc, chunk, key, reason, seq, term in rows
+        {
+            "doc": doc, "chunk": chunk, "id": key, "reason": reason, "seq": seq, "term": term,
+            **({"parent_id": parent} if reason.startswith("orphan_child") else {}),
+            **({"keep_id": keeper} if keeper is not None else {}),
+        }
+        for doc, chunk, key, reason, seq, term, parent, keeper in rows
     ]
 
 
@@ -94,15 +101,65 @@ def _unchanged_owners(db, docs, rows):
             "chunk_recreated",
         )
     by_id = {str(doc.id): doc for doc in docs}
+    parents, chunks = set(), set()
     for r in rows:
-        if r["reason"] in {"non_hierarchical", "non_hierarchical_unit"}:
-            doc = by_id.get(r["doc"])
-            _require(doc and doc.parent_child_mode, "document_mode_changed")
-            # 已有业务写入不可被历史清理覆盖。需要先人工判定新旧修订。
-            _require(db.get(Chunk, (doc.id, r["chunk"])) is None, "live_pg_chunk")
+        if r["reason"] in {"missing_document", "duplicate"}:
+            continue
+        doc = by_id.get(r["doc"])
+        _require(doc and doc.parent_child_mode, "document_mode_changed")
+        chunks.add((doc.id, r["chunk"]))
+        if "parent_id" in r:
+            parents.add((doc.id, r["parent_id"]))
+    # 已有业务写入不可被历史清理覆盖。
+    existing = bf._pg_chunk_keys(db, parents | chunks)
+    _require(not parents.intersection(existing), "parent_recreated")
+    _require(not chunks.intersection(existing), "live_pg_chunk")
+
+
+def _copy_values(client, index, ids):
+    # 旧索引可能从 _source 中排除向量。额外读取字段，并核实所有有向量的记录都可比较。
+    result = client.search(
+        index=index, query={"ids": {"values": ids}}, size=len(ids),
+        source=True, fields=["vector"], track_total_hits=True, seq_no_primary_term=True,
+        allow_partial_search_results=False,
+        aggregations={"vectors": {"filter": {"exists": {"field": "vector"}}}},
+    )
+    require_complete(result, "duplicate_check")
+    hits = result["hits"]["hits"]
+    _require(len(hits) == result["hits"]["total"]["value"] == len(ids), "duplicate_missing")
+    values = {}
+    for hit in hits:
+        source = hit["_source"]
+        vector = hit.get("fields", {}).get("vector", source.get("vector"))
+        values[hit["_id"]] = (source, vector, hit["_seq_no"], hit["_primary_term"])
+    _require(set(values) == set(ids), "duplicate_identity_changed")
+    _require(
+        sum(bool(v[1]) for v in values.values()) == result["aggregations"]["vectors"]["doc_count"],
+        "vector_unavailable",
+    )
+    return values
+
+
+def _check_duplicates(client, index, page, restored=None):
+    copies = [r for r in page if r["reason"] == "duplicate"]
+    if not copies:
+        return
+    ids = sorted({key for r in copies for key in (r["id"], r["keep_id"])})
+    live = _copy_values(client, index, ids)
+    backup = _copy_values(client, restored, ids) if restored else None
+    for r in copies:
+        victim, keep = r["id"], r["keep_id"]
+        _require(victim != keep and live[victim][2:] == (r["seq"], r["term"]), "duplicate_changed")
+        _require(live[victim][:2] == live[keep][:2], "duplicate_content_or_vector_conflict")
+        if backup is not None:
+            _require(
+                live[victim][:2] == backup[victim][:2] == backup[keep][:2],
+                "duplicate_backup_conflict",
+            )
 
 
 def _checked_deletes(client, kb_id, index, restored, page):
+    _check_duplicates(client, index, page, restored)
     ids = [r["id"] for r in page]
     current = client.mget(index=index, ids=ids)["docs"]
     recovered = client.mget(index=restored, ids=ids)["docs"]
@@ -133,6 +190,23 @@ def _checked_deletes(client, kb_id, index, restored, page):
                 and not source.get("content_revision"),
                 "protected_hierarchy",
             )
+        if r["reason"] in {"orphan_child", "orphan_child_unit"}:
+            meta = source["metadata"]
+            is_unit = r["reason"] == "orphan_child_unit"
+            _require(
+                bf._source_key(source, meta) == r["chunk"]
+                and not source.get("content_revision")
+                and (source.get("unit_kind") in {"image", "text"}) == is_unit
+                and source.get("chunk_type", meta.get("chunk_type")) == "child"
+                and source.get("parent_id", meta.get("parent_id")) == r["parent_id"]
+                and all(
+                    record.get("chunk_type", "child") == "child"
+                    and record.get("parent_id", r["parent_id"]) == r["parent_id"]
+                    for record in (source, meta)
+                )
+                and source.get("return_chunk_id", r["parent_id"]) == r["parent_id"],
+                "orphan_child_changed",
+            )
         ops.append(
             {
                 "delete": {
@@ -156,13 +230,17 @@ def _scope_guard(db, kb_id, index, stamp, *, lock):
 
 
 def _cleanup_pages(entries):
-    for units in (True, False):
-        yield from batched(
-            (r for r in entries if (r["reason"] == "non_hierarchical_unit") == units), 100
-        )
+    # 重复副本须在保留行仍存在时复核。若该块同时缺父块，其余副本最后清理。
+    def order(row):
+        if row["reason"] == "duplicate":
+            return 0
+        return 1 if row["reason"].endswith("_unit") else 2
+
+    for phase in range(3):
+        yield from batched((r for r in entries if order(r) == phase), 100)
 
 
-def _clean(rt, kb_id, row, emit, checkpoint):
+def _clean(rt, kb_id, row, spool, emit, checkpoint):
     entries = row["cleanup"]
     client = rt.elasticsearch.sync_client()
     index = row["index"]
@@ -170,6 +248,9 @@ def _clean(rt, kb_id, row, emit, checkpoint):
         # 全清单内容和归属无误才开始删除。每批继续核对版本，防止误删新写。
         for page in batched(entries, 100):
             _checked_deletes(client, kb_id, index, restored, page)
+        if any(r["reason"] in {"orphan_child", "duplicate"} for r in entries):
+            # 快照恢复期间可能重新出现父块，删除前再对一次全量 ID 与版本。
+            _recheck_snapshot(client, index, spool, row, before=True)
         # 先撤下检索单元，最后删逻辑记录。批量部分失败后仍可按逻辑记录重新识别剩余单元。
         for page in _cleanup_pages(entries):
             with rt.database.sync_session() as db:
@@ -188,17 +269,20 @@ def _clean(rt, kb_id, row, emit, checkpoint):
             )
 
 
-def _recheck_snapshot(client, index, spool, row):
+def _recheck_snapshot(client, index, spool, row, *, before=False):
     # 重开 PIT 对照所有保留记录和版本，防止把过期的源快照写回 PG。
-    spool.execute("DELETE FROM snapshot WHERE id IN (SELECT id FROM residual)")
+    if not before:
+        spool.execute("DELETE FROM snapshot WHERE id IN (SELECT id FROM residual)")
     expected = bf._snapshot_digest(spool)
     spool.execute("DELETE FROM snapshot")
     for h in iter_snapshot(client, index):
         spool.execute(
             "INSERT INTO snapshot VALUES (?,?,?)", (h["_id"], h["_seq_no"], h["_primary_term"])
         )
-    _require(expected == bf._snapshot_digest(spool), "post_cleanup_snapshot_changed")
-    row["verified_snapshot"] = expected
+    reason = "pre_cleanup_snapshot_changed" if before else "post_cleanup_snapshot_changed"
+    _require(expected == bf._snapshot_digest(spool), reason)
+    if not before:
+        row["verified_snapshot"] = expected
 
 
 def _classify(db, spool, docs, *, legacy, verify, row):
@@ -311,7 +395,11 @@ def _classify(db, spool, docs, *, legacy, verify, row):
 def _library(rt, kb_id, row, spool, *, repository, snapshot, dry_run, emit, checkpoint):
     def record_source(item):
         # 正常缺省值、已确认清理项另有统计。其余问题须能从回执定位到具体源记录。
-        if item["type"] not in {"default_fields", "deleted_document_residual", "non_hierarchical"}:
+        if item["type"] == "edited_qa":
+            row.setdefault("edited_qa", []).append(item)
+        elif item["type"] not in {
+            "default_fields", "deleted_document_residual", "non_hierarchical"
+        }:
             row.setdefault("source_issues", []).append(item)
         emit(item)
 
@@ -335,6 +423,8 @@ def _library(rt, kb_id, row, spool, *, repository, snapshot, dry_run, emit, chec
     row["source"] = spool.execute("SELECT count(*) FROM logical").fetchone()[0]
     row["cleanup"] = _residuals(spool)
     row["cleanup_planned"] = len(row["cleanup"])
+    for page in batched(row["cleanup"], 100):
+        _check_duplicates(client, index, page)
     with rt.database.sync_session() as db:
         docs, _ = _scope_guard(db, kb_id, index, stamp, lock=False)
         _unchanged_owners(db, docs, row["cleanup"])
@@ -359,7 +449,7 @@ def _library(rt, kb_id, row, spool, *, repository, snapshot, dry_run, emit, chec
     if dry_run:
         return "planned" if changing else "verified"
     if row["cleanup"]:
-        _clean(rt, kb_id, row, emit, checkpoint)
+        _clean(rt, kb_id, row, spool, emit, checkpoint)
     if changing:
         _recheck_snapshot(client, index, spool, row)
     _require(index_id == bf.index_uuid(client, index), "index_changed")

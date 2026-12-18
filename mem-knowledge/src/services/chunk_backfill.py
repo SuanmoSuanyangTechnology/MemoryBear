@@ -17,7 +17,7 @@ from itertools import batched
 from pathlib import Path
 
 from elasticsearch import NotFoundError
-from sqlalchemy import select, text
+from sqlalchemy import select, text, tuple_
 from sqlalchemy.exc import OperationalError
 
 from ..application.runtime import ProcessRuntime, get_worker_runtime
@@ -49,6 +49,22 @@ def _identity(value: object, field: str) -> uuid.UUID:
         return uuid.UUID(value)
     except ValueError as exc:
         raise InvalidChunk(field) from exc
+
+
+def _edited_qa(source, metadata, version, revision):
+    """旧版单条编辑只更新顶层问答与正文，不会重写 metadata 内的初始值。"""
+    return (
+        not revision
+        and source.get("unit_kind") is None
+        and source.get("chunk_type") == "qa"
+        and isinstance(version, int) and version > 1
+        and source.get("question") == source.get("page_content")
+        and all(
+            isinstance(record.get(field), str) and record[field].strip()
+            for record in (source, metadata)
+            for field in ("question", "answer")
+        )
+    )
 
 
 def _fixed_fields(source: dict, metadata: dict, key: str) -> ChunkData:
@@ -86,7 +102,7 @@ def _source_key(source: dict, metadata: dict) -> str:
 def _prepare_spool(spool: sqlite3.Connection) -> None:
     spool.executescript("""
         CREATE TABLE logical (
-            doc TEXT, chunk TEXT, payload TEXT, record INT, revision INTEGER,
+            doc TEXT, chunk TEXT, payload TEXT, record INT, revision INTEGER, es_id TEXT,
             PRIMARY KEY(doc, chunk)
         );
         CREATE TABLE unit (doc TEXT, chunk TEXT, id TEXT UNIQUE, kind TEXT, position INT,
@@ -97,6 +113,9 @@ def _prepare_spool(spool: sqlite3.Connection) -> None:
         CREATE TABLE residual (doc TEXT, chunk TEXT, id TEXT PRIMARY KEY, reason TEXT);
         CREATE INDEX ix_residual_key ON residual(doc, chunk);
         CREATE TABLE protected_unit (id TEXT PRIMARY KEY);
+        CREATE TABLE legacy_child (doc TEXT, chunk TEXT, parent TEXT, PRIMARY KEY(doc, chunk));
+        CREATE TABLE duplicate (doc TEXT, chunk TEXT, id TEXT PRIMARY KEY);
+        CREATE TABLE keeper (id TEXT PRIMARY KEY, keep_id TEXT);
     """)
 
 
@@ -127,6 +146,55 @@ def _separate_exceptions(spool, emit, index):
     return True
 
 
+def _register_duplicates(spool):
+    # 等整篇待确认项和混合块处理完，再登记重复副本，不能连带删除保留块的检索单元。
+    spool.execute("""
+        INSERT INTO keeper
+        SELECT d.id,l.es_id FROM duplicate d JOIN logical l ON l.doc=d.doc AND l.chunk=d.chunk
+    """)
+    spool.execute("""
+        INSERT INTO residual
+        SELECT d.doc,d.chunk,d.id,'duplicate' FROM duplicate d JOIN keeper k ON k.id=d.id
+    """)
+
+
+def _pg_chunk_keys(db, keys):
+    """只查询主键。父块通常仅存于 PG，一次查询覆盖一组父子引用。"""
+    found = set()
+    for page in batched(keys, 500):
+        stmt = select(Chunk.document_id, Chunk.chunk_id).where(
+            tuple_(Chunk.document_id, Chunk.chunk_id).in_(page)
+        )
+        found.update((doc, key) for doc, key in db.execute(stmt))
+    return found
+
+
+def _separate_orphan_children(runtime, spool):
+    # 等待所有 PIT 页读完。父块可能排在子块之后，或仅保存在 PG。
+    candidates = spool.execute("""
+        SELECT c.doc,c.chunk,c.parent,child.es_id FROM legacy_child c
+        JOIN logical child ON child.doc=c.doc AND child.chunk=c.chunk
+        LEFT JOIN logical parent ON parent.doc=c.doc AND parent.chunk=c.parent
+        WHERE parent.chunk IS NULL
+    """).fetchall()
+    if not candidates:
+        return
+    with runtime.database.sync_session() as db:
+        parents = _pg_chunk_keys(db, {(uuid.UUID(d), p) for d, _, p, _ in candidates})
+    for doc, chunk, parent, es_id in candidates:
+        if (uuid.UUID(doc), parent) in parents:
+            continue
+        spool.execute(
+            "INSERT INTO residual VALUES (?, ?, ?, 'orphan_child')", (doc, chunk, es_id)
+        )
+        spool.execute("""
+            INSERT INTO residual
+            SELECT doc, chunk, id, 'orphan_child_unit' FROM unit WHERE doc=? AND chunk=?
+        """, (doc, chunk))
+        for table in ("logical", "unit"):
+            spool.execute(f"DELETE FROM {table} WHERE doc=? AND chunk=?", (doc, chunk))
+
+
 def _read_index(
     runtime: ProcessRuntime,
     spool: sqlite3.Connection,
@@ -151,7 +219,8 @@ def _read_index(
 
     valid = True
     defaults_seen = {}
-    for page in batched(iter_snapshot(client, index), 500):
+    legacy_cleanup = release and index == collection_name_for_knowledge(kb)
+    for page in batched(iter_snapshot(client, index, include_version=True), 500):
         records = []
         for hit in page:
             spool.execute(
@@ -174,7 +243,7 @@ def _read_index(
                 )
                 valid = False
                 continue
-            records.append((doc, record_kb, es_id, source, metadata))
+            records.append((doc, record_kb, es_id, source, metadata, hit.get("_version")))
 
         with runtime.database.sync_session() as db:
             owners = {
@@ -188,7 +257,7 @@ def _read_index(
                     .where(Document.id.in_({row[0] for row in records}))
                 )
             }
-        for doc, record_kb, es_id, source, metadata in records:
+        for doc, record_kb, es_id, source, metadata, version in records:
             key = str(doc)
             identity = {"index": index, "document_id": key, "es_id": es_id}
             if record_kb != kb or doc in owners and owners[doc].kb_id != kb:
@@ -258,34 +327,62 @@ def _read_index(
                     )
                     emit({**identity, "type": "non_hierarchical", "chunk_id": chunk_id})
                     continue
-                if release and role == "qa" and any(
+                if role == "qa" and any(
                     field in source and field in metadata and source[field] != metadata[field]
                     for field in ("question", "answer")
                 ):
-                    # 旧问答若存在两份不同内容，整篇保留原状，禁止只导入其余问答。
-                    spool.execute("INSERT OR IGNORE INTO deferred VALUES (?)", (key,))
-                    emit({**identity, "type": "qa_conflict", "chunk_id": chunk_id})
-                    continue
+                    if _edited_qa(source, metadata, version, revision):
+                        metadata = dict(
+                            metadata, question=source["question"], answer=source["answer"]
+                        )
+                        emit({**identity, "type": "edited_qa", "chunk_id": chunk_id})
+                    elif release:
+                        # 初次写入就冲突或证据不足，仍保留整篇文档待核实。
+                        spool.execute("INSERT OR IGNORE INTO deferred VALUES (?)", (key,))
+                        emit({**identity, "type": "qa_conflict", "chunk_id": chunk_id})
+                        continue
                 defaults = [f for f in ("sort_id", "status", "is_enabled") if f not in metadata]
                 for field in defaults:
                     defaults_seen[field] = defaults_seen.get(field, 0) + 1
-                payload = _payload(_fixed_fields(source, metadata, chunk_id))
+                data = _fixed_fields(source, metadata, chunk_id)
+                payload = _payload(data)
             except InvalidChunk as exc:
                 emit({**identity, "type": "invalid_chunk", "field": exc.field})
                 spool.execute("INSERT OR IGNORE INTO blocked VALUES (?)", (key,))
                 valid = False
                 continue
             old = spool.execute(
-                "SELECT payload, record, revision FROM logical WHERE doc=? AND chunk=?",
+                "SELECT payload, record, revision, es_id FROM logical WHERE doc=? AND chunk=?",
                 (key, chunk_id),
             ).fetchone()
             if old is None:
+                if (
+                    legacy_cleanup and role == "child"
+                    and owner.chunk_method == "parent_child" and not revision
+                ):
+                    spool.execute(
+                        "INSERT INTO legacy_child VALUES (?, ?, ?)",
+                        (key, chunk_id, data.parent_id),
+                    )
                 spool.execute(
-                    "INSERT INTO logical VALUES (?, ?, ?, ?, ?)",
-                    (key, chunk_id, payload, int(kind == "chunk_record"), revision),
+                    "INSERT INTO logical VALUES (?, ?, ?, ?, ?, ?)",
+                    (key, chunk_id, payload, int(kind == "chunk_record"), revision, es_id),
                 )
             else:
-                duplicate = old == (payload, int(kind == "chunk_record"), revision)
+                duplicate = old[:3] == (payload, int(kind == "chunk_record"), revision)
+                if (
+                    legacy_cleanup and duplicate and not revision
+                    and not any(i.startswith(("pg1:p:", "pg1:u:")) for i in (old[3], es_id))
+                ):
+                    # 物理 ID 的选择不能依赖 PIT 返回顺序。完整字段及向量在清理前另核。
+                    keep, remove = sorted((old[3], es_id), key=lambda i: (i != chunk_id, i))
+                    spool.execute(
+                        "UPDATE logical SET es_id=? WHERE doc=? AND chunk=?", (keep, key, chunk_id)
+                    )
+                    spool.execute(
+                        "INSERT INTO duplicate VALUES (?, ?, ?)", (key, chunk_id, remove)
+                    )
+                    continue
                 emit(
                     {
                         **identity,
@@ -299,6 +396,9 @@ def _read_index(
         emit({"type": "default_fields", "counts": defaults_seen})
     if release:
         valid = _separate_exceptions(spool, emit, index) and valid
+        if valid:
+            _register_duplicates(spool)
+            _separate_orphan_children(runtime, spool)
     for doc, chunk_id, es_id in spool.execute("""
         SELECT u.doc, u.chunk, u.id FROM unit u LEFT JOIN logical l
         ON u.doc=l.doc AND u.chunk=l.chunk AND l.record=1 WHERE l.chunk IS NULL
