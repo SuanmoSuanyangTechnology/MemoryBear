@@ -142,12 +142,12 @@ const McpDetailModal = forwardRef<McpDetailModalRef, McpDetailModalProps>(({
           >
             {t('tool.testLink')}
           </Button>,
-          <Button key="edit" type="primary" onClick={handleEdit}>
+          ...(onEdit ? [<Button key="edit" type="primary" onClick={handleEdit}>
             {t('common.edit')}
-          </Button>,
-          <Button key="delete" danger onClick={handleDelete}>
+          </Button>] : []),
+          ...(onDelete ? [<Button key="delete" danger onClick={handleDelete}>
             {t('common.delete')}
-          </Button>
+          </Button>] : []),
         ]
         : null
       }

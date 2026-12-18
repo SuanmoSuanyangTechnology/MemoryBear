@@ -25,6 +25,7 @@ from ..models.retrieval_unit import (
     build_retrieval_units,
 )
 from .field import Field
+from .vector_policy import dense_vector_mapping, es_version
 
 ES_DEFAULT_MAX_RESULT_WINDOW = 10000
 ImageResolver = Callable[..., dict[str, ImageEmbeddingContent]]
@@ -55,9 +56,10 @@ class TaskVectorStore:
         structured_multimodal: bool = False,
         image_resolver: ImageResolver | None = None,
         embedding_dimension: int | None = None,
+        index_name: str | None = None,
     ):
         self._client = client
-        self._collection_name = collection_name_for_knowledge(knowledge_id)
+        self._collection_name = index_name or collection_name_for_knowledge(knowledge_id)
         self._embeddings = embeddings
         self._vectorize = vectorize
         self._structured_multimodal = vectorize and structured_multimodal
@@ -201,7 +203,7 @@ class TaskVectorStore:
                 ),
                 None,
             )
-            self._create_collection(sample)
+            self.create_collection(sample)
         for batch in batches:
             if batch.actions:
                 bulk(self._client, list(batch.actions))
@@ -298,23 +300,13 @@ class TaskVectorStore:
         if len(embedded) != expected:
             raise RuntimeError("Embedding result count does not match input count")
 
-    def _create_collection(self, sample: list[float] | None) -> None:
+    def create_collection(self, sample: list[float] | None) -> None:
         dimensions = (
             len(sample)
             if sample is not None
             else (self._embedding_dimension or 768)
         )
-        # Multimodal qwen3-vl emits 2048-dim vectors; this ES version (8.7) caps
-        # indexed dense_vector at 1024 dims, so unit vectors stay non-indexed and
-        # recall uses script_score cosine (same as the legacy fused path). Plain
-        # text KBs keep HNSW. (HNSW for units is a future ES-upgrade follow-up.)
-        vector_mapping: dict[str, Any] = {
-            "type": "dense_vector",
-            "dims": dimensions,
-            "index": not self._structured_multimodal,
-        }
-        if not self._structured_multimodal:
-            vector_mapping["similarity"] = "cosine"
+        vector_mapping = dense_vector_mapping(es_version(self._client.info()), dimensions)
         properties: dict[str, Any] = {
             Field.CONTENT_KEY.value: {
                 "type": "text",

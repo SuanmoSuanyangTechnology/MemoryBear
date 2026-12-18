@@ -22,6 +22,7 @@ import { getUserListUrl } from '@/api/user';
 import { getWorkspaces } from '@/api/workspaces';
 import { formatDateTime } from '@/utils/format';
 import { useUser } from '@/store/user';
+import { usePermission } from '@/hooks/usePermission';
 
 interface WorkspaceOption {
   value: string;
@@ -31,6 +32,7 @@ interface WorkspaceOption {
 const UserManagement: React.FC = () => {
   const { t } = useTranslation();
   const currentUser = useUser((state) => state.user);
+  const { hasAction } = usePermission();
 
   const createModalRef = useRef<CreateModalRef>(null);
   const detailDrawerRef = useRef<UserDetailDrawerRef>(null);
@@ -200,9 +202,11 @@ const UserManagement: React.FC = () => {
               className="rb:w-40"
             />
           </Flex>
-          <Button type="primary" onClick={handleCreate}>
-            {t('user.createUser')}
-          </Button>
+          {hasAction('tenant.settings_users:create') && (
+            <Button type="primary" onClick={handleCreate}>
+              {t('user.createUser')}
+            </Button>
+          )}
         </Flex>
       </Flex>
 

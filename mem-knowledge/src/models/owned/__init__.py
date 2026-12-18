@@ -1,8 +1,10 @@
 """Writable Knowledge-owned ORM models."""
 
 from ...parser_configuration.schema import validate_schema
+from .chunk import Chunk
+from .chunk_jobs import ChunkCleanup, ChunkIndexBuild
 from .document import Document
-from .file import FILE_ROLE_DERIVED_IMAGE, FILE_ROLE_SOURCE, File, UploadFingerprint
+from .file import FILE_ROLE_DERIVED_IMAGE, FILE_ROLE_SOURCE, File, FileCleanup, UploadFingerprint
 from .knowledge import Knowledge, KnowledgeType, ParserType, PermissionType
 from .knowledge_metadata import KnowledgeMetadata, KnowledgeMetadataBinding
 from .knowledge_share import KnowledgeShare
@@ -19,6 +21,9 @@ from .wiki_faq import WikiFAQ, WikiFAQGenerationJob, WikiPageVersion
 from .wiki_faq_import import WikiFAQImportJob
 
 __all__ = [
+    "Chunk",
+    "ChunkCleanup",
+    "ChunkIndexBuild",
     "WikiFAQImportJob",
     "WikiFAQ",
     "WikiFAQGenerationJob",
@@ -35,6 +40,7 @@ __all__ = [
     "DocumentParserConfig",
     "KnowledgeParserConfig",
     "File",
+    "FileCleanup",
     "UploadFingerprint",
     "Knowledge",
     "KnowledgeMetadata",

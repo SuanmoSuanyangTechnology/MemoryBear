@@ -1,92 +1,62 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-02 16:24:54 
- * @Last Modified by:   ZhaoYing 
- * @Last Modified time: 2026-02-02 16:24:54 
- */
 /**
  * useRouteGuard Hook
- * 
- * Provides route authentication and permission checking:
- * - Validates user authentication status
- * - Checks route permissions against menu structure
- * - Redirects unauthorized users
- * - Monitors route changes
- * 
- * @hook
+ *
+ * Authentication + menu-level route guarding:
+ * - Validate login state (authToken cookie); redirect to /login when signed out
+ * - Load the current user's effective permission snapshot (GET /menus)
+ * - Validate via the route → menu permission code mapping; redirect to /no-permission when unauthorized
+ * - Allow through when the permission snapshot is not ready or degraded (enforced=false), keeping the app usable while the backend is unavailable
  */
 
 import { useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { useMenu, type MenuItem } from '@/store/menu'
 
-/** Check authentication status */
-export const checkAuthStatus = (): boolean => {
-  /** In production, check localStorage or cookie for auth info */
-  return true; /** Temporarily return true for testing */
-};
+import { cookieUtils } from '@/utils/request';
+import { usePermission } from '@/hooks/usePermission';
+import { isPublicRoute, resolveRoutePermission } from '@/routes/permissionMap';
 
-/** Recursively check if route exists in menu data */
-export const checkRoutePermission = (menus: MenuItem[], currentPath: string): boolean => {
-  /** Home and knowledge base pages have default permission */
-  if (currentPath === '/' || currentPath.includes('knowledge-detail') || currentPath.includes('knowledge-base')) {
-    return true;
-  }
-  
-  for (const menu of menus) {
-    /** Check if current menu path matches */
-    if (menu.path && currentPath.includes(menu.path)) {
-      return true;
-    }
-    /** Recursively check submenus */
-    if (menu.subs && menu.subs.length > 0) {
-      if (checkRoutePermission(menu.subs, currentPath)) {
-        return true;
-      }
-    }
-  }
-  
-  return false;
-};
-
-/**
- * Route guard hook for handling route permission checks.
- * 
- * @param source - Menu source type ('space' or 'manage')
- */
-export const useRouteGuard = (source: 'space' | 'manage') => {
+export const useRouteGuard = (source?: 'space' | 'manage') => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { allMenus } = useMenu();
-  const menus = allMenus[source];
-  
-  /** Re-execute all checks on route changes */
+  const { data, loading, enforced, load, hasMenu } = usePermission();
+
+  /** Ensure the permission snapshot is loaded on mount */
   useEffect(() => {
-    /** Simulate authentication check */
-    const isAuthenticated = checkAuthStatus();
-    
-    if (!isAuthenticated && location.pathname !== '/') {
-      /** Redirect unauthenticated users to home/login page */
-      navigate('/', { replace: true });
+    if (!cookieUtils.get('authToken')) return;
+    load();
+  }, [load]);
+
+  /** Re-run login state and menu permission checks on route changes */
+  useEffect(() => {
+    if (isPublicRoute(location.pathname)) return;
+
+    if (!cookieUtils.get('authToken')) {
+      navigate('/login', { replace: true });
       return;
     }
-    
-    /** After authentication, check route permissions */
-    if (isAuthenticated && location.pathname !== '/' && location.pathname !== '/not-found') {
-      const hasPermission = checkRoutePermission(menus, location.pathname);
-      if (!hasPermission) {
-        /** No permission, redirect to no-permission page */
-        // navigate('/no-permission', { replace: true });
-      }
+    if (loading || !data || !enforced) return;
+
+    const requiredCode = resolveRoutePermission(location.pathname);
+    if (requiredCode && !hasMenu(requiredCode)) {
+      navigate(source === 'space' ? '/no-permission-space' : '/no-permission', { replace: true });
     }
-  }, [navigate, location.pathname, location.search, location.hash, menus]);
-  
-  /** Return current path and permission status */
+  }, [
+    navigate,
+    location.pathname,
+    location.search,
+    location.hash,
+    data,
+    loading,
+    enforced,
+    hasMenu,
+    source,
+  ]);
+
   return {
     currentPath: location.pathname,
     search: location.search,
     hash: location.hash,
-    isChecking: false, /** Can be extended to add loading state */
+    isChecking: loading || !data,
   };
 };
 

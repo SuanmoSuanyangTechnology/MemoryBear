@@ -221,6 +221,10 @@ def materialize_evidence(
     )
 
 
+class GraphSourceSuperseded(RuntimeError):
+    """原文档已撤下或取材批次失效。"""
+
+
 class KnowledgeGraphIndexPipeline:
     def __init__(
         self,
@@ -231,6 +235,7 @@ class KnowledgeGraphIndexPipeline:
         extraction_cache: GraphExtractionCache,
         stage_callback: GraphStageCallback | None = None,
         clock: Callable[[], float] = time.perf_counter,
+        validate_source: Callable[[str, str, list], Awaitable[None]] | None = None,
     ) -> None:
         self._store = store
         self._extractor = extractor
@@ -239,6 +244,7 @@ class KnowledgeGraphIndexPipeline:
         self._extraction_cache = extraction_cache
         self._stage_callback = stage_callback
         self._clock = clock
+        self._validate_source = validate_source
 
     def _notify_stage(
         self,
@@ -341,6 +347,9 @@ class KnowledgeGraphIndexPipeline:
                     results,
                 ),
             )
+            # 提取可能持续很久，图谱锁不能证明文档及来源批次仍有效。
+            if document_active and self._validate_source is not None:
+                await self._validate_source(runtime.knowledge_id, document_id, hits)
             stage = "replace_document_evidence"
             self._lock_guard.ensure_valid()
             affected = await self._run_async_stage(
@@ -370,6 +379,8 @@ class KnowledgeGraphIndexPipeline:
                     affected.entity_keys,
                 ),
             )
+            if document_active and self._validate_source is not None:
+                await self._validate_source(runtime.knowledge_id, document_id, hits)
             stage = "finish_document_map"
             await self._run_async_stage(
                 stage,
@@ -436,12 +447,11 @@ class KnowledgeGraphIndexPipeline:
         )
         active_ids = tuple(dict.fromkeys(active_document_ids))
         for document_id in active_ids:
-            await self.sync_document(
-                runtime,
-                document_id,
-                True,
-                refresh_pageranks=False,
-            )
+            try:
+                await self.sync_document(runtime, document_id, True, refresh_pageranks=False)
+            except GraphSourceSuperseded:
+                # 本轮有可能已经写入部分证据。撤回这一篇，继续其余来源。
+                await self.sync_document(runtime, document_id, False, refresh_pageranks=False)
         self._lock_guard.ensure_valid()
         await self._run_async_stage(
             "refresh_graph",

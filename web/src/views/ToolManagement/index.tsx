@@ -8,6 +8,7 @@ import Custom from './Custom';
 import Workflow from './Workflow';
 import PageTabs from '@/components/PageTabs'
 import SearchInput from '@/components/SearchInput'
+import { usePermission } from '@/hooks/usePermission'
 import { useToolStatus } from './hooks/useToolStatus';
 import { getToolStatistics } from '@/api/tools';
 import type { McpRef, CustomRef } from './types'
@@ -30,6 +31,7 @@ const tabTypeMap: Record<string, string> = {
 
 const ToolManagement: React.FC = () => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const [activeTab, setActiveTab] = useState<SegmentedProps['value']>('inner');
   const mcpRef = useRef<McpRef>(null);
   const customRef = useRef<CustomRef>(null);
@@ -92,8 +94,8 @@ const ToolManagement: React.FC = () => {
                 }`)}
               />
             </Form.Item>
-            {activeTab === 'mcp' && <Button type="primary" onClick={() => mcpRef.current?.handleEdit()}>{t('tool.addService')}</Button>}
-            {activeTab === 'custom' && <Button type="primary" onClick={() => customRef.current?.handleEdit()}>{t('tool.addCustom')}</Button>}
+            {activeTab === 'mcp' && hasAction('business.resources:tool:create') && <Button type="primary" onClick={() => mcpRef.current?.handleEdit()}>{t('tool.addService')}</Button>}
+            {activeTab === 'custom' && hasAction('business.resources:tool:create') && <Button type="primary" onClick={() => customRef.current?.handleEdit()}>{t('tool.addCustom')}</Button>}
           </Space>
         </Form>
       </Flex>

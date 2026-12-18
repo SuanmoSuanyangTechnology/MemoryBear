@@ -23,6 +23,7 @@ import type { WorkflowToolItem } from '@/views/ToolManagement/types'
 import { getAppAssetsCategoriesUrl } from '@/api/resourceCenter';
 import CustomSelect from '@/components/CustomSelect';
 import RbMarkdown from '@/components/Markdown';
+import { usePermission } from '@/hooks/usePermission';
 
 /**
  * Tag color mapping for release versions
@@ -40,6 +41,7 @@ const tagColors: Record<Release['tagKey'], TagProps['color']> = {
  */
 const ReleasePage: FC<{data: Application; refresh: () => void}> = ({data, refresh}) => {
   const { t, i18n } = useTranslation();
+  const { hasAction } = usePermission();
   const { message } = App.useApp()
   const { getCheckResults } = useWorkflowStore()
   const releaseModalRef = useRef<ReleaseModalRef>(null)
@@ -143,18 +145,18 @@ const ReleasePage: FC<{data: Application; refresh: () => void}> = ({data, refres
 
             <Space size={10}>
               {selectedVersion && <>
-                {data?.type && <RbButton onClick={handleExport}>{t('common.export')}</RbButton>}
-                {data.current_release_id !== selectedVersion.id && <RbButton onClick={handleRollback}>{t('application.willRollToThisVersion')}</RbButton>}
+                {data?.type && hasAction('business.application:export_app') && <RbButton onClick={handleExport}>{t('common.export')}</RbButton>}
+                {data.current_release_id !== selectedVersion.id && hasAction('business.application:publish:rollback') && <RbButton onClick={handleRollback}>{t('application.willRollToThisVersion')}</RbButton>}
                 {data?.type !== 'pure_workflow' && <>
-                  <RbButton type="primary" ghost onClick={() => releaseShareModalRef.current?.handleOpen()}>{t('application.share')}</RbButton>
-                  <RbButton type="primary" ghost onClick={() => embedWebsiteModalRef.current?.handleOpen()}>{t('application.embedWebsite')}</RbButton>
+                  {hasAction('business.application:publish:share') && <RbButton type="primary" ghost onClick={() => releaseShareModalRef.current?.handleOpen()}>{t('application.share')}</RbButton>}
+                  {hasAction('business.application:publish:embed_site') && <RbButton type="primary" ghost onClick={() => embedWebsiteModalRef.current?.handleOpen()}>{t('application.embedWebsite')}</RbButton>}
                 </>}
-                <RbButton type="primary" ghost onClick={() => appSharingModalRef.current?.handleOpen()}>{t('application.sharing')}</RbButton>
+                {hasAction('business.application:publish:sharing') && <RbButton type="primary" ghost onClick={() => appSharingModalRef.current?.handleOpen()}>{t('application.sharing')}</RbButton>}
               </>}
               {data?.type === 'pure_workflow'
-                ? <Dropdown
+                ? (hasAction('business.application:publish:publish') || hasAction('business.application:publish:publish_tool')) && <Dropdown
                     menu={{ items: [
-                      { label: t('application.release'), key: 'release',
+                      ...(hasAction('business.application:publish:publish') ? [{ label: t('application.release'), key: 'release',
                         onClick: async () => {
                           const errors = getCheckResults(data.id)
                           if (errors.length) {
@@ -163,20 +165,20 @@ const ReleasePage: FC<{data: Application; refresh: () => void}> = ({data, refres
                           }
                           releaseModalRef.current?.handleOpen(releaseList.find(version => version.id === data.current_release_id))
                         }
-                      },
-                      { label: t('tool.publishAsTool'), key: 'publishAsTool',
+                      }] : []),
+                      ...(hasAction('business.application:publish:publish_tool') ? [{ label: t('tool.publishAsTool'), key: 'publishAsTool',
                         disabled: !selectedVersion,
                         onClick: () => {
                           publishAsToolModalRef.current?.handleOpen({
                             name: data.name
                           } as WorkflowToolItem)
                         }
-                      },
+                      }] : []),
                     ] }}
                   >
                     <RbButton type="primary" >{t('application.release')}</RbButton>
                   </Dropdown>
-                : <RbButton type="primary" onClick={() => releaseModalRef.current?.handleOpen(releaseList.find(version => version.id === data.current_release_id))}>{t('application.release')}</RbButton>
+                : hasAction('business.application:publish:publish') && <RbButton type="primary" onClick={() => releaseModalRef.current?.handleOpen(releaseList.find(version => version.id === data.current_release_id))}>{t('application.release')}</RbButton>
               }
             </Space>
           </Flex>

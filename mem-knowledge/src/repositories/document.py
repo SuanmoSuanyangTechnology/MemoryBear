@@ -12,14 +12,15 @@ from ..api.query_validation import execute_list_page
 from ..api.schemas.document import DocumentCreate
 from ..models.owned import Document, Knowledge
 from ..parser_configuration import DocumentConfiguration
-from ..utils.datetime_utils import to_iso_z, utcnow, utcnow_naive
+from ..utils.datetime_utils import utcnow_naive
+from ..utils.progress import progress_line
 from .parser_configuration import AsyncParserConfigurationRepository
 
 logger = logging.getLogger(__name__)
 
 
 def _pending_progress_msg() -> str:
-    return f"{to_iso_z(utcnow())} Pending."
+    return progress_line("等待处理")
 
 
 async def get_documents_paginated_async(
@@ -30,7 +31,7 @@ async def get_documents_paginated_async(
     orderby: str | None = None,
     desc: bool = False,
 ) -> tuple[int, list[Document]]:
-    stmt = select(Document)
+    stmt = select(Document).where(Document.chunks_delete_requested_at.is_(None))
     for filter_cond in filters:
         stmt = stmt.where(filter_cond)
     total_result = await db.execute(select(func.count()).select_from(stmt.subquery()))
@@ -86,6 +87,7 @@ async def get_document_by_id_in_workspace_async(
     document_id: uuid.UUID,
     workspace_id: uuid.UUID,
     kb_id: uuid.UUID | None = None,
+    *, include_deleting: bool = False,
 ) -> Document | None:
     stmt = (
         select(Document)
@@ -95,6 +97,8 @@ async def get_document_by_id_in_workspace_async(
             Knowledge.workspace_id == workspace_id,
         )
     )
+    if not include_deleting:
+        stmt = stmt.where(Document.chunks_delete_requested_at.is_(None))
     if kb_id is not None:
         stmt = stmt.where(Document.kb_id == kb_id)
     result = await db.execute(stmt)

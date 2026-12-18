@@ -28,10 +28,12 @@ import { formatDateTime } from '@/utils/format';
 import Tag from '@/components/Tag'
 import { MemoryEngine } from '@redbear/memory-brick';
 import PrivateWrap from '@/components/PrivateWrap'
+import { usePermission } from '@/hooks/usePermission';
 
 const MemoryManagement: React.FC = () => {
   const { t } = useTranslation();
   const { message, modal } = App.useApp();
+  const { hasAction } = usePermission();
   const navigate = useNavigate();
   const [data, setData] = useState<Memory[]>([]);
   const [loading, setLoading] = useState(false);
@@ -157,7 +159,7 @@ const MemoryManagement: React.FC = () => {
       {!loading && (
         hasUserConfig
           ? activeConfig && <ActiveConfigBanner config={activeConfig} />
-          : <OnboardingGuide completed={0} onCreate={() => handleEdit()} />
+          : <OnboardingGuide completed={0} onCreate={hasAction('business.memory:create_config') ? () => handleEdit() : undefined} />
       )}
 
       <Flex align="center" justify={hasUserConfig ? "end" : 'start'} className="rb:mb-4!">
@@ -166,7 +168,7 @@ const MemoryManagement: React.FC = () => {
             {t('memory.myConfigurations')}
           </span>
         }
-        {hasUserConfig &&
+        {hasUserConfig && hasAction('business.memory:create_config') &&
           <Button type="primary" onClick={() => handleEdit()}>
             {t('memory.createConfiguration')}
           </Button>
@@ -233,7 +235,7 @@ const MemoryManagement: React.FC = () => {
                             ? <Tag color="success">
                                 {t('memory.activated')}
                               </Tag>
-                            : <Button
+                            : hasAction('business.memory:active_config') && <Button
                                 type="link"
                                 size="small"
                                 className="rb:text-[12px]!"
@@ -243,13 +245,15 @@ const MemoryManagement: React.FC = () => {
                               </Button>
                           }
                           {!item.is_system_default && <>
-                            <div className="rb:size-4.5 rb:hover:bg-gray-200 rb:rounded-md">
-                              <div
-                                className="rb:size-4.5 rb:cursor-pointer rb:bg-cover rb:bg-[url('@/assets/images/common/edit.svg')]"
-                                onClick={() => handleEdit(item)}
-                              ></div>
-                            </div>
-                            {!item.is_active &&
+                            {hasAction('business.memory:update_config') && (
+                              <div className="rb:size-4.5 rb:hover:bg-gray-200 rb:rounded-md">
+                                <div
+                                  className="rb:size-4.5 rb:cursor-pointer rb:bg-cover rb:bg-[url('@/assets/images/common/edit.svg')]"
+                                  onClick={() => handleEdit(item)}
+                                ></div>
+                              </div>
+                            )}
+                            {!item.is_active && hasAction('business.memory:delete') &&
                               <div
                                 className="rb:size-4.5 rb:cursor-pointer rb:bg-cover rb:bg-[url('@/assets/images/common/delete.svg')] rb:hover:bg-[url('@/assets/images/common/delete_hover.svg')]"
                                 onClick={() => handleDelete(item)}

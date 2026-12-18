@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import math
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
@@ -22,12 +24,14 @@ from ..models.retrieval_unit import (
 )
 from ..vdb.field import Field
 from ..vdb.pit_search import iter_async_search_after_hits
+from ..vdb.vector_policy import VectorMode, VectorSearchPolicy, dense_vector_mapping, es_version
 from .elasticsearch_queries import (
+    VectorQuery,
+    build_chunk_record_filter,
     build_filter_clauses,
     build_full_text_query,
     build_parent_lookup_query,
     build_unit_filter_clauses,
-    build_unit_vector_script_query,
     build_vector_script_query,
     full_text_hits_to_chunks,
     merge_parent_chunks,
@@ -38,6 +42,7 @@ from .models import RetrievalSearchOptions
 from .unit_collapse import UnitCandidate
 
 ES_DEFAULT_MAX_RESULT_WINDOW = 10000
+logger = logging.getLogger(__name__)
 ES_FULL_SCAN_BATCH_SIZE = 1000
 EmbedFunction = Callable[[list[str]], Awaitable[list[list[float]]]]
 EmbedChunksFunction = Callable[
@@ -91,7 +96,7 @@ class AsyncChunkStore:
         embed_unit_contents: Callable[[list[Any]], Awaitable[Any]] | None = None,
         image_resolver: Any = None,
         embedding_dimension: int | None = None,
-        vector_indexed: bool = True,
+        vector_indexed: bool | None = None,
         multimodal: bool | None = None,
         mutation_context: (
             Callable[[], AbstractAsyncContextManager[ChunkWriteResult | None]] | None
@@ -131,7 +136,11 @@ class AsyncChunkStore:
                 {
                     "multi_match": {
                         "query": query,
-                        "fields": [Field.CONTENT_KEY.value, Field.VISION_TEXT.value],
+                        "fields": [
+                            Field.CONTENT_KEY.value, Field.VISION_TEXT.value,
+                            Field.QUESTION.value, Field.ANSWER.value,
+                            "metadata.question", "metadata.answer",
+                        ],
                         "analyzer": "ik_max_word",
                     }
                 }
@@ -185,11 +194,9 @@ class AsyncChunkStore:
     def _segment_list_query(self, base: dict[str, Any]) -> dict[str, Any]:
         """Restrict segment listing to chunk_record docs on unit indexes."""
 
-        if not self.multimodal:
-            return base
         bool_query = base.setdefault("bool", {})
-        filters = bool_query.setdefault("filter", [])
-        filters.append({"term": {Field.UNIT_KIND.value: "chunk_record"}})
+        bool_query.setdefault("filter", []).append(build_chunk_record_filter())
+        bool_query.setdefault("must_not", []).append({"term": {"projection_deleted": True}})
         return base
 
     async def search_by_segment(
@@ -528,13 +535,9 @@ class AsyncChunkStore:
             if sample is not None
             else (self.embedding_dimension or 768)
         )
-        vector_mapping: dict[str, Any] = {
-            "type": "dense_vector",
-            "dims": dimensions,
-            "index": self.vector_indexed,
-        }
-        if self.vector_indexed:
-            vector_mapping["similarity"] = "cosine"
+        vector_mapping = dense_vector_mapping(es_version(await self.client.info()), dimensions)
+        if self.vector_indexed is False:
+            vector_mapping = {"type": "dense_vector", "dims": dimensions, "index": False}
         await self.client.indices.create(
             index=self.index,
             mappings={
@@ -687,10 +690,14 @@ class AsyncChunkStore:
 class AsyncElasticSearchRetrieval:
     """Native asynchronous vector and full-text retrieval."""
 
-    def __init__(self, client: Any, *, track_parent_matches: bool = False):
+    def __init__(
+        self, client: Any, *, track_parent_matches: bool = False,
+        vector_policy: VectorSearchPolicy | None = None,
+    ):
         self.client = client
+        self._vector_policy = vector_policy
         self._track_parent_matches = track_parent_matches
-        self._parent_matches: dict[tuple[str, str], set[str]] = {}
+        self._parent_matches: dict[tuple[str, str, str], set[str]] = {}
 
     @staticmethod
     def _raise_on_failed_response(response: Mapping[str, Any], operation: str) -> None:
@@ -707,29 +714,52 @@ class AsyncElasticSearchRetrieval:
             options,
         )
 
+    async def _vector_query(
+        self, vector: Sequence[float], options: RetrievalSearchOptions, *, units: bool = False,
+    ) -> VectorQuery:
+        mode = VectorMode("configured_script")
+        if self._vector_policy is not None and options.indices.startswith("vector_index_"):
+            mode = await self._vector_policy.resolve(self.client, options.indices, len(vector))
+            if mode.knn and options.knn_num_candidates is not None:
+                mode = replace(mode, candidates=options.knn_num_candidates)
+        if units:
+            filters = build_unit_filter_clauses(
+                options.file_names_filter, options.document_ids_include
+            )
+        else:
+            filters = build_filter_clauses(
+                options.file_names_filter, options.document_ids_include, require_vector=True,
+            )
+        return VectorQuery(normalize_vector(vector), filters + list(options.extra_filters), mode)
+
+    async def _search_page(
+        self, index: str, limit: int, search: VectorQuery | dict[str, Any],
+    ) -> Mapping[str, Any]:
+        vector = isinstance(search, VectorQuery)
+        body = search.request(limit) if vector else {"query": search}
+        started = time.perf_counter()
+        try:
+            result = await self.client.search(
+                index=index, size=limit, allow_partial_search_results=False, **body
+            )
+            self._raise_on_failed_response(result, "vector search" if vector else "text search")
+            return result
+        finally:
+            if isinstance(search, VectorQuery):
+                logger.info(
+                    "向量召回 index=%s mode=%s reason=%s k=%d num_candidates=%s elapsed_ms=%.1f",
+                    index, "knn" if search.mode.knn else "script_score", search.mode.reason,
+                    limit, body.get("knn", {}).get("num_candidates"),
+                    (time.perf_counter() - started) * 1000,
+                )
+
     async def search_by_query_vector(
-        self,
-        query_vector: Sequence[float],
-        options: RetrievalSearchOptions,
+        self, query_vector: Sequence[float], options: RetrievalSearchOptions,
     ) -> list[DocumentChunk]:
-        vector = normalize_vector(query_vector)
-        response = await self.client.search(
-            index=options.indices,
-            from_=0,
-            size=options.top_k,
-            query=build_vector_script_query(
-                vector,
-                build_filter_clauses(
-                    options.file_names_filter,
-                    options.document_ids_include,
-                    require_vector=True,
-                ) + list(options.extra_filters),
-            ),
-            allow_partial_search_results=False,
-        )
-        self._raise_on_failed_response(response, "vector search")
+        search = await self._vector_query(query_vector, options)
+        response = await self._search_page(options.indices, options.top_k, search)
         return await self.resolve_parent_chunks(
-            vector_hits_to_chunks(response, options.score_threshold),
+            vector_hits_to_chunks(response, options.score_threshold, divisor=search.divisor),
             options.indices,
         )
 
@@ -764,9 +794,15 @@ class AsyncElasticSearchRetrieval:
         source = hit.get("_source") or {}
         kind_raw = source.get(Field.UNIT_KIND.value)
         chunk_id = source.get(Field.CHUNK_ID.value)
+        metadata = dict(source.get(Field.METADATA_KEY.value) or {})
+        # 早期多模态库以一条向量记录携带原文，迁移后保留原有粒度。
+        legacy = kind_raw is None and not source.get("unit_id")
+        if legacy:
+            kind_raw = RetrievalUnitKind.TEXT.value
+            chunk_id = chunk_id or metadata.get("doc_id")
+            metadata["_index_revision"] = source.get("content_revision", 0)
         if not kind_raw or not chunk_id:
             return None
-        metadata = dict(source.get(Field.METADATA_KEY.value) or {})
         page_content = source.get(Field.CONTENT_KEY.value) or ""
         # Image-chunk text units store vision_text as content for retrieval; the
         # chunk's real markdown body is in metadata.original_page_content.
@@ -778,14 +814,19 @@ class AsyncElasticSearchRetrieval:
             metadata=metadata,
         )
         return UnitCandidate(
-            unit_id=str(source.get(Field.UNIT_ID.value) or ""),
+            unit_id=str(source.get(Field.UNIT_ID.value) or hit.get("_id") or ""),
             chunk_id=str(chunk_id),
-            return_chunk_id=str(source.get(Field.RETURN_CHUNK_ID.value) or chunk_id),
+            return_chunk_id=str(
+                source.get(Field.RETURN_CHUNK_ID.value) or metadata.get("parent_id") or chunk_id
+            ),
             kind=RetrievalUnitKind(kind_raw),
             asset_file_id=source.get(Field.ASSET_FILE_ID.value),
             content=source.get(Field.CONTENT_KEY.value) or "",
             score=score,
             chunk=chunk,
+            unit_index=source.get(Field.UNIT_INDEX.value, 0),
+            content_revision=source.get('content_revision', -1),
+            legacy_record=legacy,
         )
 
     async def search_units_by_vector(
@@ -793,74 +834,63 @@ class AsyncElasticSearchRetrieval:
         query_vector: Sequence[float],
         options: RetrievalSearchOptions,
     ) -> list[UnitCandidate]:
-        vector = normalize_vector(query_vector)
-        response = await self.client.search(
-            index=options.indices,
-            from_=0,
-            size=options.top_k,
-            query=build_unit_vector_script_query(
-                vector,
-                build_unit_filter_clauses(
-                    options.file_names_filter,
-                    options.document_ids_include,
-                ),
-            ),
-            allow_partial_search_results=False,
-        )
-        self._raise_on_failed_response(response, "unit vector search")
-        result: list[UnitCandidate] = []
-        for hit in (response.get("hits") or {}).get("hits", []):
-            # script_score emits cosine+1.0 (0..2); normalize back to 0..1.
-            score = float(hit.get("_score") or 0) / 2
-            if options.score_threshold is not None and score <= options.score_threshold:
-                continue
-            candidate = self._hit_to_unit_candidate(hit, score)
-            if candidate is not None:
-                result.append(candidate)
-        return await self._materialize_unit_records(result, options.indices)
+        query = await self._vector_query(query_vector, options, units=True)
+        return await self._search_units(query, options, vector=True)
 
     async def search_units_full_text(
-        self,
-        query: str,
-        options: RetrievalSearchOptions,
+        self, query: str, options: RetrievalSearchOptions,
     ) -> list[UnitCandidate]:
-        """Full-text recall restricted to text units (Q9)."""
-
+        """全文分词只召回可检索的 text 单元。"""
         filters = build_unit_filter_clauses(
-            options.file_names_filter,
-            options.document_ids_include,
+            options.file_names_filter, options.document_ids_include,
             unit_kinds=[RetrievalUnitKind.TEXT.value],
         )
-        response = await self.client.search(
-            index=options.indices,
-            from_=0,
-            size=options.top_k,
-            query={
-                "bool": {
-                    "must": {
-                        "multi_match": {
-                            "query": query,
-                            "fields": [Field.CONTENT_KEY.value, Field.VISION_TEXT.value],
-                            "analyzer": "ik_max_word",
-                        }
-                    },
-                    "filter": filters,
-                }
-            },
-            allow_partial_search_results=False,
-        )
-        self._raise_on_failed_response(response, "unit full text search")
-        hits = (response.get("hits") or {})
-        max_score = float(hits.get("max_score") or 1)
-        result: list[UnitCandidate] = []
-        for hit in hits.get("hits", []):
-            score = float(hit.get("_score") or 0) / max_score
-            if options.score_threshold is not None and score <= options.score_threshold:
-                continue
-            candidate = self._hit_to_unit_candidate(hit, score)
-            if candidate is not None:
-                result.append(candidate)
-        return await self._materialize_unit_records(result, options.indices)
+        query_body = {"bool": {
+            "must": {"multi_match": {
+                "query": query, "fields": [Field.CONTENT_KEY.value, Field.VISION_TEXT.value],
+                "analyzer": "ik_max_word",
+            }},
+            "filter": filters,
+        }}
+        return await self._search_units(query_body, options, vector=False)
+
+    async def filter_current_units(self, units, index):
+        return units
+
+    async def _search_units(self, query, options, *, vector: bool) -> list[UnitCandidate]:
+        limit = options.top_k
+        while True:
+            response = await self._search_page(options.indices, limit, query)
+            hits = response["hits"]
+            denominator = query.divisor if vector else float(hits.get("max_score") or 1)
+            distinct = {}
+            for hit in hits["hits"]:
+                score = float(hit.get("_score") or 0) / denominator
+                if options.score_threshold is not None and score <= options.score_threshold:
+                    continue
+                unit = self._hit_to_unit_candidate(hit, score)
+                if unit is None:
+                    continue
+                key = (unit.chunk.metadata.get("document_id"), unit.chunk_id,
+                       unit.kind, unit.unit_index)
+                previous = distinct.get(key)
+                if previous is None or previous.content_revision < unit.content_revision:
+                    distinct[key] = unit
+            current_units = await self.filter_current_units(
+                list(distinct.values()), options.indices
+            )
+            logical = {(unit.chunk.metadata.get("document_id"), unit.return_chunk_id)
+                       for unit in current_units}
+            if (
+                len(logical) >= options.top_k or len(hits["hits"]) < limit
+                or limit >= ES_DEFAULT_MAX_RESULT_WINDOW
+                or options.score_threshold is not None and hits["hits"]
+                and float(hits["hits"][-1].get("_score") or 0) / denominator
+                <= options.score_threshold
+            ):
+                units = sorted(current_units, key=lambda unit: unit.score, reverse=True)
+                return await self._materialize_unit_records(units, options.indices)
+            limit = min(ES_DEFAULT_MAX_RESULT_WINDOW, max(limit * 2, limit + 1))
 
     async def _materialize_unit_records(
         self,
@@ -871,59 +901,74 @@ class AsyncElasticSearchRetrieval:
 
         if not candidates:
             return []
-        chunk_ids = list(dict.fromkeys(candidate.chunk_id for candidate in candidates))
+        by_doc = {}
+        for candidate in candidates:
+            if candidate.legacy_record:
+                continue
+            doc_id = candidate.chunk.metadata.get("document_id")
+            by_doc.setdefault(doc_id, set()).add(candidate.chunk_id)
+        filters = [
+            {"bool": {"filter": [{"term": {Field.DOCUMENT_ID.value: doc}},
+                                 {"terms": {Field.CHUNK_ID.value: sorted(ids)}}]}}
+            for doc, ids in by_doc.items() if doc
+        ]
+        if not filters:
+            return candidates
         response = await self.client.search(
             index=index,
-            size=len(chunk_ids),
-            query={
-                "bool": {
-                    "filter": [
-                        {"terms": {Field.CHUNK_ID.value: chunk_ids}},
-                        {"term": {Field.UNIT_KIND.value: RetrievalUnitKind.CHUNK_RECORD.value}},
-                    ]
-                }
-            },
+            size=min(len(candidates) * 2, 10_000),
+            query={"bool": {
+                "filter": [
+                    {"term": {Field.UNIT_KIND.value: RetrievalUnitKind.CHUNK_RECORD.value}},
+                    {"bool": {"should": filters, "minimum_should_match": 1}},
+                ],
+                "must_not": [{"term": {"projection_deleted": True}}],
+            }},
             source_excludes=[Field.VECTOR.value],
             allow_partial_search_results=False,
         )
         self._raise_on_failed_response(response, "unit record lookup")
-        records = {
-            str((hit.get("_source") or {}).get(Field.CHUNK_ID.value)): (
-                AsyncChunkStore.hit_to_chunk(hit)
-            )
-            for hit in (response.get("hits") or {}).get("hits", [])
-        }
+        records = {}
+        for hit in (response.get("hits") or {}).get("hits", []):
+            src = hit["_source"]
+            doc = (src.get("metadata") or {}).get("document_id")
+            key = (doc, str(src[Field.CHUNK_ID.value]))
+            previous = records.get(key)
+            rev = src.get("content_revision", -1)
+            if previous is None or previous[0] < rev:
+                records[key] = (rev, AsyncChunkStore.hit_to_chunk(hit))
         result: list[UnitCandidate] = []
         for candidate in candidates:
-            record = records.get(candidate.chunk_id)
-            if record is None:
+            if candidate.legacy_record:
                 result.append(candidate)
                 continue
+            key = (candidate.chunk.metadata.get("document_id"), candidate.chunk_id)
+            entry = records.get(key)
+            record = entry[1] if entry else None
+            if record is None or entry[0] != candidate.content_revision:
+                continue
             chunk = record.model_copy(deep=True)
+            chunk.metadata["_index_revision"] = max(candidate.content_revision, 0)
             chunk.metadata.pop("original_page_content", None)
             chunk.metadata["score"] = candidate.score
             result.append(replace(candidate, chunk=chunk))
         return result
 
     async def score_candidates_by_vector(
-        self,
-        query_vector: Sequence[float],
-        chunks: Sequence[DocumentChunk],
+        self, query_vector: Sequence[float], chunks: Sequence[DocumentChunk],
         options: RetrievalSearchOptions,
-    ) -> dict[str, float]:
-        """Score authorized candidate IDs, including only actually matched children."""
-        source_ids: dict[str, set[str]] = {}
+    ) -> dict[tuple[str, str], float]:
+        source_ids = {}
         for chunk in chunks:
-            metadata = chunk.metadata or {}
-            doc_id = str(metadata.get("doc_id") or "")
-            if not doc_id:
-                continue
-            source_ids[doc_id] = (
-                self._parent_matches.get((options.indices, doc_id), set())
-                if metadata.get("chunk_type") == "parent"
-                else {doc_id}
-            )
-        return await self._score_sources_by_vector(query_vector, source_ids, options)
+            metadata = chunk.metadata
+            scope = str(metadata.get("document_id") or "")
+            key = str(metadata.get("doc_id") or "")
+            if scope and key:
+                source_ids[(scope, key)] = (
+                    self._parent_matches.get((options.indices, scope, key), set())
+                    if metadata.get("chunk_type") in {"parent", "source"} else {key}
+                )
+        return await self._score_document_chunks(query_vector, source_ids, options)
 
     async def score_units_by_vector(
         self,
@@ -943,21 +988,63 @@ class AsyncElasticSearchRetrieval:
         )
 
     async def score_chunk_units_by_vector(
-        self,
-        query_vector: Sequence[float],
-        chunks: Sequence[DocumentChunk],
+        self, query_vector: Sequence[float], chunks: Sequence[DocumentChunk],
         options: RetrievalSearchOptions,
-    ) -> dict[str, float]:
-        """Score graph source chunks by their own units, never parent siblings."""
-        chunk_ids = {
-            str(metadata.get("_chunk_id") or metadata.get("doc_id"))
-            for chunk in chunks
-            if (metadata := chunk.metadata or {}).get("_chunk_id") or metadata.get("doc_id")
-        }
-        return await self._score_sources_by_vector(
-            query_vector, {chunk_id: {chunk_id} for chunk_id in chunk_ids}, options,
-            unit_scoring=True, collapse_chunk_units=True,
+    ) -> dict[tuple[str, str], float]:
+        source_ids = {}
+        for chunk in chunks:
+            meta = chunk.metadata
+            doc = meta.get("document_id")
+            key = meta.get("_chunk_id") or meta.get("doc_id")
+            if doc and key:
+                source_ids[(str(doc), str(key))] = {str(key)}
+        return await self._score_document_chunks(query_vector, source_ids, options, units=True)
+
+    async def _score_document_chunks(
+        self, query_vector: Sequence[float], source_ids: dict[tuple[str, str], set[str]],
+        options: RetrievalSearchOptions, *, units: bool = False,
+    ) -> dict[tuple[str, str], float]:
+        identity = Field.CHUNK_ID.value if units else Field.DOC_ID.value
+        documents = {}
+        for (doc, _), ids in source_ids.items():
+            if ids:
+                documents.setdefault(doc, set()).update(ids)
+        scores = dict.fromkeys(source_ids, 0.0)
+        if not documents or options.document_ids_include == ():
+            return scores
+        filters = (
+            build_unit_filter_clauses(options.file_names_filter, options.document_ids_include)
+            if units else build_filter_clauses(
+                options.file_names_filter, options.document_ids_include, require_vector=True,
+            )
         )
+        filters.append({"bool": {"minimum_should_match": 1, "should": [
+            {"bool": {"filter": [{"term": {Field.DOCUMENT_ID.value: doc}},
+                                 {"terms": {identity: sorted(ids)}}]}}
+            for doc, ids in documents.items()
+        ]}})
+        # 每个逻辑块只有有限单元，同一 doc_id 在不同文档单独计分。
+        response = await self.client.search(
+            index=options.indices,
+            size=min(10_000, sum(map(len, documents.values())) * (22 if units else 2)),
+            query=build_vector_script_query(query_vector, filters),
+            source_includes=[identity, Field.DOCUMENT_ID.value],
+            allow_partial_search_results=False,
+        )
+        self._raise_on_failed_response(response, "document chunk vector scoring")
+        hits = {}
+        for hit in response["hits"]["hits"]:
+            value = hit["_source"]
+            meta = value.get("metadata") or {}
+            source_id = value.get(identity) if units else meta.get("doc_id")
+            key = (str(meta.get("document_id")), str(source_id))
+            score = float(hit["_score"]) / 2
+            if not math.isfinite(score):
+                raise RuntimeError("Elasticsearch candidate vector score is not finite")
+            hits[key] = max(hits.get(key, 0.0), min(1.0, max(0.0, score)))
+        for key, ids in source_ids.items():
+            scores[key] = max((hits.get((key[0], source), 0.0) for source in ids), default=0.0)
+        return scores
 
     async def _score_sources_by_vector(
         self,
@@ -966,16 +1053,12 @@ class AsyncElasticSearchRetrieval:
         options: RetrievalSearchOptions,
         *,
         unit_scoring: bool = False,
-        collapse_chunk_units: bool = False,
     ) -> dict[str, float]:
         ids = sorted({source for sources in source_ids.values() for source in sources})
         scores = dict.fromkeys(source_ids, 0.0)
         if not ids or options.document_ids_include == ():
             return scores
-        identity_field = (
-            Field.CHUNK_ID.value if collapse_chunk_units
-            else Field.UNIT_ID.value if unit_scoring else Field.DOC_ID.value
-        )
+        identity_field = Field.UNIT_ID.value if unit_scoring else Field.DOC_ID.value
         filters = (
             build_unit_filter_clauses(options.file_names_filter, options.document_ids_include)
             if unit_scoring
@@ -983,21 +1066,27 @@ class AsyncElasticSearchRetrieval:
                 options.file_names_filter, options.document_ids_include, require_vector=True
             )
         )
-        filters.append({"terms": {identity_field: ids}})
+        if unit_scoring:
+            # 旧版整块向量沿用 ES _id，图文单元使用显式 unit_id。
+            filters.append({"bool": {
+                "should": [{"terms": {identity_field: ids}}, {"ids": {"values": ids}}],
+                "minimum_should_match": 1,
+            }})
+        else:
+            filters.append({"terms": {identity_field: ids}})
         response = await self.client.search(
             index=options.indices,
             size=len(ids),
             query=build_vector_script_query(query_vector, filters),
             source_includes=[identity_field],
             allow_partial_search_results=False,
-            **({"collapse": {"field": identity_field}} if collapse_chunk_units else {}),
         )
         self._raise_on_failed_response(response, "candidate vector scoring")
         by_id: dict[str, float] = {}
         for hit in (response.get("hits") or {}).get("hits", []):
             source = hit.get("_source") or {}
             doc_id = str(
-                source.get(identity_field) if unit_scoring
+                (source.get(identity_field) or hit["_id"]) if unit_scoring
                 else (source.get("metadata") or {}).get("doc_id")
             )
             score = float(hit["_score"]) / 2
@@ -1030,7 +1119,8 @@ class AsyncElasticSearchRetrieval:
                     child_id = metadata.get("doc_id")
                     if child_id:
                         self._parent_matches.setdefault(
-                            (index, str(metadata["parent_id"])), set()
+                            (index, str(metadata.get("document_id") or ""),
+                             str(metadata["parent_id"])), set()
                         ).add(str(child_id))
         try:
             response = await self.client.search(

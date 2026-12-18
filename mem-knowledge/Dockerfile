@@ -102,6 +102,11 @@ COPY --from=builder --chown=memknowledge:memknowledge \
 COPY --from=builder --chown=memknowledge:memknowledge \
     /code/mem-knowledge/migrations /code/mem-knowledge/migrations
 COPY --from=builder --chown=memknowledge:memknowledge /opt/tika /opt/tika
+# Python Tika 冷启动会按原文比对本地 JAR 的 MD5，摘要不能包含文件名或换行。
+RUN tika_jar="${TIKA_SERVER_JAR#file://}" && \
+    tika_md5="$(md5sum "$tika_jar")" && \
+    printf '%s' "${tika_md5%% *}" > "$tika_jar.md5" && \
+    test "$(wc -c < "$tika_jar.md5")" -eq 32
 COPY --from=builder --chown=memknowledge:memknowledge \
     /opt/tiktoken-cache /opt/tiktoken-cache
 
@@ -120,6 +125,8 @@ EXPOSE 8080 9090
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD if [ "${KB_PROCESS_ROLE:-api}" = "api" ]; then \
         python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/internal/v1/health/live', timeout=3).read()"; \
+    elif [ "${KB_PROCESS_ROLE}" = "chunk_indexer" ]; then \
+        python -m src.tasks.chunk_indexer --check live; \
     else \
         python -m src.tasks.worker_health live; \
     fi

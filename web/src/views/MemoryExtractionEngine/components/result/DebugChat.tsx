@@ -25,6 +25,7 @@ interface DebugChatProps {
   toolbarRef: React.RefObject<ChatToolbarRef>;
   onChange: (msg: string) => void;
   onSend: (msg?: string) => void;
+  readOnly?: boolean;
 }
 
 const DebugChat: FC<DebugChatProps> = ({
@@ -37,6 +38,7 @@ const DebugChat: FC<DebugChatProps> = ({
   toolbarRef,
   onChange,
   onSend,
+  readOnly,
 }) => {
   const { t } = useTranslation()
 
@@ -63,6 +65,7 @@ const DebugChat: FC<DebugChatProps> = ({
         }}
         onChange={onChange}
         onSend={onSend}
+        readOnly={readOnly}
       >
         <ChatToolbar
           ref={toolbarRef}

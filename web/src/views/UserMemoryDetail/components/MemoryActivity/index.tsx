@@ -193,7 +193,7 @@ const MemoryActivity: FC<MemoryActivityProps> = ({ id }) => {
       <PageScrollList<ActivityRecord, ActivityQuery>
         key={`${id}-${filter}`}
         url={activityUrls[filter]}
-        query={{ end_user_id: id, include_engines: filterKeys.includes('engine'), language }}
+        query={{ end_user_id: id, ...(filter === 'all' ? { include_engines: true } : {}) }}
         column={1}
         gutter={[0, 8]}
         heightClass="rb:flex-1! rb:h-auto! rb:min-h-0!"

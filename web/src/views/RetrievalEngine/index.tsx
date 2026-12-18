@@ -23,6 +23,7 @@ import {
 import SwitchFormItem from '@/components/FormItem/SwitchFormItem';
 import RbSlider from '@/components/RbSlider';
 import { useI18n } from '@/store/locale';
+import { usePermission } from '@/hooks/usePermission';
 
 /** Section container (gray background) */
 const Section: React.FC<{ title: string; desc: string; children?: React.ReactNode }> = ({ title, desc, children }) => (
@@ -51,6 +52,7 @@ const Field: React.FC<{ title: string; desc?: string; children?: React.ReactNode
  */
 const RetrievalEngine: React.FC = () => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const { id } = useParams();
   const navigate = useNavigate();
   const [configData, setConfigData] = useState<ConfigForm>({} as ConfigForm);
@@ -78,13 +80,13 @@ const RetrievalEngine: React.FC = () => {
           entity_recall_limit: Number(response.entity_recall_limit ?? RETRIEVAL_DEFAULTS.entity_recall_limit),
         }
         setConfigData(initialValues as ConfigForm)
-        setIsDefault(Boolean(response.is_default))
+        setIsDefault(Boolean(response.is_default) || !hasAction('business.memory:update_config'))
         form.setFieldsValue(initialValues)
       })
       .catch(() => {
         console.error('Failed to load data')
       })
-  }, [form, id])
+  }, [form, id, hasAction])
 
   useEffect(() => {
     getConfigData()
@@ -226,6 +228,7 @@ const RetrievalEngine: React.FC = () => {
       <Form
         form={form}
         layout="vertical"
+        disabled={isDefault}
         initialValues={RETRIEVAL_DEFAULTS as Partial<ConfigForm>}
         className="rb:flex-1! rb:min-h-0! rb:overflow-y-auto! rb:pr-1!"
       >

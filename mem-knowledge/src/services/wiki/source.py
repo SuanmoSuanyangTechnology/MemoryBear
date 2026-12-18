@@ -7,7 +7,7 @@ import logging
 
 from ...models.owned import Document, Knowledge, WikiDocumentState
 from ...parser_configuration import to_runtime
-from ...rag.wiki.config import WikiError, WikiSuperseded, read_wiki_config
+from ...rag.wiki.config import WikiSuperseded, read_wiki_config
 from ...repositories.parser_configuration import knowledge_configuration
 from ...repositories.wiki import state as repository
 from ...repositories.wiki.common import (
@@ -68,7 +68,7 @@ def _incomplete_source(session, document_id, source_task_id):
     document.run, document.progress = 0, 1.0
     state.last_progress = document.progress
     append_log(
-        document, "问答数据未完整导入，Wiki 生成已停止；请完成导入后重新发起 Wiki 处理。"
+        document, "部分问答未导入，Wiki 暂未生成。请检查问答表的前两列"
     )
 
 
@@ -88,88 +88,6 @@ def _source_complete(session, document_id, source_task_id):
     return repository.source_completed(session, document.kb_id, document.id, source_task_id)
 
 
-def finish_source(
-    runtime, document_id, source_task_id, *, expected_chunk_ids=None, replace_source=False
-):
-    info = transaction(runtime, _source_verification, document_id, source_task_id)
-    if info:
-        from ...rag.wiki.input import read_sources
-        from ..document import delete_document_search_data
-        from ..document_mutation_guard import sync_document_mutation_guard
-
-        if replace_source and expected_chunk_ids == [] and not info["manual_chunks_changed"]:
-            # A legitimate zero-chunk reparse must retire the previous ES source first.
-            with sync_document_mutation_guard(
-                runtime.redis.sync_client(), as_uuid(document_id)
-            ) as guard:
-                latest = transaction(runtime, _source_verification, document_id, source_task_id)
-                if latest:
-                    info = latest
-
-                async def remove_old_chunks():
-                    await delete_document_search_data(
-                        await runtime.elasticsearch.client(),
-                        as_uuid(info["kb_id"]),
-                        as_uuid(document_id),
-                    )
-
-                if latest and not latest["manual_chunks_changed"]:
-                    runtime.run_async(remove_old_chunks)
-                guard.ensure_owned()
-        manual_change = info["manual_chunks_changed"]
-        try:
-            runtime.run_async(
-                lambda: read_sources(
-                    runtime, info["kb_id"], document_id,
-                    expected_ids=None if manual_change else expected_chunk_ids,
-                    exact=replace_source and not manual_change,
-                    expect_index=bool(info["chunk_count"]),
-                )
-            )
-        except WikiError as exc:
-            # 人工写入可能发生在快照读取与 ES 校验之间，再核对一次持久化标记。
-            latest = transaction(runtime, _source_verification, document_id, source_task_id)
-            if exc.code != "WIKI_SOURCE_INCOMPLETE" or not latest or not latest[
-                "manual_chunks_changed"
-            ]:
-                raise
-            runtime.run_async(lambda: read_sources(
-                runtime, latest["kb_id"], document_id, expect_index=bool(latest["chunk_count"])
-            ))
-    from .execution import publish_map
-
-    # Persist source readiness before attempting the broker handoff.
-    delivery = transaction(runtime, _source_complete, document_id, source_task_id)
-    try:
-        publish_map(runtime, delivery)
-    except Exception as exc:
-        raise WikiHandoffPending("Wiki handoff pending; source is already committed") from exc
-
-
-def _source_verification(session, document_id, source_task_id):
-    document = session.get(Document, as_uuid(document_id))
-    if document is None:
-        raise WikiSuperseded("WIKI_DOCUMENT_UNAVAILABLE", retryable=False)
-    if document.status != 1:
-        return None
-    state = session.get(WikiDocumentState, document.id)
-    if state and state.source_task_id != source_task_id:
-        raise WikiSuperseded("WIKI_SOURCE_TASK_SUPERSEDED", retryable=False)
-    if state and state.source_ready:
-        return None
-    knowledge = session.get(Knowledge, document.kb_id)
-    if state is None and not read_wiki_config(
-        to_runtime(knowledge_configuration(knowledge))
-    ).enabled:
-        return None
-    return {
-        "kb_id": str(document.kb_id), "chunk_count": document.chunk_num,
-        "manual_chunks_changed": (
-            state is not None and "chunk_mutation" in (state.map_progress or {})
-        ),
-    }
-
-
 def _handoff_failed(session, document_id, task_id):
     document = session.get(Document, as_uuid(document_id))
     if document is None:
@@ -187,7 +105,7 @@ def _handoff_failed(session, document_id, task_id):
         settle_wiki_failure(document, state)
         state.error_code, state.error_stage = "WIKI_DISPATCH_FAILED", "map_pending"
         append_log(
-            document, "文档来源已就绪，但 Wiki 任务派发重试次数已用尽；请重新发起 Wiki 处理。"
+            document, "文档已保存，Wiki 暂未生成。如问题持续，请联系管理员"
         )
 
 

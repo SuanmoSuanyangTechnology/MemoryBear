@@ -30,6 +30,7 @@ from ..parser_configuration.conversion import get_path
 from ..parser_configuration.legacy import update_knowledge_configuration
 from ..rag.knowledge_graph.config import GraphPipeline
 from ..repositories import knowledge as knowledge_repository
+from ..repositories.chunk_builds import build_states, request_build
 from ..repositories.document import has_documents_by_kb_id_async
 from ..repositories.knowledge_share import (
     get_knowledgeshare_by_id_async,
@@ -312,7 +313,10 @@ async def knowledge_to_data(
             _model_summary(model, bases_by_id.get(model.model_id)) if model else None
         )
 
-    return project_knowledge(knowledge, created_user, summaries).model_dump(mode="json")
+    data = project_knowledge(knowledge, created_user, summaries).model_dump(mode="json")
+    if state := (await build_states(db, [knowledge.id])).get(knowledge.id):
+        data["embedding_rebuild"] = state
+    return data
 
 
 async def build_knowledge_detail_data(
@@ -662,7 +666,6 @@ async def update_knowledge(
 class KnowledgeUpdatePlan:
     knowledge_id: uuid.UUID
     update_fields: dict[str, Any]
-    delete_vector_index: bool
     parser_config_update: dict[str, Any] | None = None
     write_input_error: KnowledgeError | None = None
     processing_configuration: dict[str, Any] | None = None
@@ -679,7 +682,7 @@ class KnowledgeMutationOutcome:
     wiki_backfill_required: bool = False
     wiki_backfill_task_id: str | None = None
     wiki_backfill_upper_at_ms: int | None = None
-    reparse_required: bool = False
+    embedding_rebuild_requested: bool = False
     graph_enabled_before: bool | None = None
 
 
@@ -725,9 +728,6 @@ async def prepare_knowledge_update(
     if "parser_config" in update_dict:
         update_dict["parser_config"] = to_legacy(next_config)
     await validate_requested_knowledge_models(db, update_dict, principal.tenant_id)
-    embedding_changed = (
-        "embedding_id" in update_dict and update_dict["embedding_id"] != knowledge.embedding_id
-    )
     write_input_error = None
     try:
         validate_write_fields(
@@ -741,10 +741,6 @@ async def prepare_knowledge_update(
     plan = KnowledgeUpdatePlan(
         knowledge_id=knowledge.id,
         update_fields=update_dict,
-        delete_vector_index=bool(
-            embedding_changed and current_config.index_strategy in {"rag", "rag_wiki"}
-            and knowledge.embedding_id and knowledge.reranker_id
-        ),
         write_input_error=write_input_error,
         parser_config_update=(
             update_data.parser_config if "parser_config" in update_data.model_fields_set else None
@@ -840,15 +836,13 @@ async def apply_knowledge_update(
             update={"graph_pipeline": GraphPipeline.EVIDENCE.value}
         )
     await AsyncParserConfigurationRepository(db).write_knowledge(knowledge, lambda _: next_config)
-    reparse_required = bool(
+    rebuild = (
         "embedding_id" in update_fields and update_fields["embedding_id"] != knowledge.embedding_id
-        and current_config.index_strategy in {"rag", "rag_wiki"}
+        and next_config.index_strategy in {"rag", "rag_wiki"}
+        and not knowledge.is_folder
     )
-    if reparse_required:
-        from ..repositories.document import stage_reset_documents_progress_by_kb_id_async
-
-        await stage_reset_documents_progress_by_kb_id_async(db, knowledge.id)
-        knowledge.chunk_num = 0
+    if rebuild:
+        await request_build(db, knowledge, update_fields.pop("embedding_id"))
     for field, value in update_fields.items():
         if field != "parser_config" and hasattr(knowledge, field):
             setattr(knowledge, field, value)
@@ -859,7 +853,7 @@ async def apply_knowledge_update(
     await db.refresh(knowledge)
     outcome = replace(
         await build_knowledge_mutation_outcome(db, knowledge),
-        reparse_required=reparse_required,
+        embedding_rebuild_requested=rebuild,
         graph_enabled_before=(
             current_config.graph_enabled
             if "parser_config" in update_fields or plan.processing_configuration is not None

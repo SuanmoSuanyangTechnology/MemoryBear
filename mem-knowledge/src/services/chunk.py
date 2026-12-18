@@ -76,6 +76,7 @@ class ChunkDocumentSnapshot:
     workspace_id: uuid.UUID
     tenant_id: uuid.UUID
     rag_enabled: bool
+    index_name: str | None = None
     image2text_id: uuid.UUID | None = None
     audio2text_id: uuid.UUID | None = None
     video2text_id: uuid.UUID | None = None
@@ -129,6 +130,7 @@ async def get_chunk_document_snapshot(
     )
     return ChunkDocumentSnapshot(
         knowledge_id=knowledge.id,
+        index_name=knowledge.chunk_index_name,
         document_id=document.id,
         file_id=document.file_id,
         file_name=document.file_name,
@@ -154,6 +156,15 @@ def validate_chunk_create(
     parent_child_mode: bool,
     create_data: ChunkCreate,
 ) -> None:
+    if (
+        (create_data.chunk_type == ChunkType.CHILD and create_data.is_qa)
+        or (create_data.chunk_type != ChunkType.CHILD and create_data.parent_id is not None)
+        or (create_data.is_qa and not create_data.chunk_content.strip())
+    ):
+        raise KnowledgeError.from_code(
+            "KB_CHUNK_FIELD_INVALID", params={"field_name": "chunk_type"},
+            diagnostic="chunk_type: invalid content or parent_id",
+        )
     if parent_child_mode:
         if create_data.chunk_type not in {ChunkType.PARENT, ChunkType.CHILD}:
             raise KnowledgeError.from_code(
@@ -608,14 +619,14 @@ def build_chunk_store(
     return AsyncChunkStore(
         client,
         snapshot.knowledge_id,
+        index_name=snapshot.index_name,
         vectorize=snapshot.rag_enabled,
         embed=embed,
         embed_chunks=embed_chunks,
         embed_unit_contents=embed_unit_contents,
         image_resolver=image_resolver,
         embedding_dimension=embedding_dimension,
-        # Match worker indexes: multimodal vectors use script_score recall.
-        vector_indexed=not multimodal,
+        vector_indexed=None,
         multimodal=multimodal,
         mutation_context=(
             partial(

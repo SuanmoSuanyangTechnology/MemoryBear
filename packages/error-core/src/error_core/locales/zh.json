@@ -172,6 +172,8 @@
     "KB_CHUNK_TOKEN_LIMIT": "当前分块的 token 数超过文档上限，请缩短后保存。",
     "KB_BATCH_CHUNK_TOKEN_LIMIT": "批量提交中有分块的 token 数超过文档上限，请缩短后重新提交。",
     "KB_CHUNK_MODEL_INPUT_RANGE": "分块长度不符合向量模型的输入范围要求，请调整分块内容后重试。",
+    "KB_CHUNK_FIELD_INVALID": "分块字段或关联关系无效，请检查类型、内容和引用。",
+    "KB_CHUNK_INDEX_UNCONFIRMED": "变更已保存，搜索索引尚未确认生效。请查看索引状态后重试。",
     "KB_KNOWLEDGE_FOLDER_DEPTH_EXCEEDED": "知识库文件夹已达到最大层级。",
     "KB_KNOWLEDGE_FOLDER_PARENT_INVALID": "请选择有效的父知识库文件夹。",
     "KB_FILE_FOLDER_DEPTH_EXCEEDED": "知识库内的文件目录已达到最大层级。",

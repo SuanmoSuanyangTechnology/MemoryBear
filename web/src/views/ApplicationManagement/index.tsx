@@ -31,6 +31,7 @@ import { AppOntology, GET_DEFAULT_ONTOLOGY_COMPOSITION, OntologyConfigModal, typ
 import { request } from '@/utils/request'
 import { isPrivateAvailable } from '@/utils/private'
 import { useUser } from '@/store/user';
+import { usePermission } from '@/hooks/usePermission';
 
 const tabKeys = ['apps', 'sharing', 'myShare']
 /**
@@ -38,6 +39,7 @@ const tabKeys = ['apps', 'sharing', 'myShare']
  */
 const ApplicationManagement: React.FC = () => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const { modal } = App.useApp();
   const [searchParams] = useSearchParams()
   const { user } = useUser()
@@ -250,22 +252,26 @@ const ApplicationManagement: React.FC = () => {
               </Flex>
               {activeTab === 'apps' &&
                 <Space size={10}>
-                  <Dropdown
-                    menu={{
-                      items: [
-                        { key: 'thirdParty', label: t('application.importWorkflow') },
-                        { key: 'import', label: t('application.import') },
-                      ], onClick: handleClick
-                    }}
-                    placement="bottomRight"
-                  >
-                    <Button>
-                      {t('application.import')}
-                    </Button>
-                  </Dropdown>
-                  <RbButton type="primary" icon={<div className="rb:size-3 rb:bg-cover rb:bg-[url('@/assets/images/common/plus.svg')]"></div>} onClick={handleCreate}>
-                    {t('application.createApplication')}
-                  </RbButton>
+                  {hasAction('business.application:import_app') && (
+                    <Dropdown
+                      menu={{
+                        items: [
+                          { key: 'thirdParty', label: t('application.importWorkflow') },
+                          { key: 'import', label: t('application.import') },
+                        ], onClick: handleClick
+                      }}
+                      placement="bottomRight"
+                    >
+                      <Button>
+                        {t('application.import')}
+                      </Button>
+                    </Dropdown>
+                  )}
+                  {hasAction('business.application:create_app') && (
+                    <RbButton type="primary" icon={<div className="rb:size-3 rb:bg-cover rb:bg-[url('@/assets/images/common/plus.svg')]"></div>} onClick={handleCreate}>
+                      {t('application.createApplication')}
+                    </RbButton>
+                  )}
                 </Space>
               }
             </Space>
@@ -293,14 +299,18 @@ const ApplicationManagement: React.FC = () => {
               })}
               footer={
                 item.is_shared
-                  ? <Flex justify="space-between" gap={12}>
-                    <RbButton block onClick={() => handleEdit(item)}>{t('common.view')}</RbButton>
-                    <RbButton danger block onClick={() => handleDelete(item)}>{t('common.remove')}</RbButton>
-                  </Flex>
-                  : <div className="rb:grid rb:grid-cols-2 rb:gap-3">
-                    <RbButton danger block onClick={() => handleDelete(item)}>{t('common.delete')}</RbButton>
-                    <RbButton type="primary" ghost block onClick={() => handleEdit(item)}>{t('application.configuration')}</RbButton>
-                  </div>
+                  ? hasAction('business.application:unshare')
+                    ? <div className="rb:grid rb:grid-cols-2 rb:gap-3">
+                      <RbButton block onClick={() => handleEdit(item)}>{t('common.view')}</RbButton>
+                      <RbButton danger block onClick={() => handleDelete(item)}>{t('common.remove')}</RbButton>
+                    </div>
+                    : <RbButton block onClick={() => handleEdit(item)}>{t('common.view')}</RbButton>
+                  : hasAction('business.application:delete')
+                    ? <div className="rb:grid rb:grid-cols-2 rb:gap-3">
+                      <RbButton danger block onClick={() => handleDelete(item)}>{t('common.delete')}</RbButton>
+                      <RbButton type="primary" ghost block onClick={() => handleEdit(item)}>{t('application.configuration')}</RbButton>
+                    </div>
+                    : <RbButton type="primary" ghost block onClick={() => handleEdit(item)}>{t('application.configuration')}</RbButton>
               }
             >
               <RbDescriptions

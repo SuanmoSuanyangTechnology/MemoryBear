@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-03 17:46:47 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-08-17 10:09:19
- */
 /**
  * Self Reflection Engine Configuration Page
  * Configures reflection period, range, baseline, quality assessment, and privacy audit
@@ -20,6 +14,7 @@ import RbCard from '@/components/RbCard/Card';
 import { getMemoryReflectionConfig, updateMemoryReflectionConfig, pilotRunMemoryReflectionConfig } from '@/api/memory'
 import type { ConfigForm, Result, ReflexionData } from './types'
 import { useI18n } from '@/store/locale';
+import { usePermission } from '@/hooks/usePermission';
 import SwitchFormItem from '@/components/FormItem/SwitchFormItem'
 import LabelWrapper from '@/components/FormItem/LabelWrapper'
 import DescWrapper from '@/components/FormItem/DescWrapper'
@@ -86,6 +81,7 @@ const configList = [
 
 const SelfReflectionEngine: React.FC = () => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const { id } = useParams();
   const navigate = useNavigate();
   const [configData, setConfigData] = useState<ConfigForm>({} as ConfigForm);
@@ -103,7 +99,7 @@ const SelfReflectionEngine: React.FC = () => {
 
   useEffect(() => {
     document.title = [document.title.split(' - ')[0], t('memoryBear')].join(' - ')
-  }, [language])
+  }, [language, t])
 
   useEffect(() => {
     getConfigData()
@@ -120,9 +116,8 @@ const SelfReflectionEngine: React.FC = () => {
         const initialValues = {
           ...response,
         }
-        console.log('initialValues', initialValues)
         setConfigData(initialValues);
-        setIsDefault(response.is_default)
+        setIsDefault(response.is_default || !hasAction('business.memory:update_config'))
         form.setFieldsValue(initialValues);
       })
       .catch(() => {
@@ -270,8 +265,8 @@ const SelfReflectionEngine: React.FC = () => {
                     title={t(`reflectionEngine.${config.key}`)}
                     name={config.key}
                     desc={<>
-                      {(config as any).hasSubTitle && <div className="rb:mt-1 rb:text-[12px] rb:text-[#5B6167] rb:font-regular rb:leading-4">{t(`reflectionEngine.${config.key}_subTitle`)}</div>}
-                      <div className="rb:mt-1 rb:text-[12px] rb:text-[#5B6167] rb:font-regular rb:leading-4">{t(`reflectionEngine.${config.key}_desc`)}</div>
+                      {(config as any).hasSubTitle && <div className="rb:mt-1 rb:text-[12px] rb:text-gray-600 rb:font-regular rb:leading-4">{t(`reflectionEngine.${config.key}_subTitle`)}</div>}
+                      <div className="rb:mt-1 rb:text-[12px] rb:text-gray-600 rb:font-regular rb:leading-4">{t(`reflectionEngine.${config.key}_desc`)}</div>
                     </>}
                     className="rb:mb-6"
                     disabled={isDefault || (!values?.reflection_enabled && config.key !== 'reflection_enabled')}
@@ -286,7 +281,7 @@ const SelfReflectionEngine: React.FC = () => {
         <RbCard
           title={t('memoryExtractionEngine.example')}
           extra={<Space>
-            <Button type="primary" loading={runLoading} disabled={!values?.reflection_enabled} onClick={handleRun}>{t('reflectionEngine.run')}</Button>
+            <Button type="primary" loading={runLoading} disabled={!values?.reflection_enabled || !hasAction('business.memory:debug')} onClick={handleRun}>{t('reflectionEngine.run')}</Button>
           </Space>}
           headerType="borderless"
           headerClassName="rb:min-h-[54px]! rb:font-[MiSans-Bold] rb:font-bold"
@@ -294,19 +289,19 @@ const SelfReflectionEngine: React.FC = () => {
           bodyClassName="rb:h-[calc(100%-54px)] rb:overflow-y-auto! rb:p-4! rb:pt-0!"
         >
           <Flex vertical gap={12}>
-            <div className="rb:bg-[#F6F6F6] rb:rounded-xl rb:py-2.5 rb:px-3 rb:leading-5.5">
+            <div className="rb:bg-gray-100 rb:rounded-xl rb:py-2.5 rb:px-3 rb:leading-5.5">
               {t('reflectionEngine.exampleText')}
             </div>
 
             {result && <>
-              <Flex justify="space-between" className="rb:bg-[#F6F6F6] rb:rounded-xl rb:py-2.5! rb:px-3! rb:leading-5">
-                <span className="rb:font-medium rb:text-[#212332]">{t('reflectionEngine.runTitle')}</span>
-                {result.baseline && <span className="rb:text-[#5B6167]">{t(`reflectionEngine.baseline`)}: {t(`reflectionEngine.${result.baseline}`)}</span>}
+              <Flex justify="space-between" className="rb:bg-gray-100 rb:rounded-xl rb:py-2.5! rb:px-3! rb:leading-5">
+                <span className="rb:font-medium rb:text-gray-800">{t('reflectionEngine.runTitle')}</span>
+                {result.baseline && <span className="rb:text-gray-600">{t(`reflectionEngine.baseline`)}: {t(`reflectionEngine.${result.baseline}`)}</span>}
               </Flex>
 
               {result.reflexion_data?.length > 0 &&
-                <Flex vertical gap={12} className="rb:bg-[#F6F6F6] rb:rounded-xl rb:py-2.5! rb:px-3! rb:leading-5.5">
-                  <Flex justify="space-between" className="rb:font-medium rb:text-[#212332] rb:cursor-pointer" onClick={() => setExpanded(p => ({ ...p, conflict: !p.conflict }))}>
+                <Flex vertical gap={12} className="rb:bg-gray-100 rb:rounded-xl rb:py-2.5! rb:px-3! rb:leading-5.5">
+                  <Flex justify="space-between" className="rb:font-medium rb:text-gray-800 rb:cursor-pointer" onClick={() => setExpanded(p => ({ ...p, conflict: !p.conflict }))}>
                     {t('reflectionEngine.conflictDetection')}
                     <div className={clsx("rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/common/arrow_up.svg')] rb:transition-transform", {
                       'rb:rotate-180': !expanded.conflict,
@@ -332,8 +327,8 @@ const SelfReflectionEngine: React.FC = () => {
                 </Flex>
               }
               {result.quality_assessments?.length > 0 &&
-                <Flex vertical gap={12} className="rb:bg-[#F6F6F6] rb:rounded-xl rb:py-2.5! rb:px-3! rb:leading-5.5">
-                  <Flex justify="space-between" className="rb:font-medium rb:text-[#212332] rb:cursor-pointer" onClick={() => setExpanded(p => ({ ...p, quality: !p.quality }))}>
+                <Flex vertical gap={12} className="rb:bg-gray-100 rb:rounded-xl rb:py-2.5! rb:px-3! rb:leading-5.5">
+                  <Flex justify="space-between" className="rb:font-medium rb:text-gray-800 rb:cursor-pointer" onClick={() => setExpanded(p => ({ ...p, quality: !p.quality }))}>
                     {t('reflectionEngine.qualityAssessment')}
                     <div className={clsx("rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/common/arrow_up.svg')] rb:transition-transform", {
                       'rb:rotate-180': !expanded.quality,
@@ -343,11 +338,11 @@ const SelfReflectionEngine: React.FC = () => {
                   {expanded.quality && result.quality_assessments.map((item, index) => (
                     <div key={index} className="rb:bg-white rb:rounded-xl rb:py-2.5! rb:px-3!">
                       <div>
-                        <span className="rb:font-medium rb:text-[#212332] rb:leading-5 rb:mr-4.5">{t(`reflectionEngine.qualityAssessmentObj.score`)}</span>
+                        <span className="rb:font-medium rb:text-gray-800 rb:leading-5 rb:mr-4.5">{t(`reflectionEngine.qualityAssessmentObj.score`)}</span>
                         <span className="rb:font-[MiSans-Bold] rb:font-bold rb:text-[#155EEF] rb:leading-5">{item.score}</span>
                       </div>
                       <Divider className="rb:my-3!" />
-                      <div className="rb:font-medium rb:text-[#212332] rb:leading-5 rb:mb-2">{t(`reflectionEngine.qualityAssessmentObj.summary`)}</div>
+                      <div className="rb:font-medium rb:text-gray-800 rb:leading-5 rb:mb-2">{t(`reflectionEngine.qualityAssessmentObj.summary`)}</div>
                       <div className="rb:mt-1 rb:leading-5.5">{item.summary}</div>
                     </div>
                   ))}
@@ -355,8 +350,8 @@ const SelfReflectionEngine: React.FC = () => {
                 </Flex>
               }
               {result.memory_verifies?.length > 0 &&
-                <Flex vertical gap={12} className="rb:bg-[#F6F6F6] rb:rounded-xl rb:py-2.5! rb:px-3! rb:leading-5.5">
-                  <Flex justify="space-between" className="rb:font-medium rb:text-[#212332] rb:cursor-pointer" onClick={() => setExpanded(p => ({ ...p, privacy: !p.privacy }))}>
+                <Flex vertical gap={12} className="rb:bg-gray-100 rb:rounded-xl rb:py-2.5! rb:px-3! rb:leading-5.5">
+                  <Flex justify="space-between" className="rb:font-medium rb:text-gray-800 rb:cursor-pointer" onClick={() => setExpanded(p => ({ ...p, privacy: !p.privacy }))}>
                     {t('reflectionEngine.privacyAudit')}
                     <div className={clsx("rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/common/arrow_up.svg')] rb:transition-transform", {
                       'rb:rotate-180': !expanded.privacy,
@@ -366,18 +361,18 @@ const SelfReflectionEngine: React.FC = () => {
                   {expanded.privacy && result.memory_verifies.map((item, index) => (
                     <div key={index} className="rb:bg-white rb:rounded-xl rb:py-2.5! rb:px-3!">
                       <div>
-                        <span className="rb:font-medium rb:text-[#212332] rb:leading-5 rb:mr-4.5">{t(`reflectionEngine.privacyAuditObj.has_privacy`)}</span>
+                        <span className="rb:font-medium rb:text-gray-800 rb:leading-5 rb:mr-4.5">{t(`reflectionEngine.privacyAuditObj.has_privacy`)}</span>
                         <span className="rb:font-[MiSans-Bold] rb:font-bold rb:text-[#155EEF] rb:leading-5">{item.has_privacy}</span>
                       </div>
 
                       <Divider className="rb:my-3!" />
 
-                      <div className="rb:font-medium rb:text-[#212332] rb:leading-5 rb:mb-2">{t(`reflectionEngine.privacyAuditObj.privacy_types`)}</div>
+                      <div className="rb:font-medium rb:text-gray-800 rb:leading-5 rb:mb-2">{t(`reflectionEngine.privacyAuditObj.privacy_types`)}</div>
                       <div className="rb:mt-1 rb:leading-5.5">{item.privacy_types.join(', ')}</div>
 
                       <Divider className="rb:my-3!" />
 
-                      <div className="rb:font-medium rb:text-[#212332] rb:leading-5 rb:mb-2">{t(`reflectionEngine.privacyAuditObj.summary`)}</div>
+                      <div className="rb:font-medium rb:text-gray-800 rb:leading-5 rb:mb-2">{t(`reflectionEngine.privacyAuditObj.summary`)}</div>
                       <div className="rb:mt-1 rb:leading-5.5">{item.summary}</div>
                     </div>
                   ))}

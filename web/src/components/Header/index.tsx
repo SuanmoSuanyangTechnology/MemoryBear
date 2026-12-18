@@ -22,6 +22,8 @@ import UserInfoModal, { type UserInfoModalRef } from './UserInfoModal'
 import { openHelpCenter } from '@/utils/help';
 import NotificationBell from '@/components/NotificationCenter';
 import PrivateWrap from '../PrivateWrap';
+import { usePermission } from '@/hooks/usePermission';
+import { resolveRoutePermission } from '@/routes/permissionMap';
 
 const { Header } = Layout;
 
@@ -31,6 +33,14 @@ const resourceTabs = [
   { value: 'tools', iconClass: 'rb:bg-[url("@/assets/images/menuNew/tool_gray.svg")]', activeIconClass: 'rb:bg-[url("@/assets/images/menuNew/tool.svg")]' },
   { value: 'ontologies', iconClass: 'rb:bg-[url("@/assets/images/menuNew/ontology_gray.svg")]', activeIconClass: 'rb:bg-[url("@/assets/images/menuNew/ontology.svg")]' },
 ] as const;
+
+/** Resource center tab value → tab permission code */
+const resourceTabPermissionCode: Record<string, string> = {
+  apps: 'business.resources:app',
+  skills: 'business.resources:skill',
+  tools: 'business.resources:tool',
+  ontologies: 'business.resources:ontology',
+};
 
 /**
  * @param source - Breadcrumb source type ('space' or 'manage'), defaults to 'manage'
@@ -44,6 +54,7 @@ const AppHeader: FC<{ source?: 'space' | 'manage'; }> = ({ source = 'manage' }) 
 
   const { user, logout } = useUser();
   const { allBreadcrumbs } = useMenu();
+  const { hasMenu, hasTab } = usePermission();
 
   /**
    * Dynamically select breadcrumb source based on current route
@@ -77,6 +88,21 @@ const AppHeader: FC<{ source?: 'space' | 'manage'; }> = ({ source = 'manage' }) 
   const breadcrumbs = allBreadcrumbs[breadcrumbSource] || [];
   const isResourceCenter = source === 'manage' && location.pathname === '/resources';
   const resourceType = searchParams.get('type') || 'apps';
+
+  /** Resource center tabs the user has permission for */
+  const availableResourceTabs = resourceTabs.filter((tab) => hasTab(resourceTabPermissionCode[tab.value]));
+  const availableResourceTabKeys = availableResourceTabs.map((tab) => tab.value).join(',');
+
+  /** When the selected tab lacks permission, switch to the first permitted tab */
+  useEffect(() => {
+    if (!isResourceCenter || availableResourceTabs.length === 0) return;
+    const normalized = resourceType === 'mcp' ? 'tools' : resourceType;
+    if (!availableResourceTabs.some((tab) => tab.value === normalized)) {
+      const next = new URLSearchParams(searchParams);
+      next.set('type', availableResourceTabs[0].value);
+      setSearchParams(next);
+    }
+  }, [isResourceCenter, availableResourceTabKeys, resourceType]);
 
   useEffect(() => {
     if (isResourceCenter && resourceType) {
@@ -160,7 +186,11 @@ const AppHeader: FC<{ source?: 'space' | 'manage'; }> = ({ source = 'manage' }) 
    * - Disables navigation for the last breadcrumb item
    */
   const formatBreadcrumbNames = () => {
-    const filtered = breadcrumbs.filter(item => item.type !== 'group');
+    const filtered = breadcrumbs.filter((item) => {
+      if (item.type === 'group') return false;
+      const code = item.path ? resolveRoutePermission(item.path) : null;
+      return !code || hasMenu(code);
+    });
     return filtered.map((menu, index) => {
       const label = menu.i18nKey ? t(menu.i18nKey) : menu.label;
       const isLast = index === filtered.length - 1;
@@ -197,30 +227,33 @@ const AppHeader: FC<{ source?: 'space' | 'manage'; }> = ({ source = 'manage' }) 
     <Header className={styles.header}>
       {isResourceCenter ? (
         <Flex align="center" gap={8} className="rb:flex-1! rb:min-w-0!">
-          {resourceTabs.map(tab => {
-            const isActive = tab.value === (resourceType === 'mcp' ? 'tool' : resourceType || 'agent')
-            return (
-              <Flex
-                key={tab.value}
-                align="center" justify="center" gap={4}
-                className={clsx('rb:h-9 rb:min-w-19.5 rb:px-3! rb:rounded-xl rb:text-gray-600 rb:cursor-pointer rb:whitespace-nowrap rb:hover:bg-gray-400 rb:hover:text-gray-800', {
-                  'rb:bg-gray-400 rb:text-gray-800 rb:font-medium': isActive,
-                })}
-                onClick={() => {
-                  const next = new URLSearchParams(searchParams);
-                  next.set('type', tab.value);
-                  setSearchParams(next);
-                }}
-              >
-                <div className={clsx("rb:size-4.5 rb:bg-cover", isActive ? tab.activeIconClass : tab.iconClass)} />
-                {t(`menu.${tab.value}`)}
-              </Flex>
-            )
-          })}
+          {availableResourceTabs.length
+            ? availableResourceTabs.map(tab => {
+              const isActive = tab.value === (resourceType === 'mcp' ? 'tools' : resourceType || 'apps')
+              return (
+                <Flex
+                  key={tab.value}
+                  align="center" justify="center" gap={4}
+                  className={clsx('rb:h-9 rb:min-w-19.5 rb:px-3! rb:rounded-xl rb:text-gray-600 rb:cursor-pointer rb:whitespace-nowrap rb:hover:bg-gray-400 rb:hover:text-gray-800', {
+                    'rb:bg-gray-400 rb:text-gray-800 rb:font-medium': isActive,
+                  })}
+                  onClick={() => {
+                    const next = new URLSearchParams(searchParams);
+                    next.set('type', tab.value);
+                    setSearchParams(next);
+                  }}
+                >
+                  <div className={clsx("rb:size-4.5 rb:bg-cover", isActive ? tab.activeIconClass : tab.iconClass)} />
+                  {t(`menu.${tab.value}`)}
+                </Flex>
+              )
+            })
+            : <div></div>
+          }
         </Flex>
       ) : <Breadcrumb separator="<" items={formatBreadcrumbNames() as BreadcrumbProps['items']} className="rb:font-medium! rb:flex-1!" />}
 
-      <Flex gap={12} align="center" className="rb:shrink-0!">
+      <Flex gap={12} align="center" className="rb:shrink-0! rb:ml-auto">
         <PrivateWrap>
           {() => <NotificationBell />}
         </PrivateWrap>

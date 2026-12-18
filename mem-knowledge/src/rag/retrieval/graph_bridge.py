@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from functools import partial
 from typing import Any
 
 from ...application.runtime import ProcessRuntime
@@ -11,13 +12,13 @@ from ...integrations.model.chat import RedBearChatModel
 from ...integrations.model.embedding import RedBearEmbeddings
 from ...integrations.model.invoke_backend import ref_from_view
 from ...integrations.model.views import is_qwen3_vl_embedding_view
+from ...repositories.chunk_reads import deleting_sources, graph_sources, resolve_references
 from ..knowledge_graph.config import GraphPipeline
 from ..knowledge_graph.elasticsearch_store import GraphElasticsearchStore
 from ..knowledge_graph.models import GraphIndexRuntime, GraphRetrievalRequest
 from ..knowledge_graph.query_plan_cache import GraphQueryPlanCache
 from ..knowledge_graph.retrieval_pipeline import KnowledgeGraphRetrievalPipeline
 from ..models.chunk import DocumentChunk
-from .async_elasticsearch import AsyncElasticSearchRetrieval
 from .models import GraphRetrievalSnapshot
 
 logger = logging.getLogger(__name__)
@@ -41,24 +42,22 @@ class GraphRetrievalBridge:
         chunks: list[DocumentChunk] = []
         entities: list[dict[str, Any]] = []
         relationships: list[dict[str, Any]] = []
-        graph_store = GraphElasticsearchStore(client)
-        chunk_store = AsyncElasticSearchRetrieval(client)
+        graph_store = GraphElasticsearchStore(
+            client,
+            source_hydrator=partial(graph_sources, runtime),
+            excluded_documents=await deleting_sources(
+                runtime, [target.knowledge_id for target in snapshot.targets]
+            ),
+        )
         query_plan_cache = GraphQueryPlanCache(runtime.redis.client)
 
         async def resolve_parent_chunks(
             chunks: list[DocumentChunk],
-            index: str,
+            _index: str,
         ) -> list[DocumentChunk]:
-            has_parent = any(
-                (chunk.metadata or {}).get("chunk_type") == "child"
-                and (chunk.metadata or {}).get("parent_id")
-                for chunk in chunks
-            )
-            if not has_parent:
-                return chunks
             started_at = time.perf_counter()
             try:
-                return await chunk_store.resolve_parent_chunks(chunks, index)
+                return await resolve_references(runtime, chunks)
             finally:
                 if snapshot.timings is not None:
                     elapsed_ms = max(

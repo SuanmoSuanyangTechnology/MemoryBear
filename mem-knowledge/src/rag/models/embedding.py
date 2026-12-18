@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from redbear_model import EmbeddingContent, ImageEmbeddingContent, TextEmbeddingContent
 
 from .chunk import DocumentChunk
+from .retrieval_unit import retrieval_asset_file_ids
 
 _MARKDOWN_IMAGE_PATTERN = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 
@@ -26,14 +27,10 @@ def collect_asset_file_ids(chunks: Sequence[DocumentChunk]) -> list[str]:
         metadata = chunk.metadata or {}
         if metadata.get("chunk_type") == "qa":
             continue
-        raw_ids = metadata.get("asset_file_ids")
-        if not isinstance(raw_ids, list):
-            continue
-        for value in raw_ids:
-            normalized = str(value)
-            if normalized not in seen:
-                seen.add(normalized)
-                result.append(normalized)
+        for asset_id in retrieval_asset_file_ids(chunk):
+            if asset_id not in seen:
+                seen.add(asset_id)
+                result.append(asset_id)
     return result
 
 

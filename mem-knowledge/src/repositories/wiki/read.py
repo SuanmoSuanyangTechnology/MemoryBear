@@ -61,6 +61,7 @@ def _source_checks():
     source = WikiPageSource
     invalid = or_(
         Document.status != 1,
+        Document.chunks_delete_requested_at.is_not(None),
         Document.kb_id != WikiPage.kb_id,
         WikiDocumentState.source_ready.is_(False),
         WikiDocumentState.requested_version != source.document_wiki_version,

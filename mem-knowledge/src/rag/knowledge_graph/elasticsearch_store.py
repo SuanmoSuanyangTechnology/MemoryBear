@@ -88,8 +88,14 @@ def _graph_index_definition() -> dict[str, Any]:
 
 
 class GraphElasticsearchStore:
-    def __init__(self, client: Any) -> None:
+    def __init__(
+        self, client: Any, *, source_loader=None, source_hydrator=None,
+        excluded_documents: Sequence[str] = (),
+    ) -> None:
+        self._excluded_documents = tuple(excluded_documents)
         self._client = client
+        self._source_loader = source_loader
+        self._source_hydrator = source_hydrator
 
     async def ensure_graph_index(self, index_name: str) -> None:
         if await self._client.indices.exists(index=index_name):
@@ -136,7 +142,7 @@ class GraphElasticsearchStore:
 
     async def refresh_sources(self, chunk_index_name: str, graph_index_name: str) -> None:
         await self._client.indices.refresh(
-            index=[chunk_index_name, graph_index_name],
+            index=graph_index_name if self._source_loader else [chunk_index_name, graph_index_name],
             ignore_unavailable=True,
         )
 
@@ -174,6 +180,8 @@ class GraphElasticsearchStore:
         knowledge_id: str,
         document_id: str,
     ) -> list[dict[str, Any]]:
+        if self._source_loader is not None:
+            return await self._source_loader(knowledge_id, document_id)
         hits = await self._collect_search_after_hits(
             index_name=chunk_index_name,
             query={
@@ -1139,6 +1147,10 @@ class GraphElasticsearchStore:
         allowed_document_ids: Sequence[str] | None,
         file_names: Sequence[str],
     ) -> list[DocumentChunk]:
+        if self._source_hydrator is not None:
+            return await self._source_hydrator(
+                knowledge_id, source_chunk_ids, allowed_document_ids, file_names,
+            )
         if not source_chunk_ids:
             return []
         filters: list[dict[str, Any]] = [
@@ -1230,6 +1242,7 @@ class GraphElasticsearchStore:
             {"term": {"metadata.knowledge_id": runtime.knowledge_id}},
             {"term": {"metadata.status": 1}},
             {"exists": {"field": vector_field}},
+            {"bool": {"must_not": [{"term": {"projection_deleted": True}}]}},
         ]
         if allowed_document_ids is not None:
             filters.append(
@@ -1273,23 +1286,25 @@ class GraphElasticsearchStore:
 
         allowed_sources = set(source_ids)
         ranked: list[SourceChunkVectorHit] = []
-        seen: set[str] = set()
+        seen: set[tuple[str, str]] = set()
         for hit in self._hits(result):
             source = hit.get("_source") or {}
             metadata = source.get("metadata") or {}
             if not isinstance(metadata, Mapping):
                 continue
             source_id = str(metadata.get("doc_id") or "")
+            document_id = str(metadata.get("document_id") or "")
             if (
-                not source_id
+                not document_id or not source_id
                 or source_id not in allowed_sources
-                or source_id in seen
+                or (document_id, source_id) in seen
             ):
                 continue
-            seen.add(source_id)
+            seen.add((document_id, source_id))
             ranked.append(
                 SourceChunkVectorHit(
                     source_chunk_id=source_id,
+                    document_id=document_id,
                     score=self._script_score_to_normalized_similarity(
                         hit.get("_score")
                     ),
@@ -1529,9 +1544,8 @@ class GraphElasticsearchStore:
             "confidence_flt": evidence.confidence,
         }
 
-    @staticmethod
     def _graph_query(
-        knowledge_id: str,
+        self, knowledge_id: str,
         document_types: str | Sequence[str],
         extra_filters: Sequence[Mapping[str, Any]] = (),
     ) -> dict[str, Any]:
@@ -1546,7 +1560,11 @@ class GraphElasticsearchStore:
                     {"term": {"kb_id": knowledge_id}},
                     type_filter,
                     *[dict(item) for item in extra_filters],
-                ]
+                ],
+                **({"must_not": [
+                    {"terms": {"source_id": self._excluded_documents}},
+                    {"terms": {"document_id": self._excluded_documents}},
+                ]} if self._excluded_documents else {}),
             }
         }
 

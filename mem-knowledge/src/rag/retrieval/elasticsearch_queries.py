@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from itertools import batched
 from typing import Any
 
 from ..models.chunk import DocumentChunk
 from ..vdb.field import Field
+from ..vdb.vector_policy import VectorMode
 
 
 def normalize_vector(vector: Any) -> list[float]:
@@ -35,13 +38,28 @@ def build_filter_clauses(
     *,
     require_vector: bool,
 ) -> list[dict[str, Any]]:
-    filters: list[dict[str, Any]] = [{"term": {"metadata.status": 1}}]
+    filters: list[dict[str, Any]] = [
+        {"term": {"metadata.status": 1}},
+        {"bool": {"must_not": [
+            {"term": {"projection_deleted": True}},
+            {"term": {"metadata.is_enabled": False}},
+            {"terms": {"chunk_type": ["parent", "source"]}},
+            {"terms": {"metadata.chunk_type": ["parent", "source"]}},
+        ]}},
+    ]
     if require_vector:
         filters.append({"exists": {"field": Field.VECTOR.value}})
     if file_names_filter:
         filters.append({"terms": {"metadata.file_name": list(file_names_filter)}})
     if document_ids_include is not None:
-        filters.append({"terms": {Field.DOCUMENT_ID.value: list(document_ids_include)}})
+        allowed = [
+            {"terms": {Field.DOCUMENT_ID.value: list(ids)}}
+            for ids in batched(document_ids_include, 10_000)
+        ]
+        filters.append(
+            {"bool": {"should": allowed, "minimum_should_match": 1}} if allowed
+            else {"match_none": {}}
+        )
     return filters
 
 
@@ -108,7 +126,14 @@ def build_unit_filter_clauses(
         require_vector=True,
     )
     if unit_kinds:
-        filters.append({"terms": {Field.UNIT_KIND.value: list(unit_kinds)}})
+        kinds = {"terms": {Field.UNIT_KIND.value: list(unit_kinds)}}
+        if "text" in unit_kinds:
+            # 旧版每块一条，文档本身就是可检索原文。
+            filters.append({"bool": {"should": [
+                kinds, {"bool": {"must_not": [{"exists": {"field": Field.UNIT_KIND.value}}]}},
+            ], "minimum_should_match": 1}})
+        else:
+            filters.append(kinds)
     else:
         filters.append(
             {"bool": {"must_not": [{"term": {Field.UNIT_KIND.value: "chunk_record"}}]}}
@@ -123,7 +148,7 @@ def build_vector_knn_query(
     k: int,
     num_candidates: int,
 ) -> dict[str, Any]:
-    """Approximate HNSW kNN query for the multimodal unit index."""
+    """ES 顶层 kNN 查询，过滤条件参与选取候选。"""
 
     return {
         "knn": {
@@ -136,16 +161,30 @@ def build_vector_knn_query(
     }
 
 
+@dataclass(frozen=True)
+class VectorQuery:
+    vector: Sequence[float]
+    filters: Sequence[dict[str, Any]]
+    mode: VectorMode
+
+    def request(self, limit: int) -> dict[str, Any]:
+        if self.mode.knn:
+            return build_vector_knn_query(
+                self.vector, self.filters, k=limit, num_candidates=self.mode.candidate_count(limit)
+            )
+        return {"query": build_vector_script_query(self.vector, self.filters)}
+
+    @property
+    def divisor(self) -> float:
+        # cosine kNN 的 ES 分数已经是 (1 + cosine) / 2。
+        return 1.0 if self.mode.knn else 2.0
+
+
 def build_unit_vector_script_query(
     query_vector: Sequence[float],
     filters: Sequence[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Scripted cosine recall over unit vectors (2048-dim, non-indexed).
-
-    The unit index stores 2048-dim qwen3-vl vectors which this ES version cannot
-    index for HNSW, so vector recall uses the same script_score cosine as the
-    legacy fused path, scoped to units via ``filters``.
-    """
+    """使用脚本对指定图文单元精确打分。"""
 
     return build_vector_script_query(query_vector, filters)
 
@@ -162,7 +201,13 @@ def _hit_to_chunk(
 ) -> DocumentChunk:
     source = hit.get("_source") or {}
     metadata = dict(source.get(Field.METADATA_KEY.value) or {})
-    chunk_type = source.get(Field.CHUNK_TYPE.value)
+    metadata["_index_revision"] = source.get("content_revision", 0)
+    chunk_type = source.get(Field.CHUNK_TYPE.value) or metadata.get("chunk_type")
+    if chunk_type:
+        metadata["chunk_type"] = chunk_type
+    for name in ("parent_id", "source_chunk_id"):
+        if source.get(name):
+            metadata[name] = source[name]
     page_content = source.get(Field.CONTENT_KEY.value) or ""
     if chunk_type == "qa":
         question = source.get(Field.QUESTION.value, "")
@@ -188,11 +233,13 @@ def _hit_to_chunk(
 def vector_hits_to_chunks(
     result: Mapping[str, Any],
     score_threshold: float | None,
+    *,
+    divisor: float = 2.0,
 ) -> list[DocumentChunk]:
     raise_on_shard_failures(result, "vector search")
     chunks = []
     for hit in (result.get("hits") or {}).get("hits", []):
-        score = float(hit.get("_score") or 0) / 2
+        score = float(hit.get("_score") or 0) / divisor
         if score_threshold is None or score > score_threshold:
             chunks.append(_hit_to_chunk(hit, score))
     return chunks
@@ -250,6 +297,7 @@ def merge_parent_chunks(
 
 
 __all__ = [
+    "VectorQuery",
     "build_chunk_record_filter",
     "build_filter_clauses",
     "build_full_text_query",

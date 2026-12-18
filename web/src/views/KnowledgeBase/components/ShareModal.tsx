@@ -10,10 +10,12 @@ import { updateKnowledgeBase, getWorkspaceAuthorizationList } from '@/api/knowle
 import { NoData } from './noData';
 import type { ShareSpaceModalRef } from '@/views/KnowledgeBase/types';
 import { formatDateTime } from '@/utils/format';
+import { usePermission } from '@/hooks/usePermission';
 import ShareSpaceModal from './ShareSpaceModal'
 
 const ShareModal = forwardRef<ShareModalRef>((_props, ref) => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const shareSpaceModalRef = useRef<ShareSpaceModalRef>(null);
   const { message: messageApi } = App.useApp()
   const [visible, setVisible] = useState(false);
@@ -116,7 +118,7 @@ const ShareModal = forwardRef<ShareModalRef>((_props, ref) => {
                       </Flex>
                   </Flex>
                   <div>
-                    <Switch checkedChildren={t('common.enable')} unCheckedChildren={t('common.disable')} defaultChecked={item.target_kb?.status === 1} onChange={(checked) => handleChange(checked, item)} />
+                    <Switch checkedChildren={t('common.enable')} unCheckedChildren={t('common.disable')} defaultChecked={item.target_kb?.status === 1} disabled={!hasAction('business.knowledge:unshare')} onChange={(checked) => handleChange(checked, item)} />
                   </div>
                 </Flex>
               ))}

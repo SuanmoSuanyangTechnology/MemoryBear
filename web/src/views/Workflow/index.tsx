@@ -14,11 +14,14 @@ import AddChatVariable from './components/AddChatVariable';
 import FeaturesConfigModal from '@/views/ApplicationConfig/components/FeaturesConfig/FeaturesConfigModal'
 import AddEnvVariable from './components/AddEnvVariable';
 import Operations from './components/Operations'
+import { usePermission } from '@/hooks/usePermission'
 
 interface WorkflowProps {
   appType?: Application['type'];
 }
 const Workflow = forwardRef<WorkflowRef, WorkflowProps>(({ appType }, ref) => {
+  const { hasAction } = usePermission();
+  const canEdit = hasAction('business.application:orchestration:save_config');
   const containerRef = useRef<HTMLDivElement>(null);
   const miniMapRef = useRef<HTMLDivElement>(null);
   const addChatVariableRef = useRef<AddChatVariableRef>(null)
@@ -63,6 +66,11 @@ const Workflow = forwardRef<WorkflowRef, WorkflowProps>(({ appType }, ref) => {
     event.preventDefault();
   };
   const handleRun = () => {
+    if (!canEdit) {
+      blankClick()
+      setRunOpen(true)
+      return
+    }
     handleSave(false)
       .then(() => {
         blankClick()
@@ -136,6 +144,7 @@ const Workflow = forwardRef<WorkflowRef, WorkflowProps>(({ appType }, ref) => {
           onAddEnvVariable={addEnvVariable}
           onRun={handleRun}
           onSave={() => handleSave().catch(() => {})}
+          canEdit={canEdit}
         />
         <div ref={containerRef} className="rb:w-full rb:h-full" />
         {/* 地图工具栏 */}
@@ -171,7 +180,7 @@ const Workflow = forwardRef<WorkflowRef, WorkflowProps>(({ appType }, ref) => {
           chatVariables={chatVariables}
           envVariables={envVariables}
           appId={config?.app_id}
-          handleSave={handleSave}
+          handleSave={canEdit ? handleSave : () => Promise.resolve()}
           nodeClick={nodeClick}
           appType={appType}
           refreshCache={refreshCache}
@@ -187,7 +196,7 @@ const Workflow = forwardRef<WorkflowRef, WorkflowProps>(({ appType }, ref) => {
         appType={appType}
         open={runOpen}
         onOpenChange={setRunOpen}
-        handleSave={handleSave}
+        handleSave={canEdit ? handleSave : () => Promise.resolve()}
         refreshCache={refreshCache}
       />
       <PortClickHandler

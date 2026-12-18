@@ -31,9 +31,11 @@ import CreateKnowledgeBaseModal, { type CreateKnowledgeBaseModalRef } from './co
 import CopyModal, { type CopyModalRef } from './components/CopyModal';
 import DirectorySidebar from './components/DirectorySidebar';
 import KbV1Card from './components/KbV1Card';
+import { usePermission } from '@/hooks/usePermission';
 
 const KnowledgeBaseManagement: FC = () => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const navigate = useNavigate();
   const location = useLocation();
   const { modal, message: messageApi } = App.useApp();
@@ -241,16 +243,23 @@ const KnowledgeBaseManagement: FC = () => {
   };
 
   const getMenuItems = (item: V1KnowledgeListItem): MenuProps['items'] => {
-    return (item.is_shared ? menuItems.filter(menu => menu.key === 'delete') : menuItems).map((menu) => ({
-      ...menu,
-      label: t(`knowledgeBase.${menu.key}`),
-      icon: <div className={clsx('rb:size-4 rb:bg-cover', menu.icon)} />,
-      onClick: () => {
-        if (menu.key === 'edit') handleEdit(item);
-        if (menu.key === 'copy') handleCopy(item);
-        if (menu.key === 'delete') handleDelete(item);
-      },
-    }));
+    const permissionCodeOf: Record<string, string> = {
+      edit: 'business.knowledge:save_config',
+      copy: 'business.knowledge:copy',
+      delete: 'business.knowledge:delete',
+    };
+    return (item.is_shared ? menuItems.filter(menu => menu.key === 'delete') : menuItems)
+      .filter((menu) => hasAction(permissionCodeOf[menu.key]))
+      .map((menu) => ({
+        ...menu,
+        label: t(`knowledgeBase.${menu.key}`),
+        icon: <div className={clsx('rb:size-4 rb:bg-cover', menu.icon)} />,
+        onClick: () => {
+          if (menu.key === 'edit') handleEdit(item);
+          if (menu.key === 'copy') handleCopy(item);
+          if (menu.key === 'delete') handleDelete(item);
+        },
+      }));
   }
 
   const locationTitle = selectedFolder?.name ?? (sharedMode ? t('knowledgeBase.sharedToMeKnowledgeBases') : t('knowledgeBase.allKnowledgeBases'));
@@ -291,7 +300,7 @@ const KnowledgeBaseManagement: FC = () => {
             </div>
             <Flex align="center" gap={8}>
               <SearchInput placeholder={t('knowledgeBase.searchKnowledgeBases')} onSearch={handleSearch} className="rb:w-72!" />
-              {!sharedMode &&
+              {!sharedMode && hasAction('business.knowledge:create') &&
                 <Button type="primary" onClick={() => kbModalRef.current?.handleOpen(null, 'basic', selectedFolder?.id)}>
                   + {t('knowledgeBase.createModal.createTitle')}
                 </Button>

@@ -31,6 +31,8 @@ interface DocumentInfoSidebarProps {
   onInsertChildChunk: (parentId: string, content: string) => Promise<void>;
   /** Refresh the chunk list after deletion. */
   refresh?: () => void;
+  /** Whether the current user can edit/insert/delete chunks. */
+  canEditChunk?: boolean;
 }
 
 /** Right sidebar of the detail drawer: document info, metadata and chunk list. */
@@ -51,6 +53,7 @@ const DocumentInfoSidebar = ({
   onInsertChunk,
   onInsertChildChunk,
   refresh,
+  canEditChunk,
 }: DocumentInfoSidebarProps) => {
   const { t } = useTranslation();
   const { message } = App.useApp();
@@ -157,6 +160,7 @@ const DocumentInfoSidebar = ({
           onInsertChunk={onInsertChunk}
           onInsertChildChunk={onInsertChildChunk}
           refresh={refresh}
+          canEdit={canEditChunk}
         />
       </div>
     </Flex>

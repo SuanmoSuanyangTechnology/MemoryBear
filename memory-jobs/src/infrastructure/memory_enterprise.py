@@ -35,6 +35,8 @@ logger = logging.getLogger(__name__)
 #: Scene-name resolution endpoint on the enterprise service.
 SCENE_NAMES_PATH = "/internal/v1/ontology/scene-names"
 TENANT_SCENE_NAMES_PATH = "/internal/v1/ontology/tenant-scene-names"
+#: Preference-domain lookup for one conversation's app ontology binding.
+PREFERENCE_DOMAIN_PATH = "/internal/v1/ontology/preference-domain"
 #: Per-tenant memory limits (plan quota + purchased resource packs).
 MEMORY_LIMITS_PATH = "/internal/v1/quota/tenants/{tenant_id}/memory-limits"
 #: Extraction-failure alert receiver (memory-jobs fast writes).
@@ -174,7 +176,13 @@ class MemoryEnterpriseManager:
         model_type: str,
         model_name: str | None = None,
     ) -> Mapping[str, Any]:
-        """Report one extraction failure to memory-enterprise.
+        """Persist one extraction-failure alert and dispatch its emit task.
+
+        The tenant travels only as ``X-Tenant-Id``, the credential context: this
+        metric carries no tenant in its payload because the monolith reports it
+        without one, and the obligation id the notification worker recomputes is
+        derived from the stored value. Sending a tenant the monolith does not
+        send would make the same failure dedupe as two obligations.
 
         Raises on a transport failure or an unusable payload; the adapter
         decides how a fast write should degrade.
@@ -208,7 +216,7 @@ class MemoryEnterpriseManager:
         code = payload.get("code")
         if isinstance(code, bool) or not isinstance(code, int) or code != 0:
             raise ValueError(
-                "memory-enterprise extraction alert error: "
+                "memory-enterprise rejected the extraction alert: "
                 f"code={code} msg={payload.get('msg')}"
             )
         data = payload.get("data")
@@ -263,9 +271,52 @@ class MemoryEnterpriseManager:
             ) from None
         return data
 
+    def preference_domain(
+        self,
+        *,
+        tenant_id: UUID | str,
+        workspace_id: UUID | str,
+        conversation_id: UUID | str,
+    ) -> Mapping[str, Any]:
+        """Resolve one conversation app's preference domain on the enterprise service.
+
+        Raises on a transport failure or an unusable payload; the adapter decides
+        how the write gate degrades. The tenant and workspace travel as headers so
+        the service scopes the conversation/app lookup to that boundary.
+        """
+
+        response = self.client().get(
+            PREFERENCE_DOMAIN_PATH,
+            params={"conversation_id": str(conversation_id)},
+            headers=self._auth_headers(
+                tenant_id=tenant_id, workspace_id=workspace_id
+            ),
+        )
+        response.raise_for_status()
+        payload: Any = response.json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("found"), bool):
+            raise ValueError(
+                "memory-enterprise returned an unexpected preference-domain payload"
+            )
+        domain = payload.get("domain")
+        if domain is not None and not isinstance(domain, str):
+            raise ValueError(
+                "memory-enterprise returned an invalid preference domain: "
+                f"{type(domain).__name__}"
+            )
+        fallback = payload.get("is_default_fallback")
+        if not isinstance(fallback, bool):
+            raise ValueError(
+                "memory-enterprise returned an invalid default-fallback flag"
+            )
+        return {
+            "found": payload["found"],
+            "domain": domain,
+            "is_default_fallback": fallback,
+        }
+
     def reset_after_fork(self) -> None:
         """A forked child must not reuse the parent's connection pool."""
-
         client, self._client = self._client, None
         if client is not None:
             client.close()

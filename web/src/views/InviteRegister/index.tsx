@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-03 16:37:12 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-03-27 22:22:18
- */
 /**
  * Invite Register Page
  * Handles user registration via workspace invitation link
@@ -234,6 +228,7 @@ const InviteRegister: React.FC = () => {
             ]}
           >
             <Input.Password
+               autoComplete="register-confirmPassword"
               placeholder={t('login.confirmPasswordPlaceholder')}
             />
           </Form.Item>
@@ -241,7 +236,7 @@ const InviteRegister: React.FC = () => {
             name="username"
             label={<>{t('login.name')}<span className="rb:text-[12px] rb:text-[#5B6167] rb:font-regular rb:leading-5"> {t('login.nameSubTitle')}</span></>}
           >
-            <Input placeholder={t('login.namePlaceholder')} />
+            <Input autoComplete="register-username" placeholder={t('login.namePlaceholder')} />
           </Form.Item>
           <Button
             type="primary"

@@ -40,6 +40,8 @@ interface DocumentChunkListProps {
   onInsertChildChunk: (parentId: string, content: string) => Promise<void>;
   /** Refresh the chunk list after deletion. */
   refresh?: () => void;
+  /** Whether the user can edit/insert/delete chunks. */
+  canEdit?: boolean;
 }
 
 /** Document detail chunk list: independent of recall-test result rendering, consumes v1 chunk objects. */
@@ -60,6 +62,7 @@ const DocumentChunkList = ({
   onInsertChunk,
   onInsertChildChunk,
   refresh,
+  canEdit = true,
 }: DocumentChunkListProps) => {
   const { t } = useTranslation();
   const { modal, message } = App.useApp();
@@ -165,31 +168,35 @@ const DocumentChunkList = ({
                 />
               </Tooltip>
             )}
-            <Tooltip title={t('knowledgeBase.editChunk')}>
-              <Button
-                type="text"
-                size="small"
-                icon={<EditOutlined />}
-                aria-label={t('knowledgeBase.editFragment', { index: chunkNumber })}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onEditChunk(item, index);
-                }}
-              />
-            </Tooltip>
-            <Tooltip title={t('knowledgeBase.deleteChunk')}>
-              <Button
-                type="text"
-                size="small"
-                danger
-                icon={<DeleteOutlined />}
-                aria-label={t('knowledgeBase.deleteFragment', { index: chunkNumber })}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleDeleteChunk(item, index);
-                }}
-              />
-            </Tooltip>
+            {canEdit && (
+              <Tooltip title={t('knowledgeBase.editChunk')}>
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<EditOutlined />}
+                  aria-label={t('knowledgeBase.editFragment', { index: chunkNumber })}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEditChunk(item, index);
+                  }}
+                />
+              </Tooltip>
+            )}
+            {canEdit && (
+              <Tooltip title={t('knowledgeBase.deleteChunk')}>
+                <Button
+                  type="text"
+                  size="small"
+                  danger
+                  icon={<DeleteOutlined />}
+                  aria-label={t('knowledgeBase.deleteFragment', { index: chunkNumber })}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleDeleteChunk(item, index);
+                  }}
+                />
+              </Tooltip>
+            )}
           </Flex>
         </Flex>
 
@@ -236,31 +243,35 @@ const DocumentChunkList = ({
             {t('knowledgeBase.qaItem', { index: index + 1 })}
           </span>
           <Flex align="center" gap={0.5}>
-            <Tooltip title={t('knowledgeBase.editChunk')}>
-              <Button
-                type="text"
-                size="small"
-                icon={<EditOutlined />}
-                aria-label={t('knowledgeBase.editFragment', { index: index + 1 })}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onEditChunk(item, index);
-                }}
-              />
-            </Tooltip>
-            <Tooltip title={t('knowledgeBase.deleteChunk')}>
-              <Button
-                type="text"
-                size="small"
-                danger
-                icon={<DeleteOutlined />}
-                aria-label={t('knowledgeBase.deleteFragment', { index: index + 1 })}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleDeleteChunk(item, index);
-                }}
-              />
-            </Tooltip>
+            {canEdit && (
+              <Tooltip title={t('knowledgeBase.editChunk')}>
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<EditOutlined />}
+                  aria-label={t('knowledgeBase.editFragment', { index: index + 1 })}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEditChunk(item, index);
+                  }}
+                />
+              </Tooltip>
+            )}
+            {canEdit && (
+              <Tooltip title={t('knowledgeBase.deleteChunk')}>
+                <Button
+                  type="text"
+                  size="small"
+                  danger
+                  icon={<DeleteOutlined />}
+                  aria-label={t('knowledgeBase.deleteFragment', { index: index + 1 })}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleDeleteChunk(item, index);
+                  }}
+                />
+              </Tooltip>
+            )}
           </Flex>
         </Flex>
 
@@ -310,7 +321,7 @@ const DocumentChunkList = ({
             </h3>
             <span className="rb:text-[12px] rb:leading-4.5 rb:text-gray-600">{t('knowledgeBase.chunkTotalCount', { count: chunkTotal })}</span>
           </Flex>
-          {isQa ? (
+          {canEdit && (isQa ? (
             <Button type="primary" size="small" icon={<PlusOutlined />} onClick={() => onInsertChunk()}>
               {t('knowledgeBase.addQa')}
             </Button>
@@ -318,7 +329,7 @@ const DocumentChunkList = ({
             <Button type="primary" size="small" icon={<PlusOutlined />} onClick={() => onInsertChunk()}>
               {t('knowledgeBase.addChunk')}
             </Button>
-          )}
+          ))}
         </Flex>
         <div className="rb:mt-3">
           <SearchInput
@@ -361,20 +372,22 @@ const DocumentChunkList = ({
         width={640}
         footer={[
           <Button key="close" onClick={() => setParentView(null)}>{t('knowledgeBase.close')}</Button>,
-          <Button
-            key="add"
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={() => {
-              if (parentView) {
-                setAddChildTarget({ id: parentView.id });
-                setChildContent('');
-                setParentView(null);
-              }
-            }}
-          >
-            {t('knowledgeBase.addChildChunk')}
-          </Button>,
+          ...(canEdit ? [
+            <Button
+              key="add"
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => {
+                if (parentView) {
+                  setAddChildTarget({ id: parentView.id });
+                  setChildContent('');
+                  setParentView(null);
+                }
+              }}
+            >
+              {t('knowledgeBase.addChildChunk')}
+            </Button>,
+          ] : []),
         ]}
       >
         {parentView && (

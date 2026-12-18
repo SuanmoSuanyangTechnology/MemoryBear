@@ -20,6 +20,7 @@ import { getLogoUrl } from '../utils'
 import CustomSelect from '@/components/CustomSelect'
 import { formatModelType, getModelDisplayName } from '../utils'
 import OverflowTags from '@/components/OverflowTags';
+import { usePermission } from '@/hooks/usePermission';
 
 /**
  * Component props
@@ -37,6 +38,7 @@ interface ModelListDetailProps {
  */
 const ModelListDetail = forwardRef<ModelListDetailRef, ModelListDetailProps>(({ refresh, handleEdit, handleCloseConfig, query }, ref) => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const [open, setOpen] = useState(false);
   const [data, setData] = useState<ProviderModelItem>({} as ProviderModelItem)
   const [list, setList] = useState<ModelListItem[]>([])
@@ -145,7 +147,7 @@ const ModelListDetail = forwardRef<ModelListDetailRef, ModelListDetailProps>(({ 
                   {getModelDisplayName(item)?.[0]}
                 </Flex>
               }
-              extra={item.provider !== 'speedbear' && <Switch checked={item.is_active} disabled={loading || item.is_deprecated} onChange={() => handleChange(item)} />}
+              extra={item.provider !== 'speedbear' && hasAction('tenant.models:model_list:update_model') && <Switch checked={item.is_active} disabled={loading || item.is_deprecated} onChange={() => handleChange(item)} />}
               bodyClassName={clsx("rb:relative rb:h-[calc(100%-64px)]! rb:pt-3!", {
                 "rb:pb-0!": item.provider === 'speedbear',
                 "rb:pb-[64px]!": item.provider !== 'speedbear',
@@ -185,12 +187,12 @@ const ModelListDetail = forwardRef<ModelListDetailRef, ModelListDetailProps>(({ 
               {item.provider !== 'speedbear' &&
                 <div className="rb:absolute rb:bottom-4 rb:left-6 rb:right-6">
                   <Row gutter={12}>
-                    {!item.model_id && 
+                    {!item.model_id && hasAction('tenant.models:model_list:update_model') && 
                       <Col span={12}>
                         <Button block onClick={() => handleEdit(item)}>{t('modelNew.modelConfiguration')}</Button>
                       </Col>
                     }
-                    <Col span={!item.model_id ? 12 : 24}>
+                    <Col span={(!item.model_id && hasAction('tenant.models:model_list:update_model')) ? 12 : 24}>
                       <Button type="primary" ghost block onClick={() => handleKeyConfig(item)}>{t('modelNew.keyConfig')}</Button>
                     </Col>
                   </Row>

@@ -67,19 +67,19 @@ def _record(runtime, doc, exc):
 async def _read_batch(runtime, documents):
     slots = asyncio.Semaphore(runtime.settings.kb_wiki_parallelism)
 
-    async def read(doc, snapshot):
+    async def read(doc):
         async with slots:
             try:
                 return await execution.read_sources(
                     runtime,
                     doc["kb_id"],
                     doc["document_id"],
-                    expect_index=bool(snapshot["chunk_count"]),
+                    delivery=doc,
                 )
             except Exception as exc:
                 return exc
 
-    values = await asyncio.gather(*(read(doc, snapshot) for doc, snapshot in documents))
+    values = await asyncio.gather(*(read(doc) for doc, _ in documents))
     return {doc["document_id"]: value for (doc, _), value in zip(documents, values, strict=True)}
 
 

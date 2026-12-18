@@ -12,11 +12,13 @@ from src.models.memory_display_record_model import MemoryDisplayRecord
 from src.models.memory_generation_model import (
     EndUserInfo,
     MemoryConfigRow,
+    ModelBase,
     ModelConfig,
     WorkspaceDefaultModelPreset,
 )
 from src.models.memory_increment_model import MemoryIncrement
 from src.models.outbox_model import OutboxEvent
+from src.models.perceptual_model import MemoryPerceptualModel
 from src.models.workspace_model import Workspace
 
 __all__ = [
@@ -26,6 +28,8 @@ __all__ = [
     "MemoryConfigRow",
     "MemoryDisplayRecord",
     "MemoryIncrement",
+    "MemoryPerceptualModel",
+    "ModelBase",
     "ModelConfig",
     "OutboxEvent",
     "Workspace",
