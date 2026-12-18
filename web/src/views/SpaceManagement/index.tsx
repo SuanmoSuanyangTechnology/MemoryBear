@@ -15,6 +15,8 @@ import { getWorkspaces, switchWorkspace } from '@/api/workspaces'
 import BodyWrapper from '@/components/Empty/BodyWrapper'
 import Tag from '@/components/Tag'
 import { usePermission } from '@/hooks/usePermission'
+import { usePermissionStore } from '@/store/permission'
+import { resolveFirstAccessibleMenu } from '@/utils/firstMenu'
 
 const SpaceManagement: React.FC = () => {
   const { t } = useTranslation();
@@ -50,13 +52,18 @@ const SpaceManagement: React.FC = () => {
     spaceModalRef.current?.handleOpen();
   }
 
-  /** Switch to selected workspace */
-  const handleJump = (id: string) => {
-    switchWorkspace(id)
-      .then(() => {
-        localStorage.removeItem('user')
-        navigate('/')
-      })
+  /** Switch to selected workspace and enter the first accessible space-level menu */
+  const handleJump = async (id: string) => {
+    try {
+      await switchWorkspace(id);
+      localStorage.removeItem('user');
+      await usePermissionStore.getState().load(true);
+      const { hasMenu } = usePermissionStore.getState();
+      const firstAccessible = resolveFirstAccessibleMenu('space', hasMenu);
+      navigate(firstAccessible ?? '/no-permission-space');
+    } catch (error) {
+      console.error('Failed to switch workspace:', error);
+    }
   }
   return (
     <>
