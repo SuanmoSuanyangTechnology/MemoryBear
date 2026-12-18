@@ -43,6 +43,7 @@ dependencies = [
     "langchain-core==1.9.0",
     "langchain-openai==1.8.6",
     "memory-contracts",
+    "mem-permission",
     "mem-storage-core",
     # Shared Memory labels / Elasticsearch index schema / document
     # normalization with the API (pure Python, no runtime dependencies).
@@ -87,6 +88,7 @@ auth-sdk = { path = "../packages/auth-sdk" }
 error-core = { path = "../packages/error-core", editable = true }
 memory-contracts = { path = "../packages/memory-contracts" }
 memorybear-grpc = { path = "../packages/memorybear-grpc" }
+mem-permission = { path = "../packages/permission-core" }
 mem-storage-core = { path = "../packages/storage-core" }
 memory-storage-schema = { path = "../packages/memory-storage-schema" }
 redbear-model = { path = "../packages/redbear-model" }
