@@ -60,7 +60,6 @@ class Chunk(KnowledgeBase):
 
     __table_args__ = (
         CheckConstraint("json_typeof(content) = 'string'", name="ck_chunks_content_string"),
-        CheckConstraint("cardinality(asset_file_ids) <= 10", name="ck_chunks_asset_limit"),
         CheckConstraint("cardinality(es_issued_slots) <= 13", name="ck_chunks_slot_limit"),
         CheckConstraint(
             "index_status IN ('pending','indexing','done','failed','not_required')",

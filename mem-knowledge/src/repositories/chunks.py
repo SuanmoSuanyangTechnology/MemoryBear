@@ -13,7 +13,6 @@ from sqlalchemy.orm import Session, lazyload
 from ..errors import KnowledgeError
 from ..models.owned import Chunk, Document
 from ..rag.models.chunk import DocumentChunk
-from ..rag.models.retrieval_unit import MAX_IMAGES_PER_CHUNK
 from ..utils.datetime_utils import to_timestamp_ms, utcnow_naive
 
 PG_ONLY = frozenset({"parent", "source"})
@@ -94,13 +93,13 @@ class ChunkData:
             raw_assets = []
         if not isinstance(raw_assets, (list, tuple)):
             raise InvalidChunk("asset_file_ids")
-        assets = []
+        # 保留正文的全部有序图片引用。向量上限由检索单元构建器处理。
+        assets: dict[str, None] = {}
         for asset in raw_assets:
             asset = checked_text(asset, "asset_file_ids")
             if not asset:
                 raise InvalidChunk("asset_file_ids")
-            if asset not in assets:
-                assets.append(asset)
+            assets[asset] = None
         parent_id = checked_text(meta.get("parent_id"), "parent_id", limit=256)
         if chunk_type == "child" and not parent_id:
             raise InvalidChunk("parent_id")
@@ -117,7 +116,7 @@ class ChunkData:
             source_chunk_id=source_id or None,
             question=checked_text(meta.get("question"), "question") if chunk_type == "qa" else None,
             answer=checked_text(meta.get("answer"), "answer") if chunk_type == "qa" else None,
-            asset_file_ids=tuple(assets[:MAX_IMAGES_PER_CHUNK]),
+            asset_file_ids=tuple(assets),
             vision_text=checked_text(meta.get("vision_text"), "vision_text"),
             heading=checked_text(meta.get("heading"), "heading"),
         )

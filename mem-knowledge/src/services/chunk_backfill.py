@@ -56,8 +56,6 @@ def _fixed_fields(source: dict, metadata: dict, key: str) -> ChunkData:
     fields = dict(metadata, doc_id=key)
     # 历史召回按 status=1 查询。缺失 status 的旧行保持不可召回。
     fields.setdefault("status", 0)
-    if len(fields.get("asset_file_ids") or []) > 10:
-        raise InvalidChunk("asset_file_ids")
     for field in ("chunk_type", "parent_id", "source_chunk_id", "question", "answer"):
         if field in source:
             if field in metadata and source[field] != metadata[field]:
@@ -169,6 +167,11 @@ def _read_index(
                 kind = source.get("unit_kind")
                 if kind in ("text", "image"):
                     position = integer_field(source.get("unit_index", 0), "unit_index")
+                    # 单元正文只在快照里逐字比对。历史 JSON 字符串可包含 NUL，
+                    # 不应按 PG 文本列规则拒绝，也不能删字符后宣称内容相同。
+                    unit_body = source.get("page_content")
+                    if unit_body is not None and not isinstance(unit_body, str):
+                        raise InvalidChunk("page_content")
                     spool.execute(
                         "INSERT INTO unit VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (
@@ -179,7 +182,7 @@ def _read_index(
                             position,
                             checked_text(source.get("asset_file_id"), "asset_file_id"),
                             checked_text(source.get("return_chunk_id"), "return_chunk_id"),
-                            checked_text(source.get("page_content"), "page_content"),
+                            unit_body,
                             revision,
                         ),
                     )
