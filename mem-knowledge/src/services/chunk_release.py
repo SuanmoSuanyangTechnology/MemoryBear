@@ -17,7 +17,7 @@ from sqlalchemy import or_, select, text
 
 from ..models.owned import FILE_ROLE_SOURCE, Chunk, Document, File
 from ..models.owned.chunk_jobs import KNN_BUSY
-from ..rag.vdb.snapshot import iter_snapshot, require_complete
+from ..rag.vdb.snapshot import iter_snapshot, require_complete, search_with_vectors
 from ..rag.vdb.vector_store import collection_name_for_knowledge
 from ..repositories.chunks import PARENT_CHILD_TYPES
 from ..tasks.state import get_parse_task
@@ -181,13 +181,16 @@ def _unchanged_owners(db, kb_id, docs, rows):
 
 def _copy_values(client, index, ids, *, doc_values=False):
     # 旧索引可能从 _source 中排除向量。额外读取字段，并核实所有有向量的记录都可比较。
-    result = client.search(
+    request = dict(
         index=index, query={"ids": {"values": ids}}, size=len(ids),
         source=True, track_total_hits=True, seq_no_primary_term=True,
-        **({"docvalue_fields": ["vector"]} if doc_values else {"fields": ["vector"]}),
         allow_partial_search_results=False,
         aggregations={"vectors": {"filter": {"exists": {"field": "vector"}}}},
     )
+    if doc_values:
+        result = search_with_vectors(client, **request)
+    else:
+        result = client.search(fields=["vector"], **request)
     require_complete(result, "duplicate_check")
     hits = result["hits"]["hits"]
     _require(len(hits) == result["hits"]["total"]["value"] == len(ids), "duplicate_missing")

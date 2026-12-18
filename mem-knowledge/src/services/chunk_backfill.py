@@ -588,7 +588,8 @@ def _snapshot_digest(spool):
     return digest.hexdigest()
 
 
-def _check_all(db, spool, docs, *, projection, verify, legacy, confirm_empty, emit):
+def _check_all(db, spool, docs, *, projection, verify, legacy, confirm_empty, emit,
+               idle_legacy=frozenset()):
     valid = True
     writes = []
     for doc in docs:
@@ -599,6 +600,7 @@ def _check_all(db, spool, docs, *, projection, verify, legacy, confirm_empty, em
             projection=projection,
             verify=verify,
             legacy_index=legacy,
+            release=projection and doc.id in idle_legacy,
             confirm_empty=confirm_empty,
         )
         valid &= check.valid
@@ -609,6 +611,7 @@ def _check_all(db, spool, docs, *, projection, verify, legacy, confirm_empty, em
 
 
 def _run_one(runtime, kb_id, mode, spool, emit, record, *, projection, confirm_empty, expected):
+    idle = audit.idle_legacy_documents(runtime, kb_id) if projection else frozenset()
     with runtime.database.sync_session() as db:
         index, stamp, docs, job = _scope(db, kb_id)
         has_count = any((d.chunk_num or 0) > 0 for d in docs)
@@ -626,7 +629,7 @@ def _run_one(runtime, kb_id, mode, spool, emit, record, *, projection, confirm_e
         )
         if job and job.status in ("pending", *KNN_BUSY) and mode == "apply" and not projection:
             raise StopLibrary("index_build_busy", "retryable")
-        reason = audit.processing(db, kb_id)
+        reason = audit.processing(db, kb_id, idle_legacy=idle)
         if reason:
             raise StopLibrary(reason, "blocked" if reason == "projection_failed" else "retryable")
     client = runtime.elasticsearch.sync_client()
@@ -671,6 +674,7 @@ def _run_one(runtime, kb_id, mode, spool, emit, record, *, projection, confirm_e
             docs,
             projection=projection,
             verify=mode == "verify",
+            idle_legacy=idle,
             legacy=legacy,
             confirm_empty=confirm_empty,
             emit=emit,

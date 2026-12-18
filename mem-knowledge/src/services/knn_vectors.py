@@ -11,7 +11,7 @@ from redbear_model import QWEN3_VL_EMBEDDING_DIMENSION
 
 from ..rag.models.retrieval_unit import build_retrieval_units
 from ..rag.retrieval.elasticsearch_queries import build_vector_knn_query, build_vector_script_query
-from ..rag.vdb.snapshot import require_complete
+from ..rag.vdb.snapshot import require_complete, search_with_vectors
 from ..rag.vdb.vector_policy import supports_hnsw, vector_field
 from ..repositories.chunks import Claim
 from .chunk_indexing import PLAIN_SLOT, ProjectionError, _operations, _scope
@@ -51,12 +51,11 @@ def read_units(client, index: str, claims: Sequence[Claim]) -> dict[str, dict[st
     keys = {c.data.chunk_id: c for c in claims}
     query = _scope(claims[0], list(keys))
     query["bool"]["filter"].append(_live_filter())
-    response = client.search(
-        index=index,
+    response = search_with_vectors(
+        client, index=index,
         query=query,
         size=min(10_000, len(keys) * 13),
         source_excludes=["vector"],
-        docvalue_fields=["vector"],
         track_total_hits=True,
         allow_partial_search_results=False,
     )
@@ -65,6 +64,7 @@ def read_units(client, index: str, claims: Sequence[Claim]) -> dict[str, dict[st
     if hits["total"]["value"] != len(hits["hits"]):
         raise ProjectionError("向量记录超过当前页可容纳的单元数")
     grouped = defaultdict(dict)
+    without_vector = []
     for hit in hits["hits"]:
         row = hit["_source"]
         meta = row["metadata"]
@@ -81,11 +81,23 @@ def read_units(client, index: str, claims: Sequence[Claim]) -> dict[str, dict[st
         if slot in grouped[key]:
             raise ProjectionError(f"索引单元重复 chunk_id={key} slot={slot}")
         vector = _read_vector(hit)
-        if (kind == "chunk_record") != (vector is None):
+        # 存量 QA 的文本单元可能只供全文检索。仅保留已证实原本无向量的零修订。
+        if (kind == "text" and claim.data.chunk_type == "qa"
+                and not claim.revision and vector is None):
+            without_vector.append(hit["_id"])
+        elif (kind == "chunk_record") != (vector is None):
             raise ProjectionError(f"索引单元向量缺失或位置错误 chunk_id={key} slot={slot}")
         if vector is not None:
             row["vector"] = vector
         grouped[key][slot] = row
+    if without_vector:
+        response = client.count(index=index, query={"bool": {
+            "filter": [{"ids": {"values": without_vector}}],
+            "must_not": [{"exists": {"field": "vector"}}],
+        }})
+        require_complete(response, "knn_check_missing")
+        if response["count"] != len(without_vector):
+            raise ProjectionError("QA 检索单元缺失或向量状态已变化")
     return grouped
 
 
@@ -163,11 +175,10 @@ def check_search(client, source: str, index: str, *, indexed: bool, expected: in
         require_complete(counted, "knn_verify_count")
         if counted["count"] != expected:
             raise ProjectionError(f"索引有效记录总数不符 index={name}")
-    sample = client.search(
-        index=index,
+    sample = search_with_vectors(
+        client, index=index,
         size=1,
         source=False,
-        docvalue_fields=["vector"],
         query={"bool": {"filter": [_live_filter(), {"exists": {"field": "vector"}}]}},
         allow_partial_search_results=False,
     )

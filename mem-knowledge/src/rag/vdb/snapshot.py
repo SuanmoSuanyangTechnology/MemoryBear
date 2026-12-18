@@ -2,6 +2,9 @@
 
 from collections.abc import Iterator, Mapping
 from typing import Any
+from weakref import WeakSet
+
+from elasticsearch import BadRequestError, Elasticsearch
 
 
 def require_complete(response: Mapping[str, Any], operation: str) -> None:
@@ -42,3 +45,38 @@ def iter_snapshot(
             after = cursor
     finally:
         client.close_point_in_time(id=pit)
+
+
+# ES 8.16 可能复用同一段内的 float[]。逐命中复制，避免一页的向量变成最后一条。
+_VECTOR_SCRIPT = """
+if (doc['vector'].size() == 0) return null;
+float[] v = doc['vector'].vectorValue;
+float[] result = new float[v.length];
+for (int i = 0; i < v.length; ++i) { result[i] = v[i]; }
+return result;
+"""
+
+
+# 同一客户端只探测一次，避免对每页都发送已知不受支持的请求。
+_SCRIPT_CLIENTS: WeakSet[Elasticsearch] = WeakSet()
+
+
+def search_with_vectors(client: Any, **request: Any):
+    """旧索引可能从 _source 排除了向量，仅在 ES 明确不支持时切到脚本字段。"""
+    if not isinstance(client, Elasticsearch) or client not in _SCRIPT_CLIENTS:
+        try:
+            return client.search(docvalue_fields=["vector"], **request)
+        except BadRequestError as exc:
+            reason = str(exc)
+            if "dense_vector" not in reason or "doesn't support docvalue_fields" not in reason:
+                raise
+            if isinstance(client, Elasticsearch):
+                _SCRIPT_CLIENTS.add(client)
+    result = client.search(
+        script_fields={"vector": {"script": {"source": _VECTOR_SCRIPT}}},
+        **request,
+    )
+    for hit in result["hits"]["hits"]:
+        if hit.get("fields", {}).get("vector") == [None]:
+            hit["fields"].pop("vector")
+    return result

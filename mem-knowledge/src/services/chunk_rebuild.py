@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import replace
 from datetime import timedelta
 
-from sqlalchemy import func, or_, select, tuple_
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import lazyload
 
 from ..models.owned import Chunk, ChunkCleanup, ChunkIndexBuild, Document, Knowledge
@@ -135,7 +135,7 @@ def _in_flight(db, job):
     ))
 
 
-def _switch(runtime, key, count):
+def _switch(runtime, key, count, *, idle_legacy=frozenset()):
     # 投影领取后才读取活动配置。已启动的旧投影保持 outstanding，锁内新启动的
     # 投影要等这次切换提交后才能取得配置。这里不做网络调用。
     with runtime.database.sync_session() as db, db.begin():
@@ -148,7 +148,9 @@ def _switch(runtime, key, count):
             _release(job, wait=True)
             return
         if job.status in (*KNN_FORWARD, *KNN_REVERSE):
-            reason = audit.processing(db, kb.id, require_initialized=True)
+            reason = audit.processing(
+                db, kb.id, require_initialized=True, idle_legacy=idle_legacy,
+            )
             if reason in {"incomplete_backfill", "projection_failed"}:
                 raise ProjectionError(f"切换前分块未就绪 {reason}")
             if reason:
@@ -214,7 +216,12 @@ def _verify_vectors(runtime, key, job):
                 raise ProjectionError("向量对账租约失效")
             page = _scope(job).add_columns(Document).options(lazyload("*"))
             if cursor is not None:
-                page = page.where(tuple_(Chunk.document_id, Chunk.chunk_id) > cursor)
+                # 分开写出两级游标，避免联表计划把复合行比较下推后重复读取分块。
+                doc_id, chunk_id = cursor
+                page = page.where(or_(
+                    Chunk.document_id > doc_id,
+                    and_(Chunk.document_id == doc_id, Chunk.chunk_id > chunk_id),
+                ))
             size = min(50, runtime.settings.kb_chunk_es_fetch_size)
             rows = db.execute(page.order_by(Chunk.document_id, Chunk.chunk_id).limit(size)).all()
             if not rows:
@@ -254,7 +261,7 @@ def _finish_build(runtime, key, job):
                 _release(current, wait=True)
                 return
         raise
-    _switch(runtime, key, count)
+    _switch(runtime, key, count, idle_legacy=audit.idle_legacy_documents(runtime, key[0]))
 
 
 def _load_vectors(runtime, key, job, claims, profiles):

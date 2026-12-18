@@ -61,6 +61,7 @@ def _eligible(kb: Knowledge) -> bool:
 
 
 def plan(runtime: ProcessRuntime, kb_id: uuid.UUID) -> Plan:
+    idle = audit.idle_legacy_documents(runtime, kb_id)
     with runtime.database.sync_session() as db:
         kb = db.get(Knowledge, kb_id)
         if kb is None:
@@ -71,7 +72,7 @@ def plan(runtime: ProcessRuntime, kb_id: uuid.UUID) -> Plan:
         job = db.get(ChunkIndexBuild, kb_id)
         if job is not None and job.status in ("pending", *KNN_BUSY):
             return Plan(kb_id, model, index, job.status)
-        reason = audit.processing(db, kb_id, require_initialized=True)
+        reason = audit.processing(db, kb_id, require_initialized=True, idle_legacy=idle)
         if reason:
             return Plan(kb_id, model, index, reason)
         tenant = db.scalar(select(Workspace.tenant_id).where(Workspace.id == kb.workspace_id))
@@ -145,6 +146,7 @@ def register(runtime: ProcessRuntime, candidate: Plan) -> dict:
     receipt = inspect_library(
         runtime, candidate.knowledge_id, "verify", lambda _: None, projection=True,
     )
+    idle = audit.idle_legacy_documents(runtime, candidate.knowledge_id)
     with runtime.database.sync_session() as db, db.begin():
         kb = db.get(Knowledge, candidate.knowledge_id, with_for_update={"nowait": True})
         if (
@@ -166,7 +168,7 @@ def register(runtime: ProcessRuntime, candidate: Plan) -> dict:
         docs = audit.documents(db, kb.id, lock=True)
         if audit.library_stamp(kb, job, docs) != receipt["pg_stamp"]:
             raise ValueError("对账后库或文档已发生变化，请重新预检")
-        reason = audit.processing(db, kb.id, require_initialized=True)
+        reason = audit.processing(db, kb.id, require_initialized=True, idle_legacy=idle)
         if reason:
             raise ValueError(f"知识库未就绪 {reason}")
         if job is None:

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, lazyload, selectinload
 
 from ..models.owned import Chunk, ChunkCleanup, Document, Knowledge
 from ..repositories.chunks import ChunkData, chunk_rows, insert_chunk, outstanding
+from ..tasks.state import get_parse_task
 
 
 def fingerprint(value) -> str:
@@ -71,8 +72,30 @@ def library_stamp(kb, job, docs):
     )
 
 
+def idle_legacy_documents(runtime, kb_id: uuid.UUID) -> frozenset[uuid.UUID]:
+    """仅兼容历史遗留的 run=1，先释放 PG 连接再查解析任务，Redis 异常不得放行。"""
+    with runtime.database.sync_session() as db:
+        ids = db.scalars(select(Document.id).join(
+            Knowledge, Knowledge.id == Document.kb_id,
+        ).where(
+            Document.kb_id == kb_id,
+            Knowledge.status == 1,
+            Knowledge.type != "Folder",
+            Document.run == 1,
+            Document.last_completed_batch_id.is_(None),
+            Document.active_batch_id.is_(None),
+            Document.chunks_delete_requested_at.is_(None),
+            Document.chunks_initialized.is_(True) | (Document.chunk_num == 0),
+        )).all()
+    if not ids:
+        return frozenset()
+    redis = runtime.redis.sync_client()
+    return frozenset(key for key in ids if not get_parse_task(redis, key))
+
+
 def processing(
-    db: Session, kb_id: uuid.UUID, *, require_initialized=False, frozen_legacy=False
+    db: Session, kb_id: uuid.UUID, *, require_initialized=False, frozen_legacy=False,
+    idle_legacy: frozenset[uuid.UUID] = frozenset(),
 ) -> str | None:
     """轻量准入，只查询存在性，不把历史数据搬进进程。"""
     docs = select(Document.id).where(Document.kb_id == kb_id)
@@ -80,6 +103,10 @@ def processing(
     if frozen_legacy:
         # 升级前的旧任务另查 Redis 领取状态。不得变更原任务状态或覆盖活动批次。
         running = running & Document.last_completed_batch_id.is_not(None)
+    elif idle_legacy:
+        running = running & (
+            Document.last_completed_batch_id.is_not(None) | Document.id.not_in(idle_legacy)
+        )
     checks = [
         (
             "document_busy",
@@ -218,7 +245,13 @@ def inspect_document(
         issues.append("source_has_live_revision")
     if projection and not doc.chunks_initialized and recorded > 0 and recorded != count:
         issues.append("unverified_count")
-    if not doc.chunks_initialized and not source_count and not recorded and not confirm_empty:
+    # 投影只比较检索副本。未初始化且两端均无记录的零计数文档无需创建或改写。
+    empty_projection = (
+        projection and not recorded and not source_count and not row_count
+        and doc.last_completed_batch_id is None
+    )
+    if (not doc.chunks_initialized and not source_count and not recorded
+            and not confirm_empty and not empty_projection):
         if doc.run != 0 or doc.progress != 1:
             issues.append("unconfirmed_empty")
     if (verify or projection) and not kept_empty and not doc.chunks_initialized and (
