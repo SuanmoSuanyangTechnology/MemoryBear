@@ -2,7 +2,6 @@
 
 from src.common.vocabulary import COMMUNITY_GRAPH_ENTITY_FIELDS, COMMUNITY_GRAPH_NODE_FIELDS
 from src.infrastructure.cypher.graph import variable_projection
-from src.schemas.scene_community_graph import COMMUNITY_FIELDS, SCENE_FIELDS
 
 # 由repositories/graph.py 迁移过来的函数
 # 社区图谱（``community_graph_rows``）的三个投影：与 service 侧的
@@ -74,7 +73,7 @@ COMMUNITY_GRAPH_EDGES_QUERY = """
 
 # 构建探测查询：按 end_user_id 匹配指定 label 的节点，返回业务 id 与指定字段投影，
 # 最多 $probe_limit 条。
-def _query(label: str, variable: str, fields: tuple[str, ...]) -> str:
+def build_probe_query(label: str, variable: str, fields: tuple[str, ...]) -> str:
     # label/fields only come from constants, never from a request parameter.
     projection = ", ".join(f".{field}" for field in fields)
     return (
@@ -82,14 +81,6 @@ def _query(label: str, variable: str, fields: tuple[str, ...]) -> str:
         f"RETURN {variable}.id AS id, {variable} {{{projection}}} AS properties "
         "LIMIT $probe_limit"
     )
-
-
-# 社区节点探测查询：以 SceneCommunity 节点和 COMMUNITY_FIELDS 投影生成。
-COMMUNITIES_QUERY = _query("SceneCommunity", "c", COMMUNITY_FIELDS)
-
-
-# 场景摘要探测查询：以 SceneSummary 节点和 SCENE_FIELDS 投影生成。
-SCENES_QUERY = _query("SceneSummary", "s", SCENE_FIELDS)
 
 
 # 场景社区概览：查询用户的未删除 SceneCommunity，支持按分类、关键词（含关联 SceneSummary 内容）

@@ -1,5 +1,9 @@
 """Queries used by memory forgetting and recovery."""
 
+ISO_DATETIME_PATTERN = (
+    r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$"
+)
+
 # 统计指定用户未删除节点按类型（Statement/Chunk/ExtractedEntity/MemorySummary/Dialogue）的数量分布，
 # 用于遗忘配额分解。
 FORGET_QUOTA_BREAKDOWN = """
