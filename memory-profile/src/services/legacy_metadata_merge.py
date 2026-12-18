@@ -14,9 +14,13 @@ from src.services.metadata_merge import (
     normalize_legacy_metadata_values,
 )
 
-# 说明：旧 API 的 LEGACY_METADATA_MERGE_CLAUSES 仅用于在 Cypher 里合并 keeper/loser 实体时同步旧画像字段；
-# 迁移到 memory-profile 后，实体去重合并在提取链路内存中完成（见 deduped_and_disamb.accurate_match），
-# 用户归并的旧字段合并则在此用 Python 算好后经 SET n += $merged_properties 整批写回，故不再需要该 Cypher 片段。
+
+# 说明：旧 API 的 LEGACY_METADATA_MERGE_CLAUSES 仅用于在 Cypher 里合并 keeper/loser 实体时同步旧画像
+# 字段；
+# 迁移到 memory-profile 后，实体去重合并在提取链路内存中完成（见 deduped_and_disamb.accurate_match）
+# ，
+# 用户归并的旧字段合并则在此用 Python 算好后经 SET n += $merged_properties 整批写回，
+# 故不再需要该 Cypher 片段。
 def merge_legacy_user_properties(
     target: dict[str, Any], source: dict[str, Any]
 ) -> dict[str, list[str]]:

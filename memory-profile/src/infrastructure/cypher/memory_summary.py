@@ -66,7 +66,8 @@ RETURN
 """
 
 
-# 查询与指定节点相连、且归属同一用户并有效关联到 MemorySummary/ExtractedEntity 的情绪记忆（Statement）。
+# 查询与指定节点相连、且归属同一用户并有效关联到 MemorySummary/ExtractedEntity 的情绪记忆（Statement
+# ）。
 # 对应Memory_Space_Emotion_MemorySummary 查询语句
 SUMMARY_EMOTIONS_QUERY = """
 MATCH (n)-[]-(e)
@@ -161,7 +162,8 @@ def build_episodic_page_query(where_str: str) -> str:
         """
 
 
-# 统计隐式画像来源摘要总数：UNION ALL 汇总内容非空的 SceneSummary（未过滤 delete_at）与未删除的 MemorySummary 数量。
+# 统计隐式画像来源摘要总数：UNION ALL 汇总内容非空的 SceneSummary（未过滤 delete_at）
+# 与未删除的 MemorySummary 数量。
 IMPLICIT_SUMMARY_COUNT_QUERY = """
             CALL {
                 MATCH (scene:SceneSummary {end_user_id: $end_user_id})
@@ -178,9 +180,11 @@ IMPLICIT_SUMMARY_COUNT_QUERY = """
 
 
 # 按条件拼接隐式画像来源摘要列表查询：合并用户的 SceneSummary 与未删除 MemorySummary，过滤空内容，
-# 可选按结束时间/创建时间区间（$start_date / $end_date）过滤，按时间倒序分页返回 properties(scene) 及来源类型。
+# 可选按结束时间/创建时间区间（$start_date / $end_date）过滤，
+# 按时间倒序分页返回 properties(scene) 及来源类型。
 def build_implicit_summary_list_query(*, filter_start: bool, filter_end: bool) -> str:
-    # 基础部分：用 UNION ALL 合并两类摘要节点（SceneSummary 未过滤 delete_at，MemorySummary 需未删除），并排除内容为空的记录
+    # 基础部分：用 UNION ALL 合并两类摘要节点（SceneSummary 未过滤 delete_at，
+    # MemorySummary 需未删除），并排除内容为空的记录
     query = """
         CALL {
             MATCH (scene:SceneSummary {end_user_id: $end_user_id})

@@ -14,7 +14,8 @@ SHORT_MEMORY_ENTITY_COUNT_QUERY = (
 )
 
 
-# 兴趣实体候选：从用户语句（speaker 为空或 user）经 REFERENCES_ENTITY 统计 ExtractedEntity 被引用的次数，
+# 兴趣实体候选：从用户语句（speaker 为空或 user）经 REFERENCES_ENTITY 统计 ExtractedEntity 被引用的
+# 次数，
 # 过滤空名称、排除名单及 ISO/Unix 时间戳类名称，按频次倒序返回候选实体。
 INTEREST_ENTITY_CANDIDATES = """
 MATCH (s:Statement)-[:REFERENCES_ENTITY]->(e:ExtractedEntity)
@@ -42,7 +43,8 @@ LIMIT $limit
 """
 
 
-# 按名称聚合指定用户的实体标签频次：排除 entity_type 为“生命体”、名称为空及排除名单中的实体，按频次倒序取前 $limit 条。
+# 按名称聚合指定用户的实体标签频次：排除 entity_type 为“生命体”、名称为空及排除名单中的实体，
+# 按频次倒序取前 $limit 条。
 RAW_ENTITY_TAGS_QUERY = (
     "MATCH (e:ExtractedEntity) "
     "WHERE e.end_user_id = $id AND e.entity_type <> '生命体' "
@@ -130,7 +132,8 @@ RETURN
   ) AS statement;
 """
 
-# 按 elementId 查询 ExtractedEntity 的情绪记忆字段，对应Memory_Space_Emotion_ExtractedEntity 查询语句
+# 按 elementId 查询 ExtractedEntity 的情绪记忆字段，对应Memory_Space_Emotion_ExtractedEntity 查询语
+# 句
 ENTITY_EMOTIONS_QUERY = """
 MATCH (n)-[]-(e)
 WHERE elementId(n) = $id
@@ -148,7 +151,8 @@ RETURN DISTINCT
   e.statement         AS statement;
 """
 
-# 查询指定节点（需为未删除的 Person 实体）相邻未删除节点后，返回该 Person 实体的名称与所属用户 id（去重）。
+# 查询指定节点（需为未删除的 Person 实体）相邻未删除节点后，
+# 返回该 Person 实体的名称与所属用户 id（去重）。
 # 对应Memory_Space_Entity 查询语句
 INTERACTION_ENTITY_QUERY = """
 MATCH (n)-[]-(m)
@@ -160,7 +164,8 @@ DISTINCT m.name as name,m.end_user_id as end_user_id
 """
 
 
-# 查询指定用户的“用户”实体节点（未删除，entity_type 为“用户”或名称匹配 用户/我/user/i），最多返回 2 条 elementId。
+# 查询指定用户的“用户”实体节点（未删除，entity_type 为“用户”或名称匹配 用户/我/user/i），
+# 最多返回 2 条 elementId。
 MEMORY_USER_ENTITIES_QUERY = (
     "MATCH (e:ExtractedEntity {end_user_id: $end_user_id}) "
     "WHERE e.delete_at IS NULL AND (e.entity_type = '用户' "
@@ -189,7 +194,8 @@ SEMANTIC_EXPLICIT_RECORDS_QUERY = """
         """
 
 
-# 按 elementId 与用户查询单条显式语义记忆（ExtractedEntity）的详情：名称、核心定义、详细备注和创建时间。
+# 按 elementId 与用户查询单条显式语义记忆（ExtractedEntity）的详情：名称、核心定义、
+# 详细备注和创建时间。
 SEMANTIC_DETAIL_RECORD_QUERY = """
         MATCH (e:ExtractedEntity)
         WHERE elementId(e) = $memory_id

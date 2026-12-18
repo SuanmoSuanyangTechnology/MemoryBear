@@ -1,6 +1,7 @@
 """Queries centered on dialogue records."""
 
-# 回填对话情绪：查询指定用户在 [$start_dt, $end_dt) 时间范围内带情绪标签且已记录创建时间的 Dialogue。
+# 回填对话情绪：查询指定用户在 [$start_dt, $end_dt) 时间范围内带情绪标签且已记录创建时间的 Dialogue
+# 。
 DIALOGUE_EMOTION_BACKFILL_QUERY = """
             MATCH (d:Dialogue)
             WHERE d.end_user_id = $end_user_id

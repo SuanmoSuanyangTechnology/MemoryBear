@@ -2,6 +2,7 @@
 
 from src.common.vocabulary import NODE_PROPERTY_WHITELIST, WHITELIST_DEFAULT_FIELDS
 
+
 # 由repositories/graph.py 迁移过来的函数
 def whitelist_projection(label: str) -> str:
     """构建单 label 的白名单 Cypher map projection。
@@ -49,7 +50,8 @@ _CENTER_PROPERTY_CASE = (
 
 # 工作空间统计的 ES 缺失用户回退计数（api
 # ``WorkspaceStatisticsStorage.get_statistics`` 同款 Cypher）。
-# 按 $end_user_ids 批量汇总：未删除且 is_explicit_memory 的 ExtractedEntity 总数，以及未删除且有 emotion_type 的 Statement 总数。
+# 按 $end_user_ids 批量汇总：未删除且 is_explicit_memory 的 ExtractedEntity 总数，
+# 以及未删除且有 emotion_type 的 Statement 总数。
 WORKSPACE_FALLBACK_STATISTICS_QUERY = """
 UNWIND $end_user_ids AS end_user_id
 CALL (end_user_id) {
@@ -71,7 +73,8 @@ RETURN sum(explicit_entity_count) AS explicit_entity_count,
 
 # 单用户的三类图计数合并为一条查询：一次会话、一次往返，三个数字来自同一快照。
 # 各子查询保留与单指标查询逐字一致的 label + end_user_id 谓词，索引计划不变。
-# 三类计数分别为：未删除 MemorySummary 数（episodic_count）、未删除显式语义记忆 ExtractedEntity 数（explicit_entity_count）、
+# 三类计数分别为：未删除 MemorySummary 数（episodic_count）、
+# 未删除显式语义记忆 ExtractedEntity 数（explicit_entity_count）、
 # 未删除且 emotion_type（转小写去空白后）属于 $emotion_types 的 Statement 数（emotional_count）。
 GRAPH_MEMORY_COUNTS_QUERY = """
 UNWIND [$end_user_id] AS uid
@@ -100,8 +103,10 @@ RETURN episodic_count, explicit_entity_count, emotional_count
 """
 
 
-# 显式记忆图谱：按 $end_user_ids 批量查询每个用户的“用户”实体节点（未删除，按 entity_type/名称匹配）、
-# 这些用户实体经两跳关系关联的未删除 MemorySummary 摘要、事件时间线，以及 is_explicit_memory 语义记忆数量（该子查询未过滤 delete_at）。
+# 显式记忆图谱：按 $end_user_ids 批量查询每个用户的“用户”实体节点（未删除，按 entity_type/名称匹配）
+# 、
+# 这些用户实体经两跳关系关联的未删除 MemorySummary 摘要、事件时间线，
+# 以及 is_explicit_memory 语义记忆数量（该子查询未过滤 delete_at）。
 EXPLICIT_MEMORY_GRAPH_QUERY = """
 UNWIND $end_user_ids AS user_id
 CALL {
@@ -131,7 +136,8 @@ RETURN user_id AS end_user_id, size(users) AS user_entity_count,
 """
 
 
-# 查询指定 label 的节点列表（按 elementId 排序取前 $limit 个），返回节点 id、label、白名单属性投影及该用户视角下的关系数量。
+# 查询指定 label 的节点列表（按 elementId 排序取前 $limit 个），返回节点 id、label、
+# 白名单属性投影及该用户视角下的关系数量。
 def build_nodes_by_type_query(node_type: str) -> str:
     # 先按 elementId 截断，再展开关系，避免为未返回的节点统计度数。
     return f"""
@@ -221,7 +227,8 @@ FORGET_COUNT_ACTIVE_NODES = """
 """
 
 
-# 查询指定用户下名为“用户”的实体节点：由同用户未删除节点 n 出发，经有向关系指向同用户未删除的 m（name="用户"），
+# 查询指定用户下名为“用户”的实体节点：由同用户未删除节点 n 出发，
+# 经有向关系指向同用户未删除的 m（name="用户"），
 # 返回去重后的 m 的 elementId（用于后续交互频率统计）。
 # 对应Memory_Space_User 查询语句
 INTERACTION_USER_QUERY = """
@@ -235,7 +242,8 @@ return DISTINCT elementId(m) as id
 
 
 # 查询“用户”实体与目标节点之间的关联语句：沿两跳无向关系 (u)-[]-(x)-[]-(h)，
-# 在 $user_id 与 $id 节点均同属一个用户且三段节点均未删除的前提下，返回去重后的中间节点 x 的 statement 与 created_at。
+# 在 $user_id 与 $id 节点均同属一个用户且三段节点均未删除的前提下，
+# 返回去重后的中间节点 x 的 statement 与 created_at。
 # 对应Memory_Space_Associative 查询语句
 INTERACTION_ASSOCIATIVE_QUERY = """
 MATCH (u)-[]-(x)-[]-(h)
@@ -257,7 +265,8 @@ MEMORY_NODE_OWNER_QUERY = (
 )
 
 
-# 查询手动删除的目标节点：校验归属 $owner 且 label 在 $labels 内，返回业务 id、labels 及各类型节点的展示文本字段。
+# 查询手动删除的目标节点：校验归属 $owner 且 label 在 $labels 内，返回业务 id、
+# labels 及各类型节点的展示文本字段。
 MANUAL_DELETE_TARGET_QUERY = (
     "MATCH (n) WHERE elementId(n) = $id AND n.end_user_id = $owner "
     "AND any(label IN labels(n) WHERE label IN $labels) "

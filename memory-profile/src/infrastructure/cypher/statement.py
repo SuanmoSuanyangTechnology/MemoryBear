@@ -86,7 +86,8 @@ RETURN count(DISTINCT s.id) AS total
 )
 
 
-# 按情绪类型集合统计指定用户未删除的情绪记忆（Statement）数量，emotion_type 比较前转小写并去除首尾空白。
+# 按情绪类型集合统计指定用户未删除的情绪记忆（Statement）数量，
+# emotion_type 比较前转小写并去除首尾空白。
 EMOTIONAL_MEMORY_COUNT_QUERY = """MATCH (n:Statement)
             WHERE n.end_user_id=$end_user_id AND n.delete_at IS NULL
               AND n.emotion_type IS NOT NULL
@@ -94,7 +95,8 @@ EMOTIONAL_MEMORY_COUNT_QUERY = """MATCH (n:Statement)
             RETURN count(n) AS count"""
 
 
-# 短期记忆语句列表：复用 _ELIGIBLE_STATEMENTS 的筛选条件，返回语句 id、文本及归一化后的起止时间、提及时间和时间未指明标记。
+# 短期记忆语句列表：复用 _ELIGIBLE_STATEMENTS 的筛选条件，返回语句 id、文本及归一化后的起止时间、
+# 提及时间和时间未指明标记。
 SHORT_TERM_MEMOS_QUERY = (
     _ELIGIBLE_STATEMENTS
     + """
@@ -147,7 +149,8 @@ LIMIT $limit
 """
 
 
-# 查询指定用户最近的用户语句：过滤未删除、无未解决指代、指定 stmt_type 且文本非空，按对话时间倒序取前 $limit 条。
+# 查询指定用户最近的用户语句：过滤未删除、无未解决指代、指定 stmt_type 且文本非空，
+# 按对话时间倒序取前 $limit 条。
 RECENT_USER_STATEMENTS_QUERY = """
         MATCH (s:Statement)
         WHERE s.end_user_id = $end_user_id
@@ -189,7 +192,8 @@ RETURN count(s) AS total
 
 # PERMANENT_MEMORY_LIST_QUERY(新) = _LIST（旧）
 # 查询指定用户的记忆价值排序列表并分页：g 为截断到 [0,1] 的 topology_score，
-# t 为按创建时间计算的 30 天半衰期衰减系数；永久记忆 value_score 固定为 1.0，否则为 0.75*g + 0.25*t。
+# t 为按创建时间计算的 30 天半衰期衰减系数；永久记忆 value_score 固定为 1.0，
+# 否则为 0.75*g + 0.25*t。
 # 按 value_score 倒序、created_at 倒序、id 升序分页，返回 sqrt(value_score)*100 作为 value_score。
 PERMANENT_MEMORY_LIST_QUERY = """
 MATCH (s:Statement {end_user_id: $end_user_id})
@@ -226,7 +230,8 @@ RETURN id, 'Statement' AS label,
 """
 
 
-# 取消永久记忆标记：按 elementId 定位指定用户下未删除且业务 id 非空的 Statement，将 is_permanent 置为 false 并返回业务 id。
+# 取消永久记忆标记：按 elementId 定位指定用户下未删除且业务 id 非空的 Statement，
+# 将 is_permanent 置为 false 并返回业务 id。
 UNMARK_PERMANENT_STATEMENT_QUERY = """
 MATCH (s:Statement {end_user_id: $end_user_id})
 WHERE elementId(s) = $element_id AND s.delete_at IS NULL
@@ -295,7 +300,8 @@ RETURN
   } AS statement;
 """
 
-# 查询指定节点id（Statement） 的情绪记忆（包含强度、类型、文本）。 对应Memory_Space_Emotion_Statement
+# 查询指定节点id（Statement） 的情绪记忆（包含强度、类型、文本）。
+# 对应Memory_Space_Emotion_Statement
 STATEMENT_EMOTIONS_QUERY = """
 MATCH (n)
 WHERE elementId(n) = $id // 精确匹配节点 ID

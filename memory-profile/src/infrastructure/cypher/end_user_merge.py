@@ -1,6 +1,7 @@
 """Queries for merging end-user memory graphs."""
 
 from src.services.metadata_merge import LEGACY_METADATA_FIELDS
+
 # 删除源用户的偏好节点
 END_USER_MERGE_DELETE_SOURCE_PREFERENCE = """
 MATCH (n:Preference)
@@ -129,9 +130,12 @@ RETURN elementId(n) AS element_id,
 """
 
 
-# TODO: 迁移遗留的未被引用代码，待确认后删除。旧 API 仅在实体去重合并（keeper/loser）的 Cypher 中拼接此片段，
-# memory-profile 未迁移该实体合并查询；用户归并的旧字段合并已改由 merge_legacy_user_properties 在 Python 计算后
-# 通过 END_USER_MERGE_UPDATE_TARGET_USER 的 SET n += $merged_properties 写回。若后续迁入实体去重合并查询再复用，
+# TODO: 迁移遗留的未被引用代码，待确认后删除。旧 API 仅在实体去重合并（keeper/loser）
+# 的 Cypher 中拼接此片段，
+# memory-profile 未迁移该实体合并查询；用户归并的旧字段合并已改由 merge_legacy_user_properties 在 Py
+# thon 计算后
+# 通过 END_USER_MERGE_UPDATE_TARGET_USER 的 SET n += $merged_properties 写回。
+# 若后续迁入实体去重合并查询再复用，
 # 否则确认后与本文件顶部 LEGACY_METADATA_FIELDS 导入一并清理。
 #: 将实体的旧版字段合并进保留节点的 Cypher 片段。
 LEGACY_METADATA_MERGE_CLAUSES = "\n".join(

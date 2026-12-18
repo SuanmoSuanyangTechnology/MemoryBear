@@ -1,7 +1,8 @@
 """Queries for deleting an end user's memory graph."""
 
 # 按 elementId 排序分批删除指定用户的节点（每批 $batch_size），并在删除前计算可投影身份：
-# 仅当节点恰好命中一个受支持 label 且业务 id 非空时返回 node_id/label 且 projectable 为 true，否则为 null/false。
+# 仅当节点恰好命中一个受支持 label 且业务 id 非空时返回 node_id/label 且 projectable 为 true，
+# 否则为 null/false。
 END_USER_DELETE_BATCH_WITH_IDENTITIES = """
 MATCH (n {end_user_id: $end_user_id})
 WITH n, [

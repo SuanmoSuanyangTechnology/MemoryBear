@@ -50,8 +50,10 @@ class EmotionRepository:
 
     @staticmethod
     def _aliases(value: str) -> list[str]:
-        # 先归一化为 10 类 code（旧值按统一映射转换，无法识别返回 None）；归一化失败则回退原值保持兜底行为；
-        # 再取该 code 及其对应的旧存储别名元组并转回 list，供 Cypher 的 IN 过滤复用（如 anxiety → ["anxiety", "fear"]）。
+        # 先归一化为 10 类 code（旧值按统一映射转换，无法识别返回 None）；
+        # 归一化失败则回退原值保持兜底行为；
+        # 再取该 code 及其对应的旧存储别名元组并转回 list，供 Cypher 的 IN 过滤复用（如 anxiety → ["
+        # anxiety", "fear"]）。
         return list(emotion_storage_aliases(normalize_emotion_type(value) or value))
 
     async def get_emotion_wordcloud(

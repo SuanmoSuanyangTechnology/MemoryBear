@@ -3,6 +3,7 @@
 from src.common.vocabulary import COMMUNITY_GRAPH_ENTITY_FIELDS, COMMUNITY_GRAPH_NODE_FIELDS
 from src.infrastructure.cypher.graph import variable_projection
 from src.schemas.scene_community_graph import COMMUNITY_FIELDS, SCENE_FIELDS
+
 # 由repositories/graph.py 迁移过来的函数
 # 社区图谱（``community_graph_rows``）的三个投影：与 service 侧的
 # ``COMMUNITY_GRAPH_*_FIELDS`` 同源，且在此一次性构建，不在每请求里重建。
@@ -24,7 +25,8 @@ RETURN count(c) AS total
 
 
 # 社区图谱行查询：从用户的 Community 出发，经 BELONGS_TO_COMMUNITY 找到归属实体，再可选匹配实体间的
-# EXTRACTED_RELATIONSHIP 邻居（邻居需未删除），返回社区、实体、归属边、邻居和关系投影，并带方向标记 r_from_e。
+# EXTRACTED_RELATIONSHIP 邻居（邻居需未删除），返回社区、实体、归属边、邻居和关系投影，
+# 并带方向标记 r_from_e。
 COMMUNITY_GRAPH_ROWS_QUERY = f"""
             MATCH (c:Community {{end_user_id: $end_user_id}})
             MATCH (e:ExtractedEntity {{end_user_id: $end_user_id}})
@@ -41,7 +43,8 @@ COMMUNITY_GRAPH_ROWS_QUERY = f"""
             """
 
 
-# 社区图谱节点查询：返回指定用户的 Community 节点及通过 BELONGS_TO_COMMUNITY 归属它们的未删除 ExtractedEntity，
+# 社区图谱节点查询：返回指定用户的 Community 节点及通过 BELONGS_TO_COMMUNITY 归属它们的未删除 Extrac
+# tedEntity，
 # 输出两端 elementId 与完整 properties。
 COMMUNITY_GRAPH_NODES_QUERY = """
             MATCH (e:ExtractedEntity)-[:BELONGS_TO_COMMUNITY]->(c:Community)
@@ -53,7 +56,9 @@ COMMUNITY_GRAPH_NODES_QUERY = """
 
 
 # 社区图谱边查询：返回指定用户的社区归属边（ExtractedEntity -> Community 的 BELONGS_TO_COMMUNITY）
-# 及实体间关系边（ExtractedEntity -> ExtractedEntity 的 EXTRACTED_RELATIONSHIP），要求相关节点未删除，输出边 id/type/端点及 properties。
+# 及实体间关系边（ExtractedEntity -> ExtractedEntity 的 EXTRACTED_RELATIONSHIP），
+# 要求相关节点未删除，
+# 输出边 id/type/端点及 properties。
 COMMUNITY_GRAPH_EDGES_QUERY = """
             MATCH (a)-[r]->(b)
             WHERE a.end_user_id = $end_user_id AND b.end_user_id = $end_user_id
@@ -67,7 +72,8 @@ COMMUNITY_GRAPH_EDGES_QUERY = """
             """
 
 
-# 构建探测查询：按 end_user_id 匹配指定 label 的节点，返回业务 id 与指定字段投影，最多 $probe_limit 条。
+# 构建探测查询：按 end_user_id 匹配指定 label 的节点，返回业务 id 与指定字段投影，
+# 最多 $probe_limit 条。
 def _query(label: str, variable: str, fields: tuple[str, ...]) -> str:
     # label/fields only come from constants, never from a request parameter.
     projection = ", ".join(f".{field}" for field in fields)
@@ -86,7 +92,8 @@ COMMUNITIES_QUERY = _query("SceneCommunity", "c", COMMUNITY_FIELDS)
 SCENES_QUERY = _query("SceneSummary", "s", SCENE_FIELDS)
 
 
-# 场景社区概览：查询用户的未删除 SceneCommunity，支持按分类、关键词（含关联 SceneSummary 内容）过滤，
+# 场景社区概览：查询用户的未删除 SceneCommunity，支持按分类、关键词（含关联 SceneSummary 内容）
+# 过滤，
 # 按场景数/更新时间/创建时间排序，并返回总数、过滤后总数及分页结果（scene_count 取 member_count）。
 COMMUNITY_OVERVIEW_QUERY = """
 MATCH (c:SceneCommunity {end_user_id: $uid})
