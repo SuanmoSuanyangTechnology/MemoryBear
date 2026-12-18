@@ -74,22 +74,53 @@ def _restore(client, index, row, checkpoint):
 
 def _residuals(spool):
     rows = spool.execute("""
-        SELECT r.doc,r.chunk,r.id,r.reason,s.seq,s.term,c.parent,k.keep_id
+        SELECT r.doc,r.chunk,r.id,r.reason,s.seq,s.term,c.parent,k.keep_id,w.owner,w.file
         FROM residual r JOIN snapshot s ON s.id=r.id
         LEFT JOIN legacy_child c ON r.doc=c.doc AND r.chunk=c.chunk
-        LEFT JOIN keeper k ON r.id=k.id ORDER BY r.id
+        LEFT JOIN keeper k ON r.id=k.id
+        LEFT JOIN wrong_library w ON r.id=w.id ORDER BY r.id
     """)
     return [
         {
             "doc": doc, "chunk": chunk, "id": key, "reason": reason, "seq": seq, "term": term,
             **({"parent_id": parent} if reason.startswith("orphan_child") else {}),
             **({"keep_id": keeper} if keeper is not None else {}),
+            **({"owner_knowledge_id": owner, "file_id": file} if owner is not None else {}),
         }
-        for doc, chunk, key, reason, seq, term, parent, keeper in rows
+        for doc, chunk, key, reason, seq, term, parent, keeper, owner, file in rows
     ]
 
 
-def _unchanged_owners(db, docs, rows):
+def _check_wrong_library(db, kb_id, rows):
+    # 本库锁与文档戳不覆盖外库文档，清理前及每个批次都要单独复核。
+    bindings = {
+        (uuid.UUID(r["doc"]), uuid.UUID(r["owner_knowledge_id"]), uuid.UUID(r["file_id"]))
+        for r in rows if r["reason"] in {"wrong_library", "wrong_library_unit"}
+    }
+    for page in batched(bindings, 500):
+        ids = {doc for doc, _, _ in page}
+        current = db.execute(
+            select(Document.id, Document.kb_id, Document.file_id).where(
+                Document.id.in_(ids),
+                Document.kb_id != kb_id,
+                Document.active_batch_id.is_(None),
+                Document.chunks_delete_requested_at.is_(None),
+                Document.run != 1,
+            )
+        )
+        _require(set(current.tuples()) == set(page), "cross_library_owner_changed")
+        _require(
+            not db.scalar(
+                select(Chunk.chunk_id).where(
+                    Chunk.knowledge_id == kb_id, Chunk.document_id.in_(ids)
+                ).limit(1)
+            ),
+            "cross_library_pg_conflict",
+        )
+
+
+def _unchanged_owners(db, kb_id, docs, rows):
+    _check_wrong_library(db, kb_id, rows)
     missing = {uuid.UUID(r["doc"]) for r in rows if r["reason"] == "missing_document"}
     if missing:
         _require(
@@ -103,7 +134,7 @@ def _unchanged_owners(db, docs, rows):
     by_id = {str(doc.id): doc for doc in docs}
     parents, chunks = set(), set()
     for r in rows:
-        if r["reason"] in {"missing_document", "duplicate"}:
+        if r["reason"] in {"missing_document", "duplicate", "wrong_library", "wrong_library_unit"}:
             continue
         doc = by_id.get(r["doc"])
         _require(doc and doc.parent_child_mode, "document_mode_changed")
@@ -182,6 +213,15 @@ def _checked_deletes(client, kb_id, index, restored, page):
             "residual_changed",
         )
         _require(str(_owner(source, kb_id)) == r["doc"], "residual_owner_changed")
+        if r["reason"] in {"wrong_library", "wrong_library_unit"}:
+            meta = source["metadata"]
+            _require(
+                r["owner_knowledge_id"] != str(kb_id)
+                and str(bf._identity(meta.get("file_id"), "file_id")) == r["file_id"]
+                and bf._source_key(source, meta) == r["chunk"]
+                and not source.get("content_revision"),
+                "cross_library_record_changed",
+            )
         if r["reason"] in {"non_hierarchical", "non_hierarchical_unit"}:
             meta = source["metadata"]
             _require(
@@ -255,7 +295,7 @@ def _clean(rt, kb_id, row, spool, emit, checkpoint):
         for page in _cleanup_pages(entries):
             with rt.database.sync_session() as db:
                 docs, _ = _scope_guard(db, kb_id, index, row["pg_stamp"], lock=False)
-                _unchanged_owners(db, docs, page)
+                _unchanged_owners(db, kb_id, docs, page)
             _require(bf.index_uuid(client, index) == row["index_uuid"], "index_changed")
             ops = _checked_deletes(client, kb_id, index, restored, page)
             # 回执里的 pending_delete 表示已准备发送、结果待确认。断线后按 ID 重扫。
@@ -427,7 +467,7 @@ def _library(rt, kb_id, row, spool, *, repository, snapshot, dry_run, emit, chec
         _check_duplicates(client, index, page)
     with rt.database.sync_session() as db:
         docs, _ = _scope_guard(db, kb_id, index, stamp, lock=False)
-        _unchanged_owners(db, docs, row["cleanup"])
+        _unchanged_owners(db, kb_id, docs, row["cleanup"])
         writes = _classify(db, spool, docs, legacy=legacy, verify=False, row=row)
         row["planned"] = len(writes)
         if writes:

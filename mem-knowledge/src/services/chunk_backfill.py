@@ -116,6 +116,7 @@ def _prepare_spool(spool: sqlite3.Connection) -> None:
         CREATE TABLE legacy_child (doc TEXT, chunk TEXT, parent TEXT, PRIMARY KEY(doc, chunk));
         CREATE TABLE duplicate (doc TEXT, chunk TEXT, id TEXT PRIMARY KEY);
         CREATE TABLE keeper (id TEXT PRIMARY KEY, keep_id TEXT);
+        CREATE TABLE wrong_library (id TEXT PRIMARY KEY, owner TEXT, file TEXT);
     """)
 
 
@@ -260,7 +261,9 @@ def _read_index(
         for doc, record_kb, es_id, source, metadata, version in records:
             key = str(doc)
             identity = {"index": index, "document_id": key, "es_id": es_id}
-            if record_kb != kb or doc in owners and owners[doc].kb_id != kb:
+            # 物理索引与记录本身必须一致，否则无法确认应该清理哪一边。
+            misplaced = doc in owners and owners[doc].kb_id != kb
+            if record_kb != kb or (misplaced and not legacy_cleanup):
                 emit({**identity, "type": "knowledge_mismatch"})
                 spool.execute("INSERT OR IGNORE INTO blocked VALUES (?)", (key,))
                 valid = False
@@ -277,14 +280,30 @@ def _read_index(
                 continue
             try:
                 owner = owners[doc]
-                if release and owner.chunk_method is None:
-                    raise InvalidChunk("chunk_method")
-                if release and metadata.get("file_id") is not None:
-                    if _identity(metadata["file_id"], "file_id") != owner.file_id:
+                if release and (misplaced or metadata.get("file_id") is not None):
+                    if _identity(metadata.get("file_id"), "file_id") != owner.file_id:
                         raise InvalidChunk("file_id")
                 chunk_id = _source_key(source, metadata)
                 revision = integer_field(source.get("content_revision", 0), "content_revision")
                 kind = source.get("unit_kind")
+                if misplaced:
+                    # 旧接口曾把请求库 ID 和另一库的文档、文件 ID 一起写入请求库索引。
+                    # 只登记错误索引里的原始物理记录，绝不挪回来源库或修改文档计数。
+                    if revision or es_id.startswith(("pg1:p:", "pg1:u:")):
+                        raise InvalidChunk("protected_cross_library")
+                    if kind not in (*LOGICAL_KINDS, "text", "image"):
+                        raise InvalidChunk("unit_kind")
+                    reason = "wrong_library_unit" if kind in ("text", "image") else "wrong_library"
+                    spool.execute(
+                        "INSERT INTO wrong_library VALUES (?, ?, ?)",
+                        (es_id, str(owner.kb_id), str(owner.file_id)),
+                    )
+                    spool.execute(
+                        "INSERT INTO residual VALUES (?, ?, ?, ?)", (key, chunk_id, es_id, reason)
+                    )
+                    continue
+                if release and owner.chunk_method is None:
+                    raise InvalidChunk("chunk_method")
                 if kind in ("text", "image"):
                     position = integer_field(source.get("unit_index", 0), "unit_index")
                     # 单元正文只在快照里逐字比对。历史 JSON 字符串可包含 NUL，
