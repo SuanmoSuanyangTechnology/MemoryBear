@@ -21,6 +21,7 @@ when the result does not already provide one.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import asdict
 from typing import Any
 
 from src.application.dto import (
@@ -45,6 +46,7 @@ from src.application.scene_community.dto import SceneCommunityResult, SceneCommu
 from src.application.scene_summary.dto import SceneSummaryResult, SceneSummaryScanReport
 from src.application.shared.background import BackgroundDispatchReport, BackgroundWorkResult
 from src.application.working_memory.dto import ConversationDetailResult
+from src.application.workspace_statistics import SnapshotDispatchReport
 from src.application.write.fast.fast_write import FastWriteResult
 from src.application.write.rag.rag_job import RagWriteResult
 from src.extensions import extension_serializers, load_extensions
@@ -274,6 +276,7 @@ def _write_graph(result: WriteGraphResult) -> dict[str, Any]:
 
 
 _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
+    SnapshotDispatchReport: asdict,
     BackgroundDispatchReport: _background_dispatch,
     BackgroundWorkResult: _background_work,
     GdsTopologyScanReport: _gds_topology_scan,

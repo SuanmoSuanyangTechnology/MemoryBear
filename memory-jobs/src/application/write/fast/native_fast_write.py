@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
 import time
@@ -15,6 +16,7 @@ from src.application.ports.shared.publishing import Priority, UnitPublisher
 from src.application.ports.write.extraction_alert import ExtractionAlertReporter
 from src.application.write.fast.errors import FastWriteRejected
 from src.application.write.fast.fast_write import (
+    EMOTION_TIMEOUT_GRACE_SECONDS,
     WRITE_STATUS,
     FastWriteMemoryUseCase,
     FastWriteRequest,
@@ -216,19 +218,31 @@ class NativeFastWriteExecutor:
             if str(target.get("role") or "") == "user"
             else None
         )
+        # API parity: GPUStack and the LLM fallback share this budget, so the
+        # fallback is built per unit and only invoked after GPUStack failed.
+        emotion_fallback = self._emotion_fallback(memory_config_id, tenant_id)
         use_case = FastWriteMemoryUseCase(
             embed=embed_one,
             write=self._dialogue_writer.merge,
             classify_emotion=(
-                self._emotion.classify if self._emotion is not None else None
+                (
+                    lambda text, message_id: self._emotion.classify(
+                        text, message_id, fallback=emotion_fallback
+                    )
+                )
+                if self._emotion is not None
+                else None
             ),
             backfill_emotions=(
                 (
-                    lambda end_user_id, dialogue_id, emotion, score: self._backfill.backfill(
-                        end_user_id=end_user_id,
-                        dialogue_id=dialogue_id,
-                        emotion=emotion,
-                        emotion_score=score,
+                    lambda end_user_id, dialogue_id, emotion, score, project_only=False: (
+                        self._backfill.backfill(
+                            end_user_id=end_user_id,
+                            dialogue_id=dialogue_id,
+                            emotion=emotion,
+                            emotion_score=score,
+                            project_only=project_only,
+                        )
                     )
                 )
                 if self._backfill is not None
@@ -246,7 +260,11 @@ class NativeFastWriteExecutor:
                 else None
             ),
             embed_timeout_seconds=self.EMBED_TIMEOUT_SECONDS,
-            emotion_timeout_seconds=self._emotion_total_timeout_seconds,
+            # The classifier enforces the shared budget itself; this only guards
+            # against a branch thread that outlived it.
+            emotion_timeout_seconds=(
+                self._emotion_total_timeout_seconds + EMOTION_TIMEOUT_GRACE_SECONDS
+            ),
             scene_timeout_seconds=self._scene_timeout_seconds,
         )
         decide_scene = None
@@ -471,6 +489,41 @@ class NativeFastWriteExecutor:
             return ""
         name = validate(config_id, model_id)
         return name if isinstance(name, str) else ""
+
+    def _emotion_fallback(self, config_id: str, tenant_id: str):
+        """This unit's LLM fallback for the emotion branch, or ``None``.
+
+        API parity: ``FastWritePipeline._classify_with_llm`` resolves the memory
+        config's chat model and asks it for an ``EmotionDecision``. Everything is
+        resolved inside the worker thread and only when GPUStack already failed,
+        so a cache hit or a healthy GPUStack never reads the config or builds a
+        client.
+        """
+
+        if self._chat_models is None:
+            return None
+
+        async def fallback(messages, schema):
+            def call():
+                llm_config_id = self._config_llm(config_id)
+                if not llm_config_id or not tenant_id:
+                    raise ValueError("emotion fallback has no chat model")
+                model_id = ModelConfigId(uuid.UUID(str(llm_config_id)))
+                tenant = TenantId(uuid.UUID(str(tenant_id)))
+                # The shared wall clock is the cap; ``classify_emotion`` stops
+                # waiting at its own deadline regardless of what this call does.
+                model = self._chat_models.chat_model(
+                    model_id,
+                    tenant,
+                    timeout_seconds=self._emotion_total_timeout_seconds,
+                )
+                return model.call_structured(messages, schema)
+
+            # The chat client is blocking; keep it off the event loop that is
+            # enforcing the shared deadline.
+            return await asyncio.to_thread(call)
+
+        return fallback
 
     def _scene_fallback(
         self,

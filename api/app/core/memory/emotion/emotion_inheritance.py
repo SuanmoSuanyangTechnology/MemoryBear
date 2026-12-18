@@ -1,10 +1,10 @@
-"""正写继承快写 BERT 情绪（D1/D2）。
+"""正写继承快写情绪（D1/D2）。
 
 正写不再调用 LLM 提取 Statement 情绪，而是按 ``StatementNode.chunk_id → ChunkNode.dialog_id → Dialogue.id``
 找到同一条 user 消息的快写 Dialogue，继承其 ``emotion / emotion_score``：
 
-- 类型：``normalize_emotion_type(Dialogue.emotion)``（10 类 code，旧值按映射归一化）；
-- 强度：BERT score，clamp 到 [0, 1] 后保留 4 位小数；``neutral`` 强度记 0.0；
+- 类型：``normalize_emotion_leaf(Dialogue.emotion)``（叶子编码，旧值按映射归一化）；
+- 强度：``Dialogue.emotion_score`` 限制在 [0, 1] 后保留 4 位小数。``neutral`` 强度记 0.0。
 - 关键词：按各自 Statement 原文从词典匹配（≤3 个，必须出现在原文中）；
 - subject 固定 ``self``，target 为 None。
 
@@ -30,8 +30,13 @@ import logging
 import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Optional, Protocol, Sequence
+from uuid import UUID, uuid4
 
-from app.core.memory.emotion.emotion_buckets import match_emotion_keywords, normalize_emotion_type
+from neo4j.exceptions import DriverError, Neo4jError
+
+from redbear_model.emotion.contracts import normalize_emotion_leaf
+
+from app.core.memory.emotion.emotion_buckets import match_emotion_keywords
 from app.core.memory.utils.dialogue_id_utils import DIALOGUE_ID_PREFIX
 
 if TYPE_CHECKING:
@@ -76,7 +81,7 @@ class InheritanceReport:
         dialogue_ids: 参与继承的 Dialogue id（已排序）
         missing_reason: None / "timeout" / "query_error" / "not_found" / "superseded_by_normal" /
             "emotion_null" / "invalid_value" / "unmapped"；只由 ``WritePipeline._inherit_fast_write_emotion``
-            按优先级计算。``emotion_null`` 仅指 fast 节点但 BERT 情绪为空
+            按优先级计算。``emotion_null`` 指 fast 节点的情绪编码为空
         fast_count: 查到的 fast Dialogue 数
         superseded_count: 节点存在但非 fast（已被正写接管）的 Dialogue 数
         not_found_count: 查询时尚未落库（或因查询异常未能确认）的 Dialogue 数
@@ -131,13 +136,13 @@ def build_inherited_emotion(emotion: object, score: object) -> Optional[Inherite
 
     Args:
         emotion: ``Dialogue.emotion`` 原值。
-        score: ``Dialogue.emotion_score`` 原值（BERT 分类概率）。
+        score: ``Dialogue.emotion_score`` 中保存的分类置信度。
 
     Returns:
         ``emotion`` 归一化失败（None、未知值、非 str）时返回 None。``neutral`` 的强度固定为 0.0；
         其他类别 score 为 None / 非数值 / NaN 时强度为 None，否则 clamp 到 [0, 1] 后 round 4 位。
     """
-    code = normalize_emotion_type(emotion)
+    code = normalize_emotion_leaf(emotion)
     if code is None:
         return None
     if code == _NEUTRAL_CODE:
@@ -235,13 +240,13 @@ def should_backfill_on_fast_side(state: Any, emotion: object, emotion_score: obj
     """快写提交后是否需要补写 Statement 情绪。
 
     条件与 ``DIALOGUE_NODE_SAVE`` 中迟到快写补 Dialogue 情绪的条件等价：节点在本次写入前已是 normal
-    （正写先到、Statement 已提交）、节点当时还没有情绪、本次 BERT 情绪成对非空。``prev_emotion`` 非空只出现在
+    （正写先到、Statement 已提交）、节点当时还没有情绪、本次情绪编码和分数齐全。``prev_emotion`` 非空只出现在
     快写重复投递或旧内容残留情绪（已知遗留：id 无内容哈希，分不清新旧内容），此时跳过更安全。
 
     Args:
         state: ``GraphWriteResult.dialogue_states`` 中本 Dialogue 的写入前状态（可为 None）。
-        emotion: 本次快写的 BERT 情绪。
-        emotion_score: 本次快写的 BERT 分数。
+        emotion: 本次快写的情绪编码。
+        emotion_score: 本次快写的分类置信度。
 
     Returns:
         是否调用 ``backfill_statement_emotions``。
@@ -249,7 +254,7 @@ def should_backfill_on_fast_side(state: Any, emotion: object, emotion_score: obj
     return (
         state is not None
         and getattr(state, "prev_write_mode", None) == NORMAL_WRITE_MODE
-        and getattr(state, "prev_emotion", None) is None
+        and (state.prev_emotion is None or state.prev_emotion_score is None)
         and emotion is not None
         and emotion_score is not None
     )
@@ -312,108 +317,93 @@ async def backfill_statement_emotions(
     emotion_score: object,
     source: str,
     outbox_repository: Optional[OutboxRepository] = None,
+    project_only: bool = False,
 ) -> int:
-    """把快写 BERT 情绪补写到某 Dialogue 下尚无情绪的 user Statement（握手补写，只补空、不覆盖）。
-
-    在一个写事务里先读候选（``Chunk {dialog_id}-[:CONTAINS]->Statement``，按 ``end_user_id`` 隔离），
-    按各自原文用 ``build_statement_emotion_fields`` 计算情绪，再 UNWIND 批量写入（写时加锁后再判一次
-    ``emotion_type IS NULL``）。提交后只对实际更新的 Statement 入 outbox upsert，由 projector 同步 ES。
-
-    Args:
-        connector: 提供 ``execute_write_transaction`` 的 Neo4j 连接。
-        end_user_id: 终端用户 ID（租户隔离）。
-        dialogue_id: Dialogue id。
-        emotion: 快写 BERT 情绪原值。
-        emotion_score: 快写 BERT 分数原值。
-        source: ``BACKFILL_SOURCE_FAST_SIDE`` / ``BACKFILL_SOURCE_NORMAL_SIDE``，只用于日志。
-        outbox_repository: 可选 outbox 仓储（测试注入）；None 时由 ``enqueue_events`` 自行创建。
-
-    Returns:
-        Neo4j 中实际补写的 Statement 数。任何异常只打 warning 并返回 0，不向上抛。
-    """
-    inherited = build_inherited_emotion(emotion, emotion_score)
-    if inherited is None or not end_user_id or not dialogue_id:
-        return 0
-
-    updated_ids: list[str] = []
-    candidate_count = 0
-    try:
-        from app.repositories.neo4j.cypher_queries import (
-            STATEMENT_EMOTION_BACKFILL_CANDIDATES,
-            STATEMENT_EMOTION_BACKFILL_SAVE,
-        )
-
-        async def _tx(tx: Any) -> tuple[int, list[str]]:
-            result = await tx.run(
-                STATEMENT_EMOTION_BACKFILL_CANDIDATES,
-                end_user_id=end_user_id,
-                dialogue_id=dialogue_id,
-            )
-            candidates = await result.data()
-            rows = [
-                {"id": record["id"], **build_statement_emotion_fields(record.get("statement"), inherited)}
-                for record in candidates
-                if record.get("id")
-            ]
-            if not rows:
-                return len(candidates), []
-            result = await tx.run(STATEMENT_EMOTION_BACKFILL_SAVE, rows=rows, end_user_id=end_user_id)
-            saved = await result.data()
-            return len(candidates), [str(record["id"]) for record in saved if record.get("id")]
-
-        candidate_count, updated_ids = await connector.execute_write_transaction(_tx)
-    except Exception as exc:
-        logger.warning(
-            "[EmotionBackfill] failed: source=%s end_user_id=%s dialogue_id=%s error=%s",
-            source,
-            end_user_id,
-            dialogue_id,
-            type(exc).__name__,
-        )
-        return 0
-
-    updated_ids = list(dict.fromkeys(updated_ids))
-    if not updated_ids:
-        return 0
-
-    try:
-        from app.core.memory.storage.enums import MemoryNodeType
-        from app.core.memory.storage.outbox.producer import enqueue_events
-        from app.core.memory.storage.outbox.types import OutboxEventInput, OutboxOperation
-
-        await enqueue_events(
-            [
-                OutboxEventInput(
-                    label=MemoryNodeType.STATEMENT,
-                    node_id=statement_id,
-                    operation=OutboxOperation.UPSERT,
-                )
-                for statement_id in updated_ids
-            ],
-            repository=outbox_repository,
-        )
-    except Exception as exc:
-        # Neo4j 已补写，ES 要等这些 Statement 下一次 upsert 才会同步
-        logger.warning(
-            "[EmotionBackfill] outbox enqueue failed: source=%s end_user_id=%s dialogue_id=%s "
-            "neo4j_updated=%d outbox=failed error=%s",
-            source,
-            end_user_id,
-            dialogue_id,
-            len(updated_ids),
-            type(exc).__name__,
-        )
-        return 0
-
-    logger.info(
-        "[EmotionBackfill] source=%s end_user_id=%s dialogue_id=%s candidates=%d updated=%d",
-        source,
-        end_user_id,
-        dialogue_id,
-        candidate_count,
-        len(updated_ids),
+    """Fill missing emotion and retry any unqueued projections with their original IDs."""
+    from app.core.memory.storage.enums import MemoryNodeType
+    from app.core.memory.storage.outbox.exceptions import OutboxEnqueueError
+    from app.core.memory.storage.outbox.producer import enqueue_events
+    from app.core.memory.storage.outbox.types import OutboxEventInput, OutboxOperation
+    from app.repositories.neo4j.cypher_queries import (
+        STATEMENT_EMOTION_BACKFILL_CANDIDATES,
+        STATEMENT_EMOTION_BACKFILL_PROJECTED,
+        STATEMENT_EMOTION_BACKFILL_SAVE,
     )
-    return len(updated_ids)
+
+    inherited = None if project_only else build_inherited_emotion(emotion, emotion_score)
+    if inherited is None and not project_only:
+        return 0
+
+    async def _save(tx: Any) -> list[dict[str, str]]:
+        result = await tx.run(
+            STATEMENT_EMOTION_BACKFILL_CANDIDATES,
+            end_user_id=end_user_id,
+            dialogue_id=dialogue_id,
+            project_only=project_only,
+        )
+        rows = [
+            {"id": row["id"], "event_id": str(uuid4()),
+             **(build_statement_emotion_fields(row["statement"], inherited) if inherited else {})}
+            for row in await result.data()
+            if row.get("id")
+        ]
+        if not rows:
+            return []
+        saved = await tx.run(
+            STATEMENT_EMOTION_BACKFILL_SAVE,
+            rows=rows,
+            end_user_id=end_user_id,
+            project_only=project_only,
+        )
+        return [
+            row for row in await saved.data()
+            if row.get("id") and row.get("event_id")
+        ]
+
+    try:
+        projected = await connector.execute_write_transaction(_save)
+    except (DriverError, Neo4jError, TimeoutError) as exc:
+        logger.warning(
+            "[EmotionBackfill] graph update failed: source=%s dialogue_id=%s error=%s",
+            source, dialogue_id, type(exc).__name__,
+        )
+        return 0
+    if not projected:
+        return 0
+
+    events = [
+        OutboxEventInput(
+            id=UUID(row["event_id"]),
+            label=MemoryNodeType.STATEMENT,
+            node_id=row["id"],
+            operation=OutboxOperation.UPSERT,
+        )
+        for row in projected
+    ]
+    try:
+        await enqueue_events(events, repository=outbox_repository)
+    except OutboxEnqueueError:
+        # A failed publish leaves the marker in Neo4j for the next write attempt.
+        logger.warning(
+            "[EmotionBackfill] projection pending: source=%s dialogue_id=%s count=%d",
+            source, dialogue_id, len(projected),
+        )
+        return 0
+
+    async def _clear(tx: Any) -> None:
+        result = await tx.run(
+            STATEMENT_EMOTION_BACKFILL_PROJECTED, rows=projected, end_user_id=end_user_id,
+        )
+        await result.consume()
+
+    try:
+        await connector.execute_write_transaction(_clear)
+    except (DriverError, Neo4jError, TimeoutError) as exc:
+        logger.warning(
+            "[EmotionBackfill] projection marker cleanup failed: source=%s dialogue_id=%s error=%s",
+            source, dialogue_id, type(exc).__name__,
+        )
+    return len(projected)
 
 
 async def fetch_dialogue_emotions(

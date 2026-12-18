@@ -13,6 +13,12 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Literal
 
+from redbear_model.emotion.contracts import (
+    LEAF_TO_PRIMARY,
+    LEGACY_EMOTION_ALIASES,
+    V1_EMOTION_CODES,
+)
+
 #: 图谱支持的 Node_Type 集合（api ``graph_data_constants`` 同值）。
 SUPPORTED_NODE_TYPES: frozenset[str] = frozenset(
     {
@@ -74,21 +80,9 @@ NODE_PROPERTY_WHITELIST = {
 # ``properties()`` 在 label 未登记时只保留 caption，投影必须使用同一回落值。
 WHITELIST_DEFAULT_FIELDS: tuple[str, ...] = ("caption",)
 
-#: 情绪桶（10 类）与两个旧值别名 — 与 api ``emotion_buckets.EMOTION_CODES`` +
-#: ``LEGACY_EMOTION_MAP`` 一致。``i18n`` 中情绪枚举标签的键集合必须与此相同。
-EMOTION_TYPE_STORAGE_VALUES: tuple[str, ...] = (
-    "neutral",
-    "joy",
-    "relief",
-    "anxiety",
-    "sadness",
-    "anger",
-    "frustration",
-    "loneliness",
-    "confusion",
-    "hope",
-    "fear",
-    "surprise",
+#: 节点统计接受全部叶子及两个历史别名。V1 读接口单独使用 EMOTION_CODES。
+EMOTION_TYPE_STORAGE_VALUES: tuple[str, ...] = tuple(LEAF_TO_PRIMARY) + tuple(
+    LEGACY_EMOTION_ALIASES
 )
 
 #: 社区图谱（``community_graph``）自己的属性字段；api 侧是同名硬编码元组。
@@ -119,16 +113,10 @@ COUNT_KEYS: tuple[str, ...] = (
 
 # ── 情绪归一（T10 emotion 字段）──────────────────────────────────────────────
 #: 10 类情绪 code —— 与 api ``emotion_buckets.EMOTION_CODES`` 同值同序。
-EMOTION_CODES: tuple[str, ...] = (
-    "neutral", "joy", "relief", "anxiety", "sadness",
-    "anger", "frustration", "loneliness", "confusion", "hope",
-)
+EMOTION_CODES = V1_EMOTION_CODES
 
 #: 旧 6 类中不在 10 类内的值，仅读取时映射、不回写存量 —— api ``LEGACY_EMOTION_MAP`` 同值。
-LEGACY_EMOTION_MAP: Mapping[str, str] = MappingProxyType({
-    "fear": "anxiety",
-    "surprise": "neutral",
-})
+LEGACY_EMOTION_MAP = LEGACY_EMOTION_ALIASES
 
 _EMOTION_CODE_SET: frozenset[str] = frozenset(EMOTION_CODES)
 

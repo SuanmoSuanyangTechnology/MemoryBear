@@ -176,6 +176,14 @@ class JobsSettings(BaseSettings):
     task_send_sent_event: bool = Field(True, validation_alias="JOBS_TASK_SEND_SENT_EVENT")
     result_expires_seconds: int = Field(3600, ge=0, validation_alias="JOBS_RESULT_EXPIRES")
 
+    free_end_user_memory_limit: float = Field(
+        300, validation_alias="QUOTA_END_USER_MEMORY_LIMIT", allow_inf_nan=False
+    )
+    forget_scan_enabled: bool = Field(True, validation_alias="JOBS_FORGET_SCAN_ENABLED")
+    forget_scan_interval_minutes: int = Field(
+        5, ge=1, validation_alias="FORGET_SCAN_INTERVAL_MINUTES"
+    )
+
     # ---------------------------------------------------------- GDS topology
     gds_topology_scan_interval_minutes: int = Field(
         60, ge=1, validation_alias="GDS_TOPOLOGY_SCAN_INTERVAL_MINUTES"
@@ -187,11 +195,24 @@ class JobsSettings(BaseSettings):
         86400, ge=1, validation_alias="GDS_TOPOLOGY_INFLIGHT_TTL_SEC"
     )
 
+    workspace_statistics_scan_hour: int = Field(
+        17, ge=0, le=23, validation_alias="WORKSPACE_STATISTICS_SCAN_HOUR"
+    )
+    workspace_statistics_scan_minute: int = Field(
+        0, ge=0, le=59, validation_alias="WORKSPACE_STATISTICS_SCAN_MINUTE"
+    )
+    memory_read_backend: str = Field("ELASTIC", validation_alias="MEMORY_READ_BACKEND")
+
     user_tag_scan_enabled: bool = Field(True, validation_alias="JOBS_USER_TAG_SCAN_ENABLED")
     user_tag_refresh_hour: int = Field(18, ge=0, le=23, validation_alias="USER_TAG_REFRESH_HOUR")
     user_tag_refresh_minute: int = Field(
         30, ge=0, le=59, validation_alias="USER_TAG_REFRESH_MINUTE"
     )
+
+    # Daily workspace memory totals, using the original API schedule (UTC).
+    memory_increment_enabled: bool = Field(True, validation_alias="JOBS_MEMORY_INCREMENT_ENABLED")
+    memory_increment_hour: int = Field(2, ge=0, le=23, validation_alias="MEMORY_INCREMENT_HOUR")
+    memory_increment_minute: int = Field(0, ge=0, le=59, validation_alias="MEMORY_INCREMENT_MINUTE")
 
     # ------------------------------------------------- profile cache periodic scan
     #: The scanner dispatches ``memory_jobs.profile_cache.generate`` for users
@@ -276,10 +297,13 @@ class JobsSettings(BaseSettings):
     )
 
     # ------------------------------------------------------------- fast write
-    #: BERT rerank endpoint shared by the fast-write emotion branch (same alias
-    #: as the API's ``BERT_URL``). Empty disables the branch: a missing service
+    #: GPUStack emotion classifier for the fast-write branch: the full
+    #: ``/model/proxy/predict`` path, same env name as the API's
+    #: ``FAST_WRITE_EMOTION_URL``. Empty disables the branch: a missing service
     #: must never be faked as ``neutral``.
-    bert_url: str = Field("", validation_alias="BERT_URL")
+    fast_write_emotion_url: str = Field(
+        "", validation_alias="FAST_WRITE_EMOTION_URL"
+    )
     fast_write_emotion_api_key: str = Field(
         "", validation_alias="FAST_WRITE_EMOTION_API_KEY"
     )

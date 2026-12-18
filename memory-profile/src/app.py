@@ -26,6 +26,7 @@ from src.middleware.metrics import HttpMetricsMiddleware
 from src.middleware.request_logging import RequestLoggingMiddleware
 from src.middleware.trace import TraceIdMiddleware
 from src.modules import router as modules_router
+from src.modules.emotion_analytics import admin_router as emotion_analytics_admin_router
 from src.modules.mcp import create_memory_mcp
 from src.runtime import ProfileRuntime
 from src.storage.bootstrap import ensure_storage_indexes
@@ -135,6 +136,9 @@ def create_app(
 
     application.router.routes.append(mcp_route)
     application.include_router(modules_router)
+    # The management face arrives with its /api prefix preserved by the gateway, so
+    # its codes and denominators are decided by the route, not by a caller value.
+    application.include_router(emotion_analytics_admin_router)
     # Public (API-key reachable) endpoints are an external contract: compare
     # their request parameters with the committed snapshot once, at startup.
     verify_external_api_contract(modules_router.routes)

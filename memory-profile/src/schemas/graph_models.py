@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from typing import List, Literal, Optional
 from uuid import uuid4
 
-from src.emotion.emotion_buckets import normalize_emotion_type
+from redbear_model.emotion.contracts import normalize_emotion_leaf
 from src.common.alias_utils import validate_aliases
 from src.common.data.ontology import TemporalInfo
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -417,8 +417,8 @@ class StatementNode(Node):
     @field_validator('emotion_type', mode='before')
     @classmethod
     def validate_emotion_type(cls, v):
-        """Normalize emotion type to the 10 buckets (legacy fear/surprise mapped; unknown → None, never raises)"""
-        return normalize_emotion_type(v)
+        """Normalize recognized leaves and legacy aliases."""
+        return normalize_emotion_leaf(v)
 
     @field_validator('emotion_subject', mode='before')
     @classmethod

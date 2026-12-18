@@ -15,6 +15,7 @@ from src.models.memory_generation_model import (
     ModelConfig,
     WorkspaceDefaultModelPreset,
 )
+from src.models.memory_increment_model import MemoryIncrement
 from src.models.outbox_model import OutboxEvent
 from src.models.workspace_model import Workspace
 
@@ -24,6 +25,7 @@ __all__ = [
     "EndUserMerge",
     "MemoryConfigRow",
     "MemoryDisplayRecord",
+    "MemoryIncrement",
     "ModelConfig",
     "OutboxEvent",
     "Workspace",

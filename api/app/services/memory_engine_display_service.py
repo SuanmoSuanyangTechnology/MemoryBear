@@ -22,12 +22,9 @@ from typing import Any, Dict, List, Optional
 from billiard.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.memory.emotion.emotion_buckets import (
-    EMOTION_NAMES_EN,
-    EMOTION_NAMES_ZH,
-    normalize_emotion_type,
-    normalize_emotion_type_or_raw,
-)
+from redbear_model.emotion.contracts import leaf_display_name, normalize_emotion_leaf
+
+from app.core.memory.emotion.emotion_buckets import normalize_emotion_type_or_raw
 from app.core.utils.datetime_utils import parse_timestamp_to_utc_naive, to_timestamp_ms, utcnow_naive
 from app.repositories.end_user_repository import EndUserRepository
 from app.repositories.memory_engine_display_event_repository import (
@@ -50,12 +47,13 @@ _ROLE_ENTITY_NAMES = frozenset({
     "assistant", "ai回复", "ai assistant",
 })
 
+
 def _emotion_label(code: str, lang: str) -> str:
-    """引擎卡片情绪文案：zh 用中文名，en 用小写英文名；未知 code 原样返回。"""
-    if lang == "en":
-        name = EMOTION_NAMES_EN.get(code)
-        return name.lower() if name is not None else code
-    return EMOTION_NAMES_ZH.get(code, code)
+    """按二级情绪名称展示，未知编码原样返回。"""
+    name = leaf_display_name(code, lang)
+    if name is None:
+        return code
+    return name.lower() if lang == "en" else name
 
 
 class MemoryEngineDisplayService:
@@ -652,7 +650,7 @@ def _build_emotion_event(result: Any) -> Optional[Dict[str, Any]]:
     # 按 emotion_type 汇总，排除空和 neutral
     emotion_stats: Dict[str, Dict[str, Any]] = {}
     for stmt in user_statements:
-        etype_key = normalize_emotion_type(getattr(stmt, "emotion_type", None))
+        etype_key = normalize_emotion_leaf(getattr(stmt, "emotion_type", None))
         if etype_key is None or etype_key == "neutral":
             continue
 

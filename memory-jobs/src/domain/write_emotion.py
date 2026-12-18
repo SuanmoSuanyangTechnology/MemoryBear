@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 from src.domain.shared.emotion_vocabulary import (
     match_emotion_keywords,
-    normalize_emotion_type,
+    normalize_emotion_leaf,
 )
 
 #: API parity: the write mode a Dialogue carries when the fast path stored it.
@@ -80,7 +80,8 @@ def _normalize_score(score: object) -> float | None:
 
 
 def build_inherited_emotion(emotion: object, score: object) -> InheritedEmotion | None:
-    code = normalize_emotion_type(emotion)
+    """API parity: the Dialogue's emotion is a leaf code, old labels normalize."""
+    code = normalize_emotion_leaf(emotion)
     if code is None:
         return None
     return InheritedEmotion(code, 0.0 if code == "neutral" else _normalize_score(score))

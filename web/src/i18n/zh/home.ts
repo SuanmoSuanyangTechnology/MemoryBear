@@ -144,6 +144,7 @@ export const home = {
       communityMarket: '社区市场',
       personalityAnchor: '人格锚定引擎',
       spatiotemporalEngine: '时空维度记忆锚定引擎',
+      confidenceEngine: '记忆置信度动态校准引擎',
       retrievalEngine: '记忆检索引擎',
     },
     dashboard: {

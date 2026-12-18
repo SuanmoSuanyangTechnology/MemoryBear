@@ -110,15 +110,22 @@ def build_fast_write_dependencies(
             logger.exception("dialogue outbox enqueue failed node_id=%s", node_id)
             raise OutboxEnqueueError([draft.id], type(exc).__name__) from None
 
-    def emit_statement_upserts(statement_ids) -> None:
+    def emit_statement_upserts(projected) -> None:
+        """Publish the projections Neo4j just committed for backfilled Statements.
+
+        Each event reuses the id Neo4j stored on the node, so a failed publish
+        can be resumed by the next write attempt and a successful one clears
+        exactly the markers it published.
+        """
+
         drafts = [
             OutboxEventDraft(
-                id=uuid.uuid4(),
+                id=uuid.UUID(str(event_id)),
                 label="Statement",
-                node_id=statement_id,
+                node_id=node_id,
                 operation="upsert",
             )
-            for statement_id in statement_ids
+            for node_id, event_id in projected
         ]
         try:
             enqueue_outbox.execute(drafts)
@@ -140,10 +147,13 @@ def build_fast_write_dependencies(
     )
     emotion_classifier = FastWriteEmotionClassifier(
         redis_provider=lambda: runtime.redis.client(),
-        url=settings.bert_url,
+        url=settings.fast_write_emotion_url,
         api_key=settings.fast_write_emotion_api_key,
         model=settings.fast_write_emotion_model,
         timeout_seconds=settings.fast_write_emotion_timeout_seconds,
+        # API parity: GPUStack and the LLM fallback share this budget, not the
+        # HTTP client timeout.
+        total_timeout_seconds=settings.fast_write_emotion_total_timeout_seconds,
     )
     config_reader = PostgresMemoryConfigReader(session_factory)
 

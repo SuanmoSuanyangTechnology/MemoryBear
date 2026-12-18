@@ -401,7 +401,8 @@ class Settings:
         0.1, float(os.getenv("EXTRACT_PRUNING_REQUEST_TIMEOUT_SECONDS", "60"))
     )
 
-    # Fast Write emotion BERT
+    # Dedicated GPUStack emotion prediction URL.
+    FAST_WRITE_EMOTION_URL: str = os.getenv("FAST_WRITE_EMOTION_URL", "")
     FAST_WRITE_EMOTION_MODEL: str = os.getenv("FAST_WRITE_EMOTION_MODEL", "")
     FAST_WRITE_EMOTION_API_KEY: str = os.getenv("FAST_WRITE_EMOTION_API_KEY", "")
     # HTTPX 网络阶段超时；业务总耗时由调用方单独限制。
@@ -727,6 +728,9 @@ class Settings:
         Annotated[int, Field(ge=0, le=59, description="forgetting cycle cron minute [0, 59]")]
     ).validate_python(int(os.getenv("FORGETTING_CYCLE_MINUTE", "0")))
 
+    JOBS_FORGET_SCAN_ENABLED: bool = TypeAdapter(bool).validate_python(
+        os.getenv("JOBS_FORGET_SCAN_ENABLED", "true")
+    )
     # scan-forget-candidates 定时任务扫描间隔（分钟）
     FORGET_SCAN_INTERVAL_MINUTES: int = TypeAdapter(
         Annotated[int, Field(ge=1, description="forget candidates scan interval in minutes, must be >= 1")]

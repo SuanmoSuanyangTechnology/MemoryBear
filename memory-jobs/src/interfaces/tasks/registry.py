@@ -36,6 +36,7 @@ from src.application.jobs import (
     ScanProfileCachesJob,
     WriteGraphJob,
 )
+from src.application.jobs.automatic_forgetting import RunAutomaticForgettingJob
 from src.application.jobs.background import ScanBackgroundJob
 from src.application.jobs.conversation_detail_generate import GenerateConversationDetailJob
 from src.application.jobs.emotion_suggestions_generate import GenerateEmotionSuggestionsJob
@@ -45,6 +46,7 @@ from src.application.jobs.implicit_emotions import (
     InitializeImplicitEmotionsJob,
     RefreshImplicitEmotionsJob,
 )
+from src.application.jobs.memory_increment import WriteAllWorkspacesMemoryJob
 from src.application.jobs.rag_profile_generate import GenerateRAGProfileJob
 from src.application.jobs.scene_community import (
     RunSceneCommunityIncrementalJob,
@@ -52,6 +54,10 @@ from src.application.jobs.scene_community import (
 )
 from src.application.jobs.scene_summary import GenerateSceneSummaryJob, ScanSceneSummaryIdleJob
 from src.application.jobs.user_tags import RefreshUserTagsJob
+from src.application.jobs.workspace_statistics import (
+    RefreshWorkspaceSnapshot,
+    ScanWorkspaceStatistics,
+)
 from src.application.outbox.cleanup import (
     CLEANUP_TIME_MARGIN_SECONDS,
     MAX_CLEANUP_SECONDS,
@@ -61,6 +67,7 @@ from src.application.ports.write.memory_config import MemoryConfigRejected
 from src.application.write.rag.rag_job import RagWriteRejected
 from src.composition import get_container
 from src.extensions import extension_jobs, load_extensions
+from src.interfaces.tasks.workspace_statistics import run_snapshot
 from src.runtime import get_runtime
 
 
@@ -99,6 +106,8 @@ class JobRegistration:
     #: The callable's signature defines producer and worker argument binding.
     bind_payload: Callable[..., dict[str, Any]] = _keyword_payload
     retry_policy: TaskRetryPolicy | None = None
+    # Override for attempts that must carry updated arguments across a Celery retry.
+    run_attempt: Callable[..., dict[str, Any]] | None = None
 
 
 def _container() -> Any:
@@ -152,6 +161,22 @@ JOBS: tuple[JobRegistration, ...] = (
         build=lambda: GenerateEmotionSuggestionsJob(_container().emotion.generate()),
     ),
     JobRegistration(
+        name=TaskName.FORGETTING_SCAN.value,
+        spec=ScanBackgroundJob.spec,
+        build=lambda: ScanBackgroundJob(_container().automatic_forgetting.scan),
+        time_limit=600,
+        soft_time_limit=540,
+        bind_payload=ScanBackgroundJob.bind_payload,
+    ),
+    JobRegistration(
+        name=TaskName.FORGETTING_RUN_FOR_USER.value,
+        spec=RunAutomaticForgettingJob.spec,
+        build=lambda: RunAutomaticForgettingJob(_container().automatic_forgetting),
+        time_limit=1200,
+        soft_time_limit=1080,
+        bind_payload=RunAutomaticForgettingJob.bind_payload,
+    ),
+    JobRegistration(
         name=TaskName.FORGETTING_TRIGGER.value,
         spec=TriggerForgettingJob.spec,
         build=lambda: TriggerForgettingJob(_container().forgetting.trigger()),
@@ -167,6 +192,21 @@ JOBS: tuple[JobRegistration, ...] = (
         # The health job probes infrastructure by definition; the runtime is the
         # probe, and importing it here is the one deliberate exception.
         build=lambda: PingJob(get_runtime()),
+    ),
+    JobRegistration(
+        name=TaskName.WORKSPACE_STATISTICS_SCAN.value,
+        spec=ScanWorkspaceStatistics.spec,
+        build=lambda: ScanWorkspaceStatistics(_container().workspace_statistics),
+        bind_payload=ScanWorkspaceStatistics.bind_payload,
+        time_limit=600, soft_time_limit=540, retry_policy=TaskRetryPolicy((), 0),
+    ),
+    JobRegistration(
+        name=TaskName.WORKSPACE_STATISTICS_SNAPSHOT.value,
+        spec=RefreshWorkspaceSnapshot.spec,
+        build=lambda: RefreshWorkspaceSnapshot(_container().workspace_statistics),
+        bind_payload=RefreshWorkspaceSnapshot.bind_payload,
+        time_limit=3600, soft_time_limit=3300, retry_policy=TaskRetryPolicy((), 1),
+        run_attempt=run_snapshot,
     ),
     JobRegistration(
         name=TaskName.USER_TAGS_SCAN.value,
@@ -198,6 +238,16 @@ JOBS: tuple[JobRegistration, ...] = (
         name=TaskName.PROFILE_CACHE_SCAN.value,
         spec=ScanProfileCachesJob.spec,
         build=lambda: ScanProfileCachesJob(_container().profile_cache.scan()),
+    ),
+    JobRegistration(
+        name=TaskName.MEMORY_INCREMENT_WRITE_ALL_WORKSPACES.value,
+        spec=WriteAllWorkspacesMemoryJob.spec,
+        build=lambda: WriteAllWorkspacesMemoryJob(_container().memory_increment),
+        bind_payload=WriteAllWorkspacesMemoryJob.bind_payload,
+        time_limit=3600,
+        soft_time_limit=3300,
+        # The API declared three retries but never retried an append automatically.
+        retry_policy=TaskRetryPolicy((), 3),
     ),
     JobRegistration(
         name=TaskName.METADATA_MIGRATION_SCAN.value,

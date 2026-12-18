@@ -209,7 +209,7 @@ class ProfileSettings(BaseSettings):
     scene_continuity_timeout_seconds: float = Field(
         2.0, ge=0.1, validation_alias="SCENE_CONTINUITY_TIMEOUT_SECONDS"
     )
-    emotion_url: str = Field("", validation_alias="BERT_URL")
+    emotion_url: str = Field("", validation_alias="FAST_WRITE_EMOTION_URL")
     emotion_api_key: SecretStr = Field(SecretStr(""), validation_alias="FAST_WRITE_EMOTION_API_KEY")
     emotion_model: str = Field("", validation_alias="FAST_WRITE_EMOTION_MODEL")
     emotion_http_timeout_seconds: float = Field(
