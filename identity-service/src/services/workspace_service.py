@@ -19,7 +19,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from error_core.codes import BizCode
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, attributes
 
 from src.core.cache import invalidate_cache_sync
 from src.core.datetime_utils import utcnow_naive
@@ -972,6 +972,8 @@ def switch_workspace(db: Session, workspace_id: uuid.UUID, user: User) -> None:
 
     try:
         user.current_workspace_id = workspace_id
+        # The request fallback can already equal the selected ID without being persisted.
+        attributes.flag_modified(user, "current_workspace_id")
         db.commit()
         notify_user_sync(str(user.id))
         logger.info("用户 %s 成功切换工作空间为 %s", user.username, workspace_id)
