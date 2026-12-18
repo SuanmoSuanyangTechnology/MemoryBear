@@ -20,7 +20,7 @@ from pypdf import PdfReader
 from redbear_model import ModelConfigSnapshot
 
 from ..application.runtime import ProcessRuntime
-from ..errors.mapping import map_model_error
+from ..errors.mapping import map_model_error, model_progress_reason
 from ..errors.model_errors import MODEL_FIELD_ROLES, ModelFailure, model_error
 from ..integrations.model.asr_video import (
     AudioTranscriptionChunkModel,
@@ -815,9 +815,11 @@ def process_document(
             normalized_document_id or document_id,
             type(exc).__name__,
         )
-        progress_lines.append(
-            f"{_progress_ts()} 生成分块失败。{type(exc).__name__}"
-        )
+        reason = model_progress_reason(exc)
+        if reason:
+            progress_lines.append(f"{_progress_ts()} 生成分块失败：{reason}")
+        else:
+            progress_lines.append(f"{_progress_ts()} 生成分块失败。{type(exc).__name__}")
         if normalized_document_id is not None:
             try:
 

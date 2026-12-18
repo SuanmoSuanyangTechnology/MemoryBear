@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
-from ..errors.mapping import handle_chunk_embedding_length
+from ..errors.mapping import handle_chunk_embedding_length, model_progress_reason
 from ..integrations.model.embedding import RedBearEmbeddings
 from ..integrations.model.invoke_backend import ref_from_view
 from ..integrations.model.views import is_qwen3_vl_embedding_view
@@ -368,6 +368,8 @@ def record_failure(runtime: ProcessRuntime, claim: Claim, exc: Exception) -> Non
     detail = str(exc) if isinstance(exc, ProjectionError) else type(exc).__name__
     if invalid_length:
         detail = json.dumps({"code": exc.code, "params": dict(exc.params)})
+    elif reason := model_progress_reason(exc):
+        detail = json.dumps({"model_message": reason}, ensure_ascii=False)
     # ES 原因可能带用户正文或向量，仅保留诊断字段。
     logger.error(
         "索引投影失败 document_id=%s chunk_id=%s revision=%s attempt=%s "

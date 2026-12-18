@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Literal
 import httpx
 import requests
 from error_core.codes import BizCode, coerce_code
+from error_core.diagnostics import redact
+from error_core.messages import user_message
 from mem_storage import (
     StorageConfigError,
 )
@@ -39,7 +41,7 @@ from ..integrations.model.errors import (
     ModelInvokeTimeoutError,
     ModelInvokeUnavailableError,
 )
-from . import TRANSIENT_DEPENDENCY_HTTP_STATUSES, KnowledgeError
+from . import TRANSIENT_DEPENDENCY_HTTP_STATUSES, KnowledgeError, public_text
 from .model_errors import ModelFailure, ModelRole, model_error
 
 if TYPE_CHECKING:
@@ -171,6 +173,36 @@ def _exception_chain(exc: BaseException | None) -> Iterator[BaseException]:
         yield current
         if isinstance(current.__cause__, BaseException):
             pending.append(current.__cause__)
+
+
+def model_progress_reason(exc: BaseException) -> str | None:
+    """进度只使用模型服务的用户文案或本地错误词表，禁止回显诊断详情。"""
+    for cause in _exception_chain(exc):
+        if isinstance(cause, ModelInvokeFailedError):
+            if cause.user_message and cause.user_message.strip():
+                return public_text(redact(cause.user_message.strip()))
+            code = coerce_code(cause.remote_code)
+            if code:
+                reason = user_message(code, "zh")
+                if reason:
+                    return reason
+            return {
+                401: "模型服务身份验证失败，请检查模型凭据",
+                402: "模型调用额度不足，请检查可用额度",
+                403: "模型服务拒绝访问，请检查模型权限",
+                429: "模型调用过于频繁，请稍后重试",
+            }.get(cause.http_status, "模型调用失败，请检查模型配置或联系管理员")
+        if isinstance(cause, ModelInvokeTimeoutError):
+            return "等待模型响应超时，请稍后重试"
+        if isinstance(cause, ModelInvokeUnavailableError):
+            return "暂时无法连接模型服务，请稍后重试"
+        if isinstance(cause, ModelInvokeProtocolError):
+            return "模型服务返回的数据格式异常"
+        if isinstance(cause, ModelInvokeConfigurationError):
+            return "模型服务调用配置无效"
+    if isinstance(exc, KnowledgeError) and "_MODEL_" in exc.code:
+        return user_message(exc.response_code, "zh")
+    return None
 
 
 @lru_cache(maxsize=1)
@@ -670,6 +702,7 @@ def _legacy_multimodal_error(
 
 __all__ = [
     "map_model_error",
+    "model_progress_reason",
     "map_multimodal_error",
     "map_storage_error",
     "map_text_embedding_error",

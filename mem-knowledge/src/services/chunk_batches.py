@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import dataclass, replace
 from itertools import batched
@@ -11,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
+from ..errors.i18n import translate
 from ..models.owned import Chunk, Document, Knowledge
 from ..rag.models.chunk import DocumentChunk
 from ..repositories.chunks import (
@@ -296,6 +298,25 @@ def cancel_batch(db: Session, document: Document) -> None:
     document.pending_handoffs = []
 
 
+def _index_failure_message(error: str | None) -> str:
+    # 兼容旧回执，绝不直接把 index_error 中的 ES 诊断写入文档进度。
+    fallback = "存在索引失败的分块。"
+    if not error or not error.startswith("{"):
+        return fallback
+    try:
+        payload = json.loads(error)
+    except ValueError:
+        return fallback
+    if not isinstance(payload, dict):
+        return fallback
+    if payload.get("code") == "KB_CHUNK_MODEL_INPUT_RANGE":
+        return translate("KB_CHUNK_MODEL_INPUT_RANGE", "zh")
+    message = payload.get("model_message")
+    if isinstance(message, str) and message.strip():
+        return f"分块向量化失败：{message}"
+    return fallback
+
+
 def complete_batch(db: Session, document: Document) -> None:
     batch = document.active_batch_id
     if (
@@ -310,10 +331,13 @@ def complete_batch(db: Session, document: Document) -> None:
         or_(Chunk.batch_id == batch, Chunk.deleted),
         outstanding(),
     )
-    if db.scalar(select(Chunk.chunk_id).where(*pending, Chunk.index_status == "failed").limit(1)):
+    failed = db.execute(
+        select(Chunk.index_error).where(*pending, Chunk.index_status == "failed").limit(1)
+    ).first()
+    if failed is not None:
         document.run = 0
         document.progress = -1.0
-        document.progress_msg += "\n存在索引失败的分块。"
+        document.progress_msg += "\n" + _index_failure_message(failed.index_error)
         return
     if db.scalar(select(Chunk.chunk_id).where(*pending).limit(1)):
         return
