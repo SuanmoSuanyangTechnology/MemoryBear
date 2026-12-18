@@ -35,6 +35,7 @@ from src.application.jobs import (
     ScanMetadataMigrationJob,
     ScanProfileCachesJob,
 )
+from src.application.jobs.automatic_forgetting import RunAutomaticForgettingJob
 from src.application.jobs.background import ScanBackgroundJob
 from src.application.jobs.conversation_detail_generate import GenerateConversationDetailJob
 from src.application.jobs.emotion_suggestions_generate import GenerateEmotionSuggestionsJob
@@ -156,6 +157,22 @@ JOBS: tuple[JobRegistration, ...] = (
         name=TaskName.EMOTION_SUGGESTIONS_GENERATE.value,
         spec=GenerateEmotionSuggestionsJob.spec,
         build=lambda: GenerateEmotionSuggestionsJob(_container().emotion.generate()),
+    ),
+    JobRegistration(
+        name=TaskName.FORGETTING_SCAN.value,
+        spec=ScanBackgroundJob.spec,
+        build=lambda: ScanBackgroundJob(_container().automatic_forgetting.scan),
+        time_limit=600,
+        soft_time_limit=540,
+        bind_payload=ScanBackgroundJob.bind_payload,
+    ),
+    JobRegistration(
+        name=TaskName.FORGETTING_RUN_FOR_USER.value,
+        spec=RunAutomaticForgettingJob.spec,
+        build=lambda: RunAutomaticForgettingJob(_container().automatic_forgetting),
+        time_limit=1200,
+        soft_time_limit=1080,
+        bind_payload=RunAutomaticForgettingJob.bind_payload,
     ),
     JobRegistration(
         name=TaskName.FORGETTING_TRIGGER.value,

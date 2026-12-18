@@ -25,7 +25,6 @@ import Tag from '@/components/Tag'
 import { appendMissingOpeningStatementVariables, buildAgentSaveParams, extractPromptVariables, buildVariablesFromNames, findInvalidVariables } from './agentHelpers'
 import { useOpeningStatementSync } from './useOpeningStatementSync'
 import { normalizeSavedAgent } from './modelContract'
-import { useConfigConsistency } from '../utils/useConfigConsistency'
 
 /**
  * Encapsulates all state, effects and handlers of the Agent configuration
@@ -50,7 +49,6 @@ export function useAgent(
   const values = Form.useWatch<Config>([], form)
   const [isSave, setIsSave] = useState(false)
   const initialized = useRef(false)
-  const { cacheConfig, checkConsistency, syncCacheAfterSave } = useConfigConsistency(getApplicationConfig)
 
   // Initialization flag
   useEffect(() => {
@@ -91,7 +89,6 @@ export function useAgent(
   const getData = () => {
     getApplicationConfig(id as string).then(res => {
       const response = normalizeSavedAgent(res as Config)
-      cacheConfig(response)
       const { skills, variables } = response
       const allSkills = Array.isArray(skills?.skill_ids) ? skills?.skill_ids.map(vo => ({ id: vo })) : []
       const allTools = Array.isArray(response.tools) ? response.tools : []
@@ -199,27 +196,19 @@ export function useAgent(
    * @returns Promise that resolves when save is complete
    */
   const handleSave = (flag = true) => {
-    if (!data) return Promise.resolve()
+    if (!isSave || !data) return Promise.resolve()
+    const params = buildAgentSaveParams(data, values)
 
-    return checkConsistency(id as string).then((consistent) => {
-      if (!consistent) {
-        return Promise.reject(new Error('config-modified'))
-      }
-      if (!isSave) return Promise.resolve()
-
-      const params = buildAgentSaveParams(data, values)
-      return new Promise((resolve, reject) => {
-        saveAgentConfig(data.app_id, params)
-        .then((res) => {
-          if (flag) {
-            message.success({ content: t('common.saveSuccess'), duration: 1 })
-          }
-          setIsSave(false)
-          syncCacheAfterSave(id as string, res)
-          resolve(res)
-        }).catch(error => {
-          reject(error)
-        })
+    return new Promise((resolve, reject) => {
+      saveAgentConfig(data.app_id, params)
+      .then((res) => {
+        if (flag) {
+          message.success({ content: t('common.saveSuccess'), duration: 1 })
+        }
+        setIsSave(false)
+        resolve(res)
+      }).catch(error => {
+        reject(error)
       })
     })
   }
