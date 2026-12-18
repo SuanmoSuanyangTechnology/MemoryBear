@@ -6,7 +6,7 @@
 import { useRef, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom'
-import { Row, Col, Form, Flex, Tooltip, App, type SegmentedProps } from 'antd';
+import { Row, Col, Form, Flex, Tooltip, App, type SegmentedProps, type MenuProps } from 'antd';
 import copy from 'copy-to-clipboard'
 
 import type { Data, Query, MemoryType } from './types'
@@ -25,12 +25,14 @@ import OverflowTags from '@/components/OverflowTags'
 import PageTabs from '@/components/PageTabs';
 import { formatDateTime } from '@/utils/format'
 import EmbeddingAlert from '@/views/SpaceConfig/components/EmbeddingAlert';
+import { usePermission } from '@/hooks/usePermission';
 
 export default function UserMemory() {
   const { t } = useTranslation();
   const navigate = useNavigate()
   const { storageType } = useUser()
   const { message } = App.useApp()
+  const { hasAction } = usePermission();
 
   const [form] = Form.useForm()
   const keyword = Form.useWatch(['keyword'], form)
@@ -145,16 +147,16 @@ export default function UserMemory() {
                           memorySubjectDetailModalRef.current?.handleOpen(item);
                         },
                       },
-                      {
+                      ...(hasAction('business.user_memory:delete') ? [{
                         key: 'delete',
                         danger: true,
                         icon: <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/common/delete_red_big.svg')]" />,
                         label: t('common.delete'),
-                        onClick: (info) => {
+                        onClick: (info: Parameters<NonNullable<MenuProps['onClick']>>[0]) => {
                           info.domEvent?.stopPropagation();
                           handleDelete(item);
                         },
-                      },
+                      }] : []),
                     ]}
                   />
               }

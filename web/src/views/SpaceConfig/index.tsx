@@ -2,7 +2,7 @@
  * @Author: ZhaoYing 
  * @Date: 2026-02-03 17:48:03 
  * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-08-17 10:30:48
+ * @Last Modified time: 2026-12-18 18:51:50
  */
 /**
  * Space Configuration Page
@@ -28,6 +28,8 @@ import { getModelDisplayName } from '@/views/ModelManagement/utils'
 import { isPrivateAvailable } from '@/utils/private'
 import ModelSelect from '@/components/ModelSelect'
 import { request } from '@/utils/request'
+import { usePermission } from '@/hooks/usePermission'
+import PageEmpty from '@/components/Empty/PageEmpty'
 import EmbeddingAlert, { type Status } from './components/EmbeddingAlert';
 
 import styles from './index.module.css'
@@ -48,6 +50,7 @@ const multimodalModelFields: { name: string; label: string; modality: Modality }
 
 const SpaceConfig: FC = () => {
   const { t } = useTranslation();
+  const { hasAction, hasTab, enforced } = usePermission();
   const { message, modal } = App.useApp();
   const [pageLoading, setPageLoading] = useState(false)
   const [form] = Form.useForm<SpaceConfigData>();
@@ -86,6 +89,8 @@ const SpaceConfig: FC = () => {
   }, [customModels, lastConfig])
 
   useEffect(() => {
+    if (!enforced || !hasTab('tenant.space_config:models')) return;
+
     setPageLoading(true)
     getWorkspaceModels().then((res) => {
       const { is_default_config, reembed_job_id } = res as SpaceConfigData
@@ -99,7 +104,8 @@ const SpaceConfig: FC = () => {
 
     handleGetDefaultModels()
     handleGetCustomModels()
-  }, [])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enforced, hasTab])
 
   const getFormData = ({ is_default_config, ...rest }: SpaceConfigData) => {
     const isDefaultConfig = is_default_config === '1' && isPrivateAvailable && Object.keys(defaultModels).length > 0
@@ -180,6 +186,22 @@ const SpaceConfig: FC = () => {
       })
   }
   const [activeTab, setActiveTab] = useState<'models' | 'memoryConfig'>('models')
+
+  /** Tab key → tab permission code */
+  const tabPermissionCode: Record<string, string> = {
+    models: 'tenant.space_config:models',
+    memoryConfig: 'tenant.space_config:memory',
+  };
+  const availableTabs = (['models', 'memoryConfig'] as const).filter((key) => !tabPermissionCode[key] || hasTab(tabPermissionCode[key]));
+  const availableTabKeys = availableTabs.join(',');
+
+  /** When the current tab lacks permission, switch to the first permitted tab */
+  useEffect(() => {
+    if (availableTabs.length > 0 && !availableTabs.includes(activeTab)) {
+      setActiveTab(availableTabs[0]);
+    }
+  }, [availableTabKeys, activeTab]);
+
   /** Handle tab change */
   const handleChangeTab: TabsProps['onChange'] = (value) => {
     setActiveTab(value as ('models' | 'memoryConfig'))
@@ -187,6 +209,11 @@ const SpaceConfig: FC = () => {
   const embeddingAlertChange = (id?: string | null, status?: Status) => {
     setReembedJobId(id)
     setReembedJobStatus(status)
+  }
+
+  // Show an empty page when both tabs lack permission
+  if (availableTabs.length === 0) {
+    return <PageEmpty />;
   }
 
   return (
@@ -198,7 +225,7 @@ const SpaceConfig: FC = () => {
         </Flex>
         {isPrivateAvailable &&
           <Tabs
-            items={['models', 'memoryConfig'].map(key => ({
+            items={availableTabs.map(key => ({
               label: t(`space.${key}`),
               key
             }))}
@@ -215,8 +242,9 @@ const SpaceConfig: FC = () => {
                 <Form
                   form={form}
                   layout="vertical"
+                  disabled={!hasAction('tenant.space_config:models:save_config')}
                   initialValues={{ is_default_config: isPrivateAvailable ? '1' : '0' }}
-                  className="rb:flex-1! rb:overflow-hidden!"
+                  className={`rb:flex-1! rb:overflow-hidden!${!hasAction('tenant.space_config:models:save_config') ? ' rb:pointer-events-none rb:opacity-60 rb:select-none' : ''}`}
                 > 
                   <Flex vertical gap={4} className="rb:h-full! rb:overflow-hidden!">
                     <EmbeddingAlert reembedJobId={reembedJobId} onChange={embeddingAlertChange} className="rb:mb-4!" />
@@ -316,9 +344,11 @@ const SpaceConfig: FC = () => {
                     </div>
 
                     <Flex gap={12} className="rb:shrink-0 rb:pt-10!">
-                      <Button type="primary" onClick={handleSave} loading={loading}>
-                        {t('common.save')}
-                      </Button>
+                      {hasAction('tenant.space_config:models:save_config') && (
+                        <Button type="primary" onClick={handleSave} loading={loading}>
+                          {t('common.save')}
+                        </Button>
+                      )}
                     </Flex>
                   </Flex>
                 </Form>

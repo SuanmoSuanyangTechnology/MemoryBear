@@ -16,12 +16,14 @@ import { getModelPlaza, addModelPlaza } from '@/api/models'
 import PageEmpty from '@/components/Empty/PageEmpty';
 import Tag from '@/components/Tag';
 import { getLogoUrl, formatModelType, getModelDisplayName } from './utils'
+import { usePermission } from '@/hooks/usePermission';
 
 /**
  * Model square component
  */
 const ModelSquare = forwardRef <BaseRef, { query: any; }>(({ query }, ref) => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const { message } = App.useApp()
   const [list, setList] = useState<ModelPlaza[]>([])
   useEffect(() => {
@@ -78,7 +80,7 @@ const ModelSquare = forwardRef <BaseRef, { query: any; }>(({ query }, ref) => {
                   <RbCard
                     key={item.id}
                     avatarUrl={getLogoUrl(item.logo)}
-                    avatarText={getModelDisplayName(item)[0]}
+                    avatarText={getModelDisplayName(item)?.[0]}
                     title={
                       <Flex justify="space-between" gap={16}>
                         <Flex vertical gap={6}>
@@ -90,11 +92,11 @@ const ModelSquare = forwardRef <BaseRef, { query: any; }>(({ query }, ref) => {
                             {item.is_official && <Tag color="success">{t(`modelNew.official`)}</Tag>}
                           </Space>
                         </Flex>
-                        <Button
+                        {hasAction('tenant.models:model_plaza:add_model') && <Button
                           size="small"
                           disabled={item.is_added || item.is_deprecated}
                           onClick={() => handleAdd(item)}
-                        >{item.is_deprecated ? t('modelNew.deprecated') : '+'}</Button>
+                        >{item.is_deprecated ? t('modelNew.deprecated') : '+'}</Button>}
                     </Flex>
                     }
                     isNeedTooltip={false}

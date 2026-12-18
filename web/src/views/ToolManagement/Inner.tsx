@@ -14,12 +14,14 @@ import { InnerConfigData } from './constant';
 import OverflowTags from '@/components/OverflowTags';
 import Tag from '@/components/Tag';
 import { Row, Col } from 'antd';
+import { usePermission } from '@/hooks/usePermission';
 
 const Inner: React.FC<{ getStatusTag: (status: string) => ReactNode; keyword?: string | undefined }> = ({
   getStatusTag,
   keyword,
 }) => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const { loading, data, getData } = useToolList<ToolItem>({
     toolType: 'builtin',
     keyword,
@@ -70,15 +72,17 @@ const Inner: React.FC<{ getStatusTag: (status: string) => ReactNode; keyword?: s
                       </Tag>
                     )}
                   />
-                  <Button
-                    icon={
-                      <div className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/common/edit.svg')] rb:group-hover/btn:bg-[url('@/assets/images/common/edit_blue.svg')]" />
-                    }
-                    className="rb:h-6! rb:py-0! rb:px-2! rb:rounded-md! rb:text-[12px]! rb:group/btn"
-                    onClick={() => handleEdit(item)}
-                  >
-                    {t('common.edit')}
-                  </Button>
+                  {hasAction('business.resources:tool:update') && (
+                    <Button
+                      icon={
+                        <div className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/common/edit.svg')] rb:group-hover/btn:bg-[url('@/assets/images/common/edit_blue.svg')]" />
+                      }
+                      className="rb:h-6! rb:py-0! rb:px-2! rb:rounded-md! rb:text-[12px]! rb:group/btn"
+                      onClick={() => handleEdit(item)}
+                    >
+                      {t('common.edit')}
+                    </Button>
+                  )}
                 </Flex>
               </ToolCard>
             </Col>

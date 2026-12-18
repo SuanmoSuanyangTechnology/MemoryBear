@@ -30,8 +30,9 @@ import router from './routes';
 import { useI18n } from '@/store/locale'
 import { cookieUtils } from './utils/request';
 import { useUser } from '@/store/user';
+import { usePermissionStore } from '@/store/permission';
 import PrivateWrap from '@/components/PrivateWrap'
-import { Provider as PrivateProvider } from '@redbear/memory-brick'
+import { Provider as PrivateProvider, type PermissionInput } from '@redbear/memory-brick'
 import menuJson from '@/store/menuData';
 
 
@@ -72,7 +73,7 @@ const SKIP_TITLE_PATTERNS = [
 ];
 
 // Choose the Provider based on whether the private package is available: use the private component library's Provider when available, otherwise antd's ConfigProvider
-const AppProvider: FC<{ locale: any; theme: any; children: ReactNode; lng: string; }> = ({ locale, theme, lng, children }) => {
+const AppProvider: FC<{ locale: any; theme: any; children: ReactNode; lng: string; permission: PermissionInput }> = ({ locale, theme, lng, children, permission }) => {
   return (
     <PrivateWrap
       fallback={(
@@ -82,7 +83,7 @@ const AppProvider: FC<{ locale: any; theme: any; children: ReactNode; lng: strin
       )}
     >
       {() => (
-        <PrivateProvider locale={locale} theme={theme} lng={lng}>
+        <PrivateProvider locale={locale} theme={theme} lng={lng} permission={permission}>
           {children}
         </PrivateProvider>
       )}
@@ -93,6 +94,19 @@ const AppProvider: FC<{ locale: any; theme: any; children: ReactNode; lng: strin
 function App() {
   const { locale, language, timeZone } = useI18n()
   const { checkJump } = useUser();
+  const menuCodes = usePermissionStore((s) => s.menuCodes)
+  const tabKeys = usePermissionStore((s) => s.tabKeys)
+  const actionKeys = usePermissionStore((s) => s.actionKeys)
+  const enforced = usePermissionStore((s) => s.enforced)
+  const loadPermission = usePermissionStore((s) => s.load)
+  const clearPermission = usePermissionStore((s) => s.clear)
+
+  useEffect(() => {
+    if (cookieUtils.get('authToken')) loadPermission()
+    else clearPermission()
+  }, [loadPermission, clearPermission])
+
+  const permission: PermissionInput = { menus: menuCodes, tabs: tabKeys, actions: actionKeys, enforced }
   useEffect(() => {
     const unsubscribe = router.subscribe(({ location }) => {
       if (SKIP_TITLE_PATTERNS.some(p => pathMatches(p, location.pathname))) return;
@@ -131,7 +145,7 @@ function App() {
   }, [timeZone])
 
   return (
-    <AppProvider locale={locale} theme={lightTheme} lng={language}>
+    <AppProvider locale={locale} theme={lightTheme} lng={language} permission={permission}>
       <AntdApp>
         <Suspense fallback={<Spin fullscreen></Spin>}>
           <RouterProvider 

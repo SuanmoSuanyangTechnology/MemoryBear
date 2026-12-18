@@ -26,6 +26,7 @@ import RbSlider from '@/components/RbSlider';
 import DescWrapper from '@/components/FormItem/DescWrapper'
 import LabelWrapper from '@/components/FormItem/LabelWrapper'
 import { useI18n } from '@/store/locale'
+import { usePermission } from '@/hooks/usePermission'
 import { formatDateTime } from '@/utils/format'
 
 /** Available configuration section keys */
@@ -56,6 +57,7 @@ const MemoryExtractionEngine: FC = () => {
   const { id } = useParams()
   const navigate = useNavigate()
   const { language } = useI18n()
+  const { hasAction } = usePermission()
   const [expandedKeys, setExpandedKeys] = useState<string[]>(keys)
   const [form] = Form.useForm<ConfigForm>()
   const values = Form.useWatch<ConfigForm>([], form)
@@ -111,7 +113,7 @@ const MemoryExtractionEngine: FC = () => {
         t_type_strict: Number(response.t_type_strict || 0),
         t_overall: Number(response.t_overall || 0),
       }
-      setIsDefault(response.is_default)
+      setIsDefault(response.is_default || !hasAction('business.memory:update_config'))
       form.setFieldsValue(initialValues)
     })
   }

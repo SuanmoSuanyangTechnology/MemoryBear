@@ -2,7 +2,7 @@
  * @Author: ZhaoYing 
  * @Date: 2026-02-03 16:27:52 
  * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-07-08 19:04:14
+ * @Last Modified time: 2026-12-18 18:39:03
  */
 import { type FC, useRef, useMemo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -20,6 +20,7 @@ import CopyModal from './CopyModal'
 import PageHeader from '@/components/Layout/PageHeader'
 import UploadModal from '@/views/ApplicationManagement/components/UploadModal'
 import SystemVariableModal, { type SystemVariableModalRef } from '@/views/Workflow/components/SystemVariableModal'
+import { usePermission } from '@/hooks/usePermission'
 
 /**
  * Tab keys for application configuration
@@ -30,6 +31,15 @@ const sharingTabKeys = [
   'log',
   'api'
 ]
+
+/** Tab key → tab permission code (the sharing test tab has no code and always shows) */
+const tabPermissionCode: Record<string, string> = {
+  arrangement: 'business.application:orchestration',
+  api: 'business.application:api',
+  release: 'business.application:publish',
+  log: 'business.application:log_annotation',
+  statistics: 'business.application:data_stats',
+}
 
 /**
  * Menu icon mapping
@@ -69,6 +79,7 @@ const ConfigHeader: FC<ConfigHeaderProps> = ({
   appRef,
 }) => {
   const { t } = useTranslation();
+  const { hasAction, hasTab } = usePermission();
   const navigate = useNavigate();
   const { id, source } = useParams();
   const applicationModalRef = useRef<ApplicationModalRef>(null);
@@ -82,12 +93,14 @@ const ConfigHeader: FC<ConfigHeaderProps> = ({
   const formatTabItems = useMemo(() => {
     const isHideAnnotations = !application?.type || ['pure_workflow'].includes(application?.type as string) || source === 'sharing'
 
-    const items = (source === 'sharing' ? sharingTabKeys : tabKeys).map(key => ({
-      key,
-      label: key === 'log' && !isHideAnnotations ? t('application.logAnnotations') : t(`application.${key}`),
-    }))
+    const items = (source === 'sharing' ? sharingTabKeys : tabKeys)
+      .filter((key) => !tabPermissionCode[key] || hasTab(tabPermissionCode[key]))
+      .map(key => ({
+        key,
+        label: key === 'log' && !isHideAnnotations ? t('application.logAnnotations') : t(`application.${key}`),
+      }))
     return items
-  }, [source, application?.type, t])
+  }, [source, application?.type, t, hasTab])
   /**
    * Handle menu item click
    */
@@ -140,14 +153,23 @@ const ConfigHeader: FC<ConfigHeaderProps> = ({
    * Format dropdown menu items
    */
   const formatMenuItems = useMemo(() => {
-    const items = ['edit', 'copy', 'export', 'uploadCover', 'delete'].map(key => ({
-      key,
-      icon: <div className={`rb:size-4 rb:mr-2 ${menuIcons[key]}`} />,
-      danger: key === 'delete',
-      label: key === 'uploadCover' ? t('application.uploadCover') : t(`common.${key}`),
-    }))
+    const permissionCodeOf: Record<string, string> = {
+      edit: 'business.application:orchestration:save_config',
+      copy: 'business.application:copy_app',
+      export: 'business.application:export_app',
+      uploadCover: 'business.application:import_app',
+      delete: 'business.application:delete',
+    };
+    const items = (['edit', 'copy', 'export', 'uploadCover', 'delete'] as const)
+      .filter((key) => !permissionCodeOf[key] || hasAction(permissionCodeOf[key]))
+      .map((key) => ({
+        key,
+        icon: <div className={`rb:size-4 rb:mr-2 ${menuIcons[key]}`} />,
+        danger: key === 'delete',
+        label: key === 'uploadCover' ? t('application.uploadCover') : t(`common.${key}`),
+      }))
     return items
-  }, [t])
+  }, [t, hasAction])
 
   return (
     <>
@@ -159,15 +181,17 @@ const ConfigHeader: FC<ConfigHeaderProps> = ({
           'rb:bg-[#171719]': application?.type.includes('workflow'),
         })}
         title={application?.name || ''}
-        operation={source !== 'sharing' && <Dropdown
-          menu={{ items: formatMenuItems, onClick: handleClick }}
-          trigger={['click']}
-          placement="bottomRight"
-        >
-          <div
-            className="rb:size-4 rb:cursor-pointer rb:bg-cover rb:bg-[url('@/assets/images/edit_active.svg')] rb:hover:bg-[url('@/assets/images/edit_hover.svg')]"
-          ></div>
-        </Dropdown>}
+        operation={source !== 'sharing' && formatMenuItems.length > 0 &&
+          <Dropdown
+            menu={{ items: formatMenuItems, onClick: handleClick }}
+            trigger={['click']}
+            placement="bottomRight"
+          >
+            <div
+              className="rb:size-4 rb:cursor-pointer rb:bg-cover rb:bg-[url('@/assets/images/edit_active.svg')] rb:hover:bg-[url('@/assets/images/edit_hover.svg')]"
+            ></div>
+          </Dropdown>
+        }
         centerContent={<Flex justify="center" className="rb:h-16!">
           <Tabs
             activeKey={activeTab}

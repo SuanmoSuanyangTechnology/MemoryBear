@@ -44,4 +44,5 @@ export type WorkflowGraphContext = {
   nodePortClickEvent: (args: { e: MouseEvent; node: Node; port: string }) => void;
   undo: () => void;
   redo: () => void;
+  readonly?: boolean;
 };

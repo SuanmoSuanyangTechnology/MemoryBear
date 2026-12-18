@@ -26,6 +26,7 @@ import PromptConfigurationCard from './components/PromptConfigurationCard'
 import { useAgent } from './hooks/useAgent'
 import ModelStatusTag from '@/components/ModelSelect/ModelStatusTag';
 import { getModelDisplayName } from '@/views/ModelManagement/utils';
+import { usePermission } from '@/hooks/usePermission';
 
 /**
  * Agent configuration component
@@ -33,6 +34,8 @@ import { getModelDisplayName } from '@/views/ModelManagement/utils';
  */
 const Agent = forwardRef<AgentRef, { onFeaturesLoad?: (features: FeaturesConfigForm | undefined) => void }>(({ onFeaturesLoad }, ref) => {
   const { t } = useTranslation()
+  const { hasAction } = usePermission()
+  const canEdit = hasAction('business.application:orchestration:save_config')
   const {
     form,
     values,
@@ -79,19 +82,21 @@ const Agent = forwardRef<AgentRef, { onFeaturesLoad?: (features: FeaturesConfigF
                     refresh={handleSaveFeaturesConfig}
                     chatVariables={chatVariables}
                   />
-                  <Button type="primary" onClick={() => handleSave().catch(() => {})}>
-                    {t('common.save')}
-                  </Button>
+                  {hasAction('business.application:orchestration:save_config') && (
+                    <Button type="primary" onClick={() => handleSave().catch(() => {})}>
+                      {t('common.save')}
+                    </Button>
+                  )}
                 </Space>
               </Flex>
 
               <Flex gap={12} vertical className="rb:h-flex-1! rb:overflow-y-auto!">
                 <Form.Item name="default_model_config_id" hidden noStyle></Form.Item>
-                <Form.Item name="input_modalities" hidden noStyle></Form.Item>
-                <Form.Item name="output_modalities" hidden noStyle></Form.Item>
-                <Form.Item name="model_parameters" hidden noStyle></Form.Item>
-                <Form.Item name="features" hidden noStyle></Form.Item>
-                <PromptConfigurationCard
+                  <Form.Item name="input_modalities" hidden noStyle></Form.Item>
+                  <Form.Item name="output_modalities" hidden noStyle></Form.Item>
+                  <Form.Item name="model_parameters" hidden noStyle></Form.Item>
+                  <Form.Item name="features" hidden noStyle></Form.Item>
+                  <PromptConfigurationCard
                   title={t('application.promptConfiguration')}
                   promptLabel={t('application.configuration')}
                   promptDescription={t('application.configurationDesc')}
@@ -161,7 +166,7 @@ const Agent = forwardRef<AgentRef, { onFeaturesLoad?: (features: FeaturesConfigF
               data={values as Config}
               chatList={chatList}
               updateChatList={setChatList}
-              handleSave={handleSave}
+              handleSave={canEdit ? handleSave : () => Promise.resolve()}
               chatVariables={chatVariables}
               handleEditVariables={handleOpenVariableConfig}
             />

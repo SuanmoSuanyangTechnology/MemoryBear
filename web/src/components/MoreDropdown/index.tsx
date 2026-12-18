@@ -15,10 +15,14 @@ interface MoreDropdownProps {
  * Used in card headers across ApiKeyManagement, Ontology, KnowledgeBase, etc.
  */
 const MoreDropdown: FC<MoreDropdownProps> = ({ items, placement = 'bottomRight', onClick, iconClassName = '', variant = 'borderless' }) => {
+  /** Hide the whole dropdown button when filtering out null items leaves it empty */
+  const visibleItems = (items ?? []).filter((item) => item !== null && item !== undefined);
+  if (visibleItems.length === 0) return null;
+
   return (
     <Dropdown 
       menu={{ 
-        items,
+        items: visibleItems,
         onClick: (e) => {
           if (e.domEvent) {
             e.domEvent.stopPropagation();

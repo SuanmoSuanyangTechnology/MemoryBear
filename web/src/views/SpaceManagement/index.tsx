@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-03 17:48:59 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-03-26 14:43:20
- */
 /**
  * Space Management Page
  * Displays workspace list with creation and navigation capabilities
@@ -20,9 +14,11 @@ import RbCard from '@/components/RbCard'
 import { getWorkspaces, switchWorkspace } from '@/api/workspaces'
 import BodyWrapper from '@/components/Empty/BodyWrapper'
 import Tag from '@/components/Tag'
+import { usePermission } from '@/hooks/usePermission'
 
 const SpaceManagement: React.FC = () => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<Space[]>([]);
@@ -64,9 +60,11 @@ const SpaceManagement: React.FC = () => {
   }
   return (
     <>
-      <Button type="primary" className="rb:mb-4" onClick={handleCreate}>
-        {t('space.createSpace')}
-      </Button>
+      {hasAction('tenant.space:create') && (
+        <Button type="primary" className="rb:mb-4" onClick={handleCreate}>
+          {t('space.createSpace')}
+        </Button>
+      )}
       <BodyWrapper loading={loading} empty={data.length === 0}>
         <Row
           gutter={[16, 16]}

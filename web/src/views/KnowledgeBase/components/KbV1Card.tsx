@@ -52,15 +52,17 @@ const KbV1Card = ({ item, onOpen, menuItems }: KbV1CardProps) => {
             {item.name}
           </span>
         </Flex>
-        <div onClick={(event) => event.stopPropagation()}>
-          <Dropdown menu={{ items: menuItems }} placement="bottomRight" trigger={['click']}>
-            <span
-              role="button"
-              tabIndex={0}
-              className="rb:block rb:size-5 rb:bg-cover rb:bg-[url('@/assets/images/common/more.svg')] rb:cursor-pointer rb:hover:bg-[url('@/assets/images/common/more_hover.svg')]"
-            />
-          </Dropdown>
-        </div>
+        {(menuItems && menuItems.length > 0) && (
+          <div onClick={(event) => event.stopPropagation()}>
+            <Dropdown menu={{ items: menuItems }} placement="bottomRight" trigger={['click']}>
+              <span
+                role="button"
+                tabIndex={0}
+                className="rb:block rb:size-5 rb:bg-cover rb:bg-[url('@/assets/images/common/more.svg')] rb:cursor-pointer rb:hover:bg-[url('@/assets/images/common/more_hover.svg')]"
+              />
+            </Dropdown>
+          </div>
+        )}
       </Flex>
 
       <div className="rb:mt-3 rb:min-h-10 rb:text-[13px] rb:leading-5 rb:text-gray-500 rb:line-clamp-2" title={item.description ?? ''}>

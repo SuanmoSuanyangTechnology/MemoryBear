@@ -15,7 +15,7 @@ interface OnboardingGuideProps {
   /** Number of completed steps (0-3) */
   completed?: number;
   /** Callback fired when the "Create configuration" CTA is clicked */
-  onCreate: () => void;
+  onCreate?: () => void;
 }
 
 const OnboardingGuide: FC<OnboardingGuideProps> = ({ completed = 0, onCreate }) => {
@@ -43,14 +43,14 @@ const OnboardingGuide: FC<OnboardingGuideProps> = ({ completed = 0, onCreate }) 
     <div className="rb:rb-border rb:rounded-xl rb:bg-white rb:px-5! rb:py-3! rb:mb-4">
       <Flex align="center" justify="space-between" className="rb:mb-3!">
         <Flex align="center" gap={12}>
-          <span className="rb:text-[16px] rb:font-medium rb:leading-5.5 rb:text-[#212332]">
+          <span className="rb:text-[16px] rb:font-medium rb:leading-5.5 rb:text-gray-800">
             {t('memory.onboardingTitle')}
           </span>
           <Tag color="default" circle={true}>
             {t('memory.onboardingInProgress')}
           </Tag>
         </Flex>
-        <span className="rb:text-[12px] rb:leading-4 rb:text-[#5B6167]">{completed} / {steps.length}</span>
+        <span className="rb:text-[12px] rb:leading-4 rb:text-gray-600">{completed} / {steps.length}</span>
       </Flex>
 
       <div className="rb:grid rb:grid-cols-3 rb:gap-0">
@@ -65,7 +65,7 @@ const OnboardingGuide: FC<OnboardingGuideProps> = ({ completed = 0, onCreate }) 
               justify="space-between"
               gap={12}
               className={clsx('rb:px-6! rb:py-1!', {
-                'rb:border-l rb:border-[#EBEBEB]': index > 0,
+                'rb:border-l rb:border-gray-200': index > 0,
                 'rb:pl-0!': index === 0,
               })}
             >
@@ -79,12 +79,12 @@ const OnboardingGuide: FC<OnboardingGuideProps> = ({ completed = 0, onCreate }) 
                   </Flex>
                   <span className="rb:text-[12px] rb:leading-4 rb:text-[#9A9A9A]">{step.index}</span>
                 </Flex>
-                <div className="rb:text-[14px] rb:font-medium rb:leading-5 rb:text-[#212332] rb:mb-1">{step.title}</div>
-                <div className="rb:text-[12px] rb:leading-4.5 rb:text-[#5B6167]">{step.desc}</div>
+                <div className="rb:text-[14px] rb:font-medium rb:leading-5 rb:text-gray-800 rb:mb-1">{step.title}</div>
+                <div className="rb:text-[12px] rb:leading-4.5 rb:text-gray-600">{step.desc}</div>
               </div>
 
               {isActive
-                ? <Flex
+                ? onCreate && <Flex
                     align="center"
                     justify="center"
                     className="rb:h-9 rb:rounded-lg rb:bg-primary-600 rb:text-white rb:text-[14px] rb:font-medium rb:leading-5 rb:cursor-pointer rb:hover:opacity-90"

@@ -23,12 +23,14 @@ import SearchInput from '@/components/SearchInput'
 import type { Application } from '@/views/ApplicationManagement/types'
 import PageTabs from '@/components/PageTabs'
 import HitHistoryDetail from './components/HitHistoryDetail'
+import { usePermission } from '@/hooks/usePermission'
 
 const { RangePicker } = DatePicker;
 
 const tabKeys = ['logs', 'annotations']
 const Logs: FC<{ application: Application; }> = ({ application }) => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const { id, source } = useParams();
   const { message, modal } = App.useApp();
   const logDetailRef = useRef<LogDetailModalRef>(null);
@@ -228,19 +230,23 @@ const Logs: FC<{ application: Application; }> = ({ application }) => {
           >
             {t('application.hitHistory')}
           </Button>
-          <Button
-            type="link"
-            onClick={() => annotationFormRef.current?.handleOpen(record)}
-          >
-            {t('common.edit')}
-          </Button>
-          <Button
-            type="link"
-            danger={true}
-            onClick={() => handleDelete(record)}
-          >
-            {t('common.delete')}
-          </Button>
+          {hasAction('business.application:log_annotation:annotation_update') && (
+            <Button
+              type="link"
+              onClick={() => annotationFormRef.current?.handleOpen(record)}
+            >
+              {t('common.edit')}
+            </Button>
+          )}
+          {hasAction('business.application:log_annotation:annotation_delete') && (
+            <Button
+              type="link"
+              danger={true}
+              onClick={() => handleDelete(record)}
+            >
+              {t('common.delete')}
+            </Button>
+          )}
         </Space>
       ),
     },
@@ -317,7 +323,7 @@ const Logs: FC<{ application: Application; }> = ({ application }) => {
               <Flex align="center" gap={4} className="rb:px-3.75! rb-border rb:h-8 rb:rounded-lg">
                 {t('application.annotationsQA')}
                 <Switch 
-                  value={annotationsSettings?.enabled === 1} 
+                  value={annotationsSettings?.enabled === 1} disabled={!hasAction('business.application:log_annotation:annotation_settings')} 
                   onChange={(checked) => {
                     if (checked) {
                       // Show settings modal when enabling
@@ -327,7 +333,7 @@ const Logs: FC<{ application: Application; }> = ({ application }) => {
                     }
                   }}
                 />
-                {annotationsSettings?.enabled === 1 && <>
+                {annotationsSettings?.enabled === 1 && hasAction('business.application:log_annotation:annotation_settings') && <>
                   <Divider type="vertical" />
                   <div
                     className="rb:cursor-pointer rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/application/set.svg')]"
@@ -335,49 +341,53 @@ const Logs: FC<{ application: Application; }> = ({ application }) => {
                   ></div>
                 </>}
               </Flex>
-              <Button type="primary" onClick={() => annotationFormRef.current?.handleOpen()}>
-                + {t('application.addAnnotations')}
-              </Button>
-              <Dropdown
-                menu={{ items: [
-                  {
-                    key: 'batchImport',
-                    icon: <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/application/import.svg')]" />,
-                    label: t('application.batchImport'),
-                    onClick: () => batchImportRef.current?.handleOpen(),
-                  },
-                  {
-                    key: 'batchExport',
-                    icon: <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/application/export.svg')]" />,
-                    label: t('application.batchExport'),
-                    children: [
-                      {
-                        key: 'CSV',
-                        label: 'CSV',
-                        onClick: () => handleExport('csv'),
-                      },
-                      {
-                        key: 'JSON',
-                        label: 'JSON',
-                        onClick: () => handleExport('json'),
-                      },
-                    ]
-                  },
-                  {
-                    key: 'delete',
-                    danger: true,
-                    icon: <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/common/delete_red_big.svg')]" />,
-                    label: t('application.deleteAllAnnotation'),
-                    onClick: handleDeleteAll,
-                  },
-                ] }}
-              >
-                <Button
-                  icon={<div
-                    className="rb:cursor-pointer rb:size-5.5 rb:bg-[url('@/assets/images/common/more.svg')] rb:hover:bg-[url('@/assets/images/common/more_hover.svg')]"
-                  />}
-                ></Button>
-              </Dropdown>
+              {hasAction('business.application:log_annotation:annotation_create') && (
+                <Button type="primary" onClick={() => annotationFormRef.current?.handleOpen()}>
+                  + {t('application.addAnnotations')}
+                </Button>
+              )}
+              {(hasAction('business.application:log_annotation:annotation_import') || hasAction('business.application:log_annotation:annotation_export') || hasAction('business.application:log_annotation:annotation_delete')) && (
+                <Dropdown
+                  menu={{ items: [
+                    ...(hasAction('business.application:log_annotation:annotation_import') ? [{
+                      key: 'batchImport',
+                      icon: <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/application/import.svg')]" />,
+                      label: t('application.batchImport'),
+                      onClick: () => batchImportRef.current?.handleOpen(),
+                    }] : []),
+                    ...(hasAction('business.application:log_annotation:annotation_export') ? [{
+                      key: 'batchExport',
+                      icon: <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/application/export.svg')]" />,
+                      label: t('application.batchExport'),
+                      children: [
+                        {
+                          key: 'CSV',
+                          label: 'CSV',
+                          onClick: () => handleExport('csv'),
+                        },
+                        {
+                          key: 'JSON',
+                          label: 'JSON',
+                          onClick: () => handleExport('json'),
+                        },
+                      ]
+                    }] : []),
+                    ...(hasAction('business.application:log_annotation:annotation_delete') ? [{
+                      key: 'delete',
+                      danger: true,
+                      icon: <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/common/delete_red_big.svg')]" />,
+                      label: t('application.deleteAllAnnotation'),
+                      onClick: handleDeleteAll,
+                    }] : []),
+                  ] }}
+                >
+                  <Button
+                    icon={<div
+                      className="rb:cursor-pointer rb:size-5.5 rb:bg-[url('@/assets/images/common/more.svg')] rb:hover:bg-[url('@/assets/images/common/more_hover.svg')]"
+                    />}
+                  ></Button>
+                </Dropdown>
+              )}
             </>}
           </Space>
         </Form>

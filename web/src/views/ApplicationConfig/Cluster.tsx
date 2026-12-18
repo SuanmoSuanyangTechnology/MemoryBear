@@ -40,6 +40,7 @@ import {
 } from './utils/clusterConfig'
 import FeaturesConfig from './components/FeaturesConfig'
 import { colorObj } from './constants';
+import { usePermission } from '@/hooks/usePermission';
 
 const MAX_LENGTH = 5;
 /**
@@ -48,6 +49,8 @@ const MAX_LENGTH = 5;
  */
 const Cluster = forwardRef<ClusterRef, { onFeaturesLoad?: (features: FeaturesConfigForm | undefined) => void }>(({ onFeaturesLoad }, ref) => {
   const { t, i18n } = useTranslation()
+  const { hasAction } = usePermission()
+  const canEdit = hasAction('business.application:orchestration:save_config')
   const { message } = App.useApp()
   const [form] = Form.useForm()
   const { id } = useParams()
@@ -295,9 +298,11 @@ const Cluster = forwardRef<ClusterRef, { onFeaturesLoad?: (features: FeaturesCon
                     <Form.Item name={['supervisor_config', 'features']} hidden noStyle />
                   </>
                 }
-                <Button type="primary" onClick={() => handleSave().catch(() => {})}>
-                  {t('common.save')}
-                </Button>
+                {canEdit && (
+                  <Button type="primary" onClick={() => handleSave().catch(() => {})}>
+                    {t('common.save')}
+                  </Button>
+                )}
               </Flex>
               <Flex gap={12} vertical className="rb:flex-1! rb:overflow-y-auto!">
                 <Card title={t('application.collaboration')}>
@@ -439,7 +444,7 @@ const Cluster = forwardRef<ClusterRef, { onFeaturesLoad?: (features: FeaturesCon
               data={values as Config}
               chatList={chatList}
               updateChatList={setChatList}
-              handleSave={handleSave}
+              handleSave={canEdit ? handleSave : () => Promise.resolve()}
               source="multi_agent"
               chatVariables={chatVariables}
               handleEditVariables={handleOpenVariableConfig}

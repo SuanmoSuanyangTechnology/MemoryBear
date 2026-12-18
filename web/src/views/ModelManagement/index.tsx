@@ -1,16 +1,10 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-03 16:50:05 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-07-01 10:15:57
- */
 /**
  * Model Management Main Page
  * Manages AI models with three views: group models, model list, and model square
  * Supports filtering, searching, and CRUD operations
  */
 
-import { useState, useRef, type FC } from 'react';
+import { useEffect, useState, useRef, type FC } from 'react';
 import { Button, Flex, Space, type SegmentedProps, Form } from 'antd'
 import { useTranslation } from 'react-i18next';
 
@@ -25,16 +19,26 @@ import CustomModelModal from './components/CustomModelModal'
 import CustomSelect from '@/components/CustomSelect'
 import { modelTypeUrl, modelProviderUrl } from '@/api/models'
 import { formatModelType } from './utils'
+import { usePermission } from '@/hooks/usePermission'
+import PageEmpty from '@/components/Empty/PageEmpty'
 
 /**
  * Available tab keys
  */
 const tabKeys = ['square', 'list', 'group']
 
+/** Tab key → tab permission code */
+const tabPermissionCode: Record<string, string> = {
+  square: 'tenant.models:model_plaza',
+  list: 'tenant.models:model_list',
+  group: 'tenant.models:composite',
+}
+
 /**
  * Model management main component
  */const ModelManagement: FC = () => {
   const { t } = useTranslation();
+  const { hasAction, hasTab } = usePermission();
   const [activeTab, setActiveTab] = useState('square');
   const configModalRef = useRef<GroupModelModalRef>(null)
   const customModelModalRef = useRef<CustomModelModalRef>(null)
@@ -43,9 +47,19 @@ const tabKeys = ['square', 'list', 'group']
   const [form] = Form.useForm<Query>()
   const query = Form.useWatch([], form)
 
+  /** Tabs the current user has permission for */
+  const availableTabKeys = tabKeys.filter((value) => !tabPermissionCode[value] || hasTab(tabPermissionCode[value]));
+
+  /** When the default tab lacks permission, switch to the first permitted tab */
+  useEffect(() => {
+    if (availableTabKeys.length > 0 && !availableTabKeys.includes(activeTab)) {
+      setActiveTab(availableTabKeys[0]);
+    }
+  }, [availableTabKeys.join(','), activeTab]);
+
   /** Format tab items with translations */
   const formatTabItems = () => {
-    return tabKeys.map(value => ({
+    return availableTabKeys.map(value => ({
       value,
       label: t(`modelNew.${value}`),
     }))
@@ -126,16 +140,22 @@ const tabKeys = ['square', 'list', 'group']
                 />
               </Form.Item>
             }
-            {activeTab === 'group' && <Button type="primary" onClick={() => handleEdit()}>+ {t('modelNew.createGroupModel')}</Button>}
-            {activeTab === 'list' && <Button type="primary" onClick={() => handleEdit()}>+ {t('modelNew.createCustomModel')}</Button>}
+            {activeTab === 'group' && hasAction('tenant.models:composite:create_composite') && <Button type="primary" onClick={() => handleEdit()}>+ {t('modelNew.createGroupModel')}</Button>}
+            {activeTab === 'list' && hasAction('tenant.models:model_list:custom_model') && <Button type="primary" onClick={() => handleEdit()}>+ {t('modelNew.createCustomModel')}</Button>}
           </Space>
         </Form>
       </Flex>
 
       <div className="rb:w-full rb:h-[calc(100%-44px)] rb:overflow-y-auto">
-        {activeTab === 'group' && <GroupModel ref={groupRef} query={query} handleEdit={handleEdit} />}
-        {activeTab === 'list' && <ModelList ref={modelListRef} query={query} handleEdit={handleEdit} handleCloseModel={() => customModelModalRef.current?.handleClose() } />}
-        {activeTab === 'square' && <ModelSquare query={query} />}
+        {availableTabKeys.length > 0 ? (
+          <>
+            {activeTab === 'group' && <GroupModel ref={groupRef} query={query} handleEdit={handleEdit} />}
+            {activeTab === 'list' && <ModelList ref={modelListRef} query={query} handleEdit={handleEdit} handleCloseModel={() => customModelModalRef.current?.handleClose() } />}
+            {activeTab === 'square' && <ModelSquare query={query} />}
+          </>
+        ) : (
+          <PageEmpty />
+        )}
       </div>
       <GroupModelModal
         ref={configModalRef}

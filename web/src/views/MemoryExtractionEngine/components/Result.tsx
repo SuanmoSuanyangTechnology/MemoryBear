@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing
- * @Date: 2026-02-03 17:30:11
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-07-16 12:07:14
- */
 /**
  * Result Component
  * Displays real-time extraction results with progress tracking
@@ -25,9 +19,11 @@ import { usePilotRun } from './result/hooks/usePilotRun'
 import DebugChat from './result/DebugChat'
 import ProcessData from './result/ProcessData'
 import FinalResult from './result/FinalResult'
+import { usePermission } from '@/hooks/usePermission';
 
 const Result: FC<ResultProps> = ({ loading, handleSave, disabled = false, pruningEnabled = true }) => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const { id } = useParams()
 
   const abortRef = useRef<(() => void) | null>(null)
@@ -98,6 +94,7 @@ const Result: FC<ResultProps> = ({ loading, handleSave, disabled = false, prunin
         >{t('common.save')}</Button>
         <Button
           type="primary"
+          disabled={!hasAction('business.memory:debug')}
           icon={<div className="rb:size-3.5 rb:bg-cover rb:bg-[url('@/assets/images/memory/debug.svg')]"></div>}
           loading={runLoading}
           onClick={handleRun}
@@ -115,6 +112,7 @@ const Result: FC<ResultProps> = ({ loading, handleSave, disabled = false, prunin
         toolbarRef={toolbarRef}
         onChange={setMsg}
         onSend={handleChatSend}
+        readOnly={!hasAction('business.memory:debug')}
       />
 
       {runLoading

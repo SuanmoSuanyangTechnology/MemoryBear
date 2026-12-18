@@ -15,6 +15,8 @@ import {
   getModelApiKeys, addModelApiKey, deleteModelApiKey, getModelProviderList,
   getProviderApiKeys, createProviderApiKeys, deleteProviderApiKeys,
 } from '@/api/models'
+import { usePermission } from '@/hooks/usePermission'
+import Empty from '@/components/Empty'
 
 type Model = ModelListItem | ProviderModelItem
 
@@ -40,6 +42,7 @@ const MultiKeyConfigModal = forwardRef<MultiKeyConfigModalRef, MultiKeyConfigMod
   source
 }, ref) => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const { message } = App.useApp();
   const [visible, setVisible] = useState(false);
   const [model, setModel] = useState<Model>({} as Model);
@@ -155,7 +158,7 @@ const MultiKeyConfigModal = forwardRef<MultiKeyConfigModalRef, MultiKeyConfigMod
       onCancel={handleClose}
       footer={null}
     >
-      {apiKeys.length > 0 && (
+      {apiKeys.length > 0 ? (
         <div className="rb:mb-4">
           {apiKeys.map((key) => (
             <Flex align="center" justify="space-between" gap={12} key={key.id} className="rb:p-3! rb:bg-gray-100 rb:rounded-lg rb:mb-2!">
@@ -166,61 +169,65 @@ const MultiKeyConfigModal = forwardRef<MultiKeyConfigModalRef, MultiKeyConfigMod
               </div>
 
               <Space size={12}>
-                <Button type="primary" danger ghost onClick={() => handleDelete(key.id)}>{t('common.delete')}</Button>
+                {hasAction('tenant.models:model_list:delete_connection') && <Button type="primary" danger ghost onClick={() => handleDelete(key.id)}>{t('common.delete')}</Button>}
               </Space>
             </Flex>
           ))}
         </div>
+      ) : (
+        <Empty size={88} />
       )}
-      <Form
-        form={form}
-        layout="vertical"
-      >
-        <Form.Item
-          name="api_key"
-          label={t('modelNew.api_key')}
-          rules={[{ required: true, message: t('common.inputPlaceholder', { title: t('modelNew.api_key') }) }]}
+      {hasAction('tenant.models:model_list:create_connection') && (
+        <Form
+          form={form}
+          layout="vertical"
         >
-          <Input.Password placeholder={t('common.pleaseEnter')} />
-        </Form.Item>
+          <Form.Item
+            name="api_key"
+            label={t('modelNew.api_key')}
+            rules={[{ required: true, message: t('common.inputPlaceholder', { title: t('modelNew.api_key') }) }]}
+          >
+            <Input.Password placeholder={t('common.pleaseEnter')} />
+          </Form.Item>
 
-        {source !== 'provider' &&
-          <>
-            <Form.Item
-              name="api_base"
-              label={t('modelNew.api_base')}
-              rules={[{ required: source !== 'provider' && !currentProvider?.default_api_base, message: t('common.inputPlaceholder', { title: t('modelNew.api_base') }) }]}
-            >
-              <Input placeholder="https://api.example.com/v1" />
-            </Form.Item>
-          </>
-        }
+          {source !== 'provider' &&
+            <>
+              <Form.Item
+                name="api_base"
+                label={t('modelNew.api_base')}
+                rules={[{ required: source !== 'provider' && !currentProvider?.default_api_base, message: t('common.inputPlaceholder', { title: t('modelNew.api_base') }) }]}
+              >
+                <Input placeholder="https://api.example.com/v1" />
+              </Form.Item>
+            </>
+          }
 
-        <Form.Item
-          name="priority"
-          label={t('modelNew.priority')}
-        >
-          <InputNumber
-            placeholder={t('common.pleaseEnter')}
-            min={0}
-            max={2147483647}
-            step={1}
-            precision={0}
-            className="rb:w-full!"
-          />
-        </Form.Item>
+          <Form.Item
+            name="priority"
+            label={t('modelNew.priority')}
+          >
+            <InputNumber
+              placeholder={t('common.pleaseEnter')}
+              min={0}
+              max={2147483647}
+              step={1}
+              precision={0}
+              className="rb:w-full!"
+            />
+          </Form.Item>
 
-        <Form.Item
-          name="remark"
-          label={t('modelNew.remark')}
-        >
-          <Input.TextArea placeholder={t('common.pleaseEnter')} maxLength={255} />
-        </Form.Item>
+          <Form.Item
+            name="remark"
+            label={t('modelNew.remark')}
+          >
+            <Input.TextArea placeholder={t('common.pleaseEnter')} maxLength={255} />
+          </Form.Item>
 
-        <Form.Item>
-          <Button type="primary" block onClick={handleSave} loading={loading}>+ {t('modelNew.add')}</Button>
-        </Form.Item>
-      </Form>
+          <Form.Item>
+            <Button type="primary" block onClick={handleSave} loading={loading}>+ {t('modelNew.add')}</Button>
+          </Form.Item>
+        </Form>
+      )}
     </RbModal>
   );
 });

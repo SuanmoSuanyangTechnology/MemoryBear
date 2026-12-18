@@ -30,6 +30,8 @@ interface OperationsProps {
   onRun: () => void;
   /** Save the workflow. */
   onSave: () => void;
+  /** Whether the user can edit orchestration: hide editing actions when unauthorized, keeping only run/validate/return */
+  canEdit?: boolean;
 }
 export interface OperationsRef {
   setIsVariableInspectorVisible: (visible: boolean) => void;
@@ -46,6 +48,7 @@ const Operations: FC<OperationsProps> = ({
   onAddEnvVariable,
   onRun,
   onSave,
+  canEdit = true,
 }) => {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -118,11 +121,11 @@ const Operations: FC<OperationsProps> = ({
             icon: "rb:bg-[url('@/assets/images/workflow/run_dark.svg')]",
             onClick: onRun,
           },
-          {
+          ...(canEdit ? [{
             title: t('workflow.save'),
             icon: "rb:bg-[url('@/assets/images/workflow/save.svg')]",
             onClick: onSave,
-          },
+          }] : []),
           {
             title: t('common.return'),
             icon: "rb:bg-[url('@/assets/images/workflow/return.svg')]",

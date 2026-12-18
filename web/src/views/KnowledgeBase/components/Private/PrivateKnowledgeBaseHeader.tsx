@@ -6,6 +6,7 @@ import { PlayCircleOutlined, StopOutlined } from '@ant-design/icons';
 import MoreDropdown from '@/components/MoreDropdown';
 import Tag from '@/components/Tag';
 import type { V1KnowledgeListItem } from '@/views/KnowledgeBase/typesV1';
+import { usePermission } from '@/hooks/usePermission';
 import { formatDateTime } from '@/utils/format'
 
 interface PrivateKnowledgeBaseHeaderProps {
@@ -32,6 +33,7 @@ const PrivateKnowledgeBaseHeader: FC<PrivateKnowledgeBaseHeaderProps> = ({
   onExportKnowledgeBaseQa,
 }) => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const [enabled, setEnabled] = useState(knowledgeBase.status === 1);
 
   useEffect(() => {
@@ -45,44 +47,44 @@ const PrivateKnowledgeBaseHeader: FC<PrivateKnowledgeBaseHeaderProps> = ({
   };
 
   const operationItems: NonNullable<MenuProps['items']> = [
-    {
+    ...(hasAction('business.knowledge:save_config') ? [{
       key: 'settings',
       icon: <div className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/knowledgeBase/setting.svg')]" />,
       label: `${t('knowledgeBase.knowledgeBase')}${t('knowledgeBase.setting')}`,
       onClick: () => onOpenKnowledgeBaseSettings(),
-    },
-    {
+    }] : []),
+    ...(hasAction('business.knowledge:share') ? [{
       key: 'share',
       icon: <div className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/knowledgeBase/share.svg')]" />,
       label: t('knowledgeBase.share'),
       onClick: onShareKnowledgeBase,
-    },
-    {
+    }] : []),
+    ...(hasAction('business.knowledge:test') ? [{
       key: 'recallTest',
       icon: <div className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/knowledgeBase/recallTest.svg')]" />,
       label: t('knowledgeBase.recallTest'),
       onClick: onOpenRecallTest,
-    },
-    {
+    }] : []),
+    ...(hasAction('business.knowledge:configure') ? [{
       key: 'metadata',
       icon: <div className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/knowledgeBase/metadata.svg')]" />,
       label: t('knowledgeBase.metadata.label'),
       onClick: onOpenMetadata,
-    },
-    { type: 'divider' },
-    {
+    }] : []),
+    { type: 'divider' as const },
+    ...(hasAction('business.knowledge:export') ? [{
       key: 'batchDownload',
       icon: <div className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/knowledgeBase/export.svg')]" />,
       label: t('knowledgeBase.batchDownload'),
       onClick: onBatchDownloadKnowledgeBase,
-    },
-    {
+    }] : []),
+    ...(hasAction('business.knowledge:export') ? [{
       key: 'exportQa',
       icon: <div className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/knowledgeBase/export.svg')]" />,
       label: t('knowledgeBase.exportQa'),
       onClick: onExportKnowledgeBaseQa,
-    },
-    { type: 'divider' },
+    }] : []),
+    { type: 'divider' as const },
     {
       key: 'toggleStatus',
       icon: enabled
@@ -91,7 +93,15 @@ const PrivateKnowledgeBaseHeader: FC<PrivateKnowledgeBaseHeaderProps> = ({
       label: t(enabled ? 'knowledgeBase.disableKnowledgeBase' : 'knowledgeBase.enableKnowledgeBase'),
       onClick: handleStatusToggle,
     },
-  ];
+  ].filter((item, index, array) => {
+    if (!item || (item as { type?: string }).type !== 'divider') return true;
+    const prev = array[index - 1];
+    const next = array[index + 1];
+    const isLeading = !prev;
+    const isTrailing = !next;
+    const isConsecutive = !!(prev && (prev as { type?: string }).type === 'divider');
+    return !isLeading && !isTrailing && !isConsecutive;
+  });
 
   return (
     <Flex align="center" justify="space-between" gap={12} className="rb:pl-3! rb:pt-3! rb:pr-6! rb:overflow-hidden!">

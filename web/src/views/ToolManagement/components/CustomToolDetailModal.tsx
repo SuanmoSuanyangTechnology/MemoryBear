@@ -11,8 +11,8 @@ export interface CustomToolDetailModalRef {
 }
 
 interface CustomToolDetailModalProps {
-  onEdit: (item: ToolItem) => void;
-  onDelete: (item: ToolItem) => void;
+  onEdit?: (item: ToolItem) => void;
+  onDelete?: (item: ToolItem) => void;
   getStatusTag: (status: string) => ReactNode;
 }
 
@@ -42,8 +42,8 @@ const CustomToolDetailModal = forwardRef<CustomToolDetailModalRef, CustomToolDet
         }
         footer={detail
           ? [
-            <Button key="edit" type="primary" onClick={() => { close(); onEdit(detail); }}>{t('common.edit')}</Button>,
-            <Button key="delete" danger onClick={() => { close(); onDelete(detail); }}>{t('common.delete')}</Button>
+            ...(onEdit ? [<Button key="edit" type="primary" onClick={() => { close(); onEdit(detail); }}>{t('common.edit')}</Button>] : []),
+            ...(onDelete ? [<Button key="delete" danger onClick={() => { close(); onDelete(detail); }}>{t('common.delete')}</Button>] : []),
           ]
           : null
         }
