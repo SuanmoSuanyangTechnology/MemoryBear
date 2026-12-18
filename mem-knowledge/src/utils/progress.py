@@ -1,18 +1,27 @@
 """仅用于文档 progress_msg 的用户可读文本，最新结果置顶。"""
 
+import re
 from collections.abc import Iterable
 from datetime import timedelta, timezone
 
 from .datetime_utils import utcnow
 
 _DISPLAY_ZONE = timezone(timedelta(hours=8), name="北京时间")
-_SEPARATOR = "  ·  "
+_TIMESTAMP = r"\d{2}-\d{2} \d{2}:\d{2}:\d{2}"
+_TIME_PREFIX = re.compile(rf"^\[{_TIMESTAMP}\] ")
+_LEGACY_SUFFIX = re.compile(rf"  ·  {_TIMESTAMP}$")
 _COUNTERS = ("图片识别进度，", "Wiki 页面处理")
 
 
 def progress_line(message: str) -> str:
     text = " ".join(message.replace("\x00", "").split())
-    return f"{text}{_SEPARATOR}{utcnow().astimezone(_DISPLAY_ZONE):%m-%d %H:%M:%S}"
+    return f"[{utcnow().astimezone(_DISPLAY_ZONE):%m-%d %H:%M:%S}] {text}"
+
+
+def _message_text(entry: str) -> str:
+    """只比较正文，兼容滚动更新期间已有的后置时间记录。"""
+    prefix = _TIME_PREFIX.match(entry)
+    return entry[prefix.end():] if prefix else _LEGACY_SUFFIX.sub("", entry)
 
 
 def merge_progress(current: str | None, entries: Iterable[str]) -> str:
@@ -21,9 +30,9 @@ def merge_progress(current: str | None, entries: Iterable[str]) -> str:
     for entry in entries:
         if not entry:
             continue
-        text = entry.rpartition(_SEPARATOR)[0] or entry
+        text = _message_text(entry)
         if history:
-            last = history[-1].rpartition(_SEPARATOR)[0] or history[-1]
+            last = _message_text(history[-1])
             if last == text or any(last.startswith(k) and text.startswith(k) for k in _COUNTERS):
                 history.pop()
         history.append(entry)
