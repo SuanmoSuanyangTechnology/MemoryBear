@@ -179,7 +179,6 @@ class JobsSettings(BaseSettings):
     free_end_user_memory_limit: float = Field(
         300, validation_alias="QUOTA_END_USER_MEMORY_LIMIT", allow_inf_nan=False
     )
-    forget_scan_enabled: bool = Field(True, validation_alias="JOBS_FORGET_SCAN_ENABLED")
     forget_scan_interval_minutes: int = Field(
         5, ge=1, validation_alias="FORGET_SCAN_INTERVAL_MINUTES"
     )
@@ -203,14 +202,12 @@ class JobsSettings(BaseSettings):
     )
     memory_read_backend: str = Field("ELASTIC", validation_alias="MEMORY_READ_BACKEND")
 
-    user_tag_scan_enabled: bool = Field(True, validation_alias="JOBS_USER_TAG_SCAN_ENABLED")
     user_tag_refresh_hour: int = Field(18, ge=0, le=23, validation_alias="USER_TAG_REFRESH_HOUR")
     user_tag_refresh_minute: int = Field(
         30, ge=0, le=59, validation_alias="USER_TAG_REFRESH_MINUTE"
     )
 
     # Daily workspace memory totals, using the original API schedule (UTC).
-    memory_increment_enabled: bool = Field(True, validation_alias="JOBS_MEMORY_INCREMENT_ENABLED")
     memory_increment_hour: int = Field(2, ge=0, le=23, validation_alias="MEMORY_INCREMENT_HOUR")
     memory_increment_minute: int = Field(0, ge=0, le=59, validation_alias="MEMORY_INCREMENT_MINUTE")
 
@@ -273,9 +270,6 @@ class JobsSettings(BaseSettings):
     )
     scene_community_scan_minute_utc: int = Field(
         0, ge=0, le=59, validation_alias="JOBS_SCENE_COMMUNITY_SCAN_MINUTE_UTC"
-    )
-    implicit_emotions_scan_enabled: bool = Field(
-        True, validation_alias="JOBS_IMPLICIT_EMOTIONS_SCAN_ENABLED"
     )
     implicit_emotions_update_hour: int = Field(
         2, ge=0, le=23, validation_alias="IMPLICIT_EMOTIONS_UPDATE_HOUR"
