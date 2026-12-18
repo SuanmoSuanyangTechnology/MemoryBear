@@ -102,6 +102,11 @@ COPY --from=builder --chown=memknowledge:memknowledge \
 COPY --from=builder --chown=memknowledge:memknowledge \
     /code/mem-knowledge/migrations /code/mem-knowledge/migrations
 COPY --from=builder --chown=memknowledge:memknowledge /opt/tika /opt/tika
+# Python Tika 冷启动会按原文比对本地 JAR 的 MD5，摘要不能包含文件名或换行。
+RUN tika_jar="${TIKA_SERVER_JAR#file://}" && \
+    tika_md5="$(md5sum "$tika_jar")" && \
+    printf '%s' "${tika_md5%% *}" > "$tika_jar.md5" && \
+    test "$(wc -c < "$tika_jar.md5")" -eq 32
 COPY --from=builder --chown=memknowledge:memknowledge \
     /opt/tiktoken-cache /opt/tiktoken-cache
 
