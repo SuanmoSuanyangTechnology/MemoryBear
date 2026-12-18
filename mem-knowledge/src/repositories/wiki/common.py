@@ -10,7 +10,8 @@ from sqlalchemy import select
 from ...models.owned import Document, Knowledge, WikiDocumentPageTask, WikiDocumentState
 from ...models.references import Workspace
 from ...rag.wiki.config import WikiError, WikiSuperseded
-from ...utils.datetime_utils import to_iso_z, utcnow_naive
+from ...utils.datetime_utils import utcnow_naive
+from ...utils.progress import add_progress
 
 
 def as_uuid(value) -> uuid.UUID:
@@ -96,9 +97,7 @@ def require_round(document, state, version, *, allow_inactive=False):
 
 
 def append_log(document, message):
-    document.progress_msg = (
-        document.progress_msg or ""
-    ) + f"{to_iso_z(utcnow_naive())} {message}\n"
+    document.progress_msg = add_progress(document.progress_msg, message)
     document.updated_at = utcnow_naive()
 
 
@@ -157,18 +156,19 @@ def settle_progress(session, document, state):
         state.status, state.stage = "running", "reducing"
     state.last_progress = document.progress
     if previous != (state.status, document.run, document.progress):
-        if counts["failed"]:
-            outcome = "本次 Wiki 处理未完成。" if finished == total else "其余页面仍在处理中。"
-            append_log(document, f"Wiki 页面处理已结束 {finished}/{total} 个，其中 "
-                       f"{counts['failed']} 个失败。{outcome}")
-            return
-        append_log(
-            document,
-            f"Wiki pages: finished={finished}/{total}, "
-            f"succeeded={counts['succeeded']}, failed={counts['failed']}, "
-            f"skipped={counts['skipped']}; "
-            f"status={state.status}.",
-        )
+        if not total:
+            message = "Wiki 整理完成，本次没有需要更新的页面"
+        elif finished < total:
+            message = f"Wiki 页面进度，已处理 {finished}/{total} 页"
+            if counts["failed"]:
+                message += f"，其中 {counts['failed']} 页失败，其余页面仍在处理"
+        else:
+            message = f"Wiki 页面处理结束，成功 {counts['succeeded']} 页"
+            if counts["skipped"]:
+                message += f"，跳过 {counts['skipped']} 页"
+            if counts["failed"]:
+                message += f"，失败 {counts['failed']} 页"
+        append_log(document, message)
 
 
 def state_delivery(state):

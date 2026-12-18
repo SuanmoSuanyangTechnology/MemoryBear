@@ -27,7 +27,8 @@ from ..repositories.chunks import (
     retire,
     settle_count,
 )
-from ..utils.datetime_utils import to_iso_z, utcnow, utcnow_naive
+from ..utils.datetime_utils import utcnow_naive
+from ..utils.progress import add_progress, progress_line
 
 
 def batch_identity(kind: str, task_id: str) -> str:
@@ -41,7 +42,7 @@ def _set_batch(document: Document, batch: str, mode: str) -> None:
     document.active_batch_handoffs = []
     document.pending_handoffs = []
     document.progress = 0.0
-    document.progress_msg = f"{to_iso_z(utcnow())} Queued.\n"
+    document.progress_msg = progress_line("正在排队，等待处理")
     document.run = 0
     document.process_duration = 0.0
 
@@ -90,7 +91,10 @@ def dispatch_failed(
                 or document.active_batch_sealed_at or document.chunks_delete_requested_at):
             return
         document.progress = -1.0
-        document.progress_msg = f"{to_iso_z(utcnow())} Task dispatch failed.\n"
+        document.progress_msg = progress_line(
+            "未能开始处理，请稍后重试" if unpublished
+            else "暂时无法确认任务是否已提交，请稍后刷新查看"
+        )
         if unpublished:
             document.active_batch_id = None
             document.active_batch_mode = None
@@ -139,7 +143,7 @@ def start_batch(
                 )
                 document.run = 1
                 document.progress = 0.8
-                document.progress_msg = message
+                document.progress_msg = progress_line("正在重新建立分块索引")
                 complete_batch(db, document)
             return None
         db.flush()
@@ -300,7 +304,7 @@ def cancel_batch(db: Session, document: Document) -> None:
 
 def _index_failure_message(error: str | None) -> str:
     # 兼容旧回执，绝不直接把 index_error 中的 ES 诊断写入文档进度。
-    fallback = "存在索引失败的分块。"
+    fallback = "部分分块未能建立索引，请稍后重新处理文档"
     if not error or not error.startswith("{"):
         return fallback
     try:
@@ -337,7 +341,9 @@ def complete_batch(db: Session, document: Document) -> None:
     if failed is not None:
         document.run = 0
         document.progress = -1.0
-        document.progress_msg += "\n" + _index_failure_message(failed.index_error)
+        document.progress_msg = add_progress(
+            document.progress_msg, _index_failure_message(failed.index_error)
+        )
         return
     if db.scalar(select(Chunk.chunk_id).where(*pending).limit(1)):
         return
@@ -379,4 +385,17 @@ def complete_batch(db: Session, document: Document) -> None:
         document.progress = 1.0
     if document.process_begin_at is not None:
         document.process_duration = (utcnow_naive() - document.process_begin_at).total_seconds()
-    document.progress_msg += "\n分块写入完成。"
+    result = f"分块处理完成，共 {document.chunk_num} 个分块"
+    if batch.startswith("qa:"):
+        result = f"问答已保存，文档共 {document.chunk_num} 组问答"
+    if "wiki_incomplete" in document.pending_handoffs:
+        result += "，部分问答未导入"
+    elif "wiki" in document.pending_handoffs:
+        result += "，等待整理 Wiki"
+    if "graph" in document.pending_handoffs:
+        result += "，知识图谱将单独更新"
+    if document.process_begin_at and not document.pending_handoffs:
+        seconds = int(document.process_duration)
+        if seconds >= 0:
+            result += f"，用时 {seconds} 秒" if seconds else "，用时不足 1 秒"
+    document.progress_msg = add_progress(document.progress_msg, result)

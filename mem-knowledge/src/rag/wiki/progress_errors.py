@@ -6,8 +6,8 @@ from .config import WikiError
 
 _REASONS = {
     "WIKI_CAS_BUDGET_EXHAUSTED": "页面素材在生成期间持续变化，本轮重试次数已用完",
-    "WIKI_PAGE_TIME_EXHAUSTED": "本轮页面生成已达到时限",
-    "WIKI_PAGE_BUDGET_EXHAUSTED": "本轮页面的证据压缩预算已用完",
+    "WIKI_PAGE_TIME_EXHAUSTED": "页面生成超时",
+    "WIKI_PAGE_BUDGET_EXHAUSTED": "未能在处理时限或次数上限内整理完本页引用",
     "WIKI_MODEL_REQUIRED": "未配置 Wiki 生成所需的语言模型",
     "WIKI_MODEL_OUTPUT_INVALID": "模型生成的内容不符合 Wiki 格式要求",
     "WIKI_MODEL_OUTPUT_TRUNCATED": "模型输出达到长度上限，生成内容不完整",
@@ -29,7 +29,7 @@ _REASONS = {
     "WIKI_HANDOFF_FAILED": "文档处理结果未能交接给 Wiki 任务",
     "WIKI_REDIS_UNAVAILABLE": "Wiki 任务协调服务暂时不可用",
     "WIKI_STATE_UNAVAILABLE": "无法读取或保存 Wiki 处理状态",
-    "WIKI_EXECUTION_FAILED": "Wiki 处理发生异常，详细原因已记录到服务日志",
+    "WIKI_EXECUTION_FAILED": "生成过程中出现异常",
     "WIKI_MAP_TIME_EXHAUSTED": "本批 Wiki 文档处理已达到执行时限",
     "WIKI_WORKER_LOSS_EXHAUSTED": "Wiki 处理进程中断，恢复次数已用尽",
     "WIKI_MAP_BUSY": "该文档已有 Wiki 内容提取任务正在处理",
@@ -70,9 +70,8 @@ def failure_message(error: WikiError, *, retry: bool, stage: str = "", page_id=N
     detail = error.diagnostics
     label = _STAGES.get(detail.get("stage"), _STAGES.get(stage, "Wiki 处理"))
     reason = _failure_reason(error)
-    outcome = "系统将自动重试。" if retry else "本次处理未完成，系统不会继续自动重试。"
-    page = f"（页面 ID：{page_id}）" if page_id is not None else ""
-    return f"{label}{page}：{reason.rstrip('。')}。{outcome}（错误码：{error.code}）"
+    outcome = "系统将自动重试" if retry else "本次处理已停止，不会自动重试"
+    return f"{label}失败：{reason.rstrip('。')}。{outcome}"
 
 
 def _failure_reason(error: WikiError) -> str:
@@ -118,4 +117,4 @@ def _failure_reason(error: WikiError) -> str:
         return _REASONS[error.code]
     if error.code in load_catalogs()["zh"]:
         return translate(error.code, "zh")
-    return "Wiki 处理未能完成，详细原因已记录到服务日志"
+    return "暂时无法完成处理"

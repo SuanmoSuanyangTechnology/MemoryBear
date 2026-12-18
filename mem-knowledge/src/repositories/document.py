@@ -12,14 +12,15 @@ from ..api.query_validation import execute_list_page
 from ..api.schemas.document import DocumentCreate
 from ..models.owned import Document, Knowledge
 from ..parser_configuration import DocumentConfiguration
-from ..utils.datetime_utils import to_iso_z, utcnow, utcnow_naive
+from ..utils.datetime_utils import utcnow_naive
+from ..utils.progress import progress_line
 from .parser_configuration import AsyncParserConfigurationRepository
 
 logger = logging.getLogger(__name__)
 
 
 def _pending_progress_msg() -> str:
-    return f"{to_iso_z(utcnow())} Pending."
+    return progress_line("等待处理")
 
 
 async def get_documents_paginated_async(

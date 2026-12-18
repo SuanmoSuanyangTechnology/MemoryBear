@@ -52,7 +52,8 @@ from ..repositories.parser_configuration import (
     knowledge_configuration,
 )
 from ..tasks.observability import BusinessOutcome, TaskRun
-from ..utils.datetime_utils import to_iso_z, to_timestamp_ms, utcnow
+from ..utils.datetime_utils import to_timestamp_ms
+from ..utils.progress import merge_progress, progress_line
 from .chunk_batches import batch_identity, fail_batch, persist_batch, start_batch
 from .document_models import load_workspace_media_models, resolve_document_models
 from .document_task_lifecycle import DocumentTaskAborted, ensure_document_active
@@ -139,12 +140,30 @@ class _ParseAborted(RuntimeError):
     pass
 
 
-def _progress_ts() -> str:
-    return str(to_iso_z(utcnow()))
-
-
-def _progress_message(lines: list[str]) -> str:
-    return "\n".join(lines) + "\n"
+def _parser_message(message: str | None) -> str | None:
+    """只展示可确认的解析事件。内部回调可能带路径、任务标识或异常原文。"""
+    if not isinstance(message, str):
+        return None
+    image = re.search(r" image vision (finished|failed): (\d+)/(\d+)\.$", message)
+    if image:
+        label = "部分图片未能识别" if image[1] == "failed" else "图片识别进度"
+        return f"{label}，已处理 {image[2]}/{image[3]} 张"
+    if message.startswith("Audio transcription failed:"):
+        return "音频转写失败，请检查音频内容和转写模型"
+    if message.startswith("Video transcription failed:"):
+        return "视频解析失败，请检查视频内容和视频模型"
+    if message.startswith("Failed to chunk embed "):
+        return "有附件未能解析，已继续处理文档正文"
+    return {
+        "Convert presentation to PDF.": "正在转换演示文稿",
+        "Use TextLn to recognize the PDF.": "正在识别 PDF 内容",
+        "Submit MinerU V3 task.": "正在识别文档版面",
+        "Start to parse image.": "正在识别图片内容",
+        "Use media model to transcribe audio.": "正在转写音频",
+        "Finish audio transcription.": "音频转写完成",
+        "Finish video transcription.": "视频内容提取完成",
+        "Tika is unavailable; legacy DOC returned no chunks.": "Word 解析服务暂时不可用，请稍后重试",
+    }.get(message)
 
 
 def _load_snapshot(
@@ -645,7 +664,9 @@ def process_document(
 ) -> str:
     """解析文档并提交 PG，ES 及下游交接由持久批次驱动。"""
 
-    progress_lines = [f"{_progress_ts()} Task has been received."]
+    progress_lines = [progress_line("已接收文档处理任务")]
+    failure_stage = "读取文档配置"
+    failure_hint = None
     document_label = file_name or str(document_id)
     normalized_document_id: uuid.UUID | None = None
     all_chunks: list[DocumentChunk] = []
@@ -653,7 +674,7 @@ def process_document(
     try:
         normalized_document_id = uuid.UUID(str(document_id))
         started = start_batch(
-            runtime, normalized_document_id, batch, "replace", _progress_message(progress_lines)
+            runtime, normalized_document_id, batch, "replace", merge_progress(None, progress_lines)
         )
         if started is None:
             run.finish(BusinessOutcome.SUCCESS)
@@ -675,27 +696,25 @@ def process_document(
                                        ("video", snapshot.video2text_id))
             }),
         )
+        failure_stage = "检查解析配置"
         with run.stage("preflight"):
             preflight = _preflight_document(runtime, snapshot, file_key)
         if _should_abort(runtime, normalized_document_id):
             raise _ParseAborted
 
+        failure_stage = "读取源文件"
         with run.stage("download_file"):
             file_binary = _download_file(runtime, file_key)
         if not file_binary:
+            failure_hint = "源文件为空，请检查文件后重新上传"
             raise OSError(f"Downloaded empty file from storage: {file_key}")
         with run.stage("estimate_pages"):
             estimated_pages = _estimate_pages(snapshot.file_name, file_binary)
-        if estimated_pages is None:
-            progress_lines.append(
-                f"{_progress_ts()} parse document '{document_label}' page number unavailable."
-            )
-        elif estimated_pages > runtime.settings.max_document_pages:
-            progress_lines.append(
-                f"{_progress_ts()} parse document '{document_label}' failed: page limit exceeded"
-            )
-
-            fail_batch(runtime, normalized_document_id, batch, _progress_message(progress_lines))
+        if estimated_pages is not None and estimated_pages > runtime.settings.max_document_pages:
+            progress_lines.append(progress_line(
+                f"文档共 {estimated_pages} 页，超过 {runtime.settings.max_document_pages} 页的上限，请拆分后上传"
+            ))
+            fail_batch(runtime, normalized_document_id, batch, merge_progress(None, progress_lines))
             run.finish(
                 BusinessOutcome.FAILURE,
                 error_code="KB_DOC_PAGE_LIMIT_EXCEEDED",
@@ -703,9 +722,13 @@ def process_document(
             )
             return f"parse document '{document_label}' failed: page limit exceeded"
 
+        pages = f"，共 {estimated_pages} 页" if estimated_pages else ""
+
         def progress_callback(prog=None, msg=None):
-            display_message = f"{_progress_ts()} parse progress: {prog} msg: {msg}."
-            progress_lines.append(display_message)
+            text = f"正在解析文档{pages}" if msg == "Start to parse." else _parser_message(msg)
+            display_message = progress_line(text) if text else None
+            if display_message and msg != "Start to parse.":
+                progress_lines.append(display_message)
             fraction = (
                 float(prog)
                 if isinstance(prog, (int, float))
@@ -723,6 +746,8 @@ def process_document(
 
         if _should_abort(runtime, normalized_document_id):
             raise _ParseAborted
+        failure_stage = "解析文档"
+        progress_lines.append(progress_line(f"开始解析文档{pages}"))
         with run.stage("parse"):
             parsed = parse_document_chunks(
                 runtime,
@@ -744,25 +769,34 @@ def process_document(
             child_result = parsed
             parent_result = []
             parent_id_map = {}
-        progress_lines.append(f"{_progress_ts()} Finish parsing.")
 
         if _should_abort(runtime, normalized_document_id):
             raise _ParseAborted
         total_chunks = len(child_result)
-        progress_lines.append(f"{_progress_ts()} Generate {total_chunks} chunks.")
+        failure_stage = "生成分块"
         with run.stage("prepare_chunks"):
             # 空批次一旦提交会替换旧分块，并触发索引完成和下游交接。
             if not total_chunks:
-                progress_lines.append(f"{_progress_ts()} 文档未解析出有效分块，请检查文件内容和解析配置。")
+                failure_hint = "文档未解析出有效分块，请检查文件内容或调整解析设置后重试"
                 raise ValueError("文档解析结果为空")
+            if snapshot.parent_child_mode:
+                progress_lines.append(progress_line(
+                    f"已生成 {len(parent_result)} 个父分块、{total_chunks} 个子分块"
+                ))
+            else:
+                progress_lines.append(progress_line(f"已生成 {total_chunks} 个分块"))
             if snapshot.parent_child_mode:
                 all_chunks = _parent_child_chunks(snapshot, child_result, parent_result, parent_id_map)
             elif preflight.auto_questions_topn:
+                failure_stage = "生成问答"
+                progress_lines.append(progress_line("开始根据文档生成问答"))
                 with run.stage("generate_qa"):
                     all_chunks = _auto_qa_chunks(
                         runtime, snapshot, preflight.chat_model, child_result,
                         preflight.auto_questions_topn, snapshot.parser_config.get("qa_prompt"),
                     )
+                qa_count = len(all_chunks) - total_chunks
+                progress_lines.append(progress_line(f"已生成 {qa_count} 组问答" if qa_count else "未生成问答"))
             else:
                 all_chunks = _normal_chunks(snapshot, child_result)
         if _should_abort(runtime, normalized_document_id):
@@ -774,10 +808,11 @@ def process_document(
             and resolve_graph_pipeline(graph_config) is GraphPipeline.EVIDENCE
         ):
             handoffs.append("graph")
-        progress_lines.append(f"{_progress_ts()} 分块已生成，等待索引。")
+        failure_stage = "保存分块"
+        progress_lines.append(progress_line("开始建立检索索引" if snapshot.rag_enabled else "开始保存分块"))
         with run.stage("persist_chunks"):
             persist_batch(runtime, normalized_document_id, batch, all_chunks,
-                          message=_progress_message(progress_lines), handoffs=handoffs)
+                          message=merge_progress(None, progress_lines), handoffs=handoffs)
         run.finish(
             BusinessOutcome.SUCCESS,
             counts={"chunks": total_chunks},
@@ -801,14 +836,17 @@ def process_document(
             type(exc).__name__,
         )
         reason = model_progress_reason(exc)
-        if reason:
-            progress_lines.append(f"{_progress_ts()} 生成分块失败：{reason}")
+        if failure_hint:
+            message = failure_hint
+        elif reason:
+            message = f"{failure_stage}失败：{reason}"
         else:
-            progress_lines.append(f"{_progress_ts()} 生成分块失败。{type(exc).__name__}")
+            message = f"{failure_stage}失败，请稍后重试"
+        progress_lines.append(progress_line(message))
         if normalized_document_id is not None:
             try:
 
-                fail_batch(runtime, normalized_document_id, batch, _progress_message(progress_lines))
+                fail_batch(runtime, normalized_document_id, batch, merge_progress(None, progress_lines))
             except Exception as state_exc:  # noqa: BLE001 - preserve task result.
                 logger.warning(
                     "Failed to persist parse failure state: document=%s error_type=%s",

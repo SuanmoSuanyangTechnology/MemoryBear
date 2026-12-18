@@ -68,7 +68,7 @@ def _incomplete_source(session, document_id, source_task_id):
     document.run, document.progress = 0, 1.0
     state.last_progress = document.progress
     append_log(
-        document, "问答数据未完整导入，Wiki 生成已停止；请完成导入后重新发起 Wiki 处理。"
+        document, "部分问答未导入，已停止生成 Wiki。请补全问答后重新生成"
     )
 
 
@@ -105,7 +105,7 @@ def _handoff_failed(session, document_id, task_id):
         settle_wiki_failure(document, state)
         state.error_code, state.error_stage = "WIKI_DISPATCH_FAILED", "map_pending"
         append_log(
-            document, "文档来源已就绪，但 Wiki 任务派发重试次数已用尽；请重新发起 Wiki 处理。"
+            document, "文档已就绪，多次尝试后仍未能启动 Wiki 生成，请重新发起 Wiki 处理"
         )
 
 

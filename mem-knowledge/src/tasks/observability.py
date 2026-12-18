@@ -19,6 +19,8 @@ from enum import StrEnum
 from types import TracebackType
 from typing import Protocol, Self
 
+from ..utils.progress import merge_progress, progress_line
+
 _OBSERVABILITY_LOGGER = logging.getLogger("knowledge.tasks.observability")
 _MAIN_PID = os.getpid()
 _TASK_TIMING_LOCK = threading.Lock()
@@ -212,7 +214,7 @@ class DocumentProgressSink:
     """Persist throttled task progress through short database sessions."""
 
     _TERMINAL_EVENTS = {"kb_task_finished", "kb_task_failed"}
-    _ABORTED_MESSAGE = "Task aborted (deleted or cancelled)."
+    _ABORTED_MESSAGE = "本次处理已停止"
 
     def __init__(
         self,
@@ -235,12 +237,7 @@ class DocumentProgressSink:
 
     @staticmethod
     def _append_message(current: str | None, messages: Sequence[str]) -> str:
-        current_text = current.rstrip("\n") if current else ""
-        pending_text = "\n".join(message.rstrip("\n") for message in messages if message)
-        # Legacy processors may persist the complete snapshot before terminal flush.
-        if pending_text and f"\n{pending_text}\n" not in f"\n{current_text}\n":
-            current_text = "\n".join(text for text in (current_text, pending_text) if text)
-        return f"{current_text}\n" if current_text else ""
+        return merge_progress(current, messages)
 
     def _should_flush(self, event: TaskEvent, now: float) -> bool:
         return (
@@ -262,13 +259,14 @@ class DocumentProgressSink:
             return
         now = self._clock()
         with self._lock:
-            if event.display_message:
+            # 模型 ID 和来源只用于内部诊断。
+            if event.display_message and event.detail != "document_models_resolved":
                 self._pending_messages.append(event.display_message)
             elif (
                 event.event == "kb_task_finished"
                 and event.business_outcome is BusinessOutcome.ABORTED
             ):
-                self._pending_messages.append(self._ABORTED_MESSAGE)
+                self._pending_messages.append(progress_line(self._ABORTED_MESSAGE))
             if not self._should_flush(event, now):
                 return
             pending_messages = tuple(self._pending_messages)

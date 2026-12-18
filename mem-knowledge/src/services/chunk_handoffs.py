@@ -17,6 +17,7 @@ from ..rag.wiki.config import WikiError
 from ..repositories.chunks import database_now, document_for_update
 from ..repositories.parser_configuration import knowledge_configuration
 from ..tasks.dispatch import TaskDispatcher
+from ..utils.progress import add_progress
 from .wiki import source
 from .wiki.execution import publish_map
 
@@ -116,7 +117,9 @@ def _fail_wiki_handoff(runtime, kb_id, doc_id, batch, sink, error_code):
             state.last_progress = -1.0
         doc.run = 0
         doc.progress = -1.0
-        doc.progress_msg = f"{doc.progress_msg or ''}\nWiki 交接失败。{error_code}"
+        doc.progress_msg = add_progress(
+            doc.progress_msg, "分块已保存，未能启动 Wiki 生成，请稍后重试 Wiki 处理"
+        )
         doc.pending_handoffs = [key for key in doc.pending_handoffs if key != sink]
 
 

@@ -13,7 +13,8 @@ from ..models.owned import Document
 from ..rag.models.chunk import DocumentChunk
 from ..repositories.chunks import BatchSuperseded
 from ..tasks.observability import BusinessOutcome, TaskRun
-from ..utils.datetime_utils import to_iso_z, to_timestamp_ms, utcnow
+from ..utils.datetime_utils import to_timestamp_ms
+from ..utils.progress import merge_progress, progress_line
 from .chunk_batches import batch_identity, fail_batch, persist_batch, start_batch
 from .document_task_lifecycle import (
     DocumentTaskAborted,
@@ -38,14 +39,15 @@ class _QAImportSnapshot:
     file_created_at: int | None
 
 
-def _progress_ts() -> str:
-    value = to_iso_z(utcnow())
-    assert value is not None
-    return value
-
-
-def _progress_message(lines: list[str]) -> str:
-    return "\n".join(lines) + "\n"
+_IMPORT_HINTS = {
+    "document or knowledge not found": "找不到文档或知识库，请刷新后查看",
+    "QA storage download failed": "读取问答文件失败，请稍后重试",
+    "Downloaded empty QA file from storage": "问答文件为空，请检查文件后重新上传",
+    "No valid QA pairs found": "未找到有效问答，请检查表头和问答列",
+    "Excel parse failed": "无法读取工作簿，请检查文件格式和内容",
+    "QA file parsing failed": "无法解析问答文件，请检查文件格式和内容",
+    QA_UNSUPPORTED_FORMAT_ERROR: "请上传 CSV 或 Excel 格式的问答文件",
+}
 
 
 def _load_snapshot(
@@ -185,7 +187,7 @@ def process_qa_import(
 ) -> dict[str, object]:
     """Import QA rows while preserving the legacy task result and document state."""
 
-    progress_lines = [f"{_progress_ts()} QA import task has been received."]
+    progress_lines = [progress_line("开始导入问答")]
     normalized_document_id: uuid.UUID | None = None
     chunks: list[DocumentChunk] = []
     batch = batch_identity("qa", run.context.task_id)
@@ -200,7 +202,7 @@ def process_qa_import(
             snapshot = _load_snapshot(runtime, normalized_kb_id, normalized_document_id)
             started = start_batch(
                 runtime, normalized_document_id, batch,
-                "replace" if clear_parse_task else "append", _progress_message(progress_lines),
+                "replace" if clear_parse_task else "append", merge_progress(None, progress_lines),
             )
             if started is None:
                 run.finish(BusinessOutcome.SUCCESS)
@@ -221,7 +223,10 @@ def process_qa_import(
             logger.warning("No valid QA pairs found: document=%s", normalized_document_id)
             raise _SafeQAImportError("No valid QA pairs found")
         ensure_document_active(runtime, normalized_document_id)
-        progress_lines.append(f"{_progress_ts()} Parsed {len(pairs)} QA pairs.")
+        summary = f"已识别 {len(pairs)} 组问答"
+        if failed_rows:
+            summary += f"，跳过 {len(failed_rows)} 行，请检查原表"
+        progress_lines.append(progress_line(summary))
         run.progress(
             stage="parse_file",
             fraction=0.3,
@@ -238,10 +243,9 @@ def process_qa_import(
         if started.wiki:
             handoffs.append("wiki_incomplete" if failed_rows else "wiki")
         ensure_document_active(runtime, normalized_document_id)
-        progress_lines.append(f"{_progress_ts()} 问答分块已生成，等待索引。")
         with run.stage("persist_chunks"):
             persist_batch(runtime, normalized_document_id, batch, chunks,
-                          message=_progress_message(progress_lines), handoffs=handoffs)
+                          message=merge_progress(None, progress_lines), handoffs=handoffs)
         logger.info(
             "QA import completed: document=%s imported=%s failed=%s",
             normalized_document_id,
@@ -276,8 +280,9 @@ def process_qa_import(
             type(exc).__name__,
         )
         if normalized_document_id is not None:
-            progress_lines.append(f"{_progress_ts()} {safe_error}")
-            fail_batch(runtime, normalized_document_id, batch, _progress_message(progress_lines))
+            hint = _IMPORT_HINTS.get(str(safe_error), "问答导入失败，请稍后重试")
+            progress_lines.append(progress_line(hint))
+            fail_batch(runtime, normalized_document_id, batch, merge_progress(None, progress_lines))
         run.finish(
             BusinessOutcome.FAILURE,
             error_code=error_code,
