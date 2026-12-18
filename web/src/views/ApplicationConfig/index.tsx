@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { useParams, useLocation } from 'react-router-dom';
-import { App, Button, Flex, Popconfirm } from 'antd'
+import { App, Flex } from 'antd'
 import { useTranslation } from 'react-i18next'
 
 import { createConfigVersion, type ConfigVersion } from './configVersion'
@@ -32,7 +32,6 @@ const ApplicationConfig: React.FC = () => {
 
 const ApplicationEditor: React.FC = () => {
   const { message } = App.useApp()
-  const [reloadNeeded, setReloadNeeded] = useState(false)
   const [version, setVersion] = useState<ConfigVersion | null>(null)
   const requestId = useRef(0)
   // Hooks
@@ -121,7 +120,6 @@ const ApplicationEditor: React.FC = () => {
       message.warning(t('application.configVersionInvalid'))
       return false
     }
-    setReloadNeeded(false)
     setApplication(detail)
     setVersion(createConfigVersion(detail, getApplication, (saved, config_version) => {
       setApplication(previous => {
@@ -131,7 +129,6 @@ const ApplicationEditor: React.FC = () => {
     }, issue => {
       const content = t(`application.${issue}`)
       message.warning({ key: 'app-config-version', content })
-      if (issue === 'configVersionConflict' || issue === 'configVersionInvalid') setReloadNeeded(true)
     }))
     return true
   }
@@ -149,13 +146,6 @@ const ApplicationEditor: React.FC = () => {
           }}
           appRef={appRef}
         />
-        {reloadNeeded &&
-          <Flex justify="center" className="rb:bg-amber-50 rb:py-1">
-            <Popconfirm title={t('application.confirmConfigReload')} onConfirm={() => window.location.reload()}>
-              <Button size="small">{t('application.refresh')}</Button>
-            </Popconfirm>
-          </Flex>
-        }
         <div className={`rb:flex-1 rb:min-h-0 rb:overflow-auto ${activeTab === 'arrangement' && application?.type.includes('workflow') ? '' : 'rb:p-3'}`}>
           {activeTab === 'arrangement' && application?.type === 'agent' && <Agent ref={agentRef} onFeaturesLoad={setFeatures} />}
           {activeTab === 'arrangement' && application?.type === 'multi_agent' && <Cluster ref={clusterRef} onFeaturesLoad={setFeatures} />}
