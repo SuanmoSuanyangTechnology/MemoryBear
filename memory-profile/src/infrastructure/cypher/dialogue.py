@@ -5,7 +5,7 @@
 DIALOGUE_EMOTION_BACKFILL_QUERY = """
             MATCH (d:Dialogue)
             WHERE d.end_user_id = $end_user_id
-              AND d.emotion IS NOT NULL AND d.created_at IS NOT NULL
+              AND d.id IS NOT NULL AND d.emotion IS NOT NULL AND d.created_at IS NOT NULL
               AND d.created_at >= $start_dt AND d.created_at < $end_dt
             RETURN d.id AS id, d.created_at AS created_at, d.emotion AS emotion
             """

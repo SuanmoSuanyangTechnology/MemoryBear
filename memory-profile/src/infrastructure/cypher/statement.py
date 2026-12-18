@@ -341,13 +341,11 @@ EMOTION_WORDCLOUD_QUERY = f"""
           AND s.delete_at IS NULL
           AND s.emotion_keywords IS NOT NULL AND s.emotion_type IS NOT NULL
           AND ($emotion_types IS NULL OR s.emotion_type IN $emotion_types)
-        WITH s, {legacy_case_cypher("s.emotion_type")} AS emotion_type
         UNWIND s.emotion_keywords AS keyword
-        WITH keyword, emotion_type, count(*) AS frequency,
+        WITH keyword, s.emotion_type AS emotion_type, count(*) AS frequency,
              avg(s.emotion_intensity) AS avg_intensity
         WHERE keyword IS NOT NULL AND keyword <> ''
         RETURN keyword, frequency, emotion_type, avg_intensity
-        ORDER BY frequency DESC LIMIT $limit
         """
 
 
