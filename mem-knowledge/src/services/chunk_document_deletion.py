@@ -84,7 +84,7 @@ async def _advance(runtime, doc_id, token, stage, **values):
             raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="cleanup superseded")
 
 
-async def _snapshot(runtime, kb_id, doc_id):
+async def _snapshot(runtime, kb_id, doc_id) -> documents.DocumentDeletionSnapshot | None:
     async with runtime.database.async_session() as db:
         doc = await db.get(Document, doc_id)
         if doc is None or doc.kb_id != kb_id or not doc.chunks_delete_requested_at:
