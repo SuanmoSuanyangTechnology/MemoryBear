@@ -12,6 +12,7 @@ from ...errors import KnowledgeError
 from ...services import knowledge as knowledge_service
 from ...services.knowledge_metadata import KnowledgeMetadataService
 from ..dependencies import Principal, get_principal, get_runtime
+from ..permission_dependencies import KNOWLEDGE_READ, require_knowledge_action
 from ..schemas.common import SuccessEnvelope, success
 from ..schemas.knowledge_metadata import (
     BuiltinMetadataEnableRequest,
@@ -70,7 +71,11 @@ def _single_fields_result(result: dict) -> dict[str, Any]:
     }
 
 
-@router.post("/metadata/fields", response_model=SuccessEnvelope[dict[str, Any]])
+@router.post(
+    "/metadata/fields",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def list_common_metadata_fields(
     request: Request,
     data: KnowledgeMetadataFieldsRequest,
@@ -104,7 +109,11 @@ async def list_common_metadata_fields(
     return _success(request, formatted)
 
 
-@router.get("/{kb_id}/metadata", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/{kb_id}/metadata",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def list_metadata_fields(
     request: Request,
     kb_id: uuid.UUID,
@@ -117,7 +126,11 @@ async def list_metadata_fields(
     return _success(request, _single_fields_result(result))
 
 
-@router.post("/{kb_id}/metadata", response_model=SuccessEnvelope[dict[str, Any]])
+@router.post(
+    "/{kb_id}/metadata",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("configure"))],
+)
 async def create_metadata_field(
     request: Request,
     kb_id: uuid.UUID,
@@ -146,6 +159,7 @@ async def create_metadata_field(
 @router.put(
     "/{kb_id}/metadata/{metadata_id}",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("configure"))],
 )
 async def update_metadata_field(
     request: Request,
@@ -172,7 +186,11 @@ async def update_metadata_field(
     )
 
 
-@router.delete("/{kb_id}/metadata/{metadata_id}", response_model=SuccessEnvelope[None])
+@router.delete(
+    "/{kb_id}/metadata/{metadata_id}",
+    response_model=SuccessEnvelope[None],
+    dependencies=[Depends(require_knowledge_action("configure"))],
+)
 async def delete_metadata_field(
     request: Request,
     kb_id: uuid.UUID,
@@ -186,7 +204,11 @@ async def delete_metadata_field(
     return _success(request, msg="字段删除成功")
 
 
-@router.get("/{kb_id}/metadata/builtin", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/{kb_id}/metadata/builtin",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def get_builtin_metadata_fields(
     request: Request,
     kb_id: uuid.UUID,
@@ -205,6 +227,7 @@ async def get_builtin_metadata_fields(
 @router.post(
     "/{kb_id}/metadata/builtin/enable",
     response_model=SuccessEnvelope[dict[str, bool]],
+    dependencies=[Depends(require_knowledge_action("configure"))],
 )
 async def toggle_builtin_metadata(
     request: Request,

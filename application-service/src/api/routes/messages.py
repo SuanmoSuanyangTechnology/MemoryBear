@@ -32,6 +32,12 @@ from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy.orm import Session
 from starlette.responses import JSONResponse
 
+from mem_permission.enforcement import (
+    exempt,
+    require_tenant_menu,
+    require_tenant_tab,
+)
+
 from ...db import detach_instances, get_async_db_context, get_db_context
 from ...errors import BizCode, BusinessException, ResourceNotFoundException
 from ...guards.workspace_access import require_workspace_access
@@ -44,6 +50,7 @@ from ...models import (
     ModelConfig,
     Workspace,
 )
+from ...permission_runtime import application_write_guard, get_permission_user
 from ...schemas.app_schema import (
     AppChatRequest,
     MessageFavoriteResponse,
@@ -102,8 +109,12 @@ Caller = Annotated[Principal, Depends(get_principal)]
 # ==================== Manager face ====================
 
 
-@router.post("/{app_id}/messages/{message_id}/regenerate", summary="重新生成回复",
-             response_model=ApiResponse)
+@router.post(
+    "/{app_id}/messages/{message_id}/regenerate",
+    summary="重新生成回复",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
+)
 async def regenerate_message(
     app_id: UUID,
     message_id: UUID,
@@ -287,6 +298,7 @@ async def regenerate_message(
     "/{app_id}/messages/{message_id}/switch-version/{version}/branch",
     summary="切换版本并返回该分支完整对话链（含节点明细）",
     response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
 )
 def switch_message_version_with_branch(
     app_id: UUID,
@@ -310,8 +322,12 @@ def switch_message_version_with_branch(
     return success(data=branch, msg="消息版本切换成功")
 
 
-@router.get("/{app_id}/messages/{message_id}/versions", summary="获取消息的所有版本",
-            response_model=ApiResponse)
+@router.get(
+    "/{app_id}/messages/{message_id}/versions",
+    summary="获取消息的所有版本",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
+)
 def list_message_versions(
     app_id: UUID,
     message_id: UUID,
@@ -324,8 +340,12 @@ def list_message_versions(
     return success(data=[MessageVersion(**v) for v in versions])
 
 
-@router.post("/{app_id}/messages/{message_id}/feedback", summary="提交消息反馈",
-             response_model=ApiResponse)
+@router.post(
+    "/{app_id}/messages/{message_id}/feedback",
+    summary="提交消息反馈",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
+)
 def submit_message_feedback(
     app_id: UUID,
     message_id: UUID,
@@ -351,8 +371,12 @@ def submit_message_feedback(
     return success(data=MessageFeedbackResponse(**result), msg="反馈提交成功")
 
 
-@router.post("/{app_id}/messages/{message_id}/favorite", summary="收藏/取消收藏消息",
-             response_model=ApiResponse)
+@router.post(
+    "/{app_id}/messages/{message_id}/favorite",
+    summary="收藏/取消收藏消息",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
+)
 def toggle_message_favorite(
     app_id: UUID,
     message_id: UUID,
@@ -375,8 +399,12 @@ def toggle_message_favorite(
     return success(data=MessageFavoriteResponse(**result))
 
 
-@router.get("/{app_id}/messages/{message_id}/feedback", summary="获取用户对消息的反馈",
-            response_model=ApiResponse)
+@router.get(
+    "/{app_id}/messages/{message_id}/feedback",
+    summary="获取用户对消息的反馈",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
+)
 def get_user_feedback(
     app_id: UUID,
     message_id: UUID,
@@ -390,8 +418,12 @@ def get_user_feedback(
     return success(data=result)
 
 
-@router.post("/{app_id}/messages/{message_id}/report", summary="举报消息",
-             response_model=ApiResponse)
+@router.post(
+    "/{app_id}/messages/{message_id}/report",
+    summary="举报消息",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
+)
 def report_message(
     app_id: UUID,
     message_id: UUID,
@@ -421,13 +453,24 @@ def report_message(
 
 
 @router.get("/enums/message_report_types", summary="获取举报类型枚举", response_model=ApiResponse)
+@exempt("枚举字典：老单体路由不带守卫，不读业务数据，不属菜单权限")
 def get_message_report_types():
     """Report-type enum; the host route carries no guard and stays unguarded."""
 
     return success(data=MessageReportType.get_all_types_with_labels(), msg="获取举报类型成功")
 
 
-@router.delete("/{app_id}/messages/{message_id}", summary="删除消息", response_model=ApiResponse)
+def _require_message_write(request: Request, db: DbSession, user=Depends(get_permission_user)):
+    application_write_guard(request, user, db)
+
+
+@router.delete(
+    "/{app_id}/messages/{message_id}",
+    summary="删除消息",
+    response_model=ApiResponse,
+    dependencies=[Depends(_require_message_write)],
+)
+@exempt("删除会话消息没有对应按钮，保留空间访问和应用写入校验")
 def delete_message(
     app_id: UUID,
     message_id: UUID,
@@ -443,7 +486,18 @@ def delete_message(
 # ==================== Report moderation (operations) ====================
 
 
-@router.get("/messages/reports", summary="获取举报列表（待审核）", response_model=ApiResponse)
+@router.get(
+    "/messages/reports",
+    summary="获取举报列表（待审核）",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "log_annotation", resource_guard="workspace_member"
+            )
+        )
+    ],
+)
 def get_reports_for_review(
     workspace_id: WorkspaceId,
     db: DbSession,
@@ -481,7 +535,12 @@ def get_reports_for_review(
     return success(data=PageData(page=meta, items=items))
 
 
-@router.post("/reports/{report_id}/review", summary="审核举报", response_model=ApiResponse)
+@router.post(
+    "/reports/{report_id}/review",
+    summary="审核举报",
+    response_model=ApiResponse,
+)
+@exempt("会话回复举报审核：当前没有对应按钮权限，不限制按钮权限")
 def review_report(
     report_id: UUID,
     payload: ReportReviewRequest,
@@ -501,7 +560,18 @@ def review_report(
     return success(data=result)
 
 
-@router.get("/messages/reports/statistics", summary="获取举报统计", response_model=ApiResponse)
+@router.get(
+    "/messages/reports/statistics",
+    summary="获取举报统计",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "log_annotation", resource_guard="workspace_member"
+            )
+        )
+    ],
+)
 def get_reports_statistics(
     workspace_id: WorkspaceId,
     db: DbSession,

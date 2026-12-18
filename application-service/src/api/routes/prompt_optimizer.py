@@ -18,6 +18,8 @@ from fastapi.responses import StreamingResponse
 from observability_core.trace import get_trace_id
 from sqlalchemy.orm import Session
 
+from mem_permission.enforcement import require_tenant_action, require_tenant_menu
+
 from ...db import get_async_db_context
 from ...i18n import get_current_locale
 from ...integrations.model.errors import ModelInvokeCancelledError
@@ -44,6 +46,13 @@ Caller = Annotated[Principal, Depends(get_principal)]
     "/sessions",
     summary="Create a new prompt optimization session",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.prompt_tuning", "create", resource_guard="workspace_member"
+            )
+        )
+    ],
 )
 def create_prompt_session(db: DbSession, principal: Caller):
     service = PromptOptimizerService(db)
@@ -56,6 +65,11 @@ def create_prompt_session(db: DbSession, principal: Caller):
     "/sessions/{session_id}",
     summary="获取 prompt 优化历史对话",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_menu("business.prompt_tuning", resource_guard="workspace_member")
+        )
+    ],
 )
 def get_prompt_session(session_id: uuid.UUID, db: DbSession, principal: Caller):
     service = PromptOptimizerService(db)
@@ -77,6 +91,13 @@ def get_prompt_session(session_id: uuid.UUID, db: DbSession, principal: Caller):
 @router.post(
     "/sessions/{session_id}/messages",
     summary="Get prompt optimization",
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.prompt_tuning", "run", resource_guard="workspace_member"
+            )
+        )
+    ],
 )
 async def get_prompt_opt(
     session_id: uuid.UUID,
@@ -123,6 +144,13 @@ async def get_prompt_opt(
     "/releases",
     summary="Get prompt optimization",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.prompt_tuning", "update", resource_guard="workspace_member"
+            )
+        )
+    ],
 )
 def save_prompt(data: PromptSaveRequest, db: DbSession, principal: Caller):
     service = PromptOptimizerService(db)
@@ -139,6 +167,13 @@ def save_prompt(data: PromptSaveRequest, db: DbSession, principal: Caller):
     "/releases/{prompt_id}",
     summary="Delete prompt (soft delete)",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.prompt_tuning", "delete", resource_guard="workspace_member"
+            )
+        )
+    ],
 )
 def delete_prompt(prompt_id: uuid.UUID, db: DbSession, principal: Caller):
     service = PromptOptimizerService(db)
@@ -150,6 +185,11 @@ def delete_prompt(prompt_id: uuid.UUID, db: DbSession, principal: Caller):
     "/releases/list",
     summary="Get paginated list of released prompts with optional filter",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_menu("business.prompt_tuning", resource_guard="workspace_member")
+        )
+    ],
 )
 def get_release_list(
     db: DbSession,

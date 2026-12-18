@@ -110,6 +110,11 @@ async def authenticate(request: Request) -> None:
         return
     if not path.startswith(_STORAGE_PREFIX):
         return
+    await authenticate_storage(request)
+
+
+async def authenticate_storage(request: Request) -> None:
+    """Also used for permission-controlled files on otherwise public routes."""
     if settings.auth_mode == "gateway":
         auth = request.headers.get("Authorization", "")
         if not auth.startswith("Bearer "):

@@ -65,6 +65,12 @@ from ..dependencies import (
 )
 from ..error_handlers import render_error
 from ..knowledge_capacity import check_workspace_capacity
+from ..permission_dependencies import (
+    KNOWLEDGE_READ,
+    exempt,
+    knowledge_update_guard,
+    require_knowledge_action,
+)
 from ..query_validation import localized_query_validation
 from ..schemas.chunk import KnowledgeRetrievalSource
 from ..schemas.common import SERVICE_UNAVAILABLE_RESPONSE, SuccessEnvelope, success
@@ -114,6 +120,7 @@ def _success(
 
 
 @router.get("/knowledgetype", response_model=SuccessEnvelope[list[str]])
+@exempt("知识库类型枚举：公开字典接口")
 async def get_knowledge_types(request: Request) -> SuccessEnvelope[list[str]]:
     return _success(
         request,
@@ -123,6 +130,7 @@ async def get_knowledge_types(request: Request) -> SuccessEnvelope[list[str]]:
 
 
 @router.get("/permissiontype", response_model=SuccessEnvelope[list[str]])
+@exempt("知识库权限类型枚举：公开字典接口")
 async def get_permission_types(request: Request) -> SuccessEnvelope[list[str]]:
     return _success(
         request,
@@ -132,6 +140,7 @@ async def get_permission_types(request: Request) -> SuccessEnvelope[list[str]]:
 
 
 @router.get("/parsertype", response_model=SuccessEnvelope[list[str]])
+@exempt("解析器类型枚举：公开字典接口")
 async def get_parser_types(request: Request) -> SuccessEnvelope[list[str]]:
     return _success(
         request,
@@ -140,7 +149,11 @@ async def get_parser_types(request: Request) -> SuccessEnvelope[list[str]]:
     )
 
 
-@router.get("/knowledge_graph_entity_types", response_model=SuccessEnvelope[str])
+@router.get(
+    "/knowledge_graph_entity_types",
+    response_model=SuccessEnvelope[str],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def get_knowledge_graph_entity_types(
     request: Request,
     llm_id: uuid.UUID,
@@ -183,6 +196,7 @@ async def get_knowledge_graph_entity_types(
 @router.get(
     "/check/yuque/auth",
     response_model=SuccessEnvelope[None],
+    dependencies=[Depends(KNOWLEDGE_READ)],
 )
 async def check_yuque_auth(
     request: Request,
@@ -203,6 +217,7 @@ async def check_yuque_auth(
 @router.get(
     "/check/feishu/auth",
     response_model=SuccessEnvelope[None],
+    dependencies=[Depends(KNOWLEDGE_READ)],
 )
 async def check_feishu_auth(
     request: Request,
@@ -226,6 +241,7 @@ async def check_feishu_auth(
 @router.get(
     "/knowledges",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
 )
 async def get_knowledges(
     request: Request,
@@ -279,6 +295,7 @@ async def get_knowledges(
     "/knowledge",
     response_model=SuccessEnvelope[dict[str, Any]],
     responses=SERVICE_UNAVAILABLE_RESPONSE,
+    dependencies=[Depends(require_knowledge_action("create"))],
 )
 async def create_knowledge(
     request: Request,
@@ -308,7 +325,11 @@ async def create_knowledge(
     )
 
 
-@router.post("/{knowledge_id}/copy", response_model=SuccessEnvelope[dict[str, Any]])
+@router.post(
+    "/{knowledge_id}/copy",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("copy"))],
+)
 async def copy_knowledge(
     request: Request,
     knowledge_id: uuid.UUID,
@@ -333,7 +354,11 @@ async def copy_knowledge(
     )
 
 
-@router.get("/{knowledge_id}", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/{knowledge_id}",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def get_knowledge(
     request: Request,
     knowledge_id: uuid.UUID,
@@ -358,6 +383,7 @@ async def get_knowledge(
 @router.get(
     "/{knowledge_id}/chunk-policy",
     response_model=SuccessEnvelope[KnowledgeChunkPolicy],
+    dependencies=[Depends(KNOWLEDGE_READ)],
 )
 async def get_knowledge_chunk_policy(
     request: Request,
@@ -396,6 +422,7 @@ async def update_knowledge(
     request: Request,
     knowledge_id: uuid.UUID,
     update_data: KnowledgeUpdate,
+    authorize_update: Annotated[Any, Depends(knowledge_update_guard(allow_share=True))],
     principal: Annotated[Principal, Depends(get_principal)],
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
     source: Annotated[KnowledgeRetrievalSource, Depends(get_source)],
@@ -408,6 +435,7 @@ async def update_knowledge(
             principal,
             max_folder_depth=runtime.settings.kb_knowledge_folder_max_depth,
         )
+        await authorize_update(plan)
         await validate_requested_knowledge_model_availability(
             update_data.model_dump(exclude_unset=True), principal, runtime.model_runtime
         )
@@ -551,7 +579,11 @@ async def dispatch_knowledge_update(
     return message
 
 
-@router.delete("/{knowledge_id}", response_model=SuccessEnvelope[None])
+@router.delete(
+    "/{knowledge_id}",
+    response_model=SuccessEnvelope[None],
+    dependencies=[Depends(require_knowledge_action("delete"))],
+)
 async def delete_knowledge(
     request: Request,
     knowledge_id: uuid.UUID,
@@ -578,6 +610,7 @@ async def delete_knowledge(
 @router.get(
     "/{knowledge_id}/knowledge_graph",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
 )
 async def get_knowledge_graph(
     request: Request,
@@ -610,6 +643,7 @@ async def get_knowledge_graph(
 @router.delete(
     "/{knowledge_id}/knowledge_graph",
     response_model=SuccessEnvelope[dict[str, str]],
+    dependencies=[Depends(require_knowledge_action("rebuild_graph"))],
 )
 async def delete_knowledge_graph(
     request: Request,
@@ -633,6 +667,7 @@ async def delete_knowledge_graph(
 @router.post(
     "/{knowledge_id}/knowledge_graph",
     response_model=SuccessEnvelope[dict[str, str]],
+    dependencies=[Depends(require_knowledge_action("rebuild_graph"))],
 )
 async def rebuild_knowledge_graph(
     request: Request,
@@ -686,7 +721,11 @@ async def rebuild_knowledge_graph(
     )
 
 
-@router.post("/{knowledge_id}/sync", response_model=SuccessEnvelope[dict[str, str]])
+@router.post(
+    "/{knowledge_id}/sync",
+    response_model=SuccessEnvelope[dict[str, str]],
+    dependencies=[Depends(require_knowledge_action("sync"))],
+)
 async def sync_knowledge(
     request: Request,
     knowledge_id: uuid.UUID,
@@ -711,7 +750,10 @@ async def sync_knowledge(
     )
 
 
-@router.get("/{kb_id}/qa/export")
+@router.get(
+    "/{kb_id}/qa/export",
+    dependencies=[Depends(require_knowledge_action("export"))],
+)
 async def export_knowledge_qa_csv(
     kb_id: uuid.UUID,
     principal: Annotated[Principal, Depends(get_principal)],
@@ -731,7 +773,10 @@ async def export_knowledge_qa_csv(
     )
 
 
-@router.post("/{kb_id}/batch-download")
+@router.post(
+    "/{kb_id}/batch-download",
+    dependencies=[Depends(require_knowledge_action("download"))],
+)
 async def kb_batch_download(
     kb_id: uuid.UUID,
     principal: Annotated[Principal, Depends(get_principal)],

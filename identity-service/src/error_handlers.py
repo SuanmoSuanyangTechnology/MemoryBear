@@ -113,7 +113,12 @@ def register_error_handlers(application: FastAPI) -> None:
             _request_trace_id(request),
             exc_info=exc.cause if exc.cause is not None else None,
         )
-        display = user_message(numeric, language) or filtered_message
+        display_key = exc.context.get("display_key")
+        display = (
+            translate(display_key, language)
+            if display_key
+            else user_message(numeric, language) or filtered_message
+        )
         detail = format_diagnostics(
             trace_id=_request_trace_id(request), detail=filtered_message
         )

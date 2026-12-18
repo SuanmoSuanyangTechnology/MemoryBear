@@ -9,6 +9,7 @@ from ...application.runtime import ProcessRuntime
 from ...errors import KnowledgeError
 from ...services import document_v1 as service
 from ..dependencies import Principal, get_principal, get_runtime, get_source
+from ..permission_dependencies import KNOWLEDGE_READ, require_knowledge_action
 from ..error_handlers import request_locale
 from ..schemas.common import SuccessEnvelope, success
 from ..schemas.document_v1 import RechunkData
@@ -21,7 +22,11 @@ router = APIRouter(
 )
 
 
-@router.get("/{document_id}", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/{document_id}",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def get_document(
     request: Request,
     document_id: UUID,
@@ -41,6 +46,7 @@ async def get_document(
     "/{document_id}/rechunk",
     response_model=SuccessEnvelope[RechunkData],
     response_model_exclude_none=True,
+    dependencies=[Depends(require_knowledge_action("reparse"))],
 )
 async def rechunk_document(
     request: Request,

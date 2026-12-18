@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from ...application.runtime import ProcessRuntime
 from ...services import knowledge_share as share_service
 from ..dependencies import Principal, get_principal, get_runtime
+from ..permission_dependencies import KNOWLEDGE_READ, require_knowledge_action
 from ..schemas.common import SuccessEnvelope, success
 from ..schemas.knowledge_share import (
     KnowledgeShareCreate,
@@ -35,6 +36,7 @@ def _success(
 @router.get(
     "/{kb_id}/knowledgeshares",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
 )
 async def get_knowledgeshares(
     request: Request,
@@ -71,7 +73,11 @@ async def get_knowledgeshares(
     )
 
 
-@router.post("/knowledgeshare", response_model=SuccessEnvelope[dict[str, Any]])
+@router.post(
+    "/knowledgeshare",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("share"))],
+)
 async def create_knowledgeshare(
     request: Request,
     create_data: KnowledgeShareCreate,
@@ -87,7 +93,11 @@ async def create_knowledgeshare(
     )
 
 
-@router.get("/{knowledgeshare_id}", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/{knowledgeshare_id}",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def get_knowledgeshare(
     request: Request,
     knowledgeshare_id: uuid.UUID,
@@ -106,7 +116,11 @@ async def get_knowledgeshare(
     )
 
 
-@router.delete("/{knowledgeshare_id}", response_model=SuccessEnvelope[None])
+@router.delete(
+    "/{knowledgeshare_id}",
+    response_model=SuccessEnvelope[None],
+    dependencies=[Depends(require_knowledge_action("unshare"))],
+)
 async def delete_knowledgeshare(
     request: Request,
     knowledgeshare_id: uuid.UUID,
@@ -121,7 +135,11 @@ async def delete_knowledgeshare(
     )
 
 
-@router.post("/share", response_model=SuccessEnvelope[KnowledgeShareResult])
+@router.post(
+    "/share",
+    response_model=SuccessEnvelope[KnowledgeShareResult],
+    dependencies=[Depends(require_knowledge_action("share"))],
+)
 async def create_or_reuse_knowledgeshare(
     create_data: KnowledgeShareRequest,
     principal: Annotated[Principal, Depends(get_principal)],

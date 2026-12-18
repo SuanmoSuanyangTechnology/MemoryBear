@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, Header, Query, Request
+from mem_permission.enforcement import require_tenant_action
 from sqlalchemy.orm import Session
 
 from ...api.dependencies import Principal, get_principal, get_runtime, get_sync_db
 from ...api.schemas.common import success
+from ...external_catalog.types import ResourceType
+from ...permission_runtime import get_permission_user
 from ...runtime import ProcessRuntime
 from ...schemas.external_catalog_schema import InstallRequest, PublicationRequest
 from ...services.external_catalog_service import ExternalCatalogService
@@ -78,9 +81,36 @@ def get_publication_status(
     return success(data=data.model_dump(mode="json"))
 
 
+_INSTALL_CHECKS = {
+    ResourceType.APP: require_tenant_action('business.market', 'acquire_app'),
+    ResourceType.SKILL_PACKAGE: require_tenant_action('business.market', 'acquire_skill'),
+    ResourceType.TOOL: require_tenant_action('business.market', 'acquire_tool'),
+}
+
+
+async def _authorized_install(
+    payload: InstallRequest,
+    request: Request,
+    db: DbSession,
+    user=Depends(get_permission_user),
+) -> InstallRequest:
+    # Authorize before idempotency replay. The service also validates the downloaded
+    # bundle against this exact type before dispatching to the install adapter.
+    await _INSTALL_CHECKS[payload.resource_type](request, user, db)
+    return payload
+
+
+# Expose all three branches to startup reconciliation, not as runtime OR grants.
+_app_spec, *_other_specs = [check.__permission_spec__ for check in _INSTALL_CHECKS.values()]
+_authorized_install.__permission_spec__ = {
+    **_app_spec,
+    'alternatives': tuple((s['menu_code'], s['tab_code'], s['action_code']) for s in _other_specs),
+}
+
+
 @router.post("/installations", summary="从社区市场安装")
 def create_installation(
-    payload: InstallRequest,
+    payload: Annotated[InstallRequest, Depends(_authorized_install)],
     db: DbSession,
     runtime: RuntimeDep,
     caller: Caller,

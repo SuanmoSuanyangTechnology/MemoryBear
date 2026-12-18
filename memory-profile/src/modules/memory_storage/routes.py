@@ -13,6 +13,7 @@ from src.i18n import get_request_language
 from src.middleware.auth import MemoryPrincipal
 from src.middleware.identity import require_memory_context
 from src.modules.memory_storage.handler import MemoryStorageHandler
+from src.permission_runtime import require_tenant_action, require_tenant_menu
 from src.schemas.memory_storage import (
     DeleteNodeRequest,
     HotMemoryTag,
@@ -96,7 +97,10 @@ async def memory_space_relationship_evolution(request: Request, context: Context
     return await _handler(request).relationship_evolution(context, id, label)
 
 
-@router.get("/analytics/hot_memory_tags", response_model=ApiResponse[list[HotMemoryTag]])
+@router.get(
+    "/analytics/hot_memory_tags", response_model=ApiResponse[list[HotMemoryTag]],
+    dependencies=[Depends(require_tenant_menu("business.home", resource_guard="current_workspace"))],
+)
 async def memory_storage_hot_memory_tags(
     request: Request,
     context: Context,
@@ -123,7 +127,17 @@ async def hot_memory_tags(
     )
 
 
-@router.post("/pilot_run", response_model=None)
+@router.post(
+    "/pilot_run",
+    response_model=None,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.memory", "debug", resource_guard="current_workspace"
+            )
+        )
+    ],
+)
 async def pilot_run(request: Request, context: Context, payload: PilotRunInput):
     language = get_language_from_header(request.headers.get("X-Language-Type"))
     stream = await _handler(request).pilot_run(context, payload, language)
@@ -134,7 +148,17 @@ async def pilot_run(request: Request, context: Context, payload: PilotRunInput):
     )
 
 
-@router.post("/chat", response_model=None)
+@router.post(
+    "/chat",
+    response_model=None,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.memory", "debug", resource_guard="current_workspace"
+            )
+        )
+    ],
+)
 async def chat(request: Request, context: Context, payload: TrialRunChatInput):
     language = get_language_from_header(request.headers.get("X-Language-Type"))
     stream = await _handler(request).chat(context, payload, language)
@@ -145,7 +169,13 @@ async def chat(request: Request, context: Context, payload: TrialRunChatInput):
     )
 
 
-@router.delete("/end-users/{end_user_id}", response_model=ApiResponse[Any])
+@router.delete(
+    "/end-users/{end_user_id}",
+    response_model=ApiResponse[Any],
+    dependencies=[
+        Depends(require_tenant_action("business.user_memory", "delete", resource_guard="current_workspace"))
+    ],
+)
 async def delete_end_user(request: Request, context: Context, end_user_id: UUID):
     return await _handler(request).delete_end_user(context, end_user_id)
 

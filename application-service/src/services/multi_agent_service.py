@@ -26,9 +26,11 @@ from ..errors import (
     get_current_locale,
 )
 from ..integrations.model.errors import ModelInvokeCancelledError
+from .app_version import advance_app_version, commit_app_edit, version_conflict
 from ..memory.retrieval_trace.tool_steps import (
     ToolStepCollector,
     apply_agent_event,
+    apply_reasoning_event,
     apply_text_event,
     apply_tool_event,
     merge_tool_steps,
@@ -236,6 +238,15 @@ class MultiAgentService:
         """
         return MultiAgentConfigRepository(self.db).get_by_app_id(app_id)
 
+    async def _load_run_config(self, app_id: uuid.UUID, request: MultiAgentRunRequest):
+        config = await self.get_config_async(app_id)
+        expected = getattr(request, "config_version", None)
+        if expected is not None and expected != await self.db.scalar(
+            select(App.config_version).where(App.id == app_id)
+        ):
+            raise version_conflict(app_id, expected)
+        return config
+
     async def get_config_async(self, app_id: uuid.UUID) -> MultiAgentConfig | None:
         """Async variant of ``get_config`` (runtime plane); falls back to the
         sync read when ``self.db`` is a plain Session."""
@@ -266,10 +277,11 @@ class MultiAgentService:
         if not config:
             return None
 
-        # Compatibility code
-        if not config.default_model_config_id:
+        # Read-time fallback only. Never dirty the draft on GET.
+        model_id = config.default_model_config_id
+        if not model_id:
             master_release = self.db.get(AppRelease, config.master_agent_id)
-            config.default_model_config_id = (
+            model_id = (
                 master_release.default_model_config_id if master_release else None
             )
 
@@ -282,7 +294,7 @@ class MultiAgentService:
             # already carries it through MultiAgentConfigSchema).
             "master_agent_id": config.master_agent_id,
             "master_agent_name": config.master_agent_name,
-            "default_model_config_id": config.default_model_config_id,
+            "default_model_config_id": model_id,
             "model_parameters": config.model_parameters,
             "orchestration_mode": config.orchestration_mode,
             "sub_agents": self.describe_sub_agents(config.sub_agents),
@@ -491,7 +503,9 @@ class MultiAgentService:
     def update_config(
         self,
         app_id: uuid.UUID,
-        data: MultiAgentConfigUpdate
+        data: MultiAgentConfigUpdate,
+        *,
+        expected_version: int | None,
     ) -> MultiAgentConfig:
         """Update the multi-agent config.
 
@@ -502,6 +516,7 @@ class MultiAgentService:
         Returns:
             The updated config
         """
+        version = advance_app_version(self.db, app_id, expected_version)
         config = self.get_config(app_id)
         stored_tools = (
             config.supervisor_config.get("tools")
@@ -517,8 +532,7 @@ class MultiAgentService:
             if config.sub_agents is None:
                 config.sub_agents = []
             self.db.add(config)
-            self.db.commit()
-            self.db.refresh(config)
+            commit_app_edit(self.db, config, app_id, version)
             logger.info(
                 "创建多 Agent 配置成功",
                 extra={
@@ -555,8 +569,7 @@ class MultiAgentService:
         # explicitly cleared capability surface is the user's intent)
         config.supervisor_config = new_config.supervisor_config
         config.aggregation_strategy = new_config.aggregation_strategy or config.aggregation_strategy
-        self.db.commit()
-        self.db.refresh(config)
+        commit_app_edit(self.db, config, app_id, version)
 
         logger.info(
             "更新多 Agent 配置成功",
@@ -587,7 +600,7 @@ class MultiAgentService:
         # 1. Load the config. This entry point sits on the runtime plane where
         # self.db is an AsyncSession, so the async read is required (the host
         # used the sync get_config here, which cannot run against AsyncSession).
-        config = await self.get_config_async(app_id)
+        config = await self._load_run_config(app_id, request)
         if not config:
             raise BusinessException("多 Agent 配置不存在", BizCode.CONFIG_MISSING)
 
@@ -771,7 +784,7 @@ class MultiAgentService:
             SSE events
         """
         # 1. Load the config
-        config = await self.get_config_async(app_id)
+        config = await self._load_run_config(app_id, request)
         if not config:
             raise BusinessException("多 Agent 配置不存在", BizCode.CONFIG_MISSING)
 
@@ -779,6 +792,7 @@ class MultiAgentService:
             raise BusinessException("多 Agent 配置已禁用", BizCode.NOT_FOUND)
 
         full_content = ""
+        full_reasoning = ""
         total_tokens = 0
         # Supervisor's own tool calls (sub-agent tools never reach this stream),
         # kept in arrival order so the timeline survives a refresh.
@@ -924,6 +938,31 @@ class MultiAgentService:
                     yield f"event: {_event_name}\ndata: {_reduced_json}\n\n"
                     continue
 
+            if _event_name == "reasoning" and "data:" in event:
+                # Reasoning is a timeline step (supervisor's own thinking runs):
+                # parse → reduce → re-emit so each run carries its seq and the
+                # text is accumulated for meta_data.reasoning_content.
+                try:
+                    _payload = json.loads(event.split("data: ", 1)[1].strip())
+                except Exception:
+                    yield event
+                else:
+                    # A sub-agent's own reasoning carries agent attribution and
+                    # belongs to that agent block, not this turn's timeline.
+                    if any(
+                        _k in _payload
+                        for _k in (
+                            "execution_id", "parent_execution_id",
+                            "orchestration_mode", "agent_id", "agent_name",
+                        )
+                    ):
+                        yield event
+                    else:
+                        full_reasoning += str(_payload.get("content") or "")
+                        _reduced = apply_reasoning_event(tool_steps, _payload)
+                        yield f"event: reasoning\ndata: {json.dumps(_reduced, ensure_ascii=False)}\n\n"
+                continue
+
             if _event_name == "message" and "data:" in event:
                 # Same rebuild for the body: `seq` marks the text segment this
                 # chunk belongs to, so the client can interleave body text with
@@ -985,6 +1024,7 @@ class MultiAgentService:
         _result.message_id = message_id
         _result.user_message_id = user_message_id
         _result.full_content = full_content
+        _result.full_reasoning = full_reasoning
         _result.total_tokens = total_tokens
         _result.assistant_meta = merge_tool_steps({
             "elapsed_time": elapsed_time,
@@ -1628,6 +1668,7 @@ class MultiAgentService:
         orchestrator = await MultiAgentOrchestrator.create(self.db, resolved_config)
 
         full_content = ""
+        full_reasoning = ""
         usage: dict[str, Any] = {}
         end_extras: dict[str, Any] = {}
         tool_steps = ToolStepCollector()
@@ -1691,6 +1732,15 @@ class MultiAgentService:
                 if _ev == "message" and "content" in _data:
                     full_content += _data["content"]
                     event = _sse(_ev, apply_text_event(tool_steps, _data))
+                elif _ev == "reasoning" and "content" in _data and not any(
+                    _k in _data
+                    for _k in (
+                        "execution_id", "parent_execution_id",
+                        "orchestration_mode", "agent_id", "agent_name",
+                    )
+                ):
+                    full_reasoning += str(_data["content"] or "")
+                    event = _sse(_ev, apply_reasoning_event(tool_steps, _data))
                 elif _data and _ev in _TOOL_EVENT_NAMES:
                     event = _sse(_ev, apply_tool_event(tool_steps, _ev, _data))
                 elif _data and _ev in _AGENT_STEP_EVENTS:
@@ -1751,7 +1801,17 @@ class MultiAgentService:
             version=new_version,
             parent_message_id=parent_msg_id,
             meta_data=merge_tool_steps(
-                self._build_regenerate_meta(message_id, usage=usage, extra=end_extras),
+                self._build_regenerate_meta(
+                    message_id,
+                    usage=usage,
+                    extra={
+                        **end_extras,
+                        **(
+                            {"reasoning_content": full_reasoning}
+                            if full_reasoning else {}
+                        ),
+                    },
+                ),
                 tool_steps,
             ),
             message_id=new_message_id,

@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
 from ..cache.workflow_cache import delete_workflow_config
+from .app_version import advance_app_version, commit_app_edit
 from ..errors import (
     BizCode,
     BusinessException,
@@ -857,6 +858,7 @@ class AppService:
 
         app_dict = {
             "id": app.id,
+            "config_version": app.config_version,
             "workspace_id": app.workspace_id,
             "created_by": app.created_by,
             "name": display_name,
@@ -1116,6 +1118,7 @@ class AppService:
             *,
             app_id: uuid.UUID,
             data: app_schema.AppUpdate,
+            expected_version: int | None,
             workspace_id: uuid.UUID | None = None
     ) -> App:
         """Update basic app information.
@@ -1137,19 +1140,15 @@ class AppService:
         app = self._get_app_or_404(app_id)
         self._validate_app_writable(app, workspace_id)
 
-        changed = False
-        for field_name in [
-            "name", "description", "icon", "icon_type", "visibility", "status", "tags",
-        ]:
-            val = getattr(data, field_name, None)
-            if val is not None:
+        changes = data.model_dump(exclude_none=True, exclude={"config_version"})
+        if changes:
+            version = advance_app_version(self.db, app_id, expected_version)
+            # The legacy unconditional writer may have waited for another edit.
+            if expected_version is None:
+                self.db.refresh(app)
+            for field_name, val in changes.items():
                 setattr(app, field_name, val)
-                changed = True
-
-        if changed:
-            app.updated_at = utcnow_naive()
-            self.db.commit()
-            self.db.refresh(app)
+            commit_app_edit(self.db, app, app_id, version)
             logger.info("应用更新成功", extra={"app_id": str(app_id)})
         else:
             logger.debug("应用无变更", extra={"app_id": str(app_id)})
@@ -2127,6 +2126,7 @@ class AppService:
             *,
             app_id: uuid.UUID,
             data: app_schema.AgentConfigUpdate,
+            expected_version: int | None,
             workspace_id: uuid.UUID | None = None
     ) -> AgentConfig:
         """Update the Agent config.
@@ -2172,6 +2172,7 @@ class AppService:
                     self.db, data.default_model_config_id, tenant_id=tenant_id
                 )
 
+        version = advance_app_version(self.db, app_id, expected_version)
         stmt = (
             select(AgentConfig)
             .where(AgentConfig.app_id == app_id, AgentConfig.is_active.is_(True))
@@ -2207,8 +2208,7 @@ class AppService:
 
         agent_cfg.updated_at = now
 
-        self.db.commit()
-        self.db.refresh(agent_cfg)
+        commit_app_edit(self.db, agent_cfg, app_id, version)
 
         logger.info("Agent 配置更新成功", extra={"app_id": str(app_id)})
         return agent_cfg
@@ -2284,7 +2284,9 @@ class AppService:
             )
             if not release:
                 raise BusinessException("该应用尚未发布，无法使用", BizCode.APP_NOT_PUBLISHED)
-            return self._agent_config_from_release(release)
+            config = self._agent_config_from_release(release)
+            config.config_version = app.config_version
+            return config
 
         stmt = select(AgentConfig).where(
             AgentConfig.app_id == app_id,
@@ -2294,6 +2296,10 @@ class AppService:
         )
 
         config = self.db.scalars(stmt).first()
+        if config:
+            # Read-time enrichment must not dirty the draft or trigger autoflush.
+            self.db.expunge(config)
+            config.config_version = app.config_version
 
         try:
             config_memory = config.memory
@@ -2306,7 +2312,9 @@ class AppService:
 
         # Return a default config template (not saved to the DB)
         logger.debug("配置不存在，返回默认模板", extra={"app_id": str(app_id)})
-        return self._create_default_agent_config(app_id)
+        config = self._create_default_agent_config(app_id)
+        config.config_version = app.config_version
+        return config
 
     def get_default_model_parameters(
             self,
@@ -2440,22 +2448,23 @@ class AppService:
             )
             if not release:
                 raise BusinessException("该应用尚未发布，无法使用", BizCode.APP_NOT_PUBLISHED)
-            return self._workflow_config_from_release(release)
+            config = self._workflow_config_from_release(release)
+            config.config_version = app.config_version
+            return config
 
         repo = WorkflowConfigRepository(self.db)
         config = repo.get_by_app_id(app_id)
-        if config:
-            return config
-
-        # Return a default config template (not saved to the DB)
-        logger.debug("配置不存在，返回默认模板", extra={"app_id": str(app_id)})
-        return self._create_default_workflow_config(app_id, app.type)
+        if not config:
+            config = self._create_default_workflow_config(app_id, app.type)
+        config.config_version = app.config_version
+        return config
 
     def update_workflow_config(
             self,
             *,
             app_id: uuid.UUID,
             data: workflow_schema.WorkflowConfigUpdate,
+            expected_version: int | None,
             workspace_id: uuid.UUID | None = None,
             redis_client: Any,
     ) -> WorkflowConfig:
@@ -2489,6 +2498,7 @@ class AppService:
                 BizCode.APP_TYPE_NOT_SUPPORTED,
             )
 
+        version = advance_app_version(self.db, app_id, expected_version)
         # Load the existing config
         repo = WorkflowConfigRepository(self.db)
         workflow_cfg = repo.get_by_app_id(app_id)
@@ -2568,8 +2578,7 @@ class AppService:
             workflow_cfg.workflow_type = config_dict["workflow_type"]
             workflow_cfg.updated_at = now
 
-        self.db.commit()
-        self.db.refresh(workflow_cfg)
+        commit_app_edit(self.db, workflow_cfg, app_id, version)
         delete_workflow_config(redis_client, app_id)
 
         logger.info("Workflow 配置更新成功", extra={"app_id": str(app_id)})

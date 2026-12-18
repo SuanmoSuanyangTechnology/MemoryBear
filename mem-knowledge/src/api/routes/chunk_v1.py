@@ -11,6 +11,7 @@ from ...errors import KnowledgeError
 from ...errors.mapping import handle_chunk_embedding_length
 from ...services import chunk as chunk_service
 from ..dependencies import Principal, get_principal, get_runtime
+from ..permission_dependencies import require_knowledge_action
 from ..schemas.chunk import ChunkBatchCreate, ChunkCreate, ChunkUpdate
 from ..schemas.common import SuccessEnvelope, success
 from .chunk import _mutation_store
@@ -21,6 +22,7 @@ router = APIRouter(prefix="/chunks/v1", tags=["chunks-v1"])
 @router.post(
     "/{kb_id}/{document_id}/chunk",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("chunk_update"))],
 )
 async def create_chunk(
     kb_id: UUID,
@@ -67,6 +69,7 @@ async def create_chunk(
 @router.post(
     "/{kb_id}/{document_id}/chunk/batch",
     response_model=SuccessEnvelope[list[dict[str, Any]]],
+    dependencies=[Depends(require_knowledge_action("chunk_update"))],
 )
 async def create_chunks_batch(
     kb_id: UUID,
@@ -118,6 +121,7 @@ async def create_chunks_batch(
 @router.put(
     "/{kb_id}/{document_id}/{doc_id}",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("chunk_update"))],
 )
 async def update_chunk(
     kb_id: UUID,

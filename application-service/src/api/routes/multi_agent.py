@@ -15,13 +15,15 @@ from fastapi import APIRouter, Depends, Query
 from observability_core.trace import get_trace_id
 from sqlalchemy.orm import Session
 
+from mem_permission.enforcement import require_tenant_action, require_tenant_menu, require_tenant_tab
+
 from ...db import get_async_db_context, get_db_context
 from ...guards.workspace_access import require_workspace_access
 from ...i18n import get_current_locale
 from ...integrations.model.errors import ModelInvokeCancelledError
 from ...schemas.multi_agent_schema import (
     MultiAgentConfigSchema,
-    MultiAgentConfigUpdate,
+    VersionedMultiAgentConfigUpdate,
     MultiAgentRunRequest,
 )
 from ...services.app_service import AppService
@@ -47,6 +49,13 @@ WorkspaceId = Annotated[UUID, Depends(require_workspace_access)]
     "/{app_id}/multi-agent",
     summary="获取当前应用的最新有效多 Agent 配置",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "orchestration", resource_guard="application"
+            )
+        )
+    ],
 )
 def get_multi_agent_configs(
     app_id: UUID,
@@ -68,22 +77,31 @@ def get_multi_agent_configs(
         # Shared with the v1 face (`/v1/apps/{id}/app-config?type=multi_agent`);
         # an inline copy here would let the two faces drift apart silently.
         return success(
-            data=default_multi_agent_config(app_id),
+            data={**default_multi_agent_config(app_id), "config_version": app.config_version},
             msg="该应用暂无配置，返回默认模板"
         )
 
-    # config is already a dict; return it directly
-    return success(data=config)
+    return success(data={**config, "config_version": app.config_version})
 
 
 @router.put(
     "/{app_id}/multi-agent",
     summary="更新多 Agent 配置",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "save_config",
+                "orchestration",
+                resource_guard="application_write",
+            )
+        )
+    ],
 )
 def update_multi_agent_config(
     app_id: UUID,
-    data: MultiAgentConfigUpdate,
+    data: VersionedMultiAgentConfigUpdate,
     workspace_id: WorkspaceId,
     db: DbSession,
     principal: Caller,
@@ -93,7 +111,7 @@ def update_multi_agent_config(
     app = app_service._get_app_or_404(app_id)
     app_service._validate_app_writable(app, workspace_id)
 
-    config = MultiAgentService(db).update_config(app_id, data)
+    config = MultiAgentService(db).update_config(app_id, data, expected_version=data.config_version)
     return success(
         data=MultiAgentConfigSchema.model_validate(config),
         msg="多 Agent 配置更新成功"
@@ -104,6 +122,13 @@ def update_multi_agent_config(
     "/{app_id}/handoffs/test-routing",
     summary="测试 Handoff 路由决策",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "orchestration", resource_guard="application"
+            )
+        )
+    ],
 )
 def test_handoff_routing(
     app_id: UUID,
@@ -159,6 +184,7 @@ async def _prepare_handoffs_memory_context_async(
     "/{app_id}/chat/handoffs",
     summary="支持 Agent Handoffs 的聊天接口",
     response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
 )
 async def chat_with_handoffs(
     app_id: UUID,
@@ -182,6 +208,7 @@ async def chat_with_handoffs(
 @router.post(
     "/{app_id}/chat/handoffs/stream",
     summary="流式 Agent Handoffs 聊天接口",
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
 )
 async def chat_with_handoffs_stream(
     app_id: UUID,
@@ -234,6 +261,9 @@ async def chat_with_handoffs_stream(
     "/conversations/{conversation_id}/handoffs/history",
     summary="获取会话的 Handoff 历史",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(require_tenant_menu("business.application", resource_guard="workspace_member"))
+    ],
 )
 def get_handoff_history(
     conversation_id: str,
@@ -253,6 +283,9 @@ def get_handoff_history(
     "/conversations/{conversation_id}/handoffs",
     summary="清除会话的 Handoff 状态",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(require_tenant_menu("business.application", resource_guard="workspace_member"))
+    ],
 )
 def clear_handoff_state(
     conversation_id: str,

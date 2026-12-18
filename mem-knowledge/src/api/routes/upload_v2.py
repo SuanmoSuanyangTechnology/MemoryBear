@@ -24,6 +24,7 @@ from ...services.qa_import import dispatch_qa_import, prepare_qa_import_resource
 from ...services.upload_deduplication import discard_unpublished_qa_upload, save_new_upload
 from ...tasks.dispatch import TaskDispatcher, TaskNotPublishedError
 from ..dependencies import Principal, get_principal, get_runtime, get_source
+from ..permission_dependencies import exempt, require_knowledge_action
 from ..knowledge_capacity import check_workspace_capacity
 from ..schemas.chunk import KnowledgeRetrievalSource
 from ..upload_contract import (
@@ -38,6 +39,7 @@ gateway_router = APIRouter(tags=["knowledge-upload-v2"])
 
 @gateway_router.post(GATEWAY_DOCUMENT_UPLOAD_PATH + "/", include_in_schema=False)
 @gateway_router.post(GATEWAY_QA_UPLOAD_PATH + "/", include_in_schema=False)
+@exempt("上传尾斜杠重定向入口")
 async def redirect_upload(
     request: Request,
     source: Annotated[KnowledgeRetrievalSource, Depends(get_source)],
@@ -65,10 +67,12 @@ async def read_upload(file: UploadFile, runtime: ProcessRuntime) -> bytes:
 @router.post(
     UploadKind.DOCUMENT, status_code=201, responses=upload_responses(outer_status=402),
     response_model=UploadCreated[UploadedDocument],
+    dependencies=[Depends(require_knowledge_action("upload"))],
 )
 @gateway_router.post(
     GATEWAY_DOCUMENT_UPLOAD_PATH, status_code=201, responses=upload_responses(outer_status=402),
     response_model=UploadCreated[UploadedDocument],
+    dependencies=[Depends(require_knowledge_action("upload"))],
 )
 async def upload_document(
     request: Request,
@@ -97,10 +101,12 @@ async def upload_document(
 @router.post(
     UploadKind.QA, status_code=201, responses=upload_responses(qa=True),
     response_model=UploadCreated[UploadedQA],
+    dependencies=[Depends(require_knowledge_action("upload"))],
 )
 @gateway_router.post(
     GATEWAY_QA_UPLOAD_PATH, status_code=201, responses=upload_responses(qa=True),
     response_model=UploadCreated[UploadedQA],
+    dependencies=[Depends(require_knowledge_action("upload"))],
 )
 async def upload_qa(
     request: Request,

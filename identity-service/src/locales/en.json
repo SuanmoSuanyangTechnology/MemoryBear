@@ -646,6 +646,7 @@
       "permission_denied": "Permission denied to access this user",
       "cannot_delete_self": "Cannot delete yourself",
       "cannot_deactivate_self": "Cannot deactivate yourself",
+      "activation_requires_workspace": "This user has no assigned workspace. Assign a workspace before enabling the account.",
       "already_deactivated": "User is already deactivated",
       "already_activated": "User is already activated",
       "password_verification_failed": "Password verification failed",

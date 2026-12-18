@@ -67,6 +67,7 @@ from app.core.memory.retrieval_trace.stage_events import capture_memory_stage_st
 from app.core.memory.retrieval_trace.tool_steps import (
     ToolStepCollector,
     apply_agent_event,
+    apply_reasoning_event,
     apply_text_event,
     apply_tool_event,
     merge_tool_steps,
@@ -1589,7 +1590,12 @@ class AppChatService:
                     total_tokens = chunk
                 elif isinstance(chunk, dict) and chunk.get("type") == "reasoning":
                     full_reasoning += chunk['content']
-                    yield f"event: reasoning\ndata: {json.dumps({'content': chunk['content']}, ensure_ascii=False)}\n\n"
+                    # 思考也是时间线步骤：与正文/工具共用同一 collector 分配 seq，
+                    # 每次思考各自成步，不再合并到同一个思考框。
+                    _reasoning_payload = apply_reasoning_event(
+                        tool_steps, {"content": chunk['content']}
+                    )
+                    yield f"event: reasoning\ndata: {json.dumps(_reasoning_payload, ensure_ascii=False)}\n\n"
                 elif isinstance(chunk, dict) and chunk.get("type") == "node_executions":
                     node_executions = chunk.get("data", [])
                     if capture_memory_stages:
@@ -2279,6 +2285,7 @@ class AppChatService:
             yield f"event: start\ndata: {json.dumps({'conversation_id': str(conversation_id), 'message_id': str(message_id), 'user_message_id': str(user_message_id)}, ensure_ascii=False)}\n\n"
 
             full_content = ""
+            full_reasoning = ""
             total_tokens = 0
             # 编排器内部捕获异常后只发 error 帧不抛出：记下统一错误帧，本轮按
             # failed 落库（content=用户可读 msg，meta.error=诊断），否则日志 content 为空。
@@ -2383,6 +2390,26 @@ class AppChatService:
 
                 if _event_name == "end":
                     held_end_event = event
+                elif _event_name == "reasoning" and "data:" in event:
+                    # 思考也是集群时间线步骤：编排器每次主管思考发一帧，这里分配 seq
+                    # （与正文/工具/Agent 共用一个 collector）并累加思考全文供落库。
+                    try:
+                        _payload = json.loads(event.split("data: ", 1)[1].strip())
+                    except Exception:
+                        yield event
+                    else:
+                        if any(
+                            _k in _payload
+                            for _k in (
+                                "execution_id", "parent_execution_id",
+                                "orchestration_mode", "agent_id", "agent_name",
+                            )
+                        ):
+                            yield event
+                        else:
+                            full_reasoning += str(_payload.get("content") or "")
+                            _reduced = apply_reasoning_event(tool_steps, _payload)
+                            yield f"event: reasoning\ndata: {json.dumps(_reduced, cls=CustomJsonEncoder, ensure_ascii=False)}\n\n"
                 elif _event_name in _TOOL_EVENT_NAMES and "data:" in event:
                     # 解析 → 归约 → 重发：payload 必须先带上 `seq`（终态事件还有
                     # `duration_ms`）才能离开本层，所以这里是重组帧而不是直接转发。
@@ -2457,6 +2484,7 @@ class AppChatService:
             _result.message_id = message_id
             _result.user_message_id = user_message_id
             _result.full_content = full_content
+            _result.full_reasoning = full_reasoning
             _result.total_tokens = total_tokens
             _result.assistant_meta = merge_tool_steps({
                 "elapsed_time": elapsed_time,

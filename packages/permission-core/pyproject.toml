@@ -1,0 +1,26 @@
+[project]
+name = "mem-permission"
+version = "0.1.0"
+description = "Shared permission runtime (menu/tab/action catalogue, grants, FastAPI enforcement) for MemoryBear services"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.119,<1",
+    "sqlalchemy[asyncio]>=2.0.44,<3",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mem_permission"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/mem_permission/catalog" = "mem_permission/catalog"
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

@@ -16,6 +16,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
+from mem_permission.enforcement import require_tenant_tab
+
 from ...errors import BizCode, BusinessException
 from ...guards.workspace_access import require_workspace_access
 from ...integrations.file_service import get_sync_file_service_client
@@ -43,7 +45,18 @@ DbSession = Annotated[Session, Depends(get_sync_db)]
 WorkspaceId = Annotated[UUID, Depends(require_workspace_access)]
 
 
-@router.get("/{app_id}/logs", summary="应用日志 - 会话列表", response_model=ApiResponse)
+@router.get(
+    "/{app_id}/logs",
+    summary="应用日志 - 会话列表",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "log_annotation", resource_guard="application"
+            )
+        )
+    ],
+)
 def list_app_logs(
         app_id: UUID,
         workspace_id: WorkspaceId,
@@ -106,6 +119,13 @@ def list_app_logs(
     "/{app_id}/workflow-executions",
     summary="应用日志 - 工作流执行列表",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "log_annotation", resource_guard="application"
+            )
+        )
+    ],
 )
 def list_workflow_execution_logs(
         app_id: UUID,
@@ -149,6 +169,13 @@ def list_workflow_execution_logs(
     "/{app_id}/workflow-executions/{execution_id}",
     summary="应用日志 - 工作流执行详情",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "log_annotation", resource_guard="application"
+            )
+        )
+    ],
 )
 def get_workflow_execution_log_detail(
         app_id: UUID,
@@ -170,6 +197,13 @@ def get_workflow_execution_log_detail(
     "/{app_id}/logs/{conversation_id}",
     summary="应用日志 - 会话消息详情（分页）",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "log_annotation", resource_guard="application"
+            )
+        )
+    ],
 )
 def get_app_log_detail(
         app_id: UUID,

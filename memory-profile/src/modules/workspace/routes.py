@@ -27,6 +27,7 @@ from src.i18n import get_request_language
 from src.middleware.auth import SOURCE_INTERNAL, MemoryPrincipal
 from src.middleware.identity import require_memory_context
 from src.modules.workspace.handler import WorkspaceHandler
+from src.permission_runtime import require_tenant_action, require_tenant_tab
 from src.schemas.workspace import (
     WorkspaceRetentionPolicyResponse,
     WorkspaceRetentionPolicyResult,
@@ -247,7 +248,15 @@ RetentionContext = Annotated[MemoryPrincipal, Depends(_require_user_context)]
 
 
 @router.get(
-    "/temporary-memory-retention", response_model=ApiResponse[WorkspaceRetentionPolicyResponse]
+    "/temporary-memory-retention",
+    response_model=ApiResponse[WorkspaceRetentionPolicyResponse],
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "tenant.space_config", "memory", resource_guard="current_workspace"
+            )
+        )
+    ],
 )
 async def get_workspace_retention_policy(
     request: Request, context: RetentionContext
@@ -258,7 +267,18 @@ async def get_workspace_retention_policy(
 
 
 @router.put(
-    "/temporary-memory-retention", response_model=ApiResponse[WorkspaceRetentionPolicyResult]
+    "/temporary-memory-retention",
+    response_model=ApiResponse[WorkspaceRetentionPolicyResult],
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "tenant.space_config",
+                "save_config",
+                tab_code="memory",
+                resource_guard="current_workspace",
+            )
+        )
+    ],
 )
 async def update_workspace_retention_policy(
     request: Request, context: RetentionContext, policy: WorkspaceRetentionPolicyUpdate

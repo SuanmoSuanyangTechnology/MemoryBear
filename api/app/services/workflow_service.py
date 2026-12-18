@@ -40,6 +40,7 @@ from app.core.workflow.triggers import (
     TRIGGER_NODES_PREPARED_FLAG,
 )
 from app.core.error_codes import BizCode
+from app.services.app_version import advance_version, commit_snapshot
 from app.core.config import settings
 from app.core.exceptions import BusinessException
 from app.core.usage_context import bind_usage
@@ -1249,7 +1250,8 @@ class WorkflowService:
             features: dict[str, Any] | None = None,
             triggers: list[dict[str, Any]] | None = None,
             workflow_type: str | None = None,
-            validate: bool = True
+            validate: bool = True,
+            *, config_version: int,
     ) -> WorkflowConfig:
         """更新工作流配置
 
@@ -1270,7 +1272,7 @@ class WorkflowService:
         Raises:
             BusinessException: 配置不存在或无效时抛出
         """
-        # 获取现有配置
+        version = advance_version(self.db, app_id, config_version)
         config = self.get_workflow_config(app_id)
         if not config:
             raise BusinessException(
@@ -1320,12 +1322,13 @@ class WorkflowService:
             triggers=updated_triggers,
             workflow_type=updated_workflow_type
         )
+        commit_snapshot(self.db, config, version)
         delete_json(workflow_config_key(app_id))
 
         logger.info(f"更新工作流配置成功: app_id={app_id}, config_id={config.id}")
         return config
 
-    def delete_workflow_config(self, app_id: uuid.UUID) -> bool:
+    def delete_workflow_config(self, app_id: uuid.UUID, *, config_version: int) -> bool:
         """删除工作流配置
 
         Args:
@@ -1337,6 +1340,7 @@ class WorkflowService:
         config = self.get_workflow_config(app_id)
         if not config:
             return False
+        advance_version(self.db, app_id, config_version)
         config.is_active = False
         self.db.commit()
         delete_json(workflow_config_key(app_id))

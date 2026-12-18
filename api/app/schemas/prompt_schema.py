@@ -46,6 +46,11 @@ def render_prompt_message(template_str: str, role: PromptMessageRole, params: Di
     - params: 提供模板变量的字典
     """
     env = _ENV
+    # AgentConfig.system_prompt is nullable; a NULL prompt reaches here from
+    # draft-run paths that render unconditionally. Jinja rejects non-str input
+    # with "Can't compile non template nodes", so treat None as an empty prompt.
+    if template_str is None:
+        template_str = ""
     parsed_content = env.parse(template_str)
     variables = meta.find_undeclared_variables(parsed_content)
 

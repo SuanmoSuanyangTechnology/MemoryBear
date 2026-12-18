@@ -63,6 +63,7 @@ dependencies = [
     "websockets==15.0.1",
     "xlrd>=2.0.2,<3",
     "xxhash>=4.0.1,<5",
+    "mem-permission",
 ]
 
 [dependency-groups]
@@ -84,6 +85,7 @@ redbear-model = { path = "../packages/redbear-model", editable = true }
 error-core = { path = "../packages/error-core", editable = true }
 memory-contracts = { path = "../packages/memory-contracts", editable = true }
 observability-core = { path = "../packages/observability-core", editable = true }
+mem-permission = { path = "../packages/permission-core", editable = true }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src"]

@@ -139,6 +139,13 @@ def create_app(
     # The management face arrives with its /api prefix preserved by the gateway, so
     # its codes and denominators are decided by the route, not by a caller value.
     application.include_router(emotion_analytics_admin_router)
+    # 权限声明启动对账：本服务挂出的编码必须能在目录里解析，对不上拒绝启动。
+    from src.permission_runtime import validate_route_declarations
+
+    permission_problems = validate_route_declarations(application)
+    if permission_problems:
+        detail = "\n".join(f"  - {item}" for item in permission_problems)
+        raise RuntimeError(f"权限依赖声明与权限目录不一致，拒绝启动：\n{detail}")
     # Public (API-key reachable) endpoints are an external contract: compare
     # their request parameters with the committed snapshot once, at startup.
     verify_external_api_contract(modules_router.routes)

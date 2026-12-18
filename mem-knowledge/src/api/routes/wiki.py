@@ -20,6 +20,7 @@ from ...rag.wiki.config import WikiError
 from ...repositories.wiki import read
 from ...services.wiki.runtime import transaction
 from ..dependencies import Principal, get_principal, get_runtime, is_manager_request
+from ..permission_dependencies import KNOWLEDGE_READ
 from ..query_validation import localized_query_validation
 from ..schemas.common import SuccessEnvelope, success
 
@@ -85,7 +86,11 @@ def _response(request, data):
     return success(data=data, msg="Wiki request completed")
 
 
-@router.get("/pages", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/pages",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def list_pages(
     request: Request,
     kb_id: uuid.UUID,
@@ -123,7 +128,11 @@ async def list_pages(
     )
 
 
-@router.get("/pages/{page_id}", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/pages/{page_id}",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def page_detail(
     request: Request,
     kb_id: uuid.UUID,
@@ -136,7 +145,11 @@ async def page_detail(
     )
 
 
-@router.get("/tree", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/tree",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def tree(
     request: Request,
     kb_id: uuid.UUID,
@@ -178,12 +191,20 @@ async def tree(
     )
 
 
-@router.get("/index", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/index",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def index(request: Request, kb_id: uuid.UUID, principal: PrincipalDep, runtime: RuntimeDep):
     return _response(request, await _read(runtime, read.index, _scope(kb_id, principal)))
 
 
-@router.get("/graph", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/graph",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def graph(
     request: Request,
     kb_id: uuid.UUID,
