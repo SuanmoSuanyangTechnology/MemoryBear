@@ -121,6 +121,8 @@ def _app_of(request: Request, db: Session) -> App | None:
 def application_read_guard(request: Request, user: PermissionUser, db: Session) -> bool:
     """本空间自有应用可读；共享进来的应用交给业务层的共享判定。"""
 
+    if user.current_workspace_id is None:
+        raise _denied()
     app = _app_of(request, db)
     if app is None:
         return True

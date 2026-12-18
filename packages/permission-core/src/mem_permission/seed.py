@@ -709,7 +709,7 @@ def _role_has_grants(db: Session, role_scope: str, role_key: str) -> bool:
 
 def _sync_tenant_presets(db: Session, catalog: Catalog) -> None:
     """只在初始化时重置目录内授权，目录外自建项沿用各角色的原选择。"""
-    from .grants import normalize_grants
+    from .grants import _collect_unavailable_grants, normalize_grants
 
     specs = {m['code']: m for m in catalog.tenant_menus}
     menus = {m.id: m.code for m in db.query(PermissionMenu).filter(
@@ -758,6 +758,13 @@ def _sync_tenant_presets(db: Session, catalog: Catalog) -> None:
                     RolePermission.role_scope == ROLE_SCOPE_TENANT,
                     RolePermission.role_key == role, or_(*retired),
                 ).delete(synchronize_session='fetch')
+            else:
+                # 对齐保存时保留的停用授权；明确退役的授权仍按上方逻辑摘除。
+                kept = _collect_unavailable_grants(db, ROLE_SCOPE_TENANT, role, selected=target)
+                if (current.menu_ids == target.menu_ids | kept.menu_ids
+                        and current.tab_keys == target.tab_keys | kept.tab_keys
+                        and current.action_ids == target.action_ids | kept.action_ids):
+                    continue
             save_role_grants(db, ROLE_SCOPE_TENANT, role, target.menu_ids,
                              target.tab_keys, target.action_ids, updated_by='system')
 

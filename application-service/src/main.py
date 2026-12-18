@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from observability_core.middleware import TraceIdMiddleware
 from observability_core.request_logging import RequestLoggingFastAPI
 
-from .permission_runtime import configure_permission_runtime
+from .permission_runtime import _validate_permission_routes, configure_permission_runtime
 
 # 权限装配必须先于路由模块 import：路由装饰期就要拿到身份与数据库依赖。
 configure_permission_runtime()
@@ -92,6 +92,16 @@ def create_app(settings: AppServiceSettings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        try:
+            problems = await asyncio.to_thread(
+                _validate_permission_routes, application, runtime.database
+            )
+            if problems:
+                raise RuntimeError("应用服务权限对账失败：\n" + "\n".join(problems))
+        except Exception:
+            await runtime.aclose()
+            raise
+
         # Built here, not in create_app: grpc.aio requires a running event loop,
         # and create_app() runs at module import before uvicorn starts the loop.
         grpc_server = build_grpc_server(
