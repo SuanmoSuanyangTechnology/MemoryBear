@@ -17,6 +17,7 @@ from ...services import knowledge as shared
 from ...services import knowledge_v1 as service
 from ..dependencies import Principal, get_principal, get_runtime, get_source, is_manager_request
 from ..knowledge_capacity import check_workspace_capacity
+from ..permission_dependencies import KNOWLEDGE_READ, knowledge_update_guard, require_knowledge_action
 from ..query_validation import localized_query_validation
 from ..schemas.common import SuccessEnvelope, success
 from ..schemas.knowledge import project_public_knowledge_data
@@ -51,7 +52,11 @@ def check_query(request: Request, allowed: set[str]) -> None:
         )
 
 
-@router.get("/configuration-options", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/configuration-options",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def get_configuration_options(
     request: Request,
     principal: Annotated[Principal, Depends(get_principal)],
@@ -65,7 +70,11 @@ async def get_configuration_options(
         return success(configuration_options(workspace))
 
 
-@router.get("/folder-tree", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/folder-tree",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def get_folder_tree(
     request: Request,
     principal: Annotated[Principal, Depends(get_principal)],
@@ -80,7 +89,11 @@ async def get_folder_tree(
         return success(await service.folder_tree(db, principal, parent_id, keywords=keywords))
 
 
-@router.get("/selection", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/selection",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def list_knowledge_selection(
     request: Request,
     principal: Annotated[Principal, Depends(get_principal)],
@@ -126,7 +139,11 @@ async def list_knowledge_selection(
     })
 
 
-@router.get("", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def list_knowledges(
     request: Request,
     principal: Annotated[Principal, Depends(get_principal)],
@@ -170,7 +187,11 @@ async def list_knowledges(
         )
 
 
-@router.post("", response_model=SuccessEnvelope[dict[str, Any]])
+@router.post(
+    "",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("create"))],
+)
 async def create_knowledge(
     request: Request,
     body: KnowledgeCreate,
@@ -188,7 +209,11 @@ async def create_knowledge(
         )
 
 
-@router.get("/{knowledge_id}", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/{knowledge_id}",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def get_knowledge(
     request: Request,
     knowledge_id: UUID,
@@ -203,7 +228,11 @@ async def get_knowledge(
         )
 
 
-@router.get("/{kb_id}/documents", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/{kb_id}/documents",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def list_documents(
     request: Request, kb_id: UUID,
     principal: Annotated[Principal, Depends(get_principal)],
@@ -234,17 +263,22 @@ async def list_documents(
         })
 
 
-@router.patch("/{knowledge_id}", response_model=SuccessEnvelope[dict[str, Any]])
+@router.patch(
+    "/{knowledge_id}",
+    response_model=SuccessEnvelope[dict[str, Any]],
+)
 async def patch_knowledge(
     request: Request,
     knowledge_id: UUID,
     body: KnowledgePatch | KnowledgeStatusPatch,
+    authorize_update: Annotated[Any, Depends(knowledge_update_guard(allow_share=False))],
     principal: Annotated[Principal, Depends(get_principal)],
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
 ) -> dict[str, Any]:
     check_query(request, set())
     async with runtime.database.async_session() as db:
         if isinstance(body, KnowledgeStatusPatch):
+            await authorize_update()
             data = await service.update_status(db, knowledge_id, body.status, principal)
             return knowledge_response(request, data)
         plan = await service.prepare_update(
@@ -254,6 +288,7 @@ async def patch_knowledge(
             principal,
             runtime,
         )
+        await authorize_update(plan)
         if plan.delete_vector_index and plan.write_input_error is None:
             await (await runtime.elasticsearch.client()).indices.delete(
                 index=collection_name_for_knowledge(knowledge_id),

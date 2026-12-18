@@ -40,6 +40,8 @@ from ...schemas.annotation_schema import (
     BatchDeleteResult,
     BatchImportResult,
 )
+from mem_permission.enforcement import require_tenant_action, require_tenant_tab
+
 from ...services.annotation_service import AnnotationService
 from ..dependencies import (
     API_KEY_ID_HEADER,
@@ -104,7 +106,7 @@ def _require_annotation_enabled(
 
     setting = service.get_setting(app_id)
     if not setting or setting.enabled != 1:
-        raise BusinessException(ENABLE_REQUIRED_MSG, BizCode.BAD_REQUEST)
+        raise BusinessException(ENABLE_REQUIRED_MSG, BizCode.ANNOTATION_NOT_ENABLED)
     return setting
 
 
@@ -121,7 +123,21 @@ def _setting_response(setting: AppAnnotationSetting) -> AnnotationSettingRespons
 # ==================== Manager face ====================
 
 
-@router.post("", summary="创建标注", response_model=ApiResponse)
+@router.post(
+    "",
+    summary="创建标注",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "annotation_create",
+                "log_annotation",
+                resource_guard="application_write",
+            )
+        )
+    ],
+)
 def create_annotation(
     app_id: UUID,
     payload: AnnotationCreate,
@@ -154,7 +170,18 @@ def create_annotation(
     return success(data=Annotation.model_validate(annotation), msg="创建标注成功")
 
 
-@router.get("/{annotation_id}/hit-logs", summary="获取标注命中历史", response_model=ApiResponse)
+@router.get(
+    "/{annotation_id}/hit-logs",
+    summary="获取标注命中历史",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "log_annotation", resource_guard="application"
+            )
+        )
+    ],
+)
 def get_annotation_hit_logs(
     app_id: UUID,
     annotation_id: UUID,
@@ -174,7 +201,18 @@ def get_annotation_hit_logs(
     return success(data=PageData(page=meta, items=data))
 
 
-@router.get("", summary="获取标注列表", response_model=ApiResponse)
+@router.get(
+    "",
+    summary="获取标注列表",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "log_annotation", resource_guard="application"
+            )
+        )
+    ],
+)
 def list_annotations(
     app_id: UUID,
     workspace_id: WorkspaceId,
@@ -194,7 +232,18 @@ def list_annotations(
 # ==================== Annotation settings (before /{annotation_id}) ====================
 
 
-@router.get("/settings", summary="获取标注设置", response_model=ApiResponse)
+@router.get(
+    "/settings",
+    summary="获取标注设置",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "log_annotation", resource_guard="application"
+            )
+        )
+    ],
+)
 def get_annotation_settings(
     app_id: UUID,
     workspace_id: WorkspaceId,
@@ -216,7 +265,21 @@ def get_annotation_settings(
     return success(data=_setting_response(setting), msg="获取标注设置成功")
 
 
-@router.put("/settings", summary="更新标注设置", response_model=ApiResponse)
+@router.put(
+    "/settings",
+    summary="更新标注设置",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "annotation_settings",
+                "log_annotation",
+                resource_guard="application_write",
+            )
+        )
+    ],
+)
 def update_annotation_settings(
     app_id: UUID,
     payload: AnnotationSettingUpdate,
@@ -237,7 +300,20 @@ def update_annotation_settings(
 # ==================== Batch operations (before /{annotation_id}) ====================
 
 
-@router.get("/export", summary="批量导出标注")
+@router.get(
+    "/export",
+    summary="批量导出标注",
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "annotation_export",
+                "log_annotation",
+                resource_guard="application",
+            )
+        )
+    ],
+)
 def export_annotations(
     app_id: UUID,
     workspace_id: WorkspaceId,
@@ -273,7 +349,18 @@ def export_annotations(
 # ==================== Annotation by id ====================
 
 
-@router.get("/{annotation_id}", summary="获取标注详情", response_model=ApiResponse)
+@router.get(
+    "/{annotation_id}",
+    summary="获取标注详情",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "log_annotation", resource_guard="application"
+            )
+        )
+    ],
+)
 def get_annotation(
     app_id: UUID,
     annotation_id: UUID,
@@ -287,7 +374,21 @@ def get_annotation(
     return success(data=Annotation.model_validate(annotation))
 
 
-@router.put("/{annotation_id}", summary="更新标注", response_model=ApiResponse)
+@router.put(
+    "/{annotation_id}",
+    summary="更新标注",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "annotation_update",
+                "log_annotation",
+                resource_guard="application_write",
+            )
+        )
+    ],
+)
 def update_annotation(
     app_id: UUID,
     annotation_id: UUID,
@@ -321,7 +422,21 @@ def update_annotation(
     return success(data=Annotation.model_validate(annotation))
 
 
-@router.delete("", summary="删除所有标注", response_model=ApiResponse)
+@router.delete(
+    "",
+    summary="删除所有标注",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "annotation_delete",
+                "log_annotation",
+                resource_guard="application_write",
+            )
+        )
+    ],
+)
 def delete_all_annotations(
     app_id: UUID,
     workspace_id: WorkspaceId,
@@ -331,7 +446,21 @@ def delete_all_annotations(
     return success(data=BatchDeleteResult(count=result["count"]))
 
 
-@router.delete("/{annotation_id}", summary="删除标注", response_model=ApiResponse)
+@router.delete(
+    "/{annotation_id}",
+    summary="删除标注",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "annotation_delete",
+                "log_annotation",
+                resource_guard="application_write",
+            )
+        )
+    ],
+)
 def delete_annotation(
     app_id: UUID,
     annotation_id: UUID,
@@ -344,7 +473,21 @@ def delete_annotation(
     return success(msg="标注删除成功")
 
 
-@router.post("/import", summary="批量导入标注", response_model=ApiResponse)
+@router.post(
+    "/import",
+    summary="批量导入标注",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "annotation_import",
+                "log_annotation",
+                resource_guard="application_write",
+            )
+        )
+    ],
+)
 def import_annotations(
     app_id: UUID,
     workspace_id: WorkspaceId,
@@ -463,7 +606,7 @@ def _require_v1_annotation_enabled(
 
     setting = service.get_setting(app_id)
     if not setting or setting.enabled != 1:
-        raise BusinessException(ENABLE_REQUIRED_MSG_EN, BizCode.BAD_REQUEST)
+        raise BusinessException(ENABLE_REQUIRED_MSG_EN, BizCode.ANNOTATION_NOT_ENABLED)
     return setting
 
 

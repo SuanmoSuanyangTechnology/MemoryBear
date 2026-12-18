@@ -19,6 +19,11 @@ from observability_core.request_logging import RequestLoggingMiddleware
 from src import db
 from src import redis as iredis
 from src.config import settings
+from src.permission_runtime import bootstrap_permission_catalog, configure_permission_runtime
+
+# 权限装配必须先于任何路由模块 import：路由装饰期就要拿到身份与数据库依赖。
+configure_permission_runtime()
+
 from src.controllers import (
     acl,
     api_key_verify,
@@ -41,6 +46,7 @@ from src.services import (
     schema_check,
     workspace_switch_recovery,
 )
+from src.permission_runtime import validate_route_declarations
 from src.services.enterprise import register_identity_plugins
 
 logger = logging.getLogger(__name__)
@@ -54,6 +60,17 @@ SensitiveDataFilter.configure(settings)
 async def lifespan(app: FastAPI):
     await db.init_db()
     db.init_sync_db()
+    # 本服务是权限表建表+播种的单一 owner：create_all 只补缺失六表，
+    # 按包内 base.json 幂等播种；已部署企业库全部跳过，运营授权不覆盖。
+    bootstrap_permission_catalog()
+    # 权限声明对账：Provider 要查库对目录，必须在同步引擎就绪后
+    # 拿真实 Session 跑（import 期没有库连接）；有问题拒绝启动，不留到线上 403。
+    with db.get_db_context() as permission_db:
+        _permission_problems = validate_route_declarations(app, permission_db)
+    if _permission_problems:
+        raise RuntimeError(
+            "权限声明对账失败，拒绝启动：\n" + "\n".join(_permission_problems)
+        )
     # 只读表契约校验（受控复制保障）：core 改列名/删列时启动即 fail-fast
     async with db.get_async_db_context() as session:
         await schema_check.assert_readonly_schema(session)
@@ -112,6 +129,8 @@ app.include_router(tenant_admins.router)
 app.include_router(sso_provisioning.router)
 app.include_router(api_router, prefix="/api")
 register_error_handlers(app)
+
+# 权限声明对账在 lifespan 里执行（见上）：企业形态要查库，import 期没有连接。
 
 
 @app.get("/healthz")

@@ -25,6 +25,8 @@ from observability_core.trace import get_trace_id
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from mem_permission.enforcement import require_tenant_menu, require_tenant_tab
+
 from ...db import detach_instances, get_async_db_context, get_db_context
 from ...errors import BizCode, BusinessException, ResourceNotFoundException
 from ...guards.workspace_access import require_workspace_access
@@ -47,6 +49,7 @@ from ...repositories.end_user_repository import EndUserRepository
 from ...schemas import app_schema
 from ...schemas.multi_agent_schema import MultiAgentRunRequest
 from ...services.app_service import AppService
+from ...services.app_version import version_conflict
 from ...services.asset_release_resolver import AsyncAssetReleaseResolver
 from ...services.chat_errors import error_frame, error_payload
 from ...services.draft_run_service import AgentRunService
@@ -159,6 +162,7 @@ def _build_model_config_snapshot(source):
 async def _load_draft_run_app_snapshot(
         app_id: uuid.UUID,
         workspace_id: uuid.UUID | None,
+        expected_version: int | None = None,
 ) -> _DraftRunAppSnapshot:
     """Read the minimal app state for a draft run (own workspace or shared).
 
@@ -183,6 +187,8 @@ async def _load_draft_run_app_snapshot(
                 app_id=app.id, workspace_id=workspace_id
             )
             resolved_release_id = resolved.release_id
+        elif expected_version is not None and expected_version != app.config_version:
+            raise version_conflict(app_id, expected_version)
 
         return _DraftRunAppSnapshot(
             id=app.id,
@@ -288,6 +294,7 @@ async def _load_workflow_runtime_config(
         app_workspace_id: uuid.UUID,
         current_release_id: uuid.UUID | None,
         workspace_id: uuid.UUID | None,
+        expected_version: int | None = None,
 ) -> tuple[object, bool]:
     """Load the workflow config to run: release snapshot for shared apps,
     validated draft config otherwise; returns (config, is_shared)."""
@@ -329,7 +336,18 @@ async def _load_workflow_runtime_config(
             updated_at=now,
         ), True
 
-    config = await workflow_service.get_workflow_config_snapshot_async(app_id)
+    if expected_version is None:
+        config = await workflow_service.get_workflow_config_snapshot_async(app_id)
+    else:
+        # An unversioned cache entry may still belong to the previous draft.
+        async with get_async_db_context() as db:
+            config = await db.scalar(select(WorkflowConfig).where(
+                WorkflowConfig.app_id == app_id, WorkflowConfig.is_active.is_(True),
+            ))
+            if expected_version != await db.scalar(select(App.config_version).where(App.id == app_id)):
+                raise version_conflict(app_id, expected_version)
+            if config:
+                db.expunge(config)
     if not config:
         raise BusinessException("工作流配置不存在，无法运行", BizCode.CONFIG_MISSING)
 
@@ -401,6 +419,7 @@ async def _load_agent_runtime_config(
         app_workspace_id: uuid.UUID,
         current_release_id: uuid.UUID | None,
         workspace_id: uuid.UUID | None,
+        expected_version: int | None = None,
 ):
     """Load (agent config, model config, is_shared) for an agent draft run."""
     is_shared = app_workspace_id != workspace_id
@@ -427,6 +446,10 @@ async def _load_agent_runtime_config(
             agent_cfg = await db.scalar(
                 select(AgentConfig).where(AgentConfig.app_id == app_id).limit(1)
             )
+            if expected_version is not None and expected_version != await db.scalar(
+                select(App.config_version).where(App.id == app_id)
+            ):
+                raise version_conflict(app_id, expected_version)
             if not agent_cfg:
                 raise BusinessException("Agent 配置不存在", BizCode.AGENT_CONFIG_MISSING)
             agent_cfg_snapshot = _build_agent_config_snapshot(agent_cfg)
@@ -453,7 +476,11 @@ async def _load_agent_runtime_config(
 # ==================== Draft run ====================
 
 
-@router.post("/{app_id}/draft/run", summary="试运行 Agent（使用当前草稿配置）")
+@router.post(
+    "/{app_id}/draft/run",
+    summary="试运行 Agent（使用当前草稿配置）",
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
+)
 async def draft_run(
         app_id: UUID,
         payload: app_schema.DraftRunRequest,
@@ -469,7 +496,7 @@ async def draft_run(
     storage_type: str | None = None
     user_rag_memory_id = ""
 
-    app = await _load_draft_run_app_snapshot(app_id, workspace_id)
+    app = await _load_draft_run_app_snapshot(app_id, workspace_id, payload.config_version)
     app_type = AppType(app.type)
     supported_types = (AppType.AGENT, AppType.MULTI_AGENT, AppType.WORKFLOW, AppType.PURE_WORKFLOW)
     if app_type not in supported_types:
@@ -503,6 +530,7 @@ async def draft_run(
 
         config, is_shared = await _load_workflow_runtime_config(
             app_id=app_id,
+            expected_version=payload.config_version,
             app_workspace_id=app.workspace_id,
             current_release_id=app.current_release_id,
             workspace_id=workspace_id,
@@ -604,6 +632,7 @@ async def draft_run(
 
         agent_cfg, model_config, is_shared = await _load_agent_runtime_config(
             app_id=app_id,
+            expected_version=payload.config_version,
             app_workspace_id=app.workspace_id,
             current_release_id=app.current_release_id,
             workspace_id=workspace_id,
@@ -708,6 +737,7 @@ async def draft_run(
 
     if app_type == AppType.MULTI_AGENT:
         multi_agent_request = MultiAgentRunRequest(
+            config_version=payload.config_version if app.workspace_id == workspace_id else None,
             message=payload.message,
             conversation_id=payload.conversation_id,
             user_id=payload.user_id or current_user_id,
@@ -802,7 +832,11 @@ async def draft_run(
     )
 
 
-@router.post("/{app_id}/draft/run/compare", summary="多模型对比试运行")
+@router.post(
+    "/{app_id}/draft/run/compare",
+    summary="多模型对比试运行",
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
+)
 async def draft_run_compare(
         app_id: UUID,
         payload: app_schema.DraftRunCompareRequest,
@@ -815,7 +849,7 @@ async def draft_run_compare(
     - Parallel or sequential execution (non-streaming); streaming runs serially
     - Returns per-model results plus performance comparison
     """
-    app = await _load_draft_run_app_snapshot(app_id, workspace_id)
+    app = await _load_draft_run_app_snapshot(app_id, workspace_id, payload.config_version)
     if AppType(app.type) != AppType.AGENT:
         raise BusinessException("只有 Agent 类型应用支持对比试运行", BizCode.APP_TYPE_NOT_SUPPORTED)
 
@@ -842,6 +876,7 @@ async def draft_run_compare(
 
     agent_cfg, _, _ = await _load_agent_runtime_config(
         app_id=app_id,
+        expected_version=payload.config_version,
         app_workspace_id=app.workspace_id,
         current_release_id=app.current_release_id,
         workspace_id=workspace_id,
@@ -956,7 +991,11 @@ async def draft_run_compare(
 # ==================== Workflow node debug ====================
 
 
-@router.post("/{app_id}/workflow/nodes/{node_id}/run", summary="单节点试运行")
+@router.post(
+    "/{app_id}/workflow/nodes/{node_id}/run",
+    summary="单节点试运行",
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
+)
 async def run_single_workflow_node(
         app_id: UUID,
         node_id: str,
@@ -972,6 +1011,10 @@ async def run_single_workflow_node(
     """
     with get_db_context() as db:
         config = WorkflowService(db).get_workflow_config(app_id)
+        if payload.config_version is not None and db.scalar(
+            select(App.config_version).where(App.id == app_id)
+        ) != payload.config_version:
+            raise version_conflict(app_id, payload.config_version)
         detach_instances(db, config)
     if not config:
         raise BusinessException("工作流配置不存在，无法运行", BizCode.CONFIG_MISSING)
@@ -1028,6 +1071,13 @@ async def run_single_workflow_node(
     "/{app_id}/workflow/nodes/{node_id}/last_run",
     summary="获取节点上次运行",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "orchestration", resource_guard="application"
+            )
+        )
+    ],
 )
 def get_workflow_node_last_run(
         app_id: UUID,
@@ -1051,6 +1101,13 @@ def get_workflow_node_last_run(
     "/{app_id}/workflow/nodes/{node_id}/cache",
     summary="更新节点缓存",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "orchestration", resource_guard="application_write"
+            )
+        )
+    ],
 )
 def update_workflow_node_cache(
         app_id: UUID,
@@ -1077,6 +1134,13 @@ def update_workflow_node_cache(
     "/{app_id}/workflow/nodes/{node_id}/cache",
     summary="失效节点缓存",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "orchestration", resource_guard="application_write"
+            )
+        )
+    ],
 )
 def invalidate_workflow_node_cache(
         app_id: UUID,
@@ -1097,6 +1161,13 @@ def invalidate_workflow_node_cache(
     "/{app_id}/workflow/cache/reset",
     summary="清空工作流调试缓存",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "orchestration", resource_guard="application_write"
+            )
+        )
+    ],
 )
 def reset_workflow_debug_cache(
         app_id: UUID,
@@ -1114,6 +1185,13 @@ def reset_workflow_debug_cache(
     "/{app_id}/workflow/debug/state",
     summary="获取工作流当前调试状态",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "orchestration", resource_guard="application"
+            )
+        )
+    ],
 )
 def get_workflow_debug_state(
         app_id: UUID,
@@ -1131,6 +1209,7 @@ def get_workflow_debug_state(
     "/{app_id}/workflow/nodes/{node_id}/rerun",
     summary="基于最近一次单节点调试输入重跑",
     response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
 )
 async def rerun_workflow_node(
         app_id: UUID,
@@ -1144,6 +1223,10 @@ async def rerun_workflow_node(
         app = service._get_app_or_404(app_id)
         service._validate_app_accessible(app, workspace_id)
         config = WorkflowService(db).get_workflow_config(app_id)
+        if payload.config_version is not None and db.scalar(
+            select(App.config_version).where(App.id == app_id)
+        ) != payload.config_version:
+            raise version_conflict(app_id, payload.config_version)
         detach_instances(db, config)
     if not config:
         raise BusinessException("工作流配置不存在，无法运行", BizCode.CONFIG_MISSING)

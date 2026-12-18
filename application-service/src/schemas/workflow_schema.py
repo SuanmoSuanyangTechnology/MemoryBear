@@ -14,6 +14,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 from ..utils.datetime_utils import to_timestamp_ms
+from .app_version import AppVersion
 
 # ==================== Node and edge definitions ====================
 
@@ -131,8 +132,13 @@ class WorkflowConfigUpdate(BaseModel):
     workflow_type: str | None = None
 
 
+class VersionedWorkflowConfigUpdate(WorkflowConfigUpdate, AppVersion):
+    pass
+
+
 class WorkflowConfig(BaseModel):
     """Workflow config output"""
+    config_version: int
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID

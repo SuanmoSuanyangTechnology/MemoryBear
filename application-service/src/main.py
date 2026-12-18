@@ -11,6 +11,11 @@ from fastapi import FastAPI
 from observability_core.middleware import TraceIdMiddleware
 from observability_core.request_logging import RequestLoggingFastAPI
 
+from .permission_runtime import configure_permission_runtime
+
+# 权限装配必须先于路由模块 import：路由装饰期就要拿到身份与数据库依赖。
+configure_permission_runtime()
+
 from .api.error_handlers import register_error_handlers
 from .api.router import internal_v1_router, mount_registered_routers
 from .api.schemas.response_schema import ApiResponse

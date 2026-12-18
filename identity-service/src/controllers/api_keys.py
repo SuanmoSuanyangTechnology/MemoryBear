@@ -16,6 +16,8 @@ from error_core.codes import BizCode
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
+from mem_permission.enforcement import require_tenant_action, require_tenant_menu, require_tenant_read
+
 from src.core.datetime_utils import parse_timestamp_to_utc_naive
 from src.core.deps import cur_workspace_access_guard, get_current_user
 from src.core.exceptions import BusinessException
@@ -33,7 +35,19 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/apikeys", tags=["API Keys"])
 
 
-@router.post("", response_model=ApiResponse)
+def _shared_key_permission(action: str | None, *, guard: str):
+    return require_tenant_read(
+        ("tenant.settings_keys", None, action),
+        ("business.application", "api", action),
+        resource_guard=guard,
+    )
+
+
+@router.post(
+    "",
+    response_model=ApiResponse,
+    dependencies=[Depends(_shared_key_permission("api_key_create", guard="current_workspace"))],
+)
 @cur_workspace_access_guard()
 def create_api_key(
     data: api_key_schema.ApiKeyCreate,
@@ -68,7 +82,11 @@ def create_api_key(
         raise BusinessException(f"创建API Key失败：{exc}", code=BizCode.DB_ERROR) from exc
 
 
-@router.get("", response_model=ApiResponse)
+@router.get(
+    "",
+    response_model=ApiResponse,
+    dependencies=[Depends(_shared_key_permission(None, guard="current_workspace"))],
+)
 @cur_workspace_access_guard()
 def list_api_keys(
     type: api_key_schema.ApiKeyType | None = Query(None, description="按类型过滤"),
@@ -98,7 +116,13 @@ def list_api_keys(
         raise BusinessException(f"API Keys 查询失败：{exc}", code=BizCode.DB_ERROR) from exc
 
 
-@router.get("/{api_key_id}", response_model=ApiResponse)
+@router.get(
+    "/{api_key_id}",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(require_tenant_menu("tenant.settings_keys", resource_guard="api_key"))
+    ],
+)
 @cur_workspace_access_guard()
 def get_api_key(
     api_key_id: uuid.UUID,
@@ -119,7 +143,11 @@ def get_api_key(
         raise BusinessException(f"获取API Key失败: {exc}", code=BizCode.DB_ERROR) from exc
 
 
-@router.put("/{api_key_id}", response_model=ApiResponse)
+@router.put(
+    "/{api_key_id}",
+    response_model=ApiResponse,
+    dependencies=[Depends(_shared_key_permission("api_key_update", guard="api_key"))],
+)
 @cur_workspace_access_guard()
 def update_api_key(
     api_key_id: uuid.UUID,
@@ -144,7 +172,11 @@ def update_api_key(
         raise BusinessException(f"更新API Key失败: {exc}", code=BizCode.DB_ERROR) from exc
 
 
-@router.delete("/{api_key_id}", response_model=ApiResponse)
+@router.delete(
+    "/{api_key_id}",
+    response_model=ApiResponse,
+    dependencies=[Depends(_shared_key_permission("api_key_delete", guard="api_key"))],
+)
 @cur_workspace_access_guard()
 def delete_api_key(
     api_key_id: uuid.UUID,
@@ -163,7 +195,17 @@ def delete_api_key(
         raise BusinessException(f"删除API Key失败: {exc}", code=BizCode.DB_ERROR) from exc
 
 
-@router.post("/{api_key_id}/regenerate", response_model=ApiResponse)
+@router.post(
+    "/{api_key_id}/regenerate",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "tenant.settings_keys", "api_key_update", resource_guard="api_key"
+            )
+        )
+    ],
+)
 @cur_workspace_access_guard()
 def regenerate_api_key(
     api_key_id: uuid.UUID,
@@ -189,7 +231,13 @@ def regenerate_api_key(
         ) from exc
 
 
-@router.get("/{api_key_id}/stats", response_model=ApiResponse)
+@router.get(
+    "/{api_key_id}/stats",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(require_tenant_menu("tenant.settings_keys", resource_guard="api_key"))
+    ],
+)
 @cur_workspace_access_guard()
 def get_api_key_stats(
     api_key_id: uuid.UUID,
@@ -210,7 +258,13 @@ def get_api_key_stats(
         ) from exc
 
 
-@router.get("/{api_key_id}/logs", response_model=ApiResponse)
+@router.get(
+    "/{api_key_id}/logs",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(require_tenant_menu("tenant.settings_keys", resource_guard="api_key"))
+    ],
+)
 @cur_workspace_access_guard()
 def get_api_key_logs(
     api_key_id: uuid.UUID,

@@ -72,6 +72,7 @@ from .multimodal_service import (
 from .tool_orchestrator import ToolOrchestrator
 from ..memory.retrieval_trace.tool_steps import (
     ToolStepCollector,
+    apply_reasoning_event,
     apply_text_event,
     apply_tool_event,
     merge_tool_steps,
@@ -2785,7 +2786,11 @@ class AgentRunService:
                     total_tokens = chunk
                 elif isinstance(chunk, dict) and chunk.get("type") == "reasoning":
                     full_reasoning += chunk["content"]
-                    yield self._format_sse_event("reasoning", {"content": chunk["content"]})
+                    # Reasoning is a timeline step: same collector as text/tools.
+                    _reasoning_payload = apply_reasoning_event(
+                        tool_steps, {"content": chunk["content"]}
+                    )
+                    yield self._format_sse_event("reasoning", _reasoning_payload)
                 elif isinstance(chunk, dict) and chunk.get("type") == "node_executions":
                     node_executions = chunk.get("data", [])
                     tool_steps.reconcile(node_executions)
@@ -4602,13 +4607,16 @@ class AgentRunService:
                         if event_type == "reasoning" and event_data:
                             reasoning_chunk = event_data.get("content", "")
                             full_reasoning += reasoning_chunk
-                            await event_queue.put(self._format_sse_event("model_reasoning", {
+                            _reasoning_payload = apply_reasoning_event(tool_steps, {
                                 "model_index": idx,
                                 "model_config_id": model_config_id,
                                 "label": model_label,
                                 "conversation_id": returned_conversation_id,
                                 "content": event_data.get("content", "")
-                            }))
+                            })
+                            await event_queue.put(self._format_sse_event(
+                                "model_reasoning", _reasoning_payload
+                            ))
 
                         # Forward tool call events (with the model identifier)
                         if event_type == "tool_start" and event_data:
@@ -4988,7 +4996,7 @@ class AgentRunService:
                                         "completion_tokens": 0,
                                         "total_tokens": r.get("total_tokens", 0) or 0,
                                     },
-                                    "reasoning": r.get("reasoning_content") or "",
+                                    "reasoning_content": r.get("reasoning_content") or None,
                                     "audio_url": r.get("audio_url"),
                                     "citations": r.get("citations", []),
                                     "suggested_questions": r.get("suggested_questions", []),
@@ -5398,7 +5406,12 @@ class AgentRunService:
                     )
                 elif event_type == "reasoning" and event_data:
                     full_reasoning += event_data.get("content", "")
-                    yield event_str
+                    # Feed the local collector so the new version's meta_data
+                    # carries the same reasoning steps the client just saw, then
+                    # re-emit with `seq` (the frame is rebuilt, not forwarded).
+                    yield self._format_sse_event(
+                        "reasoning", apply_reasoning_event(tool_steps, event_data)
+                    )
                 elif event_type == "tool_start" or event_type == "tool_end" or event_type == "tool_error":
                     # Feed the local collector so the new version's meta_data carries
                     # the same tool steps the client just saw streamed.

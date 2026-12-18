@@ -405,6 +405,7 @@ dependencies = [
     { name = "error-core" },
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "mem-permission" },
     { name = "minio" },
     { name = "observability-core" },
     { name = "oss2" },
@@ -437,6 +438,7 @@ requires-dist = [
     { name = "error-core", directory = "../packages/error-core" },
     { name = "fastapi", specifier = ">=0.119,<1" },
     { name = "httpx", specifier = ">=0.28,<1" },
+    { name = "mem-permission", directory = "../packages/permission-core" },
     { name = "minio", specifier = ">=7.2,<8" },
     { name = "observability-core", directory = "../packages/observability-core" },
     { name = "oss2", specifier = ">=2.19,<3" },
@@ -596,6 +598,24 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/3f/bf/62495e180b7000aaf30000fff849e933f74264638057176cf46852500adc/markupsafe-3.0.4-cp312-cp312-win_amd64.whl", hash = "sha256:11935df9bf455ed0c04eb87bcd720f02b1fe5e02128a9430f23aed6f93336fc7", size = 14303, upload-time = "2026-10-02T23:05:06.538Z" },
     { url = "https://files.pythonhosted.org/packages/c5/8e/4c24208776a65878d656996945aacfbfe010d3720d1a98fc0eb8491fc03b/markupsafe-3.0.4-cp312-cp312-win_arm64.whl", hash = "sha256:a4bbd2d87dd233b9fc5812160c3d0ffbe42edc22a26ce0469f58479ede633fe9", size = 14174, upload-time = "2026-10-02T23:05:07.617Z" },
 ]
+
+[[package]]
+name = "mem-permission"
+version = "0.1.0"
+source = { directory = "../packages/permission-core" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "sqlalchemy", extra = ["asyncio"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", specifier = ">=0.119,<1" },
+    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.44,<3" },
+]
+
+[package.metadata.requires-dev]
+dev = [{ name = "pytest", specifier = ">=8.0" }]
 
 [[package]]
 name = "minio"

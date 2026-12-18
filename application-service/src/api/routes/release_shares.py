@@ -13,6 +13,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
+from mem_permission.enforcement import require_tenant_action, require_tenant_read, require_tenant_tab
+
 from ...guards.workspace_access import require_workspace_access
 from ...schemas import release_share_schema
 from ...services.release_share_service import ReleaseShareService
@@ -47,6 +49,15 @@ def get_base_url(request: Request) -> str:
     "/{app_id}/releases/{release_id}/share",
     summary="创建/启用分享配置",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_read(
+                ("business.application", "publish", "share"),
+                ("business.application", "publish", "embed_site"),
+                resource_guard="application_write",
+            )
+        )
+    ],
 )
 def create_share(
     app_id: UUID,
@@ -76,6 +87,16 @@ def create_share(
     "/{app_id}/releases/{release_id}/share",
     summary="更新分享配置",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "share",
+                "publish",
+                resource_guard="application_write",
+            )
+        )
+    ],
 )
 def update_share(
     app_id: UUID,
@@ -99,6 +120,13 @@ def update_share(
     "/{app_id}/releases/{release_id}/share",
     summary="获取分享配置",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "publish", resource_guard="application"
+            )
+        )
+    ],
 )
 def get_share(
     app_id: UUID,
@@ -123,6 +151,16 @@ def get_share(
     "/{app_id}/releases/{release_id}/share",
     summary="删除分享配置",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "share",
+                "publish",
+                resource_guard="application_write",
+            )
+        )
+    ],
 )
 def delete_share(
     app_id: UUID,
@@ -142,6 +180,16 @@ def delete_share(
     "/{app_id}/releases/{release_id}/share/regenerate-token",
     summary="重新生成分享链接",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "share",
+                "publish",
+                resource_guard="application_write",
+            )
+        )
+    ],
 )
 def regenerate_token(
     app_id: UUID,

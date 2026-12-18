@@ -1,7 +1,7 @@
 import uuid
 from enum import StrEnum
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, String
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, String, text
 from sqlalchemy.dialects.postgresql import JSON, UUID
 from sqlalchemy.orm import relationship
 
@@ -40,6 +40,8 @@ class AppStatus(StrEnum):
 
 class App(Base):
     __tablename__ = "apps"
+
+    config_version = Column(BigInteger, nullable=False, server_default=text("1"), comment="配置版本号，用于乐观锁并发控制")
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     workspace_id = Column(UUID(as_uuid=True), nullable=False, index=True, comment="workspaces.id")

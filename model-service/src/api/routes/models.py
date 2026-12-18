@@ -15,8 +15,9 @@ from typing import Optional
 
 from error_core.diagnostics import format_diagnostics
 from error_core.messages import user_message
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from fastapi.responses import JSONResponse
+from mem_permission.enforcement import require_tenant_action, require_tenant_read, require_tenant_tab
 from observability_core.trace import get_trace_id
 from sqlalchemy.orm import Session
 
@@ -24,6 +25,7 @@ from ...errors import BizCode, BusinessException
 from ...i18n import get_current_locale
 from ...infrastructure.model_provider_config import get_model_provider_metadata
 from ...models.models_model import LoadBalanceStrategy, ModelProvider, ModelType
+from ...permission_runtime import configure_permission_runtime, get_permission_user
 from ...repositories.model_repository import ModelConfigRepository
 from ...schemas import model_schema
 from ...services.model_channel_service import ChannelApiKeyService
@@ -43,6 +45,7 @@ from ..schemas.response_schema import ApiResponse
 
 logger = logging.getLogger(__name__)
 
+configure_permission_runtime()
 router = APIRouter(
     prefix="/models",
     tags=["Models"],
@@ -82,12 +85,37 @@ def _model_in_use_response(exc: BusinessException) -> JSONResponse | None:
     return JSONResponse(status_code=409, content=fail(code, msg, error=error))
 
 
-@router.get("/type", response_model=ApiResponse)
+_LIST = ('tenant.models', 'model_list', None)
+_GROUP = ('tenant.models', 'composite', None)
+_ACCOUNT = ('tenant.account', None, None)
+_filter_read = require_tenant_read(_LIST, _GROUP)
+_base_read = require_tenant_read(_LIST, _GROUP, _ACCOUNT)
+_group_read = require_tenant_read(_GROUP, _ACCOUNT)
+_list_read = require_tenant_read(_LIST, _ACCOUNT)
+
+
+async def _grouped_models_read(
+    request: Request, is_composite: Optional[bool] = Query(None),
+    user=Depends(get_permission_user), db: Session = Depends(get_sync_db),
+):
+    # 组合编辑器也需要普通模型候选；混合结果需两页签，账户中心独立授权。
+    if is_composite is False:
+        return await _base_read(request, user, db)
+    await _group_read(request, user, db)
+    if is_composite is None:
+        await _list_read(request, user, db)
+
+
+# 启动对账登记全部可能的读取目标；实际分支由查询参数决定。
+_grouped_models_read.__permission_spec__ = _base_read.__permission_spec__
+
+
+@router.get("/type", response_model=ApiResponse, dependencies=[Depends(_filter_read)])
 def get_model_types():
     return success(msg="获取模型类型成功", data=list(ModelType))
 
 
-@router.get("/provider", response_model=ApiResponse)
+@router.get("/provider", response_model=ApiResponse, dependencies=[Depends(_filter_read)])
 def get_model_providers(
     principal: Principal = Depends(get_principal),
     model_type: ModelType | None = Query(None, description="按支持的模型类型筛选供应商"),
@@ -148,7 +176,7 @@ def get_model_list(
         raise
 
 
-@router.get("/new", response_model=ApiResponse)
+@router.get("/new", response_model=ApiResponse, dependencies=[Depends(_grouped_models_read)])
 def get_model_list_new(
     type: Optional[list[str]] = Query(None, description="模型类型筛选（支持多个，如 ?type=LLM 或 ?type=LLM,EMBEDDING）"),
     provider: Optional[model_schema.ModelProvider] = Query(None, description="提供商筛选(基于ModelConfig)"),
@@ -193,7 +221,8 @@ def get_model_list_new(
         raise
 
 
-@router.get("/model_plaza", response_model=ApiResponse)
+@router.get("/model_plaza", response_model=ApiResponse,
+            dependencies=[Depends(require_tenant_tab("tenant.models", "model_plaza"))])
 def get_model_plaza_list(
     type: Optional[ModelType] = Query(None, description="模型类型"),
     provider: Optional[ModelProvider] = Query(None, description="供应商"),
@@ -269,7 +298,8 @@ def delete_model_base(
     return success(data=impact, msg="基础模型已停用")
 
 
-@router.post("/model_plaza/{model_base_id}/add", response_model=ApiResponse)
+@router.post("/model_plaza/{model_base_id}/add", response_model=ApiResponse,
+             dependencies=[Depends(require_tenant_action("tenant.models", "add_model", "model_plaza"))])
 def add_model_from_plaza(
     model_base_id: uuid.UUID,
     db: Session = Depends(get_sync_db),
@@ -309,7 +339,8 @@ def get_model_by_id(
         raise
 
 
-@router.post("", response_model=ApiResponse)
+@router.post("", response_model=ApiResponse,
+             dependencies=[Depends(require_tenant_action("tenant.models", "custom_model", "model_list"))])
 async def create_model(
     model_data: model_schema.ModelConfigCreate,
     db: Session = Depends(get_sync_db),
@@ -340,7 +371,8 @@ async def create_model(
         raise
 
 
-@router.post("/composite", response_model=ApiResponse)
+@router.post("/composite", response_model=ApiResponse,
+             dependencies=[Depends(require_tenant_action("tenant.models", "create_composite", "composite"))])
 @check_model_quota
 async def create_composite_model(
     model_data: model_schema.CompositeModelCreate,
@@ -367,7 +399,8 @@ async def create_composite_model(
         raise
 
 
-@router.put("/composite/{model_id}", response_model=ApiResponse)
+@router.put("/composite/{model_id}", response_model=ApiResponse,
+            dependencies=[Depends(require_tenant_action("tenant.models", "update_composite", "composite"))])
 @check_model_activation_quota
 async def update_composite_model(
     model_id: uuid.UUID,
@@ -415,7 +448,8 @@ def delete_composite_model(
         raise
 
 
-@router.put("/{model_id}", response_model=ApiResponse)
+@router.put("/{model_id}", response_model=ApiResponse,
+            dependencies=[Depends(require_tenant_action("tenant.models", "update_model", "model_list"))])
 def update_model(
     model_id: uuid.UUID,
     model_data: model_schema.ModelConfigUpdate,
@@ -494,7 +528,8 @@ def delete_model(
 
 
 # ---------- Provider 域凭据（provider 级公共渠道；声明必须先于 /{model_id}/apikeys） ----------
-@router.get("/provider/apikeys", response_model=ApiResponse)
+@router.get("/provider/apikeys", response_model=ApiResponse,
+            dependencies=[Depends(require_tenant_tab("tenant.models", "model_list"))])
 def list_provider_api_keys(
     provider: Optional[str] = Query(None, description="供应商筛选"),
     is_active: Optional[bool] = Query(None, description="渠道启停筛选"),
@@ -523,7 +558,8 @@ def list_provider_api_keys(
         raise
 
 
-@router.post("/provider/apikeys", response_model=ApiResponse)
+@router.post("/provider/apikeys", response_model=ApiResponse,
+             dependencies=[Depends(require_tenant_action("tenant.models", "create_connection", "model_list"))])
 async def create_provider_api_key(
     api_key_data: model_schema.ProviderApiKeyCreate,
     response: Response,
@@ -601,7 +637,8 @@ async def update_provider_api_key(
         raise
 
 
-@router.delete("/provider/apikeys/{apikey_id}", response_model=ApiResponse)
+@router.delete("/provider/apikeys/{apikey_id}", response_model=ApiResponse,
+               dependencies=[Depends(require_tenant_action("tenant.models", "delete_connection", "model_list"))])
 def delete_provider_api_key(
     apikey_id: uuid.UUID,
     db: Session = Depends(get_sync_db),
@@ -622,7 +659,8 @@ def delete_provider_api_key(
 
 
 # ---------- 模型域凭据（点名渠道列表 + 登记 + 解绑） ----------
-@router.get("/{model_id}/apikeys", response_model=ApiResponse)
+@router.get("/{model_id}/apikeys", response_model=ApiResponse,
+            dependencies=[Depends(require_tenant_tab("tenant.models", "model_list"))])
 def get_model_api_keys(
     model_id: uuid.UUID,
     db: Session = Depends(get_sync_db),
@@ -647,7 +685,8 @@ def get_model_api_keys(
         raise
 
 
-@router.post("/{model_id}/apikeys", response_model=ApiResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/{model_id}/apikeys", response_model=ApiResponse, status_code=status.HTTP_201_CREATED,
+             dependencies=[Depends(require_tenant_action("tenant.models", "create_connection", "model_list"))])
 async def create_model_api_key(
     model_id: uuid.UUID,
     api_key_data: model_schema.ApiKeyRegister,
@@ -682,7 +721,8 @@ async def create_model_api_key(
         raise
 
 
-@router.delete("/{model_id}/apikeys/{apikey_id}", response_model=ApiResponse)
+@router.delete("/{model_id}/apikeys/{apikey_id}", response_model=ApiResponse,
+               dependencies=[Depends(require_tenant_action("tenant.models", "delete_connection", "model_list"))])
 def unbind_model_api_key(
     model_id: uuid.UUID,
     apikey_id: uuid.UUID,

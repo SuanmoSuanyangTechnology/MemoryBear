@@ -56,6 +56,8 @@ class ConversationService:
         # 本轮的有序时间线（schema_version 1）：文本段、工具调用、子 Agent 派发。
         # 纯加法：没有步骤的轮次不带该键。
         "timeline",
+        # 深度思考全文：timeline 里的 reasoning 步骤只存 length，切片靠这个字段。
+        "reasoning_content",
     }
 
     def create_conversation(

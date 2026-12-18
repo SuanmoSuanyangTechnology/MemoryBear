@@ -22,6 +22,15 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
+from mem_permission.enforcement import (
+    exempt,
+    require_either_tenant_tab,
+    require_tenant_action,
+    require_tenant_menu,
+    require_tenant_read,
+    require_tenant_tab,
+)
+
 from ...errors import BizCode, BusinessException, ResourceNotFoundException
 from ...guards.workspace_access import require_workspace_access
 from ...integrations.knowledge.contracts import (
@@ -79,7 +88,18 @@ CacheClient = Annotated[SyncRedis, Depends(get_sync_redis)]
 RuntimeDep = Annotated[ProcessRuntime, Depends(get_runtime)]
 
 
-@router.post("", summary="创建应用（可选创建 Agent 配置）", response_model=ApiResponse)
+@router.post(
+    "",
+    summary="创建应用（可选创建 Agent 配置）",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application", "create_app", resource_guard="workspace_member"
+            )
+        )
+    ],
+)
 def create_app(
         payload: app_schema.AppCreate,
         workspace_id: WorkspaceId,
@@ -101,7 +121,14 @@ def create_app(
     )
 
 
-@router.get("", summary="应用列表（分页）", response_model=ApiResponse)
+@router.get(
+    "",
+    summary="应用列表（分页）",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(require_tenant_menu("business.application", resource_guard="workspace_member"))
+    ],
+)
 def list_apps(
         workspace_id: WorkspaceId,
         db: DbSession,
@@ -233,6 +260,13 @@ def list_apps(
     "/my-shared-out",
     summary="列出本工作空间主动分享出去的记录",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "publish", resource_guard="workspace_member"
+            )
+        )
+    ],
 )
 def list_my_shared_out(
         workspace_id: WorkspaceId,
@@ -276,6 +310,13 @@ def list_my_shared_out(
     "/{app_id}/share/preview",
     summary="共享弹窗与共享确认页的只读预览",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "publish", resource_guard="application"
+            )
+        )
+    ],
 )
 def share_preview(
         app_id: UUID,
@@ -319,6 +360,13 @@ def share_preview(
     "/share/{target_workspace_id}",
     summary="取消对某工作空间的所有应用分享",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application", "unshare", resource_guard="workspace_member"
+            )
+        )
+    ],
 )
 def unshare_all_apps_to_workspace(
         target_workspace_id: UUID,
@@ -334,7 +382,14 @@ def unshare_all_apps_to_workspace(
     return success(msg=f"已取消 {count} 个应用的分享", data={"count": count})
 
 
-@router.get("/{app_id}", summary="获取应用详情", response_model=ApiResponse)
+@router.get(
+    "/{app_id}",
+    summary="获取应用详情",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(require_tenant_menu("business.application", resource_guard="application"))
+    ],
+)
 def get_app(
         app_id: UUID,
         workspace_id: WorkspaceId,
@@ -369,19 +424,51 @@ def get_app(
     return success(data=app_schema_obj)
 
 
-@router.put("/{app_id}", summary="更新应用基本信息", response_model=ApiResponse)
+@router.put(
+    "/{app_id}",
+    summary="更新应用基本信息",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "save_config",
+                "orchestration",
+                resource_guard="application_write",
+            )
+        )
+    ],
+)
 def update_app(
         app_id: UUID,
         payload: app_schema.AppUpdate,
+        request: Request,
         workspace_id: WorkspaceId,
         db: DbSession,
 ):
     service = AppService(db)
-    app = service.update_app(app_id=app_id, data=payload, workspace_id=workspace_id)
+    legacy = getattr(request.state, "is_api_key", False)
+    if not legacy and payload.config_version is None:
+        raise BusinessException("缺少 config_version，请刷新页面后再保存。", BizCode.INVALID_PARAMETER)
+    app = service.update_app(
+        app_id=app_id, data=payload, workspace_id=workspace_id,
+        expected_version=None if legacy else payload.config_version,
+    )
     return success(data=app_schema.App.model_validate(app), msg="更新应用成功")
 
 
-@router.delete("/{app_id}", summary="删除应用", response_model=ApiResponse)
+@router.delete(
+    "/{app_id}",
+    summary="删除应用",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application", "delete", resource_guard="application_write"
+            )
+        )
+    ],
+)
 def delete_app(
         app_id: UUID,
         workspace_id: WorkspaceId,
@@ -429,7 +516,18 @@ def delete_app(
     return success(msg="应用删除成功")
 
 
-@router.post("/{app_id}/copy", summary="复制应用", response_model=ApiResponse)
+@router.post(
+    "/{app_id}/copy",
+    summary="复制应用",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application", "copy_app", resource_guard="application"
+            )
+        )
+    ],
+)
 def copy_app(
         app_id: UUID,
         workspace_id: WorkspaceId,
@@ -469,15 +567,31 @@ def copy_app(
     return success(data=app_schema.App.model_validate(new_app), msg="应用复制成功")
 
 
-@router.put("/{app_id}/config", summary="更新 Agent 配置", response_model=ApiResponse)
+@router.put(
+    "/{app_id}/config",
+    summary="更新 Agent 配置",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "save_config",
+                "orchestration",
+                resource_guard="application_write",
+            )
+        )
+    ],
+)
 def update_agent_config(
         app_id: UUID,
-        payload: app_schema.AgentConfigUpdate,
+        payload: app_schema.VersionedAgentConfigUpdate,
         workspace_id: WorkspaceId,
         db: DbSession,
 ):
     service = AppService(db)
-    cfg = service.update_agent_config(app_id=app_id, data=payload, workspace_id=workspace_id)
+    cfg = service.update_agent_config(
+        app_id=app_id, data=payload, workspace_id=workspace_id, expected_version=payload.config_version,
+    )
     cfg = enrich_agent_config(cfg)
     return success(data=app_schema.AgentConfig.model_validate(cfg), msg="更新 Agent 配置成功")
 
@@ -486,6 +600,13 @@ def update_agent_config(
     "/{app_id}/model/parameters/default",
     summary="获取 Agent 模型参数默认配置",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "orchestration", resource_guard="application"
+            )
+        )
+    ],
 )
 def get_agent_model_parameters(
         app_id: UUID,
@@ -497,7 +618,18 @@ def get_agent_model_parameters(
     return success(data=model_parameters, msg="获取 Agent 模型参数默认配置")
 
 
-@router.get("/{app_id}/config", summary="获取 Agent 配置", response_model=ApiResponse)
+@router.get(
+    "/{app_id}/config",
+    summary="获取 Agent 配置",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "orchestration", resource_guard="application"
+            )
+        )
+    ],
+)
 def get_agent_config(
         app_id: UUID,
         workspace_id: WorkspaceId,
@@ -510,7 +642,14 @@ def get_agent_config(
     return success(data=app_schema.AgentConfig.model_validate(cfg))
 
 
-@router.get("/{app_id}/opening", summary="获取应用开场白配置", response_model=ApiResponse)
+@router.get(
+    "/{app_id}/opening",
+    summary="获取应用开场白配置",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(require_tenant_menu("business.application", resource_guard="application"))
+    ],
+)
 def get_opening(
         app_id: UUID,
         workspace_id: WorkspaceId,
@@ -538,7 +677,17 @@ def get_opening(
     ))
 
 
-@router.get("/{app_id}/workflow", response_model=ApiResponse)
+@router.get(
+    "/{app_id}/workflow",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "orchestration", resource_guard="application"
+            )
+        )
+    ],
+)
 def get_workflow_config(
         app_id: UUID,
         workspace_id: WorkspaceId,
@@ -550,10 +699,24 @@ def get_workflow_config(
     return success(data=workflow_schema.WorkflowConfig.model_validate(cfg))
 
 
-@router.put("/{app_id}/workflow", summary="更新 Workflow 配置", response_model=ApiResponse)
+@router.put(
+    "/{app_id}/workflow",
+    summary="更新 Workflow 配置",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "save_config",
+                "orchestration",
+                resource_guard="application_write",
+            )
+        )
+    ],
+)
 def update_workflow_config(
         app_id: UUID,
-        payload: workflow_schema.WorkflowConfigUpdate,
+        payload: workflow_schema.VersionedWorkflowConfigUpdate,
         workspace_id: WorkspaceId,
         db: DbSession,
         cache: CacheClient,
@@ -567,7 +730,8 @@ def update_workflow_config(
         for var_def, resolved_def in zip(payload.variables, resolved, strict=True):
             var_def.default = resolved_def.get("default", var_def.default)
     cfg = service.update_workflow_config(
-        app_id=app_id, data=payload, workspace_id=workspace_id, redis_client=cache
+        app_id=app_id, data=payload, workspace_id=workspace_id, redis_client=cache,
+        expected_version=payload.config_version,
     )
     return success(
         data=workflow_schema.WorkflowConfig.model_validate(cfg),
@@ -575,7 +739,21 @@ def update_workflow_config(
     )
 
 
-@router.post("/{app_id}/publish", summary="发布应用（生成不可变快照）", response_model=ApiResponse)
+@router.post(
+    "/{app_id}/publish",
+    summary="发布应用（生成不可变快照）",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "publish",
+                "publish",
+                resource_guard="application_write",
+            )
+        )
+    ],
+)
 def publish_app(
         app_id: UUID,
         payload: app_schema.PublishRequest,
@@ -603,6 +781,13 @@ def publish_app(
     "/{app_id}/release/display_info",
     summary="获取发布展示信息",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "publish", resource_guard="application"
+            )
+        )
+    ],
 )
 def get_release_display_info(
         app_id: UUID,
@@ -620,7 +805,18 @@ def get_release_display_info(
     return success(data=app_schema.AppDisplayInfo(name=app.name, icon=app.icon))
 
 
-@router.get("/{app_id}/release", summary="获取当前发布版本", response_model=ApiResponse)
+@router.get(
+    "/{app_id}/release",
+    summary="获取当前发布版本",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "publish", resource_guard="application"
+            )
+        )
+    ],
+)
 def get_current_release(
         app_id: UUID,
         workspace_id: WorkspaceId,
@@ -633,7 +829,20 @@ def get_current_release(
     return success(data=service.release_schema(release))
 
 
-@router.get("/{app_id}/releases", summary="列出历史发布版本（倒序）", response_model=ApiResponse)
+@router.get(
+    "/{app_id}/releases",
+    summary="列出历史发布版本（倒序）",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_either_tenant_tab(
+                ("business.application", "publish"),
+                ("business.application", "orchestration"),
+                resource_guard="application",
+            )
+        )
+    ],
+)
 def list_releases(
         app_id: UUID,
         workspace_id: WorkspaceId,
@@ -652,7 +861,21 @@ def list_releases(
     return success(data=service.release_schemas(releases, include_config=include_config))
 
 
-@router.post("/{app_id}/rollback/{version}", summary="回滚到指定版本", response_model=ApiResponse)
+@router.post(
+    "/{app_id}/rollback/{version}",
+    summary="回滚到指定版本",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "rollback",
+                "publish",
+                resource_guard="application_write",
+            )
+        )
+    ],
+)
 def rollback(
         app_id: UUID,
         version: int,
@@ -717,6 +940,11 @@ def _assert_share_scope_allowed(
     "/{app_id}/share",
     summary="共享应用（发布弹窗三开关）",
     response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_read(
+        ("business.application", "publish", "sharing"),
+        ("business.application", None, "market_publish"),
+        resource_guard="application_write",
+    ))],
 )
 def share_app(
         app_id: UUID,
@@ -872,6 +1100,13 @@ def share_app(
     "/{app_id}/share/{target_workspace_id}",
     summary="取消应用分享",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application", "unshare", resource_guard="application_write"
+            )
+        )
+    ],
 )
 def unshare_app(
         app_id: UUID,
@@ -897,6 +1132,15 @@ def unshare_app(
     "/{app_id}/share/{target_workspace_id}",
     summary="更新共享权限",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "edit_share_permission",
+                resource_guard="application_write",
+            )
+        )
+    ],
 )
 def update_share_permission(
         app_id: UUID,
@@ -920,7 +1164,18 @@ def update_share_permission(
     return success(data=service.share_schemas([share])[0])
 
 
-@router.get("/{app_id}/shares", summary="列出应用的分享记录", response_model=ApiResponse)
+@router.get(
+    "/{app_id}/shares",
+    summary="列出应用的分享记录",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "publish", resource_guard="application"
+            )
+        )
+    ],
+)
 def list_app_shares(
         app_id: UUID,
         workspace_id: WorkspaceId,
@@ -944,6 +1199,13 @@ def list_app_shares(
     "/shared/{source_workspace_id}",
     summary="批量移除某来源工作空间的所有共享应用",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application", "unshare", resource_guard="workspace_member"
+            )
+        )
+    ],
 )
 def remove_all_shared_apps_from_workspace(
         source_workspace_id: UUID,
@@ -959,7 +1221,18 @@ def remove_all_shared_apps_from_workspace(
     return success(msg=f"已移除 {count} 个共享应用", data={"count": count})
 
 
-@router.delete("/{app_id}/shared", summary="移除共享给我的应用", response_model=ApiResponse)
+@router.delete(
+    "/{app_id}/shared",
+    summary="移除共享给我的应用",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application", "unshare", resource_guard="application"
+            )
+        )
+    ],
+)
 def remove_shared_app(
         app_id: UUID,
         workspace_id: WorkspaceId,
@@ -996,7 +1269,18 @@ def remove_shared_app(
 # ==================== Statistics / publish as tool ====================
 
 
-@router.get("/{app_id}/statistics", summary="应用统计数据", response_model=ApiResponse)
+@router.get(
+    "/{app_id}/statistics",
+    summary="应用统计数据",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "data_stats", resource_guard="application"
+            )
+        )
+    ],
+)
 def get_app_statistics(
         app_id: UUID,
         start_date: int,
@@ -1051,7 +1335,14 @@ def get_app_statistics(
     return success(data=result)
 
 
-@router.get("/workspace/api-statistics", summary="工作空间API调用统计", response_model=ApiResponse)
+@router.get(
+    "/workspace/api-statistics",
+    summary="工作空间API调用统计",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(require_tenant_menu("business.home", resource_guard="workspace_member"))
+    ],
+)
 def get_workspace_api_statistics(
         start_date: int,
         end_date: int,
@@ -1084,7 +1375,21 @@ def get_workspace_api_statistics(
     return success(data=result)
 
 
-@router.post("/{app_id}/publish_tool", summary="发布工作流为工具", response_model=ApiResponse)
+@router.post(
+    "/{app_id}/publish_tool",
+    summary="发布工作流为工具",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "publish_tool",
+                "publish",
+                resource_guard="application_write",
+            )
+        )
+    ],
+)
 def publish_workflow_as_tool(
         app_id: UUID,
         payload: tool_schema.WorkflowToolCreateRequest,
@@ -1115,6 +1420,13 @@ def publish_workflow_as_tool(
     "/{app_id}/publish_tool/preview",
     summary="预览工作流发布为工具的入参和出参",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "publish", resource_guard="application"
+            )
+        )
+    ],
 )
 def preview_workflow_tool_publish(
         app_id: UUID,
@@ -1136,7 +1448,17 @@ def preview_workflow_tool_publish(
 # ==================== DSL / workflow import / export ====================
 
 
-@router.get("/{app_id}/workflow/export", response_model=ApiResponse)
+@router.get(
+    "/{app_id}/workflow/export",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application", "export_app", resource_guard="application"
+            )
+        )
+    ],
+)
 def export_workflow_config(
         app_id: UUID,
         workspace_id: WorkspaceId,
@@ -1151,7 +1473,17 @@ def export_workflow_config(
     return success(data={"content": workflow_service.export_workflow_dsl(app_id=app_id)})
 
 
-@router.post("/workflow/import", response_model=ApiResponse)
+@router.post(
+    "/workflow/import",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application", "import_app", resource_guard="workspace_member"
+            )
+        )
+    ],
+)
 def import_workflow_config(
         workspace_id: WorkspaceId,
         db: DbSession,
@@ -1171,7 +1503,17 @@ def import_workflow_config(
     return success(data=result, msg="工作流兼容性分析成功")
 
 
-@router.post("/workflow/import/save", response_model=ApiResponse)
+@router.post(
+    "/workflow/import/save",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application", "import_app", resource_guard="workspace_member"
+            )
+        )
+    ],
+)
 def save_workflow_import(
         payload: workflow_schema.WorkflowImportSave,
         workspace_id: WorkspaceId,
@@ -1193,7 +1535,17 @@ def save_workflow_import(
     return success(data=app_schema.App.model_validate(app))
 
 
-@router.get("/{app_id}/export", summary="导出应用配置为 YAML 文件")
+@router.get(
+    "/{app_id}/export",
+    summary="导出应用配置为 YAML 文件",
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application", "export_app", resource_guard="application"
+            )
+        )
+    ],
+)
 def export_app(
         app_id: UUID,
         workspace_id: WorkspaceId,
@@ -1225,7 +1577,18 @@ def export_app(
     )
 
 
-@router.post("/import", summary="从 YAML 文件导入应用", response_model=ApiResponse)
+@router.post(
+    "/import",
+    summary="从 YAML 文件导入应用",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application", "import_app", resource_guard="workspace_member"
+            )
+        )
+    ],
+)
 def import_app(
         workspace_id: WorkspaceId,
         db: DbSession,
@@ -1233,6 +1596,7 @@ def import_app(
         cache: CacheClient,
         file: Annotated[UploadFile, File()],
         app_id: Annotated[str | None, Form()] = None,
+        config_version: Annotated[str | None, Form(pattern=r"^[1-9][0-9]{0,18}$")] = None,
 ):
     """Import an agent / multi_agent / workflow app from a YAML file.
     When app_id is passed, the app's config is overwritten (types must match);
@@ -1252,6 +1616,8 @@ def import_app(
         return fail(code=BizCode.BAD_REQUEST.value, msg="YAML 格式无效，缺少 app 字段")
 
     target_app_id = UUID(app_id) if app_id else None
+    if target_app_id and (not config_version or int(config_version) > 9223372036854775807):
+        raise BusinessException("请刷新页面后再覆盖导入。", BizCode.INVALID_PARAMETER)
     # A packaged cluster creates one app per member before the root lands. The
     # quota must account for them up front; members that will be reused (same app
     # id still present) do not consume a slot.
@@ -1273,6 +1639,7 @@ def import_app(
             tenant_id=principal.tenant_id,
             user_id=principal.actor_id,
             app_id=target_app_id,
+            expected_version=int(config_version) if target_app_id else None,
             redis_client=cache,
             # A cluster lands root + members; the route owns the transaction so a
             # failure halfway rolls every member back instead of leaving orphans.
@@ -1280,8 +1647,10 @@ def import_app(
             cluster_report=cluster_members,
         )
         if is_cluster:
-            db.commit()
+            db.flush()
             db.refresh(result_app)
+            db.expunge(result_app)
+            db.commit()
     except Exception:
         if is_cluster:
             db.rollback()
@@ -1305,6 +1674,7 @@ def import_app(
 
 
 @router.get("/citations/{document_id}/download", summary="下载引用文档原始文件")
+@exempt("引用文档下载：文档 UUID 即凭据，控制台以顶层导航打开不带凭据，与老单体同口径")
 async def download_citation_file(
         request: Request,
         document_id: Annotated[UUID, Path(description="引用文档ID")],

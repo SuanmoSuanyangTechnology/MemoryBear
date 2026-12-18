@@ -84,6 +84,8 @@ def update_last_login_time(db: Session, user_id: uuid.UUID) -> User:
         logger.warning("用户不存在: %s", user_id)
         raise BusinessException("用户不存在", code=BizCode.USER_NOT_FOUND)
 
+    # 与登录时间一起提交，避免只在后续请求的 Session 内修正空间。
+    db_user.current_workspace_id = workspace_repository.resolve_current_workspace_id(db, db_user)
     db_user.last_login_at = utcnow_naive()
     db.commit()
     db.refresh(db_user)
@@ -324,6 +326,15 @@ def activate_user(
                 user_id_to_activate,
             )
             raise BusinessException(str(exc), code=BizCode.FORBIDDEN) from exc
+
+        if not db_user.is_superuser and not workspace_repository.get_user_workspace_memberships(
+            db, db_user.id
+        ):
+            raise BusinessException(
+                "User activation requires an active workspace membership",
+                code=BizCode.VALIDATION_FAILED,
+                context={"display_key": "users.errors.activation_requires_workspace"},
+            )
 
         db_user.is_active = True
         db.add(db_user)

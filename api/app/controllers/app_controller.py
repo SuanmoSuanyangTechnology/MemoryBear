@@ -29,6 +29,7 @@ from app.schemas.workflow_schema import WorkflowConfigUpdate, WorkflowImportSave
 from app.services import app_service, workspace_service
 from app.services.agent_config_helper import enrich_agent_config
 from app.services.app_service import AppService
+from app.services.app_version import check_version
 from app.services.app_statistics_service import AppStatisticsService
 from app.services.file_storage_service import FileStorageService, get_file_storage_service
 from app.services.workflow_import_service import WorkflowImportService
@@ -129,6 +130,7 @@ def _build_model_config_snapshot(source):
 async def _load_draft_run_app_snapshot(
         app_id: uuid.UUID,
         workspace_id: uuid.UUID | None,
+        config_version: int | None = None,
 ) -> _DraftRunAppSnapshot:
     """读取试运行所需的最小应用状态（本空间或共享）。
 
@@ -153,6 +155,8 @@ async def _load_draft_run_app_snapshot(
                 app_id=app.id, workspace_id=workspace_id
             )
             resolved_release_id = resolved.release_id
+        elif config_version is not None:
+            check_version(app_id, config_version, app.config_version)
 
         return _DraftRunAppSnapshot(
             id=app.id,
@@ -249,8 +253,21 @@ async def _ensure_workflow_conversation_ready(
     return conversation_id
 
 
+async def _load_versioned_draft(db, model, app_id, expected):
+    from app.models import App
+
+    row = (await db.execute(
+        select(App.config_version, model).select_from(App).outerjoin(
+            model, (model.app_id == App.id) & model.is_active.is_(True)
+        ).where(App.id == app_id, App.is_active.is_(True))
+    )).first()
+    check_version(app_id, expected, row[0] if row else None)
+    return row[1]
+
+
 async def _load_workflow_runtime_config(
         *,
+        config_version: int | None = None,
         app_id: uuid.UUID,
         app_workspace_id: uuid.UUID,
         current_release_id: uuid.UUID | None,
@@ -296,7 +313,13 @@ async def _load_workflow_runtime_config(
             updated_at=now,
         ), True
 
-    config = await workflow_service.get_workflow_config_snapshot_async(app_id)
+    if config_version is not None:
+        async with get_async_db_context() as db:
+            config = await _load_versioned_draft(db, WorkflowConfig, app_id, config_version)
+            if config:
+                db.expunge(config)
+    else:
+        config = await workflow_service.get_workflow_config_snapshot_async(app_id)
     if not config:
         raise BusinessException("工作流配置不存在，无法运行", BizCode.CONFIG_MISSING)
 
@@ -356,6 +379,7 @@ async def _prepare_draft_memory_context_async(
 
 async def _load_agent_runtime_config(
         *,
+        config_version: int | None = None,
         app_id: uuid.UUID,
         app_workspace_id: uuid.UUID,
         current_release_id: uuid.UUID | None,
@@ -386,9 +410,12 @@ async def _load_agent_runtime_config(
                 created_at=now,
             )
         else:
-            agent_cfg = await db.scalar(
-                select(AgentConfig).where(AgentConfig.app_id == app_id).limit(1)
-            )
+            if config_version is not None:
+                agent_cfg = await _load_versioned_draft(db, AgentConfig, app_id, config_version)
+            else:
+                agent_cfg = await db.scalar(
+                    select(AgentConfig).where(AgentConfig.app_id == app_id).limit(1)
+                )
             if not agent_cfg:
                 raise BusinessException("Agent 配置不存在", BizCode.AGENT_CONFIG_MISSING)
             agent_cfg_snapshot = _build_agent_config_snapshot(agent_cfg)
@@ -980,7 +1007,7 @@ async def draft_run(
     current_user_id = str(current_user.id)
     storage_type: str | None = None
 
-    app = await _load_draft_run_app_snapshot(app_id, workspace_id)
+    app = await _load_draft_run_app_snapshot(app_id, workspace_id, payload.config_version)
     app_type = AppType(app.type)
     if app_type not in (AppType.AGENT, AppType.MULTI_AGENT, AppType.WORKFLOW, AppType.PURE_WORKFLOW):
         raise BusinessException("只有 Agent , Workflow 类型应用支持试运行", BizCode.APP_TYPE_NOT_SUPPORTED)
@@ -1010,6 +1037,7 @@ async def draft_run(
             )
 
         config, is_shared = await _load_workflow_runtime_config(
+            config_version=payload.config_version,
             app_id=app_id,
             app_workspace_id=app.workspace_id,
             current_release_id=app.current_release_id,
@@ -1106,6 +1134,7 @@ async def draft_run(
                 payload.conversation_id = conversation_id
 
         agent_cfg, model_config, is_shared = await _load_agent_runtime_config(
+            config_version=payload.config_version,
             app_id=app_id,
             app_workspace_id=app.workspace_id,
             current_release_id=app.current_release_id,
@@ -1225,6 +1254,14 @@ async def draft_run(
     if app_type == AppType.MULTI_AGENT:
         from app.schemas.multi_agent_schema import MultiAgentRunRequest
 
+        draft_config = None
+        if payload.config_version is not None and workspace_id == app.workspace_id:
+            from app.models.multi_agent_model import MultiAgentConfig
+            async with get_async_db_context() as db:
+                draft_config = await _load_versioned_draft(db, MultiAgentConfig, app_id, payload.config_version)
+                if not draft_config:
+                    raise BusinessException("多 Agent 配置不存在", BizCode.CONFIG_MISSING)
+                db.expunge(draft_config)
         multi_agent_request = MultiAgentRunRequest(
             message=payload.message,
             conversation_id=payload.conversation_id,
@@ -1265,6 +1302,7 @@ async def draft_run(
                     async for event in multiservice.run_stream(
                             app_id=app_id,
                             request=multi_agent_request,
+                            draft_config=draft_config,
                             storage_type=storage_type
                     ):
                         yield event
@@ -1292,7 +1330,7 @@ async def draft_run(
 
         async with get_async_db_context() as db:
             multiservice = MultiAgentService(db)
-            result = await multiservice.run(app_id, multi_agent_request)
+            result = await multiservice.run(app_id, multi_agent_request, draft_config=draft_config)
 
         logger.debug(
             "多智能体试运行返回结果",
@@ -1336,7 +1374,7 @@ async def draft_run_compare(
     3. 性能和成本分析
     """
     workspace_id = current_user.current_workspace_id
-    app = await _load_draft_run_app_snapshot(app_id, workspace_id)
+    app = await _load_draft_run_app_snapshot(app_id, workspace_id, payload.config_version)
     if AppType(app.type) != AppType.AGENT:
         raise BusinessException("只有 Agent 类型应用支持对比试运行", BizCode.APP_TYPE_NOT_SUPPORTED)
 
@@ -1365,6 +1403,7 @@ async def draft_run_compare(
         )
 
     agent_cfg, _, _ = await _load_agent_runtime_config(
+        config_version=payload.config_version,
         app_id=app_id,
         app_workspace_id=app.workspace_id,
         current_release_id=app.current_release_id,
@@ -1911,6 +1950,7 @@ async def import_app(
         db: Session = Depends(get_db),
         current_user: User = Depends(get_current_user),
         app_id: Optional[str] = Form(None),
+        config_version: Optional[int] = Form(None, ge=1, le=2**63-1),
 ):
     """从 YAML 文件导入 agent / multi_agent / workflow 应用。
     传入 app_id 时覆盖该应用的配置（类型必须一致），否则创建新应用。
@@ -1935,6 +1975,7 @@ async def import_app(
         tenant_id=current_user.tenant_id,
         user_id=current_user.id,
         app_id=target_app_id,
+        config_version=config_version,
     )
     # import_dsl 返回时新应用已提交；此时按权威计数重新评估配额告警。
     if target_app_id is None:

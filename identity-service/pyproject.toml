@@ -25,6 +25,7 @@ dependencies = [
     "celery>=5.5.2",
     "passlib>=1.7.4",
     "observability-core",
+    "mem-permission",
 ]
 
 [dependency-groups]
@@ -34,6 +35,7 @@ dev = ["pytest>=8", "pytest-asyncio>=0.23", "fakeredis>=2.23", "ruff>=0.16,<1"]
 auth-sdk = { path = "../packages/auth-sdk" }
 error-core = { path = "../packages/error-core" }
 observability-core = { path = "../packages/observability-core", editable = true }
+mem-permission = { path = "../packages/permission-core", editable = true }
 
 # 包名即 src（src/__init__.py 在服务根下，代码平铺 + 子包并存）：显式声明全部包，
 # 使 wheel 安装产出 package src 及其子包——find where=["src"] 会把子包打成顶层包、

@@ -255,6 +255,7 @@ class AppAuthMiddleware(BaseHTTPMiddleware):
                 request, http_status_for(exc.code), exc.message, exception=exc
             )
         request.state.principal = principal
+        request.state.is_api_key = bool(request.headers.get(API_KEY_ID_HEADER))
         return await call_next(request)
 
     async def _gateway_dispatch(self, request: Request, call_next):
@@ -291,6 +292,7 @@ class AppAuthMiddleware(BaseHTTPMiddleware):
         except ValidationError as exc:
             return _auth_error(request, 401, "invalid token claims", exception=exc)
         request.state.principal = principal
+        request.state.is_api_key = bool(claims_key_id)
         return await call_next(request)
 
 

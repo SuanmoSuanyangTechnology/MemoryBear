@@ -22,6 +22,13 @@ from ...services.qa_import import (
 )
 from ...tasks.dispatch import TaskDispatcher
 from ..dependencies import Principal, get_principal, get_runtime, get_source
+from ..permission_dependencies import (
+    KNOWLEDGE_READ,
+    exempt,
+    require_knowledge_action,
+    require_knowledge_retrieval,
+    require_knowledge_retrieval_policy,
+)
 from ..schemas.chunk import (
     ChunkBatchCreate,
     ChunkCreate,
@@ -51,6 +58,7 @@ def _success(
 @router.get(
     "/{kb_id}/{document_id}/previewchunks",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
 )
 async def get_preview_chunks(
     request: Request,
@@ -106,6 +114,7 @@ async def get_preview_chunks(
 @router.get(
     "/{kb_id}/{document_id}/chunks",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
 )
 async def get_chunks(
     request: Request,
@@ -181,6 +190,7 @@ async def _mutation_store(
 @router.post(
     "/{kb_id}/{document_id}/chunk",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("chunk_update"))],
 )
 async def create_chunk(
     request: Request,
@@ -225,6 +235,7 @@ async def create_chunk(
 @router.post(
     "/{kb_id}/{document_id}/chunk/batch",
     response_model=SuccessEnvelope[list[dict[str, Any]]],
+    dependencies=[Depends(require_knowledge_action("chunk_update"))],
 )
 async def create_chunks_batch(
     request: Request,
@@ -275,6 +286,7 @@ async def create_chunks_batch(
 @router.get(
     "/{kb_id}/{document_id}/{doc_id}",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
 )
 async def get_chunk(
     request: Request,
@@ -315,6 +327,7 @@ async def get_chunk(
 @router.put(
     "/{kb_id}/{document_id}/{doc_id}",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("chunk_update"))],
 )
 async def update_chunk(
     request: Request,
@@ -346,7 +359,11 @@ async def update_chunk(
     )
 
 
-@router.delete("/{kb_id}/{document_id}/{doc_id}", response_model=SuccessEnvelope[None])
+@router.delete(
+    "/{kb_id}/{document_id}/{doc_id}",
+    response_model=SuccessEnvelope[None],
+    dependencies=[Depends(require_knowledge_action("chunk_delete"))],
+)
 async def delete_chunk(
     request: Request,
     kb_id: uuid.UUID,
@@ -381,6 +398,7 @@ async def delete_chunk(
 
 
 @router.get("/retrieve_type", response_model=SuccessEnvelope[list[str]])
+@exempt("检索类型枚举：公开字典接口")
 async def get_retrieve_types(
     request: Request,
     source: Annotated[KnowledgeRetrievalSource, Depends(get_source)],
@@ -403,6 +421,7 @@ async def get_retrieve_types(
 @router.post(
     "/retrieval-policy",
     response_model=SuccessEnvelope[RetrievalPolicy],
+    dependencies=[Depends(require_knowledge_retrieval_policy)],
 )
 async def get_retrieval_policy(
     request: Request,
@@ -427,6 +446,7 @@ async def get_retrieval_policy(
     "/retrieval",
     response_model=SuccessEnvelope[Any],
     responses=SERVICE_UNAVAILABLE_RESPONSE,
+    dependencies=[Depends(require_knowledge_retrieval)],
 )
 async def retrieve_chunks(
     request: Request,
@@ -452,6 +472,7 @@ async def retrieve_chunks(
     response_model=SuccessEnvelope[Any],
     responses=SERVICE_UNAVAILABLE_RESPONSE,
 )
+@exempt("内部兼容的公开检索入口")
 async def retrieve_public_chunks(
     request: Request,
     retrieve_data: HttpChunkRetrieve,
@@ -464,7 +485,11 @@ async def retrieve_public_chunks(
     return await retrieve_chunks(request, payload, principal, source, runtime)
 
 
-@router.post("/{kb_id}/import_qa", response_model=SuccessEnvelope[dict[str, str]])
+@router.post(
+    "/{kb_id}/import_qa",
+    response_model=SuccessEnvelope[dict[str, str]],
+    dependencies=[Depends(require_knowledge_action("upload"))],
+)
 async def import_qa_new_doc(
     request: Request,
     kb_id: uuid.UUID,
@@ -513,6 +538,7 @@ async def import_qa_new_doc(
 @router.post(
     "/{kb_id}/{document_id}/import_qa",
     response_model=SuccessEnvelope[dict[str, str]],
+    dependencies=[Depends(require_knowledge_action("upload"))],
 )
 async def import_qa_chunks(
     request: Request,

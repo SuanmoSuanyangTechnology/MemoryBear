@@ -33,6 +33,7 @@ COPY packages/redbear-model /code/packages/redbear-model
 COPY packages/error-core /code/packages/error-core
 COPY packages/observability-core /code/packages/observability-core
 COPY packages/storage-core /code/packages/storage-core
+COPY packages/permission-core /code/packages/permission-core
 COPY application-service/pyproject.toml application-service/uv.lock /code/application-service/
 
 WORKDIR /code/application-service

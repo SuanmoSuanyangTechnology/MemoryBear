@@ -15,6 +15,12 @@ from error_core.codes import BizCode
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
+from mem_permission.enforcement import (
+    exempt,
+    require_tenant_action,
+    require_tenant_menu,
+)
+
 from src.core.deps import get_current_superuser, get_current_user
 from src.core.exceptions import BusinessException
 from src.core.response_utils import success
@@ -32,12 +38,19 @@ from src.schemas.user_schema import (
     VerifyEmailCodeRequest,
     VerifyPasswordRequest,
 )
+from src.permission_runtime import require_tenant_admin, self_or_tenant_menu
 from src.services import enterprise, user_service, workspace_service
 
 router = APIRouter(prefix="/users", tags=["Users"])
 
 
-@router.post("/superuser", response_model=ApiResponse)
+@router.post(
+    "/superuser",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(require_tenant_action("tenant.settings_users", "create"))
+    ],
+)
 def create_superuser(
     user: user_schema.UserCreate,
     db: Session = Depends(get_db),
@@ -54,7 +67,17 @@ def create_superuser(
     )
 
 
-@router.delete("/{user_id}", response_model=ApiResponse)
+@router.delete(
+    "/{user_id}",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "tenant.settings_users", "toggle_active", resource_guard="target_user"
+            )
+        )
+    ],
+)
 def delete_user(
     user_id: uuid.UUID,
     db: Session = Depends(get_db),
@@ -68,7 +91,17 @@ def delete_user(
     return success(msg=t("users.delete.deactivate_success"))
 
 
-@router.post("/{user_id}/activate", response_model=ApiResponse)
+@router.post(
+    "/{user_id}/activate",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "tenant.settings_users", "toggle_active", resource_guard="target_user"
+            )
+        )
+    ],
+)
 def activate_user(
     user_id: uuid.UUID,
     db: Session = Depends(get_db),
@@ -86,6 +119,7 @@ def activate_user(
 
 
 @router.get("", response_model=ApiResponse)
+@exempt("本人资料：任何已登录账号都要能读自己，不属任何菜单权限")
 def get_current_user_info(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -120,7 +154,13 @@ def get_current_user_info(
     return success(data=result_schema, msg=t("users.info.get_success"))
 
 
-@router.get("/superusers", response_model=ApiResponse)
+@router.get(
+    "/superusers",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(require_tenant_menu("tenant.settings_users"))
+    ],
+)
 def get_tenant_superusers(
     keyword: str | None = None,
     is_active: bool | None = None,
@@ -156,7 +196,11 @@ def get_tenant_superusers(
     return success(data=data, msg=t("users.list.superusers_success"))
 
 
-@router.get("/{user_id}", response_model=ApiResponse)
+@router.get(
+    "/{user_id}",
+    response_model=ApiResponse,
+    dependencies=[Depends(self_or_tenant_menu("tenant.settings_users"))],
+)
 def get_user_info_by_id(
     user_id: uuid.UUID,
     db: Session = Depends(get_db),
@@ -171,7 +215,15 @@ def get_user_info_by_id(
     )
 
 
-@router.get("/{user_id}/workspaces", response_model=ApiResponse)
+@router.get(
+    "/{user_id}/workspaces",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_menu("tenant.settings_users", resource_guard="target_user")
+        )
+    ],
+)
 def list_user_workspaces(
     user_id: uuid.UUID,
     db: Session = Depends(get_db),
@@ -184,7 +236,17 @@ def list_user_workspaces(
     return success(data=data, msg=t("common.success"))
 
 
-@router.post("/{user_id}/workspaces", response_model=ApiResponse)
+@router.post(
+    "/{user_id}/workspaces",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "tenant.settings_users", "assign", resource_guard="target_user"
+            )
+        )
+    ],
+)
 def assign_user_workspace(
     user_id: uuid.UUID,
     payload: user_schema.UserWorkspaceAssign,
@@ -208,6 +270,7 @@ def assign_user_workspace(
 
 
 @router.put("/change-password", response_model=ApiResponse)
+@exempt("本人改密码：不属菜单权限，否则未进入任何空间的账号无法改密")
 def change_password(
     request: ChangePasswordRequest,
     db: Session = Depends(get_db),
@@ -225,7 +288,13 @@ def change_password(
     return success(msg=t("auth.password.change_success"))
 
 
-@router.put("/admin/change-password", response_model=ApiResponse)
+@router.put(
+    "/admin/change-password",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(require_tenant_action("tenant.settings_users", "reset_password"))
+    ],
+)
 def admin_change_password(
     request: AdminChangePasswordRequest,
     db: Session = Depends(get_db),
@@ -245,6 +314,7 @@ def admin_change_password(
 
 
 @router.post("/verify_pwd", response_model=ApiResponse)
+@exempt("本人验证密码：账号安全动作，不属菜单权限")
 def verify_pwd(
     request: VerifyPasswordRequest,
     current_user: User = Depends(get_current_user),
@@ -261,6 +331,7 @@ def verify_pwd(
 
 
 @router.post("/send-email-code", response_model=ApiResponse)
+@exempt("本人邮箱验证码：换绑邮箱前置动作，不属菜单权限")
 def send_email_code(
     request: SendEmailCodeRequest,
     db: Session = Depends(get_db),
@@ -275,6 +346,7 @@ def send_email_code(
 
 
 @router.put("/change-email", response_model=ApiResponse)
+@exempt("本人换绑邮箱：不属菜单权限")
 def change_email(
     request: VerifyEmailCodeRequest,
     db: Session = Depends(get_db),
@@ -292,6 +364,7 @@ def change_email(
 
 
 @router.get("/me/language", response_model=ApiResponse)
+@exempt("本人语言偏好读：不属菜单权限")
 def get_current_user_language(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -308,6 +381,7 @@ def get_current_user_language(
 
 
 @router.put("/me/language", response_model=ApiResponse)
+@exempt("本人语言偏好写：不属菜单权限")
 def update_current_user_language(
     request: user_schema.LanguagePreferenceRequest,
     db: Session = Depends(get_db),

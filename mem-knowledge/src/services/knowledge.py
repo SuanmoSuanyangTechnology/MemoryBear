@@ -666,6 +666,8 @@ class KnowledgeUpdatePlan:
     parser_config_update: dict[str, Any] | None = None
     write_input_error: KnowledgeError | None = None
     processing_configuration: dict[str, Any] | None = None
+    shared_status: int | None = None
+    enables_graph: bool = False
 
 
 @dataclass(frozen=True)
@@ -748,10 +750,14 @@ async def prepare_knowledge_update(
             update_data.parser_config if "parser_config" in update_data.model_fields_set else None
         ),
         processing_configuration=processing_configuration,
+        # Only the source-workspace share lookup can resolve a remote target.
+        shared_status=(
+            update_dict["status"] if knowledge.workspace_id != principal.workspace_id
+            and _is_shared_status_update(update_dict) else None
+        ),
     )
-    if write_input_error is None and not knowledge.is_folder and (
-        plan.parser_config_update is not None
-        or get_path(processing_configuration or {}, "defaults.chunking.method", None) is not None
+    if write_input_error is None and (
+        "parser_config" in update_dict or processing_configuration is not None
     ):
         # Keep the check and the knowledge update in the same locked transaction.
         knowledge = await knowledge_repository.get_knowledge_by_id_in_workspace_async(
@@ -766,8 +772,12 @@ async def prepare_knowledge_update(
             )
             if processing_configuration is not None:
                 next_config = patch_configuration(next_config, processing_configuration)
+        plan = replace(plan, enables_graph=not locked_config.graph_enabled and next_config.graph_enabled)
         if (
-            next_config.chunk_method != locked_config.chunk_method
+            not knowledge.is_folder
+            and (plan.parser_config_update is not None
+                 or get_path(processing_configuration or {}, "defaults.chunking.method", None) is not None)
+            and next_config.chunk_method != locked_config.chunk_method
             and {next_config.chunk_method, locked_config.chunk_method} != {"default", "custom"}
             and (
                 locked_config.chunk_method is not None

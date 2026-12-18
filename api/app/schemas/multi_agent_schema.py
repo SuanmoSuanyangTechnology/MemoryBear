@@ -243,6 +243,7 @@ class MultiAgentConfigCreate(BaseModel):
 
 class MultiAgentConfigUpdate(BaseModel):
     """更新多 Agent 配置"""
+    config_version: int = Field(..., strict=True, ge=1, le=2**63-1, description="编辑时获取的应用版本号")
     master_agent_id: Optional[uuid.UUID] = None
     master_agent_name: Optional[str] = Field(default=None, max_length=100, description="主 Agent 名称")
     default_model_config_id: Optional[uuid.UUID] = Field(None, description="默认模型配置ID")
@@ -271,6 +272,7 @@ class MultiAgentConfigUpdate(BaseModel):
 
 class MultiAgentConfigSchema(BaseModel):
     """多 Agent 配置输出"""
+    config_version: int
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID

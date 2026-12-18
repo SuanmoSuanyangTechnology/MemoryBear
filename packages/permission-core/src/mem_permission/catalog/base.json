@@ -1,0 +1,776 @@
+{
+  "schema_version": 1,
+  "description": "社区版租户菜单基础目录：只含租户分组、租户菜单与三档预设角色，不含平台菜单。",
+  "menu_groups": [
+    {
+      "scope": "tenant",
+      "space_level": "outside",
+      "name": "工作台",
+      "name_en": "Workbench",
+      "description": "空间外工作台与入口",
+      "sort": 10
+    },
+    {
+      "scope": "tenant",
+      "space_level": "outside",
+      "name": "平台管理",
+      "name_en": "Platform",
+      "description": "资源中心与收费管理",
+      "sort": 20
+    },
+    {
+      "scope": "tenant",
+      "space_level": "outside",
+      "name": "系统设置",
+      "name_en": "System Settings",
+      "description": "用户管理",
+      "sort": 30
+    },
+    {
+      "scope": "tenant",
+      "space_level": "inside",
+      "name": "工作台",
+      "name_en": "Workbench",
+      "description": "空间内工作台与应用构建",
+      "sort": 40
+    },
+    {
+      "scope": "tenant",
+      "space_level": "inside",
+      "name": "记忆中枢",
+      "name_en": "Memory Hub",
+      "description": "记忆能力",
+      "sort": 50
+    },
+    {
+      "scope": "tenant",
+      "space_level": "inside",
+      "name": "高级设置",
+      "name_en": "Advanced Settings",
+      "description": "空间配置、成员与凭证",
+      "sort": 60
+    }
+  ],
+  "tenant_menus": [
+    {
+      "code": "tenant.index",
+      "scope": "tenant",
+      "space_level": "outside",
+      "name": "首页",
+      "name_en": "Home",
+      "path": "/index",
+      "icon": "home",
+      "active_icon": "home-active",
+      "sort": 10,
+      "group": "工作台",
+      "actions": []
+    },
+    {
+      "code": "tenant.models",
+      "scope": "tenant",
+      "space_level": "outside",
+      "name": "模型管理",
+      "name_en": "Model Management",
+      "path": "/model",
+      "icon": "model-1",
+      "active_icon": "model-1-active",
+      "sort": 20,
+      "group": "工作台",
+      "tabs": [
+        {
+          "code": "model_plaza", "name": "模型广场", "sort": 10,
+          "actions": [["add_model", "添加模型"]]
+        },
+        {
+          "code": "model_list", "name": "模型列表", "sort": 20,
+          "actions": [
+            ["custom_model", "自定义模型"],
+            ["update_model", "编辑及启停模型"],
+            ["create_connection", "新建连接"],
+            ["delete_connection", "删除 API Key"]
+          ]
+        },
+        {
+          "code": "composite", "name": "模型组合", "sort": 30,
+          "actions": [
+            ["create_composite", "新建模型组合"],
+            ["update_composite", "编辑模型组合"]
+          ]
+        }
+      ]
+    },
+    {
+      "code": "tenant.space",
+      "scope": "tenant",
+      "space_level": "outside",
+      "name": "空间管理",
+      "name_en": "Spaces",
+      "path": "/space",
+      "icon": "space",
+      "active_icon": "space-active",
+      "sort": 30,
+      "group": "工作台",
+      "actions": [
+        [
+          "create",
+          "创建空间"
+        ]
+      ]
+    },
+    {
+      "code": "business.resources",
+      "scope": "business",
+      "space_level": "outside",
+      "name": "资源中心",
+      "name_en": "Resource Center",
+      "path": "/resources",
+      "icon": "resource",
+      "active_icon": "resource-active",
+      "sort": 10,
+      "group": "平台管理",
+      "tabs": [
+        {
+          "code": "app",
+          "name": "应用",
+          "sort": 10,
+          "actions": [
+            [
+              "acquire",
+              "添加到空间/复制到空间"
+            ]
+          ]
+        },
+        {
+          "code": "skill",
+          "name": "技能",
+          "sort": 20,
+          "actions": [
+            [
+              "import",
+              "导入技能/插件"
+            ],
+            [
+              "export",
+              "导出技能/插件"
+            ],
+            [
+              "delete",
+              "删除技能/插件"
+            ]
+          ]
+        },
+        {
+          "code": "tool",
+          "name": "工具",
+          "sort": 30,
+          "actions": [
+            [
+              "create",
+              "添加 MCP/创建工具"
+            ],
+            [
+              "update",
+              "编辑工具"
+            ],
+            [
+              "test",
+              "MCP 连接测试"
+            ],
+            [
+              "delete",
+              "删除工具"
+            ]
+          ]
+        },
+        {
+          "code": "ontology",
+          "name": "本体",
+          "sort": 40,
+          "actions": [
+            [
+              "acquire",
+              "添加到空间"
+            ]
+          ]
+        }
+      ],
+      "actions": []
+    },
+    {
+      "code": "business.pricing",
+      "scope": "business",
+      "space_level": "outside",
+      "name": "收费管理",
+      "name_en": "Billing",
+      "path": "/pricing",
+      "icon": "pricing",
+      "active_icon": "pricing-active",
+      "sort": 30,
+      "group": "平台管理",
+      "actions": []
+    },
+    {
+      "code": "tenant.settings_users",
+      "scope": "tenant",
+      "space_level": "outside",
+      "name": "用户管理",
+      "name_en": "User Management",
+      "path": "/user-management",
+      "icon": "users",
+      "active_icon": "users-active",
+      "sort": 10,
+      "group": "系统设置",
+      "actions": [
+        [
+          "create",
+          "创建用户"
+        ],
+        [
+          "toggle_active",
+          "启用/停用用户"
+        ],
+        [
+          "reset_password",
+          "重置密码"
+        ],
+        [
+          "assign",
+          "分配空间"
+        ],
+        [
+          "remove",
+          "移出空间"
+        ],
+        [
+          "role_update",
+          "修改空间角色"
+        ]
+      ]
+    },
+    {
+      "code": "business.home",
+      "scope": "business",
+      "space_level": "inside",
+      "name": "首页",
+      "name_en": "Home",
+      "path": "/",
+      "icon": "dashboard",
+      "active_icon": "dashboard-active",
+      "sort": 10,
+      "group": "工作台",
+      "actions": []
+    },
+    {
+      "code": "business.application",
+      "scope": "business",
+      "space_level": "inside",
+      "name": "Agent 管理",
+      "name_en": "Agent Management",
+      "path": "/application",
+      "icon": "agent",
+      "active_icon": "agent-active",
+      "sort": 20,
+      "group": "工作台",
+      "actions": [
+        [
+          "create_app",
+          "创建应用"
+        ],
+        [
+          "import_app",
+          "导入应用/工作流"
+        ],
+        [
+          "copy_app",
+          "复制应用"
+        ],
+        [
+          "delete",
+          "删除/移除"
+        ],
+        [
+          "export_app",
+          "导出应用"
+        ],
+        [
+          "unshare",
+          "取消分享"
+        ],
+        ["edit_share_permission", "编辑共享权限"],
+        ["market_publish", "发布/重新上架"],
+        ["market_delist", "下架"],
+        ["market_withdraw", "撤回申请"]
+      ],
+      "tabs": [
+        {
+          "code": "orchestration",
+          "name": "编排",
+          "sort": 10,
+          "actions": [
+            [
+              "save_config",
+              "编辑/配置保存"
+            ]
+          ]
+        },
+        {
+          "code": "api",
+          "name": "API",
+          "sort": 20,
+          "actions": [
+            [
+              "api_key_create",
+              "添加"
+            ],
+            [
+              "api_key_update",
+              "编辑"
+            ],
+            [
+              "api_key_copy",
+              "复制"
+            ],
+            [
+              "api_key_delete",
+              "删除 API Key"
+            ]
+          ]
+        },
+        {
+          "code": "publish",
+          "name": "发布",
+          "sort": 30,
+          "actions": [
+            [
+              "publish",
+              "发布"
+            ],
+            [
+              "rollback",
+              "回滚"
+            ],
+            [
+              "share",
+              "分享"
+            ],
+            [
+              "sharing",
+              "共享"
+            ],
+            [
+              "embed_site",
+              "嵌入网站"
+            ],
+            [
+              "publish_tool",
+              "发布为工具"
+            ]
+          ]
+        },
+        {
+          "code": "log_annotation",
+          "name": "日志与标注",
+          "sort": 40,
+          "actions": [
+            [
+              "annotation_create",
+              "添加标注"
+            ],
+            [
+              "annotation_update",
+              "编辑标注"
+            ],
+            [
+              "annotation_import",
+              "导入标注"
+            ],
+            [
+              "annotation_export",
+              "导出标注"
+            ],
+            [
+              "annotation_delete",
+              "删除标注"
+            ],
+            [
+              "annotation_settings",
+              "标注设置"
+            ]
+          ]
+        },
+        {
+          "code": "data_stats",
+          "name": "数据统计",
+          "sort": 50,
+          "actions": []
+        }
+      ]
+    },
+    {
+      "code": "business.knowledge",
+      "scope": "business",
+      "space_level": "inside",
+      "name": "知识库管理",
+      "name_en": "Knowledge Base",
+      "path": "/knowledge-base",
+      "icon": "knowledge",
+      "active_icon": "knowledge-active",
+      "sort": 30,
+      "group": "工作台",
+      "actions": [
+        [
+          "create",
+          "创建知识库/文件夹"
+        ],
+        [
+          "copy",
+          "复制知识库"
+        ],
+        [
+          "delete",
+          "删除知识库/文件夹/文档"
+        ],
+        [
+          "save_config",
+          "编辑/配置保存"
+        ],
+        [
+          "upload",
+          "上传/导入文档"
+        ],
+        [
+          "sync",
+          "同步"
+        ],
+        [
+          "reparse",
+          "重新分块"
+        ],
+        [
+          "test",
+          "召回测试"
+        ],
+        [
+          "configure",
+          "元数据管理"
+        ],
+        [
+          "rebuild_graph",
+          "重建知识图谱"
+        ],
+        [
+          "chunk_update",
+          "编辑分块"
+        ],
+        [
+          "chunk_delete",
+          "删除分块"
+        ],
+        [
+          "download",
+          "下载文档"
+        ],
+        [
+          "export",
+          "导出知识库/QA"
+        ],
+        [
+          "share",
+          "分享"
+        ],
+        [
+          "unshare",
+          "取消分享"
+        ]
+      ]
+    },
+    {
+      "code": "business.prompt_tuning",
+      "scope": "business",
+      "space_level": "inside",
+      "name": "提示词调优",
+      "name_en": "Prompt Tuning",
+      "path": "/prompt-tuning",
+      "icon": "prompt",
+      "active_icon": "prompt-active",
+      "sort": 40,
+      "group": "工作台",
+      "actions": [
+        [
+          "create",
+          "新建任务"
+        ],
+        [
+          "delete",
+          "删除任务"
+        ],
+        [
+          "update",
+          "编辑提示词/变量/案例"
+        ],
+        [
+          "generate_cases",
+          "生成场景案例"
+        ],
+        [
+          "run",
+          "运行/停止"
+        ],
+        [
+          "rerun",
+          "补跑"
+        ],
+        [
+          "review",
+          "评审/评分"
+        ],
+        [
+          "next_round",
+          "新建下一轮"
+        ],
+        [
+          "rollback",
+          "回滚"
+        ],
+        [
+          "configure",
+          "模型配置"
+        ],
+        [
+          "download",
+          "下载报告"
+        ],
+        ["version_manage", "版本管理"],
+        ["version_compare", "版本对比"],
+        ["case_manage", "添加/编辑/删除案例"]
+      ]
+    },
+    {
+      "code": "business.memory",
+      "scope": "business",
+      "space_level": "inside",
+      "name": "记忆管理",
+      "name_en": "Memory Management",
+      "path": "/memory",
+      "icon": "engine",
+      "active_icon": "engine-active",
+      "sort": 20,
+      "group": "记忆中枢",
+      "actions": [
+        ["create_config", "新增配置"],
+        ["update_config", "编辑配置"],
+        ["delete", "删除"],
+        ["active_config", "设为生效"],
+        ["debug", "调试"]
+      ]
+    },
+    {
+      "code": "business.user_memory",
+      "scope": "business",
+      "space_level": "inside",
+      "name": "记忆库",
+      "name_en": "Memory Library",
+      "path": "/user-memory",
+      "icon": "memory",
+      "active_icon": "memory-active",
+      "sort": 30,
+      "group": "记忆中枢",
+      "actions": [["delete", "删除记忆"]]
+    },
+    {
+      "code": "business.memory_verification",
+      "scope": "business",
+      "space_level": "inside",
+      "name": "记忆验证",
+      "name_en": "Memory Verification",
+      "path": "/memory-conversation",
+      "icon": "memory-verify",
+      "active_icon": "memory-verify-active",
+      "sort": 40,
+      "group": "记忆中枢",
+      "actions": []
+    },
+    {
+      "code": "tenant.settings_keys",
+      "scope": "tenant",
+      "space_level": "inside",
+      "name": "API Key 管理",
+      "name_en": "API Keys",
+      "path": "/api-key",
+      "icon": "api-key",
+      "active_icon": "api-key-active",
+      "sort": 10,
+      "group": "高级设置",
+      "actions": [
+        [
+          "api_key_create",
+          "创建 API Key"
+        ],
+        [
+          "api_key_update",
+          "编辑 API Key"
+        ],
+        [
+          "api_key_copy",
+          "复制 API Key"
+        ],
+        [
+          "api_key_delete",
+          "删除 API Key"
+        ]
+      ]
+    },
+    {
+      "code": "tenant.settings_members",
+      "scope": "tenant",
+      "space_level": "inside",
+      "name": "成员管理",
+      "name_en": "Members",
+      "path": "/member",
+      "icon": "member",
+      "active_icon": "member-active",
+      "sort": 20,
+      "group": "高级设置",
+      "actions": [
+        ["invite", "邀请成员"],
+        ["role_update", "修改空间角色"],
+        ["remove", "移出成员"]
+      ]
+    },
+    {
+      "code": "tenant.space_config",
+      "scope": "tenant",
+      "space_level": "inside",
+      "name": "空间配置",
+      "name_en": "Space Config",
+      "path": "/space-config",
+      "icon": "space-config",
+      "active_icon": "space-config-active",
+      "sort": 30,
+      "group": "高级设置",
+      "tabs": [
+        {
+          "code": "models",
+          "name": "模型配置",
+          "sort": 10,
+          "actions": [
+            [
+              "save_config",
+              "保存配置"
+            ]
+          ]
+        },
+        {
+          "code": "memory",
+          "name": "记忆配置",
+          "sort": 20,
+          "actions": [
+            [
+              "save_config",
+              "保存配置"
+            ]
+          ]
+        }
+      ],
+      "actions": []
+    }
+  ],
+
+  "role_presets": {
+    "tenant_admin": {
+      "*": "all"
+    },
+    "space_admin": {
+      "tenant.index": null,
+      "tenant.models": null,
+      "tenant.space": null,
+      "business.pricing": null,
+      "tenant.settings_users": null,
+      "business.home": "all",
+      "business.application": ["create_app", "import_app", "copy_app", "delete", "export_app", "unshare"],
+      "business.application:orchestration": "all",
+      "business.application:api": "all",
+      "business.application:publish": "all",
+      "business.application:log_annotation": "all",
+      "business.application:data_stats": "",
+      "business.knowledge": "all",
+      "business.prompt_tuning": [
+        "create", "delete", "update", "generate_cases", "run", "rerun",
+        "review", "next_round", "rollback", "configure", "download"
+      ],
+      "business.resources:app": "all",
+      "business.resources:skill": "all",
+      "business.resources:tool": "all",
+      "business.resources:ontology": [
+        "acquire"
+      ],
+      "business.memory": "",
+      "business.user_memory": null,
+      "business.memory_verification": "",
+      "tenant.settings_keys": "all",
+      "tenant.settings_members": "all",
+      "tenant.space_config:models": [
+        "save_config"
+      ],
+      "tenant.space_config:memory": [
+        "save_config"
+      ]
+    },
+    "space_member": {
+      "tenant.index": null,
+      "tenant.models": null,
+      "tenant.space": null,
+      "business.pricing": null,
+      "tenant.settings_users": null,
+      "business.home": "all",
+      "business.application": [
+        "create_app",
+        "copy_app"
+      ],
+      "business.application:orchestration": [
+        "save_config"
+      ],
+      "business.application:api": null,
+      "business.application:publish": [
+        "share",
+        "sharing"
+      ],
+      "business.application:log_annotation": [
+        "annotation_create",
+        "annotation_update"
+      ],
+      "business.application:data_stats": "",
+      "business.knowledge": [
+        "create",
+        "save_config",
+        "upload",
+        "download",
+        "share"
+      ],
+      "business.prompt_tuning": [
+        "create",
+        "update",
+        "generate_cases",
+        "run",
+        "rerun",
+        "review",
+        "next_round"
+      ],
+      "business.resources:app": "",
+      "business.resources:skill": "",
+      "business.resources:tool": [
+        "create",
+        "update",
+        "test"
+      ],
+      "business.resources:ontology": "",
+      "business.memory": "",
+      "business.user_memory": null,
+      "business.memory_verification": "",
+      "tenant.settings_keys": null,
+      "tenant.settings_members": "",
+      "tenant.space_config:models": null,
+      "tenant.space_config:memory": null
+    }
+  }
+}

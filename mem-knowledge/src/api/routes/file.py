@@ -31,6 +31,11 @@ from ..dependencies import (
     is_manager_request,
 )
 from ..knowledge_capacity import check_workspace_capacity
+from ..permission_dependencies import (
+    KNOWLEDGE_READ,
+    require_knowledge_action,
+    require_knowledge_optional_download,
+)
 from ..schemas.chunk import KnowledgeRetrievalSource
 from ..schemas.common import SuccessEnvelope, success
 from ..schemas.file import (
@@ -102,6 +107,7 @@ async def _persist_upload(
 @router.get(
     "/{kb_id}/{parent_id}/files",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
 )
 async def get_files(
     request: Request,
@@ -147,7 +153,11 @@ async def get_files(
     )
 
 
-@router.post("/folder", response_model=SuccessEnvelope[dict[str, Any]])
+@router.post(
+    "/folder",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("create"))],
+)
 async def create_folder(
     request: Request,
     principal: Annotated[Principal, Depends(get_principal)],
@@ -177,6 +187,7 @@ async def create_folder(
     "/file",
     response_model=SuccessEnvelope[dict[str, Any]],
     responses={415: {"description": "不支持的普通文件后缀", "model": UploadFailure}},
+    dependencies=[Depends(require_knowledge_action("upload"))],
 )
 async def upload_file(
     request: Request,
@@ -213,7 +224,11 @@ async def upload_file(
     )
 
 
-@router.post("/customtext", response_model=SuccessEnvelope[dict[str, Any]])
+@router.post(
+    "/customtext",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("upload"))],
+)
 async def custom_text(
     request: Request,
     create_data: CustomTextFileCreate,
@@ -245,7 +260,10 @@ async def custom_text(
     )
 
 
-@router.get("/{file_id}")
+@router.get(
+    "/{file_id}",
+    dependencies=[Depends(require_knowledge_optional_download)],
+)
 async def get_file(
     file_id: uuid.UUID,
     principal: Annotated[Principal | None, Depends(get_optional_principal)],
@@ -294,7 +312,10 @@ async def get_file(
     )
 
 
-@router.post("/batch-download")
+@router.post(
+    "/batch-download",
+    dependencies=[Depends(require_knowledge_action("download"))],
+)
 async def batch_download_files(
     request_body: BatchDownloadRequest,
     principal: Annotated[Principal, Depends(get_principal)],
@@ -342,6 +363,7 @@ async def batch_download_files(
 @router.put(
     "/{file_id}",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("save_config"))],
 )
 async def update_file(
     request: Request,
@@ -363,7 +385,11 @@ async def update_file(
     )
 
 
-@router.delete("/{file_id}", response_model=SuccessEnvelope[None])
+@router.delete(
+    "/{file_id}",
+    response_model=SuccessEnvelope[None],
+    dependencies=[Depends(require_knowledge_action("delete"))],
+)
 async def delete_file(
     request: Request,
     file_id: uuid.UUID,

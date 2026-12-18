@@ -25,6 +25,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
+from mem_permission.enforcement import require_tenant_menu
+
 from ...errors import BizCode, BusinessException
 from ...guards.workspace_access import require_workspace_access
 from ...schemas.app_schema import HumanInterventionRequest
@@ -100,6 +102,7 @@ def _submit(execution_id: str, payload: HumanInterventionRequest) -> dict:
     "/{app_id}/workflow/interventions/{execution_id}/submit",
     summary="提交人工介入响应（通知 SSE 流继续执行）",
     response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
 )
 def submit_human_intervention(
     app_id: UUID,

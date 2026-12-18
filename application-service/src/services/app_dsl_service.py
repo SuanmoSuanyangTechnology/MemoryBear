@@ -24,6 +24,7 @@ import yaml
 from sqlalchemy.orm import Session
 
 from ..cache.workflow_cache import delete_workflow_config
+from .app_version import advance_app_version
 from ..config import current_settings
 from ..errors import BizCode, BusinessException, ResourceNotFoundException
 from ..models.agent_app_config_model import AgentConfig
@@ -879,6 +880,7 @@ class AppDslService:
         redis_client: Any = None,
         *,
         commit: bool = True,
+        expected_version: int | None = None,
         dep_map: dict[str, str] | None = None,
         resolve_cross_app_refs: bool = True,
         origin_columns: dict[str, Any] | None = None,
@@ -924,6 +926,8 @@ class AppDslService:
             # Validate the overwrite target *before* landing members: a bad app id
             # or a type mismatch must not leave freshly created sub-agents behind.
             target_app = self._assert_overwrite_target(app_id, app_type, workspace_id)
+            advance_app_version(self.db, app_id, expected_version)
+            self.db.refresh(target_app)
             cluster_dep_map = self._land_cluster_members(
                 dsl, workspace_id, tenant_id, user_id, warnings, now, redis_client,
                 dep_map=dep_map, cluster_report=cluster_report,
@@ -1208,11 +1212,11 @@ class AppDslService:
             dep_map=dep_map, resolve_cross_app_refs=resolve_cross_app_refs,
         )
 
+        self.db.flush()
         if commit:
-            self.db.commit()
             self.db.refresh(app)
-        else:
-            self.db.flush()
+            self.db.expunge(app)
+            self.db.commit()
         return app, warnings
 
     def _assert_overwrite_target(
