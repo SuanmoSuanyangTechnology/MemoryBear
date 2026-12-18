@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_valid
 from ..models.model_parameters import ModelParameters
 from ..utils.datetime_utils import to_timestamp_ms
 from .app_schema import (
+    AppVersion,
     AppFeatures,
     FileInput,
     KnowledgeRetrievalConfig,
@@ -287,8 +288,13 @@ class MultiAgentConfigUpdate(BaseModel):
     is_active: Optional[bool] = None
 
 
+class VersionedMultiAgentConfigUpdate(MultiAgentConfigUpdate, AppVersion):
+    pass
+
+
 class MultiAgentConfigSchema(BaseModel):
     """Multi-agent config output"""
+    config_version: int
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
@@ -326,6 +332,7 @@ class MultiAgentConfigSchema(BaseModel):
 
 class MultiAgentRunRequest(BaseModel):
     """Multi-agent run request"""
+    config_version: int | None = Field(None, strict=True, ge=1, exclude=True)
     message: str = Field(..., description="用户消息")
     conversation_id: Optional[uuid.UUID] = Field(None, description="会话 ID")
     user_id: Optional[str] = Field(None, description="用户 ID")

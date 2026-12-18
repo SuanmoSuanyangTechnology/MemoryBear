@@ -1,0 +1,143 @@
+"""知识库租户权限依赖：导入时完成宿主装配并导出知识库专用入口。"""
+
+from __future__ import annotations
+
+from fastapi import Depends, Request
+from mem_permission.enforcement import (
+    exempt,
+    require_tenant_action,
+    require_tenant_menu,
+)
+
+from ..permission_runtime import (
+    configure_permission_runtime,
+    get_permission_user,
+    get_sync_db,
+)
+from .dependencies import get_optional_principal, get_source
+from .schemas.chunk import KnowledgeRetrievalSource
+
+configure_permission_runtime()
+
+KNOWLEDGE_MENU = "business.knowledge"
+KNOWLEDGE_READ = require_tenant_menu(KNOWLEDGE_MENU)
+
+
+def require_knowledge_action(action_code: str):
+    return require_tenant_action(KNOWLEDGE_MENU, action_code)
+
+
+_update_actions = {
+    action: require_knowledge_action(action)
+    for action in ("save_config", "share", "unshare", "rebuild_graph")
+}
+
+
+def knowledge_update_guard(*, allow_share: bool):
+    async def dependency(
+        request: Request,
+        identity=Depends(get_permission_user),
+        db=Depends(get_sync_db),
+    ):
+        async def authorize(plan=None):
+            status = plan.shared_status if allow_share and plan is not None else None
+            action = {1: "share", 2: "unshare"}.get(status, "save_config")
+            await _update_actions[action](request, current_identity=identity, db=db)
+            if plan is not None and plan.enables_graph:
+                await _update_actions["rebuild_graph"](request, current_identity=identity, db=db)
+
+        return authorize
+
+    # List potential actions for startup reconciliation only; no OR fallback at runtime.
+    actions = ("share", "unshare", "rebuild_graph") if allow_share else ("rebuild_graph",)
+    dependency.__permission_spec__ = {
+        **_update_actions["save_config"].__permission_spec__,
+        "alternatives": tuple((KNOWLEDGE_MENU, None, action) for action in actions),
+    }
+    return dependency
+
+
+_retrieval_action = require_tenant_action(KNOWLEDGE_MENU, "test")
+_download_action = require_tenant_action(KNOWLEDGE_MENU, "download")
+_INTERNAL_RUNTIME_SOURCES = frozenset(
+    {
+        KnowledgeRetrievalSource.AGENT,
+        KnowledgeRetrievalSource.WORKFLOW,
+        KnowledgeRetrievalSource.DRAFT,
+        KnowledgeRetrievalSource.SANDBOX,
+        KnowledgeRetrievalSource.SHARED_CHAT,
+    }
+)
+
+
+async def require_knowledge_retrieval_policy(
+    request: Request,
+    source=Depends(get_source),
+    identity=Depends(get_permission_user),
+    db=Depends(get_sync_db),
+):
+    """策略预加载只读；内部检索沿用原有来源规则。"""
+    if source in _INTERNAL_RUNTIME_SOURCES:
+        return identity
+    return await KNOWLEDGE_READ(request, current_identity=identity, db=db)
+
+
+require_knowledge_retrieval_policy.__permission_spec__ = KNOWLEDGE_READ.__permission_spec__
+
+
+async def require_knowledge_retrieval(
+    request: Request,
+    source=Depends(get_source),
+    identity=Depends(get_permission_user),
+    db=Depends(get_sync_db),
+):
+    """应用运行时内部检索不受知识库菜单约束；管理端召回测试校验 test 按钮。"""
+
+    if source in _INTERNAL_RUNTIME_SOURCES:
+        return identity
+    return await _retrieval_action(
+        request,
+        current_identity=identity,
+        db=db,
+    )
+
+
+require_knowledge_retrieval.__permission_spec__ = getattr(
+    _retrieval_action,
+    "__permission_spec__",
+    None,
+)
+
+
+async def require_knowledge_optional_download(
+    request: Request,
+    principal=Depends(get_optional_principal),
+    source=Depends(get_source),
+    db=Depends(get_sync_db),
+):
+    """匿名能力 URL 保持公开；应用引用内部流式下载不校验；管理端下载校验 download 按钮。"""
+
+    if principal is None or source in _INTERNAL_RUNTIME_SOURCES:
+        return None
+    identity = get_permission_user(principal, db)
+    return await _download_action(
+        request,
+        current_identity=identity,
+        db=db,
+    )
+
+
+require_knowledge_optional_download.__permission_spec__ = getattr(
+    _download_action,
+    "__permission_spec__",
+    None,
+)
+
+__all__ = [
+    "KNOWLEDGE_MENU",
+    "KNOWLEDGE_READ",
+    "exempt",
+    "require_knowledge_action",
+    "require_knowledge_optional_download",
+    "require_knowledge_retrieval",
+]

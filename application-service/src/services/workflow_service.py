@@ -1223,7 +1223,7 @@ class WorkflowService:
                     message=f"工作流配置无效: {'; '.join(errors)}"
                 )
 
-        # Create or update the config
+        # DSL creation/overwrite owns the transaction, including the app version.
         config = self.config_repo.create_or_update(
             app_id=app_id,
             nodes=normalized_nodes,
@@ -1322,7 +1322,9 @@ class WorkflowService:
         Raises:
             BusinessException: Raised when the config is missing or invalid
         """
-        # Load the existing config
+        from .app_version import advance_app_version, commit_app_edit
+
+        version = advance_app_version(self.db, app_id, None)
         config = self.get_workflow_config(app_id)
         if not config:
             raise BusinessException(
@@ -1378,6 +1380,7 @@ class WorkflowService:
             triggers=updated_triggers,
             workflow_type=updated_workflow_type
         )
+        commit_app_edit(self.db, config, app_id, version)
         delete_json(workflow_config_key(app_id))
 
         logger.info(f"更新工作流配置成功: app_id={app_id}, config_id={config.id}")
@@ -1395,6 +1398,9 @@ class WorkflowService:
         config = self.get_workflow_config(app_id)
         if not config:
             return False
+        from .app_version import advance_app_version
+
+        advance_app_version(self.db, app_id, None)
         config.is_active = False
         self.db.commit()
         delete_json(workflow_config_key(app_id))

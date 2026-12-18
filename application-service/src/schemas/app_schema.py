@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, ConfigDict, ValidationError, computed_fie
 from ..utils.datetime_utils import to_timestamp_ms
 from ..utils.model_parameter_defaults import DEFAULT_MAX_TOKENS
 from .rerank_schema import RerankMode, RerankWeights
+from .app_version import AppVersion
 from .workflow_schema import WorkflowConfigCreate
 
 
@@ -498,6 +499,8 @@ class AppCreate(BaseModel):
 
 
 class AppUpdate(BaseModel):
+    # This metadata route is shared by JWT and legacy API-key callers.
+    config_version: int | None = Field(None, strict=True, ge=1, le=9223372036854775807, exclude=True)
     name: Optional[str] = None
     description: Optional[str] = None
     icon: Optional[str] = None
@@ -538,6 +541,10 @@ class AgentConfigUpdate(BaseModel):
     features: Optional[AppFeatures] = Field(default=None, description="功能特性配置")
 
 
+class VersionedAgentConfigUpdate(AgentConfigUpdate, AppVersion):
+    pass
+
+
 # ---------- Output Schemas ----------
 
 class AppOntologyInfo(BaseModel):
@@ -555,6 +562,7 @@ class AppOntologyInfo(BaseModel):
 
 class App(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+    config_version: int
 
     id: uuid.UUID
     workspace_id: uuid.UUID
@@ -630,6 +638,7 @@ class App(BaseModel):
 
 class AgentConfig(BaseModel):
     """Agent config output schema"""
+    config_version: int
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
@@ -1050,6 +1059,7 @@ class HumanInterventionRequest(BaseModel):
 
 class DraftRunRequest(BaseModel):
     """Draft run request"""
+    config_version: int | None = Field(None, strict=True, ge=1, exclude=True)
     message: Optional[str] = Field(default=None, description="用户消息，pure_workflow 可不传")
     conversation_id: Optional[str] = Field(default=None, description="会话ID（用于多轮对话）")
     user_id: Optional[str] = Field(default=None, description="用户ID（用于会话管理）")
@@ -1131,6 +1141,7 @@ class ModelCompareItem(BaseModel):
 
 class NodeRunRequest(BaseModel):
     """Single node draft run request"""
+    config_version: int | None = Field(None, strict=True, ge=1, exclude=True)
     # Flat format, supporting:
     #   node variables:  {"node_id.var_name": value}
     #   system variables:  {"sys.message": "hello", "sys.files": [...]}
@@ -1201,12 +1212,14 @@ class NodeCacheVariablePatch(BaseModel):
 
 class NodeRerunRequest(BaseModel):
     """Re-run based on the latest single-node debug input"""
+    config_version: int | None = Field(None, strict=True, ge=1, exclude=True)
     invalidate_cache: bool = Field(default=False, description="重跑前是否先失效当前缓存")
     bypass_cache: bool = Field(default=False, description="重跑时是否跳过缓存直接真实执行")
 
 
 class DraftRunCompareRequest(BaseModel):
     """Multi-model comparison draft run request"""
+    config_version: int | None = Field(None, strict=True, ge=1, exclude=True)
     message: str = Field(..., description="用户消息")
     conversation_id: Optional[str] = Field(None, description="会话ID")
     user_id: Optional[str] = Field(None, description="用户ID")

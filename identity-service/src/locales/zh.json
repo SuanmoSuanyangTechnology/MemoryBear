@@ -646,6 +646,7 @@
       "permission_denied": "没有权限访问此用户",
       "cannot_delete_self": "不能删除自己",
       "cannot_deactivate_self": "不能停用自己",
+      "activation_requires_workspace": "该用户尚未分配空间，请先分配空间后再启用账号。",
       "already_deactivated": "用户已被停用",
       "already_activated": "用户已处于激活状态",
       "password_verification_failed": "密码验证失败",

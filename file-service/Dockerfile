@@ -28,6 +28,7 @@ RUN if [ "$NEED_MIRROR" = "1" ]; then \
         pip install --no-cache-dir --index-url "${PYPI_INDEX_URL}" uv==0.10.11; \
     fi
 COPY packages/auth-sdk /code/packages/auth-sdk
+COPY packages/permission-core /code/packages/permission-core
 COPY packages/error-core /code/packages/error-core
 COPY packages/observability-core /code/packages/observability-core
 COPY file-service/pyproject.toml file-service/uv.lock /code/file-service/

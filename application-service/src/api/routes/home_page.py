@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
+from mem_permission.enforcement import require_tenant_menu
 from sqlalchemy.orm import Session
 
 from ...integrations.ops_service import get_ops_service_client
@@ -28,7 +29,7 @@ DbSession = Annotated[Session, Depends(get_sync_db)]
 Caller = Annotated[Principal, Depends(get_principal)]
 
 
-@router.get("/statistics", response_model=ApiResponse)
+@router.get("/statistics", response_model=ApiResponse, dependencies=[Depends(require_tenant_menu("tenant.index"))])
 def get_home_statistics(principal: Caller, db: DbSession):
     """获取首页统计数据"""
 
@@ -36,7 +37,7 @@ def get_home_statistics(principal: Caller, db: DbSession):
     return success(data=statistics.model_dump(), msg="统计数据获取成功")
 
 
-@router.get("/workspaces", response_model=ApiResponse)
+@router.get("/workspaces", response_model=ApiResponse, dependencies=[Depends(require_tenant_menu("tenant.index"))])
 def get_workspace_list(principal: Caller, db: DbSession):
     """获取工作空间列表"""
 

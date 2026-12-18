@@ -14,6 +14,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
+from mem_permission.enforcement import exempt, require_tenant_action, require_tenant_tab
+
 from ...guards.workspace_access import require_workspace_access
 from ...schemas import conversation_share_schema
 from ...services.conversation_share_service import ConversationShareService
@@ -34,6 +36,16 @@ WorkspaceId = Annotated[UUID, Depends(require_workspace_access)]
     "/{app_id}/conversations/{conversation_id}/share",
     summary="分享会话",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "share",
+                "publish",
+                resource_guard="application_write",
+            )
+        )
+    ],
 )
 def share_conversation(
     app_id: UUID,
@@ -59,6 +71,7 @@ def share_conversation(
 
 
 @router.get("/share/{share_uuid}", summary="访问分享的会话", response_model=ApiResponse)
+@exempt("匿名分享访问：看链接的人没有账号，网关不注入身份，无法组装 principal")
 def get_shared_conversation(
     share_uuid: str,
     db: DbSession,
@@ -76,6 +89,16 @@ def get_shared_conversation(
     "/{app_id}/conversations/{conversation_id}/share/{share_uuid}",
     summary="撤销分享链接",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "share",
+                "publish",
+                resource_guard="application_write",
+            )
+        )
+    ],
 )
 def revoke_share(
     app_id: UUID,
@@ -96,6 +119,13 @@ def revoke_share(
     "/{app_id}/conversations/{conversation_id}/shares",
     summary="列出会话的分享链接",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "publish", resource_guard="application"
+            )
+        )
+    ],
 )
 def list_conversation_shares(
     app_id: UUID,

@@ -32,6 +32,22 @@ _DEFAULT_PRESET_KEY = "default"
 _RETENTION_GRACE_PERIOD_DAYS = 3
 
 
+def resolve_current_workspace_id(db: Session, user: User) -> uuid.UUID | None:
+    """优先保留有效的当前空间，否则只取最近更新的一个有效空间。"""
+    eligible = select(Workspace.id).where(
+        Workspace.tenant_id == user.tenant_id, Workspace.is_active.is_(True)
+    )
+    if not user.is_superuser:
+        eligible = eligible.join(
+            WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id
+        ).where(WorkspaceMember.user_id == user.id, WorkspaceMember.is_active.is_(True))
+
+    current = user.current_workspace_id
+    if current is not None and db.scalar(eligible.where(Workspace.id == current)):
+        return current
+    return db.scalar(eligible.order_by(Workspace.updated_at.desc(), Workspace.id).limit(1))
+
+
 def get_workspaces_by_user(db: Session, user_id: uuid.UUID) -> list[Workspace]:
     """Host semantics: superusers see every active workspace of the tenant."""
 

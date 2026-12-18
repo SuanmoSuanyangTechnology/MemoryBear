@@ -30,6 +30,11 @@ from ..dependencies import (
     is_manager_request,
 )
 from ..query_validation import localized_query_validation
+from ..permission_dependencies import (
+    KNOWLEDGE_READ,
+    require_knowledge_action,
+    require_knowledge_optional_download,
+)
 from ..schemas.chunk import KnowledgeRetrievalSource
 from ..schemas.common import SERVICE_UNAVAILABLE_RESPONSE, SuccessEnvelope, success
 from ..schemas.document import DocumentCreate, DocumentUpdate
@@ -70,6 +75,7 @@ async def _require_document(
 @router.get(
     "/{kb_id}/documents",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
 )
 async def get_documents(
     request: Request,
@@ -117,6 +123,7 @@ async def get_documents(
 @router.post(
     "/document",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("upload"))],
 )
 async def create_document(
     request: Request,
@@ -134,7 +141,11 @@ async def create_document(
     )
 
 
-@router.get("/{document_id}", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/{document_id}",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def get_document(
     request: Request,
     document_id: uuid.UUID,
@@ -156,6 +167,7 @@ async def get_document(
 @router.put(
     "/{document_id}",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("save_config"))],
 )
 async def update_document(
     request: Request,
@@ -206,6 +218,7 @@ async def update_document(
     "/{document_id}",
     response_model=SuccessEnvelope[None],
     responses=SERVICE_UNAVAILABLE_RESPONSE,
+    dependencies=[Depends(require_knowledge_action("delete"))],
 )
 async def delete_document(
     request: Request,
@@ -261,7 +274,11 @@ async def delete_document(
     )
 
 
-@router.post("/{document_id}/chunks", response_model=SuccessEnvelope[dict[str, Any]])
+@router.post(
+    "/{document_id}/chunks",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("reparse"))],
+)
 async def parse_documents(
     request: Request,
     document_id: uuid.UUID,
@@ -305,6 +322,7 @@ async def parse_documents(
 @router.post(
     "/metadata/batch",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("configure"))],
 )
 async def batch_update_document_metadata(
     request: Request,
@@ -330,6 +348,7 @@ async def batch_update_document_metadata(
 @router.put(
     "/{document_id}/metadata",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("configure"))],
 )
 async def update_document_metadata(
     request: Request,
@@ -350,7 +369,11 @@ async def update_document_metadata(
     return _success(request, result, "文档元数据更新成功")
 
 
-@router.get("/{document_id}/metadata", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/{document_id}/metadata",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def get_document_metadata(
     request: Request,
     document_id: uuid.UUID,
@@ -363,7 +386,11 @@ async def get_document_metadata(
     return _success(request, result, "获取文档元数据成功")
 
 
-@router.post("/{document_id}/metadata", response_model=SuccessEnvelope[dict[str, Any]])
+@router.post(
+    "/{document_id}/metadata",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("configure"))],
+)
 async def delete_document_metadata(
     request: Request,
     document_id: uuid.UUID,
@@ -381,7 +408,10 @@ async def delete_document_metadata(
     return _success(request, result, "文档元数据删除成功")
 
 
-@download_router.get("/{document_id}/download")
+@download_router.get(
+    "/{document_id}/download",
+    dependencies=[Depends(require_knowledge_optional_download)],
+)
 async def download_document(
     document_id: uuid.UUID,
     principal: Annotated[Principal | None, Depends(get_optional_principal)],

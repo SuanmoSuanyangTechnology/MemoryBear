@@ -52,6 +52,7 @@ from ..memory.retrieval_trace.message_trace import (
 from ..memory.retrieval_trace.tool_steps import (
     ToolStepCollector,
     apply_agent_event,
+    apply_reasoning_event,
     apply_text_event,
     apply_tool_event,
     merge_tool_steps,
@@ -1746,7 +1747,12 @@ class AppChatService:
                     total_tokens = chunk
                 elif isinstance(chunk, dict) and chunk.get("type") == "reasoning":
                     full_reasoning += chunk['content']
-                    yield f"event: reasoning\ndata: {json.dumps({'content': chunk['content']}, ensure_ascii=False)}\n\n"
+                    # Reasoning is a timeline step: same collector as text/tools so
+                    # each thinking run occupies its own seq instead of merging.
+                    _reasoning_payload = apply_reasoning_event(
+                        tool_steps, {"content": chunk['content']}
+                    )
+                    yield f"event: reasoning\ndata: {json.dumps(_reasoning_payload, ensure_ascii=False)}\n\n"
                 elif isinstance(chunk, dict) and chunk.get("type") == "node_executions":
                     node_executions = chunk.get("data", [])
                     if capture_memory_stages:
@@ -2460,6 +2466,7 @@ class AppChatService:
             # this stream — the orchestrator drops them), collected in arrival
             # order so the chat timeline survives a refresh.
             tool_steps = ToolStepCollector()
+            full_reasoning = ""
 
             # Annotation hit (unconfigured / disabled returns None, no impact
             # on legacy clusters); a hit bypasses the orchestrator, persists
@@ -2562,6 +2569,30 @@ class AppChatService:
 
                 if _event_name == "end":
                     held_end_event = event
+                elif _event_name == "reasoning" and "data:" in event:
+                    # Reasoning is a cluster timeline step too: the orchestrator
+                    # emits it once per supervisor thinking run, so this layer
+                    # assigns the seq (same collector as message/tool/agent) and
+                    # accumulates the text for persistence.
+                    try:
+                        _payload = json.loads(event.split("data: ", 1)[1].strip())
+                    except Exception:
+                        yield event
+                    else:
+                        # A sub-agent's own reasoning carries agent attribution
+                        # and belongs to that agent block, not this timeline.
+                        if any(
+                            _k in _payload
+                            for _k in (
+                                "execution_id", "parent_execution_id",
+                                "orchestration_mode", "agent_id", "agent_name",
+                            )
+                        ):
+                            yield event
+                        else:
+                            full_reasoning += str(_payload.get("content") or "")
+                            _reduced = apply_reasoning_event(tool_steps, _payload)
+                            yield f"event: reasoning\ndata: {json.dumps(_reduced, cls=CustomJsonEncoder, ensure_ascii=False)}\n\n"
                 elif _event_name in _TOOL_EVENT_NAMES and "data:" in event:
                     # Parse → reduce → re-emit: the payload must carry `seq`
                     # (and `duration_ms` on terminal events) before it leaves
@@ -2645,6 +2676,7 @@ class AppChatService:
             _result.user_message_id = user_message_id
             _result.full_content = full_content
             _result.total_tokens = total_tokens
+            _result.full_reasoning = full_reasoning
             _result.assistant_meta = merge_tool_steps({
                 "elapsed_time": elapsed_time,
                 "mode": getattr(orchestrator, "_normalized_mode", None),

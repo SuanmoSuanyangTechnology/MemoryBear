@@ -30,6 +30,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     sys.path.insert(0, str(SERVICE_ROOT))
+    sys.path.insert(1, str(SERVICE_ROOT.parent / "packages" / "permission-core" / "src"))
 
     from src.common.external_api import (  # noqa: E402
         SNAPSHOT_PATH,

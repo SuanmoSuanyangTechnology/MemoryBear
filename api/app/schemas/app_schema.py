@@ -417,6 +417,7 @@ class AppCreate(BaseModel):
 
 
 class AppUpdate(BaseModel):
+    config_version: int = Field(..., strict=True, ge=1, le=2**63-1, description="编辑时获取的应用版本号")
     name: Optional[str] = None
     description: Optional[str] = None
     icon: Optional[str] = None
@@ -428,6 +429,7 @@ class AppUpdate(BaseModel):
 
 class AgentConfigUpdate(BaseModel):
     """更新 Agent 行为配置"""
+    config_version: int = Field(..., strict=True, ge=1, le=2**63-1, description="编辑时获取的应用版本号")
     # 提示词配置
     system_prompt: Optional[str] = Field(default=None, description="系统提示词")
 
@@ -473,6 +475,7 @@ class AppOntologyInfo(BaseModel):
 
 
 class App(BaseModel):
+    config_version: int
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
@@ -517,6 +520,7 @@ class App(BaseModel):
 
 class AgentConfig(BaseModel):
     """Agent 配置输出 Schema"""
+    config_version: int
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
@@ -897,6 +901,7 @@ class HumanInterventionRequest(BaseModel):
 
 class DraftRunRequest(BaseModel):
     """试运行请求"""
+    config_version: int | None = Field(None, strict=True, ge=1)
     message: Optional[str] = Field(default=None, description="用户消息，pure_workflow 可不传")
     conversation_id: Optional[str] = Field(default=None, description="会话ID（用于多轮对话）")
     user_id: Optional[str] = Field(default=None, description="用户ID（用于会话管理）")
@@ -1053,6 +1058,7 @@ class NodeRerunRequest(BaseModel):
 
 class DraftRunCompareRequest(BaseModel):
     """多模型对比试运行请求"""
+    config_version: int | None = Field(None, strict=True, ge=1)
     message: str = Field(..., description="用户消息")
     conversation_id: Optional[str] = Field(None, description="会话ID")
     user_id: Optional[str] = Field(None, description="用户ID")

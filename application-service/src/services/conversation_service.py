@@ -91,6 +91,9 @@ class ConversationService:
         # calls and sub-agent dispatches. Additive: the key is absent for turns
         # without steps.
         "timeline",
+        # Deep-thinking text: the timeline's reasoning steps only store length
+        # and are sliced back out of this field, so v1 history needs it too.
+        "reasoning_content",
     }
 
     def _resolve_v1_internal_user_id(

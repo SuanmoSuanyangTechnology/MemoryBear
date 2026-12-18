@@ -43,7 +43,7 @@ def create_annotation(
 
     setting = service.get_setting(app_id)
     if not setting or setting.enabled != 1:
-        raise BusinessException("请先在标注设置中启用标注功能并配置Embedding模型", BizCode.BAD_REQUEST)
+        raise BusinessException("请先在标注设置中启用标注功能并配置Embedding模型", BizCode.ANNOTATION_NOT_ENABLED)
 
     embedding = None
     try:
@@ -225,7 +225,7 @@ def update_annotation(
 
     setting = service.get_setting(app_id)
     if not setting or setting.enabled != 1:
-        raise BusinessException("请先在标注设置中启用标注功能并配置Embedding模型", BizCode.BAD_REQUEST)
+        raise BusinessException("请先在标注设置中启用标注功能并配置Embedding模型", BizCode.ANNOTATION_NOT_ENABLED)
 
     embedding = None
     if payload.question:
@@ -315,7 +315,7 @@ def import_annotations(
 
     setting = service.get_setting(app_id)
     if not setting or setting.enabled != 1:
-        raise BusinessException("请先在标注设置中启用标注功能并配置Embedding模型", BizCode.BAD_REQUEST)
+        raise BusinessException("请先在标注设置中启用标注功能并配置Embedding模型", BizCode.ANNOTATION_NOT_ENABLED)
 
     config = None
     if setting.model_config_id:

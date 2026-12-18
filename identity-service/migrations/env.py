@@ -1,6 +1,8 @@
 """identity 独立迁移链。
 
-- target_metadata 只挂 ServiceBase.metadata（acl_rules/audit_logs），autogenerate 看不到只读映射表
+- target_metadata 挂 ServiceBase.metadata（acl_rules/audit_logs）+ 包内六张权限表
+  （mem_permission.model.Base）：六表迁移的单一来源在本链，两版同链建表；
+  只读业务映射表（users/workspaces 等）仍不在其中，autogenerate 不会碰它们
 - version_table = alembic_version_identity：与老单体链（alembic_version）同一库共存互不覆盖
 - 全异步：asyncpg URL，连接参数对齐 identity/db.py（UTC 时区 + 60s 语句超时）
 """
@@ -11,6 +13,8 @@ from alembic import context
 from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from mem_permission.model import Base as PermissionBase
+
 from src.config import settings
 from src.models.base import ServiceBase
 
@@ -18,7 +22,10 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-target_metadata = ServiceBase.metadata
+# 六表定义在包内独立 Base（不继承 ServiceBase），必须显式并入；
+# alembic 支持多 MetaData 列表，autogenerate 对两者一起 diff。
+target_metadata = [ServiceBase.metadata, PermissionBase.metadata]
+_OWNED_TABLES = set(ServiceBase.metadata.tables) | set(PermissionBase.metadata.tables)
 VERSION_TABLE = "alembic_version_identity"
 
 
@@ -30,7 +37,7 @@ def include_object(obj, name, type_, reflected, compare_to):
     生成 drop_table。
     """
     if type_ == "table":
-        return name in ServiceBase.metadata.tables
+        return name in _OWNED_TABLES
     return True
 
 

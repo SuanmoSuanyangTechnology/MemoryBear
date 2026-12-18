@@ -24,6 +24,8 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy.orm import Session
 
+from mem_permission.enforcement import exempt, require_tenant_action, require_tenant_tab
+
 from ...errors import BizCode, BusinessException
 from ...models.app_model import AppType
 from ...schemas import app_schema
@@ -47,14 +49,28 @@ router = APIRouter(prefix="/apps/assets", tags=["Resource Center"])
 # 共享」 and are not part of the v1 asset contract, so this alias must not carry
 # them — a prefix alias would otherwise expose a write surface the scope was
 # never meant to grant.
+#
+# `/v1/*` 是 API Key 专属面：鉴权走 API Key scopes（网关按 /v1/ 前缀分流），
+# 不受租户角色菜单权限管控，因此 v1 别名路由不挂 require_tenant_* 依赖。
 assets_v1_router = APIRouter(prefix="/assets", tags=["Resource Center"])
 
 DbSession = Annotated[Session, Depends(get_sync_db)]
 Caller = Annotated[Principal, Depends(get_principal)]
 
 
-@router.get("", summary="资源中心：租户内浏览应用", response_model=ApiResponse)
-@assets_v1_router.get("", summary="资源中心：租户内浏览应用", response_model=ApiResponse)
+@router.get(
+    "",
+    summary="资源中心：租户内浏览应用",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(require_tenant_tab("business.resources", "app", resource_guard="workspace_member"))
+    ],
+)
+@assets_v1_router.get(
+    "",
+    summary="资源中心：租户内浏览应用",
+    response_model=ApiResponse,
+)
 def list_assets(
         db: DbSession,
         principal: Caller,
@@ -100,6 +116,7 @@ def list_assets(
 # ``/categories`` 会被它先匹配，直接返回 422（"categories" 不是合法 UUID）。
 @router.get("/categories", summary="资源中心：功能分类字典", response_model=ApiResponse)
 @assets_v1_router.get("/categories", summary="资源中心：功能分类字典", response_model=ApiResponse)
+@exempt("分类字典：只返回枚举不读业务数据，发布弹窗与筛选栏都要用")
 def list_categories(
         db: DbSession,
         resource_type: str = Query(
@@ -132,8 +149,19 @@ def list_categories(
     )
 
 
-@router.get("/{asset_id}", summary="资源中心：应用资源详情", response_model=ApiResponse)
-@assets_v1_router.get("/{asset_id}", summary="资源中心：应用资源详情", response_model=ApiResponse)
+@router.get(
+    "/{asset_id}",
+    summary="资源中心：应用资源详情",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(require_tenant_tab("business.resources", "app", resource_guard="workspace_member"))
+    ],
+)
+@assets_v1_router.get(
+    "/{asset_id}",
+    summary="资源中心：应用资源详情",
+    response_model=ApiResponse,
+)
 def get_asset(asset_id: UUID, db: DbSession, principal: Caller):
     """Detail page for one entry (same component as the market detail page).
 
@@ -144,9 +172,22 @@ def get_asset(asset_id: UUID, db: DbSession, principal: Caller):
     return success(data=service.get_asset(asset_id=asset_id, tenant_id=principal.tenant_id))
 
 
-@router.post("/{asset_id}/install", summary="资源中心：添加到我的空间", response_model=ApiResponse)
+@router.post(
+    "/{asset_id}/install",
+    summary="资源中心：添加到我的空间",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.resources", "acquire", "app", resource_guard="workspace_member"
+            )
+        )
+    ],
+)
 @assets_v1_router.post(
-    "/{asset_id}/install", summary="资源中心：添加到我的空间", response_model=ApiResponse
+    "/{asset_id}/install",
+    summary="资源中心：添加到我的空间",
+    response_model=ApiResponse,
 )
 def install_asset(
         asset_id: UUID,
@@ -205,7 +246,20 @@ def install_asset(
     return success(data=result, msg="已添加到空间")
 
 
-@router.put("/{asset_id}", summary="资源中心：更新共享权限", response_model=ApiResponse)
+@router.put(
+    "/{asset_id}",
+    summary="资源中心：更新共享权限",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "edit_share_permission",
+                resource_guard="workspace_member",
+            )
+        )
+    ],
+)
 def update_asset_share_mode(
         asset_id: UUID,
         payload: app_schema.AssetShareModeRequest,
@@ -241,7 +295,18 @@ def update_asset_share_mode(
     )
 
 
-@router.delete("/{asset_id}", summary="资源中心：取消共享", response_model=ApiResponse)
+@router.delete(
+    "/{asset_id}",
+    summary="资源中心：取消共享",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application", "unshare", resource_guard="workspace_member"
+            )
+        )
+    ],
+)
 def unshare_asset(asset_id: UUID, db: DbSession, principal: Caller):
     """Cancel sharing: the entry leaves the catalog.
 

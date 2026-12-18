@@ -32,6 +32,7 @@ from ...auth import Principal
 from ...config import settings
 from ...errors import BizCode, BusinessException
 from ...models.file_metadata_model import FileMetadata
+from ...permission_runtime import require_report_download
 from ...response import ok
 from ...services.file_record_service import FileRecordService
 from ...services.file_storage_service import (
@@ -355,10 +356,14 @@ async def get_file_url(
     request: Request,
     file_id: uuid.UUID,
     storage_service: Annotated[FileStorageService, Depends(get_file_storage_service)],
+    report: Annotated[bool, Depends(require_report_download)],
     expires: int | None = None,
     permanent: bool = False,
 ):
-    """Get an access URL for a file (no authentication required)."""
+    """Reports receive a short-lived signed link even for permanent requests."""
+    if report:
+        expires = 120
+        permanent = False
     if expires is None:
         expires = settings.file_url_expires
 
@@ -385,8 +390,8 @@ async def get_file_url(
 
         # MinIO is intranet-only plain HTTP: hand out a gateway URL the
         # backend streams instead of an unreachable presigned direct link.
-        if isinstance(storage, (LocalStorage, MinIOStorage)):
-            url = generate_signed_url(str(file_id), expires)
+        if report or isinstance(storage, (LocalStorage, MinIOStorage)):
+            url = generate_signed_url(str(file_id), expires, report=report)
         else:
             url = await storage_service.get_file_url(
                 file_key,
@@ -414,9 +419,12 @@ async def get_file_url(
 @router.get("/files/{file_id}/public-url")
 async def get_permanent_file_url(
     file_id: uuid.UUID,
+    report: Annotated[bool, Depends(require_report_download)],
     storage_service: Annotated[FileStorageService, Depends(get_file_storage_service)],
 ):
-    """Get a permanent public URL (no expiration, no authentication)."""
+    """Get a permanent public URL for non-report files only."""
+    if report:
+        raise BusinessException('Reports require a temporary URL', BizCode.FORBIDDEN, 403)
     file_metadata = await _get_completed_record(file_id)
     file_key = file_metadata.file_key
     storage = storage_service.storage
@@ -456,7 +464,7 @@ async def get_permanent_file_url(
         ) from e
 
 
-@router.get("/files/{file_id}")
+@router.get("/files/{file_id}", dependencies=[Depends(require_report_download)])
 async def download_file(
     request: Request,
     file_id: uuid.UUID,
@@ -575,7 +583,8 @@ async def public_download_file(
     """Public download with signature verification (no authentication)."""
     api_logger.info(f"Public download request: file_id={file_id}")
 
-    is_valid, error_msg = verify_signed_url(str(file_id), expires, signature)
+    from ...permission_runtime import is_report
+    is_valid, error_msg = verify_signed_url(str(file_id), expires, signature, report=await is_report(file_id))
     if not is_valid:
         api_logger.warning(
             f"Invalid signed URL: file_id={file_id}, error={error_msg}")
@@ -626,7 +635,7 @@ async def public_download_file(
                 "Failed to retrieve file", BizCode.INTERNAL_ERROR, 500) from e
 
 
-@router.get("/permanent/{file_id}")
+@router.get("/permanent/{file_id}", dependencies=[Depends(require_report_download)])
 async def permanent_download_file(
     request: Request,
     file_id: uuid.UUID,

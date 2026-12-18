@@ -14,6 +14,7 @@ dependencies = [
     "error-core",
     "fastapi>=0.119,<1",
     "httpx>=0.28,<1",
+    "mem-permission",
     "memorybear-grpc",
     "observability-core",
     "prometheus-client>=0.21,<1",
@@ -37,6 +38,7 @@ dev = [
 ]
 
 [tool.uv.sources]
+mem-permission = { path = "../packages/permission-core", editable = true }
 redbear-model = { path = "../packages/redbear-model", editable = true }
 error-core = { path = "../packages/error-core", editable = true }
 auth-sdk = { path = "../packages/auth-sdk", editable = true }

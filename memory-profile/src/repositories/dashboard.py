@@ -8,6 +8,7 @@ from uuid import UUID
 
 from sqlalchemy import String, cast, func, or_, select
 
+from src.infrastructure.cypher.graph import DASHBOARD_ACTIVE_COUNTS_QUERY
 from src.infrastructure.postgres import PostgresManager
 from src.models.references import EndUser, MemoryConfigRow, MemoryIncrement, Workspace
 from src.models.references.dashboard_model import (
@@ -185,9 +186,7 @@ class DashboardRepository:
 
     async def active_counts(self, neo4j, ids: list[str]) -> dict[str, int]:
         rows = await neo4j.read_query(
-            """MATCH (n) WHERE n.end_user_id IN $ids AND n.delete_at IS NULL
-            AND (n:Statement OR n:Chunk OR n:ExtractedEntity)
-            RETURN n.end_user_id AS uid, count(n) AS count""",
+            DASHBOARD_ACTIVE_COUNTS_QUERY,
             ids=ids,
         )
         return {row["uid"]: int(row["count"]) for row in rows}

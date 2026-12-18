@@ -16,6 +16,7 @@ dependencies = [
     "error-core",
     "fastapi>=0.119,<1",
     "httpx>=0.28,<1",
+    "mem-permission",
     "minio>=7.2,<8",
     "observability-core",
     "oss2>=2.19,<3",
@@ -36,6 +37,7 @@ dev = ["aiosqlite>=0.21,<1", "httpx>=0.28,<1", "pytest>=9,<10",
 [tool.uv.sources]
 auth-sdk = { path = "../packages/auth-sdk" }
 error-core = { path = "../packages/error-core" }
+mem-permission = { path = "../packages/permission-core" }
 observability-core = { path = "../packages/observability-core" }
 
 [tool.ruff.lint.isort]
