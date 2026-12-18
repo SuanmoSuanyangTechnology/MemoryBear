@@ -565,9 +565,17 @@ MemoryBear 开源版面向开发者和开源社区，提供基础记忆管理、
 
 ## 致谢与交流
 
-感谢以下社区贡献者：
+### 🤝 贡献者
 
-[@dlwlgnsrhy](https://github.com/dlwlgnsrhy) · [@h55n](https://github.com/h55n) · [@kbkb628](https://github.com/kbkb628) · [@octo-patch](https://github.com/octo-patch) · [@lpisu98](https://github.com/lpisu98)
+感谢以下社区贡献者，点击头像即可访问 GitHub 主页。
+
+<p>
+  <a href="https://github.com/dlwlgnsrhy"><img src="./assets/contributors/dlwlgnsrhy.png" width="64" height="64" alt="@dlwlgnsrhy" title="@dlwlgnsrhy" /></a>
+  <a href="https://github.com/h55n"><img src="./assets/contributors/h55n.png" width="64" height="64" alt="@h55n" title="@h55n" /></a>
+  <a href="https://github.com/kbkb628"><img src="./assets/contributors/kbkb628.png" width="64" height="64" alt="@kbkb628" title="@kbkb628" /></a>
+  <a href="https://github.com/octo-patch"><img src="./assets/contributors/octo-patch.png" width="64" height="64" alt="@octo-patch" title="@octo-patch" /></a>
+  <a href="https://github.com/lpisu98"><img src="./assets/contributors/lpisu98.png" width="64" height="64" alt="@lpisu98" title="@lpisu98" /></a>
+</p>
 
 - **问题反馈**：请提交 [Issue](https://github.com/SuanmoSuanyangTechnology/MemoryBear/issues)
 - **贡献代码**：请阅读 [贡献指南](CONTRIBUTING.md)，提交 [Pull Request](https://github.com/SuanmoSuanyangTechnology/MemoryBear/pulls) 前请先创建功能分支并遵循 Conventional Commits 格式
