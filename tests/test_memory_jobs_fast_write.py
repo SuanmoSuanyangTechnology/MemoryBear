@@ -474,9 +474,10 @@ class _FakeResult:
 
 
 class _FakeTx:
-    def __init__(self, saved_rows=None):
+    def __init__(self, saved_rows=None, candidate_rows=None):
         self.calls = []
         self._saved_rows = saved_rows
+        self._candidate_rows = candidate_rows or [{"id": "s1", "statement": "等太久了，快点"}]
 
     def run(self, query, **params):
         self.calls.append((query, params))
@@ -484,7 +485,7 @@ class _FakeTx:
             if self._saved_rows is not None:
                 return _FakeResult(self._saved_rows)
             return _FakeResult([{"id": row["id"]} for row in params["rows"]])
-        return _FakeResult([{"id": "s1", "statement": "等太久了，快点"}])
+        return _FakeResult(self._candidate_rows)
 
 
 class _FakeSession:
@@ -547,15 +548,39 @@ def test_backfill_emits_only_actually_updated_statement_ids(jobs):
     assert len(tx.calls) == 2
 
 
-def test_failed_outbox_publish_reports_zero(jobs):
+@pytest.mark.parametrize(
+    ("saved_ids", "expected"),
+    [(["s2"], ["s2"]), ([], []), (["s2", "s2", None, "", "s1"], ["s2", "s1"])],
+)
+def test_backfill_only_emits_unique_saved_ids(jobs, saved_ids, expected):
+    tx = _FakeTx(
+        candidate_rows=[{"id": "s1", "statement": "先说的"}, {"id": "s2", "statement": "后说的"}],
+        saved_rows=[{"id": sid} for sid in saved_ids],
+    )
+    emitted = []
+    adapter = _backfill_adapter(jobs, tx, emitted)
+    assert adapter.backfill(
+        end_user_id="u1", dialogue_id="Dialog_1", emotion="impatience", emotion_score=0.9
+    ) == len(expected)
+    assert [row["id"] for row in tx.calls[1][1]["rows"]] == ["s1", "s2"]
+    assert emitted == ([expected] if expected else [])
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_failed_outbox_publish_reports_zero(jobs, caplog, wrapped):
+    from src.application.ports.outbox.outbox_write import OutboxEnqueueError
     from src.infrastructure.persistence.neo4j.statement_emotion_backfill import (
         Neo4jStatementEmotionBackfill,
     )
 
-    tx = _FakeTx()
+    tx = _FakeTx(saved_rows=[{"id": "s1"}, {"id": "s1"}])
 
     def emit(_statement_ids):
-        raise RuntimeError("postgres is down")
+        if wrapped:
+            raise OutboxEnqueueError([], "RuntimeError")
+        error = RuntimeError("private-sql-params")
+        error.reason = "private-sql-params"
+        raise error
 
     adapter = Neo4jStatementEmotionBackfill(lambda: _FakeClient(tx), emit_upsert=emit)
 
@@ -563,9 +588,12 @@ def test_failed_outbox_publish_reports_zero(jobs):
         end_user_id="u1", dialogue_id="Dialog_1", emotion="impatience", emotion_score=0.9
     ) == 0
     assert len(tx.calls) == 2
+    assert "dialogue_id=Dialog_1" in caplog.text and "end_user_id=u1" in caplog.text
+    assert "neo4j_updated=1" in caplog.text and "error=RuntimeError" in caplog.text
+    assert "private-sql-params" not in caplog.text
 
 
-def test_backfill_failure_degrades_without_raising(jobs):
+def test_backfill_failure_degrades_without_raising(jobs, caplog):
     from src.infrastructure.persistence.neo4j.statement_emotion_backfill import (
         Neo4jStatementEmotionBackfill,
     )
@@ -596,6 +624,8 @@ def test_backfill_failure_degrades_without_raising(jobs):
     ) == 0
     assert emitted == []
     assert tx.calls == []
+    assert "dialogue_id=Dialog_1" in caplog.text and "end_user_id=u1" in caplog.text
+    assert "error=RuntimeError" in caplog.text and "neo4j is down" not in caplog.text
 
 
 def test_backfill_queries_match_the_api(monkeypatch):

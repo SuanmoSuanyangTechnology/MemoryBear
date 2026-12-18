@@ -123,7 +123,6 @@ def build_fast_write_dependencies(
         try:
             enqueue_outbox.execute(drafts)
         except Exception as exc:  # noqa: BLE001 - re-raised as the typed failure
-            logger.exception("statement outbox enqueue failed count=%s", len(drafts))
             raise OutboxEnqueueError(
                 [draft.id for draft in drafts], type(exc).__name__
             ) from None
