@@ -190,23 +190,22 @@ def build_graph_write_dependencies(
     def publish_node_event(label: str, node_id: str, operation: str) -> None:
         publish_node_events([(label, node_id, operation)])
 
-    def emit_statement_upserts(projected: Sequence[tuple[str, str]]) -> None:
-        """Publish the projections Neo4j just committed for backfilled Statements.
+    def emit_statement_upserts(statement_ids: Sequence[str]) -> None:
+        """Publish the Statement upserts Neo4j just committed for backfills.
 
-        Each event reuses the id Neo4j stored on the node, so a failed publish
-        can be resumed by the next write attempt and a successful one clears
-        exactly the markers it published.
+        API parity: the backfill only fills empty emotions and returns the ids
+        it updated, so each event gets a fresh id.
         """
 
         drafts = [
             OutboxEventDraft(
-                id=uuid.UUID(str(event_id)),
+                id=uuid.uuid4(),
                 label="Statement",
-                node_id=node_id,
+                node_id=statement_id,
                 operation="upsert",
             )
-            for node_id, event_id in projected
-            if node_id and event_id
+            for statement_id in statement_ids
+            if statement_id
         ]
         if not drafts:
             return
