@@ -19,6 +19,7 @@ import DescWrapper from '@/components/FormItem/DescWrapper'
 import RbSlider from '@/components/RbSlider';
 import RbAlert from '@/components/RbAlert';
 import { useI18n } from '@/store/locale'
+import { usePermission } from '@/hooks/usePermission'
 import { getListLogoUrl } from '@/views/ModelManagement/utils';
 
 /**
@@ -59,6 +60,7 @@ const configList = [
  */
 const EmotionEngine: React.FC = () => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const { id } = useParams();
   const navigate = useNavigate();
   const [configData, setConfigData] = useState<ConfigForm>({} as ConfigForm);
@@ -87,13 +89,13 @@ const EmotionEngine: React.FC = () => {
           emotion_min_intensity: response.emotion_min_intensity ?? 0.01,
         }
         setConfigData(initialValues);
-        setIsDefault(response.is_default)
+        setIsDefault(response.is_default || !hasAction('business.memory:update_config'))
         form.setFieldsValue(initialValues);
       })
       .catch(() => {
         console.error('Failed to load data');
       })
-  }, [form, id])
+  }, [form, id, hasAction])
 
   useEffect(() => {
     getConfigData()

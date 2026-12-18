@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-03 16:42:12 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-08-14 14:01:26
- */
 /**
  * Member Management Page
  * Manages workspace members with invite, edit, and delete functionality
@@ -22,6 +16,7 @@ import Table, { type TableRef } from '@/components/Table'
 import { formatDateTime } from '@/utils/format';
 import TablePageLayout from '@/components/TablePageLayout';
 import useDeleteConfirm from '@/hooks/useDeleteConfirm';
+import { usePermission } from '@/hooks/usePermission';
 
 /**
  * Member management main component
@@ -29,6 +24,7 @@ import useDeleteConfirm from '@/hooks/useDeleteConfirm';
 const MemberManagement: React.FC = () => {
   const { t } = useTranslation();
   const deleteConfirm = useDeleteConfirm();
+  const { hasAction } = usePermission();
   const memberFormRef = useRef<MemberModalRef>(null);
   const tableRef = useRef<TableRef>(null);
 
@@ -78,29 +74,32 @@ const MemberManagement: React.FC = () => {
       key: 'last_login_at',
       render: (last_login_at: string) => formatDateTime(last_login_at, 'YYYY-MM-DD HH:mm:ss'),
     },
-    {
-      title: t('common.operation'),
-      key: 'action',
-      render: (_, record) => (
-        <Space size="large">
-          <Button
-            type="link"
-            onClick={() => handleEdit(record)}
-          >
-            {t('common.edit')}
-          </Button>
-          <Button type="link" danger onClick={() => handleDelete(record)}>
-            {t('common.delete')}
-          </Button>
-        </Space>
-      ),
-    },
+    ...(hasAction('tenant.settings_members:role_update') || hasAction('tenant.settings_members:remove')
+      ? [{
+        title: t('common.operation'),
+        key: 'action',
+        render: (_: unknown, record: Member) => (
+          <Space size="large">
+            {hasAction('tenant.settings_members:role_update') && (
+              <Button type="link" onClick={() => handleEdit(record)}>
+                {t('common.edit')}
+              </Button>
+            )}
+            {hasAction('tenant.settings_members:remove') && (
+              <Button type="link" danger onClick={() => handleDelete(record)}>
+                {t('common.delete')}
+              </Button>
+            )}
+          </Space>
+        ),
+      }]
+      : []),
   ];
 
   return (
     <TablePageLayout
       title={t('member.memberList')}
-      extra={<Button type="primary" onClick={() => handleEdit()}>+ {t('member.createMember')}</Button>}
+      extra={hasAction('tenant.settings_members:invite') ? <Button type="primary" onClick={() => handleEdit()}>+ {t('member.createMember')}</Button> : null}
     >
       <Table<Member>
         ref={tableRef}

@@ -16,12 +16,14 @@ import PageEmpty from '@/components/Empty/PageEmpty';
 import { formatDateTime } from '@/utils/format';
 import Tag from '@/components/Tag'
 import { formatModelType, getModelDisplayName } from './utils'
+import { usePermission } from '@/hooks/usePermission';
 
 /**
  * Group model list component
  */
 const Group = forwardRef <BaseRef,{ query: any; handleEdit: (data: ModelListItem) => void; }>(({ query, handleEdit }, ref) => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const [list, setList] = useState<ModelListItem[]>([])
   useEffect(() => {
     getList()
@@ -68,7 +70,7 @@ const Group = forwardRef <BaseRef,{ query: any; handleEdit: (data: ModelListItem
               <RbCard
                 key={item.id}
                 avatarUrl={item.logo}
-                avatarText={getModelDisplayName(item)[0]}
+                avatarText={getModelDisplayName(item)?.[0]}
                 title={<Flex vertical gap={6}>
                   <Tooltip title={getModelDisplayName(item)}>
                     <div className="rb:wrap-break-word rb:line-clamp-1">{getModelDisplayName(item)}</div>
@@ -78,7 +80,7 @@ const Group = forwardRef <BaseRef,{ query: any; handleEdit: (data: ModelListItem
                   </Space>
                 </Flex>}
                 isNeedTooltip={false}
-                footer={<Button className="rb:h-9!" type="primary" ghost block onClick={() => handleEdit(item)}>{t('modelNew.configureBtn')}</Button>}
+                footer={hasAction('tenant.models:composite:update_composite') ? <Button className="rb:h-9!" type="primary" ghost block onClick={() => handleEdit(item)}>{t('modelNew.configureBtn')}</Button> : null}
               >
                 <Flex vertical gap={8}>
                   {formatData(item)?.map((description: DescriptionItem) => (

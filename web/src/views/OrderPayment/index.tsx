@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-03 17:37:31 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-10-30 16:30:11
- */
 /**
  * Order Payment Page
  * Displays order details and payment voucher submission form
@@ -28,6 +22,7 @@ import PackageIcon from '@/views/Package/PackageIcon'
 import { submitOrder, getPackageList, upgradePackagePreview } from '@/api/package'
 import Tag from '@/components/Tag'
 import { useSubscription } from '@/store/subscription'
+import { usePermission } from '@/hooks/usePermission'
 
 const { TextArea } = Input;
 
@@ -42,6 +37,7 @@ const OrderPayment: React.FC = () => {
   const { message, modal } = App.useApp()
   const navigate = useNavigate();
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const { language } = useI18n()
   const isZh = language === 'zh';
   const [form] = Form.useForm<OrderForm>()
@@ -480,7 +476,7 @@ const OrderPayment: React.FC = () => {
                 <TextArea placeholder={t('pricing.remarkPlaceholder')} maxLength={500} showCount />
               </Form.Item>
 
-              <Button type="primary" htmlType="submit" loading={isSubmitting} block>
+              <Button type="primary" htmlType="submit" loading={isSubmitting} disabled={!hasAction('business.pricing:create_order')} block>
                 {t('pricing.confirm')}
               </Button>
 

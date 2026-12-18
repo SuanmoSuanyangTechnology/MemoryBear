@@ -64,7 +64,6 @@ const componentMap: Record<string, LazyExoticComponent<ComponentType<object>>> =
   KnowledgeBase: lazy(() => import('@/views/KnowledgeBase')),
   Private: lazy(() => import('@/views/KnowledgeBase/[knowledgeBaseId]/Private')),
   Share: lazy(() => import('@/views/KnowledgeBase/[knowledgeBaseId]/Share')),
-  DocumentDetails: lazy(() => import('@/views/KnowledgeBase/[knowledgeBaseId]/DocumentDetails')),
   UserManagement: lazy(() => import('@/views/UserManagement')),
   ModelManagement: lazy(() => import('@/views/ModelManagement')),
   SpaceManagement: lazy(() => import('@/views/SpaceManagement')),

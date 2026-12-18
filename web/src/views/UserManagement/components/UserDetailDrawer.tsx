@@ -27,6 +27,7 @@ import Tag from '@/components/Tag';
 import { getUserDetail, getUserWorkspaces, deleteUser, enableUser } from '@/api/user';
 import { deleteMember } from '@/api/member';
 import { useUser } from '@/store/user';
+import { usePermission } from '@/hooks/usePermission';
 import { formatDateTime } from '@/utils/format';
 import AssignWorkspaceModal from './AssignWorkspaceModal';
 import ChangeRoleModal from './ChangeRoleModal';
@@ -41,6 +42,7 @@ const UserDetailDrawer = forwardRef<UserDetailDrawerRef, UserDetailDrawerProps>(
   const { t } = useTranslation();
   const { message, modal } = App.useApp();
   const { user: currentUser } = useUser();
+  const { hasAction } = usePermission();
   const [visible, setVisible] = useState(false);
   const [loading, setLoading] = useState(false);
   const [detail, setDetail] = useState<UserDetail | null>(null);
@@ -176,16 +178,16 @@ const UserDetailDrawer = forwardRef<UserDetailDrawerRef, UserDetailDrawerProps>(
   const isSelf = detail?.id === currentUser.id;
 
   const footer = (
-    <Flex gap={12} justify="space-between">
-      <Flex>
-        {!isSelf && (
-          <Button danger={detail?.is_active} type="link" onClick={handleChangeStatus}>
-            {t(detail?.is_active ? 'user.disable' : 'user.enable')}
-          </Button>
-        )}
+    <Flex gap={12}>
+      {!isSelf && hasAction('tenant.settings_users:toggle_active') && (
+        <Button danger={detail?.is_active} type="link" onClick={handleChangeStatus}>
+          {t(detail?.is_active ? 'user.disable' : 'user.enable')}
+        </Button>
+      )}
+      {hasAction('tenant.settings_users:reset_password') && (
         <Button type="link" onClick={handleResetPassword}>{t('user.resetPassword')}</Button>
-      </Flex>
-      <Button onClick={handleClose}>{t('user.close')}</Button>
+      )}
+      <Button className="rb:ml-auto!" onClick={handleClose}>{t('user.close')}</Button>
     </Flex>
   );
 
@@ -216,7 +218,7 @@ const UserDetailDrawer = forwardRef<UserDetailDrawerRef, UserDetailDrawerProps>(
 
             <Flex justify="space-between" align="center" className="rb:mt-3!">
               <span className="rb:text-[14px] rb:font-bold rb:text-gray-800">{t('user.spacePermission')}</span>
-              {!detail.is_superuser && (
+              {!detail.is_superuser && hasAction('tenant.settings_users:assign') && (
                 <Button onClick={handleAssignSpace}>
                   {t('user.assignSpace')}
                 </Button>
@@ -243,12 +245,16 @@ const UserDetailDrawer = forwardRef<UserDetailDrawerRef, UserDetailDrawerProps>(
                       {roleTag(workspace.role)}
                     </Flex>
                     <Flex>
-                      <Button type="link" className="rb:text-[12px]!" onClick={() => handleChangeRole(workspace)}>
-                        {t('user.changeRole')}
-                      </Button>
-                      <Button type="link" className="rb:text-[12px]!" danger onClick={() => handleRemove(workspace)}>
-                        {t('user.remove')}
-                      </Button>
+                      {hasAction('tenant.settings_users:role_update') && (
+                        <Button type="link" className="rb:text-[12px]!" onClick={() => handleChangeRole(workspace)}>
+                          {t('user.changeRole')}
+                        </Button>
+                      )}
+                      {hasAction('tenant.settings_users:remove') && (
+                        <Button type="link" className="rb:text-[12px]!" danger onClick={() => handleRemove(workspace)}>
+                          {t('user.remove')}
+                        </Button>
+                      )}
                     </Flex>
                   </Flex>
                 ))}

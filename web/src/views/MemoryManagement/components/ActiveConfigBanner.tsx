@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next'
 import type { Memory } from '../types'
 import { formatDateTime } from '@/utils/format'
 import { validateMemoryConfig } from '@/api/memory'
+import { usePermission } from '@/hooks/usePermission'
 import Tag from '@/components/Tag'
 
 interface ActiveConfigBannerProps {
@@ -20,6 +21,7 @@ interface ActiveConfigBannerProps {
 const ActiveConfigBanner: FC<ActiveConfigBannerProps> = ({ config }) => {
   const { t } = useTranslation()
   const { modal, message } = App.useApp()
+  const { hasAction } = usePermission()
   const [loading, setLoading] = useState(false)
 
   const handleValidateClick = () => {
@@ -56,8 +58,8 @@ const ActiveConfigBanner: FC<ActiveConfigBannerProps> = ({ config }) => {
     <div className="rb:rb-border rb:rounded-xl rb:bg-white rb:px-5! rb:py-3! rb:mb-4">
       <Flex align="center" gap={12} className="rb:mb-3!">
         <Flex align="center" gap={8}>
-          <span className="rb:size-1.5 rb:rounded-full rb:bg-[#369F21]"></span>
-          <span className="rb:text-[14px] rb:font-medium rb:leading-5 rb:text-[#212332]">
+          <span className="rb:size-1.5 rb:rounded-full rb:bg-green-600"></span>
+          <span className="rb:text-[14px] rb:font-medium rb:leading-5 rb:text-gray-800">
             {t('memory.onlineActiveConfig')}
           </span>
         </Flex>
@@ -68,6 +70,7 @@ const ActiveConfigBanner: FC<ActiveConfigBannerProps> = ({ config }) => {
           <Button type="primary" size="small"
             className="rb:text-[12px]!"
             loading={loading}
+            disabled={!hasAction('business.memory:debug')}
             onClick={handleValidateClick}
           >
             {t('memory.validate')}
@@ -78,17 +81,17 @@ const ActiveConfigBanner: FC<ActiveConfigBannerProps> = ({ config }) => {
       <div className="rb:grid rb:grid-cols-3 rb:gap-x-6 rb:gap-y-3">
         <div>
           <div className="rb:text-[12px] rb:leading-4 rb:text-[#9A9A9A] rb:mb-1">{t('memory.configurationName')}</div>
-          <div className="rb:text-[14px] rb:leading-5 rb:text-[#212332]">{config.config_name || '-'}</div>
+          <div className="rb:text-[14px] rb:leading-5 rb:text-gray-800">{config.config_name || '-'}</div>
         </div>
         <div>
           <div className="rb:text-[12px] rb:leading-4 rb:text-[#9A9A9A] rb:mb-1">{t('memory.updateTime')}</div>
-          <div className="rb:text-[14px] rb:leading-5 rb:text-[#212332]">
+          <div className="rb:text-[14px] rb:leading-5 rb:text-gray-800">
             {config.updated_at ? formatDateTime(config.updated_at, 'YYYY-MM-DD HH:mm:ss') : '-'}
           </div>
         </div>
         <div className="rb:col-span-3">
           <div className="rb:text-[12px] rb:leading-4 rb:text-[#9A9A9A] rb:mb-1">{t('memory.desc')}</div>
-          <div className="rb:text-[14px] rb:leading-5 rb:text-[#212332]">{config.config_desc || '-'}</div>
+          <div className="rb:text-[14px] rb:leading-5 rb:text-gray-800">{config.config_desc || '-'}</div>
         </div>
       </div>
     </div>

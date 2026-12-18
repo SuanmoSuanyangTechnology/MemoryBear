@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-02 15:25:31 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-10-30 15:19:13
- */
 /**
  * SiderMenu Component
  * 
@@ -20,7 +14,7 @@
 import type { MenuProps } from 'antd';
 import { Menu as AntMenu, Divider, Flex, Layout } from 'antd';
 import clsx from 'clsx';
-import { useEffect, useRef, useState, type FC } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router-dom';
 
@@ -28,12 +22,14 @@ import { useSubscription } from '@/store/subscription';
 import logo from '@/assets/images/logo.png';
 import { useI18n } from '@/store/locale';
 import { useMenu, type MenuItem } from '@/store/menu';
+import { usePermission } from '@/hooks/usePermission';
+import { resolveRoutePermission } from '@/routes/permissionMap';
 import { useUser } from '@/store/user';
+import { isPrivateAvailable } from '@/utils/private';
 import styles from './index.module.css';
 import SubscriptionDetailModal, { type SubscriptionDetailModalRef } from './SubscriptionDetailModal';
 import SwitchSpaceModal, { type SwitchSpaceModalRef } from './SwitchSpaceModal';
 import { formatDateTime } from '@/utils/format'
-import { isPrivateAvailable } from '@/utils/private'
 
 export interface PackagePlan {
   id: string
@@ -96,59 +92,55 @@ const Menu: FC<{
   const { language } = useI18n()
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const { allMenus, collapsed, loadMenus, toggleSider } = useMenu()
+  const { hasMenu } = usePermission()
   const [menus, setMenus] = useState<MenuItem[]>([])
   const { user, storageType } = useUser()
   const subscriptionDetailRef = useRef<SubscriptionDetailModalRef>(null)
   const switchSpaceModalRef = useRef<SwitchSpaceModalRef>(null)
 
-  /** Filter menus based on user role and source */
-  useEffect(() => {
-    if (!user) return
-    let menuList: MenuItem[] = []
-    
-    if (user.role === 'member' && source === 'space') {
-      menuList = (allMenus[source] || []).filter(menu => menu.code !== 'member')
-    } else if (user) {
-      menuList = allMenus[source] || []
-    }
-
-    // account permission depends on pricing and private package: if has pricing and private package available, then has account
-    const hasPricing = user.permissions?.includes('pricing') || user.permissions?.includes('all')
-    const noAuthList = ['user'].filter(vo =>
-      (Array.isArray(user.permissions) && !user.permissions?.includes(vo) && !user.permissions?.includes('all')) || !Array.isArray(user.permissions)
-    )
+  /** 结合 user.permissions 与套餐/私有包计算无权限的菜单 code 列表（与 /menus 权限叠加判断） */
+  const noAuthList = useMemo(() => {
+    const permissions = Array.isArray(user?.permissions) ? user.permissions : [];
+    const hasAll = permissions.includes('all');
+    const hasPricing = hasAll || permissions.includes('pricing');
+    console.log('hasPricing', hasPricing)
+    const list: string[] = [];
+    // user 菜单：无 user / all 权限时隐藏
+    if (!hasAll && !permissions.includes('user')) list.push('user');
     if (!hasPricing) {
-      noAuthList.push('pricing', 'account')
-    } else if (!isPrivateAvailable && !noAuthList.includes('account')) {
-      noAuthList.push('account')
+      list.push('pricing', 'account');
+    } else if (!isPrivateAvailable && !list.includes('account')) {
+      list.push('account');
     }
     if (!isPrivateAvailable) {
-      noAuthList.push('brainMemory', 'ontology', 'communityMarket')
+      list.push('brainMemory', 'ontology', 'communityMarket');
     }
     if (storageType === 'rag') {
-      noAuthList.push('brainMemory')
+      list.push('brainMemory');
     }
+    return list;
+  }, [user, storageType]);
 
-    if (noAuthList && !noAuthList?.includes('all')) {
-      const filterMenus = (list: MenuItem[]): MenuItem[] =>{
-        const filterList = list?.filter(menu => !noAuthList?.includes(menu.code as string))
+  /** Filter by menu permission: leaf menus resolve a menu code from path and hide when unauthorized; groups (type=group) skip permission checks and are hidden only when they have no visible children */
+  const filterByMenuPermission = useCallback((list: MenuItem[]): MenuItem[] => {
+    return list
+      .map((menu) => {
+        const isGroup = menu.type === 'group';
+        const requiredCode = !isGroup && menu.path ? resolveRoutePermission(menu.path) : null;
+        if (requiredCode && !hasMenu(requiredCode)) return null;
+        if (menu.code && noAuthList.includes(menu.code)) return null;
+        const filteredSubs = menu.subs ? filterByMenuPermission(menu.subs) : menu.subs;
+        if (menu.subs && menu.subs.length > 0 && filteredSubs && filteredSubs.length === 0) return null;
+        return { ...menu, subs: filteredSubs };
+      })
+      .filter((menu): menu is NonNullable<typeof menu> => Boolean(menu));
+  }, [hasMenu, noAuthList]);
 
-        const showList: MenuItem[] = [] 
-        filterList?.forEach(menu => {
-          const filteredSubs = filterMenus(menu.subs || [])
-          const hadSubs = menu.subs && menu.subs.length > 0
-          if (hadSubs && filteredSubs.length === 0) return
-          if (menu.type === 'group' && (!menu.subs || menu.subs?.length < 1)) return
-          showList.push({ ...menu, subs: filteredSubs })
-        })
-
-        return showList
-      }
-      menuList = filterMenus(menuList)
-    }
-
-    setMenus(menuList)
-  }, [source, allMenus, user, storageType])
+  /** Sidebar menu: /menus permission payload is the single source of truth; filter by menu permission code only (legacy role/permissions/package privatization filtering removed) */
+  useEffect(() => {
+    if (!user) return
+    setMenus(filterByMenuPermission(allMenus[source] || []))
+  }, [source, allMenus, user, hasMenu, filterByMenuPermission])
   
   /** Handle menu item click and navigate to path */
   const handleMenuClick: MenuProps['onClick'] = (e) => {

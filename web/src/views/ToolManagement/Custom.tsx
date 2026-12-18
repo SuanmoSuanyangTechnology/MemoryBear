@@ -13,10 +13,12 @@ import MoreDropdown from '@/components/MoreDropdown';
 import OverflowTags from '@/components/OverflowTags';
 import Tag from '@/components/Tag';
 import { Row, Col } from 'antd';
+import { usePermission } from '@/hooks/usePermission';
 
 const Custom = forwardRef<CustomRef, { getStatusTag: (status: string) => ReactNode; keyword?: string | undefined }>(
   ({ getStatusTag, keyword }, ref) => {
     const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const { loading, data, getData } = useToolList<ToolItem>({
     toolType: 'custom',
     keyword,
@@ -64,15 +66,15 @@ const Custom = forwardRef<CustomRef, { getStatusTag: (status: string) => ReactNo
                     )}
                     <MoreDropdown
                       items={[
-                        {
+                        ...(hasAction('business.resources:tool:update') ? [{
                           key: 'edit',
                           icon: (
                             <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/common/edit_bold.svg')]" />
                           ),
                           label: t('common.edit'),
                           onClick: () => handleEdit(item),
-                        },
-                        {
+                        }] : []),
+                        ...(hasAction('business.resources:tool:delete') ? [{
                           key: 'delete',
                           className: 'rb:text-[#FF5D34]!',
                           icon: (
@@ -80,7 +82,7 @@ const Custom = forwardRef<CustomRef, { getStatusTag: (status: string) => ReactNo
                           ),
                           label: t('common.delete'),
                           onClick: () => handleDelete(item),
-                        },
+                        }] : []),
                       ]}
                     />
                   </Flex>
@@ -91,7 +93,7 @@ const Custom = forwardRef<CustomRef, { getStatusTag: (status: string) => ReactNo
         </BodyWrapper>
 
         <CustomToolModal ref={customToolModalRef} refresh={getData} />
-        <CustomToolDetailModal ref={detailModalRef} onEdit={handleEdit} onDelete={handleDelete} getStatusTag={getStatusTag} />
+        <CustomToolDetailModal ref={detailModalRef} onEdit={hasAction('business.resources:tool:update') ? handleEdit : undefined} onDelete={hasAction('business.resources:tool:delete') ? handleDelete : undefined} getStatusTag={getStatusTag} />
       </>
     );
   },

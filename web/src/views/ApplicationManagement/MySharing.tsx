@@ -12,6 +12,7 @@ import DelistModal from './components/DelistModal'
 import RelistModal from './components/RelistModal'
 import AppTypeIcon from '@/views/ResourceCenter/components/AppTypeIcon';
 import { formatVersion } from '@/utils/format';
+import { usePermission } from '@/hooks/usePermission';
 
 export interface MySharingRef {
   refresh: () => void;
@@ -55,6 +56,7 @@ const listingStatusLabelMap: Record<string, string> = {
 
 const MySharing = forwardRef<MySharingRef, { switchOntology: (item: Application) => void; }>((_props, ref) => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const { modal, message } = App.useApp();
   const navigate = useNavigate();
   const tableRef = useRef<TableRef>(null)
@@ -203,7 +205,7 @@ const MySharing = forwardRef<MySharingRef, { switchOntology: (item: Application)
       render: (editable: boolean, record: MySharedOutItem) => (
         <Switch
           checked={editable}
-          disabled={record.scope === 'community_market'}
+          disabled={record.scope === 'community_market' || !hasAction('business.application:publish:share')}
           size="small"
           onChange={() => handleSwitchSharePermission(record)}
         />
@@ -226,23 +228,25 @@ const MySharing = forwardRef<MySharingRef, { switchOntology: (item: Application)
           <Space>
             {record.scope === 'resource_center'
               ? (
-                <Button type="link" danger onClick={() => handleCancelOne(record)}>
-                  {t('application.cancelShare')}
-                </Button>
+                hasAction('business.application:unshare') && (
+                  <Button type="link" danger onClick={() => handleCancelOne(record)}>
+                    {t('application.cancelShare')}
+                  </Button>
+                )
               )
               : (
                 <>
                   <Button type="link" onClick={() => recordModalRef.current?.handleOpen(record.app_id)}>{t('application.viewRecord')}</Button>
-                  {record.share_status === 'pending' && record.pending_publication_id && (
+                  {record.share_status === 'pending' && record.pending_publication_id && hasAction('business.application:publish:rollback') && (
                     <Button type="link" onClick={() => handleWithdraw(record)}>{t('application.withdraw')}</Button>
                   )}
                 </>
               )
             }
-            {record.can_delist && (
+            {record.can_delist && hasAction('business.application:publish:rollback') && (
               <Button type="link" danger onClick={() => handleDelist(record)}>{t('application.delist')}</Button>
             )}
-            {record.can_relist && (
+            {record.can_relist && hasAction('business.application:publish:publish') && (
               <Button type="link" onClick={() => handleRelist(record)}>{t('application.relist')}</Button>
             )}
           </Space>

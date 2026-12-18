@@ -4,6 +4,7 @@ import { Button, Flex } from 'antd';
 
 import KnowledgeGraph, { type KnowledgeGraphResponse } from './KnowledgeGraph'
 import { getKnowledgeGraph } from '@/api/knowledgeBase';
+import { usePermission } from '@/hooks/usePermission';
 import { type V1KnowledgeListItem } from '../typesV1';
 import Empty from '@/components/Empty';
 interface KnowledgeGraphCardProps {
@@ -13,6 +14,7 @@ interface KnowledgeGraphCardProps {
 
 const KnowledgeGraphCard: React.FC<KnowledgeGraphCardProps> = ({ knowledgeBase, onRebuildGraph }) => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const [data, setData] = useState<KnowledgeGraphResponse | undefined>()
   const [loading, setLoading] = useState(true)
   const handleRebuildGraph = () => {
@@ -65,9 +67,11 @@ const KnowledgeGraphCard: React.FC<KnowledgeGraphCardProps> = ({ knowledgeBase, 
             {t('knowledgeBase.graphTips')}
           </div>
         </div>
-        <Button type="primary" onClick={() => handleRebuildGraph()}>
-          {t('knowledgeBase.rebuildGraph')}
-        </Button>
+        {hasAction('business.knowledge:rebuild_graph') && (
+          <Button type="primary" onClick={() => handleRebuildGraph()}>
+            {t('knowledgeBase.rebuildGraph')}
+          </Button>
+        )}
       </Flex>
       <div className='rb:flex-1 rb:overflow-hidden!'>
         {knowledgeBase?.processing_configuration?.graph?.enabled

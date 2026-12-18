@@ -30,6 +30,7 @@ export const useWorkflowGraph = ({
   miniMapRef,
   appType,
   setRunOpen,
+  readonly,
 }: UseWorkflowGraphProps): UseWorkflowGraphReturn => {
   // Hooks
   const { id } = useParams();
@@ -179,7 +180,7 @@ export const useWorkflowGraph = ({
   /**
    * Initialize X6 graph with configuration and event listeners
    */
-  const { init } = createWorkflowGraphInit({ containerRef, miniMapRef, graphRef, isHandMode, reorderCells, setupPlugins, nodeClick, edgeClick, blankClick, scaleEvent, nodeMoved, copyEvent, parseEvent, deleteEvent, nodePortClickEvent, undo, redo });
+  const { init } = createWorkflowGraphInit({ containerRef, miniMapRef, graphRef, isHandMode, reorderCells, setupPlugins, nodeClick, edgeClick, blankClick, scaleEvent, nodeMoved, copyEvent, parseEvent, deleteEvent, nodePortClickEvent, undo, redo, readonly });
 
   useEffect(() => {
     if (!containerRef.current || !miniMapRef.current) return;

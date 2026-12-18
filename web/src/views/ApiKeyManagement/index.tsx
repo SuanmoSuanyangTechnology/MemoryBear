@@ -6,6 +6,7 @@ import clsx from 'clsx';
 import copy from 'copy-to-clipboard'
 
 import type { ApiKey, ApiKeyModalRef } from './types';
+import { usePermission } from '@/hooks/usePermission';
 import ApiKeyModal from './components/ApiKeyModal';
 import ApiKeyDetailModal from './components/ApiKeyDetailModal';
 import RbCard from '@/components/RbCard'
@@ -28,6 +29,7 @@ const ApiKeyManagement: React.FC = () => {
   const { t, i18n } = useTranslation();
   const { message } = App.useApp();
   const deleteConfirm = useDeleteConfirm();
+  const { hasAction } = usePermission();
   
   // Refs
   const apiKeyModalRef = useRef<ApiKeyModalRef>(null);
@@ -86,9 +88,11 @@ const ApiKeyManagement: React.FC = () => {
             {t('apiKey.endpointConfig')}
             <ExportOutlined />
           </Button>
-          <Button type="primary" onClick={() => handleEdit()}>
-            {t('apiKey.createApiKey')}
-          </Button>
+          {hasAction('tenant.settings_keys:api_key_create') && (
+            <Button type="primary" onClick={() => handleEdit()}>
+              {t('apiKey.createApiKey')}
+            </Button>
+          )}
         </Space>
       </Flex>
 
@@ -104,25 +108,25 @@ const ApiKeyManagement: React.FC = () => {
               title={apiKeyItem.name}
               extra={<MoreDropdown
                 items={[
-                  {
+                  ...(hasAction('tenant.settings_keys:api_key_update') ? [{
                     key: 'edit',
                     icon: <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/common/edit_bold.svg')]" />,
                     label: t('common.edit'),
                     onClick: () => handleEdit(apiKeyItem),
-                  },
+                  }] : []),
                   {
                     key: 'view',
                     icon: <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/common/eye.svg')]" />,
                     label: t('common.view'),
                     onClick: () => handleView(apiKeyItem),
                   },
-                  {
+                  ...(hasAction('tenant.settings_keys:api_key_delete') ? [{
                     key: 'delete',
                     danger: true,
                     icon: <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/common/delete_red_big.svg')]" />,
                     label: t('common.delete'),
                     onClick: () => handleDelete(apiKeyItem),
-                  },
+                  }] : []),
                 ]}
               />}
               variant="borderless"
@@ -159,7 +163,7 @@ const ApiKeyManagement: React.FC = () => {
               <Flex align="center" justify="space-between" className="rb:h-8! rb:mt-4! rb:py-1! rb:pl-2.5! rb:pr-1! rb:bg-gray-100 rb:rounded-md rb:leading-5">
                 {maskApiKeys(apiKeyItem.api_key)}
                 
-                <div onClick={() => handleCopy(apiKeyItem.api_key)} className="rb:cursor-pointer rb:rounded-md rb:size-6 rb:bg-[url('@/assets/images/common/copy_dark.svg')] rb:bg-size-[16px_16px] rb:bg-center rb:bg-no-repeat rb:hover:bg-[rgba(0,0,0,0.08)]"></div>
+                {hasAction('tenant.settings_keys:api_key_copy') && <div onClick={() => handleCopy(apiKeyItem.api_key)} className="rb:cursor-pointer rb:rounded-md rb:size-6 rb:bg-[url('@/assets/images/common/copy_dark.svg')] rb:bg-size-[16px_16px] rb:bg-center rb:bg-no-repeat rb:hover:bg-[rgba(0,0,0,0.08)]"></div>}
               </Flex>
             </RbCard>
           );

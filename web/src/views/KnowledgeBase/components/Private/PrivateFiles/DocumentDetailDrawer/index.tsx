@@ -2,6 +2,7 @@ import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from '
 import { App, Button, Flex, Spin, Switch } from 'antd';
 import { DownloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import { usePermission } from '@/hooks/usePermission';
 
 import { downloadFile, updateDocument } from '@/api/knowledgeBase';
 import { createDocumentChunkV1, updateDocumentChunkV1 } from '@/api/knowledgeBaseV1';
@@ -31,6 +32,9 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
 }, ref) => {
   const { t } = useTranslation();
   const { message } = App.useApp();
+  const { hasAction } = usePermission();
+  const canUpdateChunk = hasAction('business.knowledge:chunk_update');
+  const canDownload = hasAction('business.knowledge:download');
   const [visible, setVisible] = useState(false);
   const [activeDocument, setActiveDocument] = useState<V1DocumentsItem | null>(null);
   const [folderPath, setFolderPath] = useState<BreadcrumbItem[]>([]);
@@ -91,12 +95,12 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
   };
 
   const handleInsert = (parentChunkId?: string) => {
-    if (!documentId) return;
+    if (!documentId || !canUpdateChunk) return;
     insertModalRef.current?.handleOpen(documentId, undefined, undefined, parentChunkId);
   };
 
   const handleEditChunk = (item: V1ChunkItem, index: number) => {
-    if (!documentId) return;
+    if (!documentId || !canUpdateChunk) return;
     const chunkId = String(item.chunk_id || item.metadata?.doc_id || index);
     // Q&A chunks are passed in Q/A format so InsertModal parses them and enters Q&A edit mode.
     const initialContent = isQa
@@ -163,14 +167,16 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
                   checked={currentDocument.status === 1}
                   onChange={handleStatusChange}
                 />
-                {isQa && (
+                {canDownload && isQa && (
                   <Button icon={<DownloadOutlined />} onClick={handleExportQa}>
                     {t('knowledgeBase.exportQaPairs')}
                   </Button>
                 )}
-                <Button icon={<DownloadOutlined />} onClick={handleDownload}>
-                  {t('knowledgeBase.downloadOriginalFile')}
-                </Button>
+                {canDownload && (
+                  <Button icon={<DownloadOutlined />} onClick={handleDownload}>
+                    {t('knowledgeBase.downloadOriginalFile')}
+                  </Button>
+                )}
               </Flex>
             </Flex>
         ) : null}
@@ -199,6 +205,7 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
                 documentId={documentId || ''}
                 knowledgeBaseId={knowledgeBaseId}
                 folderPath={folderPath}
+                canEditChunk={canUpdateChunk}
                 chunks={chunks}
                 chunkTotal={chunkTotal}
                 chunkHasMore={chunkHasMore}
