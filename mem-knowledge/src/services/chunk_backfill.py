@@ -1,4 +1,4 @@
-"""迁移冻结环境的历史分块。plan/verify 只读，apply 仅更新 PostgreSQL。"""
+"""冻结窗口内的历史分块迁移。migrate 按备份核验并清理，plan/verify 只读，apply 仅补 PG。"""
 
 from __future__ import annotations
 
@@ -21,13 +21,15 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 
 from ..application.runtime import ProcessRuntime, get_worker_runtime
-from ..models.owned import Chunk, ChunkIndexBuild, Document, Knowledge
+from ..models.owned import Chunk, ChunkIndexBuild, Document, DocumentParserConfig, Knowledge
 from ..models.owned.chunk_jobs import KNN_BUSY
 from ..rag.models.chunk import DocumentChunk
 from ..rag.models.retrieval_unit import build_retrieval_units
 from ..rag.vdb.snapshot import iter_snapshot
 from ..rag.vdb.vector_store import collection_name_for_knowledge
 from ..repositories.chunks import (
+    CHUNK_TYPES,
+    PARENT_CHILD_TYPES,
     ChunkData,
     InvalidChunk,
     checked_text,
@@ -87,11 +89,42 @@ def _prepare_spool(spool: sqlite3.Connection) -> None:
             doc TEXT, chunk TEXT, payload TEXT, record INT, revision INTEGER,
             PRIMARY KEY(doc, chunk)
         );
-        CREATE TABLE unit (doc TEXT, chunk TEXT, id TEXT, kind TEXT, position INT,
+        CREATE TABLE unit (doc TEXT, chunk TEXT, id TEXT UNIQUE, kind TEXT, position INT,
             asset TEXT, ref TEXT, body TEXT, revision INTEGER, PRIMARY KEY(doc, chunk, id));
         CREATE TABLE snapshot (id TEXT PRIMARY KEY, seq INTEGER, term INTEGER);
         CREATE TABLE blocked (doc TEXT PRIMARY KEY);
+        CREATE TABLE deferred (doc TEXT PRIMARY KEY);
+        CREATE TABLE residual (doc TEXT, chunk TEXT, id TEXT PRIMARY KEY, reason TEXT);
+        CREATE INDEX ix_residual_key ON residual(doc, chunk);
+        CREATE TABLE protected_unit (id TEXT PRIMARY KEY);
     """)
+
+
+def _separate_exceptions(spool, emit, index):
+    # 单元可能在 PIT 的另一页。先按整篇隔离冲突，再按同文档的逻辑 ID 找关联单元。
+    for table in ("logical", "unit", "residual"):
+        spool.execute(f"DELETE FROM {table} WHERE doc IN (SELECT doc FROM deferred)")
+    conflicts = spool.execute("""
+        SELECT DISTINCT r.doc, r.chunk FROM residual r
+        JOIN logical l ON l.doc=r.doc AND l.chunk=r.chunk
+    """).fetchall()
+    for doc, key in conflicts:
+        emit({"index": index, "document_id": doc, "chunk_id": key,
+              "type": "conflicting_hierarchy"})
+    if conflicts:
+        return False
+    spool.execute("""
+        INSERT INTO residual(doc, chunk, id, reason)
+        SELECT u.doc, u.chunk, u.id, 'non_hierarchical_unit'
+        FROM unit u WHERE EXISTS (
+            SELECT 1 FROM residual r WHERE r.doc=u.doc AND r.chunk=u.chunk
+        )
+    """)
+    if spool.execute("SELECT 1 FROM protected_unit JOIN residual USING(id) LIMIT 1").fetchone():
+        emit({"type": "protected_hierarchy_unit", "index": index})
+        return False
+    spool.execute("DELETE FROM unit WHERE id IN (SELECT id FROM residual)")
+    return True
 
 
 def _read_index(
@@ -101,6 +134,8 @@ def _read_index(
     emit: Callable[[dict], None],
     index: str,
     confirm_empty: bool,
+    *,
+    release: bool = False,
 ) -> bool | None:
     client = runtime.elasticsearch.sync_client()
     if not client.indices.exists(index=index):
@@ -142,26 +177,42 @@ def _read_index(
             records.append((doc, record_kb, es_id, source, metadata))
 
         with runtime.database.sync_session() as db:
-            owners = dict(
-                db.execute(
-                    select(Document.id, Document.kb_id).where(
-                        Document.id.in_({row[0] for row in records})
+            owners = {
+                row.id: row
+                for row in db.execute(
+                    select(Document.id, Document.kb_id, Document.file_id,
+                           DocumentParserConfig.chunk_method)
+                    .outerjoin(
+                        DocumentParserConfig, DocumentParserConfig.document_id == Document.id
                     )
-                ).all()
-            )
+                    .where(Document.id.in_({row[0] for row in records}))
+                )
+            }
         for doc, record_kb, es_id, source, metadata in records:
             key = str(doc)
             identity = {"index": index, "document_id": key, "es_id": es_id}
-            if record_kb != kb or doc in owners and owners[doc] != kb:
+            if record_kb != kb or doc in owners and owners[doc].kb_id != kb:
                 emit({**identity, "type": "knowledge_mismatch"})
                 spool.execute("INSERT OR IGNORE INTO blocked VALUES (?)", (key,))
                 valid = False
                 continue
             if doc not in owners:
                 emit({**identity, "type": "deleted_document_residual"})
-                valid = False
+                if release:
+                    spool.execute(
+                        "INSERT INTO residual VALUES (?, NULL, ?, 'missing_document')",
+                        (key, es_id),
+                    )
+                else:
+                    valid = False
                 continue
             try:
+                owner = owners[doc]
+                if release and owner.chunk_method is None:
+                    raise InvalidChunk("chunk_method")
+                if release and metadata.get("file_id") is not None:
+                    if _identity(metadata["file_id"], "file_id") != owner.file_id:
+                        raise InvalidChunk("file_id")
                 chunk_id = _source_key(source, metadata)
                 revision = integer_field(source.get("content_revision", 0), "content_revision")
                 kind = source.get("unit_kind")
@@ -169,6 +220,9 @@ def _read_index(
                     position = integer_field(source.get("unit_index", 0), "unit_index")
                     # 单元正文只在快照里逐字比对。历史 JSON 字符串可包含 NUL，
                     # 不应按 PG 文本列规则拒绝，也不能删字符后宣称内容相同。
+                    if release and (revision or source.get("chunk_type") in PARENT_CHILD_TYPES
+                                    or metadata.get("chunk_type") in PARENT_CHILD_TYPES):
+                        spool.execute("INSERT INTO protected_unit VALUES (?)", (es_id,))
                     unit_body = source.get("page_content")
                     if unit_body is not None and not isinstance(unit_body, str):
                         raise InvalidChunk("page_content")
@@ -191,6 +245,27 @@ def _read_index(
                     raise InvalidChunk("unit_kind")
                 if kind == "chunk_record" and source.get("unit_index", 0) != 0:
                     raise InvalidChunk("unit_index")
+                role = source.get("chunk_type", metadata.get("chunk_type"))
+                if ("chunk_type" in source and "chunk_type" in metadata
+                        and role != metadata["chunk_type"]):
+                    raise InvalidChunk("chunk_type")
+                if owner.chunk_method == "parent_child" and role not in PARENT_CHILD_TYPES:
+                    if not release or revision or (role is not None and role not in CHUNK_TYPES):
+                        raise InvalidChunk("chunk_type")
+                    spool.execute(
+                        "INSERT INTO residual VALUES (?, ?, ?, 'non_hierarchical')",
+                        (key, chunk_id, es_id),
+                    )
+                    emit({**identity, "type": "non_hierarchical", "chunk_id": chunk_id})
+                    continue
+                if release and role == "qa" and any(
+                    field in source and field in metadata and source[field] != metadata[field]
+                    for field in ("question", "answer")
+                ):
+                    # 旧问答若存在两份不同内容，整篇保留原状，禁止只导入其余问答。
+                    spool.execute("INSERT OR IGNORE INTO deferred VALUES (?)", (key,))
+                    emit({**identity, "type": "qa_conflict", "chunk_id": chunk_id})
+                    continue
                 defaults = [f for f in ("sort_id", "status", "is_enabled") if f not in metadata]
                 for field in defaults:
                     defaults_seen[field] = defaults_seen.get(field, 0) + 1
@@ -222,6 +297,8 @@ def _read_index(
 
     if defaults_seen:
         emit({"type": "default_fields", "counts": defaults_seen})
+    if release:
+        valid = _separate_exceptions(spool, emit, index) and valid
     for doc, chunk_id, es_id in spool.execute("""
         SELECT u.doc, u.chunk, u.id FROM unit u LEFT JOIN logical l
         ON u.doc=l.doc AND u.chunk=l.chunk AND l.record=1 WHERE l.chunk IS NULL
@@ -477,9 +554,11 @@ def inspect_library(
             record["source"] += event["source"]
             record["count_mismatches"] += int(event["count_mismatch"])
             record["blocked_documents"] += int(event["blocked"])
-            if event["blocked"] or event["count_mismatch"]:
+            if event["blocked"] or event["count_mismatch"] or event["kept_empty"]:
                 record.setdefault("review", []).append(
-                    {key: event[key] for key in ("document_id", "recorded", "counted", "issues")}
+                    {key: event[key] for key in (
+                        "document_id", "recorded", "counted", "issues", "kept_empty"
+                    )}
                 )
         for reason in event.get("issues", []) + ([event["type"]] if "type" in event else []):
             record["issues"][reason] = record["issues"].get(reason, 0) + 1
@@ -604,7 +683,10 @@ def load_manifest(path):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("plan", "apply", "verify"))
+    parser.add_argument("mode", choices=("plan", "apply", "verify", "migrate"))
+    parser.add_argument("--dry-run", action="store_true", help="migrate 只预检，不改动 PG 或 ES")
+    parser.add_argument("--repository", help="已完成备份的 ES 快照仓库")
+    parser.add_argument("--snapshot", help="冻结后创建的 ES 快照名")
     scope = parser.add_mutually_exclusive_group(required=True)
     scope.add_argument("--knowledge-id", type=uuid.UUID)
     scope.add_argument("--all", action="store_true")
@@ -619,6 +701,13 @@ def main() -> int:
         help="仅对已确认从未产出数据的空库使用",
     )
     args = parser.parse_args()
+    if args.mode == "migrate":
+        if not args.report or args.confirm_empty_index or args.manifest:
+            parser.error("migrate 需要新报告路径，范围使用 --all 或 --knowledge-id")
+        if not args.dry_run and not (args.repository and args.snapshot):
+            parser.error("执行前请停止写入，指定成功的 ES 备份 --repository 和 --snapshot")
+    elif args.dry_run or args.snapshot or args.repository:
+        parser.error("--dry-run、--snapshot 和 --repository 仅供 migrate 使用")
     if args.check and args.mode != "verify":
         parser.error("--mode 只能用于 verify")
     if args.manifest and (args.mode != "apply" or args.confirm_empty_index):
@@ -627,6 +716,15 @@ def main() -> int:
         parser.error("报告路径必须可用，不能覆盖已有文件")
     runtime = get_worker_runtime()
     try:
+        if args.mode == "migrate":
+            from .chunk_release import run_migration
+
+            return run_migration(
+                runtime, args.knowledge_id,
+                lambda record: print(json.dumps(record, ensure_ascii=False), flush=True),
+                report_path=args.report, repository=args.repository, snapshot=args.snapshot,
+                dry_run=args.dry_run,
+            )
         return run_backfill(
             runtime,
             args.mode,

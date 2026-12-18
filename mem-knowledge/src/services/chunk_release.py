@@ -1,0 +1,446 @@
+"""发版冻结窗口内逐库预检、恢复比对、定向清理、回填与复核。"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+import tempfile
+import uuid
+from collections import Counter
+from contextlib import contextmanager
+from itertools import batched
+from pathlib import Path
+
+from sqlalchemy import or_, select, text
+
+from ..models.owned import Chunk, Document
+from ..models.owned.chunk_jobs import KNN_BUSY
+from ..rag.vdb.snapshot import iter_snapshot
+from ..rag.vdb.vector_store import collection_name_for_knowledge
+from ..repositories.chunks import PARENT_CHILD_TYPES
+from ..tasks.state import get_parse_task
+from . import chunk_audit as audit
+from . import chunk_backfill as bf
+from .chunk_indexing import _checked_bulk
+from .chunk_residuals import _owner, _snapshot
+
+logger = logging.getLogger(__name__)
+
+
+def _require(ok, reason):
+    if not ok:
+        raise bf.StopLibrary(reason)
+
+
+@contextmanager
+def _restore(client, index, repository, snapshot, row):
+    """只恢复当前指定的物理索引，不继承别名。仅回收本次成功创建的临时副本。"""
+    _require(repository and snapshot, "snapshot_required_for_cleanup")
+    receipt = _snapshot(client, repository, snapshot, index)
+    name = f"restore_chunk_{uuid.uuid4().hex}_{index}"
+    _require(not client.indices.exists(index=name), "restore_name_in_use")
+    row["backup"] = {"repository": repository, "snapshot": snapshot, "uuid": receipt}
+    row["restore_index"] = name
+    result = client.options(request_timeout=3600).snapshot.restore(
+        repository=repository,
+        snapshot=snapshot,
+        indices=[index],
+        include_global_state=False,
+        include_aliases=False,
+        ignore_unavailable=False,
+        partial=False,
+        rename_pattern="(.+)",
+        rename_replacement=name,
+        wait_for_completion=True,
+        index_settings={"index.number_of_replicas": 0, "index.blocks.write": True},
+    )
+    info = result["snapshot"]
+    _require(info["shards"]["failed"] == 0 and info["indices"] == [name], "restore_incomplete")
+    copy_id = bf.index_uuid(client, name)
+    _require(copy_id and copy_id != row["index_uuid"], "restore_identity_invalid")
+    try:
+        _require(receipt == _snapshot(client, repository, snapshot, index), "snapshot_replaced")
+        yield name
+    finally:
+        _require(bf.index_uuid(client, name) == copy_id, "restore_identity_changed")
+        result = client.indices.delete(index=name)
+        _require(result.get("acknowledged"), "restore_cleanup_unconfirmed")
+        row["restore_removed"] = True
+
+
+def _residuals(spool):
+    rows = spool.execute("""
+        SELECT doc,chunk,id,reason,seq,term FROM residual JOIN snapshot USING(id) ORDER BY id
+    """)
+    return [
+        {"doc": doc, "chunk": chunk, "id": key, "reason": reason, "seq": seq, "term": term}
+        for doc, chunk, key, reason, seq, term in rows
+    ]
+
+
+def _unchanged_owners(db, docs, rows):
+    missing = {uuid.UUID(r["doc"]) for r in rows if r["reason"] == "missing_document"}
+    if missing:
+        _require(
+            not db.scalar(select(Document.id).where(Document.id.in_(missing)).limit(1)),
+            "owner_recreated",
+        )
+        _require(
+            not db.scalar(select(Chunk.chunk_id).where(Chunk.document_id.in_(missing)).limit(1)),
+            "chunk_recreated",
+        )
+    by_id = {str(doc.id): doc for doc in docs}
+    for r in rows:
+        if r["reason"] in {"non_hierarchical", "non_hierarchical_unit"}:
+            doc = by_id.get(r["doc"])
+            _require(doc and doc.parent_child_mode, "document_mode_changed")
+            # 已有业务写入不可被历史清理覆盖。需要先人工判定新旧修订。
+            _require(db.get(Chunk, (doc.id, r["chunk"])) is None, "live_pg_chunk")
+
+
+def _checked_deletes(client, kb_id, index, restored, page):
+    ids = [r["id"] for r in page]
+    current = client.mget(index=index, ids=ids)["docs"]
+    recovered = client.mget(index=restored, ids=ids)["docs"]
+    ops = []
+    for r, live, backup in zip(page, current, recovered, strict=True):
+        _require(
+            live.get("found")
+            and backup.get("found")
+            and live["_id"] == r["id"]
+            and backup["_id"] == r["id"]
+            and live["_index"] == index
+            and backup["_index"] == restored,
+            "restore_missing_record",
+        )
+        source = live["_source"]
+        _require(
+            source == backup["_source"]
+            and live["_seq_no"] == r["seq"]
+            and live["_primary_term"] == r["term"],
+            "residual_changed",
+        )
+        _require(str(_owner(source, kb_id)) == r["doc"], "residual_owner_changed")
+        if r["reason"] in {"non_hierarchical", "non_hierarchical_unit"}:
+            meta = source["metadata"]
+            _require(
+                bf._source_key(source, meta) == r["chunk"]
+                and source.get("chunk_type", meta.get("chunk_type")) not in PARENT_CHILD_TYPES
+                and not source.get("content_revision"),
+                "protected_hierarchy",
+            )
+        ops.append(
+            {
+                "delete": {
+                    "_index": index,
+                    "_id": r["id"],
+                    "if_seq_no": r["seq"],
+                    "if_primary_term": r["term"],
+                }
+            }
+        )
+    return ops
+
+
+def _scope_guard(db, kb_id, index, stamp, *, lock):
+    target, current, docs, job = bf._scope(db, kb_id, lock=lock)
+    _require(target == index and current == stamp, "scope_changed")
+    issue = audit.processing(db, kb_id, frozen_legacy=True)
+    if issue:
+        raise bf.StopLibrary(issue, "retryable" if issue != "projection_failed" else "blocked")
+    return docs, job
+
+
+def _cleanup_pages(entries):
+    for units in (True, False):
+        yield from batched(
+            (r for r in entries if (r["reason"] == "non_hierarchical_unit") == units), 100
+        )
+
+
+def _clean(rt, kb_id, row, spool, repository, snapshot, emit):
+    entries = row["cleanup"]
+    client = rt.elasticsearch.sync_client()
+    index = row["index"]
+    with _restore(client, index, repository, snapshot, row) as restored:
+        # 全清单内容和归属无误才开始删除。每批继续核对版本，防止误删新写。
+        for page in batched(entries, 100):
+            _checked_deletes(client, kb_id, index, restored, page)
+        # 先撤下检索单元，最后删逻辑记录。批量部分失败后仍可按逻辑记录重新识别剩余单元。
+        for page in _cleanup_pages(entries):
+            with rt.database.sync_session() as db:
+                docs, _ = _scope_guard(db, kb_id, index, row["pg_stamp"], lock=False)
+                _unchanged_owners(db, docs, page)
+            _require(bf.index_uuid(client, index) == row["index_uuid"], "index_changed")
+            ops = _checked_deletes(client, kb_id, index, restored, page)
+            _checked_bulk(client, ops, deleting=True)
+            row["deleted"] += len(ops)
+            emit(
+                {"type": "cleanup_progress", "knowledge_id": str(kb_id), "deleted": row["deleted"]}
+            )
+
+
+def _recheck_snapshot(client, index, spool, row):
+    # 重开 PIT 对照所有保留记录和版本，防止把过期的源快照写回 PG。
+    spool.execute("DELETE FROM snapshot WHERE id IN (SELECT id FROM residual)")
+    expected = bf._snapshot_digest(spool)
+    spool.execute("DELETE FROM snapshot")
+    for h in iter_snapshot(client, index):
+        spool.execute(
+            "INSERT INTO snapshot VALUES (?,?,?)", (h["_id"], h["_seq_no"], h["_primary_term"])
+        )
+    _require(expected == bf._snapshot_digest(spool), "post_cleanup_snapshot_changed")
+    row["verified_snapshot"] = expected
+
+
+def _classify(db, spool, docs, *, legacy, verify, row):
+    """已确认例外逐文档登记。不能用空值覆盖历史计数或把待确认的 QA 部分写入。"""
+    writes, blockers, details = [], [], []
+    held = {d for (d,) in spool.execute("SELECT doc FROM deferred")}
+    for doc in docs:
+        did = str(doc.id)
+        if did in held:
+            details.append(
+                {
+                    "document_id": did,
+                    "state": "qa_review",
+                    "reason": "conflicting_qa_fields",
+                    "recorded": doc.chunk_num,
+                    "counted": None,
+                }
+            )
+            continue
+        has_source = spool.execute("SELECT 1 FROM logical WHERE doc=? LIMIT 1", (did,)).fetchone()
+        if not has_source and not db.scalar(
+            select(Chunk.chunk_id).where(Chunk.document_id == doc.id).limit(1)
+        ):
+            details.append(
+                {
+                    "document_id": did,
+                    "state": "kept_empty",
+                    "recorded": doc.chunk_num,
+                    "counted": 0,
+                    "reason": "no_source_records" if row.get("index_uuid") else "no_source_index",
+                }
+            )
+            continue
+        active = (
+            not legacy
+            or db.scalar(
+                select(Chunk.chunk_id)
+                .where(
+                    Chunk.document_id == doc.id,
+                    or_(Chunk.deleted, Chunk.revision > 0, Chunk.batch_id.is_not(None)),
+                )
+                .limit(1)
+            )
+            is not None
+        )
+        check = audit.inspect_document(
+            db,
+            spool,
+            doc,
+            projection=active or doc.chunks_initialized,
+            verify=verify,
+            legacy_index=legacy,
+            confirm_empty=False,
+            release=True,
+        )
+        if not active and doc.chunks_initialized and check.details["missing"]:
+            # 初始化标记不能代替对账。仅历史源、无线上修订时才允许补入缺失行。
+            check = audit.inspect_document(
+                db,
+                spool,
+                doc,
+                projection=False,
+                verify=verify,
+                legacy_index=legacy,
+                confirm_empty=False,
+                release=True,
+            )
+        info = check.details
+        if not check.valid:
+            blockers.append(did)
+        elif check.write and not active:
+            writes.append(doc)
+        if info["count_mismatch"] or not check.valid:
+            details.append(
+                {
+                    "document_id": did,
+                    "state": "count_preserved" if check.valid else "blocked",
+                    "recorded": info["recorded"],
+                    "counted": info["counted"],
+                    "reason": (
+                        "invalid_document"
+                        if not check.valid
+                        else "parent_and_child_counts"
+                        if doc.parent_child_mode
+                        else "not_ready"
+                        if doc.run != 0 or doc.progress != 1
+                        else "recorded_vs_counted"
+                    ),
+                    "issues": info["issues"],
+                    **{
+                        k: len(info[k])
+                        for k in (
+                            "missing",
+                            "extra",
+                            "different",
+                            "bad_references",
+                            "pending",
+                            "protected",
+                        )
+                    },
+                }
+            )
+    row["review"] = details
+    row["documents"] = len(docs)
+    row["outcomes"] = dict(Counter(d["state"] for d in details))
+    _require(not blockers, "document_check_failed")
+    return writes
+
+
+def _library(rt, kb_id, row, spool, *, repository, snapshot, dry_run, emit):
+    with rt.database.sync_session() as db:
+        index, stamp, docs, _ = bf._scope(db, kb_id)
+        row.update(index=index, pg_stamp=stamp, documents=len(docs))
+        legacy = index == collection_name_for_knowledge(kb_id)
+        docs, job = _scope_guard(db, kb_id, index, stamp, lock=False)
+        mutation_busy = job is not None and job.status in ("pending", *KNN_BUSY)
+        running = [d.id for d in docs if d.run == 1]
+    for did in running:
+        _require(not get_parse_task(rt.redis.sync_client(), did), "parse_lease_active")
+    client = rt.elasticsearch.sync_client()
+    index_id = row["index_uuid"] = bf.index_uuid(client, index)
+    if index_id is None:
+        _require(not client.indices.exists(index=index), "index_unresolved")
+    else:
+        ok = bf._read_index(rt, spool, kb_id, emit, index, False, release=True)
+        _require(ok, "invalid_snapshot")
+    row["snapshot"] = bf._snapshot_digest(spool)
+    row["source"] = spool.execute("SELECT count(*) FROM logical").fetchone()[0]
+    row["cleanup"] = _residuals(spool)
+    row["cleanup_planned"] = len(row["cleanup"])
+    with rt.database.sync_session() as db:
+        docs, _ = _scope_guard(db, kb_id, index, stamp, lock=False)
+        _unchanged_owners(db, docs, row["cleanup"])
+        writes = _classify(db, spool, docs, legacy=legacy, verify=False, row=row)
+        row["planned"] = len(writes)
+    if mutation_busy and (writes or row["cleanup"]):
+        raise bf.StopLibrary("index_build_busy", "retryable")
+    if dry_run:
+        return "planned" if writes or row["cleanup"] else "verified"
+    if writes and not row["cleanup"]:
+        _require(repository and snapshot, "backup_required")
+        row["backup"] = {
+            "repository": repository,
+            "snapshot": snapshot,
+            "uuid": _snapshot(client, repository, snapshot, index),
+        }
+    if row["cleanup"]:
+        _clean(rt, kb_id, row, spool, repository, snapshot, emit)
+    if row["cleanup"] or writes:
+        _recheck_snapshot(client, index, spool, row)
+    _require(index_id == bf.index_uuid(client, index), "index_changed")
+    if writes:
+        for did in running:
+            _require(not get_parse_task(rt.redis.sync_client(), did), "parse_lease_active")
+        with rt.database.sync_session() as db, db.begin():
+            db.execute(text("SET LOCAL lock_timeout = '3s'"))
+            docs, _ = _scope_guard(db, kb_id, index, stamp, lock=True)
+            writes = _classify(db, spool, docs, legacy=legacy, verify=False, row=row)
+            before = {d.id: (d.chunk_num, d.run, d.progress, d.status) for d in docs}
+            inserted = sum(audit.write_document(db, spool, doc) for doc in writes)
+            db.expire_all()
+            docs = audit.documents(db, kb_id, lock=True)
+            _require(
+                before == {d.id: (d.chunk_num, d.run, d.progress, d.status) for d in docs},
+                "document_state_changed",
+            )
+            remaining = _classify(db, spool, docs, legacy=legacy, verify=True, row=row)
+            _require(not remaining, "post_write_difference")
+        row["inserted"] = inserted
+    return "verified"
+
+
+def run_migration(rt, kb_id, emit, *, report_path, repository=None, snapshot=None, dry_run=False):
+    """按已冻结的发布范围执行。清理仅在已验证的备份覆盖下进行。"""
+    receipt = {
+        "format": 1,
+        "action": "migrate",
+        "dry_run": dry_run,
+        "environment": bf._environment(rt),
+        "libraries": [],
+        "orphan_indexes": [],
+    }
+
+    def event(item):
+        if item.get("type") == "orphan_index":
+            receipt["orphan_indexes"].append(item["index"])
+        emit(item)
+
+    def save():
+        libraries = receipt["libraries"]
+        receipt["summary"] = dict(Counter(v["status"] for v in libraries))
+        receipt["total"] = {
+            k: sum(v.get(k, 0) for v in libraries)
+            for k in ("documents", "planned", "inserted", "cleanup_planned", "deleted")
+        }
+        receipt["decisions"] = dict(
+            Counter(doc["state"] for lib in libraries for doc in lib.get("review", []))
+        )
+        receipt["complete"] = len(libraries) == receipt["library_count"]
+        receipt["needs_review"] = any(
+            v["status"] in bf.BAD_STATES or v.get("outcomes", {}).get("qa_review")
+            for v in libraries
+        )
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=report_path.parent, encoding="utf-8", delete=False
+        ) as f:
+            json.dump({**receipt, "sha256": audit.fingerprint(receipt)}, f, ensure_ascii=False)
+        Path(f.name).replace(report_path)
+
+    if report_path.exists():
+        raise ValueError("报告已存在，请使用新路径")
+    targets = bf._targets(rt, kb_id, None, event)
+    receipt["library_count"] = len(targets)
+    save()
+    for key in targets:
+        row = {"knowledge_id": str(key), "inserted": 0, "deleted": 0}
+        try:
+            with tempfile.TemporaryDirectory(prefix="chunk-migrate-") as tmp:
+                with sqlite3.connect(Path(tmp) / "source.db") as spool:
+                    bf._prepare_spool(spool)
+                    row["status"] = _library(
+                        rt,
+                        key,
+                        row,
+                        spool,
+                        repository=repository,
+                        snapshot=snapshot,
+                        dry_run=dry_run,
+                        emit=event,
+                    )
+            if row["status"] == "verified" and row.get("review"):
+                row["status"] = "review" if row["outcomes"].get("qa_review") else "preserved"
+        except bf.StopLibrary as exc:
+            row.update(status=exc.status, reason=str(exc))
+        except Exception as exc:
+            logger.error("迁移执行异常 knowledge_id=%s type=%s", key, type(exc).__name__)
+            row.update(status="failed", reason=type(exc).__name__)
+        receipt["libraries"].append(row)
+        save()
+        event({"type": "library_result", **row})
+    event(
+        {
+            "type": "migration_result",
+            "libraries": len(targets),
+            "summary": receipt["summary"],
+            "orphan_indexes": len(receipt["orphan_indexes"]),
+            "decisions": receipt["decisions"],
+            "total": receipt["total"],
+            "needs_review": receipt["needs_review"],
+        }
+    )
+    return int(any(row["status"] in bf.BAD_STATES for row in receipt["libraries"]))

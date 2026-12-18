@@ -23,6 +23,7 @@ from ..repositories.chunks import (
     document_for_update,
     insert_chunk,
     outstanding,
+    require_chunk_type,
     retire,
     settle_count,
 )
@@ -67,6 +68,8 @@ def register_batch(
         document = document_for_update(db, document_id)
         if document is None or document.chunks_delete_requested_at is not None:
             raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
+        if batch.startswith("qa:"):
+            require_chunk_type(document, "qa")
         if batch in {document.active_batch_id, document.last_completed_batch_id}:
             return
         # 先在同一文档锁内判定资格，再写进度。追加不得取消上一批，更不能清掉交接。
@@ -119,6 +122,8 @@ def start_batch(
         document = document_for_update(db, document_id)
         if document is None or document.chunks_delete_requested_at is not None or document.run == 2:
             raise BatchSuperseded
+        if batch.startswith("qa:"):
+            require_chunk_type(document, "qa")
         if document.last_completed_batch_id == batch:
             return None
         if document.active_batch_id is None:
@@ -206,9 +211,13 @@ def persist_batch(
     records = _stable_chunks(document_id, batch, chunks)
     # 关系目标先落库，因此前几个事务里的引用也始终有效。
     records.sort(key=lambda row: (not row.pg_only, row.sort_id, row.chunk_id))
+    # 首批写入前检查整批角色，避免非法末项造成合法前缀已经落库。
+    kinds = {row.chunk_type for row in records}
     for page in batched(records, runtime.settings.kb_chunk_pg_write_batch_size):
         with runtime.database.sync_session() as db, db.begin():
             document = _check_batch(document_for_update(db, document_id), batch)
+            for kind in kinds:
+                require_chunk_type(document, kind)
             base = 0
             if document.active_batch_mode == "append":
                 base = (

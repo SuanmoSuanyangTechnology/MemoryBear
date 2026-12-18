@@ -485,9 +485,9 @@ async def _keyword_ids(runtime, snapshot, keywords, parents, stmt, outer):
             ).all()
         for key, kind, parent_id, revision in matches:
             indexed, score = hits[key]
-            if kind in PG_ONLY or revision != indexed:
+            if kind in PG_ONLY or revision != indexed or (parents and kind != "child"):
                 continue
-            group = parent_id if parents and kind == "child" else key
+            group = parent_id if parents else key
             scores[group] = max(score, scores.get(group, float("-inf")))
 
     # 迁移前残留的父块和来源块可能过期，始终按 PG 当前正文匹配。
@@ -610,8 +610,7 @@ async def list_chunks(
         )
         has_parent = stmt.where(Chunk.chunk_type == "parent").exists()
         parents = snapshot.parent_child_mode and bool(await db.scalar(select(has_parent)))
-        # 存量父子文档可能同时有独立普通块。子块归到父块，独立块保留自身 ID。
-        outer = stmt.where(Chunk.chunk_type.is_distinct_from("child")) if parents else stmt
+        outer = stmt.where(Chunk.chunk_type == "parent") if parents else stmt
     keys = None
     if keywords:
         try:
@@ -643,8 +642,7 @@ async def list_chunks(
             rows = [by_id[key] for key in keys if key in by_id]
         children = []
         if parents and rows:
-            parent_ids = (row.chunk_id for row in rows if row.chunk_type == "parent")
-            for part in batched(parent_ids, 1000):
+            for part in batched((row.chunk_id for row in rows), 1000):
                 children.extend(
                     await db.scalars(
                         stmt.where(Chunk.chunk_type == "child", Chunk.parent_id.in_(part)).order_by(
@@ -659,11 +657,7 @@ async def list_chunks(
         _listed(row, document, versioned=versioned, hit=hits.get(row.chunk_id)) for row in rows
     ]
     if parents and rows:
-        by_parent = {
-            row.chunk_id: view
-            for row, view in zip(rows, items, strict=True)
-            if row.chunk_type == "parent"
-        }
+        by_parent = {row.chunk_id: view for row, view in zip(rows, items, strict=True)}
         for view in items:
             view["children"] = []
         for child in children:

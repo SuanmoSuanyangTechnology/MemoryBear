@@ -15,6 +15,7 @@ from ..models.owned import Chunk, Document
 from ..rag.models.chunk import DocumentChunk
 from ..utils.datetime_utils import to_timestamp_ms, utcnow_naive
 
+PARENT_CHILD_TYPES = frozenset({"parent", "child"})
 PG_ONLY = frozenset({"parent", "source"})
 CHUNK_TYPES = frozenset({"chunk", "parent", "child", "source", "qa"})
 BLOCK_TYPES = frozenset({"text", "table", "list", "image", "code"})
@@ -212,7 +213,14 @@ def lookup_chunk(db: Session, document_id: uuid.UUID, chunk_id: str) -> Chunk | 
     return db.get(Chunk, (document_id, chunk_id))
 
 
+def require_chunk_type(document: Document, kind: str | None) -> None:
+    """在文档锁内复核实际模式，防止旧请求、导入任务或历史回填写入不相容的块。"""
+    if document.parent_child_mode and kind not in PARENT_CHILD_TYPES:
+        raise KnowledgeError.from_code("KB_PARENT_CHILD_CHUNK_TYPE_REQUIRED")
+
+
 def check_relations(db: Session, document: Document, chunk: ChunkData) -> None:
+    require_chunk_type(document, chunk.chunk_type)
     for ref, expected in ((chunk.parent_id, "parent"), (chunk.source_chunk_id, "source")):
         if ref is None:
             continue
@@ -234,6 +242,7 @@ def insert_chunk(
     batch: str | None = None,
     historical: bool = False,
 ) -> Chunk:
+    require_chunk_type(document, data.chunk_type)
     row = Chunk(
         document_id=document.id,
         knowledge_id=document.kb_id,
