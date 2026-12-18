@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 
 import ModelSelect from '@/components/ModelSelect';
-import { mediaModelSelectProps } from '@/views/KnowledgeBase/constants';
 import RadioGroupCard from '@/components/RadioGroupCard';
 import SliderInput from '@/components/SliderInput';
 import SwitchFormItem from '@/components/FormItem/SwitchFormItem';
@@ -549,7 +548,8 @@ const MultimodalSection = ({ active, workspaceModels, customModels }: Multimodal
                 className={horizontalClassNames}
               >
                 <ModelSelect
-                  {...mediaModelSelectProps(item.type, customModels)}
+                  isAutoFetch={false}
+                  initialData={customModels[item.type]}
                   placeholder={t('knowledgeBase.createModal.selectModel', { title: item.title })}
                   allowClear
                 />

@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 
 import ModelSelect from '@/components/ModelSelect';
-import { mediaModelSelectProps } from '@/views/KnowledgeBase/constants';
 import RadioGroupCard from '@/components/RadioGroupCard';
 import SwitchFormItem from '@/components/FormItem/SwitchFormItem';
 import type { Model } from '@/views/ModelManagement/types';
@@ -198,7 +197,8 @@ const MultimodalSection = ({ active, customModels }: SectionProps & { customMode
               >
                 <ModelSelect
                   placeholder={t('knowledgeBase.createModal.selectModel', { title: t(item.title) })}
-                  {...mediaModelSelectProps(item.type, customModels)}
+                  isAutoFetch={false}
+                  initialData={customModels[item.type]}
                   allowClear
                 />
               </Form.Item>
