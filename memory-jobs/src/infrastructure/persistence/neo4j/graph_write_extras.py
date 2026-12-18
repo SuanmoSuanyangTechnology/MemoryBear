@@ -36,13 +36,13 @@ _ALIAS_QUERY_NAMES = [
 class Neo4jAssistantAliasReader:
     """Fetch existing assistant aliases for cross-role alias cleanup."""
 
-    def __init__(self, driver: Callable[[], Any]) -> None:
-        self._driver = driver
+    def __init__(self, client_provider: Callable[[], Any]) -> None:
+        self._client_provider = client_provider
 
     def __call__(self, end_user_id: str) -> set[str]:
         names = list(dict.fromkeys(_ALIAS_QUERY_NAMES))
         try:
-            records, _, _ = self._driver().execute_query(
+            records = self._client_provider().execute_query(
                 _ASSISTANT_ALIASES, end_user_id=end_user_id, names=names
             )
         except Exception as exc:  # noqa: BLE001 - API logs and continues
@@ -57,11 +57,11 @@ class Neo4jAssistantAliasReader:
 
 
 class Neo4jPermanentStatementCounter:
-    def __init__(self, driver: Callable[[], Any]) -> None:
-        self._driver = driver
+    def __init__(self, client_provider: Callable[[], Any]) -> None:
+        self._client_provider = client_provider
 
     def count(self, end_user_id: str) -> int:
-        records, _, _ = self._driver().execute_query(
+        records = self._client_provider().execute_query(
             PERMANENT_MEMORY_COUNT, end_user_id=end_user_id
         )
         if not records:

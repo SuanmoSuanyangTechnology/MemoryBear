@@ -43,8 +43,8 @@ RETURN d.id AS id,
 class Neo4jDialogueEmotions:
     """One batch read of the emotion values per Dialogue id."""
 
-    def __init__(self, driver: Callable[[], Any]) -> None:
-        self._driver = driver
+    def __init__(self, client_provider: Callable[[], Any]) -> None:
+        self._client_provider = client_provider
 
     def fetch(
         self, *, end_user_id: str, dialogue_ids: Sequence[str]
@@ -58,7 +58,9 @@ class Neo4jDialogueEmotions:
             return DialogueEmotionFetchResult(unresolved_ids=tuple(ids))
 
         try:
-            records, _, _ = self._driver().execute_query(
+            # Neo4jManager.execute_query runs in a READ session against the
+            # configured database and returns rows as dicts.
+            records = self._client_provider().execute_query(
                 _FETCH_EMOTIONS,
                 dialogue_ids=ids,
                 end_user_id=end_user_id,

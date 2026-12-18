@@ -22,7 +22,6 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from memory_storage_schema.labels import MemoryNodeType
-from neo4j import Driver
 
 from src.domain.shared.clock import as_utc_aware, to_iso_z
 from src.domain.write.graph.models import (
@@ -81,7 +80,7 @@ def _uuid(value: Any) -> str | None:
 
 
 def _reuse_special_entity_ids(
-    driver: Driver,
+    client: Any,
     command: MemoryGraphWriteCommand,
 ) -> None:
     """Point special entities at the ids already stored for this end user.
@@ -98,7 +97,7 @@ def _reuse_special_entity_ids(
         return
 
     try:
-        with driver.session() as session:
+        with client.session() as session:
             existing = session.run(
                 queries.SPECIAL_ENTITY_QUERY,
                 end_user_id=end_user_id,
@@ -406,12 +405,12 @@ _NODE_RESULT_LABELS: dict[str, MemoryNodeType] = {
 }
 
 
-def _commit_with_retry(driver: Driver, work: Any) -> Any:
+def _commit_with_retry(client: Any, work: Any) -> Any:
     """Run one graph commit with the API's deadlock retry and 1s/2s backoff."""
 
     for attempt in range(MAX_GRAPH_WRITE_ATTEMPTS):
         try:
-            with driver.session() as session:
+            with client.session() as session:
                 return session.execute_write(work)
         except Exception as exc:  # noqa: BLE001 - re-raised when not a deadlock
             if not is_deadlock(exc) or attempt == MAX_GRAPH_WRITE_ATTEMPTS - 1:
@@ -420,23 +419,23 @@ def _commit_with_retry(driver: Driver, work: Any) -> Any:
     raise RuntimeError("unreachable: MAX_GRAPH_WRITE_ATTEMPTS must be positive")
 
 
-def _commit_once(driver: Driver, work: Any) -> Any:
+def _commit_once(client: Any, work: Any) -> Any:
     """Run one managed summary transaction (no extra outer retry, API parity)."""
 
-    with driver.session() as session:
+    with client.session() as session:
         return session.execute_write(work)
 
 
 def write_memory_graph(
-    driver: Driver,
+    client: Any,
     command: MemoryGraphWriteCommand,
 ) -> GraphWriteResult:
     """Commit one extracted memory graph and report what actually changed."""
 
-    _reuse_special_entity_ids(driver, command)
+    _reuse_special_entity_ids(client, command)
 
     results = _commit_with_retry(
-        driver, lambda tx: _save_all_in_transaction(tx, command)
+        client, lambda tx: _save_all_in_transaction(tx, command)
     )
     dialogue_states = results.pop("dialogue_states", {})
 
@@ -464,7 +463,7 @@ def write_memory_graph(
 
 
 def write_memory_summaries(
-    driver: Driver,
+    client: Any,
     summaries: Sequence[MemorySummaryNode],
 ) -> GraphWriteResult:
     """Commit summary nodes and their derived-statement edges atomically."""
@@ -498,7 +497,7 @@ def write_memory_summaries(
             relationship_ids = [i for i in (_uuid(r["uuid"]) for r in rows) if i]
         return summary_ids, relationship_ids
 
-    summary_ids, relationship_ids = _commit_once(driver, _save)
+    summary_ids, relationship_ids = _commit_once(client, _save)
     return GraphWriteResult(
         node_ids={MemoryNodeType.MEMORY_SUMMARY.value: summary_ids},
         relationship_count=len(relationship_ids),

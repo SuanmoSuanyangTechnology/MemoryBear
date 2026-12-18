@@ -124,11 +124,11 @@ class Neo4jPreferenceStore(PreferenceStore):
 
     def __init__(
         self,
-        driver: Callable[[], Any],
+        client_provider: Callable[[], Any],
         *,
         publish: Callable[[str], None] | None = None,
     ) -> None:
-        self._driver = driver
+        self._client_provider = client_provider
         self._publish = publish
 
     def get(
@@ -139,7 +139,7 @@ class Neo4jPreferenceStore(PreferenceStore):
         subject: str,
         situation_key: str,
     ) -> PreferenceNode | None:
-        with self._driver().session() as session:
+        with self._client_provider().session() as session:
             rows = session.run(
                 _GET_PREFERENCE,
                 end_user_id=end_user_id,
@@ -184,7 +184,7 @@ class Neo4jPreferenceStore(PreferenceStore):
             record = result.single(strict=True)
             return record.data()
 
-        with self._driver().session() as session:
+        with self._client_provider().session() as session:
             row = session.execute_write(create_tx)
         node = _node_from_properties(row["node"])
         created = bool(row["created"])
@@ -215,7 +215,7 @@ class Neo4jPreferenceStore(PreferenceStore):
             record = result.single()
             return record.data() if record else None
 
-        with self._driver().session() as session:
+        with self._client_provider().session() as session:
             row = session.execute_write(update_tx)
         if row is None:
             return None

@@ -34,16 +34,15 @@ RETURN count(n) AS cnt
 class Neo4jMemoryNodeCount:
     """Read the authoritative node total for one end user."""
 
-    def __init__(self, driver: Callable[[], Any]) -> None:
-        self._driver = driver
+    def __init__(self, client_provider: Callable[[], Any]) -> None:
+        self._client_provider = client_provider
 
     def total(self, end_user_id: str) -> int:
         """Return the count; a missing user is a real ``0``, not a failure."""
 
         if not end_user_id:
             return 0
-        driver = self._driver()
-        records, _, _ = driver.execute_query(
+        records = self._client_provider().execute_query(
             _TOTAL_NODE_COUNT, end_user_id=end_user_id
         )
         if not records:
@@ -60,7 +59,7 @@ class Neo4jMemoryNodeCount:
 
         if not end_user_id:
             return 0
-        records, _, _ = self._driver().execute_query(
+        records = self._client_provider().execute_query(
             _FORGET_ACTIVE_NODE_COUNT, end_user_id=end_user_id
         )
         if not records:

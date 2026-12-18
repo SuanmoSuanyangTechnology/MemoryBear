@@ -133,7 +133,7 @@ def build_graph_write_dependencies(
     enqueue_outbox = EnqueueOutboxEventsUseCase(PostgresOutboxWriter(session_factory))
     config_reader = PostgresGraphExtractionConfigReader(session_factory)
     prompts = JinjaGraphExtractionPrompts()
-    store = Neo4jGraphStore(lambda: runtime.neo4j.driver())
+    store = Neo4jGraphStore(lambda: runtime.neo4j)
     embedding_factory = ModelServiceEmbeddingFactory(runtime.model_service)
     alerts = build_extraction_alert_reporter(runtime.memory_enterprise)
     pruning_store = PostgresPruningMessageStore(session_factory)
@@ -145,12 +145,10 @@ def build_graph_write_dependencies(
         chat_models=shared.chat_models,
         file_service=file_service_client,
     )
-    assistant_alias_reader = Neo4jAssistantAliasReader(
-        lambda: runtime.neo4j.driver()
-    )
+    assistant_alias_reader = Neo4jAssistantAliasReader(lambda: runtime.neo4j)
     permanent_memory = PermanentMemoryAllocator(
         session_factory=session_factory,
-        counter=Neo4jPermanentStatementCounter(lambda: runtime.neo4j.driver()),
+        counter=Neo4jPermanentStatementCounter(lambda: runtime.neo4j),
         settings=settings,
         enterprise=runtime.memory_enterprise,
     )
@@ -224,7 +222,7 @@ def build_graph_write_dependencies(
         ),
     )
     preference_store = Neo4jPreferenceStore(
-        lambda: runtime.neo4j.driver(),
+        lambda: runtime.neo4j,
         publish=lambda node_id: publish_node_event("Preference", node_id, "upsert"),
     )
     preference_display = PostgresPreferenceDisplayWriter(session_factory)
@@ -328,7 +326,7 @@ def build_graph_write_dependencies(
             publish_batch=publish_node_events,
             on_committed=post_commit,
             embedder=embedder,
-            emotions=Neo4jDialogueEmotions(lambda: runtime.neo4j.driver()),
+            emotions=Neo4jDialogueEmotions(lambda: runtime.neo4j),
             emotion_backfill=Neo4jStatementEmotionBackfill(
                 lambda: runtime.neo4j, emit_upsert=emit_statement_upserts
             ),
@@ -380,7 +378,7 @@ def _memory_count_sync(
     memory_limit_resolver: Callable[[str], int],
 ) -> Callable[[str], None]:
     return EndUserMemoryCountSync(
-        counts=Neo4jMemoryNodeCount(lambda: runtime.neo4j.driver()),
+        counts=Neo4jMemoryNodeCount(lambda: runtime.neo4j),
         store=PostgresEndUserMemoryCount(session_factory),
         forget_candidates=RedisForgetCandidates(runtime.redis),
         memory_limit_resolver=memory_limit_resolver,
