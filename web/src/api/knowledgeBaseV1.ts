@@ -9,13 +9,19 @@ import type {
   V1ListQuery,
   V1KnowledgePatch,
 } from '@/views/KnowledgeBase/typesV1';
+import type {
+  V1ChunkDeleteResult,
+  V1ChunkItem,
+  V1ChunkListQuery,
+  V1ChunkListResponse,
+} from '@/views/KnowledgeBase/typesDocumentV1';
 
 /** Query the knowledge base list (cards only, excluding Folder) */
 export const getKnowledgeBaseListV1Url ='/knowledges/v1';
 export const getKnowledgeBaseListV1 = (query?: V1ListQuery) =>
   request.get<V1KnowledgeListResponse>(getKnowledgeBaseListV1Url, { params: query });
 
-// 查询知识库关联选项
+// Query knowledge base selection options
 export const getKnowledgeBaseSelectionV1Url ='/knowledges/v1/selection';
 export const getKnowledgeBaseSelectionV1 = (query?: V1ListQuery) =>
   request.get<V1KnowledgeListResponse>(getKnowledgeBaseSelectionV1Url, query);
@@ -56,3 +62,15 @@ export const updateDocumentChunkV1 = async (kb_id: string, document_id: string, 
   const response = await request.put(`/chunks/v1/${kb_id}/${document_id}/${doc_id}`, data);
   return response as any;
 };
+
+/** Query document chunk list (v1): GET /chunks/v1/{kb_id}/{document_id}/chunks */
+export const getDocumentChunkListV1 = (kb_id: string, document_id: string, query?: V1ChunkListQuery) =>
+  request.get<V1ChunkListResponse>(`/chunks/v1/${kb_id}/${document_id}/chunks`, query);
+
+/** Get document chunk detail (v1): GET /chunks/v1/{kb_id}/{document_id}/{doc_id} */
+export const getDocumentChunkDetailV1 = (kb_id: string, document_id: string, doc_id: string) =>
+  request.get<V1ChunkItem>(`/chunks/v1/${kb_id}/${document_id}/${doc_id}`);
+
+/** Delete document chunk (v1): DELETE /chunks/v1/{kb_id}/{document_id}/{doc_id} */
+export const deleteDocumentChunkV1 = (kb_id: string, document_id: string, doc_id: string) =>
+  request.delete<V1ChunkDeleteResult>(`/chunks/v1/${kb_id}/${document_id}/${doc_id}`);
