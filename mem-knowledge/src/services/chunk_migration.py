@@ -195,7 +195,8 @@ def _work(runtime, args, state, plan):
                 raise bf.StopLibrary("index_changed")
             state.record({"knowledge_id": kb, "status": "refreshed"})
         pending = work[kb]
-        for attempt in range(args.attempts):
+        attempt = 0
+        while pending:
             retry = []
             for doc in pending:
                 state.pause_point()
@@ -214,12 +215,13 @@ def _work(runtime, args, state, plan):
                     )
                 except (ApiError, TransportError, RedisError) as exc:
                     result = online.Result("busy", reason=type(exc).__name__)
+                attempt += 1
                 state.record(
-                    dict(knowledge_id=kb, document_id=doc, attempt=attempt + 1, **asdict(result))
+                    dict(knowledge_id=kb, document_id=doc, attempt=attempt, **asdict(result))
                 )
                 if args.action == "plan":
                     state.counts["planned_rows"] += result.count
-                if result.status == "busy" and attempt + 1 < args.attempts:
+                if result.status == "busy" and args.action in {"run", "resume"}:
                     retry.append(doc)
                 else:
                     state.counts[result.status] += 1
@@ -231,12 +233,14 @@ def _work(runtime, args, state, plan):
                         "withdrawn",
                     }:
                         passed = False
-                state.save_status("running")
+                state.save_status("running", busy_documents=len(retry))
                 if args.delay:
                     time.sleep(args.delay)
             if not retry:
                 break
-            time.sleep(min(attempt + 1, 5))
+            # busy 文档留到最后，直到用户操作结束或运维主动 pause。
+            state.save_status("waiting_busy", busy_documents=len(retry))
+            time.sleep(min(max(attempt, 1), 5))
             pending = retry
     if args.action in {"plan", "repair-references"}:
         return passed
@@ -275,13 +279,11 @@ def execute(runtime, args):
                 if set(_inventory(runtime, None if plan["all_libraries"] else ids)) != ids:
                     raise bf.StopLibrary("inventory_changed")
             if args.action in {"run", "resume", "repair-references"}:
-                if not (
-                    args.writers_drained and args.recovery_point and args.recovery_point.strip()
-                ):
-                    raise ValueError("写入前需确认旧写入已交接并登记恢复点")
+                if not args.writers_drained:
+                    raise ValueError("写入前需确认旧写入已交接")
                 if args.action == "resume":
                     state.stop.unlink(missing_ok=True)
-                state.record({"status": "handoff", "recovery_point": args.recovery_point})
+                state.record({"status": "handoff"})
             passed = _work(runtime, args, state, plan)
             verified = passed and args.action in {"run", "resume", "verify"}
             state.save_status(
@@ -319,9 +321,8 @@ def main() -> int:
     group.add_argument("--knowledge-id", type=uuid.UUID, action="append")
     group.add_argument("--all", action="store_true", help="预检全部有效非目录库")
     parser.add_argument("--writers-drained", action="store_true", help="旧版直接写 ES 的进程已交接")
-    parser.add_argument("--recovery-point", help="本次 PG、ES 恢复点的登记编号")
     parser.add_argument("--page-size", type=int, default=100)
-    parser.add_argument("--attempts", type=int, default=3)
+    parser.add_argument("--attempts", type=int, default=3, help="对账重试轮数，busy 文档会持续重试")
     parser.add_argument("--delay", type=float, default=0.05, help="每页及文档间隔，秒")
     args = parser.parse_args()
     if (
