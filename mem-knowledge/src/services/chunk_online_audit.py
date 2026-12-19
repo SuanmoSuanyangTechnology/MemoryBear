@@ -92,7 +92,8 @@ def _residual_snapshot(spool, events):
         "standalone_qa_count": sum(
             event.get("type") == "standalone_qa" for event in baseline_events
         ),
-        "total": len(rows) + len(baseline_events),
+        "total": len(rows)
+        + sum(event.get("type") == "standalone_qa" for event in baseline_events),
         "reasons": dict(Counter(row[3] for row in rows)),
     }
 
