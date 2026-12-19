@@ -105,15 +105,21 @@ class State:
             raise ValueError("请使用本轮新的持久目录，已有计划请续跑")
         self.run_id = uuid.uuid4().hex
         scope = {}
+        preexisting_residuals = {}
         for kb in ids:
             self.pause_point()
-            scope[str(kb)] = check.index_identity(runtime, kb)
+            identity = check.index_identity(runtime, kb)
+            scope[str(kb)] = identity
+            preexisting_residuals[str(kb)] = check.capture_preexisting_residuals(
+                runtime, kb, identity, pause=self.pause_point
+            )
         data = dict(
             format=1,
             run_id=self.run_id,
             environment=bf._environment(runtime),
             all_libraries=all_libraries,
             scope=scope,
+            preexisting_residuals=preexisting_residuals,
         )
         self.save(self.manifest, {**data, "checksum": audit.fingerprint(data)})
         return data
@@ -169,6 +175,16 @@ def _work(runtime, args, state, plan):
     for kb, identity in items:
         state.pause_point()
         state.current = str(kb)
+        baseline = plan.get("preexisting_residuals", {}).get(str(kb), {})
+        if args.action == "plan" and baseline.get("total", 0):
+            state.record(
+                {
+                    "knowledge_id": kb,
+                    "status": "preexisting_residuals",
+                    "count": baseline["total"],
+                    "reasons": baseline.get("reasons", {}),
+                }
+            )
         if check.index_identity(runtime, kb) != identity:
             raise bf.StopLibrary("index_changed")
         if args.action == "repair-references":
@@ -255,6 +271,7 @@ def _work(runtime, args, state, plan):
             emit=lambda event, key=kb: state.record({"knowledge_id": key, **event}),
             attempts=args.attempts,
             delay=max(1, args.delay),
+            preexisting_residuals=plan.get("preexisting_residuals", {}).get(str(kb)),
         )
         state.counts["verified" if ok else "blocked_libraries"] += 1
         passed &= ok
@@ -286,11 +303,16 @@ def execute(runtime, args):
                 state.record({"status": "handoff"})
             passed = _work(runtime, args, state, plan)
             verified = passed and args.action in {"run", "resume", "verify"}
+            preexisting_residuals = sum(
+                value.get("total", 0)
+                for value in plan.get("preexisting_residuals", {}).values()
+            )
             state.save_status(
                 "completed" if passed else "blocked",
                 verified=verified,
                 all_libraries=plan["all_libraries"],
                 scope_size=len(plan["scope"]),
+                preexisting_residuals=preexisting_residuals,
             )
             return 0 if passed else 2
         except (Paused, KeyboardInterrupt):

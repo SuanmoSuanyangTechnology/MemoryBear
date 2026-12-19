@@ -20,6 +20,117 @@ from ..repositories.parser_configuration import knowledge_configuration
 from . import chunk_audit as audit
 from . import chunk_backfill as bf
 
+_BASELINE_EVENT_TYPES = frozenset(
+    {
+        "deleted_document_residual",
+        "duplicate",
+        "duplicate_unit",
+        "orphan_child",
+        "orphan_child_unit",
+        "wrong_library",
+        "wrong_library_unit",
+        "replaced_file",
+        "replaced_file_unit",
+        "non_hierarchical",
+        "non_hierarchical_unit",
+        "standalone_qa",
+    }
+)
+_UNSAFE_EVENT_TYPES = frozenset(
+    {
+        "invalid_identity",
+        "knowledge_mismatch",
+        "invalid_chunk",
+        "conflicting_duplicate",
+        "protected_hierarchy_unit",
+        "qa_conflict",
+    }
+)
+
+
+def _empty_residual_snapshot():
+    return {
+        "fingerprint": audit.fingerprint({"residual": [], "events": []}),
+        "residual_ids": [],
+        "residual_count": 0,
+        "standalone_qa_count": 0,
+        "total": 0,
+        "reasons": {},
+    }
+
+
+def _residual_snapshot(spool, events):
+    rows = [
+        tuple(row)
+        for row in spool.execute(
+            """
+            SELECT r.doc, r.chunk, r.id, r.reason, s.seq, s.term
+            FROM residual r
+            LEFT JOIN snapshot s ON s.id = r.id
+            ORDER BY r.id
+            """
+        )
+    ]
+    baseline_events = [
+        dict(event) for event in events if event.get("type") in _BASELINE_EVENT_TYPES
+    ]
+    baseline_events.sort(
+        key=lambda value: (
+            value.get("type", ""),
+            value.get("document_id", ""),
+            value.get("chunk_id", ""),
+            value.get("es_id", ""),
+        )
+    )
+    event_ids = [event["es_id"] for event in baseline_events if event.get("es_id")]
+    for event in baseline_events:
+        event_ids.extend(event.get("units") or [])
+    return {
+        "fingerprint": audit.fingerprint({"residual": rows, "events": baseline_events}),
+        "residual_ids": sorted({row[2] for row in rows} | set(event_ids)),
+        "residual_count": len(rows),
+        "standalone_qa_count": sum(
+            event.get("type") == "standalone_qa" for event in baseline_events
+        ),
+        "total": len(rows) + len(baseline_events),
+        "reasons": dict(Counter(row[3] for row in rows)),
+    }
+
+
+def capture_preexisting_residuals(runtime, kb_id, identity, *, pause=None):
+    """Capture historical ES residuals without modifying the index.
+
+    The returned fingerprint is used as a migration baseline. A residual that
+    appears, disappears, or changes after plan is treated as a new source
+    difference and still blocks verification.
+    """
+    empty = _empty_residual_snapshot()
+    if identity["uuid"] == "absent":
+        return empty
+    with tempfile.TemporaryDirectory(prefix="kb-residual-baseline-") as folder:
+        with closing(sqlite3.connect(Path(folder) / "baseline.sqlite")) as spool:
+            bf._prepare_spool(spool)
+            events = []
+            bf._read_index(
+                runtime,
+                spool,
+                kb_id,
+                events.append,
+                identity["index"],
+                False,
+                release=True,
+                on_page=lambda _: pause() if pause else None,
+            )
+            event_types = {event.get("type") for event in events}
+            unexpected = event_types & _UNSAFE_EVENT_TYPES
+            if (
+                unexpected
+                or spool.execute("SELECT 1 FROM blocked LIMIT 1").fetchone()
+                or spool.execute("SELECT 1 FROM deferred LIMIT 1").fetchone()
+            ):
+                raise bf.StopLibrary("unclassifiable_preexisting_residual")
+            return _residual_snapshot(spool, events)
+
 
 def index_identity(runtime, kb_id):
     with runtime.database.sync_session() as db:
@@ -148,7 +259,7 @@ def repair_references(runtime, kb_id, pause, delay):
             time.sleep(delay)
 
 
-def _missing_vectors(client, index):
+def _missing_vectors(client, index, ignored_ids=()):
     # 历史零修订 QA 文本可以只有全文索引。沿用 kNN 兼容规则，不以此放过新写或缺图。
     legacy_qa = {
         "bool": {
@@ -159,53 +270,72 @@ def _missing_vectors(client, index):
             "must_not": [{"exists": {"field": "content_revision"}}],
         }
     }
-    result = client.count(
-        index=index,
-        query={
-            "bool": {
-                "must_not": [
-                    {"term": {"projection_deleted": True}},
-                    {"terms": {"chunk_type": sorted(REFERENCE_ONLY)}},
-                    {"terms": {"metadata.chunk_type": sorted(REFERENCE_ONLY)}},
-                    {"term": {"unit_kind": "chunk_record"}},
-                    {"exists": {"field": "vector"}},
-                    legacy_qa,
-                ]
-            }
-        },
-    )
+    excluded = [
+        {"term": {"projection_deleted": True}},
+        {"terms": {"chunk_type": sorted(REFERENCE_ONLY)}},
+        {"terms": {"metadata.chunk_type": sorted(REFERENCE_ONLY)}},
+        {"term": {"unit_kind": "chunk_record"}},
+        {"exists": {"field": "vector"}},
+        legacy_qa,
+    ]
+    if ignored_ids:
+        excluded.append({"ids": {"values": list(ignored_ids)}})
+    result = client.count(index=index, query={"bool": {"must_not": excluded}})
     require_complete(result, "check_live_chunk_vectors")
     return result["count"]
 
 
-def _compare(runtime, kb_id, identity, spool, todo, pause, emit):
+def _compare(runtime, kb_id, identity, spool, todo, pause, emit, baseline):
     index = identity["index"]
-    events = Counter()
+    events = []
     bf._prepare_spool(spool)
     if identity["uuid"] != "absent":
-        valid = bf._read_index(
+        bf._read_index(
             runtime,
             spool,
             kb_id,
-            lambda e: events.update([e["type"]]),
+            events.append,
             index,
             False,
             release=True,
             on_page=lambda _: pause(),
         )
         if identity["strategy"] in {"rag", "rag_wiki"}:
-            missing = _missing_vectors(runtime.elasticsearch.sync_client(), index)
+            missing = _missing_vectors(
+                runtime.elasticsearch.sync_client(), index, baseline.get("residual_ids", [])
+            )
             if missing:
                 emit({"status": "missing_vectors", "count": missing})
                 return set(), "missing_vectors"
+        event_types = {event.get("type") for event in events}
         if (
-            not valid
-            or events["standalone_qa"]
+            event_types & _UNSAFE_EVENT_TYPES
+            or spool.execute("SELECT 1 FROM blocked LIMIT 1").fetchone()
             or spool.execute("SELECT 1 FROM deferred LIMIT 1").fetchone()
-            or spool.execute("SELECT 1 FROM residual LIMIT 1").fetchone()
         ):
-            emit({"status": "source_difference", "events": dict(events)})
+            emit({"status": "source_difference", "events": dict(Counter(
+                event.get("type") for event in events if event.get("type")
+            ))})
             return set(), "incomplete_source"
+        current = _residual_snapshot(spool, events)
+        if current["fingerprint"] != baseline.get("fingerprint"):
+            emit(
+                {
+                    "status": "source_difference",
+                    "reason": "preexisting_residual_changed",
+                    "baseline": baseline.get("total", 0),
+                    "current": current["total"],
+                }
+            )
+            return set(), "preexisting_residual_changed"
+        if current["total"]:
+            emit(
+                {
+                    "status": "preexisting_residuals",
+                    "count": current["total"],
+                    "reasons": current["reasons"],
+                }
+            )
     failures = set()
     for key in todo:
         pause()
@@ -236,7 +366,10 @@ def _compare(runtime, kb_id, identity, spool, todo, pause, emit):
     return failures, None
 
 
-def verify_library(runtime, kb_id, identity, *, pause, emit, attempts, delay):
+def verify_library(
+    runtime, kb_id, identity, *, pause, emit, attempts, delay, preexisting_residuals=None
+):
+    baseline = preexisting_residuals or _empty_residual_snapshot()
     with runtime.database.sync_session() as db:
         targets = _versions(db, kb_id)
     watermark = audit.fingerprint(sorted((str(key), token) for key, token in targets.items()))
@@ -265,6 +398,7 @@ def verify_library(runtime, kb_id, identity, *, pause, emit, attempts, delay):
                     todo & before.keys(),
                     pause,
                     emit,
+                    baseline,
                 )
         if index_identity(runtime, kb_id) != identity:
             raise bf.StopLibrary("index_changed")
@@ -293,6 +427,7 @@ def verify_library(runtime, kb_id, identity, *, pause, emit, attempts, delay):
                 "pending": len(todo),
                 "issues": issues,
                 "sample": sorted(map(str, todo))[:20],
+                "preexisting_residuals": baseline.get("total", 0),
             }
         )
         if not issues and not todo:
