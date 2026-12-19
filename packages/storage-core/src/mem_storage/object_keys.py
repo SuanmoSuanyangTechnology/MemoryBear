@@ -35,7 +35,7 @@ def normalise_object_key(object_key: Any) -> str:
     """
 
     raw = str(object_key or "")
-    if not raw or any(ord(char) < 0x20 for char in raw):
+    if not raw or any(ord(char) < 0x20 or ord(char) == 0x7F for char in raw):
         raise ObjectKeyMissing("object_key is empty or contains control characters")
 
     key = raw.replace("\\", "/").lstrip("/")
