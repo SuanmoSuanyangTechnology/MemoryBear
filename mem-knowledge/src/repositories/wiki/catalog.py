@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session, load_only
 
 from ...models.owned import WikiFolder, WikiPage
 from ...rag.wiki.config import WikiDeferred, fingerprint, normalize_name
-from ...rag.wiki.identity import same_name_target, topic_identity
+from ...rag.wiki.identity import normalize_topic_name, same_name_target, topic_identity, topic_names
 from .common import as_uuid
 
 logger = logging.getLogger(__name__)
@@ -43,7 +43,7 @@ class PageCatalog:
         for page in session.scalars(
             select(WikiPage).where(WikiPage.kb_id == kb_id, WikiPage.page_type != "summary")
             .options(load_only(
-                WikiPage.id, WikiPage.page_type, WikiPage.title, WikiPage.normalized_name,
+                WikiPage.id, WikiPage.page_type, WikiPage.title,
                 WikiPage.canonical_key, WikiPage.topic_scope, WikiPage.aliases,
                 WikiPage.semantic_type, WikiPage.folder_id,
             )).order_by(WikiPage.id)
@@ -57,9 +57,11 @@ class PageCatalog:
     def add(self, page: WikiPage) -> None:
         self.by_id[page.id] = page
         self.by_key[page.canonical_key] = page
-        self.by_title[topic_identity(page.page_type, page.title)].append(page)
+        identity = topic_identity(page.page_type, page.title)
+        self.by_title[identity].append(page)
         scope = normalize_name(page.topic_scope)
-        for alias in {page.normalized_name, *(normalize_name(v) for v in page.aliases)}:
+        # 存量 normalized_name 按旧规则写入，索引统一从原始标题和别名重建。
+        for alias in {identity[1], *(normalize_topic_name(v) for v in page.aliases)}:
             self.by_alias[page.page_type, scope, alias].append(page)
 
     def revision(self) -> str:
@@ -96,7 +98,7 @@ class PageCatalog:
             )
             return self.by_id[as_uuid(target["page_id"])]
         scope = normalize_name(candidate["scope"])
-        names = {identity[1], *(normalize_name(v) for v in candidate["aliases"])}
+        names = topic_names(candidate)
         matches = {
             p.id: p for name in names
             for p in self.by_alias.get((kind, scope, name), ()) if compatible(p)

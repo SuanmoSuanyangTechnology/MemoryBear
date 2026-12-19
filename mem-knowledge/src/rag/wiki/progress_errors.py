@@ -43,3 +43,25 @@ def failure_message(error: WikiError, *, retry: bool, stage: str = "", page_id=N
             if advice:
                 break
     return failure(label if advice else "Wiki 生成", advice)
+
+
+def _failure_reason(error: WikiError) -> str:
+    detail = error.diagnostics
+    if error.code == "WIKI_MODEL_OUTPUT_INVALID":
+        message = detail.get("error_message", "")
+        if "Invalid navigation category" in message:
+            return "模型生成的目录名称不符合分类规则"
+        if message.startswith("Unknown or missing evidence handles:"):
+            return "模型生成的来源引用或页面链接无效，或缺少必需引用"
+        if message in {"Evidence was omitted during compaction",
+                       "Wiki page has no valid evidence handles after filtering"}:
+            return "模型生成的内容缺少有效来源依据"
+        if "page link" in message.lower() or "页面链接" in message:
+            return "模型生成的页面链接目标不在允许的主题范围内"
+        if detail.get("validation_errors") or detail.get("json_error"):
+            return "模型返回的数据格式或字段不符合要求"
+        if "must not be blank" in message or "模型摘要正文为空" in message:
+            return "模型没有生成有效的 Wiki 正文或摘要"
+        if message == "Executable Markdown links are not allowed":
+            return "模型生成的 Markdown 包含可执行链接"
+    return failure_message(error, retry=False)
