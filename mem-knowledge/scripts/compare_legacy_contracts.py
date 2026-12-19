@@ -408,6 +408,13 @@ def collect_legacy_operations_from_git(
     return _validate_legacy_inventory(operations, counts)
 
 
+def active_legacy_operations(
+    operations: Sequence[OperationContract],
+) -> tuple[OperationContract, ...]:
+    """保留完整历史清单，仅从现行契约的预期项中排除已下线入口。"""
+    return tuple(op for op in operations if (op.method, op.path) not in RETIRED_OPERATIONS)
+
+
 def compare_openapi_operations(
     schema: Mapping[str, Any],
     expected: Sequence[OperationContract],
@@ -605,9 +612,7 @@ def main() -> int:
     if not args.inventory_only:
         from src.main import create_app
 
-        operations = tuple(
-            op for op in operations if (op.method, op.path) not in RETIRED_OPERATIONS
-        )
+        operations = active_legacy_operations(operations)
         schema = create_app().openapi()
         contract_errors = compare_openapi_operations(
             schema,
