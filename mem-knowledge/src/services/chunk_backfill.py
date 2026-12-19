@@ -243,6 +243,8 @@ def _read_index(
     confirm_empty: bool,
     *,
     release: bool = False,
+    document_id: uuid.UUID | None = None,
+    on_page: Callable[[int], None] | None = None,
 ) -> bool | None:
     client = runtime.elasticsearch.sync_client()
     if not client.indices.exists(index=index):
@@ -259,7 +261,11 @@ def _read_index(
     valid = True
     defaults_seen = {}
     legacy_cleanup = release and index == collection_name_for_knowledge(kb)
-    for page in batched(iter_snapshot(client, index, include_version=True), 500):
+    query = {"term": {"metadata.document_id": str(document_id)}} if document_id else None
+    source_rows = iter_snapshot(client, index, query=query, include_version=True)
+    for page in batched(source_rows, 500):
+        if on_page:
+            on_page(len(page))
         records = []
         for hit in page:
             spool.execute(
@@ -282,6 +288,8 @@ def _read_index(
                 )
                 valid = False
                 continue
+            if document_id is not None and doc != document_id:
+                raise StopLibrary("document_scope_changed")
             records.append((doc, record_kb, es_id, source, metadata, hit.get("_version")))
 
         with runtime.database.sync_session() as db:

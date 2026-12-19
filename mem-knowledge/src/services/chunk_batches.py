@@ -30,6 +30,7 @@ from ..repositories.chunks import (
 from ..utils.datetime_utils import utcnow_naive
 from ..utils.progress import add_progress, progress_line
 from ..utils.progress_errors import failure, model_advice, update_retry
+from .chunk_online import before_batch
 
 
 def batch_identity(kind: str, task_id: str) -> str:
@@ -64,6 +65,7 @@ def register_batch(
     *, existing_document: bool = False,
 ) -> None:
     """先登记任务 ID，再允许发布。重试发布同一 ID 不清空已写数据。"""
+    before_batch(runtime, document_id, pickup=True)
     with runtime.database.sync_session() as db, db.begin():
         document = document_for_update(db, document_id)
         if document is None or document.chunks_delete_requested_at is not None:
@@ -114,6 +116,8 @@ def start_batch(
     runtime: ProcessRuntime, document_id: uuid.UUID, batch: str, mode: str, message: str
 ) -> BatchStart | None:
     from .wiki.source import _source_start
+
+    before_batch(runtime, document_id, pickup=True)
 
     with runtime.database.sync_session() as db, db.begin():
         kb_id = db.scalar(select(Document.kb_id).where(Document.id == document_id))
@@ -210,7 +214,7 @@ def persist_batch(
 ) -> None:
     records = _stable_chunks(document_id, batch, chunks)
     # 关系目标先落库，因此前几个事务里的引用也始终有效。
-    records.sort(key=lambda row: (not row.pg_only, row.sort_id, row.chunk_id))
+    records.sort(key=lambda row: (not row.reference_only, row.sort_id, row.chunk_id))
     # 首批写入前检查整批角色，避免非法末项造成合法前缀已经落库。
     kinds = {row.chunk_type for row in records}
     for page in batched(records, runtime.settings.kb_chunk_pg_write_batch_size):
@@ -250,8 +254,8 @@ def persist_batch(
                 else:
                     check_relations(db, document, value)
                     insert_chunk(db, document, value, batch=batch)
-                # 同一页内的子块/QA 可能引用刚写入的 PG 专属块。
-                if value.pg_only:
+                # 同一页内的子块/QA 可能引用刚写入的 引用块。
+                if value.reference_only:
                     db.flush()
     with runtime.database.sync_session() as db, db.begin():
         document = _check_batch(document_for_update(db, document_id), batch)

@@ -1,4 +1,4 @@
-"""内部源材料及召回关系的 PG 读取。"""
+"""内部源材料和召回引用共用一个读源。"""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from sqlalchemy import and_, or_, select, tuple_
 
 from ..models.owned import Chunk, Document, WikiDocumentState
 from ..rag.models.chunk import DocumentChunk
+from . import es_chunks
 from .chunks import CHUNK_ORDER, ChunkData, public_documents
 
 
@@ -32,7 +33,7 @@ async def read_source_chunks(
     ready = and_(*public_documents())
     internal = (
         Document.active_batch_id.is_(None),
-        Document.chunks_initialized.is_(True),
+        Document.chunks_initialized.is_(True) | runtime.settings.kb_chunk_read_from_es,
         Document.run != 2,
     )
     stmt = select(Document, Chunk).outerjoin(
@@ -61,6 +62,20 @@ async def read_source_chunks(
         )
     if source_batch is not None:
         ready = and_(*internal, Document.last_completed_batch_id == source_batch)
+    if runtime.settings.kb_chunk_read_from_es:
+        source = es_chunks.scope(kb, Document.id == doc, Document.status == 1, ready)
+        if wiki_delivery is not None:
+            source = source.join(
+                WikiDocumentState, WikiDocumentState.document_id == Document.id
+            )
+        values = [
+            data.as_document_chunk(document)
+            async for document, data, _, _ in es_chunks.scan(runtime, kb, source, enabled=True)
+        ]
+        async with runtime.database.async_session() as db:
+            if await db.scalar(source.with_only_columns(Document.id)) is None:
+                return None
+        return values
     stmt = stmt.where(
         Document.id == doc,
         Document.kb_id == kb,
@@ -87,10 +102,13 @@ async def ready_document_ids(
     runtime,
     kb_id: uuid.UUID,
     selected: Sequence[str] | None = None,
+    file_names: Sequence[str] | None = None,
 ) -> list[str]:
     stmt = select(Document.id).where(
         Document.kb_id == kb_id, Document.status == 1, *public_documents()
     )
+    if file_names:
+        stmt = stmt.where(Document.file_name.in_(file_names))
     if selected is not None:
         stmt = stmt.where(Document.id.in_(id_ for value in selected if (id_ := _uuid(value))))
     async with runtime.database.async_session() as db:
@@ -100,6 +118,15 @@ async def ready_document_ids(
 async def visible_records(runtime, identities: set[tuple[uuid.UUID, uuid.UUID, str]]) -> dict:
     if not identities:
         return {}
+    if runtime.settings.kb_chunk_read_from_es:
+        records = {}
+        for kb in {k[0] for k in identities}:
+            keys = {k for k in identities if k[0] == kb}
+            found = await es_chunks.matching_records(
+                runtime, kb, {k[2] for k in keys}, ids={k[1] for k in keys}
+            )
+            records.update({k: found[k] for k in keys if k in found})
+        return records
     stmt = (
         select(Chunk, Document)
         .join(Document, Document.id == Chunk.document_id)
@@ -132,6 +159,18 @@ def scoped_identity(chunk: DocumentChunk, kb: uuid.UUID, key: str | None = None)
 
 async def graph_sources(runtime, kb_id, source_chunk_ids, allowed_document_ids, file_names):
     kb = uuid.UUID(kb_id)
+    if runtime.settings.kb_chunk_read_from_es:
+        docs = None if allowed_document_ids is None else [
+            doc for value in allowed_document_ids if (doc := _uuid(value))
+        ]
+        found = await es_chunks.matching_records(
+            runtime, kb, source_chunk_ids, ids=docs, names=file_names,
+        )
+        for entry in found.values():
+            entry.metadata.pop("_pg_revision", None)
+        return sorted(found.values(), key=lambda e: (
+            e.metadata["document_id"], e.metadata["sort_id"], e.metadata["doc_id"]
+        ))
     stmt = (
         select(Chunk, Document)
         .join(Document, Document.id == Chunk.document_id)

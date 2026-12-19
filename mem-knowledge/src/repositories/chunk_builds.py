@@ -2,8 +2,10 @@
 
 import uuid
 
+from sqlalchemy import select
+
 from ..errors import KnowledgeError
-from ..models.owned import ChunkIndexBuild
+from ..models.owned import Chunk, ChunkIndexBuild, Document
 from ..models.owned.chunk_jobs import KNN_BUSY, KnnStage
 from ..rag.vdb.vector_store import collection_name_for_knowledge
 
@@ -20,6 +22,16 @@ async def switch_embedding_index(db, kb, target):
     job = await db.get(ChunkIndexBuild, kb.id, with_for_update=True)
     if job is not None and job.status in ("pending", *KNN_BUSY):
         raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="index migration in progress")
+    # 未接管的旧块还依赖当前 ES，不能先移走唯一可读的索引。
+    pending = select(Document.id).where(
+        Document.kb_id == kb.id,
+        Document.chunks_delete_requested_at.is_(None),
+        ~Document.chunks_initialized,
+        (Document.chunk_num > 0)
+        | select(Chunk.chunk_id).where(Chunk.document_id == Document.id).exists(),
+    )
+    if await db.scalar(select(pending.exists())):
+        raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="historical chunks pending")
     kb.chunk_index_name = build_index_name(kb.id, uuid.uuid4())
 
 

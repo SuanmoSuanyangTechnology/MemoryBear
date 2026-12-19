@@ -842,6 +842,7 @@ class KnowledgeSettings(BaseSettings):
             "service": self.service_name,
             "deployment_mode": self.deployment_mode,
             "process_role": self.kb_process_role,
+            "chunk_read_source": "es" if self.kb_chunk_read_from_es else "pg",
             "host": self.kb_host,
             "port": self.kb_port,
             "grpc_server_enabled": self.grpc_server_enabled,

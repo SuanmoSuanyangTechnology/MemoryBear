@@ -297,6 +297,7 @@ def _create_document(
         if session.scalar(bindable_file(knowledge.id, file_record.id)) is None:
             raise KnowledgeError.from_code("KB_FILE_NOT_FOUND")
         record = Document(
+            chunks_initialized=True,
             id=uuid.uuid4(),
             kb_id=knowledge.id,
             created_by=knowledge.created_by,
