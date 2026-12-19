@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..models.owned import Document, File
 from ..rag.knowledge_graph.config import is_graph_enabled
 from ..repositories.parser_configuration import document_configuration
+from ..utils.datetime_utils import utcnow_naive
 from ..utils.progress import progress_line
 from .document import ParseDocumentSnapshot, dispatch_parse_result
 
@@ -25,7 +26,11 @@ async def stage_reparse(
     result = await db.execute(
         select(Document, File.file_key, File.file_name)
         .outerjoin(File, (Document.file_id == File.id) & (File.kb_id == knowledge_id))
-        .where(Document.kb_id == knowledge_id, Document.chunks_delete_requested_at.is_(None))
+        .where(
+            Document.kb_id == knowledge_id,
+            Document.status == 1,
+            Document.chunks_delete_requested_at.is_(None),
+        )
         .order_by(Document.id)
         .with_for_update(of=Document)
         .execution_options(populate_existing=True)
@@ -39,6 +44,7 @@ async def stage_reparse(
             # 换模型不接管在途批次，保留其进度和下游交接，继续处理其他文档。
             continue
         # 失败批次允许用新原件解析替换，不能把失败批次重置为正在排队。
+        document.updated_at = utcnow_naive()
         document.progress = 0
         document.chunk_num = 0
         document.process_duration = 0
@@ -49,8 +55,6 @@ async def stage_reparse(
             document.active_batch_mode = None
             document.active_batch_sealed_at = None
             document.active_batch_handoffs = []
-        if document.status != 1:
-            continue
         if not file_key:
             missing += 1
             document.progress = -1
@@ -58,6 +62,7 @@ async def stage_reparse(
             continue
         snapshots.append(ParseDocumentSnapshot(
             document_id=document.id,
+            reparse_staged_at=document.updated_at,
             file_key=file_key,
             file_name=file_name or document.file_name,
             qa_knowledge_id=(
@@ -82,13 +87,16 @@ async def dispatch_reparse_snapshots(
             snapshot.document_id, result.publication,
             type(result.error).__name__ if result.error else "already_running",
         )
-        # Redis 不可用时，派发器还未登记批次。避免文档无限等待。
-        if result.publication == "not_attempted":
+        # 只补记本轮尚未启动的失败。投递结果未知时，消息仍可能被消费。
+        if result.publication in {"not_attempted", "not_published"}:
             async with runtime.database.async_session() as db, db.begin():
                 await db.execute(
                     update(Document)
                     .where(
                         Document.id == snapshot.document_id,
+                        Document.updated_at == snapshot.reparse_staged_at,
+                        Document.status == 1,
+                        Document.pending_handoffs == [],
                         Document.chunks_delete_requested_at.is_(None),
                         Document.active_batch_id.is_(None),
                         Document.run == 0, Document.progress == 0,

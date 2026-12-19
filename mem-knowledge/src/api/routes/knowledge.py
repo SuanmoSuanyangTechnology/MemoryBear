@@ -465,7 +465,7 @@ async def dispatch_knowledge_update(
             runtime.redis,
             outcome.invalidate_workspace_id,
         )
-    dispatcher = TaskDispatcher(runtime=runtime)
+    dispatcher = TaskDispatcher(runtime=runtime, classify_preparation_errors=True)
     graph_dispatch_failed = False
     reparse_ok = await dispatch_reparse_snapshots(runtime, dispatcher, outcome.reparse_documents)
     reparse_failed = not reparse_ok or outcome.missing_sources > 0
