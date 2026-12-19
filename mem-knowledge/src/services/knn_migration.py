@@ -20,7 +20,7 @@ from ..rag.vdb.snapshot import require_complete
 from ..rag.vdb.vector_policy import dense_vector_mapping, es_version
 from ..rag.vdb.vector_store import collection_name_for_knowledge
 from ..repositories.chunk_builds import initialize_build
-from ..repositories.chunks import PG_ONLY, database_now
+from ..repositories.chunks import REFERENCE_ONLY, database_now
 from ..repositories.parser_configuration import knowledge_configuration
 from . import chunk_audit as audit
 from .chunk_backfill import index_uuid, inspect_library
@@ -84,7 +84,7 @@ def plan(runtime: ProcessRuntime, kb_id: uuid.UUID) -> Plan:
                 Document.kb_id == kb_id,
                 Document.chunks_delete_requested_at.is_(None),
                 Chunk.deleted.is_(False),
-                or_(Chunk.chunk_type.is_(None), Chunk.chunk_type.not_in(PG_ONLY)),
+                or_(Chunk.chunk_type.is_(None), Chunk.chunk_type.not_in(REFERENCE_ONLY)),
             )
             .limit(1)
         )

@@ -16,7 +16,7 @@ from ..rag.models.chunk import DocumentChunk
 from ..utils.datetime_utils import to_timestamp_ms, utcnow_naive
 
 PARENT_CHILD_TYPES = frozenset({"parent", "child"})
-PG_ONLY = frozenset({"parent", "source"})
+REFERENCE_ONLY = frozenset({"parent", "source"})
 CHUNK_TYPES = frozenset({"chunk", "parent", "child", "source", "qa"})
 BLOCK_TYPES = frozenset({"text", "table", "list", "image", "code"})
 CHUNK_ORDER = (Chunk.sort_id, Chunk.chunk_id)
@@ -179,8 +179,8 @@ class ChunkData:
         )
 
     @property
-    def pg_only(self) -> bool:
-        return self.chunk_type in PG_ONLY
+    def reference_only(self) -> bool:
+        return self.chunk_type in REFERENCE_ONLY
 
 
 def database_now():
@@ -234,16 +234,11 @@ def check_relations(db: Session, document: Document, chunk: ChunkData) -> None:
             raise InvalidChunk("parent_id" if expected == "parent" else "source_chunk_id")
 
 
-def insert_chunk(
-    db: Session,
-    document: Document,
-    data: ChunkData,
-    *,
-    batch: str | None = None,
-    historical: bool = False,
-) -> Chunk:
+def chunk_values(
+    document: Document, data: ChunkData, *, batch: str | None = None, historical: bool = False,
+) -> dict:
     require_chunk_type(document, data.chunk_type)
-    row = Chunk(
+    return dict(
         document_id=document.id,
         knowledge_id=document.kb_id,
         **asdict(data),
@@ -252,11 +247,22 @@ def insert_chunk(
         index_attempts=0,
         deleted=False,
         es_issued_slots=[],
-        index_status=("not_required" if data.pg_only else "done" if historical else "pending"),
-        indexed_revision=0 if historical and not data.pg_only else None,
+        index_status="done" if historical else "pending",
+        indexed_revision=0 if historical else None,
         counted_in_document=historical and data.counts,
         updated_at=utcnow_naive(),
     )
+
+
+def insert_chunk(
+    db: Session,
+    document: Document,
+    data: ChunkData,
+    *,
+    batch: str | None = None,
+    historical: bool = False,
+) -> Chunk:
+    row = Chunk(**chunk_values(document, data, batch=batch, historical=historical))
     db.add(row)
     return row
 
@@ -280,7 +286,7 @@ def change_chunk(row: Chunk, data: ChunkData) -> bool:
         return False
     for field, value in asdict(data).items():
         setattr(row, field, value)
-    revise(row, needs_es=not data.pg_only or bool(row.es_issued_slots))
+    revise(row, needs_es=True)
     return True
 
 
@@ -300,11 +306,7 @@ def retire(row: Chunk) -> bool:
     if row.deleted:
         return retry_failed(row)
     row.deleted = True
-    # 快照迁移的父块/source 仍可能有旧格式 ES 记录。
-    revise(
-        row,
-        needs_es=row.chunk_type not in PG_ONLY or bool(row.es_issued_slots) or row.batch_id is None,
-    )
+    revise(row, needs_es=True)
     return True
 
 

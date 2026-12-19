@@ -65,7 +65,7 @@ async def add_document_async(
 
     values = document.model_dump()
     data = values.pop("parser_config")
-    db_document = Document(**values)
+    db_document = Document(**values, chunks_initialized=True)
     repository = AsyncParserConfigurationRepository(db)
     if configuration is None:
         await repository.write_legacy_document(document.kb_id, db_document, data)

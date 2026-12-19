@@ -1,18 +1,54 @@
 import html
 import uuid
+from collections.abc import Iterator
+from pathlib import Path
 
 import chardet
+import webencodings
 from bs4 import BeautifulSoup, Comment, NavigableString, Tag
+from bs4.dammit import EncodingDetector
 
 from ..token_utils import num_tokens_from_string, split_by_token_limit
-from ..tokenization import find_codec
 from .base import DocumentParser
 
+# 探测只用于没有有效 BOM、UTF-8 正文或编码声明的旧网页。
+_DETECTION_BYTES = 64 * 1024
+_MIN_DETECTION_CONFIDENCE = 0.6
 
-def get_encoding(file):
-    with open(file, "rb") as f:
-        tmp = chardet.detect(f.read())
-        return tmp["encoding"]
+
+def _legacy_encodings(data: bytes, offset: int) -> Iterator[str | None]:
+    yield EncodingDetector.find_declared_encoding(data[:_DETECTION_BYTES], is_html=True)
+
+    # 大段 ASCII 样式和脚本不能代表正文编码，从第一个 UTF-8 解码错误附近取样。
+    start = offset if offset >= _DETECTION_BYTES else 0
+    guess = chardet.detect(data[start : start + _DETECTION_BYTES])
+    if guess["encoding"] and guess["confidence"] >= _MIN_DETECTION_CONFIDENCE:
+        yield guess["encoding"]
+    else:
+        # 仅在缺少可靠探测结果时兼容无声明的中文旧网页。
+        yield "gb18030"
+
+
+def _decode_html(data: bytes) -> str:
+    data, bom = EncodingDetector.strip_byte_order_mark(data)
+    if bom:
+        return data.decode(bom)
+
+    # 短前缀即使探测置信度高也会误判。先严格验证全文，不能丢弃解码失败的字节。
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        offset = exc.start
+
+    for label in _legacy_encodings(data, offset):
+        encoding = webencodings.lookup(label) if label else None
+        if encoding is None or encoding.name == "replacement":
+            continue
+        try:
+            return encoding.codec_info.decode(data, "strict")[0]
+        except UnicodeDecodeError:
+            continue
+    raise UnicodeError("无法使用网页声明或探测到的字符编码解码 HTML")
 
 
 BLOCK_TAGS = [
@@ -57,12 +93,8 @@ class HtmlParser(DocumentParser):
         return self.parser_blocks(txt)
 
     @staticmethod
-    def read_text(fnm, binary=None):
-        if binary:
-            encoding = find_codec(binary)
-            return binary.decode(encoding, errors="ignore")
-        with open(fnm, encoding=get_encoding(fnm)) as f:
-            return f.read()
+    def read_text(fnm: str | Path, binary: bytes | None = None) -> str:
+        return _decode_html(Path(fnm).read_bytes() if binary is None else binary)
 
     @classmethod
     def parser_txt(cls, txt, chunk_token_num):

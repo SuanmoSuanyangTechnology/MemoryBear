@@ -1,4 +1,4 @@
-"""Versioned upload entrypoints. The original upload routes still accept duplicates."""
+"""普通文档和问答文件的版本化上传入口。"""
 
 from typing import Annotated
 from uuid import UUID
@@ -24,8 +24,8 @@ from ...services.qa_import import dispatch_qa_import, prepare_qa_import_resource
 from ...services.upload_deduplication import discard_unpublished_qa_upload, save_new_upload
 from ...tasks.dispatch import TaskDispatcher, TaskNotPublishedError
 from ..dependencies import Principal, get_principal, get_runtime, get_source
-from ..permission_dependencies import exempt, require_knowledge_action
 from ..knowledge_capacity import check_workspace_capacity
+from ..permission_dependencies import exempt, require_knowledge_action
 from ..schemas.chunk import KnowledgeRetrievalSource
 from ..upload_contract import (
     GATEWAY_DOCUMENT_UPLOAD_PATH,

@@ -41,8 +41,7 @@
       "DELETE /v1/chunks/v1/{kb_id:uuid}/{document_id:uuid}/{doc_id}",
       "GET /v1/chunks/retrieve_type",
       "POST /v1/chunks/retrieval",
-      "POST /v1/chunks/v1/{kb_id:uuid}/import_qa",
-      "POST /v1/chunks/{kb_id:uuid}/import_qa"
+      "POST /v1/chunks/v1/{kb_id:uuid}/import_qa"
     ]},
     {"path_prefix": "/api/documents", "service": "kb", "base_url": "http://mem-knowledge:8080", "aud": "kb"},
     {"path_prefix": "/v1/documents", "service": "kb", "base_url": "http://mem-knowledge:8080", "aud": "kb", "required_scopes": ["rag"], "api_key_paths": [
@@ -61,7 +60,6 @@
       "GET /v1/files/{kb_id:uuid}/{parent_id:uuid}/files",
       "POST /v1/files/folder",
       "POST /v1/files/v1/file",
-      "POST /v1/files/file",
       "POST /v1/files/customtext",
       "GET /v1/files/{file_id:uuid}",
       "PUT /v1/files/{file_id:uuid}",

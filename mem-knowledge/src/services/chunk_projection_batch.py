@@ -33,7 +33,7 @@ from .chunk_indexing import (
 
 def profiles_for_document(runtime, claims, *, target=None):
     """调用方按文档分组，目标模型由同一份配置解析，保留每块的文件资产和元数据。"""
-    first = next((c for c in claims if not c.deleted and not c.data.pg_only), claims[0])
+    first = next((c for c in claims if not c.deleted and not c.data.reference_only), claims[0])
     profile = _resolve_profile(runtime, first, target=target)
     with runtime.database.sync_session() as db:
         doc = db.get(Document, first.document_id)
@@ -47,7 +47,8 @@ def profiles_for_document(runtime, claims, *, target=None):
 def prepare_operations(claims, profiles):
     profile = profiles[claims[0].data.chunk_id]
     chunks = [
-        profiles[c.data.chunk_id].chunk for c in claims if not c.deleted and not c.data.pg_only
+        profiles[c.data.chunk_id].chunk
+        for c in claims if not c.deleted and not c.data.reference_only
     ]
     grouped = defaultdict(list)
     if chunks:

@@ -10,7 +10,8 @@ from dataclasses import dataclass, replace
 from itertools import batched
 
 from elasticsearch import ApiError, TransportError
-from sqlalchemy import func, or_, select
+from sqlalchemy import String, any_, cast, func, or_, select
+from sqlalchemy.dialects.postgresql import ARRAY
 
 from ..api.schemas.chunk import ChunkCreate, ChunkType, ChunkUpdate
 from ..application.runtime import ProcessRuntime
@@ -19,9 +20,10 @@ from ..models.owned import Chunk, Document
 from ..rag.models.chunk import DocumentChunk
 from ..rag.retrieval.async_elasticsearch import AsyncChunkStore
 from ..rag.retrieval.elasticsearch_queries import build_chunk_record_filter
+from ..repositories import es_chunks
 from ..repositories.chunks import (
     CHUNK_ORDER,
-    PG_ONLY,
+    REFERENCE_ONLY,
     ChunkData,
     InvalidChunk,
     allocate_sort_ids,
@@ -38,7 +40,8 @@ from ..repositories.chunks import (
     settle_count,
 )
 from . import chunk as legacy
-from .chunk_indexing import index_interactive
+from .chunk_indexing import PLAIN_SLOT, index_interactive, publish_batch_receipts
+from .chunk_online import prepare_edit
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +109,11 @@ async def _mutate(
                 legacy.validate_new_chunks, snapshot.configuration, items, batch=batch
             )
 
+    historical_sort = await asyncio.to_thread(
+        prepare_edit, runtime, snapshot.knowledge_id, snapshot.document_id, key=chunk_id,
+        parents={item.parent_id for item in items or [] if item.parent_id},
+        append=items is not None, deleting=items is None and payload is None,
+    )
     if payload is not None:
         # 分词可能等待线程池。先读快照，提交时持文档锁复核，避免长时间占锁。
         async with runtime.database.async_session() as db:
@@ -153,8 +161,10 @@ async def _mutate(
             await db.run_sync(document_for_update, snapshot.document_id, snapshot.knowledge_id)
         )
         try:
+            if document.file_id != snapshot.file_id:
+                raise KnowledgeError.from_code("KB_CONFLICT")
             if items is not None:
-                sort_id = await db.run_sync(allocate_sort_ids, document)
+                sort_id = max(historical_sort, await db.run_sync(allocate_sort_ids, document))
                 data = [
                     replace(ChunkData.from_document_chunk(chunk), status=int(document.status == 1))
                     for chunk in legacy.build_new_chunks(snapshot, items, current_sort_id=sort_id)
@@ -163,6 +173,10 @@ async def _mutate(
                     await db.run_sync(check_relations, document, value)
                 if create_identity is None:
                     rows = [await db.run_sync(insert_chunk, document, value) for value in data]
+                    if batch and versioned:
+                        # 与 PG 受理一起登记位置，文档清理和多模态正式投影都能撤下临时正文。
+                        for row in rows:
+                            row.es_issued_slots = [PLAIN_SLOT]
                 else:
                     actor_id, request_id = create_identity
                     key = uuid.uuid5(document.id, f"create:{actor_id}:{request_id}").hex
@@ -187,7 +201,7 @@ async def _mutate(
                     raise KnowledgeError.from_code("KB_CHUNK_NOT_FOUND")
                 if payload is None:
                     if (
-                        row.chunk_type in PG_ONLY
+                        row.chunk_type in REFERENCE_ONLY
                         and await db.scalar(
                             select(Chunk.chunk_id)
                             .where(
@@ -216,7 +230,7 @@ async def _mutate(
             for row in rows:
                 if row.index_status == "not_required":
                     settle_count(document, row)
-            document.chunks_initialized = True
+            # 未迁文档的局部变更不能把整篇标成已接管。
             return [
                 Mutation(
                     row.chunk_id,
@@ -251,7 +265,7 @@ async def wait_indexed(
                     .join(Document, Document.id == Chunk.document_id)
                     .where(
                         Chunk.document_id == document_id,
-                        Chunk.chunk_id.in_(waiting),
+                        Chunk.chunk_id == any_(cast(list(waiting), ARRAY(String))),
                         Document.chunks_delete_requested_at.is_(None),
                         Document.active_batch_id.is_(None),
                     )
@@ -301,6 +315,19 @@ async def mutate_chunks(
     if any(item.index_status == "not_required" for item in result):
         await legacy.dispatch_graph_best_effort(snapshot)
     if batch and versioned:
+        try:
+            await asyncio.to_thread(
+                publish_batch_receipts, runtime, snapshot.knowledge_id, snapshot.document_id,
+                [item.chunk_id for item in result],
+            )
+        except (ApiError, TransportError, RuntimeError) as exc:
+            # 临时正文失败时等待实际回执，不能让已受理的请求返回成功后立即查无此块。
+            logger.warning("批量分块受理回执尚未投影 document_id=%s type=%s",
+                           snapshot.document_id, type(exc).__name__)
+            if runtime.settings.kb_chunk_read_from_es:
+                await wait_indexed(runtime, snapshot.document_id, result)
+                return [replace(item, index_status="done",
+                                chunk={**item.chunk, "index_status": "done"}) for item in result]
         return result
     loop = asyncio.get_running_loop()
     try:
@@ -383,18 +410,28 @@ async def _es_document(runtime: ProcessRuntime, snapshot: legacy.ChunkDocumentSn
 async def get_chunk(
     runtime: ProcessRuntime, snapshot: legacy.ChunkDocumentSnapshot, key: str, *, versioned: bool
 ) -> dict:
+    if runtime.settings.kb_chunk_read_from_es:
+        stmt = _es_scope(snapshot)
+        async for doc, data, rev, hit in es_chunks.scan(
+            runtime, snapshot.knowledge_id, stmt, keys=[key], vectors=True
+        ):
+            if data.chunk_id == key:
+                view = chunk_view(es_chunks.as_row(doc, data, rev, hit), doc, versioned=versioned)
+                view["vector"] = hit["_source"].get("vector")
+                view["metadata"]["score"] = hit.get("_score") if versioned else None
+                return view
+        raise KnowledgeError.from_code("KB_CHUNK_NOT_FOUND")
     async with runtime.database.async_session() as db:
         document = await _ready_document(db, snapshot)
         row = await db.get(Chunk, (snapshot.document_id, key)) if document is not None else None
         if row is None or row.deleted or row.knowledge_id != snapshot.knowledge_id:
             raise KnowledgeError.from_code("KB_CHUNK_NOT_FOUND")
         view = chunk_view(row, document, versioned=versioned)
-        pg_only = row.chunk_type in PG_ONLY
+        reference_only = row.chunk_type in REFERENCE_ONLY
         revision = row.revision
-    from_es = runtime.settings.kb_chunk_read_from_es
     if not versioned:
         view["metadata"]["score"] = None
-    if not pg_only and (not versioned or from_es):
+    if not reference_only and not versioned:
         try:
             hit = await _es_document(runtime, snapshot, key)
         except (ApiError, TransportError) as exc:
@@ -404,16 +441,10 @@ async def get_chunk(
                 key,
                 type(exc).__name__,
             )
-            if from_es:
-                raise KnowledgeError.from_code("KB_SEARCH_UNAVAILABLE") from exc
             hit = None
         if hit is not None and hit["_source"].get("content_revision", 0) == revision:
             view["vector"] = hit["_source"].get("vector")
             view["metadata"]["score"] = hit.get("_score")
-            if from_es:
-                view["page_content"] = hit["_source"]["page_content"]
-                if versioned:
-                    view["content"] = view["page_content"]
     return view
 
 
@@ -423,7 +454,7 @@ async def _analyze(client, index: str | None, text: str) -> set[str]:
 
 
 async def _supplemental_matches(client, index, tokens, rows):
-    """按批分析 PG 专属块，不在数据库事务内等待 ES。"""
+    """按批分析 引用块，不在数据库事务内等待 ES。"""
     if not index:
         for key, body in rows:
             if tokens & await _analyze(client, index, body):
@@ -454,7 +485,7 @@ async def _supplemental_matches(client, index, tokens, rows):
 
 
 async def _keyword_ids(runtime, snapshot, keywords, parents, stmt, outer):
-    """只保留排序与归属信息，正文仅为当页及 PG 专属块加载。"""
+    """只保留排序与归属信息，正文仅为当页及 引用块加载。"""
     client = await runtime.elasticsearch.client()
     store = AsyncChunkStore(client, snapshot.knowledge_id, index_name=snapshot.index_name)
     hits = {}
@@ -485,7 +516,7 @@ async def _keyword_ids(runtime, snapshot, keywords, parents, stmt, outer):
             ).all()
         for key, kind, parent_id, revision in matches:
             indexed, score = hits[key]
-            if kind in PG_ONLY or revision != indexed or (parents and kind != "child"):
+            if kind in REFERENCE_ONLY or revision != indexed or (parents and kind != "child"):
                 continue
             group = parent_id if parents else key
             scores[group] = max(score, scores.get(group, float("-inf")))
@@ -493,7 +524,7 @@ async def _keyword_ids(runtime, snapshot, keywords, parents, stmt, outer):
     # 迁移前残留的父块和来源块可能过期，始终按 PG 当前正文匹配。
     extra = (
         outer.with_only_columns(Chunk.chunk_id, Chunk.content)
-        .where(Chunk.chunk_type.in_(PG_ONLY))
+        .where(Chunk.chunk_type.in_(REFERENCE_ONLY))
         .order_by(Chunk.chunk_id)
     )
     last_key = None
@@ -532,33 +563,6 @@ async def _keyword_ids(runtime, snapshot, keywords, parents, stmt, outer):
     return [key for key, _ in ordering]
 
 
-async def _compatibility_hits(runtime, snapshot, rows):
-    relevant = [row.chunk_id for row in rows if row.chunk_type not in PG_ONLY]
-    if not relevant:
-        return {}
-    client = await runtime.elasticsearch.client()
-    index = AsyncChunkStore(client, snapshot.knowledge_id, index_name=snapshot.index_name).index
-    if not await client.indices.exists(index=index):
-        return {}
-    hits = {}
-    for part in batched(relevant, 500):
-        result = await client.search(
-            index=index,
-            query=_body_query(snapshot, part),
-            size=len(part) * 2,
-            allow_partial_search_results=False,
-            source_includes=["page_content", "metadata.doc_id", "chunk_id", "content_revision"],
-        )
-        for hit in result["hits"]["hits"]:
-            src = hit["_source"]
-            key = _hit_id(src)
-            if key not in hits or src.get("content_revision", -1) > hits[key]["_source"].get(
-                "content_revision", -1
-            ):
-                hits[key] = hit
-    return hits
-
-
 def _page(items: list, page: int, pagesize: int, total: int) -> dict:
     return {
         "items": items,
@@ -571,21 +575,65 @@ def _page(items: list, page: int, pagesize: int, total: int) -> dict:
     }
 
 
-def _listed(row: Chunk, document: Document, *, versioned: bool, hit: dict | None) -> dict:
+def _listed(row: Chunk, document: Document, *, versioned: bool) -> dict:
     view = chunk_view(row, document, versioned=versioned, qa_list=True)
-    if (
-        hit
-        and hit["_source"].get("page_content") is not None
-        and hit["_source"].get("content_revision", 0) == row.revision
-        and row.chunk_type not in PG_ONLY
-        and row.chunk_type != "qa"
-    ):
-        view["page_content"] = hit["_source"]["page_content"]
-        if versioned:
-            view["content"] = view["page_content"]
     if not versioned:
         view["metadata"]["score"] = None
     return view
+
+
+def _es_scope(snapshot):
+    return es_chunks.scope(snapshot.knowledge_id, Document.id == snapshot.document_id,
+                           *public_documents())
+
+
+async def _es_page(runtime, snapshot, page, pagesize, keywords, versioned):
+    """按逻辑块分页。子块命中计入父块，回读该父块的全部子块。"""
+    kb, stmt = snapshot.knowledge_id, _es_scope(snapshot)
+    offset = (page - 1) * pagesize
+    if not keywords and not snapshot.parent_child_mode:
+        fast = await es_chunks.simple_page(runtime, kb, snapshot.document_id, offset, pagesize)
+        if fast is not None:
+            values, total = fast
+            return _page([
+                _listed(es_chunks.as_row(doc, data, rev, hit), doc, versioned=versioned)
+                for doc, data, rev, hit in values
+            ], page, pagesize, total)
+    scores = {}
+    order = {}
+    async for _, data, _, hit in es_chunks.scan(runtime, kb, stmt, keywords=keywords):
+        child = snapshot.parent_child_mode and data.chunk_type == "child"
+        group = data.parent_id if child else data.chunk_id
+        if not group:
+            continue
+        if group == data.chunk_id:
+            order[group] = data.sort_id
+        if keywords or group == data.chunk_id:
+            score = float(hit.get("_score") or 0)
+            scores[group] = max(score, scores.get(group, score))
+    if snapshot.parent_child_mode and keywords:
+        for part in batched(scores.keys() - order.keys(), 500):
+            async for _, data, _, _ in es_chunks.scan(runtime, kb, stmt, keys=part):
+                if data.chunk_type == "parent":
+                    order[data.chunk_id] = data.sort_id
+    keys = sorted(scores.keys() & order.keys(), key=lambda k: (-scores[k], order[k], k))
+    selected = keys[offset:offset + pagesize]
+    items = {}
+    for part in batched(selected, 500):
+        async for doc, data, rev, hit in es_chunks.scan(runtime, kb, stmt, keys=part):
+            items[data.chunk_id] = _listed(
+                es_chunks.as_row(doc, data, rev, hit), doc, versioned=versioned
+            )
+    if snapshot.parent_child_mode:
+        for item in items.values():
+            item["children"] = []
+        for part in batched(items, 500):
+            async for doc, data, rev, hit in es_chunks.scan(runtime, kb, stmt, parents=part):
+                if data.chunk_type == "child" and data.parent_id in items:
+                    items[data.parent_id]["children"].append(
+                        _listed(es_chunks.as_row(doc, data, rev, hit), doc, versioned=versioned)
+                    )
+    return _page([items[k] for k in selected if k in items], page, pagesize, len(keys))
 
 
 async def list_chunks(
@@ -598,8 +646,8 @@ async def list_chunks(
     versioned: bool,
 ) -> dict:
     offset = (page - 1) * pagesize
-    from_es = runtime.settings.kb_chunk_read_from_es
-    hits = {}
+    if runtime.settings.kb_chunk_read_from_es:
+        return await _es_page(runtime, snapshot, page, pagesize, keywords, versioned)
     async with runtime.database.async_session() as db:
         document = await _ready_document(db, snapshot)
         if document is None:
@@ -651,10 +699,8 @@ async def list_chunks(
                     )
                 )
         db.expunge_all()
-    if from_es:
-        hits = await _compatibility_hits(runtime, snapshot, [*rows, *children])
     items = [
-        _listed(row, document, versioned=versioned, hit=hits.get(row.chunk_id)) for row in rows
+        _listed(row, document, versioned=versioned) for row in rows
     ]
     if parents and rows:
         by_parent = {row.chunk_id: view for row, view in zip(rows, items, strict=True)}
@@ -662,6 +708,6 @@ async def list_chunks(
             view["children"] = []
         for child in children:
             by_parent[child.parent_id]["children"].append(
-                _listed(child, document, versioned=versioned, hit=hits.get(child.chunk_id))
+                _listed(child, document, versioned=versioned)
             )
     return _page(items, page, pagesize, total)
