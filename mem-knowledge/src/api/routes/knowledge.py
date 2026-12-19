@@ -467,7 +467,7 @@ async def dispatch_knowledge_update(
         )
     dispatcher = TaskDispatcher(runtime=runtime, classify_preparation_errors=True)
     graph_dispatch_failed = False
-    reparse_ok = await dispatch_reparse_snapshots(runtime, dispatcher, outcome.reparse_documents)
+    reparse_ok = await dispatch_reparse_snapshots(runtime, dispatcher, outcome)
     reparse_failed = not reparse_ok or outcome.missing_sources > 0
     if outcome.wiki_backfill_required:
         from ...rag.wiki.config import (

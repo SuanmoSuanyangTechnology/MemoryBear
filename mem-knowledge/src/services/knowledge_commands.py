@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models.owned import Document, File
+from ..models.owned import Document, File, Knowledge
 from ..rag.knowledge_graph.config import is_graph_enabled
 from ..repositories.parser_configuration import document_configuration
 from ..utils.datetime_utils import utcnow_naive
 from ..utils.progress import progress_line
 from .document import ParseDocumentSnapshot, dispatch_parse_result
+
+if TYPE_CHECKING:
+    from .knowledge import KnowledgeMutationOutcome
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +65,6 @@ async def stage_reparse(
             continue
         snapshots.append(ParseDocumentSnapshot(
             document_id=document.id,
-            reparse_staged_at=document.updated_at,
             file_key=file_key,
             file_name=file_name or document.file_name,
             qa_knowledge_id=(
@@ -73,10 +75,10 @@ async def stage_reparse(
 
 
 async def dispatch_reparse_snapshots(
-    runtime: Any, dispatcher: Any, snapshots: tuple[ParseDocumentSnapshot, ...],
+    runtime: Any, dispatcher: Any, outcome: KnowledgeMutationOutcome,
 ) -> bool:
     complete = True
-    for snapshot in snapshots:
+    for snapshot in outcome.reparse_documents:
         result = await dispatch_parse_result(runtime, dispatcher, snapshot, preserve_unknown=True)
         # 已有任务占用 Redis 时跳过重复派发，不能把在途文档标成失败。
         if result.dispatched or (result.publication == "not_attempted" and result.error is None):
@@ -90,11 +92,19 @@ async def dispatch_reparse_snapshots(
         # 只补记本轮尚未启动的失败。投递结果未知时，消息仍可能被消费。
         if result.publication in {"not_attempted", "not_published"}:
             async with runtime.database.async_session() as db, db.begin():
+                # 每次换模型都有独立索引。先锁库再更新文档，避免旧失败覆盖下一轮。
+                current_index = await db.scalar(
+                    select(Knowledge.chunk_index_name)
+                    .where(Knowledge.id == outcome.knowledge_id)
+                    .with_for_update(read=True)
+                )
+                if not current_index or current_index != outcome.reparse_index_name:
+                    continue
                 await db.execute(
                     update(Document)
                     .where(
                         Document.id == snapshot.document_id,
-                        Document.updated_at == snapshot.reparse_staged_at,
+                        Document.kb_id == outcome.knowledge_id,
                         Document.status == 1,
                         Document.pending_handoffs == [],
                         Document.chunks_delete_requested_at.is_(None),

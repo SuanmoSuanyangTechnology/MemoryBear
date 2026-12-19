@@ -7,7 +7,6 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from sqlalchemy import delete, select
@@ -474,7 +473,6 @@ class ParseDocumentSnapshot:
     file_key: str
     file_name: str
     qa_knowledge_id: uuid.UUID | None = None
-    reparse_staged_at: datetime | None = None
 
 
 @dataclass
