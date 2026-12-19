@@ -618,6 +618,7 @@ def _sync_web(
 
 
 async def _list_yuque_documents(client: YuqueAPIClient) -> list[YuqueDocInfo]:
+    client.listing_complete = True
     async with client as opened:
         documents = []
         for repository in await opened.get_user_repos():
@@ -736,6 +737,7 @@ async def _list_feishu_documents(
     client: FeishuAPIClient,
     folder_token: str,
 ) -> list[FileInfo]:
+    client.listing_complete = True
     async with client as opened:
         return await opened.list_all_folder_files(folder_token, recursive=True)
 

@@ -334,12 +334,16 @@ def main() -> int:
     if (args.action == "plan") != bool(args.knowledge_id or args.all):
         parser.error("仅 plan 指定范围，之后按原清单执行")
     state = State(args.state_dir)
+    if args.action != "plan" and not state.manifest.is_file():
+        parser.error("未找到本轮 plan.json，请核对持久目录")
+    if args.action == "plan" and state.folder.exists():
+        parser.error("预检必须使用新的运行目录，继续原计划请使用 resume")
     if args.action == "status":
+        if not state.progress.is_file():
+            parser.error("计划没有生成状态记录，请核对预检进程")
         print(state.progress.read_text(encoding="utf-8"))
         return 0
     if args.action == "pause":
-        if not state.manifest.exists():
-            parser.error("找不到本轮计划")
         state.stop.touch()
         print("已请求暂停，待当前页提交后查看 status")
         return 0

@@ -321,9 +321,13 @@ async def mutate_chunks(
                 [item.chunk_id for item in result],
             )
         except (ApiError, TransportError, RuntimeError) as exc:
-            # PG 已受理。临时投影不可用时仍由原 Worker 重试完整投影，不能触发整批重提。
+            # 临时正文失败时等待实际回执，不能让已受理的请求返回成功后立即查无此块。
             logger.warning("批量分块受理回执尚未投影 document_id=%s type=%s",
                            snapshot.document_id, type(exc).__name__)
+            if runtime.settings.kb_chunk_read_from_es:
+                await wait_indexed(runtime, snapshot.document_id, result)
+                return [replace(item, index_status="done",
+                                chunk={**item.chunk, "index_status": "done"}) for item in result]
         return result
     loop = asyncio.get_running_loop()
     try:

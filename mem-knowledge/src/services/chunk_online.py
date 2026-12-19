@@ -430,7 +430,11 @@ def prepare_edit(runtime, kb_id, doc_id, *, key, parents, append, deleting):
             if isinstance(result, Result) and result.status != "current":
                 raise KnowledgeError.from_code("KB_CONFLICT")
         return high
-    except (InvalidChunk, OperationalError) as exc:
+    except OperationalError as exc:
+        if getattr(exc.orig, "sqlstate", None) not in {"55P03", "40P01", "40001"}:
+            raise
+        raise KnowledgeError.from_code("KB_CONFLICT") from exc
+    except InvalidChunk as exc:
         raise KnowledgeError.from_code("KB_CONFLICT") from exc
     except (ApiError, TransportError, RuntimeError) as exc:
         raise KnowledgeError.from_code("KB_SEARCH_UNAVAILABLE", http_status_override=503) from exc
