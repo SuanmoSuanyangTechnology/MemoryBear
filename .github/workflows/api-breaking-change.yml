@@ -63,14 +63,23 @@ jobs:
 
       - name: Export current OpenAPI schema
         if: steps.filter.outputs.skip == 'false'
+        env:
+          # FastAPI 的 generate_unique_id 用 list(route.methods)[0] 拼后缀，而 methods
+          # 是 set：两个进程 hash seed 不同，同一个多方法路由的 operationId 就不一样。
+          # 钉住 seed，两份导出才可比，否则每次都会报一批假的 operationId 变更。
+          PYTHONHASHSEED: "0"
         run: |
           cd api
-          .venv-openapi/bin/python scripts/export_openapi.py --isolated --v1-only -o openapi-current.json --audit-output openapi-current-audit.json
+          # 不带 --v1-only：管理端挂载在 /api，只导出 /v1 会让整个管理端 API
+          # 完全不在比对范围内，改动它得到的是恒等于通过。
+          .venv-openapi/bin/python scripts/export_openapi.py --isolated -o openapi-current.json --audit-output openapi-current-audit.json
 
       # Compare the target branch with the merged result, including target-side changes.
       - name: Export PR base OpenAPI schema
         if: steps.filter.outputs.skip == 'false'
         id: pr_base
+        env:
+          PYTHONHASHSEED: "0"
         run: |
           set -e
           BASE_DIR="${RUNNER_TEMP}/openapi-pr-base"
@@ -95,10 +104,34 @@ jobs:
           uv pip check --python .venv-openapi/bin/python
           .venv-openapi/bin/python scripts/check_openapi_dependencies.py
           .venv-openapi/bin/python scripts/export_openapi.py \
-            --isolated --v1-only \
+            --isolated \
             --audit-output "${{ github.workspace }}/api/openapi-pr-base-audit.json" \
             -o "${{ github.workspace }}/api/openapi-pr-base.json"
           echo "exported=true" >> "$GITHUB_OUTPUT"
+
+      # 两份产物实际覆盖了多少路径、落在哪棵路由树上，直接写进 Summary。
+      # 门禁"通过"的含义必须包含它比对了什么，否则绿勾等于没说。
+      # 导出失败时也要跑：那正是「未产出」最该被记下来的时候。
+      - name: Record exported schema coverage
+        if: ${{ !cancelled() && steps.filter.outputs.skip == 'false' }}
+        run: |
+          {
+            echo "## 导出覆盖范围"
+            echo ""
+            echo "| 产物 | 路径总数 | /v1 | /api | 其他 |"
+            echo "| --- | --- | --- | --- | --- |"
+            for f in openapi-pr-base.json openapi-current.json; do
+              path="api/$f"
+              if [ ! -f "$path" ]; then
+                echo "| $f | 未产出 | - | - | - |"
+                continue
+              fi
+              total=$(jq '.paths | length' "$path")
+              v1=$(jq '[.paths | keys[] | select(test("^/v1(/|$)"))] | length' "$path")
+              api=$(jq '[.paths | keys[] | select(test("^/api(/|$)"))] | length' "$path")
+              echo "| $f | $total | $v1 | $api | $((total - v1 - api)) |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check breaking approval label
         if: steps.filter.outputs.skip == 'false'
@@ -115,8 +148,12 @@ jobs:
 
       - name: Install oasdiff
         if: steps.filter.outputs.skip == 'false'
+        env:
+          # 钉死版本：不钉的话 install.sh 先查 api.github.com 的 latest，runner 共享 IP
+          # 的未认证调用会被限流打成 403，安装失败看起来跟契约破坏一样。
+          version: "1.45.0"
         run: |
-          curl -sSfL https://raw.githubusercontent.com/Tufin/oasdiff/main/install.sh | sudo sh
+          curl -sSfL https://raw.githubusercontent.com/Tufin/oasdiff/main/install.sh | sudo env version="$version" sh
 
       - name: Run OpenAPI breaking change checks
         if: steps.filter.outputs.skip == 'false'
