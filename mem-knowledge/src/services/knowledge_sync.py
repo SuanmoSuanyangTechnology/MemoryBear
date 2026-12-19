@@ -437,7 +437,7 @@ def _snapshot_stale_files(
         for record in files:
             if (
                 record.file_role != FILE_ROLE_SOURCE
-                or (record.file_url is None and current_urls)
+                or not record.file_url
                 or record.file_url in current_urls
             ):
                 continue
@@ -508,6 +508,23 @@ def _delete_stale_files(
     return deleted
 
 
+def _same_web_source(
+    runtime: ProcessRuntime, record: _FileSnapshot, title: str, content: bytes,
+) -> bool:
+    """长度一样也可能改过正文。只比较当前文档的原件，缺少原件时按需恢复。"""
+    if not record.file_key or record.file_name != f"{title}.txt":
+        return False
+    storage = KnowledgeFileStorage(runtime.storage)
+    key = record.file_key
+
+    async def compare() -> bool:
+        if not await storage.exists(key):
+            return False
+        return await storage.download(key) == content
+
+    return runtime.run_async(compare)
+
+
 def _sync_web(
     runtime: ProcessRuntime,
     knowledge: _KnowledgeSnapshot,
@@ -533,11 +550,13 @@ def _sync_web(
         counters.discovered += 1
         current_urls.add(crawled.url)
         if not crawled.content_length:
-            counters.unchanged += 1
+            counters.failed += 1
             continue
         has_content = True
         file_record = _find_source_file(runtime, knowledge.id, crawled.url)
-        if file_record is not None and file_record.file_size == crawled.content_length:
+        content = crawled.content.encode("utf-8")
+        if (file_record is not None and file_record.file_size == crawled.content_length
+                and _same_web_source(runtime, file_record, crawled.title, content)):
             counters.unchanged += 1
             continue
         is_new = file_record is None
@@ -554,7 +573,6 @@ def _sync_web(
         else:
             counters.updated += 1
         assert file_record is not None
-        content = crawled.content.encode("utf-8")
         _write_legacy_file(runtime, file_record, content, file_ext=".txt")
         file_key = _upload_content(runtime, file_record, content, file_ext=".txt")
         file_record, existing_document = _update_file(
@@ -587,6 +605,15 @@ def _sync_web(
             f"网页同步未提取到可入库正文，抓取失败 {summary.total_errors} 页，"
             f"跳过 {summary.total_skipped} 页"
         )
+    # 一页失败、被跳过或受页数上限影响时，未出现的 URL 不能视为已删除。
+    summary = crawler.get_summary()
+    if summary.total_errors or summary.total_skipped or crawler.url_queue or counters.failed:
+        counters.failed = max(1, counters.failed + summary.total_errors)
+        logger.warning(
+            "网页抓取不完整，保留未出现的文档 kb_id=%s errors=%d skipped=%d remaining=%d",
+            knowledge.id, summary.total_errors, summary.total_skipped, len(crawler.url_queue),
+        )
+        return
     counters.deleted += _delete_stale_files(runtime, knowledge.id, current_urls)
 
 
@@ -594,7 +621,10 @@ async def _list_yuque_documents(client: YuqueAPIClient) -> list[YuqueDocInfo]:
     async with client as opened:
         documents = []
         for repository in await opened.get_user_repos():
-            documents.extend(await opened.get_repo_docs(repository.id))
+            records = await opened.get_repo_docs(repository.id)
+            if len(records) < repository.items_count:
+                opened.listing_complete = False
+            documents.extend(records)
         return documents
 
 
@@ -695,6 +725,10 @@ def _sync_yuque(
             detail="source_item_processed",
             counts=counters.as_dict(),
         )
+    if not client.listing_complete:
+        counters.failed += 1
+        logger.warning("语雀目录不完整，保留未出现的文档 kb_id=%s", knowledge.id)
+        return
     counters.deleted += _delete_stale_files(runtime, knowledge.id, current_urls)
 
 
@@ -744,6 +778,9 @@ def _sync_feishu(
     counters.discovered += len(documents)
     current_urls: set[str] = set()
     for document in documents:
+        if not document.url.strip():
+            client.listing_complete = False
+            continue
         current_urls.add(document.url)
         file_record = _find_source_file(runtime, knowledge.id, document.url)
         if file_record is not None and file_record.created_at == document.modified_time:
@@ -809,6 +846,10 @@ def _sync_feishu(
             detail="source_item_processed",
             counts=counters.as_dict(),
         )
+    if not client.listing_complete:
+        counters.failed += 1
+        logger.warning("飞书目录不完整，保留未出现的文档 kb_id=%s", knowledge.id)
+        return
     counters.deleted += _delete_stale_files(runtime, knowledge.id, current_urls)
 
 
