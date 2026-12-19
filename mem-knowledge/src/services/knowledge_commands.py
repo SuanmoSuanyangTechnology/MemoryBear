@@ -9,7 +9,6 @@ from typing import Any
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..errors import KnowledgeError
 from ..models.owned import Document, File
 from ..rag.knowledge_graph.config import is_graph_enabled
 from ..repositories.parser_configuration import document_configuration
@@ -37,7 +36,8 @@ async def stage_reparse(
         if document.run == 1 or document.pending_handoffs or (
             document.active_batch_id and document.progress >= 0
         ):
-            raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="document busy")
+            # 换模型不接管在途批次，保留其进度和下游交接，继续处理其他文档。
+            continue
         # 失败批次允许用新原件解析替换，不能把失败批次重置为正在排队。
         document.progress = 0
         document.chunk_num = 0
@@ -73,7 +73,8 @@ async def dispatch_reparse_snapshots(
     complete = True
     for snapshot in snapshots:
         result = await dispatch_parse_result(runtime, dispatcher, snapshot, preserve_unknown=True)
-        if result.dispatched:
+        # 已有任务占用 Redis 时跳过重复派发，不能把在途文档标成失败。
+        if result.dispatched or (result.publication == "not_attempted" and result.error is None):
             continue
         complete = False
         logger.warning(
@@ -81,7 +82,7 @@ async def dispatch_reparse_snapshots(
             snapshot.document_id, result.publication,
             type(result.error).__name__ if result.error else "already_running",
         )
-        # Redis 不可用或旧占位未释放时，派发器还未登记批次。避免文档无限等待。
+        # Redis 不可用时，派发器还未登记批次。避免文档无限等待。
         if result.publication == "not_attempted":
             async with runtime.database.async_session() as db, db.begin():
                 await db.execute(
