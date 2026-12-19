@@ -17,6 +17,8 @@ import uuid
 from typing import Any, Callable
 
 from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from mem_permission import runtime
@@ -28,12 +30,12 @@ from mem_permission.enforcement import (
 )
 from mem_permission.providers import DatabaseGrantsProvider, configure_provider
 
-from src.core.deps import get_current_user
-from src.db import get_db
+from src.core.deps import get_permission_user as get_current_user
+from src.db import get_async_db
 from src.models.api_key_model import ApiKey
 from src.models.user_model import User
-from src.models.workspace_model import WorkspaceMember, WorkspaceRole
-from src.repositories import management
+from src.models.tenant_model import Tenants
+from src.models.workspace_model import Workspace, WorkspaceMember, WorkspaceRole
 
 logger = logging.getLogger(__name__)
 
@@ -63,66 +65,72 @@ def _current_workspace(user: User):
     return workspace_id
 
 
-def current_workspace_member_guard(request: Request, user: User, db: Session) -> bool:
-    """调用者必须是当前空间的有效成员（租户超管按同租户放行）。"""
+async def _active_member(db: AsyncSession, user_id: uuid.UUID, workspace_id: uuid.UUID):
+    return await db.scalar(select(WorkspaceMember).where(
+        WorkspaceMember.user_id == user_id,
+        WorkspaceMember.workspace_id == workspace_id,
+        WorkspaceMember.is_active.is_(True),
+    ))
 
+
+async def current_workspace_member_guard(request: Request, user: User, db: AsyncSession) -> bool:
+    """调用者必须是当前空间的有效成员（租户超管按同租户放行）。"""
     workspace_id = _current_workspace(user)
-    workspace = management.get_workspace_by_id(db, workspace_id)
+    workspace = await db.get(Workspace, workspace_id)
     if workspace is None:
         raise _denied()
     if getattr(user, "is_superuser", False):
         return workspace.tenant_id == user.tenant_id
-    return management.get_member_in_workspace(db, user.id, workspace_id) is not None
+    return await _active_member(db, user.id, workspace_id) is not None
 
 
-def api_key_guard(request: Request, user: User, db: Session) -> bool:
+async def api_key_guard(request: Request, user: User, db: AsyncSession) -> bool:
     """目标 API Key 必须属于调用者当前空间。"""
-
     workspace_id = _current_workspace(user)
     key_id = request.path_params.get("api_key_id")
     if key_id is None:
-        return current_workspace_member_guard(request, user, db)
-    key = db.get(ApiKey, uuid.UUID(str(key_id)))
+        return await current_workspace_member_guard(request, user, db)
+    key = await db.get(ApiKey, uuid.UUID(str(key_id)))
     if key is None or key.workspace_id != workspace_id:
         raise _denied()
     return True
 
 
-def target_user_guard(request: Request, user: User, db: Session) -> bool:
+async def target_user_guard(request: Request, user: User, db: AsyncSession) -> bool:
     """目标用户必须同租户；读自己的资料不受空间外菜单限制。"""
-
     user_id = request.path_params.get("user_id")
     if user_id is None:
         return True
     target_id = uuid.UUID(str(user_id))
     if target_id == user.id:
         return True
-    target = management.get_user_by_id_including_inactive(db, target_id)
+    target = await db.get(User, target_id)
     if target is None or target.tenant_id != user.tenant_id:
+        raise _denied()
+    tenant = await db.get(Tenants, target.tenant_id)
+    if tenant is not None and not tenant.is_active:
         raise _denied()
     return True
 
 
-def target_workspace_guard(request: Request, user: User, db: Session) -> bool:
+async def target_workspace_guard(request: Request, user: User, db: AsyncSession) -> bool:
     """路径里的目标空间必须可访问（切换空间用）。"""
-
     workspace_id = request.path_params.get("workspace_id")
     if workspace_id is None:
         return True
-    workspace = management.get_workspace_by_id(db, uuid.UUID(str(workspace_id)))
+    workspace = await db.get(Workspace, uuid.UUID(str(workspace_id)))
     if workspace is None or workspace.tenant_id != user.tenant_id:
         raise _denied()
     if getattr(user, "is_superuser", False):
         return True
-    return management.get_member_in_workspace(db, user.id, workspace.id) is not None
+    return await _active_member(db, user.id, workspace.id) is not None
 
 
-def _target_member_workspace(request: Request, db: Session):
+async def _target_member_workspace(request: Request, db: AsyncSession):
     """从成员行反查目标空间：改角色/移除成员可能作用于非当前空间。"""
-
     member_id = request.path_params.get("member_id")
     if member_id is not None:
-        member = db.get(WorkspaceMember, uuid.UUID(str(member_id)))
+        member = await db.get(WorkspaceMember, uuid.UUID(str(member_id)))
         return member.workspace_id if member is not None else None
     return None
 
@@ -150,13 +158,13 @@ def target_member_action(
     async def _dep(
         request: Request,
         current_user: User = Depends(get_current_user),
-        db: Session = Depends(get_db),
+        db: AsyncSession = Depends(get_async_db),
     ):
         from mem_permission.constants import ROLE_SCOPE_TENANT
-        from mem_permission.enforcement import _authorize
+        from mem_permission.enforcement import _authorize_async
 
         targets: set = set()
-        ws = _target_member_workspace(request, db)
+        ws = await _target_member_workspace(request, db)
         if ws is not None:
             targets.add(ws)
         else:
@@ -166,7 +174,7 @@ def target_member_action(
                 if not isinstance(item, dict) or not item.get("id"):
                     raise _denied()
                 try:
-                    member = db.get(WorkspaceMember, uuid.UUID(str(item["id"])))
+                    member = await db.get(WorkspaceMember, uuid.UUID(str(item["id"])))
                 except (TypeError, ValueError):
                     raise _denied()
                 if member is None:
@@ -176,14 +184,14 @@ def target_member_action(
             raise _denied()
 
         for workspace_id in targets:
-            workspace = management.get_workspace_by_id(db, workspace_id)
+            workspace = await db.get(Workspace, workspace_id)
             if workspace is None or workspace.tenant_id != current_user.tenant_id:
                 raise _denied()
 
             if getattr(current_user, "is_superuser", False):
                 role_key = "tenant_admin"
             else:
-                member = management.get_member_in_workspace(db, current_user.id, workspace_id)
+                member = await _active_member(db, current_user.id, workspace_id)
                 if member is None:
                     raise _denied()
                 role_key = (
@@ -191,7 +199,7 @@ def target_member_action(
                     if getattr(member.role, "value", member.role) == WorkspaceRole.manager.value
                     else "space_member"
                 )
-            _authorize(
+            await _authorize_async(
                 ROLE_SCOPE_TENANT, db, current_user, menu_code, tab_code, action_code,
                 target_tenant_role=role_key,
             )
@@ -225,17 +233,17 @@ def self_or_tenant_menu(menu_code: str) -> Callable:
     async def _dep(
         request: Request,
         current_user: User = Depends(get_current_user),
-        db: Session = Depends(get_db),
+        db: AsyncSession = Depends(get_async_db),
     ):
         from mem_permission.constants import ROLE_SCOPE_TENANT
-        from mem_permission.enforcement import _check, resolve_tenant_role
+        from mem_permission.enforcement import _check_async, resolve_tenant_role_async
 
         user_id = request.path_params.get("user_id")
         if user_id is not None and uuid.UUID(str(user_id)) == current_user.id:
             return current_user
-        target_user_guard(request, current_user, db)
-        role_key = resolve_tenant_role(db, current_user)
-        _check(db, ROLE_SCOPE_TENANT, role_key, menu_code, None, None)
+        await target_user_guard(request, current_user, db)
+        role_key = await resolve_tenant_role_async(db, current_user)
+        await _check_async(db, ROLE_SCOPE_TENANT, role_key, menu_code, None, None)
         return current_user
 
     setattr(
@@ -285,7 +293,7 @@ def configure_permission_runtime() -> str:
     provider = DatabaseGrantsProvider()
 
     runtime.configure(
-        get_db=get_db,
+        get_db=get_async_db,
         get_current_user=get_current_user,
         workspace_member_model=WorkspaceMember,
         workspace_role=WorkspaceRole,

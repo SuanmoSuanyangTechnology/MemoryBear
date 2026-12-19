@@ -20,7 +20,8 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 from uuid import UUID
 
-from sqlalchemy import event
+from sqlalchemy import delete, event, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, SessionTransaction
 
 from .constants import (
@@ -178,12 +179,16 @@ def _platform_catalog(db: Session) -> RoleGrants:
     """平台可授权节点。子级必须挂在有效父级下。"""
     menus = db.query(PermissionMenu.id, PermissionMenu.code, PermissionMenu.tabs).filter_by(
         scope=SCOPE_PLATFORM, is_active=True, is_deprecated=False).all()
+    actions = db.query(PermissionAction.id, PermissionAction.menu_id, PermissionAction.tab_code).filter(
+        PermissionAction.menu_id.in_([row[0] for row in menus]), PermissionAction.is_active.is_(True),
+        PermissionAction.is_deprecated.is_(False))
+    return _platform_grants(menus, actions)
+
+
+def _platform_grants(menus, actions) -> RoleGrants:
     codes = {mid: code for mid, code, _ in menus}
     tabs = {f"{code}:{tab['code']}" for _, code, entries in menus for tab in entries or []
             if tab.get('code') and tab.get('is_active', True) and not tab.get('is_deprecated')}
-    actions = db.query(PermissionAction.id, PermissionAction.menu_id, PermissionAction.tab_code).filter(
-        PermissionAction.menu_id.in_(codes.keys()), PermissionAction.is_active.is_(True),
-        PermissionAction.is_deprecated.is_(False))
     return RoleGrants(menu_ids=set(codes), tab_keys=tabs, action_ids={
         aid for aid, mid, tab in actions if not tab or f'{codes[mid]}:{tab}' in tabs})
 
@@ -220,8 +225,15 @@ def load_role_grants(
         .all()
     )
 
-    grants = RoleGrants()
     allowed = _platform_catalog(db) if role_scope == ROLE_SCOPE_PLATFORM else None
+    grants = _role_grants(rows, allowed)
+    if use_cache:
+        permission_cache.put(cache_key, grants, generation)
+    return grants
+
+
+def _role_grants(rows, allowed) -> RoleGrants:
+    grants = RoleGrants()
     for menu_id, tab_code, action_id, menu_code, owner, parent in rows:
         if allowed is not None:
             if menu_id not in allowed.menu_ids:
@@ -237,8 +249,36 @@ def load_role_grants(
         if action_id:
             grants.action_ids.add(action_id)
 
-    if use_cache:
-        permission_cache.put(cache_key, grants, generation)
+    return grants
+
+
+async def load_role_grants_async(db, role_scope: str, role_key: str) -> RoleGrants:
+    """请求期异步读取；管理员全量按当前目录计算，不写入角色缓存。"""
+    key = (role_scope, role_key)
+    admin = key == (ROLE_SCOPE_PLATFORM, ROLE_CODE_PLATFORM_ADMIN)
+    cacheable = not admin and not any(key in keys for keys in db.info.get(_PENDING, {}).values())
+    if cacheable:
+        generation = permission_cache.generation
+        cached = permission_cache.get(key)
+        if cached is not None:
+            return cached
+
+    allowed = None
+    if role_scope == ROLE_SCOPE_PLATFORM:
+        allowed = await _platform_catalog_async(db)
+        if admin:
+            return allowed
+
+    rows = await db.execute(
+        select(RolePermission.menu_id, RolePermission.tab_code, RolePermission.action_id,
+               PermissionMenu.code, PermissionAction.menu_id, PermissionAction.tab_code)
+        .join(PermissionMenu, PermissionMenu.id == RolePermission.menu_id)
+        .outerjoin(PermissionAction, PermissionAction.id == RolePermission.action_id)
+        .where(RolePermission.role_scope == role_scope, RolePermission.role_key == role_key)
+    )
+    grants = _role_grants(rows, allowed)
+    if cacheable:
+        permission_cache.put(key, grants, generation)
     return grants
 
 
@@ -282,7 +322,8 @@ def load_effective_permissions(
         for menu_id, code, tabs, _active, _deprecated in menu_rows
         if menu_id in usable_menu_ids
         for tab in tabs or []
-        if isinstance(tab, dict) and tab.get("code") and not tab.get("is_active", True)
+        if isinstance(tab, dict) and tab.get("code")
+        and (not tab.get("is_active", True) or tab.get("is_deprecated"))
     }
     effective_tab_keys = {
         key for key in grants.tab_keys
@@ -348,24 +389,38 @@ def normalize_grants(
 
     tab_keys 为 `menu_code:tab_code`；页签下沉到菜单 jsonb 后没有独立主键。
     """
-    menu_ids = set(menu_ids or ())
-    tab_keys = set(tab_keys or ())
-    action_ids = set(action_ids or ())
+    selected = RoleGrants(set(menu_ids or ()), set(tab_keys or ()), set(action_ids or ()))
+    actions = db.execute(_selected_actions(selected)).all() if selected.action_ids else []
+    menus = db.execute(_selected_menus(selected, actions)).all() if not selected.is_empty() else []
+    return _normalize_rows(selected, actions, menus, role_scope, explicit_parents)
+
+
+def _selected_actions(selected: RoleGrants):
+    return (
+        select(PermissionAction.id, PermissionAction.menu_id, PermissionAction.tab_code,
+               PermissionMenu.code)
+        .join(PermissionMenu, PermissionMenu.id == PermissionAction.menu_id)
+        .where(PermissionAction.id.in_(selected.action_ids))
+    )
+
+
+def _selected_menus(selected: RoleGrants, actions):
+    menu_ids = selected.menu_ids | {row[1] for row in actions}
+    codes = {key.split(':', 1)[0] for key in selected.tab_keys}
+    return select(PermissionMenu.id, PermissionMenu.code, PermissionMenu.tabs,
+                  PermissionMenu.scope).where(or_(
+        PermissionMenu.id.in_(menu_ids), PermissionMenu.code.in_(codes),
+    ))
+
+
+def _normalize_rows(selected, actions, menus, role_scope, explicit_parents):
+    menu_ids = set(selected.menu_ids)
+    tab_keys = set(selected.tab_keys)
+    action_ids = set(selected.action_ids)
 
     # 1. 校验并补齐按钮 → 页签 + 菜单
     if action_ids:
-        actions = (
-            db.query(
-                PermissionAction.id,
-                PermissionAction.menu_id,
-                PermissionAction.tab_code,
-                PermissionMenu.code,
-            )
-            .join(PermissionMenu, PermissionMenu.id == PermissionAction.menu_id)
-            .filter(PermissionAction.id.in_(action_ids))
-            .all()
-        )
-        found = {row[0]: (row[1], row[2], row[3]) for row in actions}
+        found = {row[0]: (row[1], row[2], row[3]) for row in actions if row[0] in action_ids}
         missing = action_ids - set(found)
         if missing:
             raise PermissionError_(
@@ -390,12 +445,7 @@ def normalize_grants(
             menu_code, tab_code = key.split(":", 1)
             wanted.setdefault(menu_code, set()).add(tab_code)
 
-        rows = (
-            db.query(PermissionMenu.id, PermissionMenu.code, PermissionMenu.tabs)
-            .filter(PermissionMenu.code.in_(list(wanted)))
-            .all()
-        )
-        known = {row[1]: (row[0], row[2] or []) for row in rows}
+        known = {row[1]: (row[0], row[2] or []) for row in menus}
         resolved: Set[str] = set()
         for menu_code, tab_codes in wanted.items():
             entry = known.get(menu_code)
@@ -417,12 +467,7 @@ def normalize_grants(
 
     # 3. 校验菜单，并确认目录对象与角色归属同侧
     if menu_ids:
-        scope_by_id = {
-            row[0]: row[1]
-            for row in db.query(PermissionMenu.id, PermissionMenu.scope)
-            .filter(PermissionMenu.id.in_(menu_ids))
-            .all()
-        }
+        scope_by_id = {row[0]: row[3] for row in menus if row[0] in menu_ids}
         missing = menu_ids - set(scope_by_id)
         if missing:
             raise PermissionError_(
@@ -450,6 +495,14 @@ def _grants_to_rows(
     页签行：tab_code 有值，action_id 为空；
     按钮行：action_id 有值，同时冗余写入 tab_code 便于查询。
     """
+    codes = {key.split(':', 1)[0] for key in grants.tab_keys}
+    menus = db.execute(select(PermissionMenu.code, PermissionMenu.id).where(
+        PermissionMenu.code.in_(codes))) if codes else []
+    actions = db.execute(_selected_actions(grants)) if grants.action_ids else []
+    return _grant_rows(role_scope, role_key, grants, {k: v for k, v in menus}, actions)
+
+
+def _grant_rows(role_scope, role_key, grants, menu_ids_by_code, actions):
     rows: List[RolePermission] = []
 
     for menu_id in grants.menu_ids:
@@ -465,26 +518,20 @@ def _grants_to_rows(
 
     for tab_key in sorted(grants.tab_keys):
         menu_code, tab_code = tab_key.split(":", 1)
-        menu_row = db.query(PermissionMenu.id).filter(PermissionMenu.code == menu_code).first()
-        if menu_row is None:
+        if menu_code not in menu_ids_by_code:
             continue
         rows.append(
             RolePermission(
                 role_scope=role_scope,
                 role_key=role_key,
-                menu_id=menu_row[0],
+                menu_id=menu_ids_by_code[menu_code],
                 tab_code=tab_code,
                 action_id=None,
             )
         )
 
-    if grants.action_ids:
-        actions = (
-            db.query(PermissionAction.id, PermissionAction.menu_id, PermissionAction.tab_code)
-            .filter(PermissionAction.id.in_(grants.action_ids))
-            .all()
-        )
-        for action_id, menu_id, tab_code in actions:
+    for action_id, menu_id, tab_code, _ in actions:
+        if action_id in grants.action_ids:
             rows.append(
                 RolePermission(
                     role_scope=role_scope,
@@ -506,8 +553,12 @@ def _collect_unavailable_grants(db: Session, role_scope: str, role_key: str,
     不含它们，整集合替换若只写提交集合，这些行就被静默删掉，重新启用后也
     无法恢复。
     """
-    rows = (
-        db.query(
+    return _unavailable(db.execute(_history_query(role_scope, role_key)), selected)
+
+
+def _history_query(role_scope, role_key):
+    return (
+        select(
             RolePermission.menu_id,
             RolePermission.tab_code,
             RolePermission.action_id,
@@ -524,9 +575,10 @@ def _collect_unavailable_grants(db: Session, role_scope: str, role_key: str,
             RolePermission.role_scope == role_scope,
             RolePermission.role_key == role_key,
         )
-        .all()
     )
 
+
+def _unavailable(rows, selected=None):
     kept = RoleGrants()
     for (
         menu_id,
@@ -580,6 +632,103 @@ def _collect_unavailable_grants(db: Session, role_scope: str, role_key: str,
     return kept
 
 
+async def _platform_catalog_async(db: AsyncSession) -> RoleGrants:
+    menus = (await db.execute(select(
+        PermissionMenu.id, PermissionMenu.code, PermissionMenu.tabs,
+    ).filter_by(scope=SCOPE_PLATFORM, is_active=True, is_deprecated=False))).all()
+    actions = await db.execute(select(
+        PermissionAction.id, PermissionAction.menu_id, PermissionAction.tab_code,
+    ).where(
+        PermissionAction.menu_id.in_([row[0] for row in menus]),
+        PermissionAction.is_active.is_(True), PermissionAction.is_deprecated.is_(False),
+    ))
+    return _platform_grants(menus, actions)
+
+
+def _initial_state(db, role_scope, role_key):
+    if db.get_bind(mapper=RolePermissionState).dialect.name == 'sqlite':
+        from sqlalchemy.dialects.sqlite import insert
+    else:
+        from sqlalchemy.dialects.postgresql import insert
+    return (
+        insert(RolePermissionState)
+        .values(role_scope=role_scope, role_key=role_key, revision=0)
+        .on_conflict_do_nothing(index_elements=['role_scope', 'role_key'])
+        .returning(RolePermissionState)
+    )
+
+
+def _check_revision(state, expected_revision):
+    if state is None or (expected_revision is not None and expected_revision != state.revision):
+        raise PermissionError_(
+            "权限映射已被他人修改，请刷新后重试",
+            code="revision_conflict",
+            status_code=409,
+        )
+
+
+def _prepare_save(role_scope, selected, allowed, history, actions, menus):
+    if allowed is not None:
+        stale = _unavailable(history)
+        if (selected.menu_ids - allowed.menu_ids - stale.menu_ids
+                or selected.tab_keys - allowed.tab_keys - stale.tab_keys
+                or selected.action_ids - allowed.action_ids - stale.action_ids):
+            _normalize_rows(selected, actions, menus, role_scope, False)
+            raise PermissionError_('权限已下线，请刷新后重试', code='permission_unavailable')
+        selected.menu_ids &= allowed.menu_ids
+        selected.tab_keys &= allowed.tab_keys
+        selected.action_ids &= allowed.action_ids
+    current = _normalize_rows(selected, actions, menus, role_scope, True)
+    kept = _unavailable(history, current)
+    merged = RoleGrants(current.menu_ids | kept.menu_ids, current.tab_keys | kept.tab_keys,
+                        current.action_ids | kept.action_ids)
+    return merged, current if allowed is not None else merged
+
+
+async def save_role_grants_async(
+    db: AsyncSession,
+    role_scope: str,
+    role_key: str,
+    menu_ids: Iterable[UUID] = (),
+    tab_keys: Iterable[str] = (),
+    action_ids: Iterable[UUID] = (),
+    expected_revision: Optional[int] = None,
+    updated_by: Optional[str] = None,
+    commit: bool = True,
+) -> Tuple[RoleGrants, int]:
+    """原生异步整集合保存；commit=False 时由调用方将审计与授权一起提交。"""
+    state = await db.scalar(select(RolePermissionState).filter_by(
+        role_scope=role_scope, role_key=role_key,
+    ).with_for_update().execution_options(populate_existing=True))
+    if state is None:
+        state = await db.scalar(_initial_state(db, role_scope, role_key))
+    _check_revision(state, expected_revision)
+    selected = RoleGrants(set(menu_ids or ()), set(tab_keys or ()), set(action_ids or ()))
+    allowed = await _platform_catalog_async(db) if role_scope == ROLE_SCOPE_PLATFORM else None
+    history = (await db.execute(_history_query(role_scope, role_key))).all()
+    actions = (await db.execute(_selected_actions(selected))).all() if selected.action_ids else []
+    menus = (await db.execute(_selected_menus(selected, actions))).all() if not selected.is_empty() else []
+    grants, response = _prepare_save(role_scope, selected, allowed, history, actions, menus)
+    ids = {row[3]: row[0] for row in history}
+    ids.update({row[1]: row[0] for row in menus})
+    # 补齐因停用而未随请求提交的历史按钮，整批查询，不逐项读取。
+    missing = grants.action_ids - {row[0] for row in actions}
+    if missing:
+        actions.extend((await db.execute(_selected_actions(RoleGrants(action_ids=missing)))).all())
+    await db.execute(delete(RolePermission).filter_by(
+        role_scope=role_scope, role_key=role_key,
+    ).execution_options(synchronize_session=False))
+    db.add_all(_grant_rows(role_scope, role_key, grants, ids, actions))
+    revision = state.revision = state.revision + 1
+    state.updated_by = updated_by
+    # 仅注册 Session 生命周期事件，所有 SQL 都由 AsyncSession 执行。
+    _invalidate_on_commit(db.sync_session, (role_scope, role_key))
+    await db.flush()
+    if commit:
+        await db.commit()
+    return response, revision
+
+
 def save_role_grants(
     db: Session,
     role_scope: str,
@@ -616,49 +765,14 @@ def save_role_grants(
 
     if state is None:
         # FOR UPDATE 无法锁住缺失行。只处理同一角色的首次插入竞争，保留外层事务。
-        if db.get_bind(mapper=RolePermissionState).dialect.name == 'sqlite':
-            from sqlalchemy.dialects.sqlite import insert
-        else:
-            from sqlalchemy.dialects.postgresql import insert
-
-        state = db.scalar(
-            insert(RolePermissionState)
-            .values(role_scope=role_scope, role_key=role_key, revision=0)
-            .on_conflict_do_nothing(index_elements=['role_scope', 'role_key'])
-            .returning(RolePermissionState)
-        )
-
-    if state is None or (expected_revision is not None and expected_revision != state.revision):
-        raise PermissionError_(
-            "权限映射已被他人修改，请刷新后重试",
-            code="revision_conflict",
-            status_code=409,
-        )
-
-    if role_scope == ROLE_SCOPE_PLATFORM:
-        allowed = _platform_catalog(db)
-        menu_ids, tab_keys, action_ids = set(menu_ids or ()), set(tab_keys or ()), set(action_ids or ())
-        # 旧页面只能忽略本角色原有的不可用项；未知或跨归属输入仍拒绝。
-        if not (menu_ids <= allowed.menu_ids and tab_keys <= allowed.tab_keys and action_ids <= allowed.action_ids):
-            stale = _collect_unavailable_grants(db, role_scope, role_key)
-            if (menu_ids - allowed.menu_ids - stale.menu_ids or tab_keys - allowed.tab_keys - stale.tab_keys
-                    or action_ids - allowed.action_ids - stale.action_ids):
-                normalize_grants(db, menu_ids, tab_keys, action_ids, role_scope=role_scope)
-                raise PermissionError_('权限已下线，请刷新后重试', code='permission_unavailable')
-            menu_ids &= allowed.menu_ids
-            tab_keys &= allowed.tab_keys
-            action_ids &= allowed.action_ids
-    grants = normalize_grants(db, menu_ids, tab_keys, action_ids, role_scope=role_scope, explicit_parents=True)
-    response = grants
-    # 停用或废弃的节点不会进入前端提交集合。整集合替换前把该角色已有的这些
-    # 历史授权原样取回，否则保存其他项时会静默删掉，重新启用后也无法恢复。
-    # 这些行不参与再次归一化：它们本就不可用，重新校验会拒绝那些已下线的节点。
-    kept = _collect_unavailable_grants(db, role_scope, role_key, selected=grants)
-    grants = RoleGrants(
-        menu_ids=grants.menu_ids | kept.menu_ids,
-        tab_keys=grants.tab_keys | kept.tab_keys,
-        action_ids=grants.action_ids | kept.action_ids,
-    )
+        state = db.scalar(_initial_state(db, role_scope, role_key))
+    _check_revision(state, expected_revision)
+    selected = RoleGrants(set(menu_ids or ()), set(tab_keys or ()), set(action_ids or ()))
+    allowed = _platform_catalog(db) if role_scope == ROLE_SCOPE_PLATFORM else None
+    history = db.execute(_history_query(role_scope, role_key)).all()
+    actions = db.execute(_selected_actions(selected)).all() if selected.action_ids else []
+    menus = db.execute(_selected_menus(selected, actions)).all() if not selected.is_empty() else []
+    grants, response = _prepare_save(role_scope, selected, allowed, history, actions, menus)
 
     # 整集合替换：先删后插，避免增量 diff 漏项
     db.query(RolePermission).filter(
@@ -736,6 +850,7 @@ __all__ = [
     "load_effective_permissions",
     "normalize_grants",
     "save_role_grants",
+    "save_role_grants_async",
     "grant_everything",
     "get_role_revision",
 ]

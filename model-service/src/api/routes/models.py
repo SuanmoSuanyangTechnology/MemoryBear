@@ -36,6 +36,7 @@ from ...services.model_service import ModelBaseService, ModelConfigService
 from ..dependencies import (
     InvokePrincipal,
     Principal,
+    get_async_db,
     get_invoke_principal,
     get_principal,
     get_sync_db,
@@ -96,7 +97,7 @@ _list_read = require_tenant_read(_LIST, _ACCOUNT)
 
 async def _grouped_models_read(
     request: Request, is_composite: Optional[bool] = Query(None),
-    user=Depends(get_permission_user), db: Session = Depends(get_sync_db),
+    user=Depends(get_permission_user), db=Depends(get_async_db),
 ):
     # 组合编辑器也需要普通模型候选；混合结果需两页签，账户中心独立授权。
     if is_composite is False:

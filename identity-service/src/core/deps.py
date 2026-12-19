@@ -1,15 +1,9 @@
-"""Management-plane auth dependencies (sync, host wire-compatible).
-
-Migrated management routes resolve their principal through these helpers.
-They are synchronous on purpose: the management plane uses the sync engine
-(sync session for management, async for the runtime plane), so the routes are
-plain ``def`` handlers. The host's async variants serve the SSE runtime path
-and are intentionally not ported.
-"""
+"""Async permission identity shared with synchronous management writers."""
 
 from __future__ import annotations
 
 import inspect
+import logging
 import typing
 import uuid
 from collections.abc import Callable
@@ -20,13 +14,16 @@ from error_core.codes import BizCode
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
-from sqlalchemy.orm import Session
+from redis.exceptions import RedisError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session, attributes
 
+from src import redis as iredis
 from src.config import settings
 from src.core.datetime_utils import UTC
 from src.core.exceptions import BusinessException
 from src.core.security import get_token_id
-from src.db import get_db, get_db_context
+from src.db import get_async_db, get_db, get_db_context
 from src.models.tenant_model import Tenants
 from src.models.user_model import User
 from src.models.workspace_model import Workspace
@@ -48,15 +45,19 @@ def _auth_exception(message: str, code: BizCode) -> BusinessException:
     )
 
 
-def _resolve_current_workspace(db: Session, user: User) -> None:
-    """请求内兜底，事务由业务层管理。"""
-    user.current_workspace_id = workspace_repository.resolve_current_workspace_id(db, user)
+async def _session_value(key: str) -> str | None:
+    try:
+        value = await iredis.redis.get(key)
+    except RedisError as exc:
+        # Preserve SessionService's Redis failure policy.
+        logging.getLogger(__name__).error("Redis get错误: %s", exc)
+        return None
+    return value.decode() if isinstance(value, bytes) else value
 
 
-
-def get_current_user(
+async def get_permission_user(
     token: str = Depends(oauth2_scheme),
-    db: Session = Depends(get_db),
+    db: AsyncSession = Depends(get_async_db),
 ) -> User:
     try:
         payload = jwt.decode(
@@ -74,10 +75,12 @@ def get_current_user(
 
     try:
         token_id = get_token_id(token)
-        if SessionService.is_token_blacklisted(token_id):
+        if settings.ENABLE_SINGLE_SESSION and await _session_value(
+            SessionService._get_token_blacklist_key(token_id)
+        ) is not None:
             raise _auth_exception("Token has been revoked", BizCode.TOKEN_BLACKLISTED)
 
-        invalidation_time_str = SessionService.get_user_token_invalidation_time(user_id)
+        invalidation_time_str = await _session_value(f"user_token_invalidation:{user_id}")
         if invalidation_time_str:
             invalidation_time = datetime.fromisoformat(invalidation_time_str)
             issued_at = payload.get("iat")
@@ -97,12 +100,19 @@ def get_current_user(
         ) from exc
 
     try:
-        user = management.get_user_by_id(db, user_id)
+        user = await db.get(User, uuid.UUID(user_id))
         if user is None:
             raise _auth_exception("User does not exist", BizCode.USER_NO_ACCESS)
         if not user.is_active:
             raise _auth_exception("User is inactive", BizCode.USER_NO_ACCESS)
-        _resolve_current_workspace(db, user)
+        tenant = await db.get(Tenants, user.tenant_id) if user.tenant_id else None
+        if tenant is not None and not tenant.is_active:
+            raise _auth_exception("User does not exist", BizCode.USER_NO_ACCESS)
+        workspace = await db.scalar(workspace_repository.current_workspace_query(user))
+        # Reattaching the user must not flush the request-only fallback on unrelated commits.
+        db.expunge(user)
+        if user.current_workspace_id != workspace:
+            attributes.set_committed_value(user, 'current_workspace_id', workspace)
         return user
     except BusinessException:
         raise
@@ -110,6 +120,14 @@ def get_current_user(
         raise _auth_exception(
             "Could not validate credentials", BizCode.UNAUTHORIZED
         ) from exc
+
+
+def get_current_user(
+    user: User = Depends(get_permission_user), db: Session = Depends(get_db),
+) -> User:
+    """Reattach the authenticated user for existing sync writers (e.g. switch_workspace)."""
+    db.add(user)
+    return user
 
 
 def get_current_tenant(
