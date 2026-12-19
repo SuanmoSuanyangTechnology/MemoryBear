@@ -2,98 +2,99 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
-from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..errors import KnowledgeError
 from ..models.owned import Document, File
 from ..rag.knowledge_graph.config import is_graph_enabled
 from ..repositories.parser_configuration import document_configuration
-from .document import PARSE_TASK_KEY, PARSE_TASK_TTL, _release_parse_claim
+from ..utils.progress import progress_line
+from .document import ParseDocumentSnapshot, dispatch_parse_result
+
+logger = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True)
-class ReparseSnapshot:
-    knowledge_id: uuid.UUID
-    document_id: uuid.UUID
-    file_key: str
-    file_name: str
-    is_qa: bool
-
-
-async def load_reparse_snapshots(
-    db: AsyncSession,
-    knowledge_id: uuid.UUID,
-) -> tuple[list[ReparseSnapshot], int]:
+async def stage_reparse(
+    db: AsyncSession, knowledge_id: uuid.UUID,
+) -> tuple[tuple[ParseDocumentSnapshot, ...], int]:
+    """在换模型事务中固定本轮文档，避免提交后扫入刚上传的新文档。"""
     result = await db.execute(
-        select(Document, File)
-        .join(File, Document.file_id == File.id)
-        .where(Document.kb_id == knowledge_id, Document.status == 1)
+        select(Document, File.file_key, File.file_name)
+        .outerjoin(File, (Document.file_id == File.id) & (File.kb_id == knowledge_id))
+        .where(Document.kb_id == knowledge_id, Document.chunks_delete_requested_at.is_(None))
+        .order_by(Document.id)
+        .with_for_update(of=Document)
+        .execution_options(populate_existing=True)
     )
     snapshots = []
-    skipped = 0
-    for document, file in result.all():
-        if not file.file_key:
-            skipped += 1
+    missing = 0
+    for document, file_key, file_name in result:
+        if document.run == 1 or document.pending_handoffs or (
+            document.active_batch_id and document.progress >= 0
+        ):
+            raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="document busy")
+        # 失败批次允许用新原件解析替换，不能把失败批次重置为正在排队。
+        document.progress = 0
+        document.chunk_num = 0
+        document.process_duration = 0
+        document.run = 0
+        document.progress_msg = progress_line("等待处理")
+        if document.active_batch_id:
+            document.active_batch_id = None
+            document.active_batch_mode = None
+            document.active_batch_sealed_at = None
+            document.active_batch_handoffs = []
+        if document.status != 1:
             continue
-        snapshots.append(
-            ReparseSnapshot(
-                knowledge_id=knowledge_id,
-                document_id=document.id,
-                file_key=file.file_key,
-                file_name=file.file_name or document.file_name,
-                is_qa=document_configuration(document).doc_type == "qa",
-            )
-        )
-    return snapshots, skipped
+        if not file_key:
+            missing += 1
+            document.progress = -1
+            document.progress_msg = progress_line("原文件不存在，无法重新解析")
+            continue
+        snapshots.append(ParseDocumentSnapshot(
+            document_id=document.id,
+            file_key=file_key,
+            file_name=file_name or document.file_name,
+            qa_knowledge_id=(
+                knowledge_id if document_configuration(document).doc_type == "qa" else None
+            ),
+        ))
+    return tuple(snapshots), missing
 
 
 async def dispatch_reparse_snapshots(
-    redis: Any,
-    dispatcher: Any,
-    snapshots: list[ReparseSnapshot],
-    *,
-    skipped: int = 0,
-) -> dict[str, int]:
-    counts = {"queued": 0, "skipped": skipped, "already_running": 0, "failed": 0}
+    runtime: Any, dispatcher: Any, snapshots: tuple[ParseDocumentSnapshot, ...],
+) -> bool:
+    complete = True
     for snapshot in snapshots:
-        task_key = PARSE_TASK_KEY.format(doc_id=snapshot.document_id)
-        try:
-            claimed = await redis.set(task_key, "CLAIMED", ex=PARSE_TASK_TTL, nx=True)
-        except Exception:
-            counts["failed"] += 1
+        result = await dispatch_parse_result(runtime, dispatcher, snapshot, preserve_unknown=True)
+        if result.dispatched:
             continue
-        if not claimed:
-            counts["already_running"] += 1
-            continue
-        try:
-            if snapshot.is_qa:
-                task_id = await dispatcher.send(
-                    "app.core.rag.tasks.import_qa_chunks",
-                    args=[
-                        str(snapshot.knowledge_id),
-                        str(snapshot.document_id),
-                        snapshot.file_name,
-                    ],
-                    kwargs={"file_key": snapshot.file_key, "clear_parse_task": True},
-                    queue="qa_import",
+        complete = False
+        logger.warning(
+            "换模型后重解析未确认派发 document_id=%s publication=%s error=%s",
+            snapshot.document_id, result.publication,
+            type(result.error).__name__ if result.error else "already_running",
+        )
+        # Redis 不可用或旧占位未释放时，派发器还未登记批次。避免文档无限等待。
+        if result.publication == "not_attempted":
+            async with runtime.database.async_session() as db, db.begin():
+                await db.execute(
+                    update(Document)
+                    .where(
+                        Document.id == snapshot.document_id,
+                        Document.chunks_delete_requested_at.is_(None),
+                        Document.active_batch_id.is_(None),
+                        Document.run == 0, Document.progress == 0,
+                    )
+                    .values(progress=-1, progress_msg=progress_line("未能开始重新解析，请重试"))
                 )
-            else:
-                task_id = await dispatcher.send(
-                    "app.core.rag.tasks.parse_document",
-                    args=[snapshot.file_key, snapshot.document_id, snapshot.file_name],
-                    queue="document_tasks",
-                )
-        except Exception:
-            counts["failed"] += 1
-            await _release_parse_claim(redis, task_key)
-            continue
-        await redis.set(task_key, task_id, ex=PARSE_TASK_TTL)
-        counts["queued"] += 1
-    return counts
+    return complete
 
 
 async def dispatch_sync(dispatcher: Any, knowledge_id: uuid.UUID) -> str:
@@ -127,9 +128,8 @@ async def dispatch_graph_transition(
 
 
 __all__ = [
-    "ReparseSnapshot",
     "dispatch_graph_transition",
     "dispatch_reparse_snapshots",
     "dispatch_sync",
-    "load_reparse_snapshots",
+    "stage_reparse",
 ]

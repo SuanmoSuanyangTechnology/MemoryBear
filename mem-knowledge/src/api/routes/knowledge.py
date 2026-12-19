@@ -39,6 +39,7 @@ from ...services import knowledge_copy as knowledge_copy_service
 from ...services.document_upload_policy import DOCUMENT_UPLOAD_EXTENSIONS
 from ...services.knowledge_commands import (
     dispatch_graph_transition,
+    dispatch_reparse_snapshots,
     dispatch_sync,
 )
 from ...services.knowledge_file_storage import KnowledgeFileStorage
@@ -466,6 +467,8 @@ async def dispatch_knowledge_update(
         )
     dispatcher = TaskDispatcher(runtime=runtime)
     graph_dispatch_failed = False
+    reparse_ok = await dispatch_reparse_snapshots(runtime, dispatcher, outcome.reparse_documents)
+    reparse_failed = not reparse_ok or outcome.missing_sources > 0
     if outcome.wiki_backfill_required:
         from ...rag.wiki.config import (
             BACKFILL_REGISTERED_HEADER,
@@ -532,12 +535,17 @@ async def dispatch_knowledge_update(
     from ..error_handlers import request_locale
 
     en = request_locale(request) == "en"
+    if reparse_failed:
+        tasks = ("graph and " if graph_dispatch_failed else "") + "document reprocessing"
+        tasks_zh = "图谱和文档重解析" if graph_dispatch_failed else "文档重解析"
+        return (
+            f"The configuration was saved, but {tasks} task dispatch was not completed. "
+            "Check document processing status."
+            if en else f"配置已保存，{tasks_zh}任务派发未完成，请查看文档处理状态。"
+        )
     if graph_dispatch_failed:
         return ("Configuration saved. Graph dispatch failed." if en
                 else "配置已保存，图谱任务派发未完成，请查看文档处理状态。")
-    if outcome.embedding_rebuild_requested:
-        return ("Embedding rebuild accepted. The current index remains active until ready."
-                if en else "已受理嵌入模型重建，完成前继续使用当前模型和索引。")
     return "The knowledge base information has been successfully updated"
 
 

@@ -21,7 +21,6 @@ from ..parser_configuration.api import create_configuration, patch_configuration
 from ..parser_configuration.legacy import immutable_field
 from ..repositories import knowledge as repository
 from ..repositories import knowledge_v1 as directory_repository
-from ..repositories.chunk_builds import build_states
 from ..repositories.parser_configuration import knowledge_configuration
 from ..repositories.reference import ReferenceRepository
 from ..utils.datetime_utils import to_timestamp_ms
@@ -96,7 +95,6 @@ async def project_knowledges(
         if source is None or source.status == 2:
             raise KnowledgeError.from_code("KB_SHARE_SOURCE_UNAVAILABLE")
         effective[owner.id] = source
-    builds = await build_states(db, (kb.id for kb in effective.values()))
     users = await ReferenceRepository.get_users(
         db,
         list({cast(UUID, owner.created_by) for owner in owners}),
@@ -175,8 +173,6 @@ async def project_knowledges(
             item[field] = summaries.get(model_id)
         for field in MULTIMODAL_MODEL_FIELDS:
             item[field] = summaries.get(getattr(source, f"{field}_id"))
-        if not is_shared and source.id in builds:
-            item["embedding_rebuild"] = builds[source.id]
         result.append(item)
     return result
 
