@@ -9,7 +9,7 @@ FastAPI/Starlette, which every HTTP service already installs.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,6 +29,7 @@ from .codes import (
 from .diagnostics import format_diagnostics
 from .envelope import fail, now_ms
 from .messages import fallback_message, user_message
+from .translations import get_current_locale
 
 HTTP_ERROR_KEYS = {
     400: "errors.common.bad_request",
@@ -159,7 +160,12 @@ def request_trace_id(request: Request, deps: ErrorHandlerDeps) -> str:
 
 def request_locale(request: Request, deps: ErrorHandlerDeps) -> str:
     selected = getattr(request.state, "language", None)
-    return selected if isinstance(selected, str) and selected else deps.get_default_locale()
+    if isinstance(selected, str) and selected:
+        return selected
+    current = get_current_locale()
+    if isinstance(current, str) and current:
+        return current
+    return deps.get_default_locale()
 
 
 def render_error(
@@ -174,6 +180,7 @@ def render_error(
     retryable: bool | None = None,
     exception: BaseException | None = None,
     validation_errors: list[dict] | None = None,
+    headers: Mapping[str, str] | None = None,
 ) -> JSONResponse:
     """Log every failure, then render the legacy envelope unchanged."""
 
@@ -188,8 +195,9 @@ def render_error(
         exception=exception,
         validation_errors=validation_errors,
     )
-    response = JSONResponse(status_code=status_code, content=content)
+    response = JSONResponse(status_code=status_code, content=content, headers=headers)
     response.headers[deps.trace_header] = request_trace_id(request, deps)
+    response.headers.setdefault("Content-Language", request_locale(request, deps))
     return response
 
 
@@ -214,7 +222,7 @@ def register_error_handlers(application: FastAPI, deps: ErrorHandlerDeps) -> Non
             )
             diagnostic_detail = f"{message} data={deps.filter_string(rendered)}"
         detail = format_diagnostics(
-            trace_id=getattr(request.state, "trace_id", None) or deps.get_trace_id(),
+            trace_id=request_trace_id(request, deps),
             detail=diagnostic_detail,
         )
         return render_error(
@@ -242,7 +250,7 @@ def register_error_handlers(application: FastAPI, deps: ErrorHandlerDeps) -> Non
             numeric = BizCode.BAD_REQUEST.value
         error_code = str(detail.get("error_code") or code_name(numeric))
         diagnostic = format_diagnostics(
-            trace_id=getattr(request.state, "trace_id", None) or deps.get_trace_id(),
+            trace_id=request_trace_id(request, deps),
             detail=message,
         )
         content = {
@@ -262,6 +270,7 @@ def register_error_handlers(application: FastAPI, deps: ErrorHandlerDeps) -> Non
             error_code=error_code,
             message=message,
             exception=exc,
+            headers=getattr(exc, "headers", None),
         )
 
     @application.exception_handler(RequestValidationError)
@@ -270,7 +279,7 @@ def register_error_handlers(application: FastAPI, deps: ErrorHandlerDeps) -> Non
         language = request_locale(request, deps)
         message = deps.translate("errors.common.validation_failed", language)
         diagnostic = format_diagnostics(
-            trace_id=getattr(request.state, "trace_id", None) or deps.get_trace_id(),
+            trace_id=request_trace_id(request, deps),
             detail=detail,
         )
         return render_error(
@@ -294,7 +303,7 @@ def register_error_handlers(application: FastAPI, deps: ErrorHandlerDeps) -> Non
             exc,
             request_locale(request, deps),
             translate=deps.translate,
-            trace_id=getattr(request.state, "trace_id", None) or deps.get_trace_id(),
+            trace_id=request_trace_id(request, deps),
         )
         return render_error(
             request,
@@ -317,8 +326,8 @@ def register_error_handlers(application: FastAPI, deps: ErrorHandlerDeps) -> Non
             else fallback_message(exc.status_code, language)
         )
         diagnostic = format_diagnostics(
-            trace_id=getattr(request.state, "trace_id", None) or deps.get_trace_id(),
-            detail=str(exc.detail),
+            trace_id=request_trace_id(request, deps),
+            detail=deps.filter_string(str(exc.detail)),
         )
         code = HTTP_STATUS_TO_BIZ_CODE.get(exc.status_code)
         if code is None:
@@ -336,6 +345,7 @@ def register_error_handlers(application: FastAPI, deps: ErrorHandlerDeps) -> Non
             message=message,
             retryable=exc.status_code >= 500,
             exception=exc,
+            headers=exc.headers,
         )
 
     @application.exception_handler(Exception)
@@ -354,9 +364,9 @@ def register_error_handlers(application: FastAPI, deps: ErrorHandlerDeps) -> Non
             code = BizCode.INTERNAL_ERROR
             status_code = 500
             message = deps.translate("errors.common.internal_error", language)
-        raw = str(exc) if environment != "production" else type(exc).__name__
+        raw = deps.filter_string(str(exc)) if environment != "production" else type(exc).__name__
         diagnostic = format_diagnostics(
-            trace_id=getattr(request.state, "trace_id", None) or deps.get_trace_id(),
+            trace_id=request_trace_id(request, deps),
             detail=raw,
         )
         return render_error(

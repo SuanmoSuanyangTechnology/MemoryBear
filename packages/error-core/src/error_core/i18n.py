@@ -7,6 +7,7 @@ import re
 
 SUPPORTED_LOCALES = frozenset({"zh", "en"})
 _LANGUAGE_TAG = re.compile(r"^(zh|en)(?:-[A-Za-z0-9]{1,8})*$", re.IGNORECASE)
+_QVALUE_PATTERN = re.compile(r"^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)$")
 
 
 def normalize_locale(value: str | None) -> str | None:
@@ -16,27 +17,38 @@ def normalize_locale(value: str | None) -> str | None:
     return match.group(1).lower() if match else None
 
 
+def _parse_quality(parameters: list[str]) -> float | None:
+    quality: float | None = None
+    for raw_parameter in parameters:
+        parameter = raw_parameter.strip()
+        if not parameter:
+            continue
+        name, sep, raw_value = parameter.partition("=")
+        if not sep or name.strip().lower() != "q":
+            continue
+        if quality is not None:
+            return None
+        value = raw_value.strip()
+        if not _QVALUE_PATTERN.fullmatch(value):
+            return None
+        parsed = float(value)
+        if not math.isfinite(parsed) or parsed < 0.0 or parsed > 1.0:
+            return None
+        quality = parsed
+    return 1.0 if quality is None else quality
+
+
 def parse_accept_language(header: str | None) -> str | None:
-    if not header:
+    if not isinstance(header, str) or not header.strip():
         return None
     candidates: list[tuple[float, int, str]] = []
     for index, item in enumerate(header.split(",")):
         parts = item.strip().split(";")
-        language = normalize_locale(parts[0].split("-")[0])
+        language = normalize_locale(parts[0])
         if not language:
             continue
-        quality = 1.0
-        for parameter in parts[1:]:
-            match = re.search(r"(?i)\bq\s*=\s*([\d.]+)", parameter)
-            if not match:
-                continue
-            try:
-                quality = float(match.group(1))
-            except ValueError:
-                quality = 1.0
-            break
-        quality = min(max(quality, 0.0), 1.0)
-        if quality > 0.0 and math.isfinite(quality):
+        quality = _parse_quality(parts[1:])
+        if quality is not None and quality > 0.0:
             candidates.append((quality, -index, language))
     if not candidates:
         return None

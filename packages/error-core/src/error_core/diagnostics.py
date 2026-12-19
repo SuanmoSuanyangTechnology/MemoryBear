@@ -13,6 +13,8 @@ _MAX_TOTAL = 8192
 def truncate_utf8(value: str, max_bytes: int, marker: str = "…") -> str:
     """Truncate on a UTF-8 byte budget without splitting a code point."""
 
+    if max_bytes <= 0:
+        return ""
     encoded = value.encode("utf-8")
     if len(encoded) <= max_bytes:
         return value

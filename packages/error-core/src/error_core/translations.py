@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Mapping
-from contextvars import ContextVar
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar, Token
 from importlib.resources import files
 from pathlib import Path
 from types import MappingProxyType
@@ -34,8 +35,27 @@ def get_current_locale() -> str | None:
     return _current_locale.get()
 
 
-def set_current_locale(locale: str | None) -> None:
-    _current_locale.set(locale)
+def set_current_locale(locale: str | None) -> Token[str | None]:
+    """Bind the current context's locale and return a reset token."""
+
+    return _current_locale.set(locale)
+
+
+def reset_current_locale(token: Token[str | None]) -> None:
+    """Restore the current context's locale using a token from :func:`set_current_locale`."""
+
+    _current_locale.reset(token)
+
+
+@contextmanager
+def locale_context(locale: str | None) -> Iterator[str | None]:
+    """Temporarily bind the current locale and always restore it on exit."""
+
+    token = set_current_locale(locale)
+    try:
+        yield locale
+    finally:
+        reset_current_locale(token)
 
 
 def _validate_entries(entries: Mapping[str, object]) -> None:
@@ -44,10 +64,19 @@ def _validate_entries(entries: Mapping[str, object]) -> None:
     for key, value in entries.items():
         if not isinstance(key, str):
             raise TypeError("Translation keys must be strings")
-        if isinstance(value, dict):
+        if isinstance(value, Mapping):
             _validate_entries(value)
         elif not isinstance(value, str):
             raise TypeError("Translation values must be strings")
+
+
+def _freeze_mapping(entries: Mapping[str, object]) -> Mapping[str, object]:
+    return MappingProxyType(
+        {
+            key: _freeze_mapping(value) if isinstance(value, Mapping) else value
+            for key, value in entries.items()
+        }
+    )
 
 
 class TranslationCatalog:
@@ -136,15 +165,17 @@ class TranslationCatalog:
                 if "codes" in raw:
                     raise ValueError("translation namespace conflict: codes")
                 merged = dict(raw)
-                merged["codes"] = dict(code_catalog(locale))
+                merged["codes"] = code_catalog(locale)
                 _validate_entries(merged)
-                catalogs[locale] = MappingProxyType(merged)
+                catalogs[locale] = _freeze_mapping(merged)
         except (OSError, TypeError, ValueError) as exc:
             raise ValueError(f"Invalid {self._label} translation resources") from exc
         return MappingProxyType(catalogs)
 
     @staticmethod
     def _lookup(catalog: Mapping[str, object], key: str) -> str | None:
+        if not isinstance(key, str):
+            return None
         parts = key.split(".")
         if len(parts) < 2:
             return None
@@ -160,5 +191,7 @@ __all__ = [
     "SUPPORTED_LOCALES",
     "TranslationCatalog",
     "get_current_locale",
+    "locale_context",
+    "reset_current_locale",
     "set_current_locale",
 ]
