@@ -40,7 +40,7 @@ from ..repositories.chunks import (
     settle_count,
 )
 from . import chunk as legacy
-from .chunk_indexing import index_interactive
+from .chunk_indexing import PLAIN_SLOT, index_interactive, publish_batch_receipts
 from .chunk_online import prepare_edit
 
 logger = logging.getLogger(__name__)
@@ -173,6 +173,10 @@ async def _mutate(
                     await db.run_sync(check_relations, document, value)
                 if create_identity is None:
                     rows = [await db.run_sync(insert_chunk, document, value) for value in data]
+                    if batch and versioned:
+                        # 与 PG 受理一起登记位置，文档清理和多模态正式投影都能撤下临时正文。
+                        for row in rows:
+                            row.es_issued_slots = [PLAIN_SLOT]
                 else:
                     actor_id, request_id = create_identity
                     key = uuid.uuid5(document.id, f"create:{actor_id}:{request_id}").hex
@@ -311,6 +315,15 @@ async def mutate_chunks(
     if any(item.index_status == "not_required" for item in result):
         await legacy.dispatch_graph_best_effort(snapshot)
     if batch and versioned:
+        try:
+            await asyncio.to_thread(
+                publish_batch_receipts, runtime, snapshot.knowledge_id, snapshot.document_id,
+                [item.chunk_id for item in result],
+            )
+        except (ApiError, TransportError, RuntimeError) as exc:
+            # PG 已受理。临时投影不可用时仍由原 Worker 重试完整投影，不能触发整批重提。
+            logger.warning("批量分块受理回执尚未投影 document_id=%s type=%s",
+                           snapshot.document_id, type(exc).__name__)
         return result
     loop = asyncio.get_running_loop()
     try:
@@ -399,7 +412,7 @@ async def get_chunk(
             runtime, snapshot.knowledge_id, stmt, keys=[key], vectors=True
         ):
             if data.chunk_id == key:
-                view = chunk_view(es_chunks.as_row(doc, data, rev), doc, versioned=versioned)
+                view = chunk_view(es_chunks.as_row(doc, data, rev, hit), doc, versioned=versioned)
                 view["vector"] = hit["_source"].get("vector")
                 view["metadata"]["score"] = hit.get("_score") if versioned else None
                 return view
@@ -579,8 +592,8 @@ async def _es_page(runtime, snapshot, page, pagesize, keywords, versioned):
         if fast is not None:
             values, total = fast
             return _page([
-                _listed(es_chunks.as_row(doc, data, rev), doc, versioned=versioned)
-                for doc, data, rev, _ in values
+                _listed(es_chunks.as_row(doc, data, rev, hit), doc, versioned=versioned)
+                for doc, data, rev, hit in values
             ], page, pagesize, total)
     scores = {}
     order = {}
@@ -603,18 +616,18 @@ async def _es_page(runtime, snapshot, page, pagesize, keywords, versioned):
     selected = keys[offset:offset + pagesize]
     items = {}
     for part in batched(selected, 500):
-        async for doc, data, rev, _ in es_chunks.scan(runtime, kb, stmt, keys=part):
+        async for doc, data, rev, hit in es_chunks.scan(runtime, kb, stmt, keys=part):
             items[data.chunk_id] = _listed(
-                es_chunks.as_row(doc, data, rev), doc, versioned=versioned
+                es_chunks.as_row(doc, data, rev, hit), doc, versioned=versioned
             )
     if snapshot.parent_child_mode:
         for item in items.values():
             item["children"] = []
         for part in batched(items, 500):
-            async for doc, data, rev, _ in es_chunks.scan(runtime, kb, stmt, parents=part):
+            async for doc, data, rev, hit in es_chunks.scan(runtime, kb, stmt, parents=part):
                 if data.chunk_type == "child" and data.parent_id in items:
                     items[data.parent_id]["children"].append(
-                        _listed(es_chunks.as_row(doc, data, rev), doc, versioned=versioned)
+                        _listed(es_chunks.as_row(doc, data, rev, hit), doc, versioned=versioned)
                     )
     return _page([items[k] for k in selected if k in items], page, pagesize, len(keys))
 

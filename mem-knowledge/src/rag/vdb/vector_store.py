@@ -310,7 +310,7 @@ class TaskVectorStore:
         )
         version = es_version(self._client.info())
         vector_mapping = dense_vector_mapping(version, dimensions)
-        if defer_dimension and self._embedding_dimension is None:
+        if defer_dimension and sample is None and self._embedding_dimension is None:
             # 父块可能先于第一条带向量的子块到达。不能据此把维度固定成 768。
             if version < (8, 11):
                 raise RuntimeError("当前 ES 版本须等首个向量创建索引后再投递父块")

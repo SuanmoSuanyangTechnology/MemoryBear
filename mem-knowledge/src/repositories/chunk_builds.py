@@ -27,7 +27,9 @@ async def switch_embedding_index(db, kb, target):
         Document.kb_id == kb.id,
         Document.chunks_delete_requested_at.is_(None),
         ~Document.chunks_initialized,
+        # 历史登记数可能为零，已就绪的文档也要先确认 ES 实际内容。
         (Document.chunk_num > 0)
+        | (Document.progress == 1)
         | select(Chunk.chunk_id).where(Chunk.document_id == Document.id).exists(),
     )
     if await db.scalar(select(pending.exists())):

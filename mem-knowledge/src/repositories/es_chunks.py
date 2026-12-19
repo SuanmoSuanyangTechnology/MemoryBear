@@ -95,6 +95,8 @@ def _logical(hit, kb, docs):
         raise InvalidChunk("chunk_id")
     meta["doc_id"] = key
     meta.setdefault("status", 0)
+    if "pending_status" in src:
+        meta["status"] = src["pending_status"]
     # 历史 QA 的单条编辑写顶层问题和答案。迁移审计另行隔离冲突。
     for field in ("chunk_type", "parent_id", "source_chunk_id", "question", "answer"):
         if field in src:
@@ -162,6 +164,9 @@ async def _visible_page(runtime, kb, stmt, index, hits, *, enabled):
             continue
         if enabled and not (data.is_enabled and data.status == 1):
             continue
+        if "pending_status" in hit["_source"] and (enabled or fact is None):
+            continue
+        hit["index_status"] = fact.index_status if fact else "done"
         yield doc, data, rev, hit
 
 
@@ -234,14 +239,14 @@ async def matching_records(runtime, kb, keys, *, ids=None, names=None):
     return result
 
 
-def as_row(doc, data, revision):
+def as_row(doc, data, revision, hit):
     """复用接口响应模型，不将 ES 记录附加到 ORM 会话。"""
     return Chunk(
         document_id=doc.id,
         knowledge_id=doc.kb_id,
         revision=revision,
         indexed_revision=revision,
-        index_status="done",
+        index_status=hit["index_status"],
         **asdict(data),
     )
 

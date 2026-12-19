@@ -254,7 +254,7 @@ def persist_batch(
                 else:
                     check_relations(db, document, value)
                     insert_chunk(db, document, value, batch=batch)
-                # 同一页内的子块/QA 可能引用刚写入的 引用块。
+                # 同一页内的子块/QA 可能引用刚写入的父块或来源块。
                 if value.reference_only:
                     db.flush()
     with runtime.database.sync_session() as db, db.begin():
