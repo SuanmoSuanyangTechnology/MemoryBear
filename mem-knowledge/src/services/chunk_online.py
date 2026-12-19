@@ -239,6 +239,7 @@ def initialize(
     pause: Callable[[], None] | None = None,
     delay=0.0,
     expected_index_id: str | None = None,
+    on_commit: Callable[[int, float], None] | None = None,
 ) -> Result:
     written, longest = 0, 0.0
     try:
@@ -286,10 +287,14 @@ def initialize(
                                 raise
                             # 已退出事务，优先让正在编辑的用户提交，短暂冲突无需重新抓整篇。
                             time.sleep(0.025 * (attempt + 1))
-                    longest = max(longest, round(1000 * (time.monotonic() - started), 2))
+                    page_ms = round(1000 * (time.monotonic() - started), 2)
+                    longest = max(longest, page_ms)
                     if isinstance(result, Result):
                         return Result(result.status, written, result.reason, longest)
                     written += result
+                    # 已经退出 PG 写事务，暂停、进度落盘与限速均不再占用文档锁。
+                    if on_commit:
+                        on_commit(result, page_ms)
                     if delay:
                         time.sleep(delay)
                 if pause:

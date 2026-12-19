@@ -40,7 +40,7 @@ class State:
         self.manifest = self.folder / "plan.json"
         self.stop = self.folder / "pause"
         self.counts = Counter(inserted=0, planned_rows=0)
-        self.started = time.monotonic()
+        self.started = self._reported = time.monotonic()
         self.mode = ""
         self.total = 0
         self.run_id = None
@@ -66,6 +66,7 @@ class State:
             counts=dict(self.counts),
             **extra,
         )
+        self._reported = time.monotonic()
         self.save(self.progress, value)
         print(json.dumps(value, ensure_ascii=False, default=str), flush=True)
 
@@ -78,6 +79,22 @@ class State:
         }
         with (self.folder / "events.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(value, default=str, ensure_ascii=False) + "\n")
+
+    def page_committed(self, count, elapsed_ms):
+        # 按已提交的页累加。中断时本篇尚无完成事件，但已提交部分仍应可见。
+        self.counts["inserted"] += count
+        self.counts["committed_pages"] += 1
+        self.counts["max_page_ms"] = max(self.counts["max_page_ms"], elapsed_ms)
+        self.record(
+            {
+                "status": "page_committed",
+                "target": self.current,
+                "inserted": count,
+                "page_ms": elapsed_ms,
+            }
+        )
+        if self.counts["committed_pages"] == 1 or time.monotonic() - self._reported >= 5:
+            self.save_status("running")
 
     def pause_point(self):
         if self.stop.exists():
@@ -193,16 +210,15 @@ def _work(runtime, args, state, plan):
                         delay=args.delay,
                         pause=state.pause_point,
                         expected_index_id=identity["uuid"],
+                        on_commit=state.page_committed,
                     )
                 except (ApiError, TransportError, RedisError) as exc:
                     result = online.Result("busy", reason=type(exc).__name__)
                 state.record(
                     dict(knowledge_id=kb, document_id=doc, attempt=attempt + 1, **asdict(result))
                 )
-                state.counts["planned_rows" if args.action == "plan" else "inserted"] += (
-                    result.count
-                )
-                state.counts["max_page_ms"] = max(state.counts["max_page_ms"], result.max_page_ms)
+                if args.action == "plan":
+                    state.counts["planned_rows"] += result.count
                 if result.status == "busy" and attempt + 1 < args.attempts:
                     retry.append(doc)
                 else:
