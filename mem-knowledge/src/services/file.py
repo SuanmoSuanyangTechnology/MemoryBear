@@ -478,7 +478,7 @@ async def save_upload(
     content: bytes,
     content_type: str | None,
 ) -> UploadOutcome:
-    """Keep ordinary/text/QA upload compensation, including uncertain commits."""
+    """保留自定义文本上传的存储补偿行为。"""
     result = await save_upload_result(runtime, storage, plan, principal, content, content_type)
     if result.error is not None and result.object_saved and not result.committed:
         await compensate_storage_upload(storage, plan.file_key)
