@@ -177,10 +177,6 @@ def settle_progress(session, document, state):
                 message += f"，其中 {counts['failed']} 页失败，其余页面仍在处理"
         else:
             message = f"Wiki 页面处理结束，成功 {counts['succeeded']} 页"
-            if counts["skipped"]:
-                message += f"，跳过 {counts['skipped']} 页"
-            if counts["failed"]:
-                message += f"，失败 {counts['failed']} 页"
         append_log(document, message)
 
 
