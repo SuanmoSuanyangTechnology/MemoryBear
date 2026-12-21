@@ -225,12 +225,16 @@ Generation is a later, explicitly scoped extension over the read service:
 - The write entry points now publish fast write and the RAG index write to
   `memory_jobs.write.fast` / `memory_jobs.write.rag` on `memory_jobs_fast_tasks`,
   and the graph write to `memory_jobs.write.graph` on its own `memory_graph_tasks`
-  queue; deploy memory-jobs workers consuming both queues.
-- Every submission carries `TaskPriority.INTERACTIVE` — 9 on AMQP, the highest
-  level — and the producer declares `memory_jobs_tasks` with the same
-  `x-max-priority` as the worker, so a request someone is waiting on is dequeued
-  before memory-jobs' nightly sweep (0) and any bulk fan-out (5). Task name,
-  queue, routing table and the priority levels all come from
+  queue; deploy memory-jobs workers consuming both queues. Upgrade all
+  memory-jobs workers (including the admission worker and the graph worker)
+  before rolling this service, so no old admission worker declares
+  `memory_graph_tasks` without `x-max-priority`.
+- Write submissions use `TaskPriority.INTERACTIVE` (9) for the user-visible fast
+  write and `TaskPriority.NORMAL` (5) for graph extraction and RAG indexing.
+  The producer declares the target queue with the same `x-max-priority` as the
+  worker (all memory-jobs-owned queues use 9), so an interactive request is
+  dequeued before memory-jobs' nightly sweep (0) and background sweeps. Task
+  name, queue, routing table and the priority levels all come from
   `task_bridge.mem_router`, which memory-jobs configures its worker from.
   Changing one side alone leaves submissions unread, unprioritised, or rejected
   with `PRECONDITION_FAILED`.

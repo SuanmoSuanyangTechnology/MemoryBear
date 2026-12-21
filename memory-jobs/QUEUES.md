@@ -146,7 +146,12 @@ memory-profile 投递。
 - 派生方 memory-profile 通过 dispatch admission 投递，`WriteTaskRule` 显式携带
   `memory_graph_tasks` 队列。
 - 优先级走 `NORMAL(5)`；队列同样以 `x-max-priority=9` 声明。
-- 未部署消费该队列的 worker 时，消息只会在 broker 中堆积。
+- 未部署消费该队列的 worker 时，消息只会在 broker 中堆积；默认容器 CMD 只消费
+  `memory_jobs_tasks`，图写必须单独部署 `--queues=memory_graph_tasks` 的 worker。
+- **滚动升级顺序**：旧版 memory-jobs 的 admission worker 不认识 `memory_graph_tasks`，
+  派发时会自动声明成不带 `x-max-priority` 的队列，与新版 worker 带优先级的声明冲突
+  （`PRECONDITION_FAILED`）。因此先完成 memory-jobs（含图写 worker 与 admission worker）
+  的升级，再升级 memory-profile；如果新旧 admission worker 必然重叠，先暂停图写投递。
 
 ---
 
