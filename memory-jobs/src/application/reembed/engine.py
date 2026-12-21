@@ -322,6 +322,11 @@ def rebuild_rag_end_user_vectors(
                 processed += success
                 if failed_nodes:
                     failed += failed_nodes
+                    # Partial bulk failure: mark incomplete and record the
+                    # reason, but keep advancing the cursor so a permanently
+                    # failing doc does not block later pages (API parity).
+                    # A retry resumes after this page; on the last page no
+                    # cursor is advanced, so that page is redone.
                     incomplete = True
                     first_error = first_error or (
                         f"write rag_memory: {failed_nodes} doc(s) failed"

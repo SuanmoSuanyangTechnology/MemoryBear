@@ -201,7 +201,7 @@ class Neo4jReembedNodeStore(ReembedNodeStore):
             nodes.append(
                 {
                     "id": record.get("id"),
-                    target.text_field: record.get(text_field),
+                    target.text_field: record.get(target.text_field),
                 }
             )
             last_cursor = record.get("cursor")
