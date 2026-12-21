@@ -19,6 +19,7 @@ from ..errors import KnowledgeError
 from ..errors.mapping import map_storage_error
 from ..models.owned import (
     FILE_ROLE_DERIVED_IMAGE,
+    ChunkIndexBuild,
     Document,
     File,
     Knowledge,
@@ -120,33 +121,51 @@ async def change_document_status(
 ) -> int:
     """Update ES recall metadata without rebuilding or re-embedding chunks."""
     async with runtime.database.async_session() as db:
-        index = await db.scalar(
-            select(Knowledge.chunk_index_name).where(Knowledge.id == knowledge_id)
-        )
-    index = index or collection_name_for_knowledge(knowledge_id)
+        row = (
+            await db.execute(
+                select(
+                    Knowledge.chunk_index_name,
+                    ChunkIndexBuild.source_index,
+                    ChunkIndexBuild.target_index,
+                )
+                .outerjoin(ChunkIndexBuild, ChunkIndexBuild.knowledge_id == Knowledge.id)
+                .where(Knowledge.id == knowledge_id)
+            )
+        ).first()
+    indexes = {
+        value for value in (
+            row[0] if row else None,
+            row[1] if row else None,
+            row[2] if row else None,
+            collection_name_for_knowledge(knowledge_id),
+        ) if value
+    }
     client = await runtime.elasticsearch.client()
-    if not await client.indices.exists(index=index):
-        return 0
-    result = await client.update_by_query(
-        index=index,
-        query={"term": {"metadata.document_id": str(document_id)}},
-        script={
-            "source": (
-                "if (ctx._source.metadata == null) { ctx.op = 'noop'; } "
-                "else { def enabled = ctx._source.metadata.is_enabled; "
-                "if (enabled == null) { enabled = true; } "
-                "ctx._source.metadata.status = params.new_status == 1 && enabled ? 1 : 0; }"
-            ),
-            "params": {"new_status": int(status)},
-        },
-        conflicts="abort",
-        refresh=True,
-        wait_for_completion=True,
-    )
-    require_complete(result, "document_status")
-    if result.get("failures"):
-        raise RuntimeError("文档状态索引更新失败")
-    return int(result.get("updated", 0))
+    updated = 0
+    for index in sorted(indexes):
+        if not await client.indices.exists(index=index):
+            continue
+        result = await client.update_by_query(
+            index=index,
+            query={"term": {"metadata.document_id": str(document_id)}},
+            script={
+                "source": (
+                    "if (ctx._source.metadata == null) { ctx.op = 'noop'; } "
+                    "else { def enabled = ctx._source.metadata.is_enabled; "
+                    "if (enabled == null) { enabled = true; } "
+                    "ctx._source.metadata.status = params.new_status == 1 && enabled ? 1 : 0; }"
+                ),
+                "params": {"new_status": int(status)},
+            },
+            conflicts="abort",
+            refresh=True,
+            wait_for_completion=True,
+        )
+        require_complete(result, "document_status")
+        if result.get("failures"):
+            raise RuntimeError("文档状态索引更新失败")
+        updated += int(result.get("updated", 0))
+    return updated
 
 
 async def list_documents(
