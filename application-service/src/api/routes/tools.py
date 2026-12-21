@@ -46,6 +46,7 @@ Caller = Annotated[Principal, Depends(get_principal)]
 RuntimeDep = Annotated[ProcessRuntime, Depends(get_runtime)]
 
 _TOOL_TAB = ("business.resources", "tool")
+_resource_tool_read = require_tenant_tab(*_TOOL_TAB, resource_guard="resource_center_read")
 _tool_tab_read = require_either_tenant_tab(
     _TOOL_TAB, ("business.application", "orchestration"), resource_guard="none"
 )
@@ -71,7 +72,7 @@ async def _tool_read(
     "/statistics",
     summary="获取工具统计信息",
     response_model=ApiResponse,
-    dependencies=[Depends(require_tenant_tab("business.resources", "tool"))],
+    dependencies=[Depends(_resource_tool_read)],
 )
 def get_tool_statistics(db: DbSession, principal: Caller):
     """Get tool statistics"""
@@ -189,7 +190,7 @@ def get_tool_methods(tool_id: str, db: DbSession, principal: Caller):
     summary="获取工具详情",
     response_model=ApiResponse,
     # 详情包含自定义工具认证和 MCP 连接配置，不能与编排页签共享。
-    dependencies=[Depends(require_tenant_tab("business.resources", "tool"))],
+    dependencies=[Depends(_resource_tool_read)],
 )
 def get_tool(
         tool_id: str,
