@@ -23,6 +23,8 @@ import {
   isPptExt,
   isPreviewableExt,
   MAX_PREVIEW_ROWS,
+  PDF_MIN_SCALE,
+  PDF_MAX_SCALE,
 } from './utils';
 
 interface DocumentPreviewProps {
@@ -52,6 +54,7 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
     htmlContent,
     excelData,
     csvTruncated,
+    pdfContainerRef,
     pdfCanvasRef,
     pdfCurrentPage,
     pdfTotalPages,
@@ -211,12 +214,12 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
       )}
 
       {/* PDF preview - with pagination and zoom */}
-      {isPdfExt(ext) && !error && !loading && (
+      {isPdfExt(ext) && !error && (
         <>
-          <Flex justify="center" className="rb:w-full rb:flex-1 rb:overflow-auto rb:bg-gray-100 rb:p-4!">
+          <Flex ref={pdfContainerRef} justify="center" className="rb:w-full rb:flex-1 rb:overflow-auto rb:bg-gray-100 rb:p-4!">
             <canvas ref={pdfCanvasRef} className="rb:shadow-lg" />
           </Flex>
-          {pdfTotalPages > 0 && (
+          {!loading && pdfTotalPages > 0 && (
             <PaginationBar
               currentPage={pdfCurrentPage}
               totalPages={pdfTotalPages}
@@ -226,8 +229,8 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
                   <Button
                     size="small"
                     icon={<ZoomOutOutlined />}
-                    disabled={pdfScale <= 0.5}
-                    onClick={() => handlePdfZoom(-0.25)}
+                    disabled={pdfScale <= PDF_MIN_SCALE}
+                    onClick={() => handlePdfZoom(-0.05)}
                   />
                   <span className="rb:text-sm rb:text-gray-600 rb:min-w-12 rb:text-center">
                     {Math.round(pdfScale * 100)}%
@@ -235,8 +238,8 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
                   <Button
                     size="small"
                     icon={<ZoomInOutlined />}
-                    disabled={pdfScale >= 3}
-                    onClick={() => handlePdfZoom(0.25)}
+                    disabled={pdfScale >= PDF_MAX_SCALE}
+                    onClick={() => handlePdfZoom(0.05)}
                   />
                 </Flex>
               }

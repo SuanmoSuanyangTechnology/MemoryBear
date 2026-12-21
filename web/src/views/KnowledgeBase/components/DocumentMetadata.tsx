@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-06-05 13:33:10 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-06-17 17:20:34
- */
 import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Input, Space, App, Form, InputNumber, DatePicker, Tooltip, Flex } from 'antd';
@@ -171,9 +165,9 @@ const DocumentMetadata: React.FC<DocumentMetadataProps> = ({ documentId, knowled
     <div className="rb:mb-4">
       <Flex align="center" justify="space-between" className="rb:mb-3!">
         <Flex align="center" gap={8}>
-          <span className="rb:font-medium rb:text-lg">{t('knowledgeBase.metadata.label')}</span>
+          <span className="rb:font-medium rb:text-[14px]">{t('knowledgeBase.metadata.label')}</span>
           <Tooltip title={t('knowledgeBase.metadata.description')}>
-            <div className="rb:size-4.5 rb:bg-cover rb:bg-[url('@/assets/images/common/question.svg')] rb:shrink-0"></div>
+            <div className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/common/question.svg')] rb:shrink-0"></div>
           </Tooltip>
         </Flex>
         {isEditing ? (
@@ -187,7 +181,7 @@ const DocumentMetadata: React.FC<DocumentMetadataProps> = ({ documentId, knowled
           </Space>
         ) : (
           <Button
-            type="text"
+            type="link"
             onClick={handleStartEdit}
           >
             {t('common.edit')}

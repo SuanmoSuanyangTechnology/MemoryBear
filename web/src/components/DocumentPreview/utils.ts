@@ -15,6 +15,9 @@ export const previewableTypes = [
 export const CSV_PREVIEW_SIZE = 1 * 1024 * 1024;
 // 最大预览行数
 export const MAX_PREVIEW_ROWS = 500;
+// PDF 缩放范围
+export const PDF_MIN_SCALE = 0.1;
+export const PDF_MAX_SCALE = 3;
 
 const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp'];
 
