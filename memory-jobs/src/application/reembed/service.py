@@ -284,7 +284,15 @@ class ReembedService:
             vectors = embedder.embed_documents(["dimension probe"])
         except Exception as exc:  # noqa: BLE001 - reported as probe failure
             return None, f"embedding probe failed: {exc}", EMBEDDING_PROBE_FAILED
-        dimension = len(vectors[0]) if vectors and vectors[0] is not None else 0
+        if not vectors or not vectors[0]:
+            # Empty provider output is a transient probe failure, not an
+            # unsupported dimension (which would permanently fail the job).
+            return (
+                None,
+                "embedding probe returned no vector",
+                EMBEDDING_PROBE_FAILED,
+            )
+        dimension = len(vectors[0])
         if not is_supported_embedding_dimension(dimension):
             return (
                 None,

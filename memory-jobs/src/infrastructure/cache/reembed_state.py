@@ -48,6 +48,12 @@ def _key(job_id: str, suffix: str) -> str:
     return f"{_KEY_PREFIX}:{job_id}:{suffix}"
 
 
+def _escape_glob(value: str) -> str:
+    """Escape Redis SCAN MATCH glob metacharacters."""
+
+    return "".join(f"\\{ch}" if ch in "\\*?[]" else ch for ch in value)
+
+
 def cursor_key(job_id: str, end_user_id: str, label: str) -> str:
     return _key(job_id, f"cursor:{end_user_id}:{label}")
 
@@ -253,7 +259,11 @@ class RedisReembedStateStore(ReembedStateStore):
 
     def clear_label_cursors(self, job_id: str, end_user_id: str) -> None:
         def drop(client):
-            pattern = _key(job_id, f"cursor:{end_user_id}:*")
+            safe_job_id = _escape_glob(job_id)
+            safe_end_user_id = _escape_glob(end_user_id)
+            pattern = (
+                f"{_KEY_PREFIX}:{safe_job_id}:cursor:{safe_end_user_id}:*"
+            )
             for key in client.scan_iter(match=pattern, count=100):
                 client.delete(key)
 
