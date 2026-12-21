@@ -17,6 +17,7 @@ identity-service 单一 owner 负责，本服务只读，不建表不播种。
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Annotated
 
@@ -36,7 +37,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from src.bootstrap import get_settings
-from src.middleware.auth import SOURCE_INTERNAL
+from src.middleware.auth import SOURCE_EXTERNAL, SOURCE_INTERNAL
+from src.models.references.dashboard_model import DashboardApiKey
 from src.models.references.user_model import User
 from src.models.references.workspace_member_model import WorkspaceMember
 from src.models.references.workspace_model import Workspace
@@ -56,14 +58,28 @@ def _denied(detail: str = "无权访问该资源") -> HTTPException:
 async def get_current_user(request: Request, db: Annotated[AsyncSession, Depends(get_db)]):
     """把网关认证出的 MemoryPrincipal 补齐成公共包要的 user 形态。
 
-    只接受用户面（actor）；API Key 面走 scopes 契约，不进菜单权限。
+    Key 仅为资源守卫解析创建者，不替换业务层的 Key 身份。
     """
     context = getattr(request.state, "memory_context", None)
-    if context is None or context.source != SOURCE_INTERNAL or context.actor_kind != "actor":
+    if context is None:
         raise HTTPException(status_code=401, detail="user authentication required")
-    user = await db.get(User, context.actor_id)
+    if context.source == SOURCE_EXTERNAL and context.actor_kind == "apikey":
+        now = datetime.now(UTC).replace(tzinfo=None)
+        user = await db.scalar(
+            select(User).join(DashboardApiKey, DashboardApiKey.created_by == User.id).where(
+                DashboardApiKey.id == context.actor_id,
+                DashboardApiKey.workspace_id == context.workspace_id,
+                DashboardApiKey.is_active.is_(True),
+                DashboardApiKey.expires_at.is_(None) | (DashboardApiKey.expires_at > now),
+            )
+        )
+    elif context.source == SOURCE_INTERNAL and context.actor_kind == "actor":
+        user = await db.get(User, context.actor_id)
+    else:
+        raise HTTPException(status_code=401, detail="user authentication required")
     if user is None or not user.is_active or user.tenant_id != context.tenant_id:
         raise _denied()
+    request.state.is_api_key = context.actor_kind == "apikey"
     return SimpleNamespace(
         id=user.id,
         tenant_id=user.tenant_id,
@@ -84,11 +100,9 @@ async def current_workspace_member_guard(request: Request, user, db: AsyncSessio
 
 async def _check_current_workspace(user, db: AsyncSession) -> bool:
     workspace = await db.get(Workspace, user.current_workspace_id)
-    if workspace is None or workspace.is_active is False:
+    if workspace is None or workspace.is_active is False or workspace.tenant_id != user.tenant_id:
         raise _denied()
     if user.is_superuser:
-        if workspace.tenant_id != user.tenant_id:
-            raise _denied()
         return True
     member = await db.scalar(
         select(WorkspaceMember).where(
