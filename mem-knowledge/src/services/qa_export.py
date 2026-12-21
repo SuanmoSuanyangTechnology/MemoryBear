@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from ..application.runtime import ProcessRuntime
 from ..models.owned import Chunk, Document
+from ..repositories import es_chunks
 from ..repositories.chunks import public_documents
 
 QA_EXPORT_COLUMNS = ("question", "answer")
@@ -34,6 +35,18 @@ async def collect_qa_pairs(
     runtime: ProcessRuntime, kb_id: uuid.UUID | str, document_id: uuid.UUID | str | None = None,
 ) -> list[dict[str, str]]:
     kb = uuid.UUID(str(kb_id))
+    if runtime.settings.kb_chunk_read_from_es:
+        scope = es_chunks.scope(kb, *public_documents())
+        if document_id is not None:
+            scope = scope.where(Document.id == uuid.UUID(str(document_id)))
+        else:
+            scope = scope.where(Document.status == 1)
+        pairs = [
+            (doc.id, data.sort_id, data.chunk_id, data.question, data.answer)
+            async for doc, data, _, _ in es_chunks.scan(runtime, kb, scope, qa_only=True)
+            if data.chunk_type == "qa" and (document_id is not None or data.status == 1)
+        ]
+        return [{"question": q or "", "answer": a or ""} for _, _, _, q, a in sorted(pairs)]
     query = select(Chunk.question, Chunk.answer).join(
         Document, (Document.id == Chunk.document_id) & (Document.kb_id == Chunk.knowledge_id)
     ).where(Chunk.knowledge_id == kb, Chunk.chunk_type == "qa", Chunk.deleted.is_(False),

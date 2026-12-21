@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from scripts.compare_legacy_contracts import (
+    active_legacy_operations,
     collect_legacy_operations,
     compare_openapi_operations,
     compare_openapi_responses,
@@ -22,7 +23,8 @@ EXPECTED_HEALTH_PATHS = {
 def main() -> None:
     schema = create_app().openapi()
     legacy_root = Path(__file__).resolve().parents[2] / "api"
-    operations, _counts = collect_legacy_operations(legacy_root)
+    inventory, _counts = collect_legacy_operations(legacy_root)
+    operations = active_legacy_operations(inventory)
     errors = compare_openapi_operations(schema, operations)
     errors.extend(compare_openapi_responses(schema, operations))
     if errors:

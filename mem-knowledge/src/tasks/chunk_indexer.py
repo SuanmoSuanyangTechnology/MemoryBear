@@ -71,7 +71,7 @@ def index_once(runtime: ProcessRuntime, pool: ThreadPoolExecutor) -> int:
     groups = defaultdict(list)
     for claim in claims:
         # 撤下无需模型。末次租约结果未知时必须逐条核验，不能再次写入。
-        kind = claim.token if claim.recovery_only else claim.deleted or claim.data.pg_only
+        kind = claim.token if claim.recovery_only else claim.deleted or claim.data.reference_only
         groups[(claim.document_id, kind)].append(claim)
     pending = {pool.submit(_index_group, runtime, group): group for group in groups.values()}
     graph_documents = set()

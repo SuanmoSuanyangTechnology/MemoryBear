@@ -29,12 +29,12 @@ from ..dependencies import (
     get_source,
     is_manager_request,
 )
-from ..query_validation import localized_query_validation
 from ..permission_dependencies import (
     KNOWLEDGE_READ,
     require_knowledge_action,
     require_knowledge_optional_download,
 )
+from ..query_validation import localized_query_validation
 from ..schemas.chunk import KnowledgeRetrievalSource
 from ..schemas.common import SERVICE_UNAVAILABLE_RESPONSE, SuccessEnvelope, success
 from ..schemas.document import DocumentCreate, DocumentUpdate
@@ -183,6 +183,9 @@ async def update_document(
             update_data,
             principal,
         )
+    if "status" in plan.update_fields:
+        from ...services.chunk_online import before_batch
+        await asyncio.to_thread(before_batch, runtime, plan.document_id)
     async with runtime.database.async_session() as db:
         document, wiki_pages, wiki_delivery, graph_config = (
             await document_service.apply_document_update(db, plan, principal)

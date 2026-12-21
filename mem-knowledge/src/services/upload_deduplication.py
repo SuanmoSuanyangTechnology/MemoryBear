@@ -29,6 +29,10 @@ class DuplicateUploadError(Exception):
 
 
 async def require_new_content(db: AsyncSession, plan: file_service.UploadPlan) -> None:
+    # 删除已提交但文件清理尚未完成时，只有全部引用都在删除的原件可忽略。
+    # 独立文件和仍有任一存续引用的共享原件继续占用指纹。
+    references = select(Document.id).where(Document.file_id == File.id)
+    live = references.where(Document.chunks_delete_requested_at.is_(None))
     filename = await db.scalar(
         select(File.file_name)
         .join(UploadFingerprint, UploadFingerprint.file_id == File.id)
@@ -37,6 +41,7 @@ async def require_new_content(db: AsyncSession, plan: file_service.UploadPlan) -
             UploadFingerprint.digest == plan.digest,
             File.kb_id == plan.kb_id,
             File.file_role == FILE_ROLE_SOURCE,
+            ~references.exists() | live.exists(),
         )
         .order_by(File.created_at, File.id)
         .limit(1)

@@ -28,6 +28,7 @@ from ..rag.models.task_runtime import TaskModelFactory
 from ..rag.vdb.snapshot import iter_snapshot, require_complete
 from ..rag.vdb.vector_store import TaskVectorStore, collection_name_for_knowledge
 from ..repositories.chunks import (
+    ChunkData,
     Claim,
     claim_chunks,
     claim_matches,
@@ -82,7 +83,7 @@ def _resolve_profile(
         chunk = claim.data.as_document_chunk(document)
         index_strategy = knowledge_configuration(knowledge).index_strategy
         need_model = index_strategy in {"rag", "rag_wiki"} and not (
-            claim.deleted or claim.data.pg_only
+            claim.deleted or claim.data.reference_only
         )
         configured_model, index = target or (
             knowledge.embedding_id,
@@ -146,9 +147,9 @@ def profile_key(profile: IndexProfile, claim: Claim) -> str:
 
 
 def _desired_slots(claim: Claim, profile: IndexProfile) -> set[str]:
-    if claim.deleted or claim.data.pg_only:
+    if claim.deleted:
         return set()
-    if not profile.multimodal:
+    if claim.data.reference_only or not profile.multimodal:
         return {PLAIN_SLOT}
     return {f"{unit.kind}:{unit.unit_index}" for unit in build_retrieval_units(profile.chunk)}
 
@@ -215,7 +216,7 @@ def _visible(client: Any, index: str, claim: Claim, desired: set[str]) -> bool:
         if hit["_id"] not in expected:
             return False
         row = hit["_source"]
-        if row.get("content_revision") != claim.revision:
+        if "pending_status" in row or row.get("content_revision") != claim.revision:
             return False
         actual[hit["_id"]] = not row.get(DELETE_MARKER, False)
     return all(actual.get(key) == (slot in desired) for key, slot in expected.items())
@@ -226,7 +227,15 @@ def _operations(
     actions: list[dict] | None = None,
 ) -> tuple[list[dict], list[float] | None]:
     sources = {}
-    if desired:
+    if desired and claim.data.reference_only:
+        # 父块和来源块供列表、Wiki 和召回引用回读，不生成向量和检索单元。
+        meta = profile.chunk.metadata
+        sources[PLAIN_SLOT] = {
+            "page_content": profile.chunk.page_content,
+            "metadata": meta,
+            "chunk_type": claim.data.chunk_type,
+        }
+    elif desired:
         if actions is None:
             with handle_chunk_embedding_length():
                 actions = list(profile.store.prepare_chunks([profile.chunk]).actions)
@@ -280,12 +289,59 @@ def _ensure_index(client, profile, index, sample, *, desired):
     if not desired or client.indices.exists(index=index):
         return
     try:
-        profile.store.create_collection(sample)
+        if sample is None and profile.chunk.metadata.get("chunk_type") in {"parent", "source"}:
+            profile.store.create_collection(None, defer_dimension=True)
+        else:
+            profile.store.create_collection(sample)
     except BadRequestError as exc:
         reason = exc.body.get("error", {}) if isinstance(exc.body, dict) else {}
         if (not isinstance(reason, dict)
                 or reason.get("type") != "resource_already_exists_exception"):
             raise
+
+
+def publish_batch_receipts(runtime, kb_id, doc_id, keys):
+    """批量创建可先返回。只创建尚不存在的正文，不覆盖先到的正式投影或删除标记。"""
+    with runtime.database.sync_session() as db:
+        index = db.scalar(select(Knowledge.chunk_index_name).where(Knowledge.id == kb_id))
+        index = index or collection_name_for_knowledge(kb_id)
+    client = runtime.elasticsearch.sync_client()
+    if not client.indices.exists(index=index):
+        store = TaskVectorStore(client, kb_id, None, vectorize=False, index_name=index)
+        try:
+            store.create_collection(None, defer_dimension=True)
+        except BadRequestError as exc:
+            if not isinstance(exc.body.get("error"), dict) or (
+                exc.body["error"].get("type") != "resource_already_exists_exception"
+            ):
+                raise
+    with runtime.database.sync_session() as db:
+        doc = db.get(Document, doc_id)
+        if doc is None or doc.kb_id != kb_id or doc.chunks_delete_requested_at:
+            return
+        rows = db.scalars(select(Chunk).where(
+            Chunk.document_id == doc_id, Chunk.knowledge_id == kb_id, Chunk.chunk_id.in_(keys),
+            Chunk.revision == 0, ~Chunk.deleted, Chunk.index_status != "done",
+        ))
+        payload = []
+        for row in rows:
+            meta = ChunkData.from_row(row).as_document_chunk(doc).metadata
+            key = physical_id(doc_id, row.chunk_id, PLAIN_SLOT)
+            payload.extend((
+                {"create": {"_index": index, "_id": key}},
+                {"metadata": {**meta, "status": 0}, "pending_status": row.status,
+                 "page_content": row.content, "chunk_type": row.chunk_type,
+                 "content_revision": 0},
+            ))
+    if payload:
+        result = client.bulk(operations=payload, refresh="wait_for")
+        if len(result["items"]) * 2 != len(payload):
+            raise ProjectionError("批量分块受理回执不完整")
+        for item in result["items"]:
+            action = item["create"]
+            if action["status"] not in (201, 409):
+                raise ProjectionError("写入批量分块受理回执失败")
+            require_complete(action, "batch_receipt")
 
 
 def project_claim(

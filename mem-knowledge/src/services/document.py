@@ -377,8 +377,7 @@ async def apply_document_update(
             desired = int(document.status == 1 and row.is_enabled)
             if row.status != desired:
                 row.status = desired
-                needs_es = row.chunk_type not in {"parent", "source"} or bool(row.es_issued_slots)
-                revise(row, needs_es=needs_es)
+                revise(row, needs_es=True)
             else:
                 retry_failed(row)
     if document.status != status_before and not cancel:

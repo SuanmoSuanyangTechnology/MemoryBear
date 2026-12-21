@@ -6,7 +6,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from redbear_model import ModelProfile
 from sqlalchemy import or_, select
@@ -30,7 +30,7 @@ from ..parser_configuration.conversion import get_path
 from ..parser_configuration.legacy import update_knowledge_configuration
 from ..rag.knowledge_graph.config import GraphPipeline
 from ..repositories import knowledge as knowledge_repository
-from ..repositories.chunk_builds import build_states, request_build
+from ..repositories.chunk_builds import switch_embedding_index
 from ..repositories.document import has_documents_by_kb_id_async
 from ..repositories.knowledge_share import (
     get_knowledgeshare_by_id_async,
@@ -50,6 +50,9 @@ from .knowledge_model_validation import (
 )
 from .legacy_projection import project_knowledge
 from .write_validation import validate_write_fields
+
+if TYPE_CHECKING:
+    from .document import ParseDocumentSnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -313,10 +316,7 @@ async def knowledge_to_data(
             _model_summary(model, bases_by_id.get(model.model_id)) if model else None
         )
 
-    data = project_knowledge(knowledge, created_user, summaries).model_dump(mode="json")
-    if state := (await build_states(db, [knowledge.id])).get(knowledge.id):
-        data["embedding_rebuild"] = state
-    return data
+    return project_knowledge(knowledge, created_user, summaries).model_dump(mode="json")
 
 
 async def build_knowledge_detail_data(
@@ -682,7 +682,9 @@ class KnowledgeMutationOutcome:
     wiki_backfill_required: bool = False
     wiki_backfill_task_id: str | None = None
     wiki_backfill_upper_at_ms: int | None = None
-    embedding_rebuild_requested: bool = False
+    reparse_documents: tuple[ParseDocumentSnapshot, ...] = ()
+    reparse_index_name: str | None = None
+    missing_sources: int = 0
     graph_enabled_before: bool | None = None
 
 
@@ -768,11 +770,16 @@ async def prepare_knowledge_update(
             )
             if processing_configuration is not None:
                 next_config = patch_configuration(next_config, processing_configuration)
-        plan = replace(plan, enables_graph=not locked_config.graph_enabled and next_config.graph_enabled)
+        plan = replace(
+            plan, enables_graph=not locked_config.graph_enabled and next_config.graph_enabled,
+        )
         if (
             not knowledge.is_folder
-            and (plan.parser_config_update is not None
-                 or get_path(processing_configuration or {}, "defaults.chunking.method", None) is not None)
+            and (
+                plan.parser_config_update is not None
+                or get_path(processing_configuration or {}, "defaults.chunking.method", None)
+                is not None
+            )
             and next_config.chunk_method != locked_config.chunk_method
             and {next_config.chunk_method, locked_config.chunk_method} != {"default", "custom"}
             and (
@@ -836,13 +843,18 @@ async def apply_knowledge_update(
             update={"graph_pipeline": GraphPipeline.EVIDENCE.value}
         )
     await AsyncParserConfigurationRepository(db).write_knowledge(knowledge, lambda _: next_config)
-    rebuild = (
+    snapshots = ()
+    missing_sources = 0
+    if (
         "embedding_id" in update_fields and update_fields["embedding_id"] != knowledge.embedding_id
-        and next_config.index_strategy in {"rag", "rag_wiki"}
+        and current_config.index_strategy in {"rag", "rag_wiki"}
         and not knowledge.is_folder
-    )
-    if rebuild:
-        await request_build(db, knowledge, update_fields.pop("embedding_id"))
+    ):
+        from .knowledge_commands import stage_reparse
+
+        await switch_embedding_index(db, knowledge, update_fields["embedding_id"])
+        snapshots, missing_sources = await stage_reparse(db, knowledge.id)
+        knowledge.chunk_num = 0
     for field, value in update_fields.items():
         if field != "parser_config" and hasattr(knowledge, field):
             setattr(knowledge, field, value)
@@ -853,7 +865,9 @@ async def apply_knowledge_update(
     await db.refresh(knowledge)
     outcome = replace(
         await build_knowledge_mutation_outcome(db, knowledge),
-        embedding_rebuild_requested=rebuild,
+        reparse_documents=snapshots,
+        reparse_index_name=knowledge.chunk_index_name if snapshots else None,
+        missing_sources=missing_sources,
         graph_enabled_before=(
             current_config.graph_enabled
             if "parser_config" in update_fields or plan.processing_configuration is not None

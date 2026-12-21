@@ -64,13 +64,16 @@ EXPECTED_STREAM_OPERATIONS = frozenset(
         ("POST", "/internal/v1/knowledges/{kb_id}/batch-download"),
     }
 )
-EXPECTED_MULTIPART_OPERATIONS = frozenset(
+# 历史基线仍包含这两条路由，当前 OpenAPI 不应再注册它们。
+RETIRED_OPERATIONS = frozenset(
     {
         ("POST", "/internal/v1/chunks/{kb_id}/import_qa"),
-        ("POST", "/internal/v1/chunks/{kb_id}/{document_id}/import_qa"),
         ("POST", "/internal/v1/files/file"),
     }
 )
+EXPECTED_MULTIPART_OPERATIONS = RETIRED_OPERATIONS | {
+    ("POST", "/internal/v1/chunks/{kb_id}/{document_id}/import_qa"),
+}
 
 
 def normalize_internal_operation(method: str, legacy_path: str) -> tuple[str, str]:
@@ -405,6 +408,13 @@ def collect_legacy_operations_from_git(
     return _validate_legacy_inventory(operations, counts)
 
 
+def active_legacy_operations(
+    operations: Sequence[OperationContract],
+) -> tuple[OperationContract, ...]:
+    """保留完整历史清单，仅从现行契约的预期项中排除已下线入口。"""
+    return tuple(op for op in operations if (op.method, op.path) not in RETIRED_OPERATIONS)
+
+
 def compare_openapi_operations(
     schema: Mapping[str, Any],
     expected: Sequence[OperationContract],
@@ -532,7 +542,7 @@ def compare_openapi_responses(
     schema: Mapping[str, Any],
     expected: Sequence[OperationContract],
 ) -> list[str]:
-    """Return response-envelope errors for the 54 JSON business operations."""
+    """Return response-envelope errors for the selected JSON business operations."""
 
     errors: list[str] = []
     json_count = 0
@@ -561,8 +571,9 @@ def compare_openapi_responses(
         if properties["time"].get("type") != "integer":
             errors.append(f"response time is not numeric: {operation.method} {operation.path}")
         json_count += 1
-    if json_count != 54:
-        errors.append(f"expected 54 legacy JSON envelopes, found {json_count}")
+    expected_count = sum(not op.streaming for op in expected)
+    if json_count != expected_count:
+        errors.append(f"expected {expected_count} legacy JSON envelopes, found {json_count}")
     return errors
 
 
@@ -601,6 +612,7 @@ def main() -> int:
     if not args.inventory_only:
         from src.main import create_app
 
+        operations = active_legacy_operations(operations)
         schema = create_app().openapi()
         contract_errors = compare_openapi_operations(
             schema,
@@ -617,8 +629,8 @@ def main() -> int:
                 print(error, file=sys.stderr)
             return 1
         payload["openapi_operation_count"] = len(operations)
-        payload["openapi_json_envelope_count"] = 54
-        payload["openapi_error_envelope_operation_count"] = 58
+        payload["openapi_json_envelope_count"] = sum(not op.streaming for op in operations)
+        payload["openapi_error_envelope_operation_count"] = len(operations)
         payload["openapi_stream_operation_count"] = sum(
             operation.streaming for operation in operations
         )
@@ -628,13 +640,14 @@ def main() -> int:
         json.dump(payload, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
         sys.stdout.write("\n")
     else:
-        print(f"legacy knowledge operations: {len(operations)}")
+        print(f"legacy knowledge operations: {sum(counts.values())}")
         for filename, count in counts.items():
             print(f"{filename}: {count}")
         if not args.inventory_only:
             print(
-                "internal OpenAPI parity: 58/58 operations, 54/54 JSON envelopes, "
-                "58/58 error envelopes"
+                f"internal OpenAPI parity: {len(operations)} active operations, "
+                f"{payload['openapi_json_envelope_count']} JSON envelopes, "
+                f"{len(operations)} error envelopes"
             )
     return 0
 
