@@ -6,7 +6,7 @@ import copy
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 
-MIGRATION_CUTOFF = datetime(2026, 11, 27)
+MIGRATION_CUTOFF = datetime(2026, 12, 11)
 METADATA_MIGRATION_CIRCUIT_BREAKER_KEY_FMT = (
     "metadata_migration:circuit_breaker:{workspace_id}"
 )
