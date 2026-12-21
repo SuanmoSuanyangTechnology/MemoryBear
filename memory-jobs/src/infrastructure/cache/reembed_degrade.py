@@ -1,0 +1,45 @@
+"""Redis invalidation of the read path's semantic-rebuild degrade cache.
+
+The API caches ``should_degrade_semantic`` under
+``cache:reembed_degrade:{end_user_id}:...`` and the profile-owned cache uses
+``cache:reembed_degrade:profile:{end_user_id}:{workspace}:{model}``. Both must
+be dropped as soon as an end_user finishes rebuilding so semantic retrieval
+resumes without waiting for the 60s TTL. Missing Redis is non-fatal.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import Any
+
+from src.application.ports.reembed import ReembedDegradeCache
+
+logger = logging.getLogger(__name__)
+
+
+class RedisReembedDegradeCache(ReembedDegradeCache):
+    def __init__(self, client_provider: Callable[[], Any]) -> None:
+        self._client_provider = client_provider
+
+    def invalidate(self, end_user_id: str) -> None:
+        try:
+            client = self._client_provider()
+            if client is None:
+                return
+            patterns = (
+                f"cache:reembed_degrade:{end_user_id}:*",
+                f"cache:reembed_degrade:profile:{end_user_id}:*",
+            )
+            for pattern in patterns:
+                for key in client.scan_iter(match=pattern, count=100):
+                    client.delete(key)
+        except Exception:  # noqa: BLE001 - cache invalidation is best effort
+            logger.warning(
+                "[MemoryReembed] degrade cache invalidation failed: end_user=%s",
+                end_user_id,
+                exc_info=True,
+            )
+
+
+__all__ = ["RedisReembedDegradeCache"]

@@ -2,9 +2,9 @@
 
 The API's four ``workspace_reembed/.../retry`` endpoints used to run in-process:
 resolve the job, run ``retry_job_users`` under a workspace lock, then publish the
-downstream re-embed tasks. The profile now owns that flow; only the downstream
-workers still live in the API until it is retired, and they are published by
-their original task names (``run_reembed_job`` / ``do_reembed_end_user``).
+downstream re-embed tasks. The profile owns that flow and publishes the
+downstream workers to ``memory-jobs`` (``memory_jobs.reembed.run_job`` /
+``memory_jobs.reembed.end_user``).
 
 Ordering is the API's and is load-bearing: state is committed first, then the
 Redis claims are dropped and the tasks published. A dispatch failure therefore
@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from src.common.timing import utcnow_naive
-from src.infrastructure.api_tasks import (
+from src.infrastructure.reembed_tasks import (
     dispatch_reembed_end_user,
     dispatch_reembed_job,
 )
@@ -129,7 +129,7 @@ class ReembedRetryService:
     async def _dispatch_after_commit(
         self, job_id: UUID, outcome: RetryWriteOutcome
     ) -> None:
-        publisher = self.runtime.api_tasks
+        publisher = getattr(self.runtime, "task_bridge", None)
         if outcome.kind == NOTHING_RETRIED:
             if outcome.dispatch_job:
                 await self._clear_claim(_job_claim_key(job_id))

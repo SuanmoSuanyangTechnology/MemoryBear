@@ -11,8 +11,8 @@ after it runs here, mirroring the API's own switch flow
   error;
 * one active job per workspace, and the job's target must already be the
   workspace's current embedding model;
-* the durable job row is committed here and the driver is handed to the API
-  worker (the re-embed workers are still API-owned until the API is retired);
+* the durable job row is committed here and the driver is published to
+  ``memory-jobs`` (``memory_jobs.reembed.run_job``);
 * after the commit, every ``memory_config:{config_id}`` under the workspace is
   invalidated so the switch takes effect immediately.
 
@@ -36,7 +36,6 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from src.common.redis_cache import invalidate_cache
-from src.infrastructure.api_tasks import dispatch_reembed_job
 from src.infrastructure.idempotency import (
     DEFAULT_TTL_SECONDS,
     DERIVED_TTL_SECONDS,
@@ -47,6 +46,7 @@ from src.infrastructure.idempotency import (
     derived_key,
     request_fingerprint,
 )
+from src.infrastructure.reembed_tasks import dispatch_reembed_job
 from src.repositories.memory_config import MemoryConfigReadRepository
 from src.repositories.model_config import ModelConfigRepository
 from src.repositories.reembed_status_mutation import (
@@ -234,7 +234,8 @@ class ReembedJobService:
             raise RuntimeError(f"unexpected re-embed job outcome: {outcome.kind}")
 
         task_id = await dispatch_reembed_job(
-            self.runtime.api_tasks, job_id=outcome.job_id
+            getattr(self.runtime, "task_bridge", None),
+            job_id=outcome.job_id,
         )
         logger.info(
             "[MemoryReembed] job registered: job=%s workspace=%s task=%s",

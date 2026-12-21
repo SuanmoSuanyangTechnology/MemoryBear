@@ -255,6 +255,11 @@ class JobsSettings(BaseSettings):
     memory_message_max_content_chars: int = Field(
         12000, ge=1, validation_alias="MEMORY_MESSAGE_MAX_CONTENT_CHARS"
     )
+    #: Batch size handed to one embedding invoke (API parity:
+    #: ``EMBEDDING_BATCH_SIZE``, default 10).
+    embedding_batch_size: int = Field(
+        10, ge=1, validation_alias="EMBEDDING_BATCH_SIZE"
+    )
 
     @field_validator("memory_message_max_content_chars", mode="before")
     @classmethod
