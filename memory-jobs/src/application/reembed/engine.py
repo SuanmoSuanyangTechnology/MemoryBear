@@ -35,12 +35,14 @@ def _graph_pending_pairs(
     nodes: list[dict], target: ReembedTarget
 ) -> list[tuple[str, str]]:
     pairs: list[tuple[str, str]] = []
+    skipped = 0
     truncated = 0
     blank_prefix = 0
     for node in nodes:
         node_id = node.get("id")
         text = node.get(target.text_field)
         if node_id is None or not isinstance(text, str):
+            skipped += 1
             continue
         capped = truncate_for_embedding(text)
         if not capped.strip():
@@ -50,6 +52,13 @@ def _graph_pending_pairs(
         if len(text) > EMBEDDING_MAX_TEXT_CHARS:
             truncated += 1
         pairs.append((str(node_id), capped))
+    if skipped:
+        logger.warning(
+            "memory re-embed skipped %d node(s) without embeddable text "
+            "(label=%s)",
+            skipped,
+            target.label.value,
+        )
     if truncated:
         logger.warning(
             "memory re-embed truncated %d text(s) to %d chars (label=%s)",

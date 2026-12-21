@@ -255,7 +255,7 @@ class PostgresReembedJobStore(ReembedJobStore):
                     EndUser.is_active.is_(True),
                 )
             ).all()
-            session.execute(
+            updated = session.execute(
                 update(MemoryReembedJob)
                 .where(
                     MemoryReembedJob.id == job_uuid,
@@ -270,6 +270,10 @@ class PostgresReembedJobStore(ReembedJobStore):
                 )
                 .execution_options(synchronize_session=False)
             )
+            if not updated.rowcount:
+                # The job became terminal between snapshot and fan-out; do
+                # not inventory or dispatch units for it.
+                return []
         return [str(row[0]) for row in rows]
 
     def mark_job_failed(
