@@ -42,8 +42,9 @@ class LoggingReembedAlertReporter:
             return False
         logger.error(
             "[MemoryReembedAlert] job failure: job=%s tenant=%s workspace=%s "
-            "reason=%s models=%s->%s end_users=%s/%s nodes=%s/%s "
-            "processed=%s failed=%s error=%s failed_at_ms=%s",
+            "reason=%s models=%s->%s end_users_failed=%s end_users_total=%s "
+            "nodes_failed=%s nodes_total=%s processed_nodes=%s failed_nodes=%s "
+            "error=%s failed_at_ms=%s",
             job_id,
             tenant_id,
             workspace_id,

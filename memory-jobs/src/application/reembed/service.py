@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 
 from memory_storage_schema import EMBEDDING_DIMENSIONS, is_supported_embedding_dimension
 
@@ -53,7 +53,7 @@ logger = logging.getLogger(__name__)
 
 
 def _timestamp_ms() -> int:
-    return int(utc_now_naive().replace(tzinfo=UTC).timestamp() * 1000)
+    return int(datetime.now(UTC).timestamp() * 1000)
 
 
 def _as_uuid(value: object) -> uuid.UUID:
@@ -372,6 +372,12 @@ class ReembedService:
                 {"status": "ALREADY_RUNNING", "owner": holder, "job_id": job_id,
                  "elapsed_time": time.time() - start_time}
             )
+
+        # Redis claims are best-effort: when Redis is unavailable (or a driver
+        # is redelivered) more than one driver may fan out. Duplicate work is
+        # harmless because per-user admission is enforced in PostgreSQL:
+        # claim_end_user plus start_job_user's row CAS admit only one worker
+        # per end_user, and ensure_job_users is ON CONFLICT DO NOTHING.
 
         try:
             _embedder, dimension_error, failure_reason = self._probe_dimension(

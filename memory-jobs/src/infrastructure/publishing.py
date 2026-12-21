@@ -197,6 +197,7 @@ class CeleryUnitPublisher(UnitPublisher):
                 TaskName.REEMBED_RUN_JOB.value,
                 kwargs={"job_id": job_id},
                 priority=int(TaskPriority.NORMAL),
+                retry=True,
             )
         except Exception as exc:  # noqa: BLE001 - reconciler owns the retry
             logger.error(
@@ -219,6 +220,7 @@ class CeleryUnitPublisher(UnitPublisher):
                 TaskName.REEMBED_END_USER.value,
                 kwargs={"job_id": job_id, "end_user_id": end_user_id},
                 priority=int(TaskPriority.NORMAL),
+                retry=True,
             )
         except Exception as exc:  # noqa: BLE001 - reconciler owns the retry
             logger.error(

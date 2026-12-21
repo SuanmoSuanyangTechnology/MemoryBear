@@ -323,7 +323,7 @@ class MemoryEnterpriseManager:
             headers=self._auth_headers(
                 tenant_id=tenant_id, workspace_id=workspace_id
             ),
-            timeout=self.settings.memory_enterprise_alert_timeout_seconds,
+            timeout=self.settings.memory_enterprise_timeout_seconds,
         )
         response.raise_for_status()
         payload: Any = response.json()

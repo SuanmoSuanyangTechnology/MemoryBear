@@ -222,7 +222,17 @@ class ReembedJobStore(Protocol):
 class ReembedStateStore(Protocol):
     """Redis coordination (claims, heartbeats, page cursors)."""
 
-    def claim_job(self, job_id: str, owner: str) -> str: ...
+    def claim_job(self, job_id: str, owner: str) -> str:
+        """Claim the fan-out for ``owner``; return the holder to compare.
+
+        Returns ``owner`` when this caller holds the claim, including the
+        degraded Redis-unavailable path (duplicate fan-out is safe because
+        unit admission is guarded by PostgreSQL CAS). Returns another worker's
+        token when held, or an empty string when ownership cannot be confirmed
+        (e.g. a race lost twice); callers must treat any value other than
+        ``owner`` as "not ours" and defer to the reconciler.
+        """
+        ...
 
     def release_job_claim(self, job_id: str, owner: str) -> bool: ...
 

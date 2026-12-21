@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 
 from src.application.ports.reembed import ReembedAlertReporter
+from src.domain.reembed.policies import REEMBED_FAILURE_REASONS
 from src.infrastructure.memory_enterprise import MemoryEnterpriseManager
 from src.infrastructure.reembed_alerts import LoggingReembedAlertReporter
 
@@ -37,6 +38,14 @@ class MemoryEnterpriseReembedAlertReporter(ReembedAlertReporter):
         error: str | None,
         failed_at_ms: int,
     ) -> bool:
+        if reason_code not in REEMBED_FAILURE_REASONS:
+            logger.error(
+                "[MemoryReembedAlert] unsupported failure reason; alert skipped "
+                "job=%s reason_code=%s",
+                job_id,
+                reason_code,
+            )
+            return False
         if not self._manager.enabled:
             return False
         try:

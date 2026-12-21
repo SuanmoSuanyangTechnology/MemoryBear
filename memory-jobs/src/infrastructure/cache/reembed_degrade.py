@@ -27,6 +27,10 @@ class RedisReembedDegradeCache(ReembedDegradeCache):
             client = self._client_provider()
             if client is None:
                 return
+            # These two prefixes are written by different owners:
+            # cache:reembed_degrade:{end_user_id}:... by the API and
+            # cache:reembed_degrade:profile:{end_user_id}:... by memory-profile.
+            # Keep both in sync with their key builders.
             patterns = (
                 f"cache:reembed_degrade:{end_user_id}:*",
                 f"cache:reembed_degrade:profile:{end_user_id}:*",
