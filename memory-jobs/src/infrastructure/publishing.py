@@ -199,6 +199,9 @@ class CeleryUnitPublisher(UnitPublisher):
                 priority=int(TaskPriority.NORMAL),
                 retry=True,
             )
+        except (AttributeError, TypeError):
+            # Wrong executor/wiring is a bug, not a broker outage.
+            raise
         except Exception as exc:  # noqa: BLE001 - reconciler owns the retry
             logger.error(
                 "memory re-embed dispatch failed: job=%s error=%s",
@@ -222,6 +225,8 @@ class CeleryUnitPublisher(UnitPublisher):
                 priority=int(TaskPriority.NORMAL),
                 retry=True,
             )
+        except (AttributeError, TypeError):
+            raise
         except Exception as exc:  # noqa: BLE001 - reconciler owns the retry
             logger.error(
                 "memory re-embed end_user dispatch failed: job=%s end_user=%s error=%s",

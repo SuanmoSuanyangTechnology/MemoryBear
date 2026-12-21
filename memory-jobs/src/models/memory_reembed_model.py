@@ -2,6 +2,10 @@
 
 The API migration chain owns ``memory_reembed_jobs`` /
 ``memory_reembed_job_users``; this service only maps them (no DDL).
+Foreign keys (``workspaces`` / ``tenants`` / cascade on ``job_id``) are
+deliberately omitted from this reference mapping because memory-jobs runs no
+DDL and does not register the ``tenants`` table; unique/check/index metadata
+that the service queries rely on is mirrored below.
 """
 
 from __future__ import annotations
