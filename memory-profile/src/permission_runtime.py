@@ -17,7 +17,7 @@ identity-service 单一 owner 负责，本服务只读，不建表不播种。
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Annotated
 
@@ -64,7 +64,7 @@ async def get_current_user(request: Request, db: Annotated[AsyncSession, Depends
     if context is None:
         raise HTTPException(status_code=401, detail="user authentication required")
     if context.source == SOURCE_EXTERNAL and context.actor_kind == "apikey":
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        now = datetime.now(UTC).replace(tzinfo=None)
         user = await db.scalar(
             select(User).join(DashboardApiKey, DashboardApiKey.created_by == User.id).where(
                 DashboardApiKey.id == context.actor_id,
