@@ -438,37 +438,43 @@ class ReembedService:
                 )
 
             self._state.touch_job_heartbeat(job_id)
-            self._jobs.ensure_job_users(job_id, node_counts)
-            stale_before = utc_now_naive() - timedelta(
-                seconds=REEMBED_STALE_RUNNING_SECONDS
-            )
-            pending = self._jobs.claimable_end_users(
-                job_id,
-                max_attempts=REEMBED_MAX_ATTEMPTS,
-                stale_before=stale_before,
-            )
-            failed_dispatches = 0
-            for end_user_id in pending:
-                if (
-                    self._publisher.publish_reembed_end_user(
-                        job_id=job_id, end_user_id=end_user_id
-                    )
-                    is None
-                ):
-                    failed_dispatches += 1
-            if failed_dispatches:
-                logger.error(
-                    "[MemoryReembed] fan-out dispatch failures: job=%s "
-                    "failed=%s/%s",
-                    job_id,
-                    failed_dispatches,
-                    len(pending),
+            try:
+                self._jobs.ensure_job_users(job_id, node_counts)
+                stale_before = utc_now_naive() - timedelta(
+                    seconds=REEMBED_STALE_RUNNING_SECONDS
                 )
-                if failed_dispatches == len(pending):
-                    # Nothing was accepted by the broker; drop the heartbeat
-                    # raised above so the reconciler can re-dispatch this job
-                    # on the next sweep instead of waiting out the TTL.
+                pending = self._jobs.claimable_end_users(
+                    job_id,
+                    max_attempts=REEMBED_MAX_ATTEMPTS,
+                    stale_before=stale_before,
+                )
+                failed_dispatches = 0
+                for end_user_id in pending:
+                    if (
+                        self._publisher.publish_reembed_end_user(
+                            job_id=job_id, end_user_id=end_user_id
+                        )
+                        is None
+                    ):
+                        failed_dispatches += 1
+                if failed_dispatches:
+                    logger.error(
+                        "[MemoryReembed] fan-out dispatch failures: job=%s "
+                        "failed=%s/%s",
+                        job_id,
+                        failed_dispatches,
+                        len(pending),
+                    )
+                    # The failed rows stay pending; drop the fan-out heartbeat
+                    # so the reconciler re-scans this job on its next pass. A
+                    # unit that did start renews the heartbeat on its first page.
                     self._state.clear_job_heartbeat(job_id)
+            except Exception:
+                logger.exception(
+                    "[MemoryReembed] fan-out failed: job=%s", job_id
+                )
+                self._state.clear_job_heartbeat(job_id)
+                raise
             logger.info(
                 "[MemoryReembed] fan-out done: job=%s active_end_users=%s "
                 "with_nodes=%s dispatches=%s",

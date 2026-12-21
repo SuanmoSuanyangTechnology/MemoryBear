@@ -234,7 +234,7 @@ class ReembedJobService:
             raise RuntimeError(f"unexpected re-embed job outcome: {outcome.kind}")
 
         task_id = await dispatch_reembed_job(
-            getattr(self.runtime, "task_bridge", None),
+            self.runtime.task_bridge,
             job_id=outcome.job_id,
         )
         logger.info(

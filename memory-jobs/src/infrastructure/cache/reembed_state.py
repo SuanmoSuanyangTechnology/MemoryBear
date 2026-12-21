@@ -123,7 +123,7 @@ class RedisReembedStateStore(ReembedStateStore):
                 existing = self._decode(client.get(claim_key(job_id)))
                 if existing is not None:
                     return existing
-            return existing or ""
+            return ""
 
         try:
             return str(self._safe(claim, owner, "job claim"))
@@ -210,7 +210,10 @@ class RedisReembedStateStore(ReembedStateStore):
             logger.warning(
                 "memory re-embed end_user claim refresh failed: %s", exc
             )
-            return False
+            # Coordination failure degrades to duplicate work rather than
+            # aborting a live rebuild as "lost ownership"; only a successful
+            # script result of 0 means another worker actually holds the claim.
+            return True
 
     def release_end_user_claim(
         self, job_id: str, end_user_id: str, owner: str

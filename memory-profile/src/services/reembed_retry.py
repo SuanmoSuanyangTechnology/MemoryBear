@@ -129,7 +129,7 @@ class ReembedRetryService:
     async def _dispatch_after_commit(
         self, job_id: UUID, outcome: RetryWriteOutcome
     ) -> None:
-        publisher = getattr(self.runtime, "task_bridge", None)
+        publisher = self.runtime.task_bridge
         if outcome.kind == NOTHING_RETRIED:
             if outcome.dispatch_job:
                 await self._clear_claim(_job_claim_key(job_id))

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import uuid
 from collections.abc import Mapping
 from typing import Any
 
@@ -13,9 +12,13 @@ from src.application.reembed.service import ReembedService
 
 
 #: The API task built ``hostname:pid:uuid`` as the Redis claim owner; the
-#: attempt token is unique per delivery, so it serves as the owner here.
+#: executor's attempt token (the Celery task id) is that owner here and must be
+#: present, so a broken invocation fails loudly instead of minting a throwaway
+#: owner that could make a retry look like a competing worker.
 def _owner(attempt_token: str) -> str:
-    return attempt_token or f"memory-jobs:{uuid.uuid4()}"
+    if not attempt_token:
+        raise ValueError("attempt_token is required")
+    return attempt_token
 
 
 class RunReembedJobJob(JobHandler):
