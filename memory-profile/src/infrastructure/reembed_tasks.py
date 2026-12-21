@@ -47,6 +47,10 @@ async def dispatch_reembed_job(
             queue=QueueName.MEMORY_JOBS.value,
             priority=int(TaskPriority.NORMAL),
         )
+    except (AttributeError, TypeError):
+        # Programming errors (missing/wrong publisher, non-awaitable submit)
+        # must surface instead of being treated as a broker outage.
+        raise
     except Exception as exc:  # noqa: BLE001 - reconciler owns the retry
         logger.error(
             "memory re-embed job dispatch failed: job=%s error=%s",
@@ -72,6 +76,10 @@ async def dispatch_reembed_end_user(
             queue=QueueName.MEMORY_JOBS.value,
             priority=int(TaskPriority.NORMAL),
         )
+    except (AttributeError, TypeError):
+        # Same as dispatch_reembed_job: wiring bugs must not look like a broker
+        # outage and disappear behind the reconciler fallback.
+        raise
     except Exception as exc:  # noqa: BLE001 - reconciler owns the retry
         logger.error(
             "memory re-embed end_user dispatch failed: job=%s end_user=%s error=%s",

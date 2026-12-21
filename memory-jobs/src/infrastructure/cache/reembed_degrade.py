@@ -52,7 +52,16 @@ class RedisReembedDegradeCache(ReembedDegradeCache):
                             batch.clear()
                 finally:
                     if batch:
-                        client.unlink(*batch)
+                        try:
+                            client.unlink(*batch)
+                        except Exception:  # noqa: BLE001 - never mask the scan error
+                            logger.warning(
+                                "[MemoryReembed] degrade cache batch delete "
+                                "failed: end_user=%s count=%s",
+                                end_user_id,
+                                len(batch),
+                                exc_info=True,
+                            )
         except Exception:  # noqa: BLE001 - cache invalidation is best effort
             logger.warning(
                 "[MemoryReembed] degrade cache invalidation failed: end_user=%s",
