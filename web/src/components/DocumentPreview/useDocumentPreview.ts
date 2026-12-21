@@ -25,6 +25,8 @@ import {
   IMAGE_MIME_MAP,
   CSV_PREVIEW_SIZE,
   MAX_PREVIEW_ROWS,
+  PDF_MIN_SCALE,
+  PDF_MAX_SCALE,
 } from './utils';
 
 // Configure the pdf.js worker via CDN to avoid Vite bundling dynamic import issues
@@ -56,9 +58,13 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [pdfCurrentPage, setPdfCurrentPage] = useState(1);
   const [pdfTotalPages, setPdfTotalPages] = useState(0);
-  const [pdfScale, setPdfScale] = useState(1.5);
+  const [pdfScale, setPdfScale] = useState(1);
+  const pdfContainerRef = useRef<HTMLElement>(null);
   const pdfCanvasRef = useRef<HTMLCanvasElement>(null);
   const pdfRenderingRef = useRef(false);
+  const pdfRenderQueueRef = useRef<{ doc: pdfjsLib.PDFDocumentProxy; pageNum: number; scale: number } | null>(null);
+  const pdfLastRenderRef = useRef<{ doc: pdfjsLib.PDFDocumentProxy; pageNum: number; scale: number } | null>(null);
+  const pdfUserZoomedRef = useRef(false);
 
   // PPT state
   const pptContainerRef = useRef<HTMLDivElement>(null);
@@ -76,24 +82,53 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
   };
 
   // ========== PDF rendering ==========
+  /** Calculate the fit-width scale from the preview container's available width. */
+  const getPdfFitScale = useCallback(async (doc: pdfjsLib.PDFDocumentProxy, pageNum: number) => {
+    const container = pdfContainerRef.current;
+    if (!container) return 1;
+    const page = await doc.getPage(pageNum);
+    const baseViewport = page.getViewport({ scale: 1 });
+    if (!baseViewport.width) return 1;
+    const styles = window.getComputedStyle(container);
+    const horizontalPadding = (parseFloat(styles.paddingLeft) || 0) + (parseFloat(styles.paddingRight) || 0);
+    const maxWidth = container.clientWidth - horizontalPadding;
+    if (maxWidth <= 0) return 1;
+    return Math.min(PDF_MAX_SCALE, Math.max(PDF_MIN_SCALE, maxWidth / baseViewport.width));
+  }, []);
+
   const renderPdfPage = useCallback(async (doc: pdfjsLib.PDFDocumentProxy, pageNum: number, scale: number) => {
-    if (pdfRenderingRef.current || !pdfCanvasRef.current) return;
+    const last = pdfLastRenderRef.current;
+    if (!pdfRenderingRef.current && last && last.doc === doc && last.pageNum === pageNum && last.scale === scale) {
+      return;
+    }
+    pdfRenderQueueRef.current = { doc, pageNum, scale };
+    if (pdfRenderingRef.current) return;
     pdfRenderingRef.current = true;
     try {
-      const page = await doc.getPage(pageNum);
-      const viewport = page.getViewport({ scale });
-      const canvas = pdfCanvasRef.current;
-      const context = canvas.getContext('2d');
-      if (!context) return;
+      while (pdfRenderQueueRef.current) {
+        const request = pdfRenderQueueRef.current;
+        pdfRenderQueueRef.current = null;
+        const lastRendered = pdfLastRenderRef.current;
+        if (lastRendered && lastRendered.doc === request.doc && lastRendered.pageNum === request.pageNum && lastRendered.scale === request.scale) {
+          continue;
+        }
+        const page = await request.doc.getPage(request.pageNum);
+        const viewport = page.getViewport({ scale: request.scale });
+        const canvas = pdfCanvasRef.current;
+        if (!canvas) continue;
+        const context = canvas.getContext('2d');
+        if (!context) continue;
 
-      const dpr = window.devicePixelRatio || 1;
-      canvas.width = viewport.width * dpr;
-      canvas.height = viewport.height * dpr;
-      canvas.style.width = `${viewport.width}px`;
-      canvas.style.height = `${viewport.height}px`;
-      context.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const dpr = window.devicePixelRatio || 1;
+        canvas.width = Math.floor(viewport.width * dpr);
+        canvas.height = Math.floor(viewport.height * dpr);
+        canvas.style.width = `${viewport.width}px`;
+        canvas.style.height = `${viewport.height}px`;
+        context.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      await page.render({ canvasContext: context, viewport }).promise;
+        await page.render({ canvasContext: context, viewport }).promise;
+        pdfLastRenderRef.current = request;
+      }
     } finally {
       pdfRenderingRef.current = false;
     }
@@ -103,32 +138,39 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
     setLoading(true);
     setError(false);
     setErrorMessage('');
+    pdfUserZoomedRef.current = false;
+    pdfRenderQueueRef.current = null;
+    pdfLastRenderRef.current = null;
     try {
       const arrayBuffer = await fetchFileBuffer(fileUrl);
       const doc = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+      // Fit the PDF page width to the preview container by default
+      const fitScale = await getPdfFitScale(doc, 1);
       setPdfDoc(doc);
       setPdfTotalPages(doc.numPages);
       setPdfCurrentPage(1);
-      await renderPdfPage(doc, 1, pdfScale);
+      setPdfScale(fitScale);
+      await renderPdfPage(doc, 1, fitScale);
       setLoading(false);
     } catch (err: any) {
       console.error('Failed to load PDF file:', err);
       handleError(err.message || t('knowledgeBase.pdfLoadFailed'));
     }
-  }, [fileUrl, pdfScale, renderPdfPage]);
+  }, [fileUrl, getPdfFitScale, renderPdfPage, t]);
 
   const handlePdfPageChange = async (page: number) => {
     if (!pdfDoc || page < 1 || page > pdfTotalPages) return;
+    let targetScale = pdfScale;
+    if (!pdfUserZoomedRef.current) {
+      targetScale = await getPdfFitScale(pdfDoc, page);
+    }
     setPdfCurrentPage(page);
-    await renderPdfPage(pdfDoc, page, pdfScale);
+    setPdfScale(targetScale);
   };
 
-  const handlePdfZoom = async (delta: number) => {
-    const newScale = Math.max(0.5, Math.min(3, pdfScale + delta));
-    setPdfScale(newScale);
-    if (pdfDoc) {
-      await renderPdfPage(pdfDoc, pdfCurrentPage, newScale);
-    }
+  const handlePdfZoom = (delta: number) => {
+    pdfUserZoomedRef.current = true;
+    setPdfScale((prev) => Math.max(PDF_MIN_SCALE, Math.min(PDF_MAX_SCALE, prev + delta)));
   };
 
   // ========== PPT/PPTX preview (render the OOXML file client-side with @aiden0z/pptx-renderer) ==========
@@ -358,9 +400,40 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
   // Re-render after PDF page change or zoom
   useEffect(() => {
     if (pdfDoc && isPdfExt(ext)) {
-      renderPdfPage(pdfDoc, pdfCurrentPage, pdfScale);
+      renderPdfPage(pdfDoc, pdfCurrentPage, pdfScale).catch((err) => {
+        console.error('Failed to render PDF page:', err);
+      });
     }
-  }, [pdfCurrentPage, pdfScale, pdfDoc]);
+  }, [pdfCurrentPage, pdfScale, pdfDoc, ext, renderPdfPage]);
+
+  // Keep the PDF page fitted to the container width on resize unless the user manually zoomed
+  useEffect(() => {
+    if (!pdfDoc || !isPdfExt(ext) || loading || error) return;
+    const container = pdfContainerRef.current;
+    if (!container) return;
+    let cancelled = false;
+
+    const syncFitScale = async () => {
+      if (pdfUserZoomedRef.current) return;
+      const fitScale = await getPdfFitScale(pdfDoc, pdfCurrentPage);
+      if (!cancelled) {
+        setPdfScale((prev) => (Math.abs(prev - fitScale) < 0.001 ? prev : fitScale));
+      }
+    };
+
+    void syncFitScale();
+    if (typeof ResizeObserver === 'undefined') {
+      return () => { cancelled = true; };
+    }
+    const observer = new ResizeObserver(() => {
+      void syncFitScale();
+    });
+    observer.observe(container);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [pdfDoc, pdfCurrentPage, loading, error, ext, getPdfFitScale]);
 
   // Destroy the PPT viewer on unmount to release resources.
   useEffect(() => {
@@ -380,6 +453,7 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
     excelData,
     csvTruncated,
     // PDF
+    pdfContainerRef,
     pdfCanvasRef,
     pdfCurrentPage,
     pdfTotalPages,

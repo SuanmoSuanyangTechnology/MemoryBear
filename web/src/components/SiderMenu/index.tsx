@@ -317,8 +317,8 @@ const Menu: FC<{
             <Flex align="center" justify="center" className="rb:size-10 rb:rounded-xl rb:bg-primary-600 rb:text-white rb:text-[18px] rb:font-medium">{user.current_workspace_name[0]}</Flex>
             <div className="rb:w-32">
               <div className="rb:text-ellipsis rb:overflow-hidden rb:whitespace-nowrap rb:font-medium rb:text-[16px] rb:leading-5.5">{user.current_workspace_name}</div>
-              <span className="rb:text-[14px] rb:text-[#5B6167] rb:leading-5 rb:font-regular">
-                {t(`space.${storageType}`)}
+              <span className="rb:text-[14px] rb:text-gray-600 rb:leading-5 rb:font-regular">
+                {storageType ? t(`space.${storageType}`) : null}
               </span>
             </div>
           </Flex>
@@ -348,7 +348,7 @@ const Menu: FC<{
       {/* Return to space button for superusers */}
       {source === 'space' &&
         <Flex gap={4} vertical className="rb:my-3! rb:mx-3!">
-          <Divider className="rb:mb-2.5! rb:mt-0! rb:border-[#DFE4ED]! rb:mx-2! rb:min-w-[calc(100%-20px)]! rb:w-[calc(100%-20px)]!" />
+          <Divider className="rb:mb-2.5! rb:mt-0! rb:border-gray-400! rb:mx-2! rb:min-w-[calc(100%-20px)]! rb:w-[calc(100%-20px)]!" />
           <Flex
             gap={8}
             align="center"
@@ -381,7 +381,7 @@ const Menu: FC<{
             </div>
 
             {subscription.expired_at &&
-              <div className="rb:text-[10px] rb:text-[#5B6167]">
+              <div className="rb:text-[10px] rb:text-gray-600">
                 {formatDateTime(subscription.expired_at, 'YYYY-MM-DD')}
                 {t('package.expired')}
               </div>
@@ -392,7 +392,7 @@ const Menu: FC<{
             {['workspace_quota', 'skill_quota', 'app_quota', 'model_quota'].map(key => (
               <div key={key} className="rb:text-center">
                 <div className="rb:text-[13px] rb:font-[MiSans-Semibold] rb:font-semibold">{subscription.quotas?.[key as keyof typeof subscription.quotas] ?? t('package.noLimit')}</div>
-                <div className="rb:mt-1 rb:text-[#5B6167] rb:text-[10px] rb:leading-3.5">{t(`index.${key}`)}</div>
+                <div className="rb:mt-1 rb:text-gray-600 rb:text-[10px] rb:leading-3.5">{t(`index.${key}`)}</div>
               </div>
             ))}
           </div>

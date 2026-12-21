@@ -73,9 +73,16 @@ interface RbMarkdownProps {
   skipHtml?: boolean;
 }
 
+/** Marks images rendered inside table cells so they can be constrained. */
+const MarkdownTableContext = createContext(false)
+
+/** Maximum width/height for images embedded in table cells. */
+const TABLE_IMAGE_MAX_SIZE = 120
+
 /** Image renderer with a text fallback when the source cannot be loaded. */
-const MarkdownImage: FC<any> = ({ src, alt, onError, ...props }) => {
+const MarkdownImage: FC<any> = ({ src, alt, onError, width, style, node: _node, wrapperStyle, ...props }) => {
   const [hasError, setHasError] = useState(false)
+  const inTable = useContext(MarkdownTableContext)
   const isRelativePath = typeof src === 'string' && !/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(src) && !src.startsWith('/')
 
   useEffect(() => {
@@ -93,8 +100,17 @@ const MarkdownImage: FC<any> = ({ src, alt, onError, ...props }) => {
     <Image
       src={src}
       alt={alt}
-      width={200}
       {...props}
+      width={inTable ? undefined : (width ?? 200)}
+      wrapperStyle={inTable ? { maxWidth: '100%' } : wrapperStyle}
+      style={inTable ? {
+        ...style,
+        width: 'auto',
+        height: 'auto',
+        maxWidth: TABLE_IMAGE_MAX_SIZE,
+        maxHeight: TABLE_IMAGE_MAX_SIZE,
+        objectFit: 'contain',
+      } : style}
       onError={(event) => {
         setHasError(true)
         onError?.(event)
@@ -134,8 +150,8 @@ const buildComponents = (isNeedCopy = true) => ({
   a: ({ href, children, ...props }: any) => <Link href={href || '#'} {...props}>{children}</Link>,
   table: ({ children, ...props }: any) => <div className="rb:overflow-x-auto rb:max-w-full"><table className="rb:border rb:border-[#EBEBEB] rb:mb-2" {...props}>{children}</table></div>,
   tr: ({ children, ...props }: any) => <tr className="rb:border rb:border-[#EBEBEB]" {...props}>{children}</tr>,
-  th: ({ children, ...props }: any) => <th className="rb:border rb:border-[#EBEBEB] rb:px-2 rb:py-1 rb:text-left rb:font-bold" {...props}>{children}</th>,
-  td: ({ children, ...props }: any) => <td className="rb:border rb:border-[#EBEBEB] rb:px-2 rb:py-1 rb:text-left" {...props}>{children}</td>,
+  th: ({ children, ...props }: any) => <th className="rb:border rb:border-[#EBEBEB] rb:px-2 rb:py-1 rb:text-left rb:font-bold" {...props}><MarkdownTableContext.Provider value={true}>{children}</MarkdownTableContext.Provider></th>,
+  td: ({ children, ...props }: any) => <td className="rb:border rb:border-[#EBEBEB] rb:px-2 rb:py-1 rb:text-left" {...props}><MarkdownTableContext.Provider value={true}>{children}</MarkdownTableContext.Provider></td>,
   button: ({ children, ...props }: any) => {
     const ctx = useContext(FormContext)
     return <RbButton {...props} onClick={() => ctx?.onSubmit?.(ctx?.values ?? {})}>{[children]}</RbButton>

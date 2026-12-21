@@ -148,7 +148,7 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
       <RbDrawer
         open={visible}
         onClose={() => setVisible(false)}
-        width="calc(100vw - 220px)"
+        width="1180px"
         title={currentDocument ? (
           <Flex align="center" justify="space-between" gap={12} className="rb:shrink-0">
               <Flex align="center" gap={8} className="rb:min-w-0">

@@ -70,6 +70,19 @@ const DocumentInfoSidebar = ({
     ? folderPath.map((item) => item.name).join(' / ')
     : t('knowledgeBase.allFiles');
 
+  const statusInfo = useMemo(() => {
+    if (detail.run === 0 && typeof detail.progress === 'number' && detail.progress < 0) {
+      return { text: t('knowledgeBase.failed'), dotClass: 'rb:bg-[#FF5D34]' };
+    }
+    if (detail.progress === 1) {
+      return { text: t('knowledgeBase.completed'), dotClass: 'rb:bg-[#369F21]' };
+    }
+    if (detail.progress === 0) {
+      return { text: t('knowledgeBase.pending'), dotClass: 'rb:bg-[#FF8A4C]' };
+    }
+    return { text: t('knowledgeBase.processing'), dotClass: 'rb:bg-[#155EEF]' };
+  }, [detail, t]);
+
   const infoItems = useMemo<InfoItem[]>(() => [
     {
       key: 'file_name',
@@ -85,7 +98,11 @@ const DocumentInfoSidebar = ({
     {
       key: 'file_ext',
       label: t('knowledgeBase.documentType'),
-      value: detail.file_ext || '-',
+      value: detail.file_ext ? (
+        <span className="rb:inline-flex rb:items-center rb:rounded-md rb:bg-[#F2F4F7] rb:px-2 rb:py-0.5 rb:text-[12px] rb:font-semibold rb:leading-4.5 rb:text-[#344054]">
+          {detail.file_ext.replace(/^\./, '').toUpperCase()}
+        </span>
+      ) : '-',
     },
     {
       key: 'file_size',
@@ -100,13 +117,12 @@ const DocumentInfoSidebar = ({
     {
       key: 'status',
       label: t('knowledgeBase.status'),
-      value: detail.run === 0 && typeof detail.progress === 'number' && detail.progress < 0
-        ? t('knowledgeBase.failed')
-        : detail.progress === 1
-        ? t('knowledgeBase.completed')
-        : detail.progress === 0
-        ? t('knowledgeBase.pending')
-        : t('knowledgeBase.processing'),
+      value: (
+        <Flex align="center" gap={6}>
+          <span className={`rb:size-1.5 rb:shrink-0 rb:rounded-full ${statusInfo.dotClass}`} />
+          <span>{statusInfo.text}</span>
+        </Flex>
+      ),
     },
     {
       key: 'chunk_num',
@@ -118,7 +134,7 @@ const DocumentInfoSidebar = ({
       label: t('knowledgeBase.created_at'),
       value: formatDateTime(detail.created_at, 'YYYY-MM-DD HH:mm:ss'),
     },
-  ], [detail, directory, handleCopy, t]);
+  ], [detail, directory, handleCopy, statusInfo, t]);
 
   return (
     <Flex vertical className="rb:h-full rb:min-h-0 rb:overflow-hidden">
@@ -138,7 +154,13 @@ const DocumentInfoSidebar = ({
             </Button>
           </RbAlert>
         )}
-        <InfoPanel title={t('knowledgeBase.basicInfo')} items={infoItems} />
+        <InfoPanel
+          title={t('knowledgeBase.basicInfo')}
+          items={infoItems}
+          columns={2}
+          size="small"
+          titleClassName="rb:text-base! rb:font-semibold! rb:text-gray-800! rb:mb-4!"
+        />
         <Divider className="rb:my-4!" />
         <DocumentMetadata documentId={documentId} knowledgeBaseId={knowledgeBaseId} />
         <Divider className="rb:my-4!" />
