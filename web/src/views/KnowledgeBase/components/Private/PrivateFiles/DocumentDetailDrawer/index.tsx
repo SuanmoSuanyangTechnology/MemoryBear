@@ -8,6 +8,7 @@ import { downloadFile, updateDocument } from '@/api/knowledgeBase';
 import { createDocumentChunkV1, updateDocumentChunkV1 } from '@/api/knowledgeBaseV1';
 import DocumentPreview from '@/components/DocumentPreview';
 import RbDrawer from '@/components/RbDrawer';
+import Tag from '@/components/Tag';
 import { getFileIconClassByExtension } from '@/utils/fileIcon';
 import type { BreadcrumbItem } from '@/hooks/useBreadcrumbManager';
 import type { V1ChunkItem, V1DocumentsItem } from '@/views/KnowledgeBase/typesDocumentV1';
@@ -66,10 +67,8 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
 
   const currentDocument = detail ?? activeDocument;
   const isParentChildMode = Boolean(currentDocument?.parent_child_mode);
-  // Legacy Q&A document: Q&A pairs are editable/addable; the header shows "Export Q&A pairs" and "Create a Q&A knowledge base".
+  // Legacy Q&A documents are read-only: chunk editing/inserting is disabled.
   const isQa = isQaDocument(currentDocument);
-  // Force QA documents to open InsertModal in Q&A mode.
-  const parserMode = isQa ? 1 : (currentDocument?.processing_configuration?.qa?.questions_per_chunk ?? 0);
 
   const handleStatusChange = useCallback((checked: boolean) => {
     if (!documentId) return;
@@ -95,19 +94,16 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
   };
 
   const handleInsert = (parentChunkId?: string) => {
-    if (!documentId || !canUpdateChunk) return;
+    // Legacy Q&A documents are read-only: chunks cannot be added.
+    if (!documentId || !canUpdateChunk || isQa) return;
     insertModalRef.current?.handleOpen(documentId, undefined, undefined, parentChunkId);
   };
 
   const handleEditChunk = (item: V1ChunkItem, index: number) => {
-    if (!documentId || !canUpdateChunk) return;
+    // Legacy Q&A documents are read-only: chunks cannot be edited.
+    if (!documentId || !canUpdateChunk || isQa) return;
     const chunkId = String(item.chunk_id || item.metadata?.doc_id || index);
-    // Q&A chunks are passed in Q/A format so InsertModal parses them and enters Q&A edit mode.
-    const initialContent = isQa
-      ? `Q: ${item.question || item.content || ''}\n A: ${item.answer || ''}`
-      : (item.content || item.page_content);
-    const chunkType = isQa ? 'qa' : (item.chunk_type || undefined);
-    insertModalRef.current?.handleOpen(documentId, initialContent, chunkId, undefined, chunkType);
+    insertModalRef.current?.handleOpen(documentId, item.content || item.page_content, chunkId);
   };
 
   const handleInsertContent = useCallback((_docId: string, content: string | Record<string, string>, chunkId?: string, parentChunkId?: string) => {
@@ -150,37 +146,42 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
         onClose={() => setVisible(false)}
         width="1180px"
         title={currentDocument ? (
-          <Flex align="center" justify="space-between" gap={12} className="rb:shrink-0">
-              <Flex align="center" gap={8} className="rb:min-w-0">
-                <div className={['rb:size-5 rb:shrink-0 rb:bg-cover', getFileIconClassByExtension(currentDocument.file_ext, currentDocument.file_name)].join(' ')} />
-                <span className="rb:truncate rb:text-base rb:font-medium">{currentDocument.file_name}</span>
+          <Flex align="center" justify="space-between" gap={24} className="rb:w-full rb:min-w-0 rb:overflow-hidden!">
+            <Flex align="center" gap={8} className="rb:min-w-0 rb:flex-1">
+              <div className={['rb:size-7 rb:shrink-0 rb:bg-cover', getFileIconClassByExtension(currentDocument.file_ext, currentDocument.file_name)].join(' ')} />
+              <Flex vertical gap={4} align="flex-start" className="rb:min-w-0 rb:flex-1">
+                <span title={currentDocument.file_name} className="rb:block rb:w-full rb:min-w-0 rb:truncate rb:text-base rb:font-medium">{currentDocument.file_name}</span>
                 {isQa && (
-                  <span className="rb:shrink-0 rb:rounded-full rb:bg-[#FFF7ED] rb:px-1.5 rb:py-0.5 rb:text-[11px] rb:font-medium rb:leading-5 rb:text-[#B54708]">
+                  <Tag color="warning" circle size="small" className="rb:shrink-0">
                     {t('knowledgeBase.legacyQaReadOnly')}
-                  </span>
-                )}
-              </Flex>
-              <Flex align="center" gap={8}>
-                <Switch
-                  checkedChildren={t('common.enable')}
-                  unCheckedChildren={t('common.disable')}
-                  checked={currentDocument.status === 1}
-                  onChange={handleStatusChange}
-                />
-                {canDownload && isQa && (
-                  <Button icon={<DownloadOutlined />} onClick={handleExportQa}>
-                    {t('knowledgeBase.exportQaPairs')}
-                  </Button>
-                )}
-                {canDownload && (
-                  <Button icon={<DownloadOutlined />} onClick={handleDownload}>
-                    {t('knowledgeBase.downloadOriginalFile')}
-                  </Button>
+                  </Tag>
                 )}
               </Flex>
             </Flex>
+            <Flex align="center" gap={8} className="rb:shrink-0">
+              <Switch
+                checkedChildren={t('common.enable')}
+                unCheckedChildren={t('common.disable')}
+                checked={currentDocument.status === 1}
+                onChange={handleStatusChange}
+              />
+              {canDownload && isQa && (
+                <Button icon={<DownloadOutlined />} onClick={handleExportQa}>
+                  {t('knowledgeBase.exportQaPairs')}
+                </Button>
+              )}
+              {canDownload && (
+                <Button icon={<DownloadOutlined />} onClick={handleDownload}>
+                  {t('knowledgeBase.downloadOriginalFile')}
+                </Button>
+              )}
+            </Flex>
+          </Flex>
         ) : null}
         className="rb:document-detail-drawer"
+        classNames={{
+          header: 'rb:min-w-0! rb:[&_.ant-drawer-header-title]:min-w-0! rb:[&_.ant-drawer-title]:flex-1! rb:[&_.ant-drawer-title]:min-w-0!',
+        }}
       >
         {currentDocument && (
           <Flex className="rb:h-full rb:min-h-0 rb:overflow-hidden">
@@ -225,9 +226,6 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
       </RbDrawer>
       <InsertModal
         ref={insertModalRef}
-        isParentChildMode={isParentChildMode}
-        parserMode={parserMode}
-        defaultQaMode={isQa}
         onInsert={handleInsertContent}
         onSuccess={reloadChunks}
       />

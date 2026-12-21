@@ -188,10 +188,10 @@
 }
 
 .ant-modal .ant-modal-content {
-  padding: 24px;
+  padding: 12px 24px 24px;
 }
 .ant-modal .ant-modal-header {
-  margin-bottom: 24px;
+  margin-bottom: 24px !important;
 }
 .ant-modal .ant-modal-title {
   line-height: 22px;
