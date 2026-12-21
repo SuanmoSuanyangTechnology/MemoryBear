@@ -376,6 +376,14 @@ class ReembedService:
 
         holder = self._state.claim_job(job_id, owner)
         if holder != owner:
+            if not holder:
+                # Ownership could not be confirmed after a Redis race; leave
+                # the job to the next reconciler sweep instead of pretending
+                # another worker holds it or fanning out unsupervised.
+                return ReembedTaskResult(
+                    {"status": "DEFERRED", "job_id": job_id,
+                     "elapsed_time": time.time() - start_time}
+                )
             return ReembedTaskResult(
                 {"status": "ALREADY_RUNNING", "owner": holder, "job_id": job_id,
                  "elapsed_time": time.time() - start_time}
@@ -704,10 +712,7 @@ class ReembedService:
             if status == ReembedUserStatus.done.value:
                 self._degrade_cache.invalidate(end_user_id)
             final = self._finalize_job_if_complete(job_id)
-            if (
-                status == ReembedUserStatus.failed.value
-                and final is None
-            ):
+            if status != ReembedUserStatus.done.value and final is None:
                 # Nothing further will renew the heartbeat; hand the retry to
                 # the next reconcile pass instead of the heartbeat TTL.
                 self._state.clear_job_heartbeat(job_id)

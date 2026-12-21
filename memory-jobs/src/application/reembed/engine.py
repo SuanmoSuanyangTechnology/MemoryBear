@@ -150,6 +150,8 @@ def rebuild_end_user_vectors(
                             )
                         ],
                     )
+                except JobSupersededError:
+                    raise
                 except Exception as exc:  # noqa: BLE001
                     logger.error(
                         "memory re-embed page failed: job=%s end_user=%s "
@@ -338,6 +340,8 @@ def rebuild_rag_end_user_vectors(
                         end_user_id,
                         failed_nodes,
                     )
+            except JobSupersededError:
+                raise
             except Exception as exc:  # noqa: BLE001
                 logger.error(
                     "rag re-embed page failed: job=%s end_user=%s nodes=%s error=%s",
