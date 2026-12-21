@@ -41,10 +41,11 @@ class LoggingReembedAlertReporter:
             )
             return False
         logger.error(
-            "[MemoryReembedAlert] job failure: job=%s workspace=%s reason=%s "
-            "models=%s->%s end_users=%s/%s nodes=%s/%s processed=%s failed=%s "
-            "error=%s failed_at_ms=%s",
+            "[MemoryReembedAlert] job failure: job=%s tenant=%s workspace=%s "
+            "reason=%s models=%s->%s end_users=%s/%s nodes=%s/%s "
+            "processed=%s failed=%s error=%s failed_at_ms=%s",
             job_id,
+            tenant_id,
             workspace_id,
             reason_code,
             old_model_name,
@@ -74,9 +75,10 @@ class LoggingReembedAlertReporter:
         completed_at_ms: int,
     ) -> bool:
         logger.info(
-            "[MemoryReembedAlert] job completed: job=%s workspace=%s models=%s->%s "
-            "end_users=%s nodes=%s processed=%s completed_at_ms=%s",
+            "[MemoryReembedAlert] job completed: job=%s tenant=%s workspace=%s "
+            "models=%s->%s end_users=%s nodes=%s processed=%s completed_at_ms=%s",
             job_id,
+            tenant_id,
             workspace_id,
             old_model_name,
             new_model_name,

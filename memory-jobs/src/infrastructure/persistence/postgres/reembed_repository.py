@@ -550,7 +550,10 @@ class PostgresReembedJobStore(ReembedJobStore):
             }
             session.execute(
                 update(MemoryReembedJob)
-                .where(MemoryReembedJob.id == job_uuid)
+                .where(
+                    MemoryReembedJob.id == job_uuid,
+                    MemoryReembedJob.status.in_(ACTIVE_JOB_STATUSES),
+                )
                 .values(counters)
                 .execution_options(synchronize_session=False)
             )

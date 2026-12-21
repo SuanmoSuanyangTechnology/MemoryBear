@@ -124,12 +124,9 @@ class RedisReembedStateStore(ReembedStateStore):
                 if existing is not None:
                     return existing
             return ""
-
-        try:
-            return str(self._safe(claim, owner, "job claim"))
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("memory re-embed job claim failed: %s", exc)
-            return owner
+        # Redis unavailable or the command failed degrades to allowing
+        # fan-out (duplicate work over stalling), matching API claim_job.
+        return str(self._safe(claim, owner, "job claim"))
 
     def release_job_claim(self, job_id: str, owner: str) -> bool:
         return bool(

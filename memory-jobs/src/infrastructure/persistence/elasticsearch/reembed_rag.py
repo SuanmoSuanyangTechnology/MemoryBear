@@ -20,7 +20,11 @@ from memory_storage_schema import (
     get_index_name,
 )
 
-from src.application.ports.reembed import SCAN_PAGE_SIZE, ReembedRagStore
+from src.application.ports.reembed import (
+    INVENTORY_CHUNK_SIZE,
+    SCAN_PAGE_SIZE,
+    ReembedRagStore,
+)
 from src.infrastructure.elasticsearch import ElasticsearchManager
 
 logger = logging.getLogger(__name__)
@@ -54,37 +58,41 @@ class ElasticsearchRagReembedStore(ReembedRagStore):
     ) -> dict[str, int]:
         if not end_user_ids:
             return {}
-        query = {
-            "bool": {
-                "filter": [
-                    {"terms": {"end_user_id": list(end_user_ids)}},
-                    {"bool": {"must_not": [{"exists": {"field": "delete_at"}}]}},
-                ]
-            }
-        }
-        result = self._client.client().search(
-            index=INDEX_NAME,
-            query=query,
-            size=0,
-            aggs={
-                "by_user": {
-                    "terms": {
-                        "field": "end_user_id",
-                        "size": len(end_user_ids),
-                    }
+        ids = list(dict.fromkeys(str(end_user_id) for end_user_id in end_user_ids))
+        counts: dict[str, int] = {}
+        for start in range(0, len(ids), INVENTORY_CHUNK_SIZE):
+            chunk = ids[start : start + INVENTORY_CHUNK_SIZE]
+            query = {
+                "bool": {
+                    "filter": [
+                        {"terms": {"end_user_id": chunk}},
+                        {"bool": {"must_not": [{"exists": {"field": "delete_at"}}]}},
+                    ]
                 }
-            },
-        )
-        buckets = (
-            (result.get("aggregations") or {})
-            .get("by_user", {})
-            .get("buckets", [])
-        )
-        counts = {
-            str(bucket["key"]): int(bucket["doc_count"]) for bucket in buckets
-        }
-        for user_id in end_user_ids:
-            counts.setdefault(str(user_id), 0)
+            }
+            result = self._client.client().search(
+                index=INDEX_NAME,
+                query=query,
+                size=0,
+                aggs={
+                    "by_user": {
+                        "terms": {
+                            "field": "end_user_id",
+                            "size": len(chunk),
+                        }
+                    }
+                },
+            )
+            buckets = (
+                (result.get("aggregations") or {})
+                .get("by_user", {})
+                .get("buckets", [])
+            )
+            for bucket in buckets:
+                key = str(bucket["key"])
+                counts[key] = counts.get(key, 0) + int(bucket["doc_count"])
+        for user_id in ids:
+            counts.setdefault(user_id, 0)
         return counts
 
     def scan_messages(

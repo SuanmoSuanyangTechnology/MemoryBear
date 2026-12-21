@@ -33,13 +33,15 @@ class RedisReembedDegradeCache(ReembedDegradeCache):
             )
             for pattern in patterns:
                 batch: list[str] = []
-                for key in client.scan_iter(match=pattern, count=500):
-                    batch.append(key)
-                    if len(batch) >= 500:
+                try:
+                    for key in client.scan_iter(match=pattern, count=500):
+                        batch.append(key)
+                        if len(batch) >= 500:
+                            client.unlink(*batch)
+                            batch.clear()
+                finally:
+                    if batch:
                         client.unlink(*batch)
-                        batch.clear()
-                if batch:
-                    client.unlink(*batch)
         except Exception:  # noqa: BLE001 - cache invalidation is best effort
             logger.warning(
                 "[MemoryReembed] degrade cache invalidation failed: end_user=%s",
