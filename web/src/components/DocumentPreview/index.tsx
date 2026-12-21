@@ -89,12 +89,20 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
 
   if (!isPreviewableExt(ext)) {
     return (
-      <Alert
-        message={t('knowledgeBase.fileAcceptTip')}
-        description={`${t('knowledgeBase.previewableTypes')}${previewableTypes.join(', ')}`}
-        type="warning"
-        showIcon
-      />
+      <Flex
+        align="center"
+        justify="center"
+        className={`rb:w-full ${className}`}
+        style={{ width, height }}
+      >
+        <Alert
+          className="rb:w-fit rb:max-w-full"
+          message={t('knowledgeBase.fileAcceptTip')}
+          description={`${t('knowledgeBase.previewableTypes')}${previewableTypes.join(', ')}`}
+          type="warning"
+          showIcon
+        />
+      </Flex>
     );
   }
 

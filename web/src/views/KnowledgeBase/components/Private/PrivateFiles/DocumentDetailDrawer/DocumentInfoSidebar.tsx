@@ -59,6 +59,8 @@ const DocumentInfoSidebar = ({
   const { message } = App.useApp();
 
   const isQa = isQaDocument(detail);
+  /** Temporarily hide the legacy Q&A notice above basic info (kept for potential reuse). */
+  const showLegacyQaNotice = false;
 
   const handleCopy = useCallback((value?: string) => {
     if (!value) return;
@@ -139,7 +141,7 @@ const DocumentInfoSidebar = ({
   return (
     <Flex vertical className="rb:h-full rb:min-h-0 rb:overflow-hidden">
       <div id="documentDetailChunkScroll" className="rb:flex-1 rb:overflow-y-auto rb:p-4!">
-        {isQa && (
+        {showLegacyQaNotice && isQa && (
           <RbAlert color="orange" className="rb:mb-3!">
             <Flex vertical gap={0.5} className="rb:min-w-0 rb:flex-1">
               <strong className="rb:text-[13px] rb:font-semibold rb:leading-5 rb:text-[#7A2E0E]">

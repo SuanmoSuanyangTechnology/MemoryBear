@@ -61,6 +61,10 @@ interface RbMarkdownProps {
   editable?: boolean;
   /** Callback fired when content changes in edit mode */
   onContentChange?: (content: string) => void;
+  /** Placeholder for the editable textarea */
+  placeholder?: string;
+  /** Visible rows for the editable textarea (default: 10) */
+  rows?: number;
   /** Additional CSS classes */
   className?: string;
   /** Callback when a form button is clicked, receives form field values */
@@ -219,6 +223,8 @@ const RbMarkdown: FC<RbMarkdownProps> = ({
   showHtmlComments = false,
   editable = false,
   onContentChange,
+  placeholder = 'Enter Markdown content...',
+  rows = 10,
   className,
   onFormSubmit,
   isNeedCopy = true,
@@ -461,9 +467,9 @@ const RbMarkdown: FC<RbMarkdownProps> = ({
           ref={textareaRef}
           value={editContent}
           onChange={handleTextareaChange}
-          rows={10}
-          className="rb:font-mono rb:text-sm rb:resize-y"
-          placeholder="Enter Markdown content..."
+          rows={rows}
+          className="rb:text-sm rb:resize-y"
+          placeholder={placeholder}
         />
       </div>
     )
@@ -511,7 +517,7 @@ const RbMarkdown: FC<RbMarkdownProps> = ({
           //   }
           // },
         ]}
-        remarkPlugins={[[RemarkGfm, { singleTilde: false }], RemarkMath, RemarkBreaks, RemarkRescueImages, ...remarkPlugins]}
+        remarkPlugins={[[RemarkGfm, { singleTilde: false }], RemarkMath, RemarkBreaks, RemarkRescueImages, ...(remarkPlugins ?? [])]}
         remarkRehypeOptions={{
           allowDangerousHtml: true,
         }}
