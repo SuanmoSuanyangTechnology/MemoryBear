@@ -141,7 +141,8 @@ async def save_new_upload_result(
                 await ensure_owned()
                 async with runtime.database.async_session() as db:
                     await file_service.persist_uploaded_content(
-                        db, plan, principal, commit=False, save_result=result
+                        db, plan, principal, runtime=runtime,
+                        commit=False, save_result=result,
                     )
                     # Once COMMIT starts, a connection error does not prove rollback.
                     result.commit_started = True

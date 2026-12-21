@@ -60,7 +60,6 @@ from .document_mutation_guard import (
     DocumentMutationLeaseLost,
     async_document_mutation_guard,
 )
-from .file_cleanup import lock_library
 from .knowledge_file_storage import KnowledgeFileStorage
 from .legacy_projection import document_to_data as document_to_data
 from .qa_export import collection_name_for_knowledge
@@ -233,7 +232,9 @@ async def create_document(
     except (ValueError, GraphPipelineConfigError) as exc:
         raise KnowledgeError.from_code("KB_DOCUMENT_PARSER_CONFIG_INVALID") from exc
     validate_write_fields(create_data.model_dump(), integers=("file_size",))
-    knowledge = await lock_library(db, create_data.kb_id, principal.workspace_id)
+    knowledge = await knowledge_service.get_knowledge(db, create_data.kb_id, principal)
+    if knowledge is None:
+        raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
     if await db.scalar(bindable_file(create_data.kb_id, create_data.file_id)) is None:
         raise KnowledgeError.from_code("KB_FILE_NOT_FOUND")
     current_knowledge = knowledge_configuration(knowledge)
