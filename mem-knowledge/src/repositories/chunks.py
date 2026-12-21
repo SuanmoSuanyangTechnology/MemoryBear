@@ -321,8 +321,6 @@ def settle_count(document: Document, row: Chunk) -> None:
 def ensure_writable(document: Document | None) -> Document:
     if document is None or document.chunks_delete_requested_at is not None:
         raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
-    if document.active_batch_id is not None or document.run in {1, 2}:
-        raise KnowledgeError.from_code("KB_CONFLICT")
     return document
 
 
