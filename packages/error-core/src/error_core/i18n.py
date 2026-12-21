@@ -6,8 +6,16 @@ import math
 import re
 
 SUPPORTED_LOCALES = frozenset({"zh", "en"})
-_LANGUAGE_TAG = re.compile(r"^(zh|en)(?:-[A-Za-z0-9]{1,8})*$", re.IGNORECASE)
-_QVALUE_PATTERN = re.compile(r"^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)$")
+_LANGUAGE_TAG = re.compile(
+    r"^(zh|en)"
+    r"(?:-[A-Za-z]{4})?"
+    r"(?:-(?:[A-Za-z]{2}|[0-9]{3}))?"
+    r"(?:-(?:[A-Za-z0-9]{5,8}|[0-9][A-Za-z0-9]{3}))*"
+    r"(?:-[A-WY-Za-wy-z0-9](?:-[A-Za-z0-9]{2,8})+)*"
+    r"(?:-x(?:-[A-Za-z0-9]{1,8})+)?$",
+    re.IGNORECASE,
+)
+_QVALUE_PATTERN = re.compile(r"^(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)$")
 
 
 def normalize_locale(value: str | None) -> str | None:
@@ -19,6 +27,7 @@ def normalize_locale(value: str | None) -> str | None:
 
 def _parse_quality(parameters: list[str]) -> float | None:
     quality: float | None = None
+    seen_q = False
     for raw_parameter in parameters:
         parameter = raw_parameter.strip()
         if not parameter:
@@ -26,8 +35,9 @@ def _parse_quality(parameters: list[str]) -> float | None:
         name, sep, raw_value = parameter.partition("=")
         if not sep or name.strip().lower() != "q":
             continue
-        if quality is not None:
+        if seen_q:
             return None
+        seen_q = True
         value = raw_value.strip()
         if not _QVALUE_PATTERN.fullmatch(value):
             return None
@@ -35,7 +45,7 @@ def _parse_quality(parameters: list[str]) -> float | None:
         if not math.isfinite(parsed) or parsed < 0.0 or parsed > 1.0:
             return None
         quality = parsed
-    return 1.0 if quality is None else quality
+    return 1.0 if not seen_q else quality
 
 
 def parse_accept_language(header: str | None) -> str | None:

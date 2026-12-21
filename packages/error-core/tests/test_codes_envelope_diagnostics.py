@@ -232,8 +232,14 @@ def test_format_channel_diagnostics_deduplicates_and_caps_entries() -> None:
 
 
 def test_knowledge_helpers() -> None:
-    assert knowledge_message(BizCode.KB_FILE_DUPLICATE.value, "en-US")
-    assert knowledge_message(BizCode.KB_FILE_DUPLICATE.value, None)
+    assert (
+        knowledge_message(BizCode.KB_FILE_DUPLICATE.value, "en-US")
+        == "The knowledge base already contains an identical file."
+    )
+    assert (
+        knowledge_message(BizCode.KB_FILE_DUPLICATE.value, None)
+        == "检测到库中已存在相同文件"
+    )
     assert knowledge_message(99999, "en", legacy_message="legacy copy") == "legacy copy"
     assert knowledge_message(99999, "en") != ""
 

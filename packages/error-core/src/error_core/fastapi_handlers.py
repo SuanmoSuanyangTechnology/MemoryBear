@@ -28,6 +28,7 @@ from .codes import (
 )
 from .diagnostics import format_diagnostics
 from .envelope import fail, now_ms
+from .i18n import normalize_locale
 from .messages import fallback_message, user_message
 from .translations import get_current_locale
 
@@ -159,13 +160,15 @@ def request_trace_id(request: Request, deps: ErrorHandlerDeps) -> str:
 
 
 def request_locale(request: Request, deps: ErrorHandlerDeps) -> str:
-    selected = getattr(request.state, "language", None)
-    if isinstance(selected, str) and selected:
-        return selected
-    current = get_current_locale()
-    if isinstance(current, str) and current:
-        return current
-    return deps.get_default_locale()
+    for candidate in (
+        getattr(request.state, "language", None),
+        get_current_locale(),
+        deps.get_default_locale(),
+    ):
+        normalized = normalize_locale(candidate)
+        if normalized:
+            return normalized
+    return "zh"
 
 
 def render_error(

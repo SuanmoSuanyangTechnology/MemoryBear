@@ -103,11 +103,11 @@ def test_middleware_locale_precedence_and_subclass_default_hooks() -> None:
                 _http_scope(
                     headers=[
                         (b"x-language-type", b"invalid"),
-                        (b"accept-language", b"fr;q=0.9"),
-                        (b"Accept-Language", b"en-US;q=0.8, zh;q=0.5"),
+                        (b"accept-language", b"zh-CN;q=0.9"),
+                        (b"Accept-Language", b"en-US;q=0.5"),
                     ]
                 ),
-                "en",
+                "zh",
             ),
             (
                 LanguageContextMiddleware(app),

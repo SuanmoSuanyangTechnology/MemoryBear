@@ -341,3 +341,34 @@ def test_unhandled_exception_code_override() -> None:
             assert r.json()["code"] == BizCode.EXTERNAL_CATALOG_UNAVAILABLE.value
 
     asyncio.run(scenario())
+
+
+def test_request_locale_rejects_invalid_and_non_ascii_state_language() -> None:
+    deps = _make_deps([])
+    req_non_ascii = SimpleNamespace(state=SimpleNamespace(language="日本語"))
+    req_unsupported = SimpleNamespace(state=SimpleNamespace(language="fr-FR"))
+    req_regional = SimpleNamespace(state=SimpleNamespace(language="en-US"))
+
+    assert request_locale(req_non_ascii, deps) == "zh"  # type: ignore[arg-type]
+    assert request_locale(req_unsupported, deps) == "zh"  # type: ignore[arg-type]
+    assert request_locale(req_regional, deps) == "en"  # type: ignore[arg-type]
+    with locale_context("en"):
+        assert request_locale(req_non_ascii, deps) == "en"  # type: ignore[arg-type]
+
+    async def scenario() -> None:
+        logged: list[dict[str, Any]] = []
+        app = fastapi.FastAPI()
+        register_error_handlers(app, _make_deps(logged))
+
+        @app.get("/bad-state")
+        async def bad_state(request: fastapi.Request):
+            request.state.language = "日本語"
+            raise _BusinessError("boom", code=BizCode.BAD_REQUEST)
+
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r = await client.get("/bad-state")
+            assert r.status_code == 400
+            assert r.headers["content-language"] == "zh"
+
+    asyncio.run(scenario())
