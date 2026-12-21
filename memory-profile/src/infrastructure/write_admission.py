@@ -34,6 +34,9 @@ logger = logging.getLogger(__name__)
 #: Graph write (extraction → Neo4j → projection events); runs in memory-jobs on
 #: its own queue. The wire name/queue come from the shared contract, never
 #: hardcoded, so the producer and the worker cannot drift apart on a rename.
+#: Deploy the ``memory_graph_tasks`` worker and roll memory-jobs out first: an
+#: old admission worker does not know this queue and would auto-declare it
+#: without ``x-max-priority``, conflicting with the new worker declaration.
 GRAPH_WRITE_TASK = TaskName.WRITE_GRAPH.value
 GRAPH_WRITE_QUEUE = QueueName.MEMORY_GRAPH.value
 
