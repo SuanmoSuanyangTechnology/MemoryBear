@@ -62,9 +62,7 @@ Caller = Annotated[Principal, Depends(get_principal)]
     "",
     summary="资源中心：租户内浏览应用",
     response_model=ApiResponse,
-    dependencies=[
-        Depends(require_tenant_tab("business.resources", "app", resource_guard="workspace_member"))
-    ],
+    dependencies=[Depends(require_tenant_tab("business.resources", "app"))],
 )
 @assets_v1_router.get(
     "",
@@ -153,9 +151,7 @@ def list_categories(
     "/{asset_id}",
     summary="资源中心：应用资源详情",
     response_model=ApiResponse,
-    dependencies=[
-        Depends(require_tenant_tab("business.resources", "app", resource_guard="workspace_member"))
-    ],
+    dependencies=[Depends(require_tenant_tab("business.resources", "app"))],
 )
 @assets_v1_router.get(
     "/{asset_id}",

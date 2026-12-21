@@ -191,6 +191,13 @@ def _register_guards() -> None:
                 await db.rollback()
         return check
 
+    async def resource_center_read(request, user, db):
+        # 租户页签不依赖当前空间；Key 仍须校验创建者的绑定空间权限。
+        if getattr(request.state, "is_api_key", False) is True:
+            return await workspace_member_guard(request, user, db)
+        return True
+
+    runtime.register_resource_guard("resource_center_read", short_read(resource_center_read))
     runtime.register_resource_guard("application", short_read(application_read_guard))
     runtime.register_resource_guard("application_write", short_read(application_write_guard))
     runtime.register_resource_guard("workspace_member", short_read(workspace_member_guard))
