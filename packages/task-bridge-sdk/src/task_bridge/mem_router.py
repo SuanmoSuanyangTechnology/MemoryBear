@@ -152,6 +152,9 @@ class QueueName(StrEnum):
     #: dispatch other units (the fallback write sweep), so a small dedicated
     #: worker keeps them from waiting behind LLM-bound memory work.
     MEMORY_SWEEP = "memory_sweep_tasks"
+    #: Graph-write queue. Graph extraction is the heaviest LLM-bound unit and
+    #: must not share a thread pool with user-facing generation tasks.
+    MEMORY_GRAPH = "memory_graph_tasks"
 
 
 #: Highest priority number the queues are declared with (AMQP
@@ -227,6 +230,10 @@ _FAST_TASKS = frozenset(
     {TaskName.WRITE_FAST.value, TaskName.WRITE_RAG.value}
 )
 
+#: Graph writes get their own queue: extraction is the heaviest LLM-bound unit
+#: and must not share a pool with the generation tasks.
+_GRAPH_TASKS = frozenset({TaskName.WRITE_GRAPH.value})
+
 
 def _queue_for(task: TaskName) -> str:
     if task.value in _ADMISSION_TASKS:
@@ -237,6 +244,8 @@ def _queue_for(task: TaskName) -> str:
         return QueueName.MEMORY_SWEEP.value
     if task.value in _FAST_TASKS:
         return QueueName.MEMORY_FAST.value
+    if task.value in _GRAPH_TASKS:
+        return QueueName.MEMORY_GRAPH.value
     return QueueName.MEMORY_JOBS.value
 
 

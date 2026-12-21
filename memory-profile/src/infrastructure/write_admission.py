@@ -1,12 +1,10 @@
 """Publish the memory-write tasks through the dispatch admission.
 
-The graph task is still registered and consumed by the API's workers
-(``api/app/tasks.py``); this service only publishes it. Fast write and the RAG
-index write have moved to memory-jobs and share its ``memory_jobs_fast_tasks``
-queue, so a burst of single-message units cannot starve graph extraction. Every
-admitted message names its own queue instead of following this service's routing
-table — the admission contract carries that field precisely for a producer
-outside memory-jobs.
+All three write units now run in memory-jobs: graph extraction on its own
+``memory_graph_tasks`` queue, and fast write / RAG index write on the shared
+``memory_jobs_fast_tasks`` queue. Every admitted message names its own queue
+instead of following this service's routing table — the admission contract
+carries that field precisely for a producer outside memory-jobs.
 
 Admission gives the API scheduler's semantics without porting it: one queue,
 one lock and one QPS window per ``(task_name, user_id)`` unit, a backlog
@@ -33,11 +31,11 @@ from task_bridge.mem_router import QueueName, TaskName, TaskPriority
 
 logger = logging.getLogger(__name__)
 
-#: Graph write (extraction → Neo4j → projection events); runs in memory-jobs.
-#: The wire name/queue come from the shared contract, never hardcoded, so the
-#: producer and the worker cannot drift apart on a rename.
+#: Graph write (extraction → Neo4j → projection events); runs in memory-jobs on
+#: its own queue. The wire name/queue come from the shared contract, never
+#: hardcoded, so the producer and the worker cannot drift apart on a rename.
 GRAPH_WRITE_TASK = TaskName.WRITE_GRAPH.value
-GRAPH_WRITE_QUEUE = QueueName.MEMORY_JOBS.value
+GRAPH_WRITE_QUEUE = QueueName.MEMORY_GRAPH.value
 
 #: Fast write (one Dialogue node per user message); runs in memory-jobs on its
 #: own queue. The wire name/queue come from the shared contract, never hardcoded.
