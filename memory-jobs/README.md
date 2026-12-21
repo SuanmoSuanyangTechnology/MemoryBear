@@ -130,6 +130,7 @@ uv run python -m src.healthcheck
 | `memory_admission_tasks` | 调度准入：唤醒单元、发布工作单元、收尾 attempt | threads（高并发） |
 | `memory_projection_tasks` | storage-outbox 投影 / 清理 | threads（小并发） |
 | `memory_sweep_tasks` | 周期扫描与派发（兜底写入、GDS scan、场景社区 scan、场景摘要静默扫描） | prefork（并发 2） |
+| `memory_graph_tasks` | 图写入：消息 → 图谱抽取（LLM 萃取、嵌入、Neo4j 提交） | threads（并发 32） |
 | `metadata_migration_tasks` | 元数据迁移执行 | threads |
 | `prompt_workbench_tasks` | 企业版 prompt-workbench 执行 | threads（独立池） |
 
@@ -179,6 +180,15 @@ uv run celery -A src.entry:celery_app worker \
 uv run celery -A src.entry:celery_app worker \
   --loglevel=INFO --pool=threads --concurrency=100 \
   --queues=memory_jobs_fast_tasks --hostname=memory-fast@%h
+```
+
+图写入（`memory_jobs.write.graph`）单独占用 `memory_graph_tasks`，与生成类任务和快速写入
+分开部署，避免 LLM 萃取/Neo4j 提交阻塞用户同步等待的任务：
+
+```bash
+uv run celery -A src.entry:celery_app worker \
+  --loglevel=INFO --pool=threads --concurrency=32 \
+  --queues=memory_graph_tasks --hostname=memory-graph@%h
 ```
 
 ## 任务优先级
