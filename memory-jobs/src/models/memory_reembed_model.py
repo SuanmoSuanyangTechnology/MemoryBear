@@ -6,7 +6,18 @@ The API migration chain owns ``memory_reembed_jobs`` /
 
 from __future__ import annotations
 
-from sqlalchemy import BigInteger, Column, DateTime, Integer, String, Text
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    Column,
+    DateTime,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import UUID
 
 from src.models.base import Base
@@ -40,6 +51,27 @@ class MemoryReembedJob(Base):
     started_at = Column(DateTime, nullable=True)
     finished_at = Column(DateTime, nullable=True)
 
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'running', 'succeeded', 'failed')",
+            name="ck_memory_reembed_jobs_status",
+        ),
+        CheckConstraint(
+            "processed_end_users <= total_end_users",
+            name="ck_memory_reembed_jobs_end_user_progress",
+        ),
+        Index(
+            "ix_memory_reembed_jobs_workspace_created",
+            "workspace_id",
+            "created_at",
+        ),
+        Index(
+            "ix_memory_reembed_jobs_active",
+            "workspace_id",
+            postgresql_where=text("status IN ('pending', 'running')"),
+        ),
+    )
+
 
 class MemoryReembedJobUser(Base):
     __tablename__ = "memory_reembed_job_users"
@@ -60,6 +92,27 @@ class MemoryReembedJobUser(Base):
     last_error = Column(Text, nullable=True)
     created_at = Column(DateTime, nullable=False)
     updated_at = Column(DateTime, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "job_id",
+            "end_user_id",
+            name="uq_memory_reembed_job_users_scope",
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'running', 'done', 'failed')",
+            name="ck_memory_reembed_job_users_status",
+        ),
+        CheckConstraint(
+            "attempts >= 0",
+            name="ck_memory_reembed_job_users_attempts",
+        ),
+        Index(
+            "ix_memory_reembed_job_users_pending",
+            "job_id",
+            "status",
+        ),
+    )
 
 
 __all__ = ["MemoryReembedJob", "MemoryReembedJobUser"]

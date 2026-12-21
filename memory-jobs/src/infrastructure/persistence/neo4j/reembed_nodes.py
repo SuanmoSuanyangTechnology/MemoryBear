@@ -194,7 +194,6 @@ class Neo4jReembedNodeStore(ReembedNodeStore):
             parameters["cursor"] = value
         records = self._client.execute_query(query, **parameters)
         nodes: list[dict[str, Any]] = []
-        last_cursor: Any = None
         for record in records or []:
             if record.get("id") is None:
                 continue
@@ -204,9 +203,9 @@ class Neo4jReembedNodeStore(ReembedNodeStore):
                     target.text_field: record.get(target.text_field),
                 }
             )
-            last_cursor = record.get("cursor")
         if len(records or []) < limit:
             return nodes, None
+        last_cursor = records[-1].get("cursor") if records else None
         if last_cursor is None:
             raise RuntimeError(
                 f"{target.label.value} scan returned a full page without a cursor"
