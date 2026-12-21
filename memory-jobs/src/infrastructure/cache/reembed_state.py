@@ -107,24 +107,23 @@ class RedisReembedStateStore(ReembedStateStore):
 
     def claim_job(self, job_id: str, owner: str) -> str:
         def claim(client):
-            if client.set(
-                claim_key(job_id),
-                owner,
-                ex=JOB_CLAIM_TTL_SECONDS,
-                nx=True,
-            ):
-                return owner
-            existing = self._decode(client.get(claim_key(job_id)))
-            if existing is not None:
-                return existing
-            if client.set(
-                claim_key(job_id),
-                owner,
-                ex=JOB_CLAIM_TTL_SECONDS,
-                nx=True,
-            ):
-                return owner
-            return owner
+            # Normally the first SET decides the owner and the GET reports a
+            # competing holder. The extra round only covers the race where the
+            # key expired between them; if that round also loses, return the
+            # actual holder (never ``owner``) so a lost claim cannot look like
+            # ownership and start a duplicate fan-out.
+            for _ in range(2):
+                if client.set(
+                    claim_key(job_id),
+                    owner,
+                    ex=JOB_CLAIM_TTL_SECONDS,
+                    nx=True,
+                ):
+                    return owner
+                existing = self._decode(client.get(claim_key(job_id)))
+                if existing is not None:
+                    return existing
+            return existing or ""
 
         try:
             return str(self._safe(claim, owner, "job claim"))

@@ -447,10 +447,28 @@ class ReembedService:
                 max_attempts=REEMBED_MAX_ATTEMPTS,
                 stale_before=stale_before,
             )
+            failed_dispatches = 0
             for end_user_id in pending:
-                self._publisher.publish_reembed_end_user(
-                    job_id=job_id, end_user_id=end_user_id
+                if (
+                    self._publisher.publish_reembed_end_user(
+                        job_id=job_id, end_user_id=end_user_id
+                    )
+                    is None
+                ):
+                    failed_dispatches += 1
+            if failed_dispatches:
+                logger.error(
+                    "[MemoryReembed] fan-out dispatch failures: job=%s "
+                    "failed=%s/%s",
+                    job_id,
+                    failed_dispatches,
+                    len(pending),
                 )
+                if failed_dispatches == len(pending):
+                    # Nothing was accepted by the broker; drop the heartbeat
+                    # raised above so the reconciler can re-dispatch this job
+                    # on the next sweep instead of waiting out the TTL.
+                    self._state.clear_job_heartbeat(job_id)
             logger.info(
                 "[MemoryReembed] fan-out done: job=%s active_end_users=%s "
                 "with_nodes=%s dispatches=%s",
