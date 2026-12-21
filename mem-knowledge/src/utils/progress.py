@@ -1,4 +1,4 @@
-"""仅用于文档 progress_msg 的用户可读文本，最新结果置顶。"""
+"""仅用于文档 progress_msg 的用户可读文本，按发生顺序追加。"""
 
 import re
 from collections.abc import Iterable
@@ -26,7 +26,7 @@ def _message_text(entry: str) -> str:
 
 def merge_progress(current: str | None, entries: Iterable[str]) -> str:
     """按发生顺序接收记录，合并相邻的重复回调及同阶段计数。"""
-    history = list(reversed((current or "").strip().splitlines()))
+    history = (current or "").strip().splitlines()
     for entry in entries:
         if not entry:
             continue
@@ -36,7 +36,7 @@ def merge_progress(current: str | None, entries: Iterable[str]) -> str:
             if last == text or any(last.startswith(k) and text.startswith(k) for k in _COUNTERS):
                 history.pop()
         history.append(entry)
-    return "\n".join(reversed(history))
+    return "\n".join(history)
 
 
 def add_progress(current: str | None, message: str) -> str:

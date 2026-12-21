@@ -179,7 +179,6 @@ def start_round(session, document, state, scope, *, source=False, reuse=False):
     document.run, document.progress = 0, 0.0
     document.process_begin_at = utcnow_naive()
     document.process_duration = 0.0
-    document.progress_msg = ""
     append_log(document, "正在准备 Wiki 内容")
     session.flush()
     expired = (
@@ -293,7 +292,6 @@ def admit(
         state.last_progress = 0.0
         document.process_begin_at = utcnow_naive()
         document.process_duration = 0.0
-        document.progress_msg = ""
         append_log(document, "开始重新整理 Wiki")
     state.task_id = str(uuid.uuid4())
     state.admission_id = admission_id
