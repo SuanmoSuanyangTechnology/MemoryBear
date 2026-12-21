@@ -408,8 +408,9 @@ def complete_batch(db: Session, document: Document) -> None:
     document.active_batch_mode = None
     document.active_batch_sealed_at = None
     document.run = 0
-    if not any(sink.startswith("wiki") for sink in document.pending_handoffs):
-        document.progress = 1.0
+    # 文档状态只表示源文档解析、分块和索引是否完成。Wiki 是完成分块后的
+    # 异步交接，不能阻塞文档及其分块列表变为可见。
+    document.progress = 1.0
     if document.process_begin_at is not None:
         document.process_duration = (utcnow_naive() - document.process_begin_at).total_seconds()
     result = f"分块处理完成，共 {document.chunk_num} 个分块"

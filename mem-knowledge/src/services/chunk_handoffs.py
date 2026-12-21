@@ -152,7 +152,9 @@ def _fail_wiki_handoff(runtime, kb_id, doc_id, batch, sink, error_code):
             state.source_ready = True
             state.last_progress = -1.0
         doc.run = 0
-        doc.progress = -1.0
+        # 源文档分块已经完成。Wiki 交接失败只记录 Wiki 结果，不能把文档行
+        # 重新标记为失败，否则已生成的分块会再次从列表中消失。
+        doc.progress = 1.0
         doc.progress_msg = add_progress(
             update_retry(doc.progress_msg, "提交 Wiki 任务", retry=False),
             "分块已保存，Wiki 暂未生成。如问题持续，请联系管理员",
