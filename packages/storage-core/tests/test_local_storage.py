@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import logging
 import os
 import stat
 import threading
@@ -609,3 +610,195 @@ def test_cleanup_staging_fallback_does_not_unlink_swapped_parent(tmp_path: Path)
     )
     assert (real_parent / ".tmp-target").exists()
     assert (real_parent / ".tmp-target").read_bytes() == b"do-not-delete"
+
+
+def test_root_symlink_swap_after_init_is_rejected(tmp_path: Path) -> None:
+    root = tmp_path / "store"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_bytes(b"outside-secret")
+    storage = _make_storage(root)
+
+    async def scenario() -> None:
+        await storage.upload("docs/initial.txt", b"ok")
+        root.rename(tmp_path / "store-moved")
+        root.symlink_to(outside, target_is_directory=True)
+
+        with pytest.raises(ObjectKeyInvalid):
+            await storage.upload("secret.txt", b"overwrite")
+        with pytest.raises(ObjectKeyInvalid):
+            await storage.download("secret.txt")
+        with pytest.raises(ObjectKeyInvalid):
+            await storage.delete("secret.txt")
+        with pytest.raises(ObjectKeyInvalid):
+            await storage.exists("secret.txt")
+
+    asyncio.run(scenario())
+    assert (outside / "secret.txt").read_bytes() == b"outside-secret"
+
+
+def test_upload_strips_special_permission_bits_when_replacing_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "store"
+    storage = _make_storage(root)
+    fchmod_modes: list[int] = []
+    real_fchmod = os.fchmod
+    real_lstat = os.lstat
+    real_path_lstat = Path.lstat
+
+    def spy_fchmod(fd: int, mode: int) -> None:
+        fchmod_modes.append(mode)
+        real_fchmod(fd, mode & 0o777)
+
+    class _FakeStat:
+        def __init__(self, wrapped: os.stat_result) -> None:
+            self._wrapped = wrapped
+            self.st_mode = (wrapped.st_mode & ~0o7777) | 0o6750
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._wrapped, name)
+
+    def fake_lstat(path: object, *args: object, **kwargs: object) -> object:
+        st = real_lstat(path, *args, **kwargs)
+        if isinstance(path, (str, os.PathLike)) and os.fspath(path).endswith("key.bin"):
+            return _FakeStat(st)
+        return st
+
+    def fake_path_lstat(self: Path) -> object:
+        st = real_path_lstat(self)
+        if self.name == "key.bin":
+            return _FakeStat(st)
+        return st
+
+    async def scenario() -> None:
+        await storage.upload("secrets/key.bin", b"v1")
+        monkeypatch.setattr(os, "fchmod", spy_fchmod)
+        monkeypatch.setattr(os, "lstat", fake_lstat)
+        monkeypatch.setattr(Path, "lstat", fake_path_lstat)
+
+        await storage.upload("secrets/key.bin", b"v2")
+
+    asyncio.run(scenario())
+    assert fchmod_modes == [0o750]
+
+
+def test_await_uninterruptible_returns_result_when_cancelled_after_task_finishes() -> None:
+    from mem_storage.local import _await_uninterruptible
+
+    async def instant() -> str:
+        return "completed-value"
+
+    async def scenario() -> None:
+        orig_shield = asyncio.shield
+        injected = False
+
+        async def racing_shield(fut: asyncio.Future[str]) -> str:
+            nonlocal injected
+            val = await orig_shield(fut)
+            if not injected:
+                injected = True
+                raise asyncio.CancelledError("caller cancelled at completion")
+            return val
+
+        real_shield = asyncio.shield
+        asyncio.shield = racing_shield  # type: ignore[assignment]
+        try:
+            result, cancelled = await _await_uninterruptible(instant())
+        finally:
+            asyncio.shield = real_shield  # type: ignore[assignment]
+
+        assert result == "completed-value"
+        assert isinstance(cancelled, asyncio.CancelledError)
+
+    asyncio.run(scenario())
+
+
+def test_upload_cancellation_during_handle_close_aborts_commit_and_cleans_staging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import mem_storage.local as local_mod
+
+    root = tmp_path / "store"
+    storage = _make_storage(root)
+    real_open_owned = local_mod._open_aiofile_owned
+    entered_close = asyncio.Event()
+    release_close = asyncio.Event()
+
+    class _SlowCloseHandle:
+        def __init__(self, inner: object) -> None:
+            self._inner = inner
+
+        async def write(self, data: bytes) -> int:
+            return await self._inner.write(data)  # type: ignore[attr-defined]
+
+        async def flush(self) -> None:
+            await self._inner.flush()  # type: ignore[attr-defined]
+
+        async def close(self) -> None:
+            entered_close.set()
+            await release_close.wait()
+            await self._inner.close()  # type: ignore[attr-defined]
+
+    async def wrapped_open(fd: int, mode: str) -> object:
+        handle = await real_open_owned(fd, mode)
+        if mode == "wb":
+            return _SlowCloseHandle(handle)
+        return handle
+
+    async def scenario() -> None:
+        await storage.upload("docs/close-cancel.bin", b"stable-v1")
+        monkeypatch.setattr(local_mod, "_open_aiofile_owned", wrapped_open)
+
+        task = asyncio.create_task(storage.upload("docs/close-cancel.bin", b"v2-should-not-commit"))
+        await entered_close.wait()
+        task.cancel()
+        release_close.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert await storage.download("docs/close-cancel.bin") == b"stable-v1"
+        entries = sorted(p.name for p in (root / "docs").iterdir())
+        assert entries == ["close-cancel.bin"]
+
+    asyncio.run(scenario())
+
+
+def test_fallback_open_for_read_enotdir_raises_file_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import mem_storage.local as local_mod
+
+    root = tmp_path / "store"
+    root.mkdir()
+    (root / "a.txt").write_bytes(b"not a directory")
+    storage = _make_storage(root)
+    monkeypatch.setattr(local_mod, "_SUPPORTS_DIR_FD", False)
+
+    async def scenario() -> None:
+        with pytest.raises(FileNotFoundError):
+            await storage.download("a.txt/child")
+        with pytest.raises(FileNotFoundError):
+            await _collect(storage.download_stream("a.txt/child"))
+
+    asyncio.run(scenario())
+
+
+def test_cleanup_staging_logs_warning_on_non_enoent_unlink_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from mem_storage.local import _cleanup_staging
+
+    staging_file = tmp_path / ".tmp-locked"
+    staging_file.write_bytes(b"temp")
+
+    def failing_unlink(self: Path, *args: object, **kwargs: object) -> None:
+        raise PermissionError(errno.EACCES, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+
+    with caplog.at_level(logging.WARNING, logger="mem_storage.local"):
+        _cleanup_staging(None, ".tmp-locked", staging_file)
+
+    assert any(".tmp-locked" in record.getMessage() for record in caplog.records)

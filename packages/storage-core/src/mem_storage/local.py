@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import logging
 import os
 import stat
 import uuid
@@ -18,6 +19,8 @@ from .config import LocalStorageConfig
 from .errors import StorageDeleteError, StorageDownloadError, StorageUploadError
 from .interface import StorageBackend
 from .object_keys import ObjectKeyError, ObjectKeyInvalid, ObjectKeyMissing
+
+logger = logging.getLogger(__name__)
 
 _SUPPORTS_DIR_FD = (
     os.open in os.supports_dir_fd
@@ -80,7 +83,9 @@ async def _await_uninterruptible[T](
             return result, cancelled
         except asyncio.CancelledError as exc:
             if task.done():
-                raise
+                if task.cancelled():
+                    raise
+                return task.result(), exc
             cancelled = exc
 
 
@@ -114,16 +119,26 @@ def _cleanup_staging(
     fallback_parent_id: tuple[int, int] | None = None,
 ) -> None:
     if dir_fd is not None:
-        with suppress(OSError):
+        try:
             os.unlink(tmp_name, dir_fd=dir_fd)
+        except OSError as exc:
+            if exc.errno != errno.ENOENT:
+                logger.warning("Failed to remove staging file %s: %s", tmp_name, exc)
     elif fallback_path is not None:
         if (
             fallback_parent_id is not None
             and _dir_identity(fallback_path.parent) != fallback_parent_id
         ):
+            logger.warning(
+                "Skipping staging cleanup for %s because parent directory changed",
+                fallback_path,
+            )
             return
-        with suppress(OSError):
+        try:
             fallback_path.unlink()
+        except OSError as exc:
+            if exc.errno != errno.ENOENT:
+                logger.warning("Failed to remove staging file %s: %s", fallback_path, exc)
 
 
 def _format_upload_error(prefix: str, exc: Exception) -> str:
@@ -138,6 +153,28 @@ class LocalStorage(StorageBackend):
         self.root_path = config.root_path
         self._ready = False
         self._ready_lock = asyncio.Lock()
+        self._resolved_root: Path | None = None
+        self._root_identity: tuple[int, int] | None = None
+
+    def _init_root_sync(self) -> None:
+        self.root_path.mkdir(parents=True, exist_ok=True)
+        resolved = self.root_path.resolve()
+        if hasattr(os, "O_NOFOLLOW"):
+            try:
+                fd = os.open(resolved, _DIR_OPEN_FLAGS)
+            except OSError as exc:
+                if exc.errno in _SYMLINK_ERRNOS:
+                    raise ObjectKeyInvalid(
+                        "storage root directory changed or was replaced"
+                    ) from exc
+                raise
+            try:
+                self._root_identity = _dir_identity(fd)
+            finally:
+                _close_fd_quietly(fd)
+        else:
+            self._root_identity = _dir_identity(resolved)
+        self._resolved_root = resolved
 
     async def _ensure_ready(self) -> None:
         if self._ready:
@@ -145,15 +182,29 @@ class LocalStorage(StorageBackend):
         async with self._ready_lock:
             if self._ready:
                 return
-            await asyncio.to_thread(
-                self.root_path.mkdir,
-                parents=True,
-                exist_ok=True,
-            )
+            await asyncio.to_thread(self._init_root_sync)
             self._ready = True
 
+    def _verify_pinned_root(self) -> Path:
+        if self._resolved_root is None or self._root_identity is None:
+            return self.root_path.resolve()
+        pinned = self._resolved_root
+        try:
+            current_resolved = self.root_path.resolve()
+        except RuntimeError as exc:
+            raise ObjectKeyInvalid("storage root directory is a symlink loop") from exc
+        if current_resolved != pinned:
+            raise ObjectKeyInvalid("storage root directory changed or was replaced")
+        try:
+            st = os.lstat(pinned)
+        except OSError as exc:
+            raise ObjectKeyInvalid("storage root directory changed or was replaced") from exc
+        if stat.S_ISLNK(st.st_mode) or (st.st_dev, st.st_ino) != self._root_identity:
+            raise ObjectKeyInvalid("storage root directory changed or was replaced")
+        return pinned
+
     def _assert_within_root(self, candidate: Path) -> Path:
-        resolved_root = self.root_path.resolve()
+        resolved_root = self._verify_pinned_root()
         try:
             resolved = candidate.resolve()
         except RuntimeError as exc:
@@ -164,15 +215,22 @@ class LocalStorage(StorageBackend):
 
     def _path(self, file_key: str) -> Path:
         parts = _parse_local_key_parts(file_key)
-        resolved_root = self.root_path.resolve()
+        resolved_root = self._verify_pinned_root()
         lexical = resolved_root.joinpath(*parts)
         self._assert_within_root(lexical)
         return lexical
 
     def _open_parent_dir_fd(self, dir_parts: tuple[str, ...], *, create: bool) -> int:
-        resolved_root = self.root_path.resolve()
-        root_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
-        current_fd = os.open(resolved_root, root_flags)
+        resolved_root = self._verify_pinned_root()
+        try:
+            current_fd = os.open(resolved_root, _DIR_OPEN_FLAGS)
+        except OSError as exc:
+            if exc.errno in _SYMLINK_ERRNOS:
+                raise ObjectKeyInvalid("storage root directory changed or was replaced") from exc
+            raise
+        if self._root_identity is not None and _dir_identity(current_fd) != self._root_identity:
+            _close_fd_quietly(current_fd)
+            raise ObjectKeyInvalid("storage root directory changed or was replaced")
         try:
             for part in dir_parts:
                 try:
@@ -241,7 +299,7 @@ class LocalStorage(StorageBackend):
                 existing = self._inspect_leaf_in_dir(dir_fd, leaf, lexical_path)
                 existing_mode: int | None = None
                 if existing is not None and stat.S_ISREG(existing.st_mode):
-                    existing_mode = stat.S_IMODE(existing.st_mode)
+                    existing_mode = stat.S_IMODE(existing.st_mode) & 0o777
                 open_mode = 0o600 if existing_mode is not None else 0o666
                 tmp_fd = os.open(tmp_name, _STAGING_CREATE_FLAGS, open_mode, dir_fd=dir_fd)
                 if existing_mode is not None:
@@ -261,7 +319,7 @@ class LocalStorage(StorageBackend):
         with suppress(OSError):
             st = lexical_path.lstat()
             if stat.S_ISREG(st.st_mode):
-                existing_mode = stat.S_IMODE(st.st_mode)
+                existing_mode = stat.S_IMODE(st.st_mode) & 0o777
         tmp_path = lexical_path.parent / tmp_name
         open_mode = 0o600 if existing_mode is not None else 0o666
         tmp_fd = os.open(tmp_path, _STAGING_CREATE_FLAGS, open_mode)
@@ -316,7 +374,7 @@ class LocalStorage(StorageBackend):
                 # Leaf is a symlink: verify resolved target stays inside root_path
                 # and re-open target through verified parent dir_fd.
                 resolved_target = self._assert_within_root(lexical_path)
-                rel_target = resolved_target.relative_to(self.root_path.resolve())
+                rel_target = resolved_target.relative_to(self._verify_pinned_root())
                 target_parts = rel_target.parts
                 if not target_parts:
                     raise ObjectKeyInvalid("file_key escapes local storage root")
@@ -335,7 +393,10 @@ class LocalStorage(StorageBackend):
                 _close_fd_quietly(dir_fd)
 
         resolved = self._assert_within_root(lexical_path)
-        return os.open(resolved, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+        try:
+            return os.open(resolved, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+        except NotADirectoryError as exc:
+            raise FileNotFoundError(f"Parent path is not a directory: {lexical_path}") from exc
 
     def _delete_sync(self, parts: tuple[str, ...], lexical_path: Path) -> bool:
         leaf = parts[-1]
@@ -413,13 +474,16 @@ class LocalStorage(StorageBackend):
             handle, open_cancelled = await _await_uninterruptible(
                 _open_aiofile_owned(owned_fd, "wb")
             )
+            close_cancelled: asyncio.CancelledError | None = None
             try:
                 if open_cancelled is not None:
                     raise open_cancelled
                 await handle.write(content)
                 await handle.flush()
             finally:
-                await _await_uninterruptible(handle.close())
+                _, close_cancelled = await _await_uninterruptible(handle.close())
+            if close_cancelled is not None:
+                raise close_cancelled
 
             _, _ = await _await_uninterruptible(
                 asyncio.to_thread(
@@ -479,6 +543,7 @@ class LocalStorage(StorageBackend):
             handle, open_cancelled = await _await_uninterruptible(
                 _open_aiofile_owned(owned_fd, "wb")
             )
+            close_cancelled: asyncio.CancelledError | None = None
             try:
                 if open_cancelled is not None:
                     raise open_cancelled
@@ -489,7 +554,9 @@ class LocalStorage(StorageBackend):
                     total += len(chunk)
                 await handle.flush()
             finally:
-                await _await_uninterruptible(handle.close())
+                _, close_cancelled = await _await_uninterruptible(handle.close())
+            if close_cancelled is not None:
+                raise close_cancelled
 
             _, _ = await _await_uninterruptible(
                 asyncio.to_thread(
@@ -551,12 +618,16 @@ class LocalStorage(StorageBackend):
             handle, open_cancelled = await _await_uninterruptible(
                 _open_aiofile_owned(owned_fd, "rb")
             )
+            close_cancelled: asyncio.CancelledError | None = None
             try:
                 if open_cancelled is not None:
                     raise open_cancelled
-                return await handle.read()
+                data = await handle.read()
             finally:
-                await _await_uninterruptible(handle.close())
+                _, close_cancelled = await _await_uninterruptible(handle.close())
+            if close_cancelled is not None:
+                raise close_cancelled
+            return data
         except FileNotFoundError:
             raise
         except Exception as exc:
@@ -601,13 +672,16 @@ class LocalStorage(StorageBackend):
             handle, open_cancelled = await _await_uninterruptible(
                 _open_aiofile_owned(owned_fd, "rb")
             )
+            close_cancelled: asyncio.CancelledError | None = None
             try:
                 if open_cancelled is not None:
                     raise open_cancelled
                 while chunk := await handle.read(chunk_size):
                     yield chunk
             finally:
-                await _await_uninterruptible(handle.close())
+                _, close_cancelled = await _await_uninterruptible(handle.close())
+            if close_cancelled is not None:
+                raise close_cancelled
         except FileNotFoundError:
             raise
         except Exception as exc:
