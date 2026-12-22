@@ -21,6 +21,7 @@ from ..repositories.chunks import (
     check_relations,
     chunk_rows,
     document_for_update,
+    edit_batch_id,
     insert_chunk,
     outstanding,
     require_chunk_type,
@@ -213,6 +214,7 @@ def persist_batch(
     handoffs: list[str],
 ) -> None:
     records = _stable_chunks(document_id, batch, chunks)
+    edits = edit_batch_id(batch)
     # 关系目标先落库，因此前几个事务里的引用也始终有效。
     records.sort(key=lambda row: (not row.reference_only, row.sort_id, row.chunk_id))
     # 首批写入前检查整批角色，避免非法末项造成合法前缀已经落库。
@@ -249,38 +251,56 @@ def persist_batch(
                     status=int(document.status == 1 and data.is_enabled),
                 )
                 if row := known.get(data.chunk_id):
+                    if row.batch_id == edits:
+                        continue  # 接口修改或删除后，同一任务重投不得覆盖。
+                    if document.active_batch_mode == "append":
+                        # 两次写入之间用户可能新增或删除了 QA，已分配的位置不变。
+                        value = replace(value, sort_id=row.sort_id)
                     if row.deleted or row.batch_id != batch or ChunkData.from_row(row) != value:
                         raise InvalidChunk("batch_replay")
                 else:
-                    check_relations(db, document, value)
+                    try:
+                        check_relations(db, document, value)
+                    except InvalidChunk:
+                        # 父块先于子块落库，用户可能已在两页之间删除了它。
+                        ref = value.parent_id or value.source_chunk_id
+                        parent = db.get(Chunk, (document.id, ref)) if ref else None
+                        if parent is None or not parent.deleted or parent.batch_id != edits:
+                            raise
+                        retire(insert_chunk(db, document, value, batch=edits))
+                        continue
                     insert_chunk(db, document, value, batch=batch)
                 # 同一页内的子块/QA 可能引用刚写入的父块或来源块。
                 if value.reference_only:
                     db.flush()
     with runtime.database.sync_session() as db, db.begin():
         document = _check_batch(document_for_update(db, document_id), batch)
-        actual = set(
-            db.scalars(
-                select(Chunk.chunk_id).where(
-                    Chunk.document_id == document_id,
-                    Chunk.batch_id == batch,
-                    Chunk.deleted.is_(False),
-                )
+        # 仅本轮显式变更过的 ID 可以缺席；其他缺失或多出的解析块仍报错。
+        expected = {data.chunk_id for data in records}
+        for key, owner, deleted in db.execute(
+            select(Chunk.chunk_id, Chunk.batch_id, Chunk.deleted).where(
+                Chunk.document_id == document_id, Chunk.batch_id.in_((batch, edits))
             )
-        )
-        if actual != {data.chunk_id for data in records}:
+        ):
+            if owner == batch and (deleted or key not in expected):
+                raise InvalidChunk("batch_replay")
+            expected.discard(key)
+        if expected:
             raise InvalidChunk("batch_replay")
         if document.active_batch_mode == "replace":
             for row in db.scalars(
                 chunk_rows(document_id)
                 .where(
                     Chunk.batch_id.is_distinct_from(batch),
+                    Chunk.batch_id.is_distinct_from(edits),
                     or_(Chunk.deleted.is_(False), Chunk.index_status == "failed"),
                 )
                 .order_by(Chunk.chunk_id)
                 .with_for_update()
             ):
                 retire(row)
+                # 旧块已在本事务中撤下。取消或索引失败时也不能继续计数。
+                settle_count(document, row)
         document.chunks_initialized = True
         document.active_batch_sealed_at = utcnow_naive()
         document.active_batch_handoffs = handoffs
@@ -376,7 +396,6 @@ def complete_batch(db: Session, document: Document) -> None:
         return
     target_rows = (
         Chunk.document_id == document.id,
-        Chunk.batch_id == batch,
         Chunk.deleted.is_(False),
         Chunk.chunk_type.is_distinct_from("parent"),
         or_(Chunk.chunk_type.is_distinct_from("qa"), Chunk.source_chunk_id.is_(None)),
@@ -387,19 +406,25 @@ def complete_batch(db: Session, document: Document) -> None:
             .where(
                 Chunk.document_id == document.id,
                 Chunk.counted_in_document,
-                or_(Chunk.batch_id.is_distinct_from(batch), Chunk.deleted),
+                Chunk.deleted,
             )
             .values(counted_in_document=False)
         )
+        # 已独立收到回执的接口写入参与本次汇总；尚在排队的由后续回执结算。
+        target_rows += (or_(Chunk.batch_id == batch, Chunk.counted_in_document),)
         document.chunk_num = db.scalar(select(func.count()).select_from(Chunk).where(*target_rows))
     else:
+        target_rows += (Chunk.batch_id == batch,)
         extra = db.scalar(
             select(func.count())
             .select_from(Chunk)
             .where(*target_rows, Chunk.counted_in_document.is_(False))
         )
         document.chunk_num = (document.chunk_num or 0) + extra
-    db.execute(update(Chunk).where(*target_rows).values(counted_in_document=True))
+    db.execute(
+        update(Chunk).where(*target_rows, Chunk.counted_in_document.is_(False))
+        .values(counted_in_document=True)
+    )
     document.pending_handoffs = document.active_batch_handoffs
     document.chunks_handoff_retry_at = None
     document.active_batch_handoffs = []
@@ -408,8 +433,9 @@ def complete_batch(db: Session, document: Document) -> None:
     document.active_batch_mode = None
     document.active_batch_sealed_at = None
     document.run = 0
-    if not any(sink.startswith("wiki") for sink in document.pending_handoffs):
-        document.progress = 1.0
+    # 文档状态只表示源文档解析、分块和索引是否完成。Wiki 是完成分块后的
+    # 异步交接，不能阻塞文档及其分块列表变为可见。
+    document.progress = 1.0
     if document.process_begin_at is not None:
         document.process_duration = (utcnow_naive() - document.process_begin_at).total_seconds()
     result = f"分块处理完成，共 {document.chunk_num} 个分块"

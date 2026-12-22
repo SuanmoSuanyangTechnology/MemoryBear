@@ -19,6 +19,7 @@ from ..errors import KnowledgeError
 from ..errors.mapping import map_storage_error
 from ..models.owned import (
     FILE_ROLE_DERIVED_IMAGE,
+    ChunkIndexBuild,
     Document,
     File,
     Knowledge,
@@ -37,6 +38,7 @@ from ..rag.knowledge_graph import (
     resolve_graph_pipeline,
 )
 from ..rag.parser_config import normalize_document_parser_config
+from ..rag.vdb.snapshot import require_complete
 from ..repositories import document as document_repository
 from ..repositories.file import bindable_file
 from ..repositories.parser_configuration import (
@@ -58,7 +60,6 @@ from .document_mutation_guard import (
     DocumentMutationLeaseLost,
     async_document_mutation_guard,
 )
-from .file_cleanup import lock_library
 from .knowledge_file_storage import KnowledgeFileStorage
 from .legacy_projection import document_to_data as document_to_data
 from .qa_export import collection_name_for_knowledge
@@ -109,6 +110,61 @@ async def get_document(
         kb_id,
         include_deleting=include_deleting,
     )
+
+
+async def change_document_status(
+    runtime: ProcessRuntime,
+    knowledge_id: uuid.UUID,
+    document_id: uuid.UUID,
+    status: int,
+) -> int:
+    """Update ES recall metadata without rebuilding or re-embedding chunks."""
+    async with runtime.database.async_session() as db:
+        row = (
+            await db.execute(
+                select(
+                    Knowledge.chunk_index_name,
+                    ChunkIndexBuild.source_index,
+                    ChunkIndexBuild.target_index,
+                )
+                .outerjoin(ChunkIndexBuild, ChunkIndexBuild.knowledge_id == Knowledge.id)
+                .where(Knowledge.id == knowledge_id)
+            )
+        ).first()
+    indexes = {
+        value for value in (
+            row[0] if row else None,
+            row[1] if row else None,
+            row[2] if row else None,
+            collection_name_for_knowledge(knowledge_id),
+        ) if value
+    }
+    client = await runtime.elasticsearch.client()
+    updated = 0
+    for index in sorted(indexes):
+        if not await client.indices.exists(index=index):
+            continue
+        result = await client.update_by_query(
+            index=index,
+            query={"term": {"metadata.document_id": str(document_id)}},
+            script={
+                "source": (
+                    "if (ctx._source.metadata == null) { ctx.op = 'noop'; } "
+                    "else { def enabled = ctx._source.metadata.is_enabled; "
+                    "if (enabled == null) { enabled = true; } "
+                    "ctx._source.metadata.status = params.new_status == 1 && enabled ? 1 : 0; }"
+                ),
+                "params": {"new_status": int(status)},
+            },
+            conflicts="abort",
+            refresh=True,
+            wait_for_completion=True,
+        )
+        require_complete(result, "document_status")
+        if result.get("failures"):
+            raise RuntimeError("文档状态索引更新失败")
+        updated += int(result.get("updated", 0))
+    return updated
 
 
 async def list_documents(
@@ -176,7 +232,9 @@ async def create_document(
     except (ValueError, GraphPipelineConfigError) as exc:
         raise KnowledgeError.from_code("KB_DOCUMENT_PARSER_CONFIG_INVALID") from exc
     validate_write_fields(create_data.model_dump(), integers=("file_size",))
-    knowledge = await lock_library(db, create_data.kb_id, principal.workspace_id)
+    knowledge = await knowledge_service.get_knowledge(db, create_data.kb_id, principal)
+    if knowledge is None:
+        raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
     if await db.scalar(bindable_file(create_data.kb_id, create_data.file_id)) is None:
         raise KnowledgeError.from_code("KB_FILE_NOT_FOUND")
     current_knowledge = knowledge_configuration(knowledge)
@@ -323,7 +381,6 @@ async def apply_document_update(
         cancel and document.active_batch_id != plan.expected_batch
     ):
         raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="task changed before cancellation")
-    status_before = document.status
     parser_config = plan.update_fields.get("parser_config")
     if parser_config is not None:
         current_knowledge = knowledge_configuration(knowledge)
@@ -369,26 +426,13 @@ async def apply_document_update(
         )
     if "status" in plan.update_fields:
         from ..models.owned import Chunk
-        from ..repositories.chunks import chunk_rows, retry_failed, revise
+        from ..repositories.chunks import chunk_rows
 
         for row in await db.scalars(chunk_rows(document.id).where(
             Chunk.deleted.is_(False),
         ).order_by(Chunk.chunk_id).with_for_update()):
             desired = int(document.status == 1 and row.is_enabled)
-            if row.status != desired:
-                row.status = desired
-                revise(row, needs_es=True)
-            else:
-                retry_failed(row)
-    if document.status != status_before and not cancel:
-        from ..application.bootstrap import get_settings
-        from ..repositories.wiki.state import reenable, withdraw
-
-        if get_settings().wiki_batch_enabled(knowledge.id):
-            if document.status == 1:
-                wiki_delivery = await db.run_sync(lambda s: reenable(s, knowledge.id, document.id))
-            else:
-                wiki_pages = await db.run_sync(lambda s: withdraw(s, knowledge.id, document.id))
+            row.status = desired
     document.updated_at = utcnow_naive()
     try:
         await db.commit()
@@ -804,6 +848,7 @@ __all__ = [
     "ParseDispatchResult",
     "ParseDocumentSnapshot",
     "apply_document_update",
+    "change_document_status",
     "claim_and_dispatch_parse",
     "create_document",
     "delete_document_records",

@@ -700,6 +700,7 @@ def _normal_chunks(
         metadata = {
             **_base_metadata(snapshot, index),
             "doc_id": uuid.uuid4().hex,
+            "chunk_type": "chunk",
         }
         chunks.append(
             DocumentChunk(

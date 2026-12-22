@@ -224,8 +224,10 @@ async def scan(
         raise KnowledgeError.from_code("KB_SEARCH_UNAVAILABLE", http_status_override=503) from exc
 
 
-async def matching_records(runtime, kb, keys, *, ids=None, names=None):
-    stmt = scope(kb, Document.status == 1, *public_documents())
+async def matching_records(runtime, kb, keys, *, ids=None, names=None, require_complete_doc=False):
+    stmt = scope(kb, Document.status == 1)
+    if require_complete_doc:
+        stmt = stmt.where(*public_documents())
     if ids is not None:
         stmt = stmt.where(Document.id.in_(ids))
     if names:
@@ -255,7 +257,7 @@ async def simple_page(runtime, kb, doc_id, offset, size):
     """普通分页只取一页。计数不一致、迁移混合写入或深分页再做完整归并。"""
     if offset + size > 10_000:
         return None
-    stmt = scope(kb, Document.id == doc_id, *public_documents())
+    stmt = scope(kb, Document.id == doc_id)
     async with runtime.database.async_session() as db:
         source = (await db.execute(stmt.add_columns(Knowledge.chunk_index_name))).first()
         if source is None:

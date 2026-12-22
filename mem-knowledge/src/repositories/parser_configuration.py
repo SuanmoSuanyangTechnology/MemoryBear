@@ -158,7 +158,7 @@ class ParserConfigurationRepository:
         self.session.refresh(owner, ["configuration"])
 
     def write_knowledge(
-        self, owner: Knowledge | UUID, change: KnowledgeChange
+        self, owner: Knowledge | UUID, change: KnowledgeChange, *, lock: bool = True
     ) -> KnowledgeConfiguration:
         try:
             with self.session.no_autoflush:
@@ -173,7 +173,7 @@ class ParserConfigurationRepository:
                     self.session.add(owner)
                     self.session.flush([owner])
                 owner_id = cast(UUID, owner.id) if isinstance(owner, Knowledge) else owner
-                locked = self._knowledge(owner_id, lock=True)
+                locked = self._knowledge(owner_id, lock=lock)
                 current = self._read(owner_id, Scope.KNOWLEDGE, locked)
                 source_before = {
                     spec.column: getattr(current, spec.column)
@@ -276,10 +276,12 @@ class AsyncParserConfigurationRepository:
         )
 
     async def write_knowledge(
-        self, owner: Knowledge | UUID, change: KnowledgeChange
+        self, owner: Knowledge | UUID, change: KnowledgeChange, *, lock: bool = True
     ) -> KnowledgeConfiguration:
         return await self.session.run_sync(
-            lambda session: ParserConfigurationRepository(session).write_knowledge(owner, change)
+            lambda session: ParserConfigurationRepository(session).write_knowledge(
+                owner, change, lock=lock
+            )
         )
 
     async def write_document(

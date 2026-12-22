@@ -105,7 +105,7 @@ async def ready_document_ids(
     file_names: Sequence[str] | None = None,
 ) -> list[str]:
     stmt = select(Document.id).where(
-        Document.kb_id == kb_id, Document.status == 1, *public_documents()
+        Document.kb_id == kb_id, Document.status == 1, Document.chunks_delete_requested_at.is_(None)
     )
     if file_names:
         stmt = stmt.where(Document.file_name.in_(file_names))
@@ -139,7 +139,7 @@ async def visible_records(runtime, identities: set[tuple[uuid.UUID, uuid.UUID, s
             or_(Chunk.index_status == "not_required",
                 and_(Chunk.index_status == "done", Chunk.indexed_revision == Chunk.revision)),
             Document.status == 1,
-            *public_documents(),
+            Document.chunks_delete_requested_at.is_(None),
         )
     )
     async with runtime.database.async_session() as db:
@@ -164,7 +164,7 @@ async def graph_sources(runtime, kb_id, source_chunk_ids, allowed_document_ids, 
             doc for value in allowed_document_ids if (doc := _uuid(value))
         ]
         found = await es_chunks.matching_records(
-            runtime, kb, source_chunk_ids, ids=docs, names=file_names,
+            runtime, kb, source_chunk_ids, ids=docs, names=file_names, require_complete_doc=True,
         )
         for entry in found.values():
             entry.metadata.pop("_pg_revision", None)

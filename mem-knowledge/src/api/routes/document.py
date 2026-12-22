@@ -183,24 +183,18 @@ async def update_document(
             update_data,
             principal,
         )
-    if "status" in plan.update_fields:
-        from ...services.chunk_online import before_batch
-        await asyncio.to_thread(before_batch, runtime, plan.document_id)
+    if plan.status_changed:
+        await document_service.change_document_status(
+            runtime,
+            plan.knowledge_id,
+            plan.document_id,
+            int(plan.update_fields["status"]),
+        )
     async with runtime.database.async_session() as db:
         document, wiki_pages, wiki_delivery, graph_config = (
             await document_service.apply_document_update(db, plan, principal)
         )
         data = document_service.document_to_data(document)
-    if "status" in plan.update_fields:
-        from sqlalchemy import select
-
-        from ...models.owned import Chunk
-        from ...services.chunk_management import Mutation, wait_indexed
-
-        async with runtime.database.async_session() as db:
-            rows = (await db.execute(select(Chunk.chunk_id, Chunk.revision, Chunk.index_status)
-                    .where(Chunk.document_id == plan.document_id, Chunk.deleted.is_(False)))).all()
-        await wait_indexed(runtime, plan.document_id, [Mutation(*row, {}) for row in rows])
     from ...services.wiki.execution import publish_map, publish_pages
 
     await asyncio.to_thread(publish_pages, runtime, plan.knowledge_id, wiki_pages)

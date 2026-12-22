@@ -190,7 +190,6 @@ def project_group(runtime, claims):
     except (ApiError, TransportError, RuntimeError) as exc:
         # 成批断网不能触发同一轮按条重发。保留版本与位置，下轮整批幂等重试。
         errors = {c.data.chunk_id: type(exc).__name__ for c in reserved}
-    manual = False
     with runtime.database.sync_session() as db, db.begin():
         doc = document_for_update(db, first.document_id, first.knowledge_id)
         if doc is None or doc.chunks_delete_requested_at is not None:
@@ -200,13 +199,7 @@ def project_group(runtime, claims):
             apply_receipt(row, claim, error, runtime.settings.kb_chunk_es_max_attempts, now)
             if error:
                 note_index_retry(doc, row)
-            independent = row.batch_id is None or row.batch_id != doc.active_batch_id
-            replacing = doc.active_batch_mode == "replace" and row.deleted
-            if not error and independent and not replacing:
+            else:
                 settle_count(doc, row)
-                manual = True
         db.flush()
         complete_batch(db, doc)
-        if manual and doc.run == 0 and doc.progress == 1:
-            return first.knowledge_id, first.document_id
-    return None

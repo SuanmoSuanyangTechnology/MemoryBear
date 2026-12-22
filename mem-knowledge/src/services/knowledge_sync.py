@@ -292,7 +292,7 @@ def _create_document(
     configuration: KnowledgeConfiguration,
 ) -> _DocumentSnapshot:
     with runtime.database.sync_session() as session:
-        if session.get(Knowledge, knowledge.id, with_for_update=True) is None:
+        if session.get(Knowledge, knowledge.id) is None:
             raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
         if session.scalar(bindable_file(knowledge.id, file_record.id)) is None:
             raise KnowledgeError.from_code("KB_FILE_NOT_FOUND")
@@ -455,7 +455,7 @@ async def _delete_unbound_file(runtime: ProcessRuntime, snapshot: _FileSnapshot)
     from .file_cleanup import enqueue_locked, finish_file_deletion
 
     async with runtime.database.async_session() as db, db.begin():
-        if await db.get(Knowledge, snapshot.kb_id, with_for_update=True) is None:
+        if await db.get(Knowledge, snapshot.kb_id) is None:
             return False
         current = await db.get(File, snapshot.id, with_for_update=True)
         # 从同步清单生成到真正清理之间可能出现新绑定、换源或目录变化。
