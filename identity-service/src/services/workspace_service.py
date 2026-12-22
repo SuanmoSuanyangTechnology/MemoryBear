@@ -466,11 +466,13 @@ def create_workspace(
         db_workspace.memory_config = config_id
         db.flush()
         db.refresh(db_workspace)
+        workspace_id = db_workspace.id
+        initialize_presets = db_workspace.storage_type == "neo4j"
         db.commit()
-        logger.info("工作空间 %s 及相关资源创建完成并已提交", db_workspace.id)
-        # 工作空间已提交后再补齐预设本体副本：失败只记日志，不回滚工作空间
-        # （初始化接口幂等，稍后可用原 ID 重试）。
-        _initialize_workspace_ontology_presets(tenant_id, db_workspace.id)
+        logger.info("工作空间 %s 及相关资源创建完成并已提交", workspace_id)
+        # 仅 Neo4j 空间在提交后初始化本体；失败只记日志，不回滚工作空间。
+        if initialize_presets:
+            _initialize_workspace_ontology_presets(tenant_id, workspace_id)
         return db_workspace
     except Exception as exc:
         logger.error("工作空间创建失败: %s - %s", workspace.name, exc)
