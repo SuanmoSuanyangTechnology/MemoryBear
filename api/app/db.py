@@ -24,7 +24,10 @@ engine = create_engine(
     pool_recycle=settings.DB_POOL_RECYCLE,
     pool_timeout=settings.DB_POOL_TIMEOUT,
     connect_args={
-        "options": "-c timezone=UTC -c statement_timeout=60000 -c lock_timeout=5000"
+        "options": (
+            f"-c timezone=UTC -c statement_timeout={settings.DB_STATEMENT_TIMEOUT_MS}"
+            f" -c lock_timeout={settings.DB_LOCK_TIMEOUT_MS}"
+        )
     },
 )
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

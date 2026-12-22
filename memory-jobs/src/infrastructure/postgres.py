@@ -46,7 +46,11 @@ class PostgresManager:
                     connect_args = {
                         "connect_timeout": self._settings.database_connect_timeout_seconds,
                         "application_name": self._settings.service_name,
-                        "options": "-c timezone=UTC -c statement_timeout=30000 -c lock_timeout=5000",
+                        "options": (
+                            "-c timezone=UTC"
+                            f" -c statement_timeout={self._settings.database_statement_timeout_ms}"
+                            f" -c lock_timeout={self._settings.database_lock_timeout_ms}"
+                        ),
                     }
                 self._engine = create_engine(
                     url,
