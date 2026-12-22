@@ -465,6 +465,20 @@ class ReembedService:
                 stale_before = utc_now_naive() - timedelta(
                     seconds=REEMBED_STALE_RUNNING_SECONDS
                 )
+                # A stale running row's worker died without writing its
+                # outcome. claimable_end_users selects it, but start_job_user
+                # only admits pending/failed, so demote it first or every
+                # re-dispatch would be skipped forever.
+                demoted = self._jobs.fail_stale_job_users(
+                    job_id, stale_before=stale_before
+                )
+                if demoted:
+                    logger.warning(
+                        "[MemoryReembed] demoted stale running rows for retry: "
+                        "job=%s rows=%s",
+                        job_id,
+                        demoted,
+                    )
                 pending = self._jobs.claimable_end_users(
                     job_id,
                     max_attempts=REEMBED_MAX_ATTEMPTS,
@@ -762,7 +776,21 @@ class ReembedService:
         finalized = 0
         redispatched = 0
         skipped = 0
+        stale_before = now - timedelta(seconds=REEMBED_STALE_RUNNING_SECONDS)
         for row in rows:
+            # Demote rows whose worker died without writing back before
+            # finalizing/redispatching, so an exhausted stale row finalizes
+            # and a retryable one becomes claimable again.
+            demoted = self._jobs.fail_stale_job_users(
+                row.id, stale_before=stale_before
+            )
+            if demoted:
+                logger.warning(
+                    "[MemoryReembed] reconciler demoted stale running rows: "
+                    "job=%s rows=%s",
+                    row.id,
+                    demoted,
+                )
             if self._finalize_job_if_complete(row.id) is not None:
                 finalized += 1
                 continue

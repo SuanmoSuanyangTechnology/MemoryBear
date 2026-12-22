@@ -235,6 +235,39 @@ class PostgresReembedJobStore(ReembedJobStore):
             ).all()
         return [str(row[0]) for row in rows]
 
+    def fail_stale_job_users(
+        self, job_id: str, *, stale_before: datetime
+    ) -> int:
+        """Demote stale ``running`` rows to ``failed`` so a retry can claim them.
+
+        A worker killed without a chance to write back (SIGKILL, hard timeout,
+        killed container) leaves its row in ``running``. ``claimable_end_users``
+        still selects it, but ``start_job_user`` only admits ``pending`` /
+        ``failed``, so the re-dispatched unit would be skipped forever and
+        ``finalize_job_if_complete`` would keep the job running. Recording the
+        row as ``failed`` is what the dead worker would have done; ``attempts``
+        stays as spent by ``start_job_user`` and ``last_error`` is left alone
+        (NULL still marks the worker-crashed shape).
+        """
+        job_uuid = _as_uuid(job_id)
+        if job_uuid is None:
+            return 0
+        with self._sessions.begin() as session:
+            updated = session.execute(
+                update(MemoryReembedJobUser)
+                .where(
+                    MemoryReembedJobUser.job_id == job_uuid,
+                    MemoryReembedJobUser.status == ReembedUserStatus.running.value,
+                    MemoryReembedJobUser.updated_at < stale_before,
+                )
+                .values(
+                    status=ReembedUserStatus.failed.value,
+                    updated_at=utc_now_naive(),
+                )
+                .execution_options(synchronize_session=False)
+            )
+        return int(updated.rowcount or 0)
+
     # ----------------------------------------------------------------- writes
 
     def start_job_running(self, job_id: str, workspace_id: UUID) -> list[str]:

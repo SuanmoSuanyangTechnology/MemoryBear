@@ -173,6 +173,19 @@ class ReembedJobStore(Protocol):
         self, job_id: str, *, max_attempts: int, stale_before: datetime
     ) -> list[str]: ...
 
+    def fail_stale_job_users(
+        self, job_id: str, *, stale_before: datetime
+    ) -> int:
+        """Demote ``running`` rows older than ``stale_before`` to ``failed``.
+
+        A stale ``running`` row belongs to a worker that died without writing
+        its outcome. ``claimable_end_users`` treats it as re-dispatchable, but
+        ``start_job_user`` only admits ``pending``/``failed``; without this
+        transition every re-dispatch would be skipped and the job could never
+        finalize. Returns the number of rows demoted.
+        """
+        ...
+
     def get_job_user(
         self, job_id: str, end_user_id: str
     ) -> ReembedJobUserRow | None: ...
