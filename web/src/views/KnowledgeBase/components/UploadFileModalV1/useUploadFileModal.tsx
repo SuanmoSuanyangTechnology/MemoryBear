@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { App, Flex, Form, Progress, theme } from 'antd';
 import type { FormInstance } from 'antd';
@@ -82,6 +82,7 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
   const contextRef = useRef<{ knowledgeBaseId: string; parentId?: string; kbName: string }>({ knowledgeBaseId: '', kbName: '' });
   const rechunkDocumentRef = useRef<string | null>(null);
   const rechunkRequestIdRef = useRef(0);
+  const uploadNotificationTimerRef = useRef<number | null>(null);
   const { addTasks, updateProgress, finishTask, dismiss, setExpanded } = useUploadProgress();
 
   const { customModels, getTypeList, resetModelInfo } = useCreateModalModels({
@@ -97,7 +98,15 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
 
   /** Refresh the bottom-right notification with the same key to avoid producing multiple notifications for multiple files. */
   /** Refresh the bottom-right notification with the same key; tasks from multiple uploads are grouped and accumulated by knowledge base. */
+  const cancelScheduledUploadNotification = () => {
+    if (uploadNotificationTimerRef.current !== null) {
+      window.clearTimeout(uploadNotificationTimerRef.current);
+      uploadNotificationTimerRef.current = null;
+    }
+  };
+
   const renderUploadNotification = () => {
+    cancelScheduledUploadNotification();
     const { tasks, dismissed, expanded } = useUploadProgress.getState();
     if (tasks.length === 0 || dismissed) return;
 
@@ -210,7 +219,7 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
                 </span>
               </Flex>
             </RbAlert>
-            <Flex vertical gap={8} className="rb:max-h-80 rb:overflow-x-hidden! rb:pr-1!">
+            <Flex vertical gap={8} className="rb:max-h-80 rb:overflow-y-auto! rb:overflow-x-hidden! rb:pr-1! rb:[scrollbar-gutter:stable]">
               {Array.from(groups.entries()).map(([batchId, groupTasks]) => (
                 <Flex vertical gap={8} key={batchId}>
                   <span className="rb:text-xs rb:text-gray-600 rb:mb-1!">
@@ -219,16 +228,16 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
                   {groupTasks.map((task) => (
                     <Flex vertical gap={4} key={task.id}>
                       <Flex justify="space-between" gap={8} className="rb:py-1 rb:text-xs">
-                        <Flex align="center" gap={8} className="rb:min-w-0">
+                        <Flex align="center" gap={8} className="rb:min-w-0 rb:flex-1">
                           <div
                             className={clsx(
                               'rb:size-6! rb:shrink-0 rb:bg-cover rb:opacity-65',
                               getFileIconClassByMimeType(task.mimeType, task.fileName),
                             )}
                           />
-                          <div>
+                          <div className="rb:min-w-0 rb:flex-1">
                             <div className="rb:truncate">{task.fileName}</div>
-                            <div className="rb:mt-1 rb:text-gray-600">
+                            <div className="rb:mt-1 rb:truncate rb:text-gray-600">
                               {task.status === 'uploading'
                                 ? t('knowledgeBase.uploadModal.fileImporting', {
                                     percent: task.total > 0 ? Math.min(100, Math.round((task.loaded / task.total) * 100)) : 0,
@@ -240,12 +249,14 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
                             </div>
                           </div>
                         </Flex>
-                        {task.status === 'uploading'
-                          ? <LoadingOutlined className="rb:text-blue-500!" />
-                          : task.status === 'failed'
-                            ? <WarningFilled className="rb:text-red-500!" />
-                            : <CheckCircleFilled className="rb:text-green-600!" />
-                        }
+                        <span className="rb:shrink-0">
+                          {task.status === 'uploading'
+                            ? <LoadingOutlined className="rb:text-blue-500!" />
+                            : task.status === 'failed'
+                              ? <WarningFilled className="rb:text-red-500!" />
+                              : <CheckCircleFilled className="rb:text-green-600!" />
+                          }
+                        </span>
                       </Flex>
                     </Flex>
                   ))}
@@ -261,8 +272,18 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
 
   const updateUploadProgress = (id: string, loaded: number, total?: number) => {
     updateProgress(id, loaded, total);
-    renderUploadNotification();
+    // Throttle notification re-renders: xhr progress fires very frequently and
+    // rebuilding the notice each time can cause scrollbar/layout flicker.
+    if (uploadNotificationTimerRef.current !== null) return;
+    uploadNotificationTimerRef.current = window.setTimeout(() => {
+      uploadNotificationTimerRef.current = null;
+      renderUploadNotification();
+    }, 100);
   };
+
+  useEffect(() => {
+    return () => cancelScheduledUploadNotification();
+  }, []);
 
   const finishUploadTask = (id: string, status: UploadTaskStatus) => {
     finishTask(id, status);
