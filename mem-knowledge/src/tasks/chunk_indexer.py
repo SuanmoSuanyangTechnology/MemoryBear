@@ -40,9 +40,7 @@ def _index_one(runtime, claim):
     except Exception as exc:
         record_failure(runtime, claim, exc)
         return None
-    if acknowledge(runtime, claim, None):
-        return claim.knowledge_id, claim.document_id
-    return None
+    acknowledge(runtime, claim, None)
 
 
 def _index_group(runtime, claims):
@@ -53,10 +51,8 @@ def _index_group(runtime, claims):
     except Exception as exc:
         # 单项无法向量化时逐个定位，其他块仍能完成。不重复递增领取次数。
         logger.warning("分批索引转逐项核对 size=%s cause=%s", len(claims), type(exc).__name__)
-        result = None
         for claim in claims:
-            result = _index_one(runtime, claim) or result
-        return result
+            _index_one(runtime, claim)
 
 
 def index_once(runtime: ProcessRuntime, pool: ThreadPoolExecutor) -> int:
@@ -74,7 +70,6 @@ def index_once(runtime: ProcessRuntime, pool: ThreadPoolExecutor) -> int:
         kind = claim.token if claim.recovery_only else claim.deleted or claim.data.reference_only
         groups[(claim.document_id, kind)].append(claim)
     pending = {pool.submit(_index_group, runtime, group): group for group in groups.values()}
-    graph_documents = set()
     renewal = min(
         settings.kb_chunk_es_lease_renew_interval_seconds, settings.kb_chunk_es_lease_seconds / 3
     )
@@ -82,18 +77,12 @@ def index_once(runtime: ProcessRuntime, pool: ThreadPoolExecutor) -> int:
         done, running = wait(pending, timeout=renewal)
         for future in done:
             pending.pop(future)
-            if result := future.result():
-                graph_documents.add(result)
+            future.result()
         if running:
             with runtime.database.sync_session() as db, db.begin():
                 for future in running:
                     for claim in pending[future]:
                         renew_lease(db, claim, settings.kb_chunk_es_lease_seconds)
-    if graph_documents:
-        from ..services.chunk_handoffs import dispatch_manual_graph
-
-        for knowledge_id, document_id in graph_documents:
-            dispatch_manual_graph(runtime, knowledge_id, document_id)
     return len(claims)
 
 

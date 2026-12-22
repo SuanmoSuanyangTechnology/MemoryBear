@@ -28,7 +28,6 @@ from ..rag.models.task_runtime import TaskModelFactory
 from ..rag.vdb.snapshot import iter_snapshot, require_complete
 from ..rag.vdb.vector_store import TaskVectorStore, collection_name_for_knowledge
 from ..repositories.chunks import (
-    ChunkData,
     Claim,
     claim_chunks,
     claim_matches,
@@ -300,50 +299,6 @@ def _ensure_index(client, profile, index, sample, *, desired):
             raise
 
 
-def publish_batch_receipts(runtime, kb_id, doc_id, keys):
-    """批量创建可先返回。只创建尚不存在的正文，不覆盖先到的正式投影或删除标记。"""
-    with runtime.database.sync_session() as db:
-        index = db.scalar(select(Knowledge.chunk_index_name).where(Knowledge.id == kb_id))
-        index = index or collection_name_for_knowledge(kb_id)
-    client = runtime.elasticsearch.sync_client()
-    if not client.indices.exists(index=index):
-        store = TaskVectorStore(client, kb_id, None, vectorize=False, index_name=index)
-        try:
-            store.create_collection(None, defer_dimension=True)
-        except BadRequestError as exc:
-            if not isinstance(exc.body.get("error"), dict) or (
-                exc.body["error"].get("type") != "resource_already_exists_exception"
-            ):
-                raise
-    with runtime.database.sync_session() as db:
-        doc = db.get(Document, doc_id)
-        if doc is None or doc.kb_id != kb_id or doc.chunks_delete_requested_at:
-            return
-        rows = db.scalars(select(Chunk).where(
-            Chunk.document_id == doc_id, Chunk.knowledge_id == kb_id, Chunk.chunk_id.in_(keys),
-            Chunk.revision == 0, ~Chunk.deleted, Chunk.index_status != "done",
-        ))
-        payload = []
-        for row in rows:
-            meta = ChunkData.from_row(row).as_document_chunk(doc).metadata
-            key = physical_id(doc_id, row.chunk_id, PLAIN_SLOT)
-            payload.extend((
-                {"create": {"_index": index, "_id": key}},
-                {"metadata": {**meta, "status": 0}, "pending_status": row.status,
-                 "page_content": row.content, "chunk_type": row.chunk_type,
-                 "content_revision": 0},
-            ))
-    if payload:
-        result = client.bulk(operations=payload, refresh="wait_for")
-        if len(result["items"]) * 2 != len(payload):
-            raise ProjectionError("批量分块受理回执不完整")
-        for item in result["items"]:
-            action = item["create"]
-            if action["status"] not in (201, 409):
-                raise ProjectionError("写入批量分块受理回执失败")
-            require_complete(action, "batch_receipt")
-
-
 def project_claim(
     runtime: ProcessRuntime, claim: Claim, *, api_loop: asyncio.AbstractEventLoop | None = None,
 ) -> bool:
@@ -405,20 +360,13 @@ def acknowledge(
         row = write_receipt(db, claim, error, budget)
         if row is None:
             return False
-        manual = row.batch_id != document.active_batch_id or row.batch_id is None
-        replacing = document.active_batch_mode == "replace"
-        if error is None and manual and not (replacing and row.deleted):
+        if error is None:
             settle_count(document, row)
-        if error is not None:
+            db.flush([row])
+        else:
             note_index_retry(document, row)
         complete_batch(db, document)
-        return (
-            error is None
-            and manual
-            and document.chunks_delete_requested_at is None
-            and document.run == 0
-            and document.progress == 1
-        )
+        return error is None
 
 
 def record_failure(runtime: ProcessRuntime, claim: Claim, exc: Exception) -> None:
@@ -460,7 +408,4 @@ def index_interactive(
     except Exception as exc:
         record_failure(runtime, claim, exc)
         return
-    if acknowledge(runtime, claim, None):
-        from .chunk_handoffs import dispatch_manual_graph
-
-        dispatch_manual_graph(runtime, claim.knowledge_id, claim.document_id)
+    acknowledge(runtime, claim, None)

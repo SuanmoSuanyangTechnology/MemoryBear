@@ -219,7 +219,13 @@ def require_chunk_type(document: Document, kind: str | None) -> None:
         raise KnowledgeError.from_code("KB_PARENT_CHILD_CHUNK_TYPE_REQUIRED")
 
 
-def check_relations(db: Session, document: Document, chunk: ChunkData) -> None:
+def edit_batch_id(batch: str) -> str:
+    """同一解析批次期间的接口写入单独归组，只保护到本轮收尾。"""
+    return f"edit:{uuid.uuid5(uuid.NAMESPACE_OID, batch).hex}"
+
+
+def check_relations(db: Session, document: Document, chunk: ChunkData) -> list[Chunk]:
+    targets = []
     require_chunk_type(document, chunk.chunk_type)
     for ref, expected in ((chunk.parent_id, "parent"), (chunk.source_chunk_id, "source")):
         if ref is None:
@@ -232,6 +238,8 @@ def check_relations(db: Session, document: Document, chunk: ChunkData) -> None:
             or target.chunk_type != expected
         ):
             raise InvalidChunk("parent_id" if expected == "parent" else "source_chunk_id")
+        targets.append(target)
+    return targets
 
 
 def chunk_values(
@@ -311,6 +319,9 @@ def retire(row: Chunk) -> bool:
 
 
 def settle_count(document: Document, row: Chunk) -> None:
+    # 解析批次仍在完成时统一计数，避免每页索引回执都触发知识库汇总。
+    if document.active_batch_id and row.batch_id == document.active_batch_id:
+        return
     desired = not row.deleted and ChunkData.from_row(row).counts
     difference = int(desired) - int(row.counted_in_document)
     if difference:

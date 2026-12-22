@@ -38,19 +38,6 @@ def graph_config(runtime: ProcessRuntime, kb_id: uuid.UUID) -> dict | None:
     return config
 
 
-def dispatch_manual_graph(
-    runtime: ProcessRuntime, kb_id: uuid.UUID, document_id: uuid.UUID
-) -> None:
-    try:
-        if graph_config(runtime, kb_id) is not None:
-            TaskDispatcher(runtime=runtime).send_sync(
-                GRAPH_TASK,
-                args=[str(kb_id), str(document_id)],
-            )
-    except Exception:
-        logger.exception("手工分块变更后的图谱任务派发失败 document_id=%s", document_id)
-
-
 def _matching(document: Document | None, batch: str, sink: str) -> bool:
     return (
         document is not None
