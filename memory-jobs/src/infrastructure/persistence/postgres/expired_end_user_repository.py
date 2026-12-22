@@ -15,7 +15,9 @@ from src.models import EndUser, Workspace
 def _expired_conditions() -> tuple[object, ...]:
     """Shared expiry predicate, evaluated with the database clock."""
 
-    now = func.now()
+    # The columns are naive UTC; pin the database clock to UTC so the
+    # comparison stays correct regardless of the session/server TimeZone.
+    now = func.timezone("UTC", func.now())
     expires_at = EndUser.write_time + (
         Workspace.retention_days * text("INTERVAL '1 day'")
     )

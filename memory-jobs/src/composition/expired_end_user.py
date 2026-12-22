@@ -14,6 +14,9 @@ def build_expired_end_user_wiring(
 ) -> ExpiredEndUserUseCases:
     return ExpiredEndUserUseCases(
         repository=PostgresExpiredEndUserRepository(runtime.postgres.session_factory()),
-        coordination=RedisExpiredEndUserCoordination(runtime.result_backend_redis),
+        coordination=RedisExpiredEndUserCoordination(
+            reservation_redis=runtime.result_backend_redis,
+            write_lock_redis=runtime.redis,
+        ),
         publisher=shared.publisher,
     )

@@ -493,12 +493,13 @@ key、字段与任务名）。
 保留供回滚；API Beat 条目已停用，避免两边同时扫描。
 
 扫描与删除沿用原 PG 条件（`identity_status='temporary'`、`write_time` 超过所在空间
-`retention_days`、`grace_period_until` 为空或已过期），判断与删除均使用数据库时钟；
-候选按 `(write_time, id)` keyset 500 条分页查询，不再逐空间查询或一次载入全部 ID。
-在途键 `soft_delete:inflight:{end_user_id}`（86400 秒）和用户写锁
-`memory_write:{end_user_id}`（1200 秒租期、60 秒等待、自动续期）共用
-`result_backend_redis`，与 API 原 `get_sync_redis_client` 的 keyspace 一致；部署时
-`CELERY_RESULT_BACKEND` / `REDIS_DB_CELERY_BACKEND` 必须与 API 指向同一 Redis 实例和库。
-删除单元在写锁内确认锁仍有效后，用单条带完整过期条件的 UPDATE 置 `is_active=false`；
-写锁超时或失效时任务失败，条件不再满足或已非活跃时跳过，不改 `identity_status`，
-也不清理 Neo4j 数据。过时超过 1 小时的定时扫描消息由 `expires=3600` 丢弃，避免恢复后补跑。
+`retention_days`、`grace_period_until` 为空或已过期），判断与删除均使用显式 UTC 的数据库
+时钟（`timezone('UTC', now())`）；候选按 `(write_time, id)` keyset 500 条分页查询，不再逐
+空间查询或一次载入全部 ID。在途去重键 `soft_delete:inflight:{end_user_id}`（86400 秒）
+使用 `result_backend_redis`，与 API 原 `get_sync_redis_client` 的 keyspace 一致（需与 API
+的 `REDIS_DB_CELERY_BACKEND` 指向同一实例和库）；用户写锁 `memory_write:{end_user_id}`
+（1200 秒租期、60 秒等待、自动续期）使用业务 Redis（`runtime.redis`），与
+`MemoryWriteLockFactory` 及 API 写入控制器共用同一把锁。删除单元在写锁内确认锁仍有效后，
+用单条带完整过期条件的 UPDATE 置 `is_active=false`；写锁超时或失效时任务失败，条件不再
+满足或已非活跃时跳过，不改 `identity_status`，也不清理 Neo4j 数据。过时超过 1 小时的定时
+扫描消息由 `expires=3600` 丢弃，避免恢复后补跑。
