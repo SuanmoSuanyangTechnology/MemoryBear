@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import Boolean, Column, String
+from sqlalchemy import Boolean, Column, Integer, String
 from sqlalchemy.dialects.postgresql import UUID
 
 from src.models.base import Base
@@ -19,6 +19,7 @@ class Workspace(Base):
     storage_type = Column(String, nullable=False, default="neo4j")
     is_active = Column(Boolean, default=True)
     is_default_config = Column(Boolean, nullable=False, default=False, server_default="false")
+    retention_days = Column(Integer, nullable=True)
     memory_config = Column(UUID(as_uuid=True), nullable=True)
     #: 「模型选择」六列由宿主维护；生成任务只读 ``llm``（默认配置空间改用 preset）。
     llm = Column(String, nullable=True)

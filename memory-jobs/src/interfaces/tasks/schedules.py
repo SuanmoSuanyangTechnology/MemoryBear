@@ -111,6 +111,16 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             priority=TaskPriority.BACKGROUND,
         ),
         PeriodicTask(
+            key="scan-expired-end-users",
+            task=TaskName.EXPIRED_END_USER_SCAN.value,
+            schedule=crontab(
+                hour=settings.expired_end_user_scan_hour,
+                minute=settings.expired_end_user_scan_minute,
+            ),
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        PeriodicTask(
             key="write-all-workspaces-memory",
             task=TaskName.MEMORY_INCREMENT_WRITE_ALL_WORKSPACES.value,
             schedule=crontab(
