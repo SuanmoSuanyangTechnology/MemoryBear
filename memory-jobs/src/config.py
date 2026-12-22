@@ -110,6 +110,12 @@ class JobsSettings(BaseSettings):
     database_connect_timeout_seconds: int = Field(
         10, ge=1, validation_alias="JOBS_DATABASE_CONNECT_TIMEOUT_SECONDS"
     )
+    database_statement_timeout_ms: int = Field(
+        60000, ge=1, validation_alias="JOBS_DATABASE_STATEMENT_TIMEOUT_MS"
+    )
+    database_lock_timeout_ms: int = Field(
+        15000, ge=1, validation_alias="JOBS_DATABASE_LOCK_TIMEOUT_MS"
+    )
 
     # --------------------------------------------------------------------- Redis
     redis_url: str | None = Field(

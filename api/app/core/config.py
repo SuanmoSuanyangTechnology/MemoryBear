@@ -162,6 +162,9 @@ class Settings:
     DB_POOL_RECYCLE: int = int(os.getenv("DB_POOL_RECYCLE", "1800"))
     DB_POOL_TIMEOUT: int = int(os.getenv("DB_POOL_TIMEOUT", "30"))
     DB_POOL_PRE_PING: bool = os.getenv("DB_POOL_PRE_PING", "true").lower() == "true"
+    # 同步连接池会话级超时（毫秒）：statement_timeout 限制单条语句，lock_timeout 限制等锁。
+    DB_STATEMENT_TIMEOUT_MS: int = int(os.getenv("DB_STATEMENT_TIMEOUT_MS", "60000"))
+    DB_LOCK_TIMEOUT_MS: int = int(os.getenv("DB_LOCK_TIMEOUT_MS", "15000"))
 
     # 多 Agent 流式请求并发闸门（单进程）：超出上限的请求排队等待，避免同时占满 DB 连接池。
     # 一个请求在准备阶段会同时持有共享 session 连接并另开独立连接，峰值远大于 1，
