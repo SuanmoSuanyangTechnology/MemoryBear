@@ -5,16 +5,17 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import and_, exists, or_, select, text, update
+from sqlalchemy import and_, exists, func, or_, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.application.ports.expired_end_user import ExpiredEndUserRepository
 from src.models import EndUser, Workspace
 
 
-def _expired_conditions(now: datetime) -> tuple[object, ...]:
-    """Shared expiry predicate for candidate pages and the atomic UPDATE."""
+def _expired_conditions() -> tuple[object, ...]:
+    """Shared expiry predicate, evaluated with the database clock."""
 
+    now = func.now()
     expires_at = EndUser.write_time + (
         Workspace.retention_days * text("INTERVAL '1 day'")
     )
@@ -37,14 +38,13 @@ class PostgresExpiredEndUserRepository(ExpiredEndUserRepository):
 
     def expired_temporary_page(
         self,
-        now: datetime,
         after: tuple[datetime, UUID] | None,
         limit: int,
     ) -> list[tuple[UUID, datetime]]:
         query = (
             select(EndUser.id, EndUser.write_time)
             .join(Workspace, Workspace.id == EndUser.workspace_id)
-            .where(*_expired_conditions(now))
+            .where(*_expired_conditions())
         )
         if after is not None:
             after_write_time, after_id = after
@@ -61,10 +61,10 @@ class PostgresExpiredEndUserRepository(ExpiredEndUserRepository):
         with self._sessions() as session:
             return [(row_id, write_time) for row_id, write_time in session.execute(query)]
 
-    def soft_delete_expired(self, end_user_id: UUID, now: datetime) -> bool:
+    def soft_delete_expired(self, end_user_id: UUID) -> bool:
         eligible_workspace = exists().where(
             Workspace.id == EndUser.workspace_id,
-            *_expired_conditions(now),
+            *_expired_conditions(),
         )
         statement = (
             update(EndUser)

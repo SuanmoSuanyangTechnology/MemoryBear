@@ -118,6 +118,8 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
                 minute=settings.expired_end_user_scan_minute,
             ),
             enabled=settings.expired_end_user_scan_enabled,
+            # A stale daily sweep is superseded by the next run.
+            expires=3600,
             queue=QueueName.MEMORY_SWEEP.value,
             priority=TaskPriority.BACKGROUND,
         ),

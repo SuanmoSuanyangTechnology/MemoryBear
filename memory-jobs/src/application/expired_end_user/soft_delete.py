@@ -18,7 +18,6 @@ from src.application.shared.background import (
     dispatch_users,
     release_reservation,
 )
-from src.domain.shared.clock import utc_now_naive
 
 logger = logging.getLogger(__name__)
 _PAGE_SIZE = 500
@@ -36,15 +35,13 @@ class ExpiredEndUserUseCases:
         self._publisher = publisher
 
     def scan(self) -> BackgroundDispatchReport:
-        report = dispatch_users(
-            self._candidates(utc_now_naive()), self._coordination, self._publish
-        )
+        report = dispatch_users(self._candidates(), self._coordination, self._publish)
         logger.info("Expired end user scan completed report=%s", report)
         return report
 
-    def _candidates(self, now: datetime) -> Iterator[tuple[str, None]]:
+    def _candidates(self) -> Iterator[tuple[str, None]]:
         after: tuple[datetime, UUID] | None = None
-        while page := self._repository.expired_temporary_page(now, after, _PAGE_SIZE):
+        while page := self._repository.expired_temporary_page(after, _PAGE_SIZE):
             for end_user_id, _write_time in page:
                 yield str(end_user_id), None
             last_id, last_write_time = page[-1]
@@ -72,7 +69,7 @@ class ExpiredEndUserUseCases:
             try:
                 # The lease can be lost mid-wait; never write without it.
                 lock.ensure_valid()
-                if not self._repository.soft_delete_expired(end_user_id, utc_now_naive()):
+                if not self._repository.soft_delete_expired(end_user_id):
                     return BackgroundWorkResult(
                         "skipped", {"end_user_id": uid, "reason": "not_expired"}
                     )
