@@ -99,3 +99,21 @@ export interface ConfigForm {
   /** Whether it's the system default */
   is_default: boolean;
 }
+
+/**
+ * Emotion engine configuration update payload
+ */
+export interface ConfigUpdateData {
+  /** Configuration ID */
+  config_id: number | string;
+  /** Whether emotion engine is enabled */
+  emotion_enabled: boolean;
+  /** Emotion analysis model ID */
+  emotion_model_id: string;
+  /** Whether to extract keywords */
+  emotion_extract_keywords: boolean;
+  /** Minimum emotion intensity threshold (0-1) */
+  emotion_min_intensity: number;
+  /** Whether to enable subject extraction */
+  emotion_enable_subject: boolean;
+}
