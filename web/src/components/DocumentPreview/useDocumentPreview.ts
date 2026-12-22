@@ -5,7 +5,14 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
 import * as pdfjsLib from 'pdfjs-dist';
-import { PptxViewer, RECOMMENDED_ZIP_LIMITS } from '@aiden0z/pptx-renderer';
+import {
+  parseZip,
+  buildPresentation,
+  renderSlide,
+  RECOMMENDED_ZIP_LIMITS,
+  type SlideHandle,
+  type PresentationData,
+} from '@aiden0z/pptx-renderer';
 import { useTranslation } from 'react-i18next';
 
 import { cookieUtils } from '@/utils/request';
@@ -27,6 +34,8 @@ import {
   MAX_PREVIEW_ROWS,
   PDF_MIN_SCALE,
   PDF_MAX_SCALE,
+  PPT_MIN_ZOOM,
+  PPT_MAX_ZOOM,
 } from './utils';
 
 // Configure the pdf.js worker via CDN to avoid Vite bundling dynamic import issues
@@ -35,6 +44,10 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs
 // pdf.js v5 assets for @aiden0z/pptx-renderer's EMF/SmartArt PDF-preview fallback
 const PPTX_PDFJS_MODULE = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/5.4.530/pdf.min.mjs';
 const PPTX_PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/5.4.530/pdf.worker.min.mjs';
+// Number of PPT slides stacked vertically on one preview page
+const PPT_SLIDES_PER_PAGE = 2;
+const PPT_PAGE_PADDING = 16;
+const PPT_SLIDE_GAP = 16;
 
 interface UseDocumentPreviewParams {
   fileUrl: string;
@@ -68,9 +81,14 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
 
   // PPT state
   const pptContainerRef = useRef<HTMLDivElement>(null);
-  const pptViewerRef = useRef<PptxViewer | null>(null);
+  const pptPresentationRef = useRef<PresentationData | null>(null);
+  const pptHandlesRef = useRef<SlideHandle[]>([]);
+  const pptCurrentPageRef = useRef(1);
+  const pptRenderKeyRef = useRef('');
+  const pptZoomRef = useRef(1);
   const [pptCurrentPage, setPptCurrentPage] = useState(1);
   const [pptTotalPages, setPptTotalPages] = useState(0);
+  const [pptZoom, setPptZoom] = useState(1);
 
   // Image state
   const [imageBlobUrl, setImageBlobUrl] = useState<string>('');
@@ -174,10 +192,141 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
   };
 
   // ========== PPT/PPTX preview (render the OOXML file client-side with @aiden0z/pptx-renderer) ==========
+  /** Dispose rendered slides and clear the preview container. */
+  const clearPptPage = useCallback(() => {
+    pptHandlesRef.current.forEach((handle) => handle.dispose());
+    pptHandlesRef.current = [];
+    pptRenderKeyRef.current = '';
+    const container = pptContainerRef.current;
+    if (container) container.replaceChildren();
+  }, []);
+
+  /** Render the two slides belonging to the current page, stacked vertically and fitted to the container. */
+  const renderPptPage = useCallback((pageParam?: number) => {
+    const presentation = pptPresentationRef.current;
+    const container = pptContainerRef.current;
+    if (!presentation || !container) return;
+
+    const page = pageParam ?? pptCurrentPageRef.current;
+    const startIndex = (page - 1) * PPT_SLIDES_PER_PAGE;
+    const slideIndices: number[] = [];
+    for (let offset = 0; offset < PPT_SLIDES_PER_PAGE; offset++) {
+      if (presentation.slides[startIndex + offset]) {
+        slideIndices.push(startIndex + offset);
+      }
+    }
+    if (slideIndices.length === 0) {
+      clearPptPage();
+      return;
+    }
+
+    // Use the border-box size rather than clientWidth/clientHeight so scrollbars
+    // appearing or disappearing never change the fit calculation (prevents flicker).
+    const rect = container.getBoundingClientRect();
+    const availableWidth = Math.floor(rect.width) - PPT_PAGE_PADDING * 2;
+    const availableHeight = Math.floor(rect.height) - PPT_PAGE_PADDING * 2;
+    if (availableWidth <= 0 || availableHeight <= 0) return;
+
+    const zoom = pptZoomRef.current;
+    const renderKey = `${page}:${availableWidth}x${availableHeight}:${presentation.slides.length}:${zoom}`;
+    if (renderKey === pptRenderKeyRef.current) return;
+
+    const gapTotal = PPT_SLIDE_GAP * (slideIndices.length - 1);
+    const maxHeightPerSlide = (availableHeight - gapTotal) / slideIndices.length;
+    if (maxHeightPerSlide <= 0) return;
+    // Fit the slides to the available area first (1px slack avoids scrollbars at 100%),
+    // then apply the user zoom multiplier.
+    const fitScale = Math.min(
+      Math.max(1, availableWidth - 1) / presentation.width,
+      Math.max(1, maxHeightPerSlide - 1) / presentation.height,
+    );
+    const scale = fitScale * zoom;
+    if (!Number.isFinite(scale) || scale <= 0) return;
+
+    clearPptPage();
+    pptRenderKeyRef.current = renderKey;
+
+    const pageElement = document.createElement('div');
+    pageElement.style.cssText = `
+      min-width: 100%;
+      width: max-content;
+      min-height: 100%;
+      box-sizing: border-box;
+      padding: ${PPT_PAGE_PADDING}px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: ${PPT_SLIDE_GAP}px;
+    `;
+
+    const slideWidth = presentation.width * scale;
+    const slideHeight = presentation.height * scale;
+
+    slideIndices.forEach((slideIndex) => {
+      const frame = document.createElement('div');
+      frame.style.cssText = `
+        width: ${slideWidth}px;
+        height: ${slideHeight}px;
+        flex-shrink: 0;
+        position: relative;
+        overflow: hidden;
+        background: #FFFFFF;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+      `;
+
+      try {
+        const handle = renderSlide(presentation, presentation.slides[slideIndex], {
+          // Optional: render EMF/SmartArt images that embed a PDF preview.
+          pdfjs: { moduleUrl: PPTX_PDFJS_MODULE, workerUrl: PPTX_PDFJS_WORKER },
+          onNodeError: (nodeId, nodeError) => {
+            console.error(`Failed to render PPT slide ${slideIndex + 1} node ${nodeId}:`, nodeError);
+          },
+          onNavigate: ({ slideIndex: targetIndex, url }) => {
+            if (targetIndex !== undefined && pptPresentationRef.current) {
+              const targetPage = Math.floor(targetIndex / PPT_SLIDES_PER_PAGE) + 1;
+              if (targetPage !== pptCurrentPageRef.current) {
+                pptCurrentPageRef.current = targetPage;
+                setPptCurrentPage(targetPage);
+              }
+            } else if (url) {
+              window.open(url, '_blank', 'noopener,noreferrer');
+            }
+          },
+        });
+        handle.element.style.transform = `scale(${scale})`;
+        handle.element.style.transformOrigin = 'top left';
+        frame.appendChild(handle.element);
+        pptHandlesRef.current.push(handle);
+        void handle.ready.catch((err) => {
+          console.error(`Failed to prepare PPT slide ${slideIndex + 1}:`, err);
+        });
+      } catch (err) {
+        console.error(`Failed to render PPT slide ${slideIndex + 1}:`, err);
+        frame.style.background = '#FFF3F3';
+        frame.style.border = '2px dashed #FF6B6B';
+        frame.style.color = '#CC0000';
+        frame.style.boxSizing = 'border-box';
+        frame.style.padding = '12px';
+        frame.style.fontSize = '14px';
+        frame.textContent = `Slide ${slideIndex + 1}: Render Error`;
+      }
+
+      pageElement.appendChild(frame);
+    });
+
+    container.appendChild(pageElement);
+  }, [clearPptPage]);
+
   const loadPptFile = useCallback(async () => {
     setLoading(true);
     setError(false);
     setErrorMessage('');
+    clearPptPage();
+    pptPresentationRef.current = null;
+    pptCurrentPageRef.current = 1;
+    pptZoomRef.current = 1;
+    setPptZoom(1);
     try {
       // The renderer only supports the OOXML .pptx format; the legacy binary
       // .ppt format is handled by a download prompt in the component.
@@ -191,32 +340,30 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
         handleError(t('knowledgeBase.pptLoadFailedDesc'));
         return;
       }
-      // Clear the previous viewer before opening a new one.
-      pptViewerRef.current?.destroy();
-      pptViewerRef.current = null;
-      container.innerHTML = '';
-      const viewer = await PptxViewer.open(arrayBuffer, container, {
-        renderMode: 'slide',
-        zipLimits: RECOMMENDED_ZIP_LIMITS,
-        fitMode: 'contain',
-        // Optional: render EMF/SmartArt images that embed a PDF preview.
-        pdfjs: { moduleUrl: PPTX_PDFJS_MODULE, workerUrl: PPTX_PDFJS_WORKER },
-        onSlideChange: (index) => setPptCurrentPage(index + 1),
-      });
-      pptViewerRef.current = viewer;
-      setPptTotalPages(viewer.slideCount);
+      const files = await parseZip(arrayBuffer, RECOMMENDED_ZIP_LIMITS);
+      const presentation = buildPresentation(files);
+      pptPresentationRef.current = presentation;
+      const totalPages = Math.max(1, Math.ceil(presentation.slides.length / PPT_SLIDES_PER_PAGE));
+      setPptTotalPages(totalPages);
       setPptCurrentPage(1);
       setLoading(false);
     } catch (err: any) {
       console.error('Failed to load PPT file:', err);
       handleError(err.message || t('knowledgeBase.pptLoadFailedDesc'));
     }
-  }, [fileUrl, ext, t]);
+  }, [fileUrl, ext, t, clearPptPage]);
 
-  const handlePptPageChange = async (page: number) => {
-    const viewer = pptViewerRef.current;
-    if (!viewer || page < 1 || page > pptTotalPages) return;
-    await viewer.goToSlide(page - 1);
+  const handlePptPageChange = (page: number) => {
+    if (!pptPresentationRef.current || page < 1 || page > pptTotalPages) return;
+    pptCurrentPageRef.current = page;
+    setPptCurrentPage(page);
+  };
+
+  const handlePptZoom = (delta: number) => {
+    const nextZoom = Number(Math.max(PPT_MIN_ZOOM, Math.min(PPT_MAX_ZOOM, pptZoomRef.current + delta)).toFixed(2));
+    if (nextZoom === pptZoomRef.current) return;
+    pptZoomRef.current = nextZoom;
+    setPptZoom(nextZoom);
   };
 
   // ========== Image loading ==========
@@ -435,13 +582,22 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
     };
   }, [pdfDoc, pdfCurrentPage, loading, error, ext, getPdfFitScale]);
 
-  // Destroy the PPT viewer on unmount to release resources.
+  // Render the current PPT page (two slides stacked vertically) when data/page changes
   useEffect(() => {
+    if (!isPptExt(ext) || ext === '.ppt' || loading || error) return;
+    if (!pptPresentationRef.current) return;
+    renderPptPage(pptCurrentPage);
+  }, [pptCurrentPage, pptZoom, loading, error, ext, renderPptPage]);
+
+  // Dispose PPT slide handles on unmount or when leaving PPT preview (no resize re-rendering)
+  useEffect(() => {
+    if (!isPptExt(ext) || ext === '.ppt') return;
     return () => {
-      pptViewerRef.current?.destroy();
-      pptViewerRef.current = null;
+      pptHandlesRef.current.forEach((handle) => handle.dispose());
+      pptHandlesRef.current = [];
+      pptRenderKeyRef.current = '';
     };
-  }, []);
+  }, [ext]);
 
   return {
     ext,
@@ -464,7 +620,9 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
     pptContainerRef,
     pptCurrentPage,
     pptTotalPages,
+    pptZoom,
     handlePptPageChange,
+    handlePptZoom,
     // Image
     imageBlobUrl,
     // Common
