@@ -62,16 +62,21 @@ class PostgresExpiredEndUserRepository(ExpiredEndUserRepository):
             return [(row_id, write_time) for row_id, write_time in session.execute(query)]
 
     def soft_delete_expired(self, end_user_id: UUID) -> bool:
-        eligible_workspace = exists().where(
-            Workspace.id == EndUser.workspace_id,
-            *_expired_conditions(),
+        eligible_workspace = exists(
+            select(1)
+            .select_from(Workspace)
+            .where(
+                Workspace.id == EndUser.workspace_id,
+                *_expired_conditions(),
+            )
+            .correlate(EndUser)
         )
         statement = (
             update(EndUser)
             .where(EndUser.id == end_user_id, eligible_workspace)
             .values(is_active=False)
+            .returning(EndUser.id)
             .execution_options(synchronize_session=False)
         )
         with self._sessions.begin() as session:
-            result = session.execute(statement)
-            return bool(result.rowcount)
+            return session.execute(statement).first() is not None
