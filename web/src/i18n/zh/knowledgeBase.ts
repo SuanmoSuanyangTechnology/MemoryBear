@@ -407,7 +407,6 @@ export const knowledgeBase = {
       processing: '处理中',
       failed: '失败',
       name: '名称',
-      processingMode: '处理模式',
       processMsg: '处理消息',
       dataSize: '数据量',
       createUpdateTime: '创建/更新时间',

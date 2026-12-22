@@ -407,7 +407,6 @@ export const knowledgeBase = {
       retrieve:'Retrieve',
       processing: 'Processing',
       failed: 'Failed',
-      processingMode: 'Processing Mode',
       processMsg: 'Processing Message',
       dataSize: 'Data Size',
       createUpdateTime: 'Create/Update Time',
