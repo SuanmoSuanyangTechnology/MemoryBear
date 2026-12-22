@@ -49,3 +49,13 @@ def without_progress(current: str | None, *prefixes: str) -> str:
         line for line in (current or "").splitlines()
         if not _message_text(line).startswith(prefixes)
     )
+
+
+def revise_latest_progress(current: str | None, previous: str, replacement: str) -> str:
+    """修正最近一条完全匹配的记录，保留原时间、顺序及历史轮次。"""
+    lines = (current or "").splitlines()
+    for index in range(len(lines) - 1, -1, -1):
+        if _message_text(lines[index]) == previous:
+            lines[index] = lines[index].replace(previous, replacement, 1)
+            return "\n".join(lines)
+    return add_progress(current, replacement)

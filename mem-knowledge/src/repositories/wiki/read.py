@@ -19,7 +19,7 @@ from ...models.owned import (
     WikiPageSource,
 )
 from ...models.references import Workspace
-from ...rag.wiki.config import WikiError
+from ...rag.wiki.config import UNAVAILABLE_PAGE_CONTENT, WikiError
 from ...rag.wiki.pipeline import readable_markdown, reduce_input
 from ...utils.datetime_utils import to_timestamp_ms
 from .common import as_uuid
@@ -35,7 +35,8 @@ PAGE_COLUMNS = (
     WikiPage.folder_id,
     WikiPage.version,
     WikiPage.updated_at,
-    WikiPage.status,
+    # 列表和目录只投影通过来源校验的已发布版本。
+    literal("ready").label("status"),
 )
 
 
@@ -50,7 +51,17 @@ def published_source(source, published_sources=WikiPage.published_sources):
 
 def _page_conditions(scope, page_types=()):
     conditions = [getattr(WikiPage, key) == as_uuid(value) for key, value in scope.items()]
-    conditions.append(WikiPage.status == "ready")
+    # 新增来源正在处理或更新失败时，旧版正文仍在原行。仅允许下方全部
+    # 已发布来源校验通过的版本参与读取，不能把未发布的新来源算入关联。
+    conditions.append(or_(
+        WikiPage.status == "ready",
+        and_(
+            WikiPage.status.in_(("updating", "failed")),
+            WikiPage.version > 0,
+            WikiPage.content != UNAVAILABLE_PAGE_CONTENT,
+            func.length(func.trim(WikiPage.content)) > 0,
+        ),
+    ))
     if page_types:
         conditions.append(WikiPage.page_type.in_(page_types))
     return conditions
@@ -63,6 +74,10 @@ def _source_checks():
         Document.status != 1,
         Document.chunks_delete_requested_at.is_not(None),
         Document.kb_id != WikiPage.kb_id,
+        WikiDocumentState.kb_id != WikiPage.kb_id,
+        WikiDocumentState.workspace_id != WikiPage.workspace_id,
+        WikiDocumentState.tenant_id != WikiPage.tenant_id,
+        WikiDocumentState.operation == "retract",
         WikiDocumentState.source_ready.is_(False),
         WikiDocumentState.requested_version != source.document_wiki_version,
         WikiDocumentState.mapped_version != source.document_wiki_version,
@@ -279,14 +294,15 @@ def detail(session, scope, page_id):
         raise WikiError("WIKI_NOT_FOUND", retryable=False)
     visible = session.scalar(select(WikiPage.id).where(WikiPage.id == page.id, scoped_pages(scope)))
     result = page_data(page, _folders(session, scope))
+    status = "updating" if page.status == "ready" else page.status
     result.update(
         {
-            "status": page.status if page.status != "ready" or visible else "updating",
+            "status": "ready" if visible else status,
             "content": None,
             "summary": "",
             "sources": [],
             "outlinks": [],
-            "reason": page.error_code,
+            "reason": None if visible else page.error_code,
         }
     )
     published = literal(page.published_sources, type_=JSONB)
@@ -327,7 +343,8 @@ def detail(session, scope, page_id):
         select(WikiPageSource, Document)
         .join(Document, Document.id == WikiPageSource.document_id)
         .where(
-            WikiPageSource.page_id == page.id, WikiPageSource.kb_id == as_uuid(scope["kb_id"]),
+            WikiPageSource.page_id == page.id,
+            *(getattr(WikiPageSource, key) == as_uuid(value) for key, value in scope.items()),
             published_source(WikiPageSource, published),
         )
         .order_by(WikiPageSource.document_id)
