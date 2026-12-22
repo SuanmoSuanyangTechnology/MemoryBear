@@ -59,6 +59,8 @@
 | `memory_jobs.working_memory.detail_generate` | 工作记忆的对话详情生成 |
 | `memory_jobs.scene_community.incremental` | 场景社区增量计算 |
 | `memory_jobs.metadata_migration.scan` | 元数据迁移扫描（真正执行单元 `do` 在专用队列） |
+| `memory_jobs.reembed.run_job` | 存量向量重算驱动：自检、维度探测、枚举 end_user 并扇出 |
+| `memory_jobs.reembed.end_user` | 单个 end_user 的存量向量重算（图侧或 RAG 侧） |
 
 特点：
 
@@ -117,6 +119,7 @@ memory-profile 投递。
 | `memory_jobs.gds_topology.scan` | 周期扫描需要做 GDS 拓扑计算的用户，派发 `gds_topology.compute` |
 | `memory_jobs.scene_community.scan_pending` | 每日扫描待处理的场景社区数据，派发 `scene_community.incremental` |
 | `memory_jobs.write.flush_conversation` | 兜底写入扫描：找出滑动窗口未填满的会话，通过 dispatch admission 准入其待写图数据（被准入的单元仍由 API worker 执行） |
+| `memory_jobs.reembed.scan` | 重算对账：终结核验已跑完的 job，并重新派发扇出丢失或 worker 已死的 job |
 
 特点：
 
@@ -162,7 +165,7 @@ memory-profile 投递。
 ```text
 memory_admission_tasks   ← admission.dispatch, admission.recover
 memory_projection_tasks  ← outbox.projection, outbox.cleanup
-memory_sweep_tasks       ← scene_community.scan_pending, gds_topology.scan, write.flush_conversation
+memory_sweep_tasks       ← scene_community.scan_pending, gds_topology.scan, write.flush_conversation, reembed.scan
 memory_jobs_fast_tasks   ← write.fast, write.rag
 memory_graph_tasks       ← write.graph
 metadata_migration_tasks ← metadata_migration.do（显式覆盖）
@@ -196,6 +199,7 @@ memory_jobs_tasks        ← 其余全部（默认）
 | `admission-recover` | `admission.recover` | `memory_admission_tasks` | 每 `JOBS_ADMISSION_RECOVER_INTERVAL_SECONDS`（默认 15 秒） |
 | `outbox-projection` | `outbox.projection` | `memory_projection_tasks` | 每 `OUTBOX_SCAN_INTERVAL_SECONDS`（默认 5 秒） |
 | `outbox-cleanup` | `outbox.cleanup` | `memory_projection_tasks` | 每日 `JOBS_OUTBOX_CLEANUP_HOUR`:00 |
+| `scan-reembed-jobs` | `reembed.scan` | `memory_sweep_tasks` | 每 5 分钟 |
 
 beat 只负责发布消息，实际执行由对应队列上的 worker 完成。beat 必须**全局单副本**运行。
 

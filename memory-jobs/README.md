@@ -461,3 +461,24 @@ PG 原子领取提交后消息发布前崩溃的窗口，以及摘要重试耗�
 
 摘要的 ELIGIBLE/INACTIVE 数据达到配置阈值后，派发既有社区增量任务；不足阈值的摘要
 仍由既有每日社区扫描处理。重复摘要复用图节点并补发 Outbox/社区任务，展示事件仍为 best effort。
+
+## 存量向量重算任务迁移
+
+`memory_jobs.reembed.run_job`（驱动/扇出）与 `memory_jobs.reembed.end_user`
+（单用户重算）进入 `memory_jobs_tasks`；`memory_jobs.reembed.scan`（对账，每 5 分钟）
+进入 `memory_sweep_tasks`。memory-profile 通过 `task_bridge.mem_router` 投递驱动和
+单用户子任务。保留原 API 任务名、任务实现和配置以便回滚；API Beat 的
+`scan-reembed-jobs` 条目已停用，避免两边同时扫描。
+
+任务读取 API 拥有的 `memory_reembed_jobs` / `memory_reembed_job_users` 表，沿用原
+Redis 协调键（`memory_reembed:{job_id}:claim|heartbeat|user:{id}|cursor:{id}:{label}`）
+与分页游标格式；图侧重算写 Neo4j 后补发 storage-outbox upsert 事件，RAG 侧重算直接
+批量更新 `rag_memory_current` 的维度后缀向量字段。维度探测、每 end_user 三次重试、
+陈旧 running 回收、终态失败/完成原因码与原来一致。
+
+终态通知：未配置 `MEMORY_ENTERPRISE_BASE_URL` 的开源构建只记日志；配置后由
+`MemoryEnterpriseReembedAlertReporter` 投递到 memory-enterprise 的
+`/internal/v1/notifications/reembed-failure-alerts` 与 `reembed-success-alerts`，
+由 memory-enterprise 写入通知中心 Redis 义务并派发
+`notification.memory_reembed_{failure,success}.emit`（与 premium reporter 相同的
+key、字段与任务名）。

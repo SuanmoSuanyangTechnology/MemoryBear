@@ -43,6 +43,10 @@ class TaskName(StrEnum):
     MEMORY_INCREMENT_WRITE_ALL_WORKSPACES = "memory_jobs.memory_increment.write_all_workspaces"
     WORKSPACE_STATISTICS_SCAN = "memory_jobs.workspace_statistics.scan"
     WORKSPACE_STATISTICS_SNAPSHOT = "memory_jobs.workspace_statistics.snapshot"
+    #: Re-embed jobs: reconcile driver, fan-out driver and per-user rebuild.
+    REEMBED_SCAN = "memory_jobs.reembed.scan"
+    REEMBED_RUN_JOB = "memory_jobs.reembed.run_job"
+    REEMBED_END_USER = "memory_jobs.reembed.end_user"
     USER_TAGS_SCAN = "memory_jobs.user_tags.scan"
     USER_TAGS_REFRESH = "memory_jobs.user_tags.refresh"
     GDS_TOPOLOGY_SCAN = "memory_jobs.gds_topology.scan"
@@ -219,6 +223,7 @@ _SWEEP_TASKS = frozenset(
         TaskName.GDS_TOPOLOGY_SCAN.value,
         TaskName.IMPLICIT_EMOTIONS_SCAN.value,
         TaskName.FLUSH_CONVERSATION.value,
+        TaskName.REEMBED_SCAN.value,
     }
 )
 

@@ -17,6 +17,7 @@ from src.models.memory_generation_model import (
     WorkspaceDefaultModelPreset,
 )
 from src.models.memory_increment_model import MemoryIncrement
+from src.models.memory_reembed_model import MemoryReembedJob, MemoryReembedJobUser
 from src.models.outbox_model import OutboxEvent
 from src.models.perceptual_model import MemoryPerceptualModel
 from src.models.workspace_model import Workspace
@@ -29,6 +30,8 @@ __all__ = [
     "MemoryDisplayRecord",
     "MemoryIncrement",
     "MemoryPerceptualModel",
+    "MemoryReembedJob",
+    "MemoryReembedJobUser",
     "ModelBase",
     "ModelConfig",
     "OutboxEvent",
