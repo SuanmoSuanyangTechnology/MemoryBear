@@ -10,6 +10,9 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from src.models.base import Base
 
+#: Host-owned ``end_users.identity_status`` value for temporary identities.
+IDENTITY_STATUS_TEMPORARY = "temporary"
+
 
 def _utcnow_naive() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
@@ -25,8 +28,8 @@ class EndUser(Base):
     identity_status = Column(
         String,
         nullable=False,
-        default="temporary",
-        server_default="temporary",
+        default=IDENTITY_STATUS_TEMPORARY,
+        server_default=IDENTITY_STATUS_TEMPORARY,
         comment="身份状态: temporary / confirmed / expired",
     )
     memory_count = Column(Integer, nullable=False, default=0)

@@ -74,7 +74,14 @@ class ExpiredEndUserUseCases:
                         "skipped", {"end_user_id": uid, "reason": "not_expired"}
                     )
             finally:
-                lock.release()
+                try:
+                    lock.release()
+                except Exception:
+                    logger.warning(
+                        "Expired end user write lock release failed: end_user_id=%s",
+                        uid,
+                        exc_info=True,
+                    )
         finally:
             release_reservation(self._coordination, uid, running)
         logger.info("Expired end user soft deleted: end_user_id=%s", uid)

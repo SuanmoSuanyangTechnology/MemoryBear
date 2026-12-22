@@ -9,7 +9,7 @@ from sqlalchemy import and_, exists, func, or_, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.application.ports.expired_end_user import ExpiredEndUserRepository
-from src.models import EndUser, Workspace
+from src.models import IDENTITY_STATUS_TEMPORARY, EndUser, Workspace
 
 
 def _expired_conditions() -> tuple[object, ...]:
@@ -23,7 +23,7 @@ def _expired_conditions() -> tuple[object, ...]:
     )
     return (
         EndUser.is_active.is_(True),
-        EndUser.identity_status == "temporary",
+        EndUser.identity_status == IDENTITY_STATUS_TEMPORARY,
         EndUser.write_time.is_not(None),
         Workspace.retention_days.is_not(None),
         expires_at < now,

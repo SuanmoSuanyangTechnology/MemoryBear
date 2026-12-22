@@ -7,7 +7,11 @@ can move between modules without touching callers.
 
 from __future__ import annotations
 
-from src.models.end_user_model import EndUser, EndUserMerge
+from src.models.end_user_model import (
+    IDENTITY_STATUS_TEMPORARY,
+    EndUser,
+    EndUserMerge,
+)
 from src.models.memory_display_record_model import MemoryDisplayRecord
 from src.models.memory_generation_model import (
     EndUserInfo,
@@ -23,6 +27,7 @@ from src.models.perceptual_model import MemoryPerceptualModel
 from src.models.workspace_model import Workspace
 
 __all__ = [
+    "IDENTITY_STATUS_TEMPORARY",
     "EndUser",
     "EndUserInfo",
     "EndUserMerge",
