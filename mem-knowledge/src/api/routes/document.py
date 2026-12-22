@@ -6,6 +6,7 @@ import asyncio
 import logging
 import mimetypes
 import uuid
+from functools import partial
 from typing import Annotated, Any, cast
 from urllib.parse import quote
 
@@ -346,7 +347,7 @@ async def get_document_metadata(
     include_unbound: Annotated[
         bool,
         Query(description="在 fields 中包含未绑定的知识库自定义字段，其 value 为 null"),
-        WrapValidator(localized_query_validation),
+        WrapValidator(partial(localized_query_validation, field="include_unbound")),
     ] = False,
 ) -> SuccessEnvelope[dict[str, Any]]:
     async with runtime.database.async_session() as db:
