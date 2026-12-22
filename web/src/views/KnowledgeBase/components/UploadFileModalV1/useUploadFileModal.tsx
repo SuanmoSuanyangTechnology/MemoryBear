@@ -65,6 +65,33 @@ const hasDispatchIssue = (processing?: ProcessingDispatchResult): boolean =>
   processing?.status === 'dispatch_failed' || processing?.status === 'dispatch_unknown';
 
 const UPLOAD_NOTIFICATION_KEY = 'knowledge-base-upload-progress';
+// Keep enough browser connections free for the document table refresh request.
+const UPLOAD_CONCURRENCY = 4;
+// Coalesce per-file list refreshes instead of aborting a previous refresh request on every upload finish.
+const UPLOAD_LIST_REFRESH_DELAY = 800;
+
+/** Run async tasks with a bounded concurrency and return every settled result. */
+const runWithConcurrency = async <T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<R>,
+): Promise<PromiseSettledResult<R>[]> => {
+  const results: PromiseSettledResult<R>[] = new Array(items.length);
+  let nextIndex = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIndex < items.length) {
+      const currentIndex = nextIndex++;
+      try {
+        const value = await worker(items[currentIndex]);
+        results[currentIndex] = { status: 'fulfilled', value };
+      } catch (reason) {
+        results[currentIndex] = { status: 'rejected', reason };
+      }
+    }
+  });
+  await Promise.all(runners);
+  return results;
+};
 
 /** Manages the upload modal's file list, form validation targeting, and modal state for the presentation components to consume. */
 const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
@@ -83,6 +110,7 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
   const rechunkDocumentRef = useRef<string | null>(null);
   const rechunkRequestIdRef = useRef(0);
   const uploadNotificationTimerRef = useRef<number | null>(null);
+  const uploadListRefreshTimerRef = useRef<number | null>(null);
   const { addTasks, updateProgress, finishTask, dismiss, setExpanded } = useUploadProgress();
 
   const { customModels, getTypeList, resetModelInfo } = useCreateModalModels({
@@ -282,14 +310,42 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
   };
 
   useEffect(() => {
-    return () => cancelScheduledUploadNotification();
+    return () => {
+      cancelScheduledUploadNotification();
+      if (uploadListRefreshTimerRef.current !== null) {
+        window.clearTimeout(uploadListRefreshTimerRef.current);
+        uploadListRefreshTimerRef.current = null;
+      }
+    };
   }, []);
+
+  const cancelScheduledUploadRefresh = () => {
+    if (uploadListRefreshTimerRef.current !== null) {
+      window.clearTimeout(uploadListRefreshTimerRef.current);
+      uploadListRefreshTimerRef.current = null;
+    }
+  };
+
+  const scheduleUploadRefresh = () => {
+    if (uploadListRefreshTimerRef.current !== null) return;
+    uploadListRefreshTimerRef.current = window.setTimeout(() => {
+      uploadListRefreshTimerRef.current = null;
+      refresh?.();
+    }, UPLOAD_LIST_REFRESH_DELAY);
+  };
+
+  const flushUploadRefresh = () => {
+    cancelScheduledUploadRefresh();
+    refresh?.();
+  };
 
   const finishUploadTask = (id: string, status: UploadTaskStatus) => {
     finishTask(id, status);
     renderUploadNotification();
-    // Refresh the document list as soon as each file finishes uploading.
-    refresh?.();
+    if (status !== 'failed') {
+      // Refresh the document list with a coalesced delay; the final flush runs after the batch settles.
+      scheduleUploadRefresh();
+    }
   };
 
   const handleClose = () => {
@@ -464,25 +520,18 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
         // Close the modal immediately after starting the import; progress is shown in the bottom-right notification.
         handleClose();
 
-        return Promise
-          .all(fileList.map((item) => {
-            const markFailed = (error: unknown) => {
-              finishUploadTask(item.uid, 'failed');
-              throw error;
-            };
+        return runWithConcurrency(fileList, UPLOAD_CONCURRENCY, async (item) => {
+          try {
             if (item.fileId) {
-              return createDocumentWithFile({
+              await createDocumentWithFile({
                 kb_id: knowledgeBaseId,
                 file_id: item.fileId,
                 processing_configuration: processingConfiguration,
-              })
-                .then(() => {
-                  finishUploadTask(item.uid, 'success');
-                  return undefined;
-                })
-                .catch(markFailed);
+              });
+              finishUploadTask(item.uid, 'success');
+              return undefined;
             }
-            return uploadAndParseDocument(
+            const result = await uploadAndParseDocument(
               item.originFile,
               knowledgeBaseId,
               parentId || knowledgeBaseId,
@@ -493,17 +542,23 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
                   updateUploadProgress(item.uid, event.loaded, total);
                 },
               },
-            )
-              .then((result) => {
-                finishUploadTask(item.uid, hasDispatchIssue(result.processing) ? 'dispatch_issue' : 'success');
-                return result.processing;
-              })
-              .catch(markFailed);
-          }))
-          .then((dispatchResults) => {
-            if (dispatchResults.some((result) => hasDispatchIssue(result))) {
+            );
+            finishUploadTask(item.uid, hasDispatchIssue(result.processing) ? 'dispatch_issue' : 'success');
+            return result.processing;
+          } catch (error) {
+            finishUploadTask(item.uid, 'failed');
+            throw error;
+          }
+        })
+          .then((settledResults) => {
+            // Ensure the list reflects all finished uploads even when the last completion is inside the throttle window.
+            flushUploadRefresh();
+            const dispatchResults = settledResults
+              .filter((result): result is PromiseFulfilledResult<ProcessingDispatchResult | undefined> => result.status === 'fulfilled')
+              .map((result) => result.value);
+            if (dispatchResults.some((result) => Boolean(result) && hasDispatchIssue(result))) {
               messageApi.warning(t('knowledgeBase.uploadModal.dispatchIssue'));
-            } else {
+            } else if (!settledResults.some((result) => result.status === 'rejected')) {
               messageApi.success(t('knowledgeBase.uploadSuccess'));
             }
           });
