@@ -54,6 +54,7 @@ from ..utils.datetime_utils import (
     to_timestamp_ms,
     utcnow_naive,
 )
+from ..utils.progress import without_graph_notices
 from . import file as file_service
 from . import knowledge as knowledge_service
 from .document_mutation_guard import (
@@ -276,7 +277,10 @@ def _validate_document_update(document: Document, fields: dict[str, Any]) -> boo
         if name == "process_begin_at":
             current, value = to_timestamp_ms(current), to_timestamp_ms(value)
         if name == "progress_msg" and value != current:
+            # 兼容过滤图谱提示前后两种只读回传值。
             current = normalize_progress_message_timestamps(current, document.process_begin_at)
+            if value != current:
+                current = without_graph_notices(current)
         if value == current and value is not None:
             continue
         if name == "file_id":

@@ -446,9 +446,7 @@ def complete_batch(db: Session, document: Document) -> None:
         result += "，部分问答未导入"
     elif "wiki" in document.pending_handoffs:
         result += "，Wiki 将单独整理"
-    if "graph" in document.pending_handoffs:
-        result += "，知识图谱将单独更新"
-    if not is_qa and document.process_begin_at and not document.pending_handoffs:
+    elif not is_qa and document.process_begin_at:
         seconds = int(document.process_duration)
         if seconds >= 0:
             result += f"，用时 {seconds} 秒" if seconds else "，用时不足 1 秒"
