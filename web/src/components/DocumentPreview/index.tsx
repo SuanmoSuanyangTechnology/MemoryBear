@@ -1,4 +1,4 @@
-import { type FC, useEffect, useState } from 'react';
+import { type FC } from 'react';
 import { Spin, Alert, Button, Table, Image, Flex } from 'antd';
 import {
   ReloadOutlined,
@@ -16,6 +16,10 @@ import {
   previewableTypes,
   isTextExt,
   isMarkdownExt,
+  isHtmlExt,
+  isJsonExt,
+  isAudioExt,
+  isVideoExt,
   isImageExt,
   isPdfExt,
   isWordExt,
@@ -71,17 +75,10 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
     handlePptPageChange,
     handlePptZoom,
     imageBlobUrl,
+    mediaBlobUrl,
     handleRetry,
     handleError,
   } = useDocumentPreview({ fileUrl, fileName, fileExt });
-
-  // Whether the Office Online Viewer iframe failed to load (fall back to a download prompt).
-  const [pptIframeFailed, setPptIframeFailed] = useState(false);
-
-  // Reset the fallback flag whenever the file changes.
-  useEffect(() => {
-    setPptIframeFailed(false);
-  }, [fileUrl]);
 
   const handleDownload = () => {
     const link = document.createElement('a');
@@ -169,29 +166,56 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
         </div>
       )}
 
-      {/* Text preview - line-by-line virtual scrolling with react-window */}
-      {isTextExt(ext) && !error && !loading && (
+      {/* HTML preview - sandboxed to prevent scripts from running */}
+      {isHtmlExt(ext) && !error && !loading && (
+        <iframe
+          title={fileName || t('knowledgeBase.documentPreview')}
+          srcDoc={textContent}
+          sandbox=""
+          referrerPolicy="no-referrer"
+          className="rb:w-full rb:flex-1 rb:min-h-0 rb:border-0 rb:bg-white"
+        />
+      )}
+
+      {/* Text / JSON preview - line-by-line virtual scrolling with react-window */}
+      {(isTextExt(ext) || isJsonExt(ext)) && !error && !loading && (
         <TextVirtualList content={textContent} />
       )}
 
-      {/* Word preview */}
-      {isWordExt(ext) && !error && !loading && (
-        ext === '.doc' ? (
-          /* The legacy .doc format cannot be parsed on the frontend, prompt to download */
-          <Flex align="center" justify="center" className="rb:w-full rb:flex-1 rb:bg-gray-50">
-            <div className="rb:text-center">
-              <p className="rb:text-gray-600 rb:mb-4">{t('knowledgeBase.docFormatNotSupported')}</p>
-              <Button icon={<DownloadOutlined />} type="primary" onClick={handleDownload}>{t('knowledgeBase.downloadFile')}</Button>
-            </div>
-          </Flex>
-        ) : (
-          <div className="rb:w-full rb:flex-1 rb:overflow-auto rb:bg-white rb:p-6 rb:rounded rb:border rb:border-gray-200">
-            <div
-              className="rb:prose rb:max-w-none"
-              dangerouslySetInnerHTML={{ __html: htmlContent }}
+      {/* Audio / video preview */}
+      {(isAudioExt(ext) || isVideoExt(ext)) && !error && !loading && (
+        <Flex align="center" justify="center" className="rb:w-full rb:flex-1 rb:min-h-0 rb:overflow-auto rb:bg-gray-50 rb:p-4">
+          {isAudioExt(ext) ? (
+            <audio
+              key={mediaBlobUrl}
+              controls
+              src={mediaBlobUrl}
+              className="rb:w-full rb:max-w-xl"
+              onError={() => handleError(t('knowledgeBase.mediaLoadFailed'))}
             />
-          </div>
-        )
+          ) : (
+            <video
+              key={mediaBlobUrl}
+              controls
+              playsInline
+              preload="metadata"
+              src={mediaBlobUrl}
+              className="rb:max-w-full rb:max-h-full"
+              style={{ maxWidth: '100%', maxHeight: '100%' }}
+              onError={() => handleError(t('knowledgeBase.mediaLoadFailed'))}
+            />
+          )}
+        </Flex>
+      )}
+
+      {/* Word preview */}
+      {isWordExt(ext) && ext !== '.doc' && !error && !loading && (
+        <div className="rb:w-full rb:flex-1 rb:overflow-auto rb:bg-white rb:p-6 rb:rounded rb:border rb:border-gray-200">
+          <div
+            className="rb:prose rb:max-w-none"
+            dangerouslySetInnerHTML={{ __html: htmlContent }}
+          />
+        </div>
       )}
 
       {/* Excel/CSV preview */}
@@ -262,72 +286,40 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
       )}
 
       {/* PPT/PPTX preview */}
-      {isPptExt(ext) && (
-        ext === '.ppt' ? (
-          /* Legacy .ppt: use the Office Online Viewer iframe, fall back to a download prompt on failure. */
-          !error && !loading && (
-            pptIframeFailed ? (
-              <Flex align="center" justify="center" className="rb:w-full rb:flex-1 rb:bg-gray-50">
-                <div className="rb:text-center">
-                  <p className="rb:text-gray-600 rb:mb-4">{t('knowledgeBase.pptFormatNotSupported')}</p>
-                  <Button icon={<DownloadOutlined />} type="primary" onClick={handleDownload}>{t('knowledgeBase.downloadFile')}</Button>
-                </div>
-              </Flex>
-            ) : (
-              <Flex vertical className="rb:w-full rb:flex-1">
-                <iframe
-                  src={`https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(fileUrl)}`}
-                  width="100%"
-                  height="100%"
-                  title={fileName || t('knowledgeBase.pptPreview')}
-                  className="rb:border-0 rb:flex-1"
-                  style={{ border: 'none' }}
-                  onError={() => setPptIframeFailed(true)}
-                />
-                <Flex align="center" justify="center" gap={12} className="rb:py-2! rb:px-4! rb:bg-white rb:border-t rb:border-gray-200">
-                  <span className="rb:text-sm rb:text-gray-500">{t('knowledgeBase.useOfficeOnlinePreview')}</span>
-                  <Button size="small" icon={<DownloadOutlined />} onClick={handleDownload}>
-                    {t('knowledgeBase.downloadFile')}
-                  </Button>
+      {isPptExt(ext) && ext !== '.ppt' && (
+        /* Client-side rendering container (@aiden0z/pptx-renderer). Always mounted so the hook effect can access it. */
+        <>
+          <div
+            ref={pptContainerRef}
+            className="rb:w-full rb:flex-1 rb:min-h-0 rb:overflow-auto rb:bg-gray-100"
+          />
+          {!loading && !error && pptTotalPages > 0 && (
+            <PaginationBar
+              currentPage={pptCurrentPage}
+              totalPages={pptTotalPages}
+              onPageChange={handlePptPageChange}
+              extraControls={
+                <Flex align="center" gap={4} className="rb:ml-4!">
+                  <Button
+                    size="small"
+                    icon={<ZoomOutOutlined />}
+                    disabled={pptZoom <= PPT_MIN_ZOOM}
+                    onClick={() => handlePptZoom(-PPT_ZOOM_STEP)}
+                  />
+                  <span className="rb:text-sm rb:text-gray-600 rb:min-w-12 rb:text-center">
+                    {Math.round(pptZoom * 100)}%
+                  </span>
+                  <Button
+                    size="small"
+                    icon={<ZoomInOutlined />}
+                    disabled={pptZoom >= PPT_MAX_ZOOM}
+                    onClick={() => handlePptZoom(PPT_ZOOM_STEP)}
+                  />
                 </Flex>
-              </Flex>
-            )
-          )
-        ) : (
-          /* Client-side rendering container (@aiden0z/pptx-renderer). Always mounted so the hook effect can access it. */
-          <>
-            <div
-              ref={pptContainerRef}
-              className="rb:w-full rb:flex-1 rb:min-h-0 rb:overflow-auto rb:bg-gray-100"
+              }
             />
-            {!loading && !error && pptTotalPages > 0 && (
-              <PaginationBar
-                currentPage={pptCurrentPage}
-                totalPages={pptTotalPages}
-                onPageChange={handlePptPageChange}
-                extraControls={
-                  <Flex align="center" gap={4} className="rb:ml-4!">
-                    <Button
-                      size="small"
-                      icon={<ZoomOutOutlined />}
-                      disabled={pptZoom <= PPT_MIN_ZOOM}
-                      onClick={() => handlePptZoom(-PPT_ZOOM_STEP)}
-                    />
-                    <span className="rb:text-sm rb:text-gray-600 rb:min-w-12 rb:text-center">
-                      {Math.round(pptZoom * 100)}%
-                    </span>
-                    <Button
-                      size="small"
-                      icon={<ZoomInOutlined />}
-                      disabled={pptZoom >= PPT_MAX_ZOOM}
-                      onClick={() => handlePptZoom(PPT_ZOOM_STEP)}
-                    />
-                  </Flex>
-                }
-              />
-            )}
-          </>
-        )
+          )}
+        </>
       )}
     </Flex>
   );

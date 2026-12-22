@@ -730,6 +730,7 @@ export const knowledgeBase = {
       imagePreviewFailed: '文件内容是图片，但扩展名是文本',
       imagePreviewFailedDesc: '文件实际是图片类型，但被标记为文本文件',
       imageLoadFailed: '图片加载失败',
+      mediaLoadFailed: '音视频加载失败',
       pdfLoadFailed: '加载 PDF 文件失败',
       hybridIsHasGraph: '是否启用图谱',
       yes: '是',

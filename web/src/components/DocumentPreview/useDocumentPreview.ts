@@ -20,6 +20,10 @@ import {
   getFileExtension,
   isTextExt,
   isMarkdownExt,
+  isHtmlExt,
+  isJsonExt,
+  isAudioExt,
+  isVideoExt,
   isImageExt,
   isPdfExt,
   isWordExt,
@@ -30,6 +34,8 @@ import {
   fetchFileBuffer,
   fetchFileBufferWithLimit,
   IMAGE_MIME_MAP,
+  AUDIO_MIME_MAP,
+  VIDEO_MIME_MAP,
   CSV_PREVIEW_SIZE,
   MAX_PREVIEW_ROWS,
   PDF_MIN_SCALE,
@@ -48,6 +54,8 @@ const PPTX_PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/5.4.530
 const PPT_SLIDES_PER_PAGE = 2;
 const PPT_PAGE_PADDING = 16;
 const PPT_SLIDE_GAP = 16;
+// Legacy .ppt/.doc have no client-side preview path; briefly show loading before the failure prompt.
+const LEGACY_OFFICE_PREVIEW_DELAY = 800;
 
 interface UseDocumentPreviewParams {
   fileUrl: string;
@@ -86,12 +94,21 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
   const pptCurrentPageRef = useRef(1);
   const pptRenderKeyRef = useRef('');
   const pptZoomRef = useRef(1);
+  const legacyPreviewLoadTokenRef = useRef(0);
   const [pptCurrentPage, setPptCurrentPage] = useState(1);
   const [pptTotalPages, setPptTotalPages] = useState(0);
   const [pptZoom, setPptZoom] = useState(1);
 
-  // Image state
+  // Image / media state
   const [imageBlobUrl, setImageBlobUrl] = useState<string>('');
+  const [mediaBlobUrl, setMediaBlobUrl] = useState<string>('');
+  const mediaBlobUrlRef = useRef<string>('');
+
+  const revokeMediaBlobUrl = () => {
+    if (!mediaBlobUrlRef.current) return;
+    URL.revokeObjectURL(mediaBlobUrlRef.current);
+    mediaBlobUrlRef.current = '';
+  };
 
   const handleError = (msg?: string) => {
     setLoading(false);
@@ -319,6 +336,7 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
   }, [clearPptPage]);
 
   const loadPptFile = useCallback(async () => {
+    const loadToken = ++legacyPreviewLoadTokenRef.current;
     setLoading(true);
     setError(false);
     setErrorMessage('');
@@ -328,10 +346,13 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
     pptZoomRef.current = 1;
     setPptZoom(1);
     try {
-      // The renderer only supports the OOXML .pptx format; the legacy binary
-      // .ppt format is handled by a download prompt in the component.
+      // The renderer only supports the OOXML .pptx format; legacy .ppt
+      // shows the loading state briefly, then the standard preview-failed alert.
       if (ext === '.ppt') {
-        setLoading(false);
+        await new Promise((resolve) => window.setTimeout(resolve, LEGACY_OFFICE_PREVIEW_DELAY));
+        if (legacyPreviewLoadTokenRef.current === loadToken) {
+          handleError();
+        }
         return;
       }
       const arrayBuffer = await fetchFileBuffer(fileUrl);
@@ -384,6 +405,27 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
     }
   };
 
+  // ========== Media loading (audio/video) ==========
+  const loadMediaFile = async () => {
+    setLoading(true);
+    setError(false);
+    setErrorMessage('');
+    revokeMediaBlobUrl();
+    try {
+      const arrayBuffer = await fetchFileBuffer(fileUrl);
+      const mimeKey = ext.replace('.', '');
+      const mimeType = (isAudioExt(ext) ? AUDIO_MIME_MAP[mimeKey] : VIDEO_MIME_MAP[mimeKey]) || 'application/octet-stream';
+      const blob = new Blob([arrayBuffer], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      mediaBlobUrlRef.current = url;
+      setMediaBlobUrl(url);
+      setLoading(false);
+    } catch (err: any) {
+      console.error('Failed to load media file:', err);
+      handleError(err.message || t('knowledgeBase.mediaLoadFailed'));
+    }
+  };
+
   // ========== Text/Word/Excel loading ==========
   const loadTextFile = async () => {
     setLoading(true);
@@ -403,10 +445,18 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
         handleError(t('knowledgeBase.imagePreviewFailedDesc'));
         return;
       }
-      const text = await response.text();
+      let text = await response.text();
       if (text.startsWith('\x89PNG') || text.startsWith('�PNG')) {
         handleError(t('knowledgeBase.imagePreviewFailed'));
         return;
+      }
+      // Pretty-print valid JSON for readability; keep raw text as fallback.
+      if (ext === '.json') {
+        try {
+          text = JSON.stringify(JSON.parse(text), null, 2);
+        } catch {
+          // Keep the original text when the file is not valid JSON.
+        }
       }
       setTextContent(text);
       setLoading(false);
@@ -417,14 +467,18 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
   };
 
   const loadWordFile = async () => {
+    const loadToken = ++legacyPreviewLoadTokenRef.current;
     setLoading(true);
     setError(false);
     setErrorMessage('');
     try {
-      // mammoth does not support the legacy .doc format, use the Office Online Viewer
+      // mammoth does not support legacy binary .doc; show the standard preview-failed alert after loading.
       if (ext === '.doc') {
         setHtmlContent('');
-        setLoading(false);
+        await new Promise((resolve) => window.setTimeout(resolve, LEGACY_OFFICE_PREVIEW_DELAY));
+        if (legacyPreviewLoadTokenRef.current === loadToken) {
+          handleError();
+        }
         return;
       }
       const arrayBuffer = await fetchFileBuffer(fileUrl);
@@ -525,12 +579,13 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
   };
 
   const loadByType = () => {
-    if (isTextExt(ext) || isMarkdownExt(ext)) loadTextFile();
+    if (isTextExt(ext) || isMarkdownExt(ext) || isHtmlExt(ext) || isJsonExt(ext)) loadTextFile();
     else if (isWordExt(ext)) loadWordFile();
     else if (isExcelExt(ext)) loadExcelFile();
     else if (isPdfExt(ext)) loadPdfFile();
     else if (isPptExt(ext)) loadPptFile();
     else if (isImageExt(ext)) loadImageFile();
+    else if (isAudioExt(ext) || isVideoExt(ext)) loadMediaFile();
   };
 
   const handleRetry = () => {
@@ -542,6 +597,10 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
 
   useEffect(() => {
     loadByType();
+    return () => {
+      legacyPreviewLoadTokenRef.current += 1;
+      revokeMediaBlobUrl();
+    };
   }, [fileUrl]);
 
   // Re-render after PDF page change or zoom
@@ -623,8 +682,9 @@ export const useDocumentPreview = ({ fileUrl, fileName, fileExt }: UseDocumentPr
     pptZoom,
     handlePptPageChange,
     handlePptZoom,
-    // Image
+    // Image / media
     imageBlobUrl,
+    mediaBlobUrl,
     // Common
     handleRetry,
     handleError,

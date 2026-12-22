@@ -731,6 +731,7 @@ export const knowledgeBase = {
       imagePreviewFailed: 'File content is image but extension is text file',
       imagePreviewFailedDesc: 'File content is image but extension is text file',
       imageLoadFailed: 'Image load failed',
+      mediaLoadFailed: 'Audio/video load failed',
       pdfLoadFailed: 'Failed to load PDF file',
       hybridIsHasGraph: 'Enable graph retrieval',
       yes: 'Yes',
