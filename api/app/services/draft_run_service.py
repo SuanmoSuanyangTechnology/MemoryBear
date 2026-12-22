@@ -40,7 +40,7 @@ from app.integrations.knowledge.runtime import get_knowledge_retriever
 from app.integrations.model.errors import ModelInvokeFailedError
 from app.schemas.chunk_schema import RetrieveType
 from app.schemas.knowledge_retrieval_schema import KnowledgeRetrievalRequest
-from app.db import get_async_db_context
+from app.db import end_read_transaction, get_async_db_context
 from app.models import App, AgentConfig, ModelConfig, Message, Conversation, Knowledge
 from app.models.agent_execution_model import AgentExecution
 from app.models.annotation_model import AppAnnotation, AppAnnotationHitLog, AppAnnotationSetting
@@ -1924,6 +1924,8 @@ class AgentRunService:
             )
             use_agent_mode = ModelFeature.FUNCTION_CALL in features
             orchestrator_node_executions = []
+            if self._uses_async_session():
+                await end_read_transaction(self.db, "agent_run.before_tool_orchestrator")
             if not use_agent_mode and tools:
                 # 弱模型：用 ReAct prompt 驱动多轮工具调用，将轨迹注入 system_prompt
                 system_prompt, orchestrator_node_executions = await ToolOrchestrator.create_and_run(
@@ -1997,6 +1999,9 @@ class AgentRunService:
                 )
 
             # 8. 调用 Agent（支持多模态）
+            # Return the read connection to the pool before waiting on the model.
+            if self._uses_async_session():
+                await end_read_transaction(self.db, "agent_run.before_llm")
             result = await agent.chat(
                 message=llm_message,
                 history=history,
@@ -2488,6 +2493,8 @@ class AgentRunService:
             )
             use_agent_mode = ModelFeature.FUNCTION_CALL in features
             orchestrator_node_executions = []
+            if self._uses_async_session():
+                await end_read_transaction(self.db, "agent_run.before_tool_orchestrator")
             if not use_agent_mode and tools:
                 # 弱模型：用 ReAct prompt 驱动多轮工具调用，将轨迹注入 system_prompt
                 system_prompt, orchestrator_node_executions = await ToolOrchestrator.create_and_run(
