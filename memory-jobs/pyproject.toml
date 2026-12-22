@@ -31,7 +31,7 @@ dependencies = [
     "redbear-model[runtime]",
     # gRPC invoke transport (MODEL_SERVICE_PROTOCOL=grpc); HTTP stays the default.
     "memorybear-grpc",
-    "redis==8.2.0",
+    "redis==6.4.0",
     "sqlalchemy==2.1.9",
     # Task names, the owned queue and the task->queue table shared with the
     # producer (memory-profile). Contract only: no transport, no extra deps.

@@ -23,6 +23,11 @@ import {
   isPptExt,
   isPreviewableExt,
   MAX_PREVIEW_ROWS,
+  PDF_MIN_SCALE,
+  PDF_MAX_SCALE,
+  PPT_MIN_ZOOM,
+  PPT_MAX_ZOOM,
+  PPT_ZOOM_STEP,
 } from './utils';
 
 interface DocumentPreviewProps {
@@ -52,6 +57,7 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
     htmlContent,
     excelData,
     csvTruncated,
+    pdfContainerRef,
     pdfCanvasRef,
     pdfCurrentPage,
     pdfTotalPages,
@@ -61,7 +67,9 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
     pptContainerRef,
     pptCurrentPage,
     pptTotalPages,
+    pptZoom,
     handlePptPageChange,
+    handlePptZoom,
     imageBlobUrl,
     handleRetry,
     handleError,
@@ -86,12 +94,20 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
 
   if (!isPreviewableExt(ext)) {
     return (
-      <Alert
-        message={t('knowledgeBase.fileAcceptTip')}
-        description={`${t('knowledgeBase.previewableTypes')}${previewableTypes.join(', ')}`}
-        type="warning"
-        showIcon
-      />
+      <Flex
+        align="center"
+        justify="center"
+        className={`rb:w-full ${className}`}
+        style={{ width, height }}
+      >
+        <Alert
+          className="rb:w-fit rb:max-w-full"
+          message={t('knowledgeBase.fileAcceptTip')}
+          description={`${t('knowledgeBase.previewableTypes')}${previewableTypes.join(', ')}`}
+          type="warning"
+          showIcon
+        />
+      </Flex>
     );
   }
 
@@ -211,12 +227,12 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
       )}
 
       {/* PDF preview - with pagination and zoom */}
-      {isPdfExt(ext) && !error && !loading && (
+      {isPdfExt(ext) && !error && (
         <>
-          <Flex justify="center" className="rb:w-full rb:flex-1 rb:overflow-auto rb:bg-gray-100 rb:p-4!">
+          <Flex ref={pdfContainerRef} justify="center" className="rb:w-full rb:flex-1 rb:overflow-auto rb:bg-gray-100 rb:p-4!">
             <canvas ref={pdfCanvasRef} className="rb:shadow-lg" />
           </Flex>
-          {pdfTotalPages > 0 && (
+          {!loading && pdfTotalPages > 0 && (
             <PaginationBar
               currentPage={pdfCurrentPage}
               totalPages={pdfTotalPages}
@@ -226,8 +242,8 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
                   <Button
                     size="small"
                     icon={<ZoomOutOutlined />}
-                    disabled={pdfScale <= 0.5}
-                    onClick={() => handlePdfZoom(-0.25)}
+                    disabled={pdfScale <= PDF_MIN_SCALE}
+                    onClick={() => handlePdfZoom(-0.05)}
                   />
                   <span className="rb:text-sm rb:text-gray-600 rb:min-w-12 rb:text-center">
                     {Math.round(pdfScale * 100)}%
@@ -235,8 +251,8 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
                   <Button
                     size="small"
                     icon={<ZoomInOutlined />}
-                    disabled={pdfScale >= 3}
-                    onClick={() => handlePdfZoom(0.25)}
+                    disabled={pdfScale >= PDF_MAX_SCALE}
+                    onClick={() => handlePdfZoom(0.05)}
                   />
                 </Flex>
               }
@@ -282,13 +298,32 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
           <>
             <div
               ref={pptContainerRef}
-              className="rb:w-full rb:max-h-full rb:overflow-x-hidden rb:overflow-y-auto rb:bg-gray-100"
+              className="rb:w-full rb:flex-1 rb:min-h-0 rb:overflow-auto rb:bg-gray-100"
             />
-            {!loading && !error && pptTotalPages > 1 && (
+            {!loading && !error && pptTotalPages > 0 && (
               <PaginationBar
                 currentPage={pptCurrentPage}
                 totalPages={pptTotalPages}
                 onPageChange={handlePptPageChange}
+                extraControls={
+                  <Flex align="center" gap={4} className="rb:ml-4!">
+                    <Button
+                      size="small"
+                      icon={<ZoomOutOutlined />}
+                      disabled={pptZoom <= PPT_MIN_ZOOM}
+                      onClick={() => handlePptZoom(-PPT_ZOOM_STEP)}
+                    />
+                    <span className="rb:text-sm rb:text-gray-600 rb:min-w-12 rb:text-center">
+                      {Math.round(pptZoom * 100)}%
+                    </span>
+                    <Button
+                      size="small"
+                      icon={<ZoomInOutlined />}
+                      disabled={pptZoom >= PPT_MAX_ZOOM}
+                      onClick={() => handlePptZoom(PPT_ZOOM_STEP)}
+                    />
+                  </Flex>
+                }
               />
             )}
           </>

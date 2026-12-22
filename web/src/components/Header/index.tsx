@@ -7,7 +7,7 @@
  * @component
  */
 
-import { type FC, useEffect, useRef, useState } from 'react';
+import { type FC, useEffect, useMemo, useRef, useState } from 'react';
 import { Layout, Dropdown, Breadcrumb, Flex, Tooltip, Button } from 'antd';
 import type { MenuProps, BreadcrumbProps } from 'antd';
 import { useTranslation } from 'react-i18next';
@@ -15,7 +15,7 @@ import { useLocation, useSearchParams } from 'react-router-dom';
 import clsx from 'clsx';
 
 import { useUser } from '@/store/user';
-import { useMenu } from '@/store/menu';
+import { useMenu, type MenuItem } from '@/store/menu';
 import styles from './index.module.css'
 import SettingModal, { type SettingModalRef } from './SettingModal'
 import UserInfoModal, { type UserInfoModalRef } from './UserInfoModal'
@@ -24,6 +24,7 @@ import NotificationBell from '@/components/NotificationCenter';
 import PrivateWrap from '../PrivateWrap';
 import { usePermission } from '@/hooks/usePermission';
 import { resolveRoutePermission } from '@/routes/permissionMap';
+import { buildMenuNameMap, pickLocalizedMenuName } from '@/utils/menuName';
 
 const { Header } = Layout;
 
@@ -54,7 +55,7 @@ const AppHeader: FC<{ source?: 'space' | 'manage'; }> = ({ source = 'manage' }) 
 
   const { user, logout } = useUser();
   const { allBreadcrumbs } = useMenu();
-  const { hasMenu, hasTab } = usePermission();
+  const { hasMenu, hasTab, groups } = usePermission();
 
   /**
    * Dynamically select breadcrumb source based on current route
@@ -86,6 +87,17 @@ const AppHeader: FC<{ source?: 'space' | 'manage'; }> = ({ source = 'manage' }) 
 
   const breadcrumbSource = getBreadcrumbSource();
   const breadcrumbs = allBreadcrumbs[breadcrumbSource] || [];
+
+  /** /menus 返回的叶子菜单名称映射：path -> { name, name_en }，面包屑名称以接口为准 */
+  const menuNameMap = useMemo(() => buildMenuNameMap(groups), [groups]);
+
+  /** 面包屑菜单名：优先取 /menus 接口的 name/name_en，缺失时回退本地 i18n */
+  const resolveBreadcrumbName = (menu: MenuItem): string => {
+    const remote = pickLocalizedMenuName(menuNameMap, menu.path, i18n.language);
+    if (remote) return remote;
+    return menu.i18nKey ? t(menu.i18nKey) : menu.label;
+  };
+
   const isResourceCenter = source === 'manage' && location.pathname === '/resources';
   const resourceType = searchParams.get('type') || 'apps';
 
@@ -192,7 +204,7 @@ const AppHeader: FC<{ source?: 'space' | 'manage'; }> = ({ source = 'manage' }) 
       return !code || hasMenu(code);
     });
     return filtered.map((menu, index) => {
-      const label = menu.i18nKey ? t(menu.i18nKey) : menu.label;
+      const label = resolveBreadcrumbName(menu);
       const isLast = index === filtered.length - 1;
       const item: any = {
         title: (
