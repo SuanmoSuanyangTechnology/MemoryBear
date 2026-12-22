@@ -9,6 +9,7 @@ from ...utils.datetime_utils import (
     normalize_progress_message_timestamps,
     to_timestamp_ms,
 )
+from ...utils.progress import without_graph_notices
 
 
 class DocumentBase(BaseModel):
@@ -81,4 +82,6 @@ class Document(DocumentBase):
 
     @field_serializer("progress_msg", when_used="json")
     def _serialize_progress_msg(self, value: str) -> str | None:
-        return normalize_progress_message_timestamps(value, self.process_begin_at)
+        return without_graph_notices(
+            normalize_progress_message_timestamps(value, self.process_begin_at)
+        )

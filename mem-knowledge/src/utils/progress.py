@@ -24,6 +24,22 @@ def _message_text(entry: str) -> str:
     return entry[prefix.end():] if prefix else _LEGACY_SUFFIX.sub("", entry)
 
 
+def without_graph_notices(message: str | None) -> str | None:
+    """只在读取旧记录时隐藏图谱任务提示，保留同一行的分块和 Wiki 结果。"""
+    if not message or "知识图谱" not in message:
+        return message
+    suffix = "，知识图谱将单独更新"
+    lines = []
+    for line in message.splitlines():
+        text = _message_text(line)
+        if text.startswith(("知识图谱更新失败：", "知识图谱更新失败。", "知识图谱更新暂未完成，")):
+            continue
+        if text.endswith(suffix) and text.startswith(("分块处理完成，", "共保存 ", "问答已保存，")):
+            line = line.replace(suffix, "", 1)
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def merge_progress(current: str | None, entries: Iterable[str]) -> str:
     """按发生顺序接收记录，合并相邻的重复回调及同阶段计数。"""
     history = (current or "").strip().splitlines()

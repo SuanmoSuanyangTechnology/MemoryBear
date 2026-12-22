@@ -96,8 +96,7 @@ def load_map(session, delivery, *, failure_limit=None):
     state.config_hash = config_hash
     state.status = "running"
     state.publish_confirmed = True
-    document.run = 1
-    document.progress = max(0.0, state.last_progress)
+    state.last_progress = max(0.0, state.last_progress)
     config = read_wiki_config(parser_config)
     return {
         **{k: str(v) for k, v in scope.items()},
