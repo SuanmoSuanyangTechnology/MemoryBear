@@ -314,7 +314,7 @@ async def mutate_chunks(
     )
     if any(item.index_status == "not_required" for item in result):
         await legacy.dispatch_graph_best_effort(snapshot)
-    if batch and versioned:
+    if batch:
         try:
             await asyncio.to_thread(
                 publish_batch_receipts, runtime, snapshot.knowledge_id, snapshot.document_id,
@@ -324,6 +324,11 @@ async def mutate_chunks(
             # 临时正文失败时等待实际回执，不能让已受理的请求返回成功后立即查无此块。
             logger.warning("批量分块受理回执尚未投影 document_id=%s type=%s",
                            snapshot.document_id, type(exc).__name__)
+        if not versioned:
+            result = [
+                replace(item, chunk={**item.chunk, "index_status": item.index_status})
+                for item in result
+            ]
         return result
     loop = asyncio.get_running_loop()
     try:
