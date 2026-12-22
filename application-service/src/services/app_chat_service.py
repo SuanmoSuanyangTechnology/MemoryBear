@@ -1081,7 +1081,7 @@ class AppChatService:
         system_prompt = await apply_emotion_detection(
             system_prompt, emotion_detection, user_message_id,
             app_id=config.app_id, tenant_id=tenant_id, workspace_id=workspace_id,
-            db=self.db, write_cache=memory,
+            db=self.db, storage_type=storage_type, write_cache=memory,
         )
 
         # Weak models: drive multi-round tool calls with the ReAct prompt and
@@ -1603,7 +1603,7 @@ class AppChatService:
             system_prompt = await apply_emotion_detection(
                 system_prompt, emotion_detection, user_message_id,
                 app_id=config.app_id, tenant_id=tenant_id, workspace_id=workspace_id,
-                db=self.db, write_cache=memory,
+                db=self.db, storage_type=storage_type, write_cache=memory,
             )
 
             # Weak model: drive multi-round tool calls with a ReAct prompt and

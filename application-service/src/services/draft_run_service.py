@@ -1968,7 +1968,7 @@ class AgentRunService:
                 system_prompt, emotion_detection, user_message_id,
                 app_id=agent_config.app_id, tenant_id=tenant_id,
                 workspace_id=workspace_id, db=self.db,
-                write_cache=False,
+                storage_type=storage_type, write_cache=False,
             )
             use_agent_mode = ModelFeature.FUNCTION_CALL in features
             orchestrator_node_executions = []
@@ -2609,7 +2609,7 @@ class AgentRunService:
                 system_prompt, emotion_detection, user_message_id,
                 app_id=agent_config.app_id, tenant_id=tenant_id,
                 workspace_id=workspace_id, db=self.db,
-                write_cache=False,
+                storage_type=storage_type, write_cache=False,
             )
             use_agent_mode = ModelFeature.FUNCTION_CALL in features
             orchestrator_node_executions = []

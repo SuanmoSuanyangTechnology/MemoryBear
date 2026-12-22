@@ -2977,6 +2977,7 @@ class MultiAgentOrchestrator:
                     tenant_id=self.tenant_id,
                     workspace_id=self.workspace_id,
                     db=self.db,
+                    storage_type=self._loop_storage_type,
                     write_cache=self.cluster_memory_enabled(),
                 )
             except Exception as e:  # noqa: BLE001 - emotion sensing failure must not block the conversation
