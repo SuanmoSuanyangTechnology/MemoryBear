@@ -51,7 +51,7 @@ const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords }: U
   }, [enabled, documentId, loadDetail]);
 
   const loadChunks = useCallback((pageNum: number, append: boolean) => {
-    if (!enabled || !documentId || detail?.id !== documentId) return;
+    if (!documentId || detail?.progress !== 1) return;
     setChunkLoading(true);
     getDocumentChunkListV1(knowledgeBaseId, documentId, {
       keywords: keywords || undefined,
@@ -67,12 +67,14 @@ const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords }: U
       })
       .catch(() => message.error(t('common.loadFailed')))
       .finally(() => setChunkLoading(false));
-  }, [enabled, documentId, detail, knowledgeBaseId, keywords, message, t]);
+  }, [documentId, detail, knowledgeBaseId, keywords, message, t]);
 
   useEffect(() => {
-    chunkPageRef.current = 1;
-    loadChunks(1, false);
-  }, [loadChunks]);
+    if (detail?.progress === 1) {
+      chunkPageRef.current = 1;
+      loadChunks(1, false);
+    }
+  }, [detail, keywords, loadChunks]);
 
   const loadMoreChunks = useCallback(() => {
     if (!chunkHasMore || chunkLoading) return;
