@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from datetime import datetime
 from uuid import UUID
 
 from src.application.ports.expired_end_user import (
@@ -19,6 +21,7 @@ from src.application.shared.background import (
 from src.domain.shared.clock import utc_now_naive
 
 logger = logging.getLogger(__name__)
+_PAGE_SIZE = 500
 
 
 class ExpiredEndUserUseCases:
@@ -33,14 +36,21 @@ class ExpiredEndUserUseCases:
         self._publisher = publisher
 
     def scan(self) -> BackgroundDispatchReport:
-        now = utc_now_naive()
-        candidates = (
-            (str(end_user_id), None)
-            for end_user_id in self._repository.expired_temporary_ids(now)
+        report = dispatch_users(
+            self._candidates(utc_now_naive()), self._coordination, self._publish
         )
-        report = dispatch_users(candidates, self._coordination, self._publish)
         logger.info("Expired end user scan completed report=%s", report)
         return report
+
+    def _candidates(self, now: datetime) -> Iterator[tuple[str, None]]:
+        after: tuple[datetime, UUID] | None = None
+        while page := self._repository.expired_temporary_page(now, after, _PAGE_SIZE):
+            for end_user_id, _write_time in page:
+                yield str(end_user_id), None
+            last_id, last_write_time = page[-1]
+            after = (last_write_time, last_id)
+            if len(page) < _PAGE_SIZE:
+                break
 
     def _publish(
         self, user_id: str, workspace_id: str | None, token: str, dispatch_index: int
@@ -60,13 +70,12 @@ class ExpiredEndUserUseCases:
             if not lock.acquire():
                 raise RuntimeError(f"Get redis lock timeout: memory_write:{uid}")
             try:
-                now = utc_now_naive()
-                if not self._repository.is_expired_temporary(end_user_id, now):
+                # The lease can be lost mid-wait; never write without it.
+                lock.ensure_valid()
+                if not self._repository.soft_delete_expired(end_user_id, utc_now_naive()):
                     return BackgroundWorkResult(
                         "skipped", {"end_user_id": uid, "reason": "not_expired"}
                     )
-                if not self._repository.soft_delete(end_user_id):
-                    raise RuntimeError("EndUser was no longer active during soft delete")
             finally:
                 lock.release()
         finally:

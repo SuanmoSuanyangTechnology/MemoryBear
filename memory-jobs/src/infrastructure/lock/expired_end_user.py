@@ -11,11 +11,14 @@ from __future__ import annotations
 
 from task_bridge.redis_fair_lock import RedisFairLock
 
-from src.application.ports.expired_end_user import ExpiredEndUserCoordination
-from src.application.ports.shared.lock import WriteLock
+from src.application.ports.expired_end_user import (
+    ExpiredEndUserCoordination,
+    ExpiredEndUserWriteLock,
+)
 from src.infrastructure.lock.background_reservation import RedisBackgroundReservation
 from src.infrastructure.redis import RedisManager
 
+# ``RedisBackgroundReservation`` appends ``:{end_user_id}`` to the prefix.
 _SOFT_DELETE_INFLIGHT_PREFIX = "soft_delete:inflight"
 _SOFT_DELETE_INFLIGHT_TTL_SECONDS = 86400
 _MEMORY_WRITE_LOCK_EXPIRE_SECONDS = 1200
@@ -33,7 +36,7 @@ class RedisExpiredEndUserCoordination(
         )
         self._redis = redis
 
-    def write_lock(self, end_user_id: str) -> WriteLock:
+    def write_lock(self, end_user_id: str) -> ExpiredEndUserWriteLock:
         return RedisFairLock(
             key=f"memory_write:{end_user_id}",
             redis_client=self._redis.client(),

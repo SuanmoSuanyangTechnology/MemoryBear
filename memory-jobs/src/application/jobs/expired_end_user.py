@@ -10,6 +10,14 @@ from src.application.ports.jobs import JobSpec, ResourceClass
 from src.application.shared.background import BackgroundWorkResult
 
 
+def _end_user_id(payload: Mapping[str, Any]) -> UUID:
+    raw = required_text(payload, "end_user_id")
+    try:
+        return UUID(raw)
+    except ValueError as exc:
+        raise ValueError(f"invalid end_user_id: {raw!r}") from exc
+
+
 class DeleteExpiredEndUserJob:
     spec = JobSpec(resource_class=ResourceClass.QUICK, acks_late=False)
 
@@ -25,6 +33,6 @@ class DeleteExpiredEndUserJob:
     ) -> BackgroundWorkResult:
         del attempt_token
         return self._use_cases.delete(
-            UUID(required_text(payload, "end_user_id")),
+            _end_user_id(payload),
             required_text(payload, "inflight_token"),
         )

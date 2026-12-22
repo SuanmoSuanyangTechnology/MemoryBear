@@ -19,6 +19,7 @@ class Workspace(Base):
     storage_type = Column(String, nullable=False, default="neo4j")
     is_active = Column(Boolean, default=True)
     is_default_config = Column(Boolean, nullable=False, default=False, server_default="false")
+    #: Temporary identity retention in days; NULL disables cleanup for the space.
     retention_days = Column(Integer, nullable=True)
     memory_config = Column(UUID(as_uuid=True), nullable=True)
     #: 「模型选择」六列由宿主维护；生成任务只读 ``llm``（默认配置空间改用 preset）。

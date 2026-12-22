@@ -488,13 +488,16 @@ key、字段与任务名）。
 `memory_jobs.expired_end_user.scan` 接管 API Beat 的 `scan-expired-end-users` 条目，
 每日按 `EXPIRED_END_USER_SCAN_HOUR` / `EXPIRED_END_USER_SCAN_MINUTE`（默认 17:00 UTC）
 在 `memory_sweep_tasks` 上扫描，并逐用户派发 `memory_jobs.expired_end_user.delete`
-到 `memory_jobs_tasks`。原 API 任务 `app.tasks.scan_expired_end_users` /
-`do_soft_delete_end_users`、路由和配置保留供回滚；API Beat 条目已停用，避免两边同时扫描。
+到 `memory_jobs_tasks`。`JOBS_EXPIRED_END_USER_SCAN_ENABLED=false` 可关闭新排期。
+原 API 任务 `app.tasks.scan_expired_end_users` / `do_soft_delete_end_users`、路由和配置
+保留供回滚；API Beat 条目已停用，避免两边同时扫描。
 
 扫描与删除沿用原 PG 条件（`identity_status='temporary'`、`write_time` 超过所在空间
-`retention_days`、`grace_period_until` 为空或已过期），在途键
+`retention_days`、`grace_period_until` 为空或已过期），候选按 `(write_time, id)` keyset
+500 条分页查询，不再逐空间查询或一次载入全部 ID。在途键
 `soft_delete:inflight:{end_user_id}`（86400 秒）和用户写锁
 `memory_write:{end_user_id}`（1200 秒租期、60 秒等待、自动续期）共用
 `result_backend_redis`，与 API 原 `get_sync_redis_client` 的 keyspace 一致。删除单元
-在写锁内复查过期条件后置 `is_active=false`；无锁、条件不再满足或已非活跃时跳过，
-不改 `identity_status`，也不清理 Neo4j 数据。
+在写锁内确认锁仍有效后，用单条带完整过期条件的 UPDATE 置 `is_active=false`；写锁超时
+或失效时任务失败，条件不再满足或已非活跃时跳过，不改 `identity_status`，也不清理
+Neo4j 数据。
