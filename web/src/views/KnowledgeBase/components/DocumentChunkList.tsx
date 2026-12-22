@@ -305,7 +305,6 @@ const DocumentChunkList = ({
             placeholder={isQa ? t('knowledgeBase.searchQuestionOrAnswer') : t('knowledgeBase.searchChunk')}
             onSearch={onSearch}
             debounceDelay={300}
-            defaultValue={keywords}
             variant="outlined"
             className="rb:w-full!"
           />

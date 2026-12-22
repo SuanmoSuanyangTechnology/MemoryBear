@@ -182,6 +182,7 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
         classNames={{
           header: 'rb:min-w-0! rb:[&_.ant-drawer-header-title]:min-w-0! rb:[&_.ant-drawer-title]:flex-1! rb:[&_.ant-drawer-title]:min-w-0!',
         }}
+        destroyOnHidden={true}
       >
         {currentDocument && (
           <Flex className="rb:h-full rb:min-h-0 rb:overflow-hidden">
