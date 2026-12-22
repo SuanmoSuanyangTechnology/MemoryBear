@@ -109,17 +109,12 @@ def _wiki_handoff(runtime: ProcessRuntime, kb: uuid.UUID, doc: uuid.UUID, batch:
         if not _matching(document, batch, sink):
             return
         if document.status != 1:
-            if document.progress == 0.8:
-                document.progress = 1.0
             delivery = None
         elif sink == "wiki_incomplete":
             source._incomplete_source(db, doc, batch.split(":", 1)[1])
             delivery = None
         else:
             delivery = source._source_complete(db, doc, batch.split(":", 1)[1])
-        if delivery is None and document.progress == 0.8:
-            # Wiki 已停用或本轮无需投递，源处理已经完成。
-            document.progress = 1.0
     publish_map(runtime, delivery)
     acknowledge_handoff(runtime, doc, batch, sink)
 
@@ -138,10 +133,6 @@ def _fail_wiki_handoff(runtime, kb_id, doc_id, batch, sink, error_code):
             # 源块已索引。可按现有 Wiki 重试入口恢复派生步骤。
             state.source_ready = True
             state.last_progress = -1.0
-        doc.run = 0
-        # 源文档分块已经完成。Wiki 交接失败只记录 Wiki 结果，不能把文档行
-        # 重新标记为失败，否则已生成的分块会再次从列表中消失。
-        doc.progress = 1.0
         doc.progress_msg = add_progress(
             update_retry(doc.progress_msg, "提交 Wiki 任务", retry=False),
             "分块已保存，Wiki 暂未生成。如问题持续，请联系管理员",

@@ -1,4 +1,4 @@
-"""Shared lock order and document progress settlement for Wiki transactions."""
+"""Wiki 事务的锁顺序、轮次进度和文档处理消息。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from sqlalchemy import select
 from ...models.owned import Document, Knowledge, WikiDocumentPageTask, WikiDocumentState
 from ...models.references import Workspace
 from ...rag.wiki.config import WikiError, WikiSuperseded
-from ...utils.datetime_utils import utcnow_naive
 from ...utils.progress import add_progress, revise_latest_progress, without_progress
 from ...utils.progress_errors import failure, update_retry
 
@@ -113,7 +112,6 @@ def append_log(document, message):
         )):
             current = update_retry(current, "Wiki 生成", retry=False)
         document.progress_msg = add_progress(current, message)
-    document.updated_at = utcnow_naive()
 
 
 def record_page_plan(document, state, planned):
@@ -147,30 +145,22 @@ def current_tasks(session, state):
     )
 
 
-def settle_wiki_failure(document: Document, state: WikiDocumentState) -> None:
-    # 来源已经写入时，Wiki 失败只记录到 Wiki 轮次和处理日志。
-    document.run, document.progress = 0, 1.0 if state.source_ready else -1.0
-
-
 def settle_progress(session, document, state):
-    """The caller holds the document lock; results, progress and log commit together."""
+    """Wiki 进度只属于当前轮次。文档的状态和耗时由源批次结算。"""
     if document.run == 2 or state.status == "cancelled":
         return
-    started = getattr(document, "process_begin_at", None)
-    if started is not None:
-        document.process_duration = max(0.0, (utcnow_naive() - started).total_seconds())
     tasks = current_tasks(session, state)
     counts = Counter(task.status for task in tasks)
     finished = counts["succeeded"] + counts["failed"] + counts["skipped"]
     total = len(tasks)
     if state.status == "failed" and state.mapped_version != state.requested_version:
-        settle_wiki_failure(document, state)
+        state.last_progress = -1.0
         return
     if not state.plan_ready or state.mapped_version != state.requested_version:
         return
     # 结算与进度条仍须等待撤回完成。页数只反映本轮生成或更新的目标。
     pages = Counter(t.status for t in tasks if getattr(t, "operation", "upsert") == "upsert")
-    previous = (state.status, document.run, document.progress)
+    previous = (state.status, state.last_progress)
     if finished == total:
         success_status = (
             "ready"
@@ -179,17 +169,12 @@ def settle_progress(session, document, state):
         )
         state.status = "failed" if counts["failed"] else success_status
         state.stage = "complete"
-        if counts["failed"]:
-            settle_wiki_failure(document, state)
-        else:
-            document.run, document.progress = 0, 1.0
+        state.last_progress = -1.0 if counts["failed"] else 1.0
     else:
         base = 0.8 if state.processing_mode == "source" else 0.2
-        document.progress = max(state.last_progress, base + (0.99 - base) * finished / total)
-        document.run = 1
+        state.last_progress = max(state.last_progress, base + (0.99 - base) * finished / total)
         state.status, state.stage = "running", "reducing"
-    state.last_progress = document.progress
-    if previous != (state.status, document.run, document.progress):
+    if previous != (state.status, state.last_progress):
         # 具体原因可能隔开两次计数，只替换过程行，保留独立的计划行和原因。
         document.progress_msg = without_progress(document.progress_msg, "Wiki 页面处理中")
         if finished < total:
@@ -201,7 +186,6 @@ def settle_progress(session, document, state):
             message = f"Wiki 页面处理结束，成功 {pages['succeeded']} 页"
         else:
             # 已单独记录原因或跳过提示。
-            document.updated_at = utcnow_naive()
             return
         append_log(document, message)
 

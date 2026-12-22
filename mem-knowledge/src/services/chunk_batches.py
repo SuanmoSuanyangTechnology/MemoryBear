@@ -157,7 +157,7 @@ def start_batch(
                 complete_batch(db, document)
             return None
         db.flush()
-        # Wiki 创建轮次会重置文档状态。持有相同批次锁，先建立轮次再置 run=1。
+        # 同一批次内登记 Wiki 来源，文档进度只由源任务维护。
         wiki = _source_start(db, document_id, batch.split(":", 1)[1], replace=True)
         if document.run != 1:
             document.process_begin_at = utcnow_naive()
@@ -445,7 +445,7 @@ def complete_batch(db: Session, document: Document) -> None:
     if "wiki_incomplete" in document.pending_handoffs:
         result += "，部分问答未导入"
     elif "wiki" in document.pending_handoffs:
-        result += "，等待整理 Wiki"
+        result += "，Wiki 将单独整理"
     if "graph" in document.pending_handoffs:
         result += "，知识图谱将单独更新"
     if not is_qa and document.process_begin_at and not document.pending_handoffs:
