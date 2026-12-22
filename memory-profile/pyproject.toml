@@ -63,7 +63,7 @@ dependencies = [
     "redbear-model[runtime]",
     # gRPC invoke transport (MODEL_SERVICE_PROTOCOL=grpc); HTTP stays the default.
     "memorybear-grpc",
-    "redis==8.2.0",
+    "redis==6.4.0",
     "sqlalchemy[asyncio]==2.1.5",
     # Explicit transitive security pin; keep it in step with the FastAPI pin
     # above rather than with the API host's starlette.
