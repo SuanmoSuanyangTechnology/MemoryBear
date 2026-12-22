@@ -5,11 +5,12 @@ from collections.abc import Iterator, Sequence
 from contextlib import closing
 from io import BytesIO
 from typing import Any
-from zipfile import ZipFile
+from zipfile import ZipFile, is_zipfile
 
 import xlrd
 from lxml import etree
 from openpyxl import Workbook, load_workbook
+from xlrd.biffh import bofcodes
 
 LOGGER = logging.getLogger(__name__)
 _FILL_TYPE_ERROR = "expected <class 'openpyxl.styles.fills.Fill'>"
@@ -21,8 +22,15 @@ def is_legacy_xls(binary: bytes) -> bool:
     if not binary:
         raise ValueError("Excel 文件为空")
     kind = xlrd.inspect_format(content=binary)
-    # 早期 BIFF 工作簿没有 OLE 容器签名，由 xlrd 进一步校验。
-    return kind in ("xls", None)
+    if kind == "xls":
+        return True
+    # 带 BOM 或前导换行的 XLSX 没有起始 ZIP 签名，仍可凭目录定位工作簿。
+    if kind == "xlsx" or (kind is None and is_zipfile(BytesIO(binary))):
+        return False
+    # 早期 BIFF 可以没有 OLE 容器，只把带工作簿起始记录的字节交给 xlrd。
+    if kind is None and int.from_bytes(binary[:2], "little") in bofcodes:
+        return True
+    raise ValueError("无法识别 Excel 工作簿格式")
 
 
 def iter_xls_sheets(binary: bytes) -> Iterator[tuple[str, Iterator[list[Any]]]]:
