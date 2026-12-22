@@ -103,7 +103,9 @@ def append_log(document, message):
         document.progress_msg = update_retry(current, "Wiki 生成", retry=True)
     else:
         # 同一轮多个页面可能同时上报相同故障。只保留一条提示及最新汇总。
-        if message.startswith("Wiki ") and ("失败：" in message or "生成失败。" in message):
+        if message.startswith("Wiki ") and (
+            "未完成，" in message or "失败：" in message or "生成失败。" in message
+        ):
             current = without_progress(current, message)
             current = update_retry(current, "Wiki 生成", retry=False)
         elif message.startswith((
@@ -169,14 +171,18 @@ def settle_progress(session, document, state):
         state.status, state.stage = "running", "reducing"
     state.last_progress = document.progress
     if previous != (state.status, document.run, document.progress):
+        # 具体原因可能隔开两次计数，只替换过程行，保留独立的计划行和原因。
+        document.progress_msg = without_progress(document.progress_msg, "Wiki 页面处理中")
         if not total:
             message = "Wiki 整理完成，本次没有需要更新的页面"
         elif finished < total:
-            message = f"Wiki 页面处理中，已处理 {finished}/{total} 页"
-            if counts["failed"]:
-                message += f"，其中 {counts['failed']} 页失败，其余页面仍在处理"
-        else:
+            message = f"Wiki 页面处理中，已处理 {finished} 页" if finished else "Wiki 页面处理中"
+        elif counts["succeeded"]:
             message = f"Wiki 页面处理结束，成功 {counts['succeeded']} 页"
+        else:
+            # 已单独记录原因或跳过提示。
+            document.updated_at = utcnow_naive()
+            return
         append_log(document, message)
 
 
