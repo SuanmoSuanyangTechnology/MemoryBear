@@ -343,10 +343,17 @@ async def get_document_metadata(
     document_id: uuid.UUID,
     principal: Annotated[Principal, Depends(get_principal)],
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
+    include_unbound: Annotated[
+        bool,
+        Query(description="在 fields 中包含未绑定的知识库自定义字段，其 value 为 null"),
+        WrapValidator(localized_query_validation),
+    ] = False,
 ) -> SuccessEnvelope[dict[str, Any]]:
     async with runtime.database.async_session() as db:
         await _require_document(db, document_id, principal)
-        result = await KnowledgeMetadataService.get_document_metadata_async(db, document_id)
+        result = await KnowledgeMetadataService.get_document_metadata_async(
+            db, document_id, include_unbound=include_unbound,
+        )
     return _success(request, result, "获取文档元数据成功")
 
 
