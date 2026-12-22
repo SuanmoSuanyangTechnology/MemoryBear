@@ -154,9 +154,6 @@ const PrivateKnowledgeBaseWorkspace: FC<PrivateKnowledgeBaseWorkspaceProps> = ({
           importance: 0,
         });
       } catch {
-        if (requestId === navigationRequest.current) {
-          message.error(t('knowledgeBase.wikiLoadFailed'));
-        }
         return;
       }
     }

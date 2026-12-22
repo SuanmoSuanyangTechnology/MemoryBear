@@ -34,7 +34,6 @@ const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords }: U
         setDetail(response);
         setFileUrl(`${window.location.origin}/api/files/${response.file_id}?original=true`);
       })
-      .catch(() => message.error(t('common.loadFailed')))
       .finally(() => setDetailLoading(false));
   }, [documentId, message, t]);
 
@@ -65,7 +64,6 @@ const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords }: U
         setChunkHasMore(Boolean(response?.page?.has_next ?? response?.page?.hasnext));
         chunkPageRef.current = pageNum;
       })
-      .catch(() => message.error(t('common.loadFailed')))
       .finally(() => setChunkLoading(false));
   }, [documentId, detail, knowledgeBaseId, keywords, message, t]);
 
