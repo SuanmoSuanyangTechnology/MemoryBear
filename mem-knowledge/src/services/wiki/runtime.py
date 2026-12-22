@@ -41,4 +41,5 @@ def make_model(runtime, snapshot):
             tenant_id=tenant_id,
             workspace_id=as_uuid(snapshot["workspace_id"]),
         ),
+        provider=view.provider, model_name=view.name,
     )
