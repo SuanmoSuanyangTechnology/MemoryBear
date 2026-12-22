@@ -119,7 +119,7 @@ async def get_workspace_reembed_job(
     return await _handler(request).job_detail(context, request, job_id=job_id)
 
 
-# ── Re-embed job creation (workspace service → API worker) ───────────────────
+# ── Re-embed job creation (workspace service → memory-jobs) ──────────────────
 
 
 @router.post(
@@ -149,8 +149,8 @@ async def create_workspace_reembed_job(
       success with ``created=False``, never an error;
     * one active job per workspace, and the target config must already be the
       workspace's current embedding model (otherwise 409);
-    * commit the durable job row here and publish ``app.tasks.run_reembed_job``
-      to the API worker;
+    * commit the durable job row here and publish ``memory_jobs.reembed.run_job``
+      to ``memory-jobs``;
     * invalidate ``memory_config:{config_id}`` for every config under the
       workspace so the new models take effect immediately.
 

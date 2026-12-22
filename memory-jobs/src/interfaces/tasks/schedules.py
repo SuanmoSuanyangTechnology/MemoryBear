@@ -224,6 +224,18 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             queue=QueueName.MEMORY_PROJECTION.value,
             priority=TaskPriority.BACKGROUND,
         ),
+        # Re-embed reconciling, taken over from the API's ``scan-reembed-jobs``
+        # beat entry: finalize completed jobs and re-dispatch lost/dead ones.
+        # The 5-minute period stays below the heartbeat TTL so a dead driver is
+        # noticed promptly; a missed sweep is superseded by the next one.
+        PeriodicTask(
+            key="scan-reembed-jobs",
+            task=TaskName.REEMBED_SCAN.value,
+            schedule=timedelta(minutes=5),
+            expires=270,
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
     )
     # Extension entries carry their own queue and enable switch; the open build
     # contributes none and never imports the package.

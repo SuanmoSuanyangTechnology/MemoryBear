@@ -690,6 +690,45 @@ def claimable_end_users(job_id: str) -> list[str]:
     return [str(row[0]) for row in rows]
 
 
+def fail_stale_job_users(job_id: str) -> int:
+    """把 stale ``running`` 行显式转回 ``failed``，让重试能被真正认领。
+
+    被硬杀（SIGKILL、硬超时、容器被杀）的 worker 没机会写回结果，行会停在
+    ``running``。``claimable_end_users`` 仍会选中它，但 ``start_job_user`` 只允许
+    ``pending``/``failed`` 迁到 ``running``，于是重派的子任务每次都被判
+    ``row_not_claimable`` 跳过，而 ``finalize_job_if_complete`` 又因为它没耗尽
+    ``attempts`` 认为仍有未完成工作——job 永远停在 running。
+
+    转回 ``failed`` 正是死掉的 worker 本应写下的结果：``attempts`` 保持
+    ``start_job_user`` 已经消耗的值，``last_error`` 不动（仍为 NULL 即
+    worker-crashed 形态）。返回被转回的行数。
+    """
+    job_uuid = _as_uuid(job_id)
+    if job_uuid is None:
+        return 0
+    stale_before = utcnow_naive() - timedelta(
+        seconds=REEMBED_STALE_RUNNING_SECONDS
+    )
+    with get_db_context() as db:
+        updated = (
+            db.query(MemoryReembedJobUser)
+            .filter(
+                MemoryReembedJobUser.job_id == job_uuid,
+                MemoryReembedJobUser.status == ReembedUserStatus.running.value,
+                MemoryReembedJobUser.updated_at < stale_before,
+            )
+            .update(
+                {
+                    "status": ReembedUserStatus.failed.value,
+                    "updated_at": utcnow_naive(),
+                },
+                synchronize_session=False,
+            )
+        )
+        db.commit()
+    return int(updated or 0)
+
+
 def touch_job_user(job_id: str, end_user_id: str, *, attempts: int) -> bool:
     """Renew one row's liveness, page by page.
 
@@ -1777,6 +1816,7 @@ __all__ = [
     "dispatch_reembed_job",
     "ensure_job_users",
     "fail_job_user",
+    "fail_stale_job_users",
     "finalize_job_if_complete",
     "get_job_user",
     "get_current_reembed_job_async",
