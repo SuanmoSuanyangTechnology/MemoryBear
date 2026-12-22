@@ -27,6 +27,38 @@ interface WordCloud {
   time_range?: string | null;
 }
 
+/** Wrap long radar indicator labels into multiple lines so they stay inside the canvas. */
+const wrapRadarLabel = (label: string, maxChars = 6): string => {
+  const normalized = (label || '').trim()
+  if (!normalized || Array.from(normalized).length <= maxChars) return normalized
+  const words = normalized.split(/\s+/)
+  const tokens: string[] = []
+  words.forEach((word) => {
+    const chars = Array.from(word)
+    if (chars.length <= maxChars) {
+      tokens.push(word)
+    } else {
+      for (let i = 0; i < chars.length; i += maxChars) {
+        tokens.push(chars.slice(i, i + maxChars).join(''))
+      }
+    }
+  })
+
+  const lines: string[] = []
+  let current = ''
+  tokens.forEach((token) => {
+    const next = current ? `${current} ${token}` : token
+    if (Array.from(next).length <= maxChars) {
+      current = next
+    } else {
+      if (current) lines.push(current)
+      current = token
+    }
+  })
+  if (current) lines.push(current)
+  return lines.join('\n')
+}
+
 /**
  * WordCloud Component
  * Displays emotion distribution as radar chart with statistics
@@ -39,27 +71,39 @@ const WordCloudCard: FC = () => {
   const resizeScheduledRef = useRef(false)
   const [wordCloud, setWordCloud] = useState<WordCloud | null>(null)
   const [expandedTypes, setExpandedTypes] = useState<string[]>([])
+  const [chartSize, setChartSize] = useState({ width: 0, height: 0 })
 
   useEffect(() => {
     getWordCloudData()
   }, [id])
 
   useEffect(() => {
-    const handleResize = () => {
-      if (chartRef.current && !resizeScheduledRef.current) {
-        resizeScheduledRef.current = true
-        requestAnimationFrame(() => {
-          chartRef.current?.getEchartsInstance().resize();
-          resizeScheduledRef.current = false
-        });
-      }
+    const chartInstance = chartRef.current?.getEchartsInstance()
+    if (!chartInstance) return
+    // Measure the ECharts root element itself; its parent Col includes grid gutter padding and is wider than the canvas.
+    const chartElement = chartInstance.getDom()
+    if (!chartElement) return
+
+    const updateSize = () => {
+      const rect = chartElement.getBoundingClientRect()
+      const width = Math.round(rect.width)
+      const height = Math.round(rect.height)
+      setChartSize(prev => (prev.width === width && prev.height === height ? prev : { width, height }))
     }
 
-    const resizeObserver = new ResizeObserver(handleResize)
-    const chartElement = chartRef.current?.getEchartsInstance().getDom().parentElement
-    if (chartElement) {
-      resizeObserver.observe(chartElement)
+    const handleResize = () => {
+      if (resizeScheduledRef.current) return
+      resizeScheduledRef.current = true
+      requestAnimationFrame(() => {
+        chartInstance?.resize()
+        updateSize()
+        resizeScheduledRef.current = false
+      })
     }
+
+    updateSize()
+    const resizeObserver = new ResizeObserver(handleResize)
+    resizeObserver.observe(chartElement)
 
     return () => {
       resizeObserver.disconnect()
@@ -91,10 +135,44 @@ const WordCloudCard: FC = () => {
     const maxPercentage = Math.max(...radarData.map(item => item.percentage))
     const outerMax = Math.min(Math.ceil((maxPercentage * 1.1) / 10) * 10, 100)
     const customValues = [1, 2, 3, 4, 5].map((step) => Math.round((outerMax / 5) * step))
-    
+
+    // Adapt label wrapping and radar radius to the actual chart size so labels
+    // on the left/right (and top/bottom) are never clipped on small screens.
+    const chartWidth = chartSize.width || 300
+    const chartHeight = chartSize.height || 320
+    const compact = chartWidth < 320
+    const fontSize = compact ? 10 : 12
+    const lineHeight = compact ? 13 : 15
+    const maxChars = chartWidth < 230 ? 4 : chartWidth < 320 ? 5 : 6
+    const axisNameGap = compact ? 12 : 16
+    const labelWidth = maxChars * fontSize + 4
+    const padding = 8
+    const wrappedLabels = radarData.map(item => wrapRadarLabel(item.name, maxChars))
+    const maxLines = Math.max(...wrappedLabels.map(label => label.split('\n').length), 1)
+    const centerYRatio = 0.52
+    const centerY = chartHeight * centerYRatio
+    const maxRadiusByWidth = chartWidth / 2 - labelWidth - axisNameGap - padding
+    const maxRadiusByHeight = Math.min(
+      centerY - maxLines * lineHeight - axisNameGap - padding,
+      chartHeight - centerY - maxLines * lineHeight - axisNameGap - padding,
+    )
+    const radarRadius = Math.max(16, Math.floor(Math.min(maxRadiusByWidth, maxRadiusByHeight, 180)))
+
     return {
       color: ['#155EEF'],
       radar: {
+        // Use a computed pixel radius so indicator labels stay inside the canvas on narrow screens.
+        radius: radarRadius,
+        center: ['50%', '52%'],
+        axisNameGap,
+        axisName: {
+          color: '#5B6167',
+          fontSize,
+          lineHeight,
+          width: labelWidth,
+          overflow: 'break',
+          formatter: (value: string) => wrapRadarLabel(value, maxChars),
+        },
         indicator: radarData.map(item => ({
           name: item.name,
           max: outerMax,
@@ -128,7 +206,7 @@ const WordCloudCard: FC = () => {
         }]
       }]
     }
-  }, [wordCloud, t])
+  }, [wordCloud, chartSize, t])
 
   return (
     <RbCard
