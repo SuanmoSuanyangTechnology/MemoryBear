@@ -20,6 +20,7 @@ from ..chunk.token_utils import get_encoder
 from .config import WikiError
 from .contracts import Output
 from .diagnostics import diagnostic_json, exception_details
+from .model_errors import model_error
 from .prompts import COMMON, TEMPLATES
 
 logger = logging.getLogger(__name__)
@@ -78,13 +79,9 @@ class WikiModel:
             try:
                 _ = runtime.model_runtime.invoke_sync_client
             except Exception as exc:
-                from ...errors.mapping import map_model_error
-
-                mapped = map_model_error(exc)
-                raise WikiError(
-                    mapped.code, retryable=mapped.retryable,
-                    diagnostics={"stage": "model_init", "model_id": str(ref.config_id)},
-                ) from exc
+                raise model_error(exc, {
+                    "stage": "model_init", "model_id": str(ref.config_id),
+                }) from exc
         configured = self.settings.kb_wiki_output_tokens
         limit = _OUTPUT_LIMITS.get((provider, model_name))
         output_tokens = min(configured, limit) if limit is not None else configured
@@ -127,8 +124,6 @@ class WikiModel:
         except WikiError:
             raise
         except Exception as exc:
-            from ...errors.mapping import map_model_error
-
             # 结构化流可能在返回 finish_reason 前就抛出长度异常。通用 10001
             # 也用于其他调用失败，只按明确的输出截断信号拆分候选提取请求。
             truncated = (
@@ -140,17 +135,20 @@ class WikiModel:
                     in exc.message.lower()
                 )
             )
-            mapped = WikiError("WIKI_MODEL_OUTPUT_TRUNCATED") if truncated else map_model_error(exc)
             details = {
                 **exception_details(exc), "stage": stage, "model_id": self.model_id,
                 "model_attempt": attempt, "continuation": continuation,
                 "duration_ms": int((time.monotonic() - started) * 1000),
             }
+            error = (
+                WikiError("WIKI_MODEL_OUTPUT_TRUNCATED", diagnostics=details)
+                if truncated else model_error(exc, details)
+            )
             logger.warning(
                 "Wiki 模型调用失败 task_id=%s error_code=%s 失败详情=%s",
-                current_parent_task_id(), mapped.code, diagnostic_json(details),
+                current_parent_task_id(), error.code, diagnostic_json(details),
             )
-            raise WikiError(mapped.code, retryable=mapped.retryable, diagnostics=details) from exc
+            raise error from exc
         content = response.content
         if isinstance(content, list):
             content = "".join(

@@ -21,17 +21,13 @@ def make_model(runtime, snapshot):
     from ...integrations.model.invoke_backend import RemoteInvokeRef
     from ...rag.models.task_runtime import TaskModelFactory
     from ...rag.wiki.model import WikiModel
+    from ...rag.wiki.model_errors import model_error
 
     model_id, tenant_id = as_uuid(snapshot["llm_id"]), as_uuid(snapshot["tenant_id"])
     try:
         view = TaskModelFactory(runtime).resolve_chat(model_id, tenant_id)
     except Exception as exc:
-        from ...errors.mapping import map_model_error
-
-        mapped = map_model_error(exc)
-        raise WikiError(mapped.code, retryable=mapped.retryable, diagnostics={
-            "stage": "model_resolve", "model_id": str(model_id),
-        }) from exc
+        raise model_error(exc, {"stage": "model_resolve", "model_id": str(model_id)}) from exc
     if str(view.profile.type) != "llm":
         raise WikiError("WIKI_MODEL_REQUIRED", retryable=False)
     return WikiModel(
