@@ -11,7 +11,7 @@ from ...models.owned import Document, Knowledge, WikiDocumentPageTask, WikiDocum
 from ...models.references import Workspace
 from ...rag.wiki.config import WikiError, WikiSuperseded
 from ...utils.datetime_utils import utcnow_naive
-from ...utils.progress import add_progress, without_progress
+from ...utils.progress import add_progress, revise_latest_progress, without_progress
 from ...utils.progress_errors import failure, update_retry
 
 
@@ -116,6 +116,24 @@ def append_log(document, message):
     document.updated_at = utcnow_naive()
 
 
+def record_page_plan(document, state, planned):
+    """本轮只向用户展示生成或更新的页面，撤回仍由任务表跟踪。"""
+    progress = state.map_progress or {}
+    previous = progress.get("planned_pages")
+    if previous == planned:
+        return
+    state.map_progress = {**progress, "planned_pages": planned}
+    prefix = "已整理 Wiki 主题，计划处理 "
+    message = f"{prefix}{planned} 页" if planned else "本轮没有需要生成的 Wiki 页面"
+    if previous:
+        # 原文校验可能将本轮更新改为撤回，不能在日志中留下两份计划。
+        document.progress_msg = revise_latest_progress(
+            document.progress_msg, f"{prefix}{previous} 页", message
+        )
+    elif planned:
+        append_log(document, message)
+
+
 def current_tasks(session, state):
     return list(
         session.scalars(
@@ -150,12 +168,13 @@ def settle_progress(session, document, state):
         return
     if not state.plan_ready or state.mapped_version != state.requested_version:
         return
+    # 结算与进度条仍须等待撤回完成。页数只反映本轮生成或更新的目标。
+    pages = Counter(t.status for t in tasks if getattr(t, "operation", "upsert") == "upsert")
     previous = (state.status, document.run, document.progress)
     if finished == total:
-        has_upserts = any(getattr(task, "operation", "upsert") == "upsert" for task in tasks)
         success_status = (
             "ready"
-            if has_upserts or getattr(state, "operation", "upsert") == "retract"
+            if pages or getattr(state, "operation", "upsert") == "retract"
             else "skipped"
         )
         state.status = "failed" if counts["failed"] else success_status
@@ -173,12 +192,13 @@ def settle_progress(session, document, state):
     if previous != (state.status, document.run, document.progress):
         # 具体原因可能隔开两次计数，只替换过程行，保留独立的计划行和原因。
         document.progress_msg = without_progress(document.progress_msg, "Wiki 页面处理中")
-        if not total:
+        if finished < total:
+            processed = pages["succeeded"] + pages["failed"] + pages["skipped"]
+            message = f"Wiki 页面处理中，已处理 {processed} 页" if processed else "Wiki 页面处理中"
+        elif not pages and not counts["failed"]:
             message = "Wiki 整理完成，本次没有需要更新的页面"
-        elif finished < total:
-            message = f"Wiki 页面处理中，已处理 {finished} 页" if finished else "Wiki 页面处理中"
-        elif counts["succeeded"]:
-            message = f"Wiki 页面处理结束，成功 {counts['succeeded']} 页"
+        elif pages["succeeded"]:
+            message = f"Wiki 页面处理结束，成功 {pages['succeeded']} 页"
         else:
             # 已单独记录原因或跳过提示。
             document.updated_at = utcnow_naive()
