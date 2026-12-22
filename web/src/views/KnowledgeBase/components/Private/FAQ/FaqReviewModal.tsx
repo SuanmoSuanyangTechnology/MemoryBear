@@ -59,7 +59,6 @@ const FaqReviewModal = forwardRef<FaqReviewModalRef, FaqReviewModalProps>(({
       handleClose();
       refresh();
     } catch {
-      message.error(t('knowledgeBase.faq.operationFailed'));
     } finally {
       approving.current = false;
       setLoading(false);

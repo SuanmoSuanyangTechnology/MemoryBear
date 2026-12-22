@@ -757,6 +757,8 @@ export const knowledgeBase = {
       chunkCount: 'Chunks',
       fragment: 'Chunk {{index}}',
       chunkTotalCount: '{{count}} chunks',
+      chunkUnavailable: 'Unavailable',
+      parsingChunkTip: 'The document is being parsed. Chunks can be viewed and managed after parsing completes.',
       addChunk: 'Add chunk',
       addChildChunk: 'Add child chunk',
       editChunk: 'Edit chunk',

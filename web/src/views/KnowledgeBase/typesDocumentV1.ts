@@ -344,3 +344,10 @@ export interface V1ChunkDeleteResult {
 /** Whether this is a legacy Q&A document: parser_id=qa or processing_configuration.parsing.document_kind=qa */
 export const isQaDocument = (doc?: V1DocumentsItem | null): boolean =>
   Boolean(doc && (doc.parser_id === 'qa' || doc.processing_configuration?.parsing?.document_kind === 'qa'));
+
+/** Whether the document is still queued/parsing (exclude completed progress=1 and failed negative progress). */
+export const isDocumentParsing = (doc?: Pick<V1DocumentsItem, 'progress' | 'run'> | null): boolean => {
+  if (!doc || typeof doc.progress !== 'number') return false;
+  if (doc.progress < 0 || doc.progress >= 1) return false;
+  return doc.run === 1 || doc.progress > 0;
+};

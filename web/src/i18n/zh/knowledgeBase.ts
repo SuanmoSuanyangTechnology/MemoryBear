@@ -756,6 +756,8 @@ export const knowledgeBase = {
       chunkCount: '分块数',
       fragment: '片段 {{index}}',
       chunkTotalCount: '共 {{count}} 个片段',
+      chunkUnavailable: '暂不可用',
+      parsingChunkTip: '文档正在解析中，解析完成后可查看和管理分块',
       addChunk: '新增分块',
       addChildChunk: '新增子块',
       editChunk: '编辑分块',
