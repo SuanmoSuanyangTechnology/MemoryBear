@@ -7,18 +7,17 @@ from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
 from mem_permission.enforcement import require_tenant_read
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.common.external_api import external_api
 from src.common.memory_privacy import check_memory_privacy
 from src.common.responses import ApiResponse
 from src.i18n import get_request_language
-from src.middleware.auth import SOURCE_EXTERNAL, MemoryPrincipal
+from src.middleware.auth import MemoryPrincipal
 from src.middleware.identity import require_memory_context
 from src.modules.dashboard.handler import DashboardHandler
 from src.modules.dashboard.schemas import GenerateRAGProfileRequest, MemoryCountsRequest
 from src.modules.dashboard.tasks import publish_dashboard_tasks
-from src.permission_runtime import get_current_user, get_db, require_tenant_menu
+from src.permission_runtime import require_tenant_menu
 from src.schemas.dashboard import (
     ChunkInsightData,
     ChunkSummaryData,
@@ -50,33 +49,13 @@ _list_permission = require_tenant_read(
 )
 
 
-def _console_read(permission):
-    async def authorize(
-        request: Request,
-        context: Context,
-        db: Annotated[AsyncSession, Depends(get_db)],
-    ):
-        # The external face already authenticates API keys; it has no console user.
-        if context.source == SOURCE_EXTERNAL and context.actor_kind == "apikey":
-            return
-        await permission(request, await get_current_user(request, db), db)
-
-    authorize.__permission_spec__ = permission.__permission_spec__
-    return authorize
-
-
-_authorize_end_users = _console_read(_list_permission)
-_HOME = Depends(
-    _console_read(
-        require_tenant_menu("business.home", resource_guard="current_workspace")
-    )
-)
+_HOME = Depends(require_tenant_menu("business.home", resource_guard="current_workspace"))
 
 
 @router.get(
     "/end_users",
     response_model=ApiResponse[EndUsersData],
-    dependencies=[Depends(_authorize_end_users)],
+    dependencies=[Depends(_list_permission)],
 )
 @external_api
 async def end_users(

@@ -153,7 +153,7 @@ def build_graph_write_dependencies(
         enterprise=runtime.memory_enterprise,
     )
     post_commit = GraphPostCommitHooks(
-        mark_done=RedisWriteWatermarkWriter(runtime.redis).mark_done,
+        mark_done=RedisWriteWatermarkWriter(runtime.result_backend_redis).mark_done,
         touch_write_time=PostgresEndUserWriteTime(session_factory).touch,
         sync_memory_count=_memory_count_sync(
             runtime, session_factory, permanent_memory.total_memory_limit

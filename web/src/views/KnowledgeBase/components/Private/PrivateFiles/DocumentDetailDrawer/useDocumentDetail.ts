@@ -32,7 +32,7 @@ const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords }: U
     getDocumentDetailV1(documentId)
       .then((response) => {
         setDetail(response);
-        setFileUrl(`${window.location.origin}/api/files/${response.file_id}`);
+        setFileUrl(`${window.location.origin}/api/files/${response.file_id}?original=true`);
       })
       .catch(() => message.error(t('common.loadFailed')))
       .finally(() => setDetailLoading(false));

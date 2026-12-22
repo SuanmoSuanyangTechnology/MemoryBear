@@ -48,6 +48,11 @@ from src.application.jobs.implicit_emotions import (
 )
 from src.application.jobs.memory_increment import WriteAllWorkspacesMemoryJob
 from src.application.jobs.rag_profile_generate import GenerateRAGProfileJob
+from src.application.jobs.reembed import (
+    ProcessReembedEndUserJob,
+    RunReembedJobJob,
+    ScanReembedJobsJob,
+)
 from src.application.jobs.scene_community import (
     RunSceneCommunityIncrementalJob,
     ScanSceneCommunityPendingJob,
@@ -364,6 +369,33 @@ JOBS: tuple[JobRegistration, ...] = (
         name=TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
         spec=ScanSceneCommunityPendingJob.spec,
         build=lambda: ScanSceneCommunityPendingJob(_container().scene_community.scan()),
+    ),
+    JobRegistration(
+        name=TaskName.REEMBED_SCAN.value,
+        spec=ScanReembedJobsJob.spec,
+        build=lambda: ScanReembedJobsJob(_container().reembed.reconcile()),
+        bind_payload=ScanReembedJobsJob.bind_payload,
+        time_limit=300,
+        soft_time_limit=270,
+        retry_policy=TaskRetryPolicy((), 0),
+    ),
+    JobRegistration(
+        name=TaskName.REEMBED_RUN_JOB.value,
+        spec=RunReembedJobJob.spec,
+        build=lambda: RunReembedJobJob(_container().reembed.run_job()),
+        bind_payload=RunReembedJobJob.bind_payload,
+        time_limit=3600,
+        soft_time_limit=3300,
+        retry_policy=TaskRetryPolicy((), 0),
+    ),
+    JobRegistration(
+        name=TaskName.REEMBED_END_USER.value,
+        spec=ProcessReembedEndUserJob.spec,
+        build=lambda: ProcessReembedEndUserJob(_container().reembed.process_end_user()),
+        bind_payload=ProcessReembedEndUserJob.bind_payload,
+        time_limit=3600,
+        soft_time_limit=3300,
+        retry_policy=TaskRetryPolicy((), 0),
     ),
 )
 

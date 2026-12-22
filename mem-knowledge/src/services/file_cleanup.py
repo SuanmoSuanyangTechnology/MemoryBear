@@ -13,18 +13,10 @@ from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
 from ..models.owned import FILE_ROLE_SOURCE, Document, File, FileCleanup, Knowledge
 from ..repositories.chunks import database_now
-from ..repositories.knowledge import get_knowledge_by_id_in_workspace_async
 from .knowledge_file_storage import KnowledgeFileStorage
 
 logger = logging.getLogger(__name__)
 LEASE_SECONDS = 300
-
-
-async def lock_library(db: AsyncSession, kb_id: uuid.UUID, workspace_id: uuid.UUID) -> Knowledge:
-    kb = await get_knowledge_by_id_in_workspace_async(db, kb_id, workspace_id, for_update=True)
-    if kb is None:
-        raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
-    return kb
 
 
 def _available():
@@ -78,12 +70,11 @@ async def request_file_deletion(
         if pending is None:
             raise KnowledgeError.from_code("KB_FILE_NOT_FOUND")
         return True
-    await lock_library(db, kb_id, workspace_id)
     return await enqueue_locked(db, file_id, kb_id)
 
 
 async def enqueue_locked(db: AsyncSession, file_id: uuid.UUID, kb_id: uuid.UUID) -> bool:
-    """调用方已锁定知识库。文件行移除与存储任务必须在同一事务提交。"""
+    """在短事务内锁定目标文件集合并登记清理任务。"""
     keys = await _detach(db, file_id, kb_id)
     if keys:
         # 为当前请求预留首次执行时间，若提交后进程退出，后台自动接管。

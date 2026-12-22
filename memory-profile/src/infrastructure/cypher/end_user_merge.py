@@ -70,7 +70,7 @@ MATCH (tgt:ExtractedEntity)
 WHERE elementId(tgt) = $target_element_id
 WITH src, tgt
 MATCH (src)<-[r_in]-(other)
-WHERE NOT (other:ExtractedEntity)
+WHERE other <> tgt
 WITH other, tgt, r_in
 CALL apoc.create.relationship(other, type(r_in), properties(r_in), tgt)
 YIELD rel AS r_new

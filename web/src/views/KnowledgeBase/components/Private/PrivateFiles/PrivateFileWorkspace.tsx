@@ -285,7 +285,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
               {stripFileNameExtension(record.file_name || text, record.file_ext)}
             </span>
             {isQaDocument(record) && (
-              <Tag color="warning">
+              <Tag color="warning" size="small">
                 {t('knowledgeBase.legacyQa')}
               </Tag>
             )}
@@ -370,7 +370,6 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
         );
       },
     },
-    { title: t('knowledgeBase.processingMode'), dataIndex: 'parser_id', key: 'parser_id', width: 100 },
     { title: 'ID', dataIndex: 'id', key: 'id' },
     ...(hasAction('business.knowledge:download') || hasAction('business.knowledge:delete') || hasAction('business.knowledge:reparse')
       ? [{

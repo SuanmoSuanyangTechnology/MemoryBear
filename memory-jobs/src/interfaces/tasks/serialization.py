@@ -39,6 +39,7 @@ from src.application.jobs.health_ping import HealthReport
 from src.application.jobs.interest_prewarm import PrewarmJobResult
 from src.application.ports.admission.admission import DispatchReport, RecoverReport
 from src.application.ports.outbox.outbox import CleanupReport, ProjectionReport
+from src.application.ports.reembed import ReembedTaskResult
 from src.application.ports.write.graph import WriteGraphResult
 from src.application.profile_cache.generate import ProfileCacheResult
 from src.application.rag_profile.dto import RAGProfileResult
@@ -275,7 +276,12 @@ def _write_graph(result: WriteGraphResult) -> dict[str, Any]:
     }
 
 
+def _reembed_result(result: ReembedTaskResult) -> dict[str, Any]:
+    return dict(result.values)
+
+
 _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
+    ReembedTaskResult: _reembed_result,
     SnapshotDispatchReport: asdict,
     BackgroundDispatchReport: _background_dispatch,
     BackgroundWorkResult: _background_work,

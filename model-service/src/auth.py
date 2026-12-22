@@ -220,6 +220,7 @@ class ModelAuthMiddleware(BaseHTTPMiddleware):
             )
         except ValidationError as exc:
             return _auth_error(request, 401, "invalid token claims", exception=exc)
+        request.state.is_api_key = getattr(ctx, "auth_type", None) == "api_key" and bool(getattr(ctx, "api_key_id", None))
         request.state.principal = principal
         return await call_next(request)
 

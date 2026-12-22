@@ -10,7 +10,7 @@ from typing import Dict, Any, List, Optional, AsyncIterator, Tuple, TYPE_CHECKIN
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from ..db import get_async_db_context
+from ..db import end_read_transaction, get_async_db_context
 from ..models import MultiAgentConfig, AgentConfig, ModelConfig
 from ..models.multi_agent_model import AggregationStrategy, OrchestrationMode
 from .agent_registry import AgentRegistry
@@ -3659,6 +3659,8 @@ class MultiAgentOrchestrator:
         for wrapper in getattr(self, "_loop_tool_instances", []) or []:
             wrapper.calls = 0
             wrapper.event_sink = None
+        if isinstance(self.db, AsyncSession):
+            await end_read_transaction(self.db, "supervisor_loop.before_llm")
         try:
             result = await supervisor.chat(
                 message=llm_message, history=history or None, files=processed_files or None
@@ -4892,6 +4894,8 @@ class MultiAgentOrchestrator:
 
             # 4. Use handoffs_service's non-streaming chat
             conv_id = str(conversation_id) if conversation_id else None
+            if isinstance(self.db, AsyncSession):
+                await end_read_transaction(self.db, "collaboration.before_llm")
 
             result = await handoffs_service.chat(
                 message=message,
