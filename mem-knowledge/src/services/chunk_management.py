@@ -314,7 +314,7 @@ async def mutate_chunks(
     )
     if any(item.index_status == "not_required" for item in result):
         await legacy.dispatch_graph_best_effort(snapshot)
-    if batch:
+    if batch and versioned:
         try:
             await asyncio.to_thread(
                 publish_batch_receipts, runtime, snapshot.knowledge_id, snapshot.document_id,
