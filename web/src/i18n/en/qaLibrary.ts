@@ -76,7 +76,7 @@ export const qaLibrary = {
   sample: "Download sample",
   templateName: "Q&A import sample",
   drop: "Click or drop a file here",
-  formats: "CSV, XLSX or JSON, up to 10,000 entries. Questions and answers are required. Separate multiple phrasings with semicolons in spreadsheets.",
+  formats: "CSV, XLSX or JSON, up to 10,000 entries. Questions and answers are required. In spreadsheets, separate similar questions or negative examples with #. Semicolons stay in the text. Use a JSON array if a phrase contains #.",
   chooseFirst: "Select a file first",
   checking: "Checking file…",
   confirmImport: "Confirm import",

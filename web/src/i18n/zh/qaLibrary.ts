@@ -76,7 +76,7 @@ export const qaLibrary = {
   sample: "下载示例文件",
   templateName: "问答导入示例",
   drop: "点击上传或拖拽文件到此处",
-  formats: "支持 CSV、XLSX 或 JSON，每次最多 10,000 条。问题和答案必填，表格中多个问法用分号分隔。",
+  formats: "支持 CSV、XLSX 或 JSON，每次最多 10,000 条。问题和答案必填。表格中多个相似问或反例用半角 # 分隔，分号按原文保留。问法本身含 # 时，请使用 JSON 数组。",
   chooseFirst: "请先上传文件",
   checking: "正在校验文件…",
   confirmImport: "确认导入",

@@ -1,11 +1,12 @@
 import { saveDownload } from '@/api/qaEntries';
 
+const phraseSeparator = '#';
 const examples = [
   {
     question: '企业版套餐如何申请开具增值税专用发票？',
     answer: '登录后进入费用中心的发票管理，完成资质认证并选择订单，提交专票申请。',
     similar_questions: ['专票怎么申请？', '企业开发票流程是什么'],
-    negative_examples: ['个人会员怎么退订'],
+    negative_examples: ['个人会员怎么退订', '如何修改登录手机号'],
   },
   {
     question: '知识库检索接口返回 429 如何处理？',
@@ -23,7 +24,7 @@ export async function downloadTemplate(format: string, title: string) {
   }
   const rows = [
     ['问题', '答案', '相似问', '反例'],
-    ...examples.map(item => [item.question, item.answer, item.similar_questions.join(';'), item.negative_examples.join(';')]),
+    ...examples.map(item => [item.question, item.answer, item.similar_questions.join(phraseSeparator), item.negative_examples.join(phraseSeparator)]),
   ];
   if (format === 'xlsx') {
     const { utils, write } = await import('xlsx');
