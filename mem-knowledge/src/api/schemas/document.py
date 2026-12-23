@@ -3,7 +3,7 @@
 import datetime
 import uuid
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 from ...utils.datetime_utils import (
     normalize_progress_message_timestamps,
@@ -29,21 +29,9 @@ class DocumentCreate(DocumentBase):
 
 
 class DocumentUpdate(BaseModel):
-    """系统字段只接受当前值回传。run=2 仅用于取消正在排队或运行的任务。"""
+    """兼容旧客户端回传的详情和扩展字段。进度、计数等系统字段仅供展示。"""
 
-    model_config = ConfigDict(extra="forbid")
-
-    @model_validator(mode="before")
-    @classmethod
-    def ignore_display_fields(cls, data: object) -> object:
-        # 兼容老客户端原样提交详情。只忽略展示字段，任务与文件数据交给服务层复核。
-        if not isinstance(data, dict):
-            return data
-        display = {
-            "id", "kb_id", "created_by", "created_at", "updated_at",
-            "parent_child_mode", "file_folder", "wiki_count",
-        }
-        return {key: value for key, value in data.items() if key not in display}
+    model_config = ConfigDict(extra="ignore")
 
     file_id: uuid.UUID | None = Field(None, description="原件 ID，只允许回传当前值")
     file_name: str | None = Field(None)
@@ -57,7 +45,7 @@ class DocumentUpdate(BaseModel):
     progress_msg: str | None = Field(None)
     process_begin_at: datetime.datetime | None = Field(None)
     process_duration: float | None = Field(None)
-    run: int | None = Field(None, description="回传当前值，或传 2 取消任务")
+    run: int | None = Field(None, description="仅传 2 时尝试取消任务，回传的 0 和 1 不改变任务状态")
     status: int | None = Field(None, ge=0, le=1)
 
 
