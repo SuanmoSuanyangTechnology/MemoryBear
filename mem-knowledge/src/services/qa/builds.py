@@ -11,6 +11,7 @@ from sqlalchemy import func, select, update
 
 from ...api.schemas.qa_entries import QAContent
 from ...errors import KnowledgeError
+from ...errors.model_errors import ModelRole
 from ...integrations.model.errors import ModelInvokeFailedError
 from ...models.owned import Knowledge, QAEntry, QAJob
 from ...rag.qa import index
@@ -18,11 +19,23 @@ from ...repositories import qa
 from ...repositories.qa_jobs import record
 from ...utils.datetime_utils import utcnow_naive
 from ..knowledge_file_storage import KnowledgeFileStorage
+from ..knowledge_retrieval_preparation import KnowledgeRetrievalPreparation
 from .files import MAX_ERRORS, issue
 
 logger = logging.getLogger(__name__)
 PAGE_SIZE = 100
 RETAIN_SECONDS = 24 * 60 * 60
+
+
+async def embedding_snapshot(db, lib):
+    if not lib.embedding_id:
+        raise KnowledgeError.from_code("KB_RETRIEVAL_EMBEDDING_MODEL_NOT_CONFIGURED")
+    return await KnowledgeRetrievalPreparation._snapshot_model(
+        db,
+        lib.embedding_id,
+        lib.tenant_id,
+        model_role=ModelRole.EMBEDDING,
+    )
 
 
 def projection(row):
@@ -53,12 +66,12 @@ def _guard(lib, job):
         job.args["embedding_id"] != str(lib.embedding_id)
         or job.args["generation"] != str(lib.generation)
     ):
-        raise qa.conflict("问答索引配置已变化")
+        raise qa.conflict("问答库检索配置已变化")
     if job.args.get("mode") != "append" and lib.version != job.args["base_version"]:
         raise qa.conflict("处理期间库内容发生变化，未切换数据")
 
 
-async def _rebuild(runtime, job, target, model):
+async def rebuild(runtime, lib, target, model, job=None):
     last = None
     count = 0
     while True:
@@ -72,9 +85,11 @@ async def _rebuild(runtime, job, target, model):
         count += await index.write(runtime, target, model, page)
         last = page[-1]["id"]
         async with runtime.database.async_session() as db, db.begin():
-            _guard(await qa.load_library(db, job.kb_id), job)
-            await record(db, job, progress={"indexed": count})
-    return count
+            if await qa.load_library(db, lib.kb_id) != lib:
+                raise qa.conflict("保存期间库内容已变化，请重新提交配置")
+            if job is not None:
+                await record(db, job, progress={"indexed": count})
+    await _check_index(runtime, target)
 
 
 async def _existing(db, lib, rows):
@@ -128,7 +143,7 @@ async def _write_batch(runtime, job, target, model, candidates, progress):
         # 追加时隔离坏行，避免整批成功的答案被同一批的一条超长文本挡住。
         if len(candidates) == 1:
             pos, row = candidates[0]
-            _failure(progress, pos, "row", "问答索引失败，请检查内容和模型后重试")
+            _failure(progress, pos, "row", "导入失败，请检查内容和模型后重试")
             return []
         mid = len(candidates) // 2
         left = await _write_batch(runtime, job, target, model, candidates[:mid], progress)
@@ -143,6 +158,10 @@ async def _import(runtime, job, lib, target, model):
     append = job.args["mode"] == "append"
     if len(items) != progress["total"] or not items:
         raise qa.conflict("预览数据不完整")
+    if progress["processed"] < progress["total"]:
+        progress.update(stage="indexing", message="正在导入问答")
+        async with runtime.database.async_session() as db, db.begin():
+            await record(db, job, progress=progress)
     for page in batched(items[progress["processed"] :], PAGE_SIZE):
         candidates = []
         for item in page:
@@ -157,8 +176,6 @@ async def _import(runtime, job, lib, target, model):
                 source=job.args["source"],
                 entry_id=uuid5(job.id, str(pos)),
             )
-            if row.is_enabled:
-                row.index_status = "ready"
             candidates.append((pos, row))
         if append:
             async with runtime.database.async_session() as db:
@@ -190,11 +207,9 @@ async def _import(runtime, job, lib, target, model):
                                 "before": 2,
                             },
                         )
-            progress.update(
-                processed=progress["processed"] + len(page),
-                stage="indexing",
-                message="正在导入问答",
-            )
+            progress["processed"] += len(page)
+            if progress["processed"] == progress["total"]:
+                progress.update(stage="committing", message="正在保存导入结果")
             await record(db, job, progress=progress)
     return progress
 
@@ -211,7 +226,7 @@ async def _check_index(runtime, target):
         client = await runtime.elasticsearch.client()
         response = await client.count(index=target.index_name)
         if response["_shards"]["failed"] or response["count"] != expected:
-            raise qa.conflict("索引记录与问法数量不一致，未切换")
+            raise qa.conflict("问法数量校验未通过，原有内容保持不变")
 
 
 async def _publish(db, job, lib, target):
@@ -229,6 +244,11 @@ async def _publish(db, job, lib, target):
         if not changed:
             raise qa.conflict("原模型已变更")
         lib = replace(lib, embedding_id=target.embedding_id)
+    await activate(db, lib, target, job.actor_id)
+
+
+async def activate(db, lib, target, actor):
+    """切换检索代次，期间有条目写入或库配置变化时整次撤回。"""
     await qa.advance(
         db,
         lib,
@@ -238,7 +258,7 @@ async def _publish(db, job, lib, target):
         rebuild_id=None,
         **target.config,
     )
-    if job.kind == "rebuild":
+    if target.dataset_id == lib.dataset_id:
         await db.execute(
             update(QAEntry)
             .where(
@@ -249,24 +269,24 @@ async def _publish(db, job, lib, target):
             .values(index_status="ready", index_error=None)
         )
     cleanup = {"drop_generation": str(lib.generation)}
-    if job.kind == "import":
+    if target.dataset_id != lib.dataset_id:
         cleanup["drop_dataset"] = str(lib.dataset_id)
-    qa.stage(db, job.kb_id, job.actor_id, "cleanup", cleanup, delay=RETAIN_SECONDS)
+    qa.stage(db, lib.kb_id, actor, "cleanup", cleanup, delay=RETAIN_SECONDS)
 
 
-async def run(runtime, job, resolve_model):
+async def run(runtime, job):
     async with runtime.database.async_session() as db:
         lib = await qa.load_library(db, job.kb_id)
         _guard(lib, job)
         target = _target(lib, job)
-        model = await resolve_model(db, target)
+        model = await embedding_snapshot(db, target)
     if job.kind == "rebuild":
-        await _rebuild(runtime, job, target, model)
+        await rebuild(runtime, lib, target, model, job)
         progress = {}
     else:
         progress = await _import(runtime, job, lib, target, model)
-    if target.generation != lib.generation:
-        await _check_index(runtime, target)
+        if target.generation != lib.generation:
+            await _check_index(runtime, target)
     state = "succeeded"
     async with runtime.database.async_session() as db, db.begin():
         if target.generation != lib.generation:
@@ -293,7 +313,7 @@ async def abandon(db, job, exc):
     reason = (
         exc.diagnostic
         if isinstance(exc, KnowledgeError) and exc.diagnostic
-        else "索引处理失败，请重试"
+        else "问答处理失败，请重试"
     )
     if job.kind == "rebuild":
         qa.stage(

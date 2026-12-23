@@ -278,5 +278,5 @@ def new_entry(lib, actor_id, content, *, source="手动创建", entry_id=None):
         updated_by=actor_id,
         row_version=1,
         content_revision=1,
-        index_status="pending" if content.is_enabled else "disabled",
+        index_status="ready" if content.is_enabled else "disabled",
     )

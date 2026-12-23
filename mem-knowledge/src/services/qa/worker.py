@@ -9,29 +9,16 @@ from uuid import UUID
 from sqlalchemy import delete, select, update
 
 from ...errors import KnowledgeError
-from ...errors.model_errors import ModelRole
 from ...models.owned import Knowledge, QAEntry, QAJob, QASettings
 from ...rag.qa import index
 from ...repositories import qa
 from ...repositories.qa_jobs import LEASE_SECONDS, LostLease, claim, record
 from ...utils.datetime_utils import utcnow_naive
 from ..knowledge_file_storage import KnowledgeFileStorage
-from ..knowledge_retrieval_preparation import KnowledgeRetrievalPreparation
 from . import builds
 
 logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
-
-
-async def embedding_snapshot(db, lib):
-    if not lib.embedding_id:
-        raise KnowledgeError.from_code("KB_RETRIEVAL_EMBEDDING_MODEL_NOT_CONFIGURED")
-    return await KnowledgeRetrievalPreparation._snapshot_model(
-        db,
-        lib.embedding_id,
-        lib.tenant_id,
-        model_role=ModelRole.EMBEDDING,
-    )
 
 
 def _same_entry(job):
@@ -55,6 +42,7 @@ def _same_entry(job):
 
 
 async def index_one(runtime, job):
+    """仅收尾旧版本已受理的请求，新写入不再产生 index 任务。"""
     async with runtime.database.async_session() as db, db.begin():
         lib = await qa.load_library(db, job.kb_id)
         row = await db.scalar(
@@ -69,7 +57,7 @@ async def index_one(runtime, job):
         if row is None:
             await record(db, job, status="succeeded")
             return "succeeded"
-        model = await embedding_snapshot(db, lib)
+        model = await builds.embedding_snapshot(db, lib)
         data = builds.projection(row)
         await record(db, job)
     await index.write(runtime, lib, model, [data])
@@ -103,9 +91,7 @@ async def _cleanup(runtime, job):
     if "key" in args:
         await KnowledgeFileStorage(runtime.storage).delete(args["key"])
     if args.get("entry_id"):
-        await index.remove_before(
-            await runtime.elasticsearch.client(), args["index"], args["entry_id"], args["before"]
-        )
+        await index.cleanup(await runtime.elasticsearch.client(), **args)
     if args.get("drop_generation"):
         generation = UUID(args["drop_generation"])
         async with runtime.database.async_session() as db:
@@ -239,7 +225,7 @@ async def execute(runtime, job_id):
                 raise RuntimeError("问答任务接管次数超限")
             if job.kind == "index":
                 return await index_one(runtime, job)
-            return await builds.run(runtime, job, embedding_snapshot)
+            return await builds.run(runtime, job)
         except LostLease:
             return "skipped"
         except Exception as exc:

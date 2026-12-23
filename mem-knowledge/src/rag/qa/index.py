@@ -6,7 +6,7 @@ from itertools import batched
 from uuid import UUID
 
 from elasticsearch import BadRequestError, NotFoundError
-from elasticsearch.helpers import async_bulk
+from elasticsearch.helpers import async_bulk, async_scan
 from redbear_model import EmbeddingPurpose, EmbeddingRequest, TextEmbeddingContent
 
 from ...api.schemas.qa_entries import normalized
@@ -21,18 +21,26 @@ def exact_key(text):
     return hashlib.sha256(normalized(text).encode()).hexdigest()
 
 
-def projections(lib, row):
+def projection_text(lib, questions, answer, position):
+    text = "\n".join(questions) if lib.question_index_mode == "combined" else questions[position]
+    return text + "\n" + answer if lib.index_mode == "question_answer" else text
+
+
+def _key(identity, revision, position, attempt):
+    base = f"{identity}:{revision}:{position}"
+    return f"{base}:{attempt}" if attempt else base
+
+
+def projections(lib, row, attempt=None):
     questions = [row["standard_question"], *row["similar_questions"]]
     revision = row["row_version"]
     combined = lib.question_index_mode == "combined"
-    units = ["\n".join(questions)] if combined else questions
-    for position, question in enumerate(units):
-        text = question
-        if lib.index_mode == "question_answer":
-            text += "\n" + row["standard_answer"]
+    for position in range(1 if combined else len(questions)):
+        question = questions[position]
+        text = projection_text(lib, questions, row["standard_answer"], position)
         yield {
             "_index": lib.index_name,
-            "_id": f"{row['id']}:{revision}:{position}",
+            "_id": _key(row["id"], revision, position, attempt),
             "_source": {
                 "page_content": text,
                 "exact": [exact_key(q) for q in questions] if combined else [exact_key(question)],
@@ -108,13 +116,13 @@ async def _ensure(client, index, dimensions, multimodal):
             raise
 
 
-async def write(runtime, lib, embedding, rows):
+async def write(runtime, lib, embedding, rows, *, attempt=None):
     """批内全部向量和 ES 写入确认后才允许发布该批。"""
     client = await runtime.elasticsearch.client()
     target = model_target(lib, embedding)
     model = embedding_for(runtime, target)
     multimodal = is_qwen3_vl_embedding_view(embedding)
-    actions = (a for row in rows if row["is_enabled"] for a in projections(lib, row))
+    actions = (a for row in rows if row["is_enabled"] for a in projections(lib, row, attempt))
     total = 0
     for batch in batched(actions, runtime.settings.embedding_batch_size):
         texts = [a["_source"]["page_content"] for a in batch]
@@ -135,6 +143,35 @@ async def write(runtime, lib, embedding, rows):
     return total
 
 
+async def snapshot(client, lib, entry_id, revision):
+    """只为停用和删除保留当前条目的原始向量。回滚不依赖模型再次可用。"""
+    query = {
+        "query": {
+            "bool": {
+                "filter": [
+                    {"term": {"metadata.doc_id": str(entry_id)}},
+                    {"term": {"metadata.row_version": revision}},
+                ]
+            }
+        }
+    }
+    try:
+        return [
+            {"_id": hit["_id"], "_index": lib.index_name, "_source": hit["_source"]}
+            async for hit in async_scan(
+                client, index=lib.index_name, query=query, allow_partial_search_results=False
+            )
+        ]
+    except NotFoundError:
+        return []
+
+
+async def restore(client, actions):
+    count, errors = await async_bulk(client, actions, refresh=True)
+    if errors or count != len(actions):
+        raise RuntimeError("未能恢复问答原修订")
+
+
 async def remove_before(client, index, entry_id, revision):
     try:
         response = await client.delete_by_query(
@@ -153,6 +190,25 @@ async def remove_before(client, index, entry_id, revision):
     except NotFoundError:
         return
     AsyncChunkStore._raise_on_failed_response(response, "qa remove")
+    if response.get("version_conflicts") or response["deleted"] != response["total"]:
+        raise RuntimeError("问答旧修订未完整撤回")
+
+
+async def cleanup(client, index, entry_id, *, before=None, attempt=None, revision=None, units=None):
+    if before is not None:
+        await remove_before(client, index, entry_id, before)
+        return
+    # 按确切 ID 删除，连未 refresh 的部分写入也一起撤回，不碰并发请求的候选。
+    for positions in batched(range(units), 500):
+        ops = [{"delete": {"_id": _key(entry_id, revision, pos, attempt)}} for pos in positions]
+        try:
+            response = await client.bulk(index=index, operations=ops, refresh=True)
+        except NotFoundError:
+            return
+        if len(response["items"]) != len(ops) or any(
+            item["delete"]["status"] not in (200, 404) for item in response["items"]
+        ):
+            raise RuntimeError("未能撤回问答候选")
 
 
 async def drop_index(client, kb_id: UUID, generation: UUID):

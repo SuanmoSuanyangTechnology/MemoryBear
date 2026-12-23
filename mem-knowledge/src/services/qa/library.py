@@ -1,5 +1,6 @@
 """问答库建库与配置。重建期间检索继续使用旧绑定和旧代次。"""
 
+from dataclasses import replace
 from uuid import UUID, uuid4
 
 from sqlalchemy import select, update
@@ -16,6 +17,7 @@ from ..knowledge_model_validation import (
     validate_requested_knowledge_model_availability,
     validate_requested_knowledge_models,
 )
+from . import builds
 
 
 def _validate_fields(fields):
@@ -150,7 +152,39 @@ async def patch(db, owner, values, principal, runtime):
             raise _conflict(fields["name"])
     config = fields.pop("qa_config", None)
     embedding = fields.pop("embedding_id", None)
-    # 与删除、重建提交采用相同顺序：先更新库，再变更配置指针。
+    lib = await qa.library(db, kb_id, principal, write=True)
+    config = config or lib.config
+    embedding = embedding or lib.embedding_id
+    target = None
+    if config != lib.config or embedding != lib.embedding_id:
+        if await db.scalar(
+            select(QAJob.id).where(
+                QAJob.kb_id == kb_id,
+                QAJob.kind.in_(("import", "rebuild")),
+                QAJob.status.in_(("pending", "running")),
+            )
+        ):
+            raise qa.conflict("当前库有未完成的变更，请稍后保存配置")
+        target = replace(lib, generation=uuid4(), embedding_id=embedding, **config)
+        model = await builds.embedding_snapshot(db, target)
+        # 候选代次处于非活动状态。进程退出时也能回收，正常切换时同事务删除回收记录。
+        cleanup = qa.stage(
+            db,
+            kb_id,
+            principal.actor_id,
+            "cleanup",
+            {"drop_generation": str(target.generation)},
+            delay=builds.RETAIN_SECONDS,
+        )
+        await db.commit()
+        try:
+            await builds.rebuild(runtime, lib, target, model)
+        except KnowledgeError:
+            raise
+        except Exception as exc:
+            raise KnowledgeError.from_code("KB_HTTP_UNAVAILABLE") from exc
+        fields["embedding_id"] = embedding
+    # 与删除、重建提交采用相同顺序，先更新库，再变更配置指针。
     current = await db.scalar(
         update(Knowledge)
         .where(
@@ -159,41 +193,16 @@ async def patch(db, owner, values, principal, runtime):
             Knowledge.status != 2,
             Knowledge.type == "QA",
             Knowledge.permission_id == PermissionType.Private,
+            Knowledge.embedding_id == lib.embedding_id,
         )
         .values(**fields, updated_at=utcnow_naive())
         .returning(Knowledge)
         .execution_options(populate_existing=True, synchronize_session=False)
     )
     if current is None:
-        raise qa.missing()
-    lib = await qa.library(db, kb_id, principal, write=True)
-    config = config or lib.config
-    embedding = embedding or lib.embedding_id
-    if config != lib.config or embedding != lib.embedding_id:
-        if await db.scalar(
-            select(QAJob.id).where(
-                QAJob.kb_id == kb_id,
-                QAJob.kind == "rebuild",
-                QAJob.status.in_(("pending", "running")),
-            )
-        ):
-            raise qa.conflict("当前库已有索引重建任务")
-        job = qa.stage(
-            db,
-            kb_id,
-            principal.actor_id,
-            "rebuild",
-            {
-                "generation": str(uuid4()),
-                "config": config,
-                "embedding_id": str(embedding),
-                "base_version": lib.version,
-                "dataset": str(lib.dataset_id),
-            },
-        )
-        await db.flush()
-        await db.execute(
-            update(QASettings).where(QASettings.kb_id == kb_id).values(rebuild_id=job.id)
-        )
+        raise qa.conflict("原库已变更，请刷新")
+    if target is not None:
+        await builds.activate(db, replace(lib, embedding_id=embedding), target, principal.actor_id)
+        await db.delete(cleanup)
     await db.commit()
     return current

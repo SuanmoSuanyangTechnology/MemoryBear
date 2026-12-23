@@ -59,7 +59,7 @@ async def add_entry(
 ) -> SuccessEnvelope[dict]:
     await check_workspace_capacity(request, runtime, principal)
     async with runtime.database.async_session() as db:
-        return success(await entries.create(db, kb_id, principal, body))
+        return success(await entries.create(runtime, db, kb_id, principal, body))
 
 
 @router.post("/import/preview")
@@ -179,6 +179,7 @@ async def edit_entry(
     async with runtime.database.async_session() as db:
         return success(
             await entries.mutate(
+                runtime,
                 db,
                 kb_id,
                 principal,
@@ -196,6 +197,7 @@ async def enable_entry(
     async with runtime.database.async_session() as db:
         return success(
             await entries.mutate(
+                runtime,
                 db,
                 kb_id,
                 principal,
@@ -206,13 +208,15 @@ async def enable_entry(
         )
 
 
-@router.post("/{qa_id}/index/retry", status_code=202, dependencies=Write)
+@router.post("/{qa_id}/index/retry", deprecated=True, dependencies=Write)
 async def retry_index(
     kb_id: UUID, qa_id: UUID, body: ExpectedVersion, principal: User, runtime: Runtime
 ) -> SuccessEnvelope[dict]:
     async with runtime.database.async_session() as db:
         return success(
-            await entries.mutate(db, kb_id, principal, qa_id, body.expected_row_version, retry=True)
+            await entries.mutate(
+                runtime, db, kb_id, principal, qa_id, body.expected_row_version, retry=True
+            )
         )
 
 
@@ -226,5 +230,7 @@ async def delete_entry(
 ) -> SuccessEnvelope[dict]:
     async with runtime.database.async_session() as db:
         return success(
-            await entries.mutate(db, kb_id, principal, qa_id, expected_row_version, delete=True)
+            await entries.mutate(
+                runtime, db, kb_id, principal, qa_id, expected_row_version, delete=True
+            )
         )

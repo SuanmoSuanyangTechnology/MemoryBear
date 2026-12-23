@@ -13,7 +13,7 @@ from ...errors import KnowledgeError
 from ...errors.mapping import map_text_embedding_error
 from ...models.owned import QAEntry
 from ...rag.models.chunk import DocumentChunk
-from ...rag.qa.index import embed_query, exact_key
+from ...rag.qa.index import embed_query, exact_key, projection_text
 from ...rag.retrieval.elasticsearch_queries import (
     build_vector_script_query,
     full_text_hits_to_chunks,
@@ -77,6 +77,11 @@ def _candidates(lib, rows, channels, text):
                 continue
             questions = [row.standard_question, *row.similar_questions]
             position = meta["position"]
+            # 两个编辑可同时准备下一版本。只接受 PG 胜出内容对应的索引文本。
+            if not 0 <= position < len(questions) or hit.page_content != projection_text(
+                lib, questions, row.standard_answer, position
+            ):
+                continue
             if channel == "exact":
                 position = next(
                     (n for n, q in enumerate(questions) if normalized(q) == normalized(text)), None
