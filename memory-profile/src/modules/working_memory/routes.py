@@ -25,6 +25,7 @@ from src.common.responses import ApiResponse
 from src.middleware.auth import MemoryPrincipal
 from src.middleware.identity import require_memory_context
 from src.modules.working_memory.handler import WorkingMemoryHandler
+from src.permission_runtime import require_tenant_menu
 from src.schemas.working_memory import (
     ConversationDetailData,
     ConversationsData,
@@ -35,6 +36,9 @@ from src.schemas.working_memory import (
 
 router = APIRouter(tags=["Working Memory"])
 Context = Annotated[MemoryPrincipal, Depends(require_memory_context)]
+_USER_MEMORY = Depends(
+    require_tenant_menu("business.user_memory", resource_guard="current_workspace")
+)
 
 
 def _handler(request: Request) -> WorkingMemoryHandler:
@@ -44,6 +48,7 @@ def _handler(request: Request) -> WorkingMemoryHandler:
 @router.get(
     "/memory/work/{end_user_id}/detail",
     response_model=ApiResponse[ConversationDetailData],
+    dependencies=[_USER_MEMORY],
 )
 async def get_detail(
     request: Request,
@@ -57,6 +62,7 @@ async def get_detail(
 @router.get(
     "/memory/work/{end_user_id}/conversations",
     response_model=ApiResponse[ConversationsData],
+    dependencies=[_USER_MEMORY],
 )
 @external_api
 async def get_conversations(
@@ -72,6 +78,7 @@ async def get_conversations(
 @router.get(
     "/memory/work/{end_user_id}/messages",
     response_model=ApiResponse[MessagesData],
+    dependencies=[_USER_MEMORY],
 )
 @external_api
 async def get_messages(
@@ -99,6 +106,7 @@ async def get_messages(
 @router.get(
     "/memory/work/{end_user_id}/sources",
     response_model=ApiResponse[list[SourceStatItem]],
+    dependencies=[_USER_MEMORY],
 )
 async def get_sources(
     request: Request,
@@ -111,6 +119,7 @@ async def get_sources(
 @router.get(
     "/memory/work/{end_user_id}/source_messages",
     response_model=ApiResponse[SourceMessagesData],
+    dependencies=[_USER_MEMORY],
 )
 @external_api
 async def get_source_messages(
