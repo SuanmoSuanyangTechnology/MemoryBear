@@ -4,14 +4,27 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
 
-MIGRATION_CUTOFF = datetime(2026, 11, 27)
 METADATA_MIGRATION_CIRCUIT_BREAKER_KEY_FMT = (
     "metadata_migration:circuit_breaker:{workspace_id}"
 )
 LEGACY_INPUT_FIELDS = ("core_facts", "relations", "beliefs_or_stances", "anchors", "events")
+#: Ignored legacy keys stay in ``KNOWN_METADATA_FIELDS`` so they are neither
+#: migrated nor reported as unknown, and are never copied to ``meta_data_new``.
+#: Unknown/non-whitelist fields are ignored by migration as well.
+IGNORED_LEGACY_FIELDS = ("traits", "goals", "interests")
+#: Compatibility surface: no legacy field blocks migration anymore.
+UNSUPPORTED_LEGACY_FIELDS: tuple[str, ...] = ()
+LEGACY_METADATA_FIELDS = (
+    "core_facts",
+    *IGNORED_LEGACY_FIELDS,
+    "relations",
+    "beliefs_or_stances",
+    "anchors",
+    "events",
+)
 NEW_FIELDS = ("identity_background", "relationships", "domain_specific_info")
+KNOWN_METADATA_FIELDS = frozenset((*LEGACY_METADATA_FIELDS, *NEW_FIELDS))
 
 
 def metadata_migration_circuit_breaker_key(workspace_id: str) -> str:
@@ -37,19 +50,61 @@ def apply_migration_response_operations(
     return apply_migration_operations(existing, operations)
 
 
-def metadata_write_column(created_at: datetime | None, meta_data_new: object) -> str:
-    """NULL creation time denotes an old user; an empty new object is migrated."""
+def metadata_has_payload(metadata: object) -> bool:
+    """Return whether metadata contains a known profile payload or any data.
+
+    An empty object is the new-user baseline. Any non-empty object is retained in
+    the legacy column until the migration task has atomically copied or converted
+    it, so unknown historical keys are not silently bypassed by the write router.
+    """
+    if metadata is None:
+        return False
+    if not isinstance(metadata, Mapping):
+        raise ValueError("metadata must be an object")
+    return bool(metadata)
+
+
+def metadata_has_legacy_input(metadata: object) -> bool:
+    """Return whether the migration prompt has populated legacy fields."""
+    return isinstance(metadata, Mapping) and bool(legacy_metadata_input(metadata))
+
+
+def metadata_has_unsupported_legacy(metadata: object) -> bool:
+    """Compatibility check retained for migration consumers.
+
+    All fields outside the migratable legacy set are ignored instead of
+    blocking migration, so this compatibility check never reports a blocker.
+    """
+    if metadata is None:
+        return False
+    if not isinstance(metadata, Mapping):
+        raise ValueError("metadata must be an object")
+    return any(metadata.get(field) for field in UNSUPPORTED_LEGACY_FIELDS)
+
+
+def metadata_unknown_fields(metadata: object) -> tuple[str, ...]:
+    """Return populated keys outside the known schema for diagnostics only."""
+    if metadata is None:
+        return ()
+    if not isinstance(metadata, Mapping):
+        raise ValueError("metadata must be an object")
+    return tuple(
+        str(key)
+        for key, value in metadata.items()
+        if key not in KNOWN_METADATA_FIELDS and value not in (None, "", [], {})
+    )
+
+
+def metadata_write_column(meta_data: object, meta_data_new: object) -> str:
+    """Choose the write column from persisted state, never user creation time.
+
+    A non-NULL new column is completed, while any non-empty legacy column is
+    kept as the write baseline until the migration task succeeds. Empty legacy
+    state can start directly in the new column.
+    """
     if meta_data_new is not None:
         return "meta_data_new"
-    if created_at is not None:
-        created_at = (
-            created_at.astimezone(UTC).replace(tzinfo=None)
-            if created_at.tzinfo is not None
-            else created_at
-        )
-        if created_at >= MIGRATION_CUTOFF:
-            return "meta_data_new"
-    return "meta_data"
+    return "meta_data" if metadata_has_payload(meta_data) else "meta_data_new"
 
 
 def new_metadata(value: object) -> dict[str, object]:

@@ -27,7 +27,10 @@ from dataclasses import dataclass
 from typing import Any
 
 import sqlalchemy as sa
-from task_bridge.metadata_migration import metadata_write_column, new_metadata
+from task_bridge.metadata_migration import (
+    legacy_metadata_input,
+    new_metadata,
+)
 
 from src.common.timing import utcnow_naive
 from src.config import ProfileSettings
@@ -450,8 +453,17 @@ class EndUserMergeService:
                 raise MergeRejected(
                     f"Inactive source has unmigrated metadata: {end_user_id}"
                 )
-            if metadata_write_column(user.created_at, None) == "meta_data_new":
-                prepared[end_user_id] = {}
+            original = info.meta_data
+            if original is not None and not isinstance(original, dict):
+                raise MergeRejected(
+                    f"Invalid metadata before merge: {end_user_id}"
+                )
+            if not legacy_metadata_input(original or {}):
+                merged: dict[str, Any] = {}
+                await self._persist_metadata_new(
+                    session, end_user_id, lock, original, merged
+                )
+                prepared[end_user_id] = merged
                 continue
             if not self._settings.metadata_migration_enabled:
                 raise MergeRejected(
@@ -462,40 +474,46 @@ class EndUserMergeService:
                     "Legacy metadata migration is not configured; retry after "
                     f"the background migration: {end_user_id}"
                 )
-
-            original = info.meta_data
-            if original is not None and not isinstance(original, dict):
-                raise MergeRejected(
-                    f"Invalid metadata before merge: {end_user_id}"
-                )
             merged = await self._migrate_metadata(end_user_id, original)
 
-            lock.ensure_valid()
-            if await asyncio.to_thread(lock.redis.get, lock.key) != lock.value:
-                raise MergeRejected(f"User write lock lost: {end_user_id}")
-            baseline_matches = (
-                EndUserInfo.meta_data.is_(None)
-                if original is None
-                else EndUserInfo.meta_data == original
+            await self._persist_metadata_new(
+                session, end_user_id, lock, original, merged
             )
-            result = await session.execute(
-                sa.update(EndUserInfo)
-                .where(
-                    EndUserInfo.end_user_id == end_user_id,
-                    EndUserInfo.meta_data_new.is_(None),
-                    baseline_matches,
-                    EndUserInfo.end_user_id.in_(
-                        sa.select(EndUser.id).where(EndUser.is_active.is_(True))
-                    ),
-                )
-                .values(meta_data_new=merged, updated_at=utcnow_naive())
-            )
-            if not result.rowcount:
-                raise MergeRejected(
-                    f"Metadata changed before merge: {end_user_id}; retry"
-                )
             prepared[end_user_id] = merged
         return prepared
+
+    async def _persist_metadata_new(
+        self,
+        session: Any,
+        end_user_id: uuid.UUID,
+        lock: Any,
+        original: object,
+        merged: dict[str, Any],
+    ) -> None:
+        lock.ensure_valid()
+        if await asyncio.to_thread(lock.redis.get, lock.key) != lock.value:
+            raise MergeRejected(f"User write lock lost: {end_user_id}")
+        baseline_matches = (
+            EndUserInfo.meta_data.is_(None)
+            if original is None
+            else EndUserInfo.meta_data == original
+        )
+        result = await session.execute(
+            sa.update(EndUserInfo)
+            .where(
+                EndUserInfo.end_user_id == end_user_id,
+                EndUserInfo.meta_data_new.is_(None),
+                baseline_matches,
+                EndUserInfo.end_user_id.in_(
+                    sa.select(EndUser.id).where(EndUser.is_active.is_(True))
+                ),
+            )
+            .values(meta_data_new=merged, updated_at=utcnow_naive())
+        )
+        if not result.rowcount:
+            raise MergeRejected(
+                f"Metadata changed before merge: {end_user_id}; retry"
+            )
 
     async def _migrate_references(
         self, source: set[uuid.UUID], target: uuid.UUID

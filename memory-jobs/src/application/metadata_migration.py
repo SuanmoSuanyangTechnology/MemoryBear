@@ -6,15 +6,12 @@ import logging
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 from task_bridge.metadata_migration import (
     apply_migration_response_operations,
     legacy_metadata_input,
-    metadata_write_column,
-    new_metadata,
 )
 
 from src.application.dto import MetadataMigrationResult, MetadataMigrationScanReport
@@ -172,13 +169,6 @@ class MetadataMigrationUseCase:
             return MetadataMigrationResult(
                 status="already_migrated", end_user_id=str(user_id), workspace_id=str(workspace_id)
             )
-        if metadata_write_column(candidate.created_at, None) == "meta_data_new":
-            return MetadataMigrationResult(
-                status="skipped",
-                end_user_id=str(user_id),
-                workspace_id=str(workspace_id),
-                reason="new_user",
-            )
         if not candidate.has_info_row:
             return MetadataMigrationResult(
                 status="deferred",
@@ -195,7 +185,7 @@ class MetadataMigrationUseCase:
                 user_id,
                 workspace_id,
                 candidate.meta_data,
-                new_metadata(existing),
+                {},
                 0,
                 0,
             )
@@ -308,13 +298,12 @@ class ScanMetadataMigrationUseCase:
         circuit_breaker: MetadataMigrationCircuitBreaker,
         publisher: UnitPublisher,
         page_size: int,
-        cutoff: datetime,
         enabled: bool = False,
     ) -> None:
         self._uow, self._lock, self._circuit_breaker, self._publisher = (
             uow, lock, circuit_breaker, publisher
         )
-        self._page_size, self._cutoff = page_size, cutoff
+        self._page_size = page_size
         self._enabled = enabled
 
     def execute(self) -> MetadataMigrationScanReport:
@@ -337,12 +326,11 @@ class ScanMetadataMigrationUseCase:
                 with self._uow.read() as repositories:
                     repository = repositories.metadata_migration
                     if page == 0:
-                        remaining = repository.remaining_count(cutoff=self._cutoff)
+                        remaining = repository.remaining_count()
                         if remaining == 0:
                             stop_reason = "complete"
                             break
                     candidates, cursor = repository.migration_candidates(
-                        cutoff=self._cutoff,
                         after=cursor,
                         limit=self._page_size,
                         excluded_workspaces=frozenset(excluded_workspaces),

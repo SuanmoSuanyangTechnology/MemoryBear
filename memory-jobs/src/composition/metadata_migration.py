@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
-
-from task_bridge.metadata_migration import MIGRATION_CUTOFF
 
 from src.application.metadata_migration import (
     MetadataMigrationUseCase,
@@ -32,7 +29,6 @@ class MetadataMigrationWiring:
     circuit_breaker: MetadataMigrationCircuitBreaker
     publisher: UnitPublisher
     page_size: int
-    cutoff: datetime
     enabled: bool
 
     def scan(self) -> ScanMetadataMigrationUseCase:
@@ -42,7 +38,6 @@ class MetadataMigrationWiring:
             circuit_breaker=self.circuit_breaker,
             publisher=self.publisher,
             page_size=self.page_size,
-            cutoff=self.cutoff,
             enabled=self.enabled,
         )
 
@@ -71,6 +66,5 @@ def build_metadata_migration_wiring(
         ),
         publisher=shared.publisher,
         page_size=shared.settings.metadata_migration_page_size,
-        cutoff=MIGRATION_CUTOFF,
         enabled=shared.settings.metadata_migration_enabled,
     )

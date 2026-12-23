@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-
 import sqlalchemy as sa
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -26,7 +24,6 @@ class SqlAlchemyMetadataMigrationRepository(MetadataMigrationRepository):
     def migration_candidates(
         self,
         *,
-        cutoff: datetime,
         after: MetadataMigrationCursor | None,
         limit: int,
         excluded_workspaces: frozenset[WorkspaceId] = frozenset(),
@@ -43,7 +40,6 @@ class SqlAlchemyMetadataMigrationRepository(MetadataMigrationRepository):
             .where(
                 EndUser.is_active.is_(True),
                 Workspace.is_active.is_(True),
-                sa.or_(EndUser.created_at < cutoff, EndUser.created_at.is_(None)),
                 EndUserInfo.meta_data_new.is_(None),
             )
             .order_by(EndUser.write_time.desc().nulls_last(), EndUser.id)
@@ -78,8 +74,8 @@ class SqlAlchemyMetadataMigrationRepository(MetadataMigrationRepository):
         )
         return candidates, next_cursor
 
-    def remaining_count(self, *, cutoff: datetime) -> int:
-        """仅统计有 info 行的待迁移用户，与候选分页保持一致。"""
+    def remaining_count(self) -> int:
+        """Count active users whose new metadata column is not completed."""
         statement = (
             select(sa.func.count(EndUser.id))
             .select_from(EndUser)
@@ -88,7 +84,6 @@ class SqlAlchemyMetadataMigrationRepository(MetadataMigrationRepository):
             .where(
                 EndUser.is_active.is_(True),
                 Workspace.is_active.is_(True),
-                sa.or_(EndUser.created_at < cutoff, EndUser.created_at.is_(None)),
                 EndUserInfo.meta_data_new.is_(None),
             )
         )

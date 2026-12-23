@@ -5,7 +5,6 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from task_bridge.metadata_migration import (
     legacy_metadata_input,
-    metadata_write_column,
     new_metadata,
 )
 
@@ -79,15 +78,16 @@ class EndUserService:
             if not user.is_active:
                 # 已软删的历史来源不再补迁，也不能假装合并到了它的 metadata。
                 raise BusinessException(message=f"Inactive source has unmigrated metadata: {user_id}")
-            if metadata_write_column(user.created_at, None) == "meta_data_new":
-                prepared[user_id] = {}
-                continue
-            if not settings.METADATA_MIGRATION_ENABLED:
-                raise BusinessException(message="Metadata migration disabled; retry user merge after migration")
             original = info.meta_data
             if original is not None and not isinstance(original, dict):
                 raise BusinessException(message=f"Invalid metadata before merge: {user_id}")
-            if client is None and legacy_metadata_input(original or {}):
+            if not legacy_metadata_input(original or {}):
+                prepared[user_id] = {}
+                pending.append((user_id, original, {}))
+                continue
+            if not settings.METADATA_MIGRATION_ENABLED:
+                raise BusinessException(message="Metadata migration disabled; retry user merge after migration")
+            if client is None:
                 client = await self._merge_migration_client(user.workspace_id)
             merged, _, _ = await asyncio.wait_for(
                 prepare_migration_metadata(str(user_id), original, client),

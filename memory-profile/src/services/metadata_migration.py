@@ -17,7 +17,6 @@ from pydantic import BaseModel, ConfigDict
 from task_bridge.metadata_migration import (
     apply_migration_response_operations,
     legacy_metadata_input,
-    new_metadata,
 )
 
 from src.prompts.metadata_migration import render_migration_prompt
@@ -78,7 +77,7 @@ async def prepare_migration_metadata(
     existing = original if original is not None else {}
     legacy = legacy_metadata_input(existing)
     if not legacy:
-        return new_metadata(existing), 0, 0
+        return {}, 0, 0
 
     prompt = render_migration_prompt(
         entity_id=end_user_id,
