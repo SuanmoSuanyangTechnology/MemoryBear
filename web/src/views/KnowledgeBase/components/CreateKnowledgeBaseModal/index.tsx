@@ -6,7 +6,7 @@
  * processing_configuration are written directly via Form.Item nested names, avoiding manual conversion between flat fields and the API structure.
  * Only content_type / rag_enabled / wiki_enabled / qa_enabled are UI helper fields, derived into API fields on submit.
  */
-import { forwardRef, useEffect, useImperativeHandle, useState } from 'react';
+import { forwardRef, useImperativeHandle, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { App, Button, Flex, Form } from 'antd';
 import { useTranslation } from 'react-i18next';
@@ -14,7 +14,8 @@ import clsx from 'clsx';
 
 import { getKnowledgeGraphEntityTypes, knowledgesChunkPolicy } from '@/api/knowledgeBase';
 import { createKnowledgeBaseV1, getKnowledgeConfigurationOptions, patchKnowledgeBaseV1 } from '@/api/knowledgeBaseV1';
-import { getCustomWorkspaceModels } from '@/api/workspaces';
+import { useKnowledgeOptions } from '../useKnowledgeOptions';
+import { OptionsLoading } from '../KnowledgeModelField';
 import RbModal from '@/components/RbModal';
 import type {
   V1ChunkingConfig,
@@ -25,7 +26,7 @@ import type {
   V1Source,
   V1SourcesConfig,
 } from '@/views/KnowledgeBase/typesV1';
-import type { Model } from '@/views/ModelManagement/types';
+import { availableId, type KnowledgeModelOptions } from '../../modelOptions';
 import { getFieldSection, sectionList } from './constants';
 import {
   AdvancedSection,
@@ -73,6 +74,8 @@ const clearPlainParsingLayout = (pc: V1ProcessingConfiguration): V1ProcessingCon
 const toFormValues = (record: V1KnowledgeListItem, base: V1ProcessingConfiguration): Partial<CreateKbFormValues> => {
   const indexStrategy = record.index_strategy ?? 'rag';
   const pc = clearPlainParsingLayout(mergeDeep(base, record.processing_configuration ?? {}));
+  // Explicit null in the stored configuration must not be replaced by a default.
+  if (record.processing_configuration?.multimodal) pc.multimodal = { ...record.processing_configuration.multimodal };
   if (!pc.graph?.entity_types?.length) {
     pc.graph = { ...pc.graph, entity_types: [''] };
   }
@@ -188,18 +191,8 @@ const CreateKnowledgeBaseModal = forwardRef<
   const [parentId, setParentId] = useState<string | undefined>();
   const [isRebuildMode, setIsRebuildMode] = useState(false);
   const [configurationOptions, setConfigurationOptions] = useState<V1ConfigurationOptions | null>(null);
-  const [customModels, setCustomModels] = useState<Record<string, Model[]>>({});
+  const { models: customModels, load, failed, reset, retry } = useKnowledgeOptions();
   const [isParentChildMode, setIsParentChildMode] = useState<boolean | null>(null);
-
-  // Prefetch workspace custom models on open (used by the model selectors).
-  // getKnowledgeConfigurationOptions is intentionally fetched only in handleOpen, which needs the
-  // result synchronously to backfill the form; fetching it here too would issue a duplicate request.
-  useEffect(() => {
-    if (!visible) return;
-    getCustomWorkspaceModels()
-      .then((res) => setCustomModels((res || {}) as Record<string, Model[]>))
-      .catch(() => setCustomModels({}));
-  }, [visible]);
 
   const handleClose = () => {
     setVisible(false);
@@ -211,13 +204,13 @@ const CreateKnowledgeBaseModal = forwardRef<
     setParentId(undefined);
     setIsRebuildMode(false);
     setConfigurationOptions(null)
-    setCustomModels({})
+    reset();
     setIsParentChildMode(null)
     form.resetFields();
   };
 
   /** Initialize the form with the library upload presets + space default models returned by the API (create mode). */
-  const fillCreateDefaults = (options: V1ConfigurationOptions | null) => {
+  const fillCreateDefaults = (options: V1ConfigurationOptions, models: KnowledgeModelOptions) => {
     const defaults = options?.knowledge_defaults;
     if (!defaults) return;
     const pc = clearPlainParsingLayout(mergeDeep(defaults, {}));
@@ -226,28 +219,19 @@ const CreateKnowledgeBaseModal = forwardRef<
     }
     const workspaceModels = options?.workspace_models;
     form.setFieldsValue({
-      embedding_id: workspaceModels?.embedding_id ?? null,
-      llm_id: workspaceModels?.llm_id ?? null,
-      reranker_id: workspaceModels?.reranker_id ?? null,
+      embedding_id: availableId(models.embedding, workspaceModels?.embedding_id),
+      llm_id: availableId(models.llm, workspaceModels?.llm_id),
+      reranker_id: availableId(models.rerank, workspaceModels?.reranker_id),
       processing_configuration: {
         ...pc,
         multimodal: {
           ...pc.multimodal,
-          vision_model_id: workspaceModels?.vision_model_id ?? pc.multimodal?.vision_model_id ?? null,
-          audio_model_id: workspaceModels?.audio_model_id ?? pc.multimodal?.audio_model_id ?? null,
-          video_model_id: workspaceModels?.video_model_id ?? pc.multimodal?.video_model_id ?? null,
+          vision_model_id: availableId(models.vision, workspaceModels?.vision_model_id) ?? availableId(models.vision, pc.multimodal?.vision_model_id),
+          audio_model_id: availableId(models.asr, workspaceModels?.audio_model_id) ?? availableId(models.asr, pc.multimodal?.audio_model_id),
+          video_model_id: availableId(models.video, workspaceModels?.video_model_id) ?? availableId(models.video, pc.multimodal?.video_model_id),
         },
       },
     } as never);
-  };
-
-  /** Fetch the knowledge base chunking strategy (parent_child_mode) to gate the available chunking methods. */
-  const fetchChunkPolicy = (knowledgeBaseId: string) => {
-    void knowledgesChunkPolicy(knowledgeBaseId)
-      .then((response) => {
-        setIsParentChildMode((response as { parent_child_mode: boolean }).parent_child_mode);
-      })
-      .catch(() => setIsParentChildMode(null));
   };
 
   const handleOpen = (record?: V1KnowledgeListItem | null, initialSection?: SectionKey, parent?: string, isRebuild?: boolean) => {
@@ -257,30 +241,22 @@ const CreateKnowledgeBaseModal = forwardRef<
     setIsRebuildMode(Boolean(isRebuild));
     setVisible(true);
     setIsParentChildMode(null);
-    if (record?.id) {
-      fetchChunkPolicy(record.id);
-    }
-
-    const fill = (options: V1ConfigurationOptions | null) => {
-      if (record) {
-        // RecursivePartial's null-union handling for V1ProcessingConfiguration is incomplete; assert explicitly here.
-        form.setFieldsValue(toFormValues(record, options?.knowledge_defaults ?? ({} as V1ProcessingConfiguration)) as never);
-      } else {
+    load(
+      () => Promise.all([
+        getKnowledgeConfigurationOptions(),
+        record?.id ? knowledgesChunkPolicy(record.id).catch(() => null) : null,
+      ]),
+      ([options, policy], models) => {
         form.resetFields();
-        fillCreateDefaults(options);
-      }
-    };
-
-    if (configurationOptions) {
-      fill(configurationOptions);
-    } else {
-      getKnowledgeConfigurationOptions()
-        .then((data) => {
-          setConfigurationOptions(data);
-          fill(data);
-        })
-        .catch(() => fill(null));
-    }
+        setConfigurationOptions(options);
+        setIsParentChildMode(policy?.parent_child_mode ?? null);
+        if (record) {
+          form.setFieldsValue(toFormValues(record, options.knowledge_defaults) as never);
+        } else {
+          fillCreateDefaults(options, models);
+        }
+      },
+    );
   };
 
   const generateEntityTypes = () => {
@@ -430,6 +406,7 @@ const CreateKnowledgeBaseModal = forwardRef<
 
   return (
     <RbModal
+      className="kb-configuration-modal"
       title={isEditing ? t('knowledgeBase.editKnowledgeBase') : t('knowledgeBase.createModal.createTitle')}
       open={visible}
       onCancel={handleClose}
@@ -439,7 +416,7 @@ const CreateKnowledgeBaseModal = forwardRef<
         <Button key="cancel" onClick={handleClose}>
           {t('common.cancel')}
         </Button>,
-        <Button key="submit" type="primary" loading={loading} onClick={handleSubmit}>
+        <Button key="submit" type="primary" disabled={!customModels} loading={loading} onClick={handleSubmit}>
           {isEditing ? t('common.save') : t('knowledgeBase.createModal.createButton')}
         </Button>,
       ]}
@@ -449,7 +426,7 @@ const CreateKnowledgeBaseModal = forwardRef<
         labelAlign="left"
         labelCol={{span: 12}}
         labelWrap={true}
-        className="rb:grid rb:grid-cols-[200px_minmax(0,1fr)] rb:h-[calc(100vh-202px)] rb:min-h-65 rb:overflow-hidden"
+        className="rb:grid rb:grid-cols-[200px_minmax(0,1fr)] rb:max-sm:grid-cols-[100px_minmax(0,1fr)] rb:h-[calc(100vh-202px)] rb:min-h-65 rb:overflow-hidden"
         initialValues={{
           content_type: 'document',
           source: 'space',
@@ -477,18 +454,20 @@ const CreateKnowledgeBaseModal = forwardRef<
         </Flex>
 
         <div className={clsx('rb:min-w-0 rb:overflow-auto rb:pl-4 rb:pr-2 rb:pb-6')}>
-          <BasicSection active={activeSection === 'basic'} editing={isEditing} />
-          <ModelsSection active={activeSection === 'models'} customModels={customModels} onEmbeddingChange={handleEmbeddingChange} />
-          <ParsingSection active={activeSection === 'parsing'} />
-          <ChunkSection active={activeSection === 'chunk'} isParentChildMode={isParentChildMode} onChunkMethodChange={handleChunkMethodChange} />
-          <MultimodalSection active={activeSection === 'multimodal'} workspaceModels={configurationOptions?.workspace_models} customModels={customModels} />
-          <AdvancedSection
-            active={activeSection === 'advanced'}
-            generatingEntityTypes={generatingEntityTypes}
-            showEntityGenerate={showEntityGenerate}
-            setShowEntityGenerate={setShowEntityGenerate}
-            generateEntityTypes={generateEntityTypes}
-          />
+          {!customModels ? <OptionsLoading failed={failed} retry={retry} /> : (<>
+            <BasicSection active={activeSection === 'basic'} editing={isEditing} />
+            <ModelsSection active={activeSection === 'models'} customModels={customModels} onEmbeddingChange={handleEmbeddingChange} />
+            <ParsingSection active={activeSection === 'parsing'} />
+            <ChunkSection active={activeSection === 'chunk'} isParentChildMode={isParentChildMode} onChunkMethodChange={handleChunkMethodChange} />
+            <MultimodalSection active={activeSection === 'multimodal'} customModels={customModels} />
+            <AdvancedSection
+              active={activeSection === 'advanced'}
+              generatingEntityTypes={generatingEntityTypes}
+              showEntityGenerate={showEntityGenerate}
+              setShowEntityGenerate={setShowEntityGenerate}
+              generateEntityTypes={generateEntityTypes}
+            />
+          </>)}
         </div>
       </Form>
     </RbModal>

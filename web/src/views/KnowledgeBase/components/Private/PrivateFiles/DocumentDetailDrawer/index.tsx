@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
-import { App, Button, Flex, Spin, Switch } from 'antd';
+import { Button, Flex, Spin, Switch } from 'antd';
 import { DownloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { usePermission } from '@/hooks/usePermission';
@@ -15,6 +15,8 @@ import type { V1ChunkItem, V1DocumentsItem } from '@/views/KnowledgeBase/typesDo
 import { isQaDocument } from '@/views/KnowledgeBase/typesDocumentV1';
 import InsertModal, { type InsertModalRef } from '../../../InsertModal';
 import DocumentInfoSidebar from './DocumentInfoSidebar';
+import { mediaGroup } from '../../../../modelOptions';
+import MediaTextPreview from './MediaTextPreview';
 import useDocumentDetail from './useDocumentDetail';
 
 export interface DocumentDetailDrawerRef {
@@ -32,7 +34,6 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
   onStatusChange,
 }, ref) => {
   const { t } = useTranslation();
-  const { message } = App.useApp();
   const { hasAction } = usePermission();
   const canUpdateChunk = hasAction('business.knowledge:chunk_update');
   const canDownload = hasAction('business.knowledge:download');
@@ -60,12 +61,15 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
     chunkTotal,
     chunkHasMore,
     chunkLoading,
+    chunkError,
     setDetail,
     loadMoreChunks,
     reloadChunks,
+    reloadDetail,
   } = useDocumentDetail({ documentId, knowledgeBaseId, enabled: visible, keywords });
 
   const currentDocument = detail ?? activeDocument;
+  const media = mediaGroup(currentDocument?.file_name ?? '');
   const isParentChildMode = Boolean(currentDocument?.parent_child_mode);
   // Legacy Q&A documents are read-only: chunk editing/inserting is disabled.
   const isQa = isQaDocument(currentDocument);
@@ -77,7 +81,7 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
         setDetail(res as unknown as V1DocumentsItem)
         onStatusChange?.();
       })
-  }, [documentId, message, setDetail, onStatusChange, t]);
+  }, [documentId, setDetail, onStatusChange]);
 
   // Download original file: always return the original file (original=true).
   const handleDownload = () => {
@@ -191,7 +195,19 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
                   <Spin size="large" />
                 </Flex>
               )}
-              {!detailLoading && fileUrl && (
+              {!detailLoading && media && (
+                <MediaTextPreview
+                  media={media}
+                  document={currentDocument}
+                  chunks={chunks}
+                  loading={chunkLoading}
+                  error={chunkError}
+                  hasMore={chunkHasMore}
+                  loadMore={loadMoreChunks}
+                  retry={reloadDetail}
+                />
+              )}
+              {!detailLoading && !media && fileUrl && (
                 <DocumentPreview
                   fileUrl={fileUrl}
                   fileName={currentDocument.file_name}

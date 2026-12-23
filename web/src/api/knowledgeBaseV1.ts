@@ -1,3 +1,4 @@
+import type { KnowledgeModelOptions } from '@/views/KnowledgeBase/modelOptions';
 import { request } from '@/utils/request';
 import type {
   V1ConfigurationOptions,
@@ -74,3 +75,7 @@ export const getDocumentChunkDetailV1 = (kb_id: string, document_id: string, doc
 /** Delete document chunk (v1): DELETE /chunks/v1/{kb_id}/{document_id}/{doc_id} */
 export const deleteDocumentChunkV1 = (kb_id: string, document_id: string, doc_id: string) =>
   request.delete<V1ChunkDeleteResult>(`/chunks/v1/${kb_id}/${document_id}/${doc_id}`);
+
+/** Model configuration IDs grouped by knowledge base use, independent of workspace chat slots. */
+export const getKnowledgeModelOptions = () =>
+  request.get<KnowledgeModelOptions>('/models/knowledge-options');

@@ -3,7 +3,7 @@ import { DeleteOutlined, PlusOutlined, ThunderboltOutlined, UserOutlined } from 
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 
-import ModelSelect from '@/components/ModelSelect';
+import KnowledgeModelField from '../KnowledgeModelField';
 import RadioGroupCard from '@/components/RadioGroupCard';
 import SliderInput from '@/components/SliderInput';
 import SwitchFormItem from '@/components/FormItem/SwitchFormItem';
@@ -12,11 +12,11 @@ import {
   IndexingStrategy,
   horizontalClassNames,
   modelFields,
+  multimodalFields,
   parentChunkModeOptions,
 } from './constants';
 import DelimiterSelect from './DelimiterSelect';
-import type { V1WorkspaceModels } from '@/views/KnowledgeBase/typesV1';
-import type { Model } from '@/views/ModelManagement/types';
+import type { KnowledgeModelOptions } from '../../modelOptions';
 import type { CreateKbFormValues } from './types';
 
 const { TextArea } = Input;
@@ -323,28 +323,22 @@ const BasicSection = ({ active, editing }: SectionProps & { editing?: boolean })
   );
 };
 
-const ModelsSection = ({ active, customModels, onEmbeddingChange }: SectionProps & { customModels: Record<string, Model[]>; onEmbeddingChange?: (value?: string) => void }) => {
+const ModelsSection = ({ active, customModels, onEmbeddingChange }: SectionProps & { customModels: KnowledgeModelOptions; onEmbeddingChange?: (value?: string) => void }) => {
   const { t } = useTranslation();
   return (
     <section aria-label={t('knowledgeBase.createModal.modelsConfig')} hidden={!active}>
       <h3 className="rb:mb-1.5 rb:text-base rb:font-semibold rb:leading-6 rb:text-gray-800">{t('knowledgeBase.createModal.modelsConfig')}</h3>
       <p className="rb:mb-6 rb:text-xs rb:leading-5 rb:text-gray-600">{t('knowledgeBase.createModal.modelsConfigDesc')}</p>
       {modelFields.map((item) => (
-        <Form.Item
+        <KnowledgeModelField
           key={item.name}
           name={`${item.name}_id`}
           label={<FieldLabel title={t(item.title)} desc={t(item.desc)} />}
-          rules={[{ required: item.required, message: t('knowledgeBase.createModal.selectModel', { title: t(item.title) }) }]}
-          className={horizontalClassNames}
-        >
-          <ModelSelect
-            isAutoFetch={false}
-            initialData={customModels[item.type]}
-            placeholder={t('knowledgeBase.createModal.selectModel', { title: t(item.title) })}
-            allowClear={!item.required}
-            onChange={item.name === 'embedding' ? (value) => onEmbeddingChange?.(value as string) : undefined}
-          />
-        </Form.Item>
+          title={t(item.title)}
+          options={customModels[item.type]}
+          required={item.required}
+          onChange={item.name === 'embedding' ? onEmbeddingChange : undefined}
+        />
       ))}
     </section>
   );
@@ -502,20 +496,13 @@ const ChunkSection = ({ active, isParentChildMode, onChunkMethodChange }: Sectio
 };
 
 interface MultimodalSectionProps extends SectionProps {
-  workspaceModels?: V1WorkspaceModels | null;
-  customModels: Record<string, Model[]>;
+  customModels: KnowledgeModelOptions;
 }
 
-const MultimodalSection = ({ active, workspaceModels, customModels }: MultimodalSectionProps) => {
+const MultimodalSection = ({ active, customModels }: MultimodalSectionProps) => {
   const { t } = useTranslation();
   const form = Form.useFormInstance<CreateKbFormValues>();
   const multimodalEnabled = Form.useWatch(pc('multimodal.enabled'), form) || false;
-  const fields = [
-    { name: pc('multimodal.vision_model_id'), type: 'vision', workspaceKey: 'vision_model_id' as const, title: t('knowledgeBase.createModal.visionModel'), desc: t('knowledgeBase.createModal.visionModelDesc') },
-    { name: pc('multimodal.audio_model_id'), type: 'audio', workspaceKey: 'audio_model_id' as const, title: t('knowledgeBase.createModal.audioModel'), desc: t('knowledgeBase.createModal.audioModelDesc') },
-    { name: pc('multimodal.video_model_id'), type: 'video', workspaceKey: 'video_model_id' as const, title: t('knowledgeBase.createModal.videoModel'), desc: t('knowledgeBase.createModal.videoModelDesc') },
-  ];
-
   return (
     <section aria-label={t('knowledgeBase.createModal.multimodalProcessing')} hidden={!active}>
       <h3 className="rb:mb-1.5 rb:text-base rb:font-semibold rb:leading-6 rb:text-gray-800">{t('knowledgeBase.createModal.multimodalProcessing')}</h3>
@@ -526,34 +513,18 @@ const MultimodalSection = ({ active, workspaceModels, customModels }: Multimodal
           name={pc('multimodal.enabled')}
           title={t('knowledgeBase.createModal.multimodalProcessing')}
           desc={t('knowledgeBase.createModal.multimodalSwitchDesc')}
-          onChange={(checked) => {
-            if (checked) {
-              // When multimodal is enabled: use the space default model from the API only when the model value is empty, otherwise keep the detail/user-selected value.
-              fields.forEach((item) => {
-                if (!form.getFieldValue(item.name)) {
-                  form.setFieldValue(item.name, workspaceModels?.[item.workspaceKey] ?? null);
-                }
-              });
-            }
-          }}
         />
 
         {multimodalEnabled && (
           <div className={clsx('rb:pt-5')}>
-            {fields.map((item) => (
-              <Form.Item
-                key={item.title}
-                name={item.name}
-                label={<FieldLabel title={item.title} desc={item.desc} />}
-                className={horizontalClassNames}
-              >
-                <ModelSelect
-                  isAutoFetch={false}
-                  initialData={customModels[item.type]}
-                  placeholder={t('knowledgeBase.createModal.selectModel', { title: item.title })}
-                  allowClear
-                />
-              </Form.Item>
+            {multimodalFields.map((item) => (
+              <KnowledgeModelField
+                key={item.name}
+                name={pc(`multimodal.${item.field}`)}
+                label={<FieldLabel title={t(item.title)} desc={t(item.desc)} />}
+                title={t(item.title)}
+                options={customModels[item.type]}
+              />
             ))}
           </div>
         )}

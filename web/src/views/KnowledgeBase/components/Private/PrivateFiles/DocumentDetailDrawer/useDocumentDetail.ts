@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { App } from 'antd';
-import { useTranslation } from 'react-i18next';
-
 import { getDocumentChunkListV1 } from '@/api/knowledgeBaseV1';
 import { getDocumentDetailV1 } from '@/api/knowledgeBaseDocument';
+import { mediaGroup } from '../../../../modelOptions';
 import type { V1ChunkItem, V1DocumentsItem } from '@/views/KnowledgeBase/typesDocumentV1';
 
 interface UseDocumentDetailParams {
@@ -15,8 +13,8 @@ interface UseDocumentDetailParams {
 
 /** Loads document detail, preview URL and paginated v1 chunks for the detail drawer. */
 const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords }: UseDocumentDetailParams) => {
-  const { message } = App.useApp();
-  const { t } = useTranslation();
+  const { current: requests } = useRef({ detail: 0, chunks: 0 });
+  const [chunkError, setChunkError] = useState(false);
   const [detail, setDetail] = useState<V1DocumentsItem | null>(null);
   const [fileUrl, setFileUrl] = useState('');
   const [detailLoading, setDetailLoading] = useState(false);
@@ -26,31 +24,48 @@ const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords }: U
   const [chunkLoading, setChunkLoading] = useState(false);
   const chunkPageRef = useRef(1);
 
-  const loadDetail = useCallback(() => {
-    if (!documentId) return;
-    setDetailLoading(true);
+  const loadDetail = useCallback((silent = false) => {
+    if (!documentId || !enabled) return;
+    const request = ++requests.detail;
+    if (!silent) setDetailLoading(true);
+    setChunkError(false);
     getDocumentDetailV1(documentId)
       .then((response) => {
+        if (requests.detail !== request) return;
         setDetail(response);
         setFileUrl(`${window.location.origin}/api/files/${response.file_id}?original=true`);
       })
-      .finally(() => setDetailLoading(false));
-  }, [documentId, message, t]);
+      .catch(() => { if (request === requests.detail) setChunkError(true); })
+      .finally(() => { if (request === requests.detail) setDetailLoading(false); });
+  }, [documentId, enabled, requests]);
 
   useEffect(() => {
-    if (!enabled || !documentId) {
-      setDetail(null);
-      setFileUrl('');
-      setChunks([]);
-      setChunkTotal(0);
-      setChunkHasMore(false);
-      return;
-    }
+    setDetail(null);
+    setFileUrl('');
+    setChunks([]);
+    setChunkTotal(0);
+    setChunkHasMore(false);
+    setChunkError(false);
+    setChunkLoading(false);
     loadDetail();
-  }, [enabled, documentId, loadDetail]);
+    return () => {
+      requests.detail++;
+      requests.chunks++;
+    };
+  }, [loadDetail, requests]);
+
+  useEffect(() => {
+    if (!enabled || detail?.id !== documentId || !detail || !mediaGroup(detail.file_name)
+      || detail.run === 2 || detail.progress < 0 || detail.progress === 1 || chunkError) return;
+    const timer = window.setTimeout(() => loadDetail(true), 4000);
+    return () => window.clearTimeout(timer);
+  }, [enabled, detail, documentId, loadDetail, chunkError]);
 
   const loadChunks = useCallback((pageNum: number, append: boolean) => {
-    if (!documentId || detail?.progress !== 1) return;
+    if (!enabled || !documentId || detail?.id !== documentId) return;
+    if (!mediaGroup(detail.file_name) && detail.progress !== 1) return;
+    const request = ++requests.chunks;
+    setChunkError(false);
     setChunkLoading(true);
     getDocumentChunkListV1(knowledgeBaseId, documentId, {
       keywords: keywords || undefined,
@@ -58,21 +73,24 @@ const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords }: U
       pagesize: 20,
     })
       .then((response) => {
+        if (request !== requests.chunks) return;
         const items = Array.isArray(response?.items) ? response.items : [];
         setChunks((previous) => append ? [...previous, ...items] : items);
         setChunkTotal(response?.page?.total ?? 0);
         setChunkHasMore(Boolean(response?.page?.has_next ?? response?.page?.hasnext));
         chunkPageRef.current = pageNum;
       })
-      .finally(() => setChunkLoading(false));
-  }, [documentId, detail, knowledgeBaseId, keywords, message, t]);
+      .catch(() => { if (request === requests.chunks) setChunkError(true); })
+      .finally(() => { if (request === requests.chunks) setChunkLoading(false); });
+  }, [documentId, enabled, detail, knowledgeBaseId, keywords, requests]);
 
   useEffect(() => {
-    if (detail?.progress === 1) {
+    if (detail) {
       chunkPageRef.current = 1;
       loadChunks(1, false);
+      return () => { requests.chunks++; };
     }
-  }, [detail, keywords, loadChunks]);
+  }, [detail, keywords, loadChunks, requests]);
 
   const loadMoreChunks = useCallback(() => {
     if (!chunkHasMore || chunkLoading) return;
@@ -88,10 +106,11 @@ const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords }: U
     chunkTotal,
     chunkHasMore,
     chunkLoading,
+    chunkError,
     setDetail,
     loadMoreChunks,
     reloadChunks: () => loadChunks(1, false),
-    reloadDetail: loadDetail,
+    reloadDetail: () => loadDetail(),
   };
 };
 

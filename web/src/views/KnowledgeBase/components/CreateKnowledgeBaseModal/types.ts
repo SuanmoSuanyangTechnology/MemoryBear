@@ -1,12 +1,8 @@
-import type { ParserConfig } from '@/views/KnowledgeBase/types';
 import type {
   V1KnowledgeListItem,
   V1ProcessingConfiguration,
   V1Source,
 } from '@/views/KnowledgeBase/typesV1';
-
-/** Additional extension fields of ParserConfig (consistent with the original CreateDataset's buildParserConfig). */
-export type ExtendedParserConfig = ParserConfig & { chunk_overlap?: number; qa_prompt?: string };
 
 export interface CreateKnowledgeBaseModalRef {
   handleOpen: (record?: V1KnowledgeListItem | null, initialSection?: SectionKey, parentId?: string, isRebuild?: boolean) => void;

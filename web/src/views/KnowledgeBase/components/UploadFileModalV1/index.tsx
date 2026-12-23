@@ -11,6 +11,7 @@ import { forwardRef, useImperativeHandle } from 'react';
 import { Form } from 'antd';
 
 import RbModal from '@/components/RbModal';
+import './index.css';
 import ConfigContentPanel from './components/ConfigContentPanel';
 import ConfigNavPanel from './components/ConfigNavPanel';
 import FileListPanel from './components/FileListPanel';
@@ -29,7 +30,7 @@ const UploadFileModalV1 = forwardRef<UploadFileModalV1Ref, UploadFileModalV1Prop
     isParentChildMode,
     maxFileSize,
     hasInvalidFiles,
-    customModels,
+    customModels, failed, conflict, retry, inherited, media,
     handleOpen,
     handleAddFiles,
     handleRechunk,
@@ -42,8 +43,9 @@ const UploadFileModalV1 = forwardRef<UploadFileModalV1Ref, UploadFileModalV1Prop
 
   return (
     <RbModal
+      className="kb-configuration-modal"
       open={visible}
-      onCancel={handleClose}
+      onCancel={loading ? undefined : handleClose}
       width={1080}
       closable={false}
       footer={null}
@@ -55,7 +57,7 @@ const UploadFileModalV1 = forwardRef<UploadFileModalV1Ref, UploadFileModalV1Prop
         labelAlign="left"
         labelCol={{ span: 12 }}
         labelWrap
-        className="rb:flex rb:h-[calc(100vh-64px)] rb:overflow-hidden!"
+        className="rb:flex rb:max-sm:flex-col rb:h-[calc(100vh-64px)] rb:min-h-96 rb:overflow-hidden!"
       >
         <FileListPanel
           fileList={fileList}
@@ -68,6 +70,11 @@ const UploadFileModalV1 = forwardRef<UploadFileModalV1Ref, UploadFileModalV1Prop
         <ConfigContentPanel
           activeSection={activeSection}
           customModels={customModels}
+          failed={failed}
+          conflict={conflict}
+          retry={retry}
+          inherited={inherited}
+          media={media}
           hasFiles={fileList.length > 0}
           isRechunkMode={isRechunkMode}
           isParentChildMode={isParentChildMode}
