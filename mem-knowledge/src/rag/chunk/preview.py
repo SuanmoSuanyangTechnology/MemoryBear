@@ -70,7 +70,7 @@ def _extract_text(filename: str, binary: bytes) -> str:
             for slide in presentation.slides[:5]
         )
     if suffix in {".xlsx", ".xls"}:
-        return _extract_spreadsheet(binary, suffix)
+        return _extract_spreadsheet(binary)
     if suffix == ".json":
         try:
             return "\n".join(_flatten_json(json.loads(_decode_text(binary))))
@@ -116,30 +116,14 @@ def _extract_text(filename: str, binary: bytes) -> str:
     )
 
 
-def _extract_spreadsheet(binary: bytes, suffix: str) -> str:
+def _extract_spreadsheet(binary: bytes) -> str:
+    from .spreadsheet import iter_excel_sheets
+
     rows: list[str] = []
-    if suffix == ".xlsx":
-        from openpyxl import load_workbook
-
-        workbook = load_workbook(BytesIO(binary), read_only=True, data_only=True)
-        try:
-            for sheet in workbook.worksheets:
-                rows.append(sheet.title)
-                for row in sheet.iter_rows(values_only=True):
-                    values = [str(value) for value in row if value not in (None, "")]
-                    if values:
-                        rows.append("\t".join(values))
-        finally:
-            workbook.close()
-        return "\n".join(rows)
-
-    import xlrd
-
-    workbook = xlrd.open_workbook(file_contents=binary)
-    for sheet in workbook.sheets():
-        rows.append(sheet.name)
-        for row_index in range(sheet.nrows):
-            values = [str(value) for value in sheet.row_values(row_index) if value != ""]
+    for title, sheet in iter_excel_sheets(binary, data_only=True):
+        rows.append(title)
+        for row in sheet:
+            values = [str(value) for value in row if value not in (None, "")]
             if values:
                 rows.append("\t".join(values))
     return "\n".join(rows)

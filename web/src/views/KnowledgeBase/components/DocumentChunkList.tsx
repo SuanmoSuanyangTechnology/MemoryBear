@@ -26,6 +26,8 @@ interface DocumentChunkListProps {
   chunkHasMore: boolean;
   chunkLoading: boolean;
   isParentChildMode: boolean;
+  /** Whether chunks are still unavailable because the document is awaiting/undergoing parsing. */
+  isParsing?: boolean;
   /** Legacy Q&A document: render as read-only Q&A pairs. */
   isQa: boolean;
   keywords?: string;
@@ -52,6 +54,7 @@ const DocumentChunkList = ({
   chunkHasMore,
   chunkLoading,
   isParentChildMode,
+  isParsing = false,
   isQa,
   keywords,
   knowledgeBaseId,
@@ -127,7 +130,6 @@ const DocumentChunkList = ({
       setChildContent('');
       message.success(t('knowledgeBase.childChunkAdded'));
     } catch {
-      message.error(t('knowledgeBase.childChunkAddFailed'));
     } finally {
       setChildSubmitting(false);
     }
@@ -288,30 +290,40 @@ const DocumentChunkList = ({
             <h3 className="rb:text-[14px] rb:font-semibold rb:leading-5 rb:text-[#1D2129]">
               {isQa ? t('knowledgeBase.qaContent') : t('knowledgeBase.chunkContent')}
             </h3>
-            <span className="rb:text-[12px] rb:leading-4.5 rb:text-gray-600">{t('knowledgeBase.chunkTotalCount', { count: chunkTotal })}</span>
+            <span className="rb:text-[12px] rb:leading-4.5 rb:text-gray-600">
+              {isParsing
+                ? t('knowledgeBase.chunkUnavailable')
+                : t('knowledgeBase.chunkTotalCount', { count: chunkTotal })}
+            </span>
           </Flex>
-          {isQa ? (
+          {!isParsing && isQa ? (
             <Tag color="warning" circle size="small" className="rb:shrink-0">
               {t('knowledgeBase.readOnly')}
             </Tag>
-          ) : canEdit && !isParentChildMode && (
+          ) : !isParsing && canEdit && !isParentChildMode && (
             <Button type="primary" onClick={() => onInsertChunk()}>
               + {t('knowledgeBase.addChunk')}
             </Button>
           )}
         </Flex>
-        <div className="rb:mt-3">
-          <SearchInput
-            placeholder={isQa ? t('knowledgeBase.searchQuestionOrAnswer') : t('knowledgeBase.searchChunk')}
-            onSearch={onSearch}
-            debounceDelay={300}
-            variant="outlined"
-            className="rb:w-full!"
-          />
-        </div>
+        {!isParsing && (
+          <div className="rb:mt-3">
+            <SearchInput
+              placeholder={isQa ? t('knowledgeBase.searchQuestionOrAnswer') : t('knowledgeBase.searchChunk')}
+              onSearch={onSearch}
+              debounceDelay={300}
+              variant="outlined"
+              className="rb:w-full!"
+            />
+          </div>
+        )}
       </div>
 
-      {chunkLoading && chunks.length === 0 ? (
+      {isParsing ? (
+        <div className="rb:rounded-lg rb:border rb:border-dashed rb:border-[#D9D9D9] rb:px-4 rb:py-5 rb:text-center rb:text-[12px] rb:leading-5 rb:text-gray-500">
+          {t('knowledgeBase.parsingChunkTip')}
+        </div>
+      ) : chunkLoading && chunks.length === 0 ? (
         <Flex vertical gap={2.5}>
           <Skeleton active paragraph={{ rows: 2 }} />
           <Skeleton active paragraph={{ rows: 2 }} />

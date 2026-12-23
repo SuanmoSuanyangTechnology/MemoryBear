@@ -11,6 +11,7 @@ from contextlib import nullcontext
 
 from langchain_core.messages import AIMessageChunk
 from pydantic import ValidationError
+from redbear_model import ModelProvider
 
 from ...integrations.model.chat import RedBearChatModel
 from ...integrations.model.errors import ModelInvokeFailedError
@@ -19,10 +20,13 @@ from ..chunk.token_utils import get_encoder
 from .config import WikiError
 from .contracts import Output
 from .diagnostics import diagnostic_json, exception_details
+from .model_errors import model_error
 from .prompts import COMMON, TEMPLATES
 
 logger = logging.getLogger(__name__)
 _MAX_REPAIR_ERROR_CHARS = 1500
+# 模型快照暂未提供输出上限。仅匹配已验证的直连模型，组合模型由服务侧选路。
+_OUTPUT_LIMITS = {(ModelProvider.DASHSCOPE, "qwen-plus"): 32768}
 _JSON_CODE_FENCE = re.compile(r"```(?:json)?[ \t]*\r?\n(.*?)```", re.IGNORECASE | re.DOTALL)
 
 
@@ -63,7 +67,9 @@ def request_tokens(stage, data, schema):
 
 
 class WikiModel:
-    def __init__(self, runtime, ref: RemoteInvokeRef, *, model=None):
+    def __init__(
+        self, runtime, ref: RemoteInvokeRef, *, provider=None, model_name=None, model=None,
+    ):
         self.settings = runtime.settings
         self.request_slots = None
         self.before_request = None
@@ -73,17 +79,21 @@ class WikiModel:
             try:
                 _ = runtime.model_runtime.invoke_sync_client
             except Exception as exc:
-                from ...errors.mapping import map_model_error
-
-                mapped = map_model_error(exc)
-                raise WikiError(
-                    mapped.code, retryable=mapped.retryable,
-                    diagnostics={"stage": "model_init", "model_id": str(ref.config_id)},
-                ) from exc
+                raise model_error(exc, {
+                    "stage": "model_init", "model_id": str(ref.config_id),
+                }) from exc
+        configured = self.settings.kb_wiki_output_tokens
+        limit = _OUTPUT_LIMITS.get((provider, model_name))
+        output_tokens = min(configured, limit) if limit is not None else configured
+        if output_tokens < configured:
+            logger.info(
+                "Wiki 输出上限已调整 model_id=%s provider=%s model=%s configured=%d effective=%d",
+                ref.config_id, provider, model_name, configured, output_tokens,
+            )
         self.model = model or RedBearChatModel.for_invoke_sync_ref(
             ref,
             pool=runtime.model_runtime,
-            params={"max_tokens": self.settings.kb_wiki_output_tokens,
+            params={"max_tokens": output_tokens,
                     "temperature": 0.3, "deep_thinking": False},
         )
         self.model_id = str(ref.config_id)
@@ -114,8 +124,6 @@ class WikiModel:
         except WikiError:
             raise
         except Exception as exc:
-            from ...errors.mapping import map_model_error
-
             # 结构化流可能在返回 finish_reason 前就抛出长度异常。通用 10001
             # 也用于其他调用失败，只按明确的输出截断信号拆分候选提取请求。
             truncated = (
@@ -127,17 +135,20 @@ class WikiModel:
                     in exc.message.lower()
                 )
             )
-            mapped = WikiError("WIKI_MODEL_OUTPUT_TRUNCATED") if truncated else map_model_error(exc)
             details = {
                 **exception_details(exc), "stage": stage, "model_id": self.model_id,
                 "model_attempt": attempt, "continuation": continuation,
                 "duration_ms": int((time.monotonic() - started) * 1000),
             }
+            error = (
+                WikiError("WIKI_MODEL_OUTPUT_TRUNCATED", diagnostics=details)
+                if truncated else model_error(exc, details)
+            )
             logger.warning(
                 "Wiki 模型调用失败 task_id=%s error_code=%s 失败详情=%s",
-                current_parent_task_id(), mapped.code, diagnostic_json(details),
+                current_parent_task_id(), error.code, diagnostic_json(details),
             )
-            raise WikiError(mapped.code, retryable=mapped.retryable, diagnostics=details) from exc
+            raise error from exc
         content = response.content
         if isinstance(content, list):
             content = "".join(
