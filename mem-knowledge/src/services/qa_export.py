@@ -36,7 +36,7 @@ async def collect_qa_pairs(
     *, require_complete_doc: bool = False,
 ) -> list[dict[str, str]]:
     kb = uuid.UUID(str(kb_id))
-    # 管理端按当前读源中可见的问答导出，不等待整篇处理完成。删除中的文档始终排除。
+    # 单文件按当前读源中可见的问答导出，不等待整篇处理完成。删除中的文档始终排除。
     visibility = public_documents() if require_complete_doc else (
         Document.chunks_delete_requested_at.is_(None),
     )
@@ -115,7 +115,7 @@ async def write_document_export(
     pairs = await collect_qa_pairs(
         runtime, kb_id, document_id, require_complete_doc=not export_available,
     )
-    # V1 单文件和 ZIP 沿用原有空结果处理；管理端单文件即使没有问答也保留表头。
+    # 单文件即使没有问答也保留表头，ZIP 沿用原有空结果处理。
     if not pairs and not export_available:
         return None
     if (file_ext or "").lower() in {".xlsx", ".xls"}:
