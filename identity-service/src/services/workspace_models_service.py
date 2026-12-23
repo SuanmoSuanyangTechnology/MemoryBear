@@ -74,48 +74,32 @@ def _resolve_update_target(
     workspace: Workspace,
     models_update: WorkspaceModelsUpdate | None,
 ) -> tuple[bool, dict[str, Any]]:
-    """The host's target resolution: returns (is_default, normalized selection)."""
+    """Resolve an update into a concrete six-slot snapshot.
+
+    ``is_default_config`` is no longer a runtime inheritance switch. Re-sending
+    the flag or editing unrelated workspace attributes keeps the current
+    snapshot; it never re-applies the global template.
+    """
 
     if models_update is None:
-        return bool(workspace.is_default_config), {
-            slot: getattr(workspace, slot) for slot in WORKSPACE_MODEL_SLOTS
-        }
-    mode_explicit = models_update.is_default_config is not None
-    target_is_default = (
-        models_update.is_default_config
-        if mode_explicit
-        else (
-            False
-            if any(
-                slot in models_update.model_fields_set
-                for slot in WORKSPACE_MODEL_SLOTS
-            )
-            else bool(workspace.is_default_config)
-        )
-    )
-    if target_is_default:
-        return True, workspace_service._default_model_values(db)
+        return False, {slot: getattr(workspace, slot) for slot in WORKSPACE_MODEL_SLOTS}
+    if models_update.is_default_config is True and not any(
+        slot in models_update.model_fields_set for slot in WORKSPACE_MODEL_SLOTS
+    ):
+        return False, {slot: getattr(workspace, slot) for slot in WORKSPACE_MODEL_SLOTS}
     return False, {
         slot: (
-            str(getattr(models_update, slot))
-            if getattr(models_update, slot) is not None
-            else None
+            str(getattr(models_update, slot)) if getattr(models_update, slot) is not None else None
         )
         for slot in WORKSPACE_MODEL_SLOTS
     }
 
 
 def _validation_slots(target_is_default: bool) -> tuple[str, ...]:
-    return (
-        WORKSPACE_MODEL_SLOTS
-        if target_is_default
-        else REQUIRED_WORKSPACE_MODEL_SLOTS
-    )
+    return WORKSPACE_MODEL_SLOTS if target_is_default else REQUIRED_WORKSPACE_MODEL_SLOTS
 
 
-def get_default_workspace_models(
-    db: Session, *, actor: User, language: str
-) -> dict[str, Any]:
+def get_default_workspace_models(db: Session, *, actor: User, language: str) -> dict[str, Any]:
     """Render the default preset; an unset preset yields an empty payload."""
 
     preset = workspace_repository.get_default_model_preset(db)

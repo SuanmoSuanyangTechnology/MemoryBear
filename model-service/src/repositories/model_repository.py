@@ -66,8 +66,7 @@ class ModelConfigRepository:
         db_logger.debug(f"根据ID查询模型配置: model_id={model_id}, tenant_id={tenant_id}")
 
         try:
-            # model_base feeds is_deprecated; the legacy api_keys association is
-            # intentionally not loaded — this service has no reader for it.
+            # model_base supplies the derived is_deprecated flag.
             query = db.query(ModelConfig).options(
                 joinedload(ModelConfig.model_base),
             ).filter(ModelConfig.id == model_id)
@@ -97,8 +96,7 @@ class ModelConfigRepository:
         """Async version of get_by_id — uses select() for AsyncSession compatibility."""
 
         try:
-            # model_base feeds is_deprecated; the legacy api_keys association is
-            # intentionally not loaded — this service has no reader for it.
+            # model_base supplies the derived is_deprecated flag.
             query = select(ModelConfig).options(
                 joinedload(ModelConfig.model_base),
             ).filter(ModelConfig.id == model_id)
@@ -504,7 +502,7 @@ class ModelConfigRepository:
         db_logger.debug(f"查询model_config_id列表: tenant_id={tenant_id}, provider={provider}")
         
         try:
-            # 查询ModelConfig关联的ModelApiKey，筛选出匹配的model_config_id
+            # 按租户和供应商查询模型配置。
             model_config_ids = db.query(ModelConfig.id).filter(
                 and_(
                     or_(

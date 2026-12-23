@@ -1,12 +1,10 @@
 """model-service local model bases.
 
-- ServiceBase: tables mapped by this service. The four model tables
-  (model_configs / model_bases / model_channels / model_usage_records) are
-  written by this service at runtime, but their DDL is managed by the host
-  (enterprise) migration chain again — see HOST_OWNED_TABLES, the denylist the
-  service chain's include_object excludes. The service chain only ever manages
-  tables born in it. The `tenants` anchor from `fk_anchors.py` shares this
-  metadata for FK resolution only and is excluded the same way.
+- ServiceBase: model-domain tables owned by this service migration chain.
+  The four existing model tables (model_configs / model_bases / model_channels /
+  model_usage_records) and the three supply tables are managed by this chain.
+  The tenants FK anchor remains in HOST_OWNED_TABLES and is excluded from this
+  chain.
 - ReadOnlyBase: read-only mappings of tables owned by other services / the
   monolith (apps / app_releases / workspaces / workspace_default_model_presets /
   tenant_subscriptions). Their schema is managed by the owning side and no
@@ -27,34 +25,31 @@ class ReadOnlyBase(DeclarativeBase):
     pass
 
 
-# Historical mappings still excluded from this service's migration chain.
-_HOST_MODEL_TABLES = frozenset(
+# Tables this service writes at runtime: the only DML targets allowed by
+# scripts/check_no_host_writes.py. All model-domain tables are now owned by
+# this service migration chain; workspace_default_model_presets is a host
+# table written here only through the explicit compatibility boundary.
+SERVICE_WRITE_TABLES = frozenset(
     {
         "model_configs",
         "model_bases",
         "model_channels",
         "model_usage_records",
+        "model_catalog_sync_jobs",
+        "model_catalog_sync_items",
+        "model_price_versions",
+        "workspace_default_model_presets",
+        "model_billing_details",
+        "model_billing_exceptions"
     }
 )
 
-# Denylist for the service migration chain's include_object: tables present in
-# ServiceBase.metadata whose DDL is managed by the host chain — the service
-# chain neither compares nor creates/drops them.
-# - the four model tables above: born in the monolith chain, host-managed again
-# - model_api_keys / model_config_api_key_association: frozen transitional
-#   entities (retired with the old write path), host-managed
-# - tenants: minimal FK anchor, monolith table
-HOST_OWNED_TABLES = _HOST_MODEL_TABLES | frozenset(
+# Denylist for the service migration chain include_object: host FK anchors.
+HOST_OWNED_TABLES = frozenset(
     {
-        "model_api_keys",
-        "model_config_api_key_association",
         "tenants",
     }
 )
-
-
-# Billing tables belong to this service for both DML and DDL.
-SERVICE_WRITE_TABLES = _HOST_MODEL_TABLES | {'model_billing_details', 'model_billing_exceptions'}
 
 
 def utcnow_naive() -> datetime:

@@ -57,7 +57,6 @@ from ..infrastructure.redis_cache import (
 )
 from ..models.models_model import (
     LLM_FAMILY_TYPES,
-    ModelApiKey,
     ModelBase,
     ModelConfig,
     ModelType,
@@ -68,6 +67,7 @@ from ..repositories.model_repository import (
     ModelConfigRepository,
 )
 from ..schemas import model_schema
+from ..schemas.runtime_model_key import RuntimeModelKey
 from ..schemas.model_schema import (
     ModelConfigCreate,
     ModelConfigQuery,
@@ -1778,6 +1778,13 @@ class ModelConfigService:
         existing_model = ModelConfigRepository.get_by_id(db, model_id, tenant_id=tenant_id)
         if not existing_model:
             raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
+        if tenant_id is not None and getattr(existing_model, "model_id", None) is not None:
+            from .model_plaza_service import ModelPlazaService
+
+            ModelPlazaService.cancel_added_model(
+                db, tenant_id=tenant_id, model_config_id=model_id
+            )
+            return True
         impact = collect_model_impact(db, [model_id])
         if impact["total"] > 0:
             raise BusinessException(
@@ -1799,11 +1806,11 @@ class ModelApiKeyService:
 
     @staticmethod
     def _stamp_usage_attribution(
-        api_key: ModelApiKey,
+        api_key: RuntimeModelKey,
         tenant_id: uuid.UUID | None,
         model_config_id: uuid.UUID | str | None,
         channel_id: uuid.UUID | str | None = None,
-    ) -> ModelApiKey:
+    ) -> RuntimeModelKey:
         """在运行时 key 壳上挂用量事件归属（spec §13.2，非映射属性、不落库）。
 
         消费方透传给 RedBearModelConfig；tenant/config 缺失时用量事件侧跳过。
@@ -1818,8 +1825,8 @@ class ModelApiKeyService:
         resolved: ResolvedModelConfig,
         *,
         failover_plan: FailoverPlan | None = None,
-    ) -> ModelApiKey:
-        """ResolvedModelConfig → 瞬时 ModelApiKey 兼容壳（不落库；id=channel_id）。
+    ) -> RuntimeModelKey:
+        """ResolvedModelConfig → 瞬时 RuntimeModelKey 壳（不落库；id=channel_id）。
 
         能力载体为 profile 三列（.input_modalities/.output_modalities/.features）；
         旧列 .capability/.is_omni 为派生视图（仅冻结消费面读取，内部消费方一律读三列，
@@ -1833,7 +1840,7 @@ class ModelApiKeyService:
         不落库/不序列化；门面消费后自取（无 plan 时保持既有单候选行为）。
         """
         capabilities, is_omni = resolved.profile.legacy_capability_view(resolved.provider)
-        key = ModelApiKey(
+        key = RuntimeModelKey(
             id=resolved.channel_id,
             model_name=resolved.model_name,
             provider=str(resolved.provider),
@@ -1856,7 +1863,7 @@ class ModelApiKeyService:
         db: Session,
         model_config_id: uuid.UUID,
         tenant_id: uuid.UUID,
-    ) -> Optional[ModelApiKey]:
+    ) -> Optional[RuntimeModelKey]:
         """获取可用的API Key（渠道解析；返回形状与旧路径一致）。
 
         tenant_id 必填：租户边界在 resolver `_validate_config_access` 校验，省略等于
@@ -1907,7 +1914,7 @@ class ModelApiKeyService:
         db: AsyncSession,
         model_config_id: uuid.UUID,
         tenant_id: uuid.UUID,
-    ) -> Optional[ModelApiKey]:
+    ) -> Optional[RuntimeModelKey]:
         """Async version of get_available_api_key（tenant_id 必填，语义同 sync 版）。"""
         model_config = await ModelConfigRepository.get_by_id_async(db, model_config_id)
         if not model_config:
@@ -1954,7 +1961,7 @@ class ModelApiKeyService:
         db: Session | AsyncSession,
         model_config_id: uuid.UUID,
         tenant_id: uuid.UUID,
-    ) -> Optional[ModelApiKey]:
+    ) -> Optional[RuntimeModelKey]:
         if isinstance(db, AsyncSession):
             return await ModelApiKeyService.get_available_api_key_async(
                 db,

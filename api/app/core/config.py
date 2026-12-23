@@ -473,10 +473,6 @@ class Settings:
     # 模型凭据加密（model_channels 信封主密钥；base64 32B，spec §8.1）
     MODEL_CREDENTIALS_KEY: str = os.getenv("MODEL_CREDENTIALS_KEY", "")
 
-    # 渠道解析开关：off=纯旧路径 / prefer=v2 优先+旧兜底 / only=纯 v2
-    # （off 档含 speedbear 绑定表旧读分支；开关与旧读路径退役推迟到 Task 19 旧表删除时评估）
-    MODEL_CHANNEL_RESOLUTION: str = os.getenv("MODEL_CHANNEL_RESOLUTION", "prefer")
-
     # JWT Token Configuration
     # No default: a public fallback would let anyone sign tokens for known user ids.
     SECRET_KEY: str = _require_secret_key(os.getenv("SECRET_KEY"))

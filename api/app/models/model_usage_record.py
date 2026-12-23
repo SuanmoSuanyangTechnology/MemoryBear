@@ -15,6 +15,7 @@ from app.core.utils.datetime_utils import utcnow_naive
 from app.db import Base
 
 
+# DDL owner: model-service migrations; host keeps this mapping for legacy reads.
 class ModelUsageRecord(Base):
     """模型调用用量记录（spec §13.3）：计量 stream 消费落表，兼 least-used 选路状态真源。"""
 

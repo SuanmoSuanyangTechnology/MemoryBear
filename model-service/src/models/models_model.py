@@ -10,7 +10,6 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
-    Table,
     Text,
     UniqueConstraint,
     text,
@@ -120,22 +119,12 @@ class LoadBalanceStrategy(StrEnum):
     NONE = "none"  # 无
 
 
-# 过渡期实体（阶段一收敛后冻结；切流稳定后独立迁移删除，见 spec §8.3）
-# 多对多关联表
-model_config_api_key_association = Table(
-    'model_config_api_key_association',
-    ServiceBase.metadata,
-    Column('model_config_id', UUID(as_uuid=True), ForeignKey('model_configs.id'), primary_key=True),
-    Column('api_key_id', UUID(as_uuid=True), ForeignKey('model_api_keys.id'), primary_key=True),
-    Column('created_at', DateTime, default=utcnow_naive)
-)
-
-
 class ModelConfig(BaseModel):
     """模型配置表"""
     __tablename__ = "model_configs"
 
     model_id = Column(UUID(as_uuid=True), ForeignKey("model_bases.id"), nullable=True, index=True, comment="基础模型ID")
+    channel_id = Column(UUID(as_uuid=True), nullable=True, index=True, comment="Custom model connection ID; null for platform configs")
     tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False, index=True, comment="租户ID")
     logo = Column(String(255), nullable=True, comment="模型logo图片URL")
     name = Column(String, nullable=False, comment="模型显示名称")
@@ -174,69 +163,9 @@ class ModelConfig(BaseModel):
     
     # 关联关系
     model_base = relationship("ModelBase", back_populates="configs")
-    api_keys = relationship(
-        "ModelApiKey",
-        secondary=model_config_api_key_association,
-        back_populates="model_configs"
-    )
 
     def __repr__(self):
         return f"<ModelConfig(id={self.id}, name={self.name}, type={self.type})>"
-
-
-# 过渡期实体（阶段一收敛后冻结；切流稳定后独立迁移删除，见 spec §8.3）
-class ModelApiKey(BaseModel):
-    """模型API密钥表"""
-    __tablename__ = "model_api_keys"
-    
-    # API Key 信息
-    model_name = Column(String, nullable=False, comment="模型实际名称")
-    description = Column(String, comment="备注")
-    provider = Column(String, nullable=False, comment="API Key提供商")
-    api_key = Column(String, nullable=False, comment="API密钥")
-    api_base = Column(String, comment="API基础URL")
-    
-    # 模型能力参数
-    capability = Column(ARRAY(String), default=list, nullable=False, server_default=text("'{}'::varchar[]"),
-                        comment="模型能力列表（如['vision', 'audio', 'video']）")
-    is_omni = Column(Boolean, default=False, nullable=False, server_default="false", comment="是否为Omni模型（使用特殊API调用）")
-    
-    # 配置参数
-    config = Column(JSON, comment="API Key特定配置")
-    
-    # 使用统计
-    usage_count = Column(String, default="0", comment="使用次数")
-    last_used_at = Column(DateTime, comment="最后使用时间")
-    
-    # 状态管理
-    priority = Column(String, default="1", comment="优先级")
-
-    # 用量事件归属透传（spec §13.2）：由 ModelApiKeyService 在返回运行时壳时填充，
-    # 非 ORM 列、不参与 flush；消费方将其透传给 RedBearModelConfig
-    tenant_id = None
-    model_config_id = None
-    channel_id = None
-
-    # 能力载体（契约 v2 三列）：旧表无此列，运行时壳由 ModelApiKeyService 按 profile 填充，
-    # 非映射属性、不落库；消费方与 RedBearModelConfig 同口径读取
-    input_modalities = None
-    output_modalities = None
-    features = None
-
-    # 请求内换渠道计划（spec §11.2）：非映射类属、不落库/不序列化，
-    # 由 ModelApiKeyService 在返回运行时壳时挂载，消费方透传给 RedBearModelConfig
-    failover_plan = None
-
-    # 关联关系
-    model_configs = relationship(
-        "ModelConfig",
-        secondary=model_config_api_key_association,
-        back_populates="api_keys"
-    )
-
-
-    def __repr__(self):
-        return f"<ModelApiKey(id={self.id}, model_name={self.model_name}, provider={self.provider})>"
 
 
 class ModelBase(ServiceBase):
@@ -254,6 +183,7 @@ class ModelBase(ServiceBase):
     tags = Column(ARRAY(String), default=list, nullable=False, comment="模型标签（如['聊天', '创作']）")
     add_count = Column(Integer, default=0, nullable=False, comment="模型被用户添加的次数")
     created_at = Column(DateTime, default=utcnow_naive, comment="创建时间", )
+    updated_at = Column(DateTime, default=utcnow_naive, onupdate=utcnow_naive, comment="Local modification timestamp")
     capability = Column(ARRAY(String), default=list, nullable=False, server_default=text("'{}'::varchar[]"),
                         comment="模型能力列表（如['vision', 'audio', 'video']）")
     is_omni = Column(Boolean, default=False, nullable=False, server_default="false", comment="是否为Omni模型（使用特殊API调用）")
@@ -264,11 +194,27 @@ class ModelBase(ServiceBase):
     features = Column(ARRAY(String), default=list, nullable=False, server_default=text("'{}'::varchar[]"),
                       comment="能力特征（如['thinking','json_output','function_call']）")
 
+    # Supply catalog fields written and migrated by model-service.
+    upstream_catalog_id = Column(UUID(as_uuid=True), nullable=True, comment="SpeedBear upstream catalog UUID")
+    upstream_provider = Column(String(100), nullable=True, comment="Upstream vendor; only redbear is official")
+    billing_type = Column(String(32), nullable=True, comment="Upstream billing type")
+    upstream_metadata = Column(JSONB, nullable=True, comment="Read-only upstream display, category, protocol and lifecycle data")
+    cost_prices = Column(JSONB, nullable=True, comment="Current cost price rules from SpeedBear pricing")
+    cost_synced_at = Column(DateTime, nullable=True, comment="Last successful cost collection time")
+    listing_status = Column(String(20), nullable=False, default="not_listed", server_default="not_listed", comment="Local listing status")
+    listed_at = Column(DateTime, nullable=True, comment="Last local listing time")
+    listed_by = Column(UUID(as_uuid=True), nullable=True, comment="Last local listing operator")
+    upstream_missing_at = Column(DateTime, nullable=True, comment="First time this catalog item was missing from the full list")
+    context_length = Column(Integer, nullable=True, comment="Context window from limit.context")
+    max_output_tokens = Column(Integer, nullable=True, comment="Maximum output tokens from limit.output")
+    published_at = Column(DateTime, nullable=True, comment="Model publication date manually recorded in TE")
+
     # 关联关系
     configs = relationship("ModelConfig", back_populates="model_base", cascade="all, delete-orphan")
 
     __table_args__ = (
         UniqueConstraint("name", "provider", name="uk_model_name_provider"),
+        UniqueConstraint("upstream_catalog_id", name="uq_model_bases_upstream_catalog_id"),
     )
 
     def __repr__(self):
@@ -276,7 +222,7 @@ class ModelBase(ServiceBase):
 
 
 class ModelChannel(BaseModel):
-    """渠道凭据登记表（阶段一新增；model_api_keys 的收敛目标，spec §7）
+    """渠道凭据登记表（负责本地鉴权、选路与启停）。
 
     继承 BaseModel 获取 id/created_at/updated_at/is_active；软停用 = is_active=False（只影响新解析）。
     """

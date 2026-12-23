@@ -337,21 +337,29 @@ def _resolve_create_payload(
     locale: str,
 ) -> WorkspaceCreate:
     if workspace.is_default_config:
-        resolved = workspace.model_copy(update=_default_model_values(db))
-        # The preset lookup above autobegins a read-only transaction; end it before
-        # the model-service HTTP call so no pooled connection is held across the gate.
+        explicit_selection = {
+            slot: getattr(workspace, slot)
+            for slot in WORKSPACE_MODEL_SLOTS
+            if getattr(workspace, slot, None) is not None
+        }
+        # End the duplicate-name read transaction before calling model-service.
         db.rollback()
-        issues = _run_selection_gate(
+        values = model_service.resolve_default_workspace_models(
             tenant_id=tenant_id,
             actor_id=actor_id,
             actor_name=actor_name,
-            selection=_extract_model_values(resolved),
-            static_check=False,
-            probe_slots=WORKSPACE_MODEL_SLOTS,
+            selection=explicit_selection,
             language=locale,
         )
-        if issues:
-            _raise_model_config_error(issues, locale)
+        missing = [slot for slot in WORKSPACE_MODEL_SLOTS if not values.get(slot)]
+        if missing:
+            raise BusinessException(f"默认模型配置不完整: {missing}", code=BizCode.CONFIG_MISSING)
+        resolved = workspace.model_copy(
+            update={
+                **{slot: values[slot] for slot in WORKSPACE_MODEL_SLOTS},
+                "is_default_config": False,
+            }
+        )
         return resolved
 
     # The duplicate-name check autobegins a read-only transaction; end it before the

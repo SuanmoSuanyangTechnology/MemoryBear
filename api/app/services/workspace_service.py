@@ -40,6 +40,7 @@ from app.schemas.workspace_schema import (
 )
 from app.i18n import t
 from app.integrations.model.invoke_backend import RemoteInvokeRef
+from app.integrations.model.defaults import resolve_default_workspace_models
 from app.integrations.model.validate_backend import (
     StoredValidationOutcome,
     aprobe_stored_config,
@@ -668,43 +669,33 @@ def _resolve_workspace_model_update_target(
         (是否使用默认配置, 归一化后的模型选择, 需要运行时校验的模型位, 静态校验问题列表)
     """
     selection = _extract_workspace_model_values(workspace)
-    target_is_default = bool(workspace.is_default_config)
     issues: list[dict] = []
 
-    if models_update:
-        mode_explicit = models_update.is_default_config is not None
-        target_is_default = (
-            models_update.is_default_config
-            if mode_explicit
-            else (
-                False if any(slot in models_update.model_fields_set for slot in _WORKSPACE_MODEL_SLOTS)
-                else bool(workspace.is_default_config)
-            )
-        )
-        if target_is_default:
-            selection = _get_default_workspace_model_values(db)
-        else:
-            merged_selection = {
-                slot: (
-                    str(getattr(models_update, slot))
-                    if getattr(models_update, slot) is not None
-                    else None
-                )
-                for slot in _WORKSPACE_MODEL_SLOTS
-            }
-            selection, issues = _collect_workspace_model_selection_issues(
-                _get_accessible_workspace_models(db, workspace.tenant_id),
-                merged_selection,
-                locale=locale,
-                db=db,
-                tenant_id=workspace.tenant_id,
-                require_all_slots=False,
-            )
+    if models_update is None:
+        return False, selection, _REQUIRED_WORKSPACE_MODEL_SLOTS, issues
 
-    validation_slots = (
-        _WORKSPACE_MODEL_SLOTS if target_is_default else _REQUIRED_WORKSPACE_MODEL_SLOTS
+    if models_update.is_default_config is True and not any(
+        slot in models_update.model_fields_set for slot in _WORKSPACE_MODEL_SLOTS
+    ):
+        return False, selection, _REQUIRED_WORKSPACE_MODEL_SLOTS, issues
+
+    merged_selection = {
+        slot: (
+            str(getattr(models_update, slot))
+            if getattr(models_update, slot) is not None
+            else None
+        )
+        for slot in _WORKSPACE_MODEL_SLOTS
+    }
+    selection, issues = _collect_workspace_model_selection_issues(
+        _get_accessible_workspace_models(db, workspace.tenant_id),
+        merged_selection,
+        locale=locale,
+        db=db,
+        tenant_id=workspace.tenant_id,
+        require_all_slots=False,
     )
-    return target_is_default, selection, validation_slots, issues
+    return False, selection, _REQUIRED_WORKSPACE_MODEL_SLOTS, issues
 
 
 async def _resolve_workspace_model_update_target_async(
@@ -716,43 +707,33 @@ async def _resolve_workspace_model_update_target_async(
 ) -> tuple[bool, dict[str, str | None], tuple[str, ...], list[dict]]:
     """Async version of _resolve_workspace_model_update_target."""
     selection = _extract_workspace_model_values(workspace)
-    target_is_default = bool(workspace.is_default_config)
     issues: list[dict] = []
 
-    if models_update:
-        mode_explicit = models_update.is_default_config is not None
-        target_is_default = (
-            models_update.is_default_config
-            if mode_explicit
-            else (
-                False if any(slot in models_update.model_fields_set for slot in _WORKSPACE_MODEL_SLOTS)
-                else bool(workspace.is_default_config)
-            )
-        )
-        if target_is_default:
-            selection = await _get_default_workspace_model_values_async(db)
-        else:
-            merged_selection = {
-                slot: (
-                    str(getattr(models_update, slot))
-                    if getattr(models_update, slot) is not None
-                    else None
-                )
-                for slot in _WORKSPACE_MODEL_SLOTS
-            }
-            selection, issues = await _collect_workspace_model_selection_issues_async(
-                await _get_accessible_workspace_models_async(db, workspace.tenant_id),
-                merged_selection,
-                locale=locale,
-                db=db,
-                tenant_id=workspace.tenant_id,
-                require_all_slots=False,
-            )
+    if models_update is None:
+        return False, selection, _REQUIRED_WORKSPACE_MODEL_SLOTS, issues
 
-    validation_slots = (
-        _WORKSPACE_MODEL_SLOTS if target_is_default else _REQUIRED_WORKSPACE_MODEL_SLOTS
+    if models_update.is_default_config is True and not any(
+        slot in models_update.model_fields_set for slot in _WORKSPACE_MODEL_SLOTS
+    ):
+        return False, selection, _REQUIRED_WORKSPACE_MODEL_SLOTS, issues
+
+    merged_selection = {
+        slot: (
+            str(getattr(models_update, slot))
+            if getattr(models_update, slot) is not None
+            else None
+        )
+        for slot in _WORKSPACE_MODEL_SLOTS
+    }
+    selection, issues = await _collect_workspace_model_selection_issues_async(
+        await _get_accessible_workspace_models_async(db, workspace.tenant_id),
+        merged_selection,
+        locale=locale,
+        db=db,
+        tenant_id=workspace.tenant_id,
+        require_all_slots=False,
     )
-    return target_is_default, selection, validation_slots, issues
+    return False, selection, _REQUIRED_WORKSPACE_MODEL_SLOTS, issues
 
 
 def _invalidate_default_config_memory_caches(db: Session) -> None:
@@ -1010,15 +991,39 @@ async def _validate_workspace_model_runtime(
     )
 
 
-def _resolve_workspace_create_payload(
+async def _resolve_workspace_create_payload(
     db: Session,
     workspace: WorkspaceCreate,
     tenant_id: uuid.UUID,
     *,
+    actor_id: uuid.UUID | None = None,
+    actor_name: str | None = None,
     locale: str = "zh",
 ) -> WorkspaceCreate:
     if workspace.is_default_config:
-        return workspace.model_copy(update=_get_default_workspace_model_values(db))
+        explicit_selection = {
+            slot: getattr(workspace, slot)
+            for slot in _WORKSPACE_MODEL_SLOTS
+            if getattr(workspace, slot, None) is not None
+        }
+        db.rollback()
+        values = await resolve_default_workspace_models(
+            tenant_id=tenant_id,
+            actor_id=actor_id,
+            actor_name=actor_name,
+            selection=explicit_selection,
+        )
+        missing = [slot for slot in _WORKSPACE_MODEL_SLOTS if not values.get(slot)]
+        if missing:
+            raise BusinessException(
+                f"默认模型配置不完整: {missing}", code=BizCode.CONFIG_MISSING
+            )
+        return workspace.model_copy(
+            update={
+                **{slot: values[slot] for slot in _WORKSPACE_MODEL_SLOTS},
+                "is_default_config": False,
+            }
+        )
 
     validated = _validate_workspace_model_selection(
         _get_accessible_workspace_models(db, tenant_id),
@@ -1256,12 +1261,20 @@ async def create_workspace(
             message="同名工作空间已存在",
             code=BizCode.RESOURCE_ALREADY_EXISTS
         )
-    workspace = _resolve_workspace_create_payload(db, workspace, user.tenant_id, locale=language)
+    was_default_config = workspace.is_default_config
+    workspace = await _resolve_workspace_create_payload(
+        db,
+        workspace,
+        user.tenant_id,
+        actor_id=user.id,
+        actor_name=user.username,
+        locale=language,
+    )
 
     selection = _extract_workspace_model_values(workspace)
     validation_slots = (
         _WORKSPACE_MODEL_SLOTS
-        if workspace.is_default_config
+        if was_default_config
         else _REQUIRED_WORKSPACE_MODEL_SLOTS
     )
     warnings = await _validate_workspace_model_runtime(

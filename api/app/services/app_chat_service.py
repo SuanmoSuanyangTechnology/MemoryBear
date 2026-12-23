@@ -449,14 +449,6 @@ class AppChatService:
             }
         return files_meta, history_files
 
-    async def _record_api_key_usage(self, api_key_id: uuid.UUID | None) -> bool:
-        if not api_key_id:
-            return False
-        if self._uses_async_session():
-            async with get_async_db_context() as db:
-                return await ModelApiKeyService.record_api_key_usage_bridge_async(db, api_key_id)
-        return await ModelApiKeyService.record_api_key_usage_bridge_async(self.db, api_key_id)
-
     async def _release_db_connection(self) -> None:
         try:
             if self._uses_async_session():
@@ -1057,7 +1049,6 @@ class AppChatService:
                     pass
             raise
 
-        await self._record_api_key_usage(api_key_obj.id)
 
         elapsed_time = time.time() - start_time
 
@@ -1559,7 +1550,6 @@ class AppChatService:
             )
 
             # close() 前预读 ORM 属性，防止 close 后触发 DetachedInstanceError
-            _api_key_id = api_key_obj.id
             _api_key_model_name = api_key_obj.model_name
             _api_key_provider = api_key_obj.provider
             # 预读 _release_id，避免 LLM 推理结束后重新获取 DB 连接
@@ -1677,7 +1667,6 @@ class AppChatService:
                 await text_queue.put(None)
 
             elapsed_time = time.time() - start_time
-            await self._record_api_key_usage(_api_key_id)
 
             # 发送结束事件（包含 suggested_questions、tts、audio_status、citations）
             end_data: dict = {

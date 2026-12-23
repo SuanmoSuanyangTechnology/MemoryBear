@@ -656,11 +656,6 @@ class AppServiceSettings(BaseSettings):
     model_usage_load_window_minutes: int = Field(
         default=15, ge=1, validation_alias="MODEL_USAGE_LOAD_WINDOW_MINUTES"
     )
-    # Channel-resolution mode (host `settings.MODEL_CHANNEL_RESOLUTION`): a
-    # migration-window switch consumed by the model config service.
-    model_channel_resolution: str = Field(
-        default="prefer", validation_alias="MODEL_CHANNEL_RESOLUTION"
-    )
     # Agent history window (host `settings.AGENT_MAX_HISTORY`); same env name
     # and default.
     agent_max_history: int = Field(

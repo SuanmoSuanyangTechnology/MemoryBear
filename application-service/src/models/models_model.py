@@ -10,7 +10,6 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
-    Table,
     Text,
     UniqueConstraint,
     text,
@@ -120,18 +119,6 @@ class LoadBalanceStrategy(StrEnum):
     NONE = "none"  # None
 
 
-# Transitional entity (no further changes; removed by a separate migration once the
-# channel-resolution switch is stable)
-# Many-to-many association table
-model_config_api_key_association = Table(
-    'model_config_api_key_association',
-    Base.metadata,
-    Column('model_config_id', UUID(as_uuid=True), ForeignKey('model_configs.id'), primary_key=True),
-    Column('api_key_id', UUID(as_uuid=True), ForeignKey('model_api_keys.id'), primary_key=True),
-    Column('created_at', DateTime, default=utcnow_naive)
-)
-
-
 class ModelConfig(BaseModel):
     """Model config table."""
     __tablename__ = "model_configs"
@@ -174,72 +161,9 @@ class ModelConfig(BaseModel):
     
     # Relationships
     model_base = relationship("ModelBase", back_populates="configs")
-    api_keys = relationship(
-        "ModelApiKey",
-        secondary=model_config_api_key_association,
-        back_populates="model_configs"
-    )
 
     def __repr__(self):
         return f"<ModelConfig(id={self.id}, name={self.name}, type={self.type})>"
-
-
-# Transitional entity (no further changes; removed by a separate migration once the
-# channel-resolution switch is stable)
-class ModelApiKey(BaseModel):
-    """Model API key table."""
-    __tablename__ = "model_api_keys"
-    
-    # API key info
-    model_name = Column(String, nullable=False, comment="模型实际名称")
-    description = Column(String, comment="备注")
-    provider = Column(String, nullable=False, comment="API Key提供商")
-    api_key = Column(String, nullable=False, comment="API密钥")
-    api_base = Column(String, comment="API基础URL")
-    
-    # Model capability parameters
-    capability = Column(ARRAY(String), default=list, nullable=False, server_default=text("'{}'::varchar[]"),
-                        comment="模型能力列表（如['vision', 'audio', 'video']）")
-    is_omni = Column(Boolean, default=False, nullable=False, server_default="false", comment="是否为Omni模型（使用特殊API调用）")
-    
-    # Configuration parameters
-    config = Column(JSON, comment="API Key特定配置")
-    
-    # Usage statistics
-    usage_count = Column(String, default="0", comment="使用次数")
-    last_used_at = Column(DateTime, comment="最后使用时间")
-    
-    # State management
-    priority = Column(String, default="1", comment="优先级")
-
-    # Usage-event attribution pass-through: filled in by ModelApiKeyService when returning the runtime
-    # shell; not ORM columns and not part of flush; consumers pass them through to RedBearModelConfig
-    tenant_id = None
-    model_config_id = None
-    channel_id = None
-
-    # Capability carrier (contract v2 three columns): the legacy table lacks these columns; the
-    # runtime shell is filled by ModelApiKeyService from the profile; non-mapped attributes, never
-    # persisted; consumers read them the same way as RedBearModelConfig
-    input_modalities = None
-    output_modalities = None
-    features = None
-
-    # In-request channel failover plan: a transient non-mapped attribute, never persisted or
-    # serialized; attached by ModelApiKeyService when returning the runtime shell; consumers pass it
-    # through to RedBearModelConfig
-    failover_plan = None
-
-    # Relationships
-    model_configs = relationship(
-        "ModelConfig",
-        secondary=model_config_api_key_association,
-        back_populates="api_keys"
-    )
-
-
-    def __repr__(self):
-        return f"<ModelApiKey(id={self.id}, model_name={self.model_name}, provider={self.provider})>"
 
 
 class ModelBase(Base):
@@ -279,7 +203,7 @@ class ModelBase(Base):
 
 
 class ModelChannel(BaseModel):
-    """Channel credential registry (the convergence target for model_api_keys).
+    """Channel credential registry for runtime auth, routing, and enablement.
 
     Inherits BaseModel for id/created_at/updated_at/is_active; soft-disable = is_active=False
     (affects new resolutions only).

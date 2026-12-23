@@ -17,7 +17,11 @@ from error_core.diagnostics import format_diagnostics
 from error_core.messages import user_message
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from fastapi.responses import JSONResponse
-from mem_permission.enforcement import require_tenant_action, require_tenant_read, require_tenant_tab
+from mem_permission.enforcement import (
+    require_tenant_action,
+    require_tenant_read,
+    require_tenant_tab,
+)
 from observability_core.trace import get_trace_id
 from sqlalchemy.orm import Session
 
@@ -30,6 +34,7 @@ from ...repositories.model_repository import ModelConfigRepository
 from ...schemas import model_schema
 from ...services.model_channel_service import ChannelApiKeyService
 from ...services.model_impact_service import collect_model_impact
+from ...services.model_plaza_service import ModelPlazaService
 from ...services.model_profile_view import wire_model_base, wire_model_config
 from ...services.model_quota import check_model_activation_quota, check_model_quota
 from ...services.model_service import ModelBaseService, ModelConfigService
@@ -312,6 +317,50 @@ def add_model_from_plaza(
     return success(data=wire_model_config(result), msg="模型添加成功")
 
 
+@router.get(
+    "/plaza",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_tab("tenant.models", "model_plaza"))],
+)
+def get_tenant_model_plaza(
+    page: int = Query(1, ge=1, description="页码"),
+    pagesize: int = Query(20, ge=1, le=100, description="每页数量"),
+    keyword: Optional[str] = Query(None, max_length=255, description="搜索名称、描述或标签"),
+    only_added: bool = Query(False, description="仅看本租户已添加模型"),
+    model_type: Optional[str] = Query(None, alias="type", description="模型类型筛选"),
+    is_official: Optional[bool] = Query(None, description="是否官方模型"),
+    db: Session = Depends(get_sync_db),
+    principal: Principal = Depends(get_principal),
+):
+    data = ModelPlazaService.list_plaza(
+        db,
+        tenant_id=principal.tenant_id,
+        page=page,
+        pagesize=pagesize,
+        keyword=keyword,
+        only_added=only_added,
+        model_type=model_type,
+        is_official=is_official,
+    )
+    return success(data=data, msg="模型广场列表获取成功")
+
+
+@router.post(
+    "/plaza/{model_base_id}/add",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_action("tenant.models", "add_model", "model_plaza"))],
+)
+def add_model_from_tenant_plaza(
+    model_base_id: uuid.UUID,
+    db: Session = Depends(get_sync_db),
+    principal: Principal = Depends(get_principal),
+):
+    data = ModelPlazaService.add_from_plaza(
+        db, tenant_id=principal.tenant_id, model_base_id=model_base_id
+    )
+    return success(data=data, msg="模型添加成功")
+
+
 @router.get("/{model_id}", response_model=ApiResponse)
 def get_model_by_id(
     model_id: uuid.UUID,
@@ -437,7 +486,7 @@ def delete_composite_model(
     try:
         ModelConfigService.delete_model(db=db, model_id=model_id, tenant_id=principal.tenant_id)
         logger.info(f"组合模型删除成功: model_id={model_id}")
-        return success(msg="组合模型删除成功")
+        return success(data={}, msg="组合模型删除成功")
     except BusinessException as exc:
         response = _model_in_use_response(exc)
         if response is None:
@@ -516,7 +565,7 @@ def delete_model(
         logger.debug(f"开始删除模型配置: model_id={model_id}")
         ModelConfigService.delete_model(db=db, model_id=model_id, tenant_id=principal.tenant_id)
         logger.info(f"模型配置删除成功: model_id={model_id}")
-        return success(msg="模型配置删除成功")
+        return success(data={}, msg="模型配置删除成功")
     except BusinessException as exc:
         response = _model_in_use_response(exc)
         if response is None:

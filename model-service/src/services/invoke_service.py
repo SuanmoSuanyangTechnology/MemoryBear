@@ -595,7 +595,7 @@ def _with_llm_params(
 def _materialize_default_base(resolved: ResolvedModelConfig) -> ResolvedModelConfig:
     """渠道 api_base 空（provider 级渠道恒 NULL）→ 按能力物化 provider 公共基地址。
 
-    与旧壳 ``ModelApiKeyService._runtime_api_key_from_resolved`` 同语义（本地 provider
+    与 ``ModelApiKeyService._runtime_api_key_from_resolved`` 同语义（本地 provider
     无默认地址，保持空并由下游明确报错）。invoke 直喂包 runtime、不经旧壳：不物化时
     speedbear 会落到 OpenAI SDK 默认端点（api.openai.com）而 401（2026-10-08 回归：
     公共 speedbear 模型经平台渠道 invoke 全挂）。

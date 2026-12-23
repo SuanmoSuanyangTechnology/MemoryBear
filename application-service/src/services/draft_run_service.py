@@ -932,12 +932,6 @@ class AgentRunService:
 
             await db.commit()
 
-    async def _record_api_key_usage_async(self, api_key_id: uuid.UUID | None) -> bool:
-        if not api_key_id:
-            return False
-        async with get_async_db_context() as db:
-            return await ModelApiKeyService.record_api_key_usage_bridge_async(db, api_key_id)
-
     def _build_debug_id(self) -> str:
         """Generate an error trace ID for log/SSE alignment."""
         return f"err_{uuid.uuid4().hex[:12]}"
@@ -2071,7 +2065,6 @@ class AgentRunService:
 
             elapsed_time = time.time() - start_time
 
-            await self._record_api_key_usage_async(api_key_config.get("api_key_id"))
 
             # 9. Generate the TTS audio_url (generated before saving messages so it is
             # stored in meta_data along with them)
@@ -2868,7 +2861,6 @@ class AgentRunService:
                 await text_queue.put(None)
 
             elapsed_time = time.time() - start_time
-            await self._record_api_key_usage_async(api_key_config.get("api_key_id"))
 
             if sub_agent:
                 # Carry the execution_id: the orchestration layer/frontend uses it to
@@ -4414,7 +4406,7 @@ class AgentRunService:
 
         # Simplified cost estimation: return None for now
         # TODO: implement cost estimation based on the model name or configuration
-        # Need to fetch the actual model name from ModelApiKey, or add a model field to ModelConfig
+        # Fetch the actual model name from RuntimeModelKey (or add model to ModelConfig)
         return None
 
     def _with_parameters(self, agent_config: AgentConfig, parameters: Dict[str, Any]) -> tuple[AgentConfig, Any]:

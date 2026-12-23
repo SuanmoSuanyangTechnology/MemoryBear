@@ -923,12 +923,6 @@ class AgentRunService:
 
             await db.commit()
 
-    async def _record_api_key_usage_async(self, api_key_id: uuid.UUID | None) -> bool:
-        if not api_key_id:
-            return False
-        async with get_async_db_context() as db:
-            return await ModelApiKeyService.record_api_key_usage_bridge_async(db, api_key_id)
-
     def _build_debug_id(self) -> str:
         """生成可用于日志和 SSE 对齐的错误追踪 ID。"""
         return f"err_{uuid.uuid4().hex[:12]}"
@@ -2014,7 +2008,6 @@ class AgentRunService:
 
             elapsed_time = time.time() - start_time
 
-            await self._record_api_key_usage_async(api_key_config.get("api_key_id"))
 
             # 9. 生成 TTS audio_url（在保存消息前生成，以便一并存入 meta_data）
             audio_url = await self._generate_tts(
@@ -2704,7 +2697,6 @@ class AgentRunService:
                 await text_queue.put(None)
 
             elapsed_time = time.time() - start_time
-            await self._record_api_key_usage_async(api_key_config.get("api_key_id"))
 
             if sub_agent:
                 # 带上 execution_id：编排层/前端据此把"先建的区块"与真实子执行记录对上
@@ -4098,7 +4090,7 @@ class AgentRunService:
 
         # 简化成本估算：暂时返回 None
         # TODO: 实现基于模型名称或配置的成本估算
-        # 需要从 ModelApiKey 获取实际的模型名称，或者在 ModelConfig 中添加 model 字段
+        # 需要从运行期模型 Key 获取实际的模型名称，或者在 ModelConfig 中添加 model 字段
         return None
 
     def _with_parameters(self, agent_config: AgentConfig, parameters: Dict[str, Any]) -> tuple[AgentConfig, Any]:

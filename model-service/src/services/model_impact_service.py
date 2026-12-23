@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from ..models.models_model import ModelConfig, ModelProvider
 from ..models.references.app_model import App, AppStatus
 from ..models.references.app_release_model import AppRelease
+from ..models.references.knowledge_model import Knowledge
 from ..models.references.workspace_model import Workspace, WorkspaceDefaultModelPreset
 from .channel_registry import parse_members
 
@@ -205,6 +206,43 @@ def _release_config_items(db: Session, id_strings: set[str]) -> list[dict]:
     return items
 
 
+_KNOWLEDGE_SLOTS = {
+    "llm_id": "llm",
+    "embedding_id": "embedding",
+    "reranker_id": "rerank",
+    "image2text_id": "vision",
+    "audio2text_id": "audio",
+    "video2text_id": "video",
+}
+
+
+def _knowledge_items(db: Session, config_ids: list[uuid.UUID]) -> list[dict]:
+    columns = [getattr(Knowledge, name) for name in _KNOWLEDGE_SLOTS]
+    rows = (
+        db.query(Knowledge.id, Knowledge.name, *columns)
+        .filter(or_(*[column.in_(config_ids) for column in columns]))
+        .order_by(Knowledge.name)
+        .all()
+    )
+    id_strings = {str(value) for value in config_ids}
+    items: list[dict] = []
+    for row in rows:
+        for config_id, slots in _slots_by_config(
+            row, _KNOWLEDGE_SLOTS, id_strings
+        ).items():
+            joined = ", ".join(slots)
+            items.append(
+                {
+                    "type": "knowledge",
+                    "id": str(row.id),
+                    "name": row.name,
+                    "detail": f"占用模型位: {joined}",
+                    "config_id": config_id,
+                }
+            )
+    return items
+
+
 def _composite_member_items(db: Session, base_pairs: set[tuple[str, str]]) -> list[dict]:
     """组合成员声明引用 (provider, name)：config 文本粗筛 → `parse_members` 同口径精确匹配。"""
     if not base_pairs:
@@ -252,6 +290,7 @@ def collect_model_impact(
         items.extend(_preset_items(db, ids))
         items.extend(_release_items(db, ids))
         items.extend(_release_config_items(db, id_strings))
+        items.extend(_knowledge_items(db, ids))
     items.extend(_composite_member_items(db, pairs))
     return {"total": len(items), "items": items}
 
