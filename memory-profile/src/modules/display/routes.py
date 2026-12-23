@@ -24,6 +24,9 @@ from src.schemas.display import ActivityCompositionData, ActivityStatisticsData
 
 router = APIRouter(prefix="/memory-display", tags=["Memory Display"])
 Context = Annotated[MemoryPrincipal, Depends(require_memory_context)]
+_USER_MEMORY = Depends(
+    require_tenant_menu("business.user_memory", resource_guard="current_workspace")
+)
 
 
 async def _display_timezone(
@@ -81,7 +84,7 @@ async def get_monthly_activity_composition(
     )
 
 
-@router.get("/written", response_model=WrittenPageApiResponse)
+@router.get("/written", response_model=WrittenPageApiResponse, dependencies=[_USER_MEMORY])
 @external_api
 async def get_written(
     request: Request,
@@ -102,7 +105,7 @@ async def get_written(
     )
 
 
-@router.get("/retrieved", response_model=RetrievedPageApiResponse)
+@router.get("/retrieved", response_model=RetrievedPageApiResponse, dependencies=[_USER_MEMORY])
 @external_api
 async def get_retrieved(
     request: Request,
@@ -123,7 +126,7 @@ async def get_retrieved(
     )
 
 
-@router.get("/engines", response_model=EnginePageApiResponse)
+@router.get("/engines", response_model=EnginePageApiResponse, dependencies=[_USER_MEMORY])
 @external_api
 async def get_engines(
     request: Request,
@@ -148,7 +151,7 @@ async def get_engines(
     )
 
 
-@router.get("/all", response_model=AllPageApiResponse)
+@router.get("/all", response_model=AllPageApiResponse, dependencies=[_USER_MEMORY])
 @external_api
 @check_memory_privacy
 async def get_all(

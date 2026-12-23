@@ -14,17 +14,21 @@ from src.modules.perceptual.handler import (
     PerceptualMemoryHandler,
     TimelineApiResponse,
 )
+from src.permission_runtime import require_tenant_menu
 from src.schemas.perceptual import PerceptualType
 
 router = APIRouter(prefix="/memory/perceptual", tags=["Perceptual Memory"])
 Context = Annotated[MemoryPrincipal, Depends(require_memory_context)]
+_USER_MEMORY = Depends(
+    require_tenant_menu("business.user_memory", resource_guard="current_workspace")
+)
 
 
 def _handler(request: Request) -> PerceptualMemoryHandler:
     return PerceptualMemoryHandler(request.app.state.runtime)
 
 
-@router.get("/{end_user_id}/count", response_model=CountApiResponse)
+@router.get("/{end_user_id}/count", response_model=CountApiResponse, dependencies=[_USER_MEMORY])
 async def count(
     request: Request,
     context: Context,
@@ -33,7 +37,7 @@ async def count(
     return await _handler(request).count(context, end_user_id)
 
 
-@router.get("/{end_user_id}/timeline", response_model=TimelineApiResponse)
+@router.get("/{end_user_id}/timeline", response_model=TimelineApiResponse, dependencies=[_USER_MEMORY])
 async def timeline(
     request: Request,
     context: Context,
@@ -51,7 +55,7 @@ async def timeline(
     )
 
 
-@router.get("/{end_user_id}/last_visual", response_model=LatestApiResponse)
+@router.get("/{end_user_id}/last_visual", response_model=LatestApiResponse, dependencies=[_USER_MEMORY])
 async def last_visual(
     request: Request,
     context: Context,
@@ -60,7 +64,7 @@ async def last_visual(
     return await _handler(request).latest(context, end_user_id, PerceptualType.VISION)
 
 
-@router.get("/{end_user_id}/last_listen", response_model=LatestApiResponse)
+@router.get("/{end_user_id}/last_listen", response_model=LatestApiResponse, dependencies=[_USER_MEMORY])
 async def last_listen(
     request: Request,
     context: Context,
@@ -69,7 +73,7 @@ async def last_listen(
     return await _handler(request).latest(context, end_user_id, PerceptualType.AUDIO)
 
 
-@router.get("/{end_user_id}/last_text", response_model=LatestApiResponse)
+@router.get("/{end_user_id}/last_text", response_model=LatestApiResponse, dependencies=[_USER_MEMORY])
 async def last_text(
     request: Request,
     context: Context,

@@ -11,6 +11,7 @@ from src.common.errors import BizCode, ProfileError
 from src.common.responses import ApiResponse, legacy_fail_response
 from src.middleware.auth import SOURCE_INTERNAL, MemoryPrincipal
 from src.middleware.identity import require_memory_context
+from src.permission_runtime import require_tenant_menu
 from src.schemas.reflection_logs import (
     LogStatus,
     ReflectionLogDetail,
@@ -22,6 +23,9 @@ from src.schemas.reflection_logs import (
 from src.services.reflection_logs import ReflectionLogService
 
 logger = logging.getLogger(__name__)
+_USER_MEMORY = Depends(
+    require_tenant_menu("business.user_memory", resource_guard="current_workspace")
+)
 router = APIRouter(prefix="/memory/reflection/logs", tags=["Memory Reflection"])
 
 
@@ -49,7 +53,7 @@ async def _respond[T](
         return legacy_fail_response(BizCode.INTERNAL_ERROR, error_msg)
 
 
-@router.get("/stats", response_model=ApiResponse[ReflectionLogStats])
+@router.get("/stats", response_model=ApiResponse[ReflectionLogStats], dependencies=[_USER_MEMORY])
 async def get_reflection_log_stats(request: Request, context: Context, end_user_id: EndUserId):
     service = ReflectionLogService(request.app.state.runtime.postgres)
     return await _respond(
@@ -59,7 +63,7 @@ async def get_reflection_log_stats(request: Request, context: Context, end_user_
     )
 
 
-@router.get("/{log_id}", response_model=ApiResponse[ReflectionLogDetail])
+@router.get("/{log_id}", response_model=ApiResponse[ReflectionLogDetail], dependencies=[_USER_MEMORY])
 async def get_reflection_log_detail(
     request: Request, context: Context, log_id: Annotated[str, Path(description="日志ID")]
 ):
@@ -71,7 +75,7 @@ async def get_reflection_log_detail(
     )
 
 
-@router.get("", response_model=ApiResponse[ReflectionLogPage])
+@router.get("", response_model=ApiResponse[ReflectionLogPage], dependencies=[_USER_MEMORY])
 async def get_reflection_logs(
     request: Request,
     context: Context,

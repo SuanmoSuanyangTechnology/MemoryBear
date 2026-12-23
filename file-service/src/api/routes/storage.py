@@ -28,6 +28,8 @@ import httpx
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 
+from mem_permission.enforcement import exempt
+
 from ...auth import Principal
 from ...config import settings
 from ...errors import BizCode, BusinessException
@@ -213,6 +215,7 @@ async def _request_following_redirects(
 
 
 @router.post("/files")
+@exempt("跨菜单共享上传，租户和空间取自已认证调用者")
 async def upload_file(
     file: Annotated[UploadFile, File()],
     principal: Annotated[Principal, Depends(require_principal)],

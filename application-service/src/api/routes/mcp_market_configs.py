@@ -13,6 +13,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.encoders import jsonable_encoder
+from mem_permission.enforcement import require_tenant_action, require_tenant_tab
 from sqlalchemy.orm import Session
 
 from ...errors import BizCode, BusinessException
@@ -46,6 +47,7 @@ MODELSCOPE_LIMIT_MSG = (
     "/mcp_servers",
     summary="分页查询 ModelScope MCP 服务列表",
     response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_tab("business.resources", "tool"))],
 )
 def get_mcp_servers(
     db: DbSession,
@@ -90,6 +92,7 @@ def get_mcp_servers(
     "/operational_mcp_servers",
     summary="查询运营中的 ModelScope MCP 服务列表",
     response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_tab("business.resources", "tool"))],
 )
 def get_operational_mcp_servers(
     db: DbSession,
@@ -116,6 +119,7 @@ def get_operational_mcp_servers(
     "/mcp_server",
     summary="获取 ModelScope MCP 服务详情",
     response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_tab("business.resources", "tool"))],
 )
 def get_mcp_server(
     db: DbSession,
@@ -140,6 +144,7 @@ def get_mcp_server(
     "/mcp_market_config",
     summary="创建 MCP 市场配置",
     response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_action("business.resources", "create", "tool"))],
 )
 def create_mcp_market_config(
     create_data: McpMarketConfigCreate,
@@ -180,6 +185,7 @@ def get_mcp_market_config(
     "/mcp_market_id/{mcp_market_id}",
     summary="按 MCP 市场 ID 获取配置详情",
     response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_tab("business.resources", "tool"))],
 )
 def get_mcp_market_config_by_mcp_market_id(
     mcp_market_id: uuid.UUID,
@@ -203,6 +209,7 @@ def get_mcp_market_config_by_mcp_market_id(
     "/{mcp_market_config_id}",
     summary="更新 MCP 市场配置",
     response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_action("business.resources", "update", "tool"))],
 )
 def update_mcp_market_config(
     mcp_market_config_id: uuid.UUID,

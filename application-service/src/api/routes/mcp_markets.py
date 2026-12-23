@@ -11,6 +11,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.encoders import jsonable_encoder
+from mem_permission.enforcement import require_tenant_tab
 from sqlalchemy.orm import Session
 
 from ...errors import BizCode, BusinessException
@@ -38,7 +39,12 @@ MARKET_NOT_FOUND_PERMISSION_MSG = (
 PAGING_ERROR_MSG = "The paging parameter must be greater than 0"
 
 
-@router.get("/mcp_markets", summary="分页查询 MCP 市场列表", response_model=ApiResponse)
+@router.get(
+    "/mcp_markets",
+    summary="分页查询 MCP 市场列表",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_tab("business.resources", "tool"))],
+)
 def get_mcp_markets(
     db: DbSession,
     principal: Caller,
