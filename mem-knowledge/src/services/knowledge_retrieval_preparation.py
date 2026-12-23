@@ -285,7 +285,8 @@ class KnowledgeRetrievalPreparation:
             single_retrieve_type,
         )
         if (
-            global_selection
+            refs
+            and global_selection
             and refs[0].qa
             and not refs[0].knowledge.reranker_id
             and not request.rerank_id
