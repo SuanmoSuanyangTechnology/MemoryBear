@@ -198,12 +198,13 @@ def get_default_model_preset(db: Session) -> WorkspaceDefaultModelPreset | None:
 
 def get_model_deprecation_flags(
     db: Session, model_config_ids: Iterable[Any]
-) -> dict[str, bool]:
+) -> dict[uuid.UUID, bool]:
     """Read ``model_bases.is_deprecated`` for the given ``model_configs`` ids.
 
     The model tables are mirror-mapped as read-only ORM models (model-service
-    owns their schema). Ids that are empty, malformed or no longer present are
-    omitted, so callers default them to not deprecated.
+    owns their schema). Returns flags keyed by canonical ``uuid.UUID`` so
+    callers share one key format; ids that are empty, malformed or no longer
+    present are omitted, so callers default them to not deprecated.
     """
 
     canonical_ids: set[uuid.UUID] = set()
@@ -223,7 +224,7 @@ def get_model_deprecation_flags(
         .where(ModelConfig.id.in_(sorted(canonical_ids)))
     ).all()
     return {
-        str(model_config_id).lower(): bool(is_deprecated)
+        model_config_id: bool(is_deprecated)
         for model_config_id, is_deprecated in rows
     }
 

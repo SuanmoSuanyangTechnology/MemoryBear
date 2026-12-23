@@ -83,7 +83,7 @@ def _model_deprecation_flags(
         if not raw:
             continue
         try:
-            deprecated[slot] = flags.get(str(uuid.UUID(str(raw))), False)
+            deprecated[slot] = flags.get(uuid.UUID(str(raw)), False)
         except (TypeError, ValueError):
             continue
     return deprecated
