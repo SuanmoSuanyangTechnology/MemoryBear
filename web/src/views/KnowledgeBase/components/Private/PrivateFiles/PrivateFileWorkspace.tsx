@@ -73,7 +73,7 @@ interface PrivateFileWorkspaceProps {
   setQuery: Dispatch<SetStateAction<Record<string, unknown>>>;
   directoryCollapsed: boolean;
   onToggleDirectory: () => void;
-  onRefreshKnowledgeBase: () => Promise<V1KnowledgeListItem | null>;
+  onRefreshKnowledgeBase: (silent?: boolean) => Promise<V1KnowledgeListItem | null>;
   onRefreshDirectory: () => Promise<void>;
   onOpenWikiPage: (pageId: string) => void;
 }
@@ -113,6 +113,11 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   const hasWikiIndex = knowledgeBase.index_strategy === 'wiki' || knowledgeBase.index_strategy === 'rag_wiki';
 
   const refreshTable = useCallback(() => tableRef.current?.loadData(), []);
+  // File changes should refresh both the file table and the knowledge base detail (doc_num etc.).
+  const refreshAfterFileChange = useCallback(() => {
+    refreshTable();
+    void onRefreshKnowledgeBase(true);
+  }, [onRefreshKnowledgeBase, refreshTable]);
 
   useEffect(() => {
     refreshTable();
@@ -229,7 +234,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       onOk: async () => {
         await deleteDocument(item.id as string);
         messageApi.success(t('common.deleteSuccess'));
-        refreshTable();
+        refreshAfterFileChange();
       },
     });
   };
@@ -475,7 +480,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       />
       <UploadFileModalV1
         ref={uploadFileModalRef}
-        refresh={refreshTable}
+        refresh={refreshAfterFileChange}
         onRequestFiles={() => openFilePicker('append')}
       />
       <CreateFolderModal ref={createFolderModalRef} refreshTable={onRefreshDirectory} />
