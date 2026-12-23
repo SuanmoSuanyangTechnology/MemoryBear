@@ -63,7 +63,11 @@ async def get_reflection_log_stats(request: Request, context: Context, end_user_
     )
 
 
-@router.get("/{log_id}", response_model=ApiResponse[ReflectionLogDetail], dependencies=[_USER_MEMORY])
+@router.get(
+    "/{log_id}",
+    response_model=ApiResponse[ReflectionLogDetail],
+    dependencies=[_USER_MEMORY],
+)
 async def get_reflection_log_detail(
     request: Request, context: Context, log_id: Annotated[str, Path(description="日志ID")]
 ):

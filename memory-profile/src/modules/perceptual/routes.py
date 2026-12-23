@@ -37,7 +37,11 @@ async def count(
     return await _handler(request).count(context, end_user_id)
 
 
-@router.get("/{end_user_id}/timeline", response_model=TimelineApiResponse, dependencies=[_USER_MEMORY])
+@router.get(
+    "/{end_user_id}/timeline",
+    response_model=TimelineApiResponse,
+    dependencies=[_USER_MEMORY],
+)
 async def timeline(
     request: Request,
     context: Context,
@@ -55,7 +59,11 @@ async def timeline(
     )
 
 
-@router.get("/{end_user_id}/last_visual", response_model=LatestApiResponse, dependencies=[_USER_MEMORY])
+@router.get(
+    "/{end_user_id}/last_visual",
+    response_model=LatestApiResponse,
+    dependencies=[_USER_MEMORY],
+)
 async def last_visual(
     request: Request,
     context: Context,
@@ -64,7 +72,11 @@ async def last_visual(
     return await _handler(request).latest(context, end_user_id, PerceptualType.VISION)
 
 
-@router.get("/{end_user_id}/last_listen", response_model=LatestApiResponse, dependencies=[_USER_MEMORY])
+@router.get(
+    "/{end_user_id}/last_listen",
+    response_model=LatestApiResponse,
+    dependencies=[_USER_MEMORY],
+)
 async def last_listen(
     request: Request,
     context: Context,
@@ -73,7 +85,11 @@ async def last_listen(
     return await _handler(request).latest(context, end_user_id, PerceptualType.AUDIO)
 
 
-@router.get("/{end_user_id}/last_text", response_model=LatestApiResponse, dependencies=[_USER_MEMORY])
+@router.get(
+    "/{end_user_id}/last_text",
+    response_model=LatestApiResponse,
+    dependencies=[_USER_MEMORY],
+)
 async def last_text(
     request: Request,
     context: Context,

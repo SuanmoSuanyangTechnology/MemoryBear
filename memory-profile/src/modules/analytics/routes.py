@@ -24,8 +24,8 @@ from src.modules.analytics.schemas import (
     MemoryTypeStatistic,
     UserSummaryData,
 )
-from src.schemas.scene_community_graph import SCENE_GRAPH_ERROR_RESPONSES, GraphResponse
 from src.permission_runtime import require_tenant_menu
+from src.schemas.scene_community_graph import SCENE_GRAPH_ERROR_RESPONSES, GraphResponse
 from src.schemas.workspace import WorkspaceStatistics
 
 router = APIRouter(prefix="/memory/analytics", tags=["Profile Analytics"])
@@ -72,7 +72,9 @@ async def user_summary(
 
 
 @router.get(
-    "/node_statistics", response_model=ApiResponse[list[MemoryTypeStatistic]], dependencies=[_USER_MEMORY]
+    "/node_statistics",
+    response_model=ApiResponse[list[MemoryTypeStatistic]],
+    dependencies=[_USER_MEMORY],
 )
 @external_api
 @check_memory_privacy
@@ -87,7 +89,9 @@ async def node_statistics(
 
 
 @router.get(
-    "/workspace_statistics", response_model=ApiResponse[WorkspaceStatistics], dependencies=[_USER_MEMORY]
+    "/workspace_statistics",
+    response_model=ApiResponse[WorkspaceStatistics],
+    dependencies=[_USER_MEMORY],
 )
 @external_api
 async def workspace_statistics(
@@ -124,7 +128,9 @@ async def graph_data(
 
 
 @router.get(
-    "/community_graph", response_model=ApiResponse[CommunityGraphResponse], dependencies=[_USER_MEMORY]
+    "/community_graph",
+    response_model=ApiResponse[CommunityGraphResponse],
+    dependencies=[_USER_MEMORY],
 )
 @external_api
 async def community_graph(
@@ -171,7 +177,9 @@ async def user_profile(
 
 
 @router.get(
-    "/interest_distribution", response_model=ApiResponse[list[InterestItem]], dependencies=[_USER_MEMORY]
+    "/interest_distribution",
+    response_model=ApiResponse[list[InterestItem]],
+    dependencies=[_USER_MEMORY],
 )
 @external_api
 @check_memory_privacy

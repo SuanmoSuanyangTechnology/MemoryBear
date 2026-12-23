@@ -24,14 +24,22 @@ def _handler(request: Request) -> EpisodicMemoryHandler:
     return EpisodicMemoryHandler(request.app.state.runtime)
 
 
-@router.post("/memory/episodic-memory/overview", response_model=ApiResponse[OverviewData], dependencies=[_USER_MEMORY])
+@router.post(
+    "/memory/episodic-memory/overview",
+    response_model=ApiResponse[OverviewData],
+    dependencies=[_USER_MEMORY],
+)
 async def overview(
     request: Request, context: Context, body: OverviewRequest
 ) -> ApiResponse[OverviewData] | JSONResponse:
     return await _handler(request).overview(context, body)
 
 
-@router.post("/memory/episodic-memory/details", response_model=ApiResponse[DetailsData], dependencies=[_USER_MEMORY])
+@router.post(
+    "/memory/episodic-memory/details",
+    response_model=ApiResponse[DetailsData],
+    dependencies=[_USER_MEMORY],
+)
 async def details(
     request: Request, context: Context, body: DetailsRequest
 ) -> ApiResponse[DetailsData] | JSONResponse:

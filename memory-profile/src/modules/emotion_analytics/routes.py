@@ -13,7 +13,6 @@ from datetime import UTC, date
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request
-
 from mem_permission.enforcement import exempt
 
 from src.common.errors import BizCode, ProfileError
@@ -32,6 +31,7 @@ from src.modules.emotion_analytics.schemas import (
     EmotionWordcloudRequest,
     GenerateSuggestionsRequest,
 )
+from src.permission_runtime import require_tenant_menu
 from src.schemas.emotion_analytics import (
     AdminEmotionTagsData,
     EmotionHealthData,
@@ -41,7 +41,6 @@ from src.schemas.emotion_analytics import (
     EmotionWordcloudData,
 )
 from src.schemas.operations import EmotionSuggestionsResult
-from src.permission_runtime import require_tenant_menu
 from src.services.emotion_calculations import Surface
 
 logger = logging.getLogger(__name__)
@@ -64,7 +63,11 @@ def build_router(prefix: str, surface: Surface) -> APIRouter:
 
     if surface == "admin":
 
-        @router.post("/tags", response_model=ApiResponse[AdminEmotionTagsData], dependencies=user_memory_dependencies)
+        @router.post(
+            "/tags",
+            response_model=ApiResponse[AdminEmotionTagsData],
+            dependencies=user_memory_dependencies,
+        )
         async def tags_admin(request: Request, context: Context, body: AdminEmotionTagsRequest):
             return await _handler(request).read(
                 "tags", context, body, get_request_language(request), surface
@@ -79,27 +82,43 @@ def build_router(prefix: str, surface: Surface) -> APIRouter:
                 "tags", context, body, get_request_language(request), surface
             )
 
-    @router.post("/wordcloud", response_model=ApiResponse[EmotionWordcloudData], dependencies=user_memory_dependencies)
+    @router.post(
+        "/wordcloud",
+        response_model=ApiResponse[EmotionWordcloudData],
+        dependencies=user_memory_dependencies,
+    )
     @mark_external
     async def wordcloud(request: Request, context: Context, body: EmotionWordcloudRequest):
         return await _handler(request).read(
             "wordcloud", context, body, get_request_language(request), surface
         )
 
-    @router.post("/health", response_model=ApiResponse[EmotionHealthData], dependencies=user_memory_dependencies)
+    @router.post(
+        "/health",
+        response_model=ApiResponse[EmotionHealthData],
+        dependencies=user_memory_dependencies,
+    )
     @mark_external
     async def health(request: Request, context: Context, body: EmotionHealthRequest):
         return await _handler(request).read(
             "health", context, body, get_request_language(request), surface
         )
 
-    @router.post("/suggestions", response_model=ObjectResponse, dependencies=user_memory_dependencies)
+    @router.post(
+        "/suggestions",
+        response_model=ObjectResponse,
+        dependencies=user_memory_dependencies,
+    )
     async def suggestions(request: Request, context: Context, body: EmotionSuggestionsRequest):
         return await _handler(request).read(
             "suggestions", context, body, get_request_language(request), surface
         )
 
-    @router.get("/query_emotion_overview", response_model=ApiResponse[EmotionOverviewData], dependencies=user_memory_dependencies)
+    @router.get(
+        "/query_emotion_overview",
+        response_model=ApiResponse[EmotionOverviewData],
+        dependencies=user_memory_dependencies,
+    )
     @mark_external
     async def overview(
         request: Request,
@@ -116,7 +135,11 @@ def build_router(prefix: str, surface: Surface) -> APIRouter:
             surface=surface,
         )
 
-    @router.get("/query_emotion_timeline", response_model=ApiResponse[EmotionTimelineData], dependencies=user_memory_dependencies)
+    @router.get(
+        "/query_emotion_timeline",
+        response_model=ApiResponse[EmotionTimelineData],
+        dependencies=user_memory_dependencies,
+    )
     @mark_external
     async def timeline(
         request: Request,

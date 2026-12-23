@@ -31,13 +31,19 @@ def _handler(request: Request) -> ForgettingHandler:
     return ForgettingHandler(request.app.state.runtime)
 
 
-@router.get("/{end_user_id}/memory_quota", response_model=ApiResponse[ForgettingQuotaData], dependencies=[_USER_MEMORY])
+@router.get(
+    "/{end_user_id}/memory_quota",
+    response_model=ApiResponse[ForgettingQuotaData],
+    dependencies=[_USER_MEMORY],
+)
 async def quota(request: Request, context: Context, end_user_id: str):
     return await _handler(request).dispatch("quota", context, end_user_id)
 
 
 @router.get(
-    "/{end_user_id}/forgetting_trend", response_model=ApiResponse[list[ForgettingTrendItem]], dependencies=[_USER_MEMORY]
+    "/{end_user_id}/forgetting_trend",
+    response_model=ApiResponse[list[ForgettingTrendItem]],
+    dependencies=[_USER_MEMORY],
 )
 async def trend(
     request: Request, context: Context, end_user_id: str, days: int = Query(7, ge=1, le=90)
@@ -46,7 +52,9 @@ async def trend(
 
 
 @router.get(
-    "/{end_user_id}/forgetting_candidates", response_model=ApiResponse[ForgettingCandidatesData], dependencies=[_USER_MEMORY]
+    "/{end_user_id}/forgetting_candidates",
+    response_model=ApiResponse[ForgettingCandidatesData],
+    dependencies=[_USER_MEMORY],
 )
 async def candidates(
     request: Request,
@@ -58,7 +66,11 @@ async def candidates(
     return await _handler(request).dispatch("candidates", context, end_user_id, page, pagesize)
 
 
-@router.get("/{end_user_id}/forgotten_logs", response_model=ApiResponse[ForgottenLogsData], dependencies=[_USER_MEMORY])
+@router.get(
+    "/{end_user_id}/forgotten_logs",
+    response_model=ApiResponse[ForgottenLogsData],
+    dependencies=[_USER_MEMORY],
+)
 async def forgotten_logs(
     request: Request,
     context: Context,
