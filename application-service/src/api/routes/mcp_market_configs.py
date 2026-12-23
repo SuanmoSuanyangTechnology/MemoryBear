@@ -163,6 +163,7 @@ def create_mcp_market_config(
 @router.get(
     "/{mcp_market_config_id}",
     summary="获取 MCP 市场配置详情",
+    dependencies=[Depends(require_tenant_tab("business.resources", "tool"))],
     response_model=ApiResponse,
 )
 def get_mcp_market_config(
@@ -234,6 +235,7 @@ def update_mcp_market_config(
 @router.delete(
     "/{mcp_market_config_id}",
     summary="删除 MCP 市场配置",
+    dependencies=[Depends(require_tenant_action("business.resources", "delete", "tool"))],
     response_model=ApiResponse,
 )
 def delete_mcp_market_config(

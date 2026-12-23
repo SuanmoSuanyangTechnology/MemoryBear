@@ -148,6 +148,7 @@ async def community_graph(
     response_model=GraphResponse,
     responses=SCENE_GRAPH_ERROR_RESPONSES,
     summary="Scene community graph",
+    dependencies=[_USER_MEMORY],
 )
 @external_api
 async def scene_community_graph(

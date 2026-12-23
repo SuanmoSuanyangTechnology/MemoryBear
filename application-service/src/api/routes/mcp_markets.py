@@ -88,7 +88,12 @@ def create_mcp_market(create_data: McpMarketCreate, db: DbSession, principal: Ca
     )
 
 
-@router.get("/{mcp_market_id}", summary="获取 MCP 市场详情", response_model=ApiResponse)
+@router.get(
+    "/{mcp_market_id}",
+    summary="获取 MCP 市场详情",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_tab("business.resources", "tool"))],
+)
 def get_mcp_market(mcp_market_id: uuid.UUID, db: DbSession, principal: Caller):
     """Return one market or fail with the detail read's 404 copy."""
 
