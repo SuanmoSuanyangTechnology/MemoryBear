@@ -213,13 +213,11 @@ def return_reference(chunk):
     meta = chunk.metadata or {}
     if meta.get("chunk_type") == "child":
         return meta.get("parent_id")
-    if meta.get("chunk_type") == "qa":
-        return meta.get("source_chunk_id")
     return None
 
 
 async def resolve_references(runtime, chunks, on_match=None):
-    """命中子块或自动 QA 后在同库、同文档内回查；独立 QA 保留问答。"""
+    """仅子块回查同库同文档的父块。自动 QA 的来源用于溯源，召回保留问答本身。"""
     refs = {}
     for chunk in chunks:
         ref = return_reference(chunk)
@@ -241,8 +239,7 @@ async def resolve_references(runtime, chunks, on_match=None):
                 result.append(chunk)
             continue
         ref = values.get(key)
-        kind = "parent" if chunk.metadata.get("chunk_type") == "child" else "source"
-        if key not in seen and ref is not None and ref.metadata.get("chunk_type") == kind:
+        if key not in seen and ref is not None and ref.metadata.get("chunk_type") == "parent":
             seen.add(key)
             item = ref.model_copy(deep=True)
             item.metadata["score"] = chunk.metadata.get("score")

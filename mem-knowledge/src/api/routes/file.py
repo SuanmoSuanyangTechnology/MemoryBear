@@ -221,9 +221,7 @@ async def get_file(
         snapshot = (file.file_key, file.file_name)
         qa_spec = None if original else await file_service.get_qa_export_spec(db, file)
     if qa_spec is not None:
-        export = await _qa_export(
-            runtime, qa_spec, export_available=source == KnowledgeRetrievalSource.MANAGER_API,
-        )
+        export = await _qa_export(runtime, qa_spec, export_available=True)
         if export is None:
             raise file_service._not_found("KB_QA_EXPORT_EMPTY")
         return StreamingResponse(
