@@ -37,6 +37,9 @@ dependencies = [
     "error-core",
     # OTel extra: FastAPI 0.165 native telemetry needs the SDK + OTLP HTTP exporter.
     "fastapi[opentelemetry]==0.165.0",
+    # anyio 4.15+ imports typing_extensions.sentinel; keep 4.14.0 so the service
+    # still starts when OTel auto-instrumentation shadows typing_extensions.
+    "anyio==4.14.0",
     # Pins are explicit per service: this one runs the migrated generation
     # pipelines on its own FastAPI line and may lead the API host's versions,
     # so do not "align" them with api/pyproject.toml without re-validating the
