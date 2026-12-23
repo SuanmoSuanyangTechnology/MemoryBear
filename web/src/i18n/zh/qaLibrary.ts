@@ -1,4 +1,5 @@
 export const qaLibrary = {
+  incompatible: "当前已配置图片查询或元数据过滤。请先清除图片并关闭过滤，再添加问答库。",
   count: "{{count}} 条问答",
   config: "问答配置",
   configHint: "设置哪些内容参与检索，以及如何组织不同问法。",

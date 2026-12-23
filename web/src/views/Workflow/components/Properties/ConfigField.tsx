@@ -40,6 +40,7 @@ const ConfigField: FC<ConfigFieldProps> = ({ configKey: key }) => {
   const {
     configs,
     values,
+    qaMode, setQaMode, form,
     selectedNode,
     graphRef,
     appType,
@@ -51,6 +52,14 @@ const ConfigField: FC<ConfigFieldProps> = ({ configKey: key }) => {
   } = useProperties()
 
   const config = configs[key] || {}
+  const retrieval = selectedNode?.data?.type === 'knowledge-retrieval'
+  const mode = form.getFieldValue('metadata_filter_mode')
+  const incompatible = retrieval && (!!form.getFieldValue('image_query') || (!!mode && mode !== 'disabled'))
+  if (retrieval && qaMode && !incompatible && (key === 'image_query' || config.type === 'metadata')) {
+    return config.type === 'metadata'
+      ? <span className="rb:text-xs rb:text-gray-600">{t('knowledgeBase.qaLibrary.textOnly')}</span>
+      : null
+  }
 
   if (config.dependsOn && (values as any)?.[config.dependsOn as string] !== config.dependsOnValue) {
     return null
@@ -166,7 +175,8 @@ const ConfigField: FC<ConfigFieldProps> = ({ configKey: key }) => {
         key={key}
         name={key}
       >
-        <Knowledge variant="workflow" required={config.required} />
+        <Knowledge variant="workflow" required={config.required} blockQa={incompatible}
+          onQaModeChange={retrieval ? setQaMode : undefined} />
       </Form.Item>
     )
   }

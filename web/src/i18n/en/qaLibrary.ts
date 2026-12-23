@@ -1,4 +1,5 @@
 export const qaLibrary = {
+  incompatible: "Clear the image query and disable metadata filtering before selecting a Q&A library.",
   count: "{{count}} Q&A items",
   config: "Q&A settings",
   configHint: "Choose what to index and how to group questions.",

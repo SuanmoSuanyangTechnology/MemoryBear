@@ -11,6 +11,11 @@ export const defaultQaConfig: QaConfig = {
 // Selection returns the storage type QA. Management views use the public type qa.
 export const isQaLibrary = (type?: string | null) => type === 'qa' || type === 'QA';
 
+interface LibraryNode { type?: string; children?: LibraryNode[] }
+
+export const includesQa = (item?: LibraryNode | null): boolean =>
+  !!item && (isQaLibrary(item.type) || !!item.children?.some(includesQa));
+
 export interface QaRebuild {
   task_id: string;
   status: 'pending' | 'running' | 'failed';
