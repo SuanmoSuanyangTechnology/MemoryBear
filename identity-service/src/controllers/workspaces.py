@@ -49,7 +49,7 @@ from src.schemas.workspace_schema import (
     WorkspaceMemberItem,
     WorkspaceMemberUpdate,
     WorkspaceModelOptionsResponse,
-    WorkspaceModelsResponse,
+    WorkspaceModelsDetailResponse,
     WorkspaceModelsUpdate,
     WorkspaceModelsValidationResponse,
     WorkspaceResponse,
@@ -685,7 +685,7 @@ def workspace_models_configs(
         configs.get("rerank"),
         configs.get("reembed_job_id"),
     )
-    data = WorkspaceModelsResponse.model_validate(configs)
+    data = WorkspaceModelsDetailResponse.model_validate(configs)
     return success(data=data, msg=t("workspace.models.config_retrieved"))
 
 
