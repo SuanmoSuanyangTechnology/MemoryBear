@@ -6,6 +6,7 @@ export const userMemory = {
 
       deleteMemoryStore: 'Delete Memory Store',
       deleteWarning: 'All {{count}} memories of "{{name}}" will be permanently deleted and unrecoverable, including perception, episodic, emotional, and long-term memories.',
+      deleteWarningRag: 'All {{count}} memories of "{{name}}" will be permanently deleted and unrecoverable, including original dialogues, memory nodes, and perceptual memories, etc.',
       enterNameConfirm: 'Enter the memory store name "{{name}}" to confirm deletion',
       enterNamePlaceholder: 'Enter name to confirm',
       permanentDelete: 'Permanently Delete',

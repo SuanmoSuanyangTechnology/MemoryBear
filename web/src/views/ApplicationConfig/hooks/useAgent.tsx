@@ -20,6 +20,7 @@ import { getModelList } from '@/api/models';
 import { saveAgentConfig, getApplicationConfig } from '@/api/application'
 import { getMemoryConfigList } from '@/api/memory'
 import type { Memory } from '@/views/MemoryManagement/types'
+import { useUser } from '@/store/user';
 import { getListLogoUrl, getModelDisplayName } from '@/views/ModelManagement/utils';
 import Tag from '@/components/Tag'
 import { appendMissingOpeningStatementVariables, buildAgentSaveParams, extractPromptVariables, buildVariablesFromNames, findInvalidVariables } from './agentHelpers'
@@ -41,6 +42,7 @@ export function useAgent(
   const { t } = useTranslation()
   const { id } = useParams();
   const { message, modal } = App.useApp()
+  const { storageType } = useUser()
   const [form] = Form.useForm()
   const [data, setData] = useState<Config | null>(null);
   const modelConfigModalRef = useRef<ModelConfigModalRef>(null)
@@ -71,8 +73,12 @@ export function useAgent(
       })
   }
   useEffect(() => {
-    getActiveMemoryConfig()
-  }, [])
+    if (storageType === 'neo4j') {
+      getActiveMemoryConfig()
+    } else {
+      setActiveMemoryConfig(null)
+    }
+  }, [storageType])
 
 
   /**
@@ -137,7 +143,7 @@ export function useAgent(
       if (default_model_config_id === values?.default_model_config_id) {
         const label = defaultModel?.id === default_model_config_id && getModelDisplayName(defaultModel) ? getModelDisplayName(defaultModel) : vo.label || ''
         setChatList([{
-          label: label,
+          label: label as string,
           model_config_id: default_model_config_id,
           model_parameters: {...rest},
           list: []

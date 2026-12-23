@@ -22,6 +22,7 @@ import { types } from '../constants'
 import { ONTOLOGY_LIST } from '@redbear/memory-brick';
 import PrivateWrap from '@/components/PrivateWrap';
 import { typeIcons } from '../constants';
+import { useUser } from '@/store/user';
 
 const FormItem = Form.Item;
 
@@ -40,6 +41,8 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
   refresh
 }, ref) => {
   const { t } = useTranslation();
+  const { storageType } = useUser();
+  const isNeo4j = storageType === 'neo4j';
   const [visible, setVisible] = useState(false);
   const [form] = Form.useForm<ApplicationModalData>();
   const [loading, setLoading] = useState(false)
@@ -57,7 +60,11 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
 
   /** Open modal with optional application data for editing */
   const handleOpen = (application?: Application) => {
-    getActiveMemoryConfig()
+    if (isNeo4j) {
+      getActiveMemoryConfig()
+    } else {
+      setActiveMemoryConfig(null)
+    }
     if (application) {
       setEditVo(application || null)
       form.setFieldsValue({
@@ -194,15 +201,17 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
           </PrivateWrap>
         }
 
-        <>
-          <div className="rb:font-medium">{t('application.memoryConfiguration')}</div>
-          <div className="rb:text-[12px] rb:text-gray-600">{t('application.memoryConfigurationDesc')}</div>
+        {isNeo4j &&
+          <>
+            <div className="rb:font-medium">{t('application.memoryConfiguration')}</div>
+            <div className="rb:text-[12px] rb:text-gray-600">{t('application.memoryConfigurationDesc')}</div>
 
-          <ActiveMemoryConfig
-            activeMemoryConfig={activeMemoryConfig}
-            variant="filled"
-          />
-        </>
+            <ActiveMemoryConfig
+              activeMemoryConfig={activeMemoryConfig}
+              variant="filled"
+            />
+          </>
+        }
       </Form>
     </RbModal>
   );

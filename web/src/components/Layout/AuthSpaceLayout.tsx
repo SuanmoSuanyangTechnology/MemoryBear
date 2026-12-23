@@ -40,8 +40,8 @@ const { Content } = Layout;
 const AuthSpaceLayout: FC = () => {
   const { getUserInfo, getStorageType } = useUser();
   
-  // Use route guard hook to handle authentication and permission checks for space context
-  useRouteGuard('space');
+  // Use route guard hook to handle authentication, permission and storage type checks for space context
+  const { isBlocked } = useRouteGuard('space');
   
   // Automatically update breadcrumb navigation based on current route in space context
   useNavigationBreadcrumbs('space');
@@ -71,7 +71,7 @@ const AuthSpaceLayout: FC = () => {
             <div className="rb:flex-1 rb:min-h-0! rb:overflow-hidden!">
               {/* Keep sidebar/header visible when a lazy route chunk fails to load */}
               <ErrorBoundary>
-                <Outlet />
+                {isBlocked ? null : <Outlet />}
               </ErrorBoundary>
             </div>
           </Flex>
