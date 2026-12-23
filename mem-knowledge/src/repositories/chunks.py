@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import and_, func, or_, select, update
@@ -390,6 +391,13 @@ def claim_chunks(
         .limit(limit)
         .with_for_update(skip_locked=True)
     )
+    return lease_chunks(rows, now, lease_seconds, max_attempts)
+
+
+def lease_chunks(
+    rows: Iterable[Chunk], now: datetime, lease_seconds: int, max_attempts: int,
+) -> list[Claim]:
+    """仅在持有待领取行或本事务新建行时调用，提交时一并公布执行权。"""
     claimed = []
     for row in rows:
         recovery = row.index_attempts >= max_attempts
