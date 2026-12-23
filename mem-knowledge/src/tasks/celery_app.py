@@ -29,7 +29,10 @@ KNOWLEDGE_QUEUES = (
     FAQ_QUEUE,
 )
 
+QA_TASK = "mem_knowledge.tasks.qa_entries"
+
 PUBLISHABLE_KNOWLEDGE_TASK_ROUTES = {
+    QA_TASK: "qa_import",
     "mem_knowledge.tasks.import_faqs": "qa_import",
     FAQ_GENERATE_TASK: FAQ_QUEUE,
     BACKFILL_TASK: WIKI_QUEUE,

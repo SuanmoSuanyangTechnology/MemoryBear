@@ -21,6 +21,7 @@ from ..parser_configuration.api import create_configuration, patch_configuration
 from ..parser_configuration.legacy import immutable_field
 from ..repositories import knowledge as repository
 from ..repositories import knowledge_v1 as directory_repository
+from ..repositories import qa
 from ..repositories.parser_configuration import knowledge_configuration
 from ..repositories.reference import ReferenceRepository
 from ..utils.datetime_utils import to_timestamp_ms
@@ -134,6 +135,7 @@ async def project_knowledges(
         parent_id: folder_path(parent_id, folders)
         for parent_id in parent_ids
     }
+    qa_data = await qa.summaries(db, {source.id for source in effective.values() if source.is_qa})
     result = []
     for owner in owners:
         user = users_by_id.get(owner.created_by)
@@ -167,6 +169,12 @@ async def project_knowledges(
                 ).model_dump(mode="json"),
             }
         )
+        if source.is_qa:
+            if source.id not in qa_data:
+                raise qa.missing()
+            item.update(
+                type="qa", parser_id=None, processing_configuration=None, **qa_data[source.id]
+            )
         for field in MODEL_FIELDS:
             model_id = getattr(source, f"{field}_id")
             item[f"{field}_id"] = model_id
@@ -298,6 +306,32 @@ async def selection_to_data(_db: AsyncSession, knowledge: Knowledge) -> dict[str
     }
 
 
+async def add_qa_counts(db, items):
+    def flatten(rows):
+        for item in rows:
+            if item.get("type") == "QA":
+                yield item
+            yield from flatten(item.get("children") or [])
+
+    rows = {UUID(str(item["id"])): item for item in flatten(items)}
+    if not rows:
+        return
+    from ..models.owned import KnowledgeShare
+
+    targets = dict(
+        (
+            await db.execute(
+                select(KnowledgeShare.target_kb_id, KnowledgeShare.source_kb_id).where(
+                    KnowledgeShare.target_kb_id.in_(rows)
+                )
+            )
+        ).all()
+    )
+    summaries = await qa.summaries(db, {targets.get(i, i) for i in rows})
+    for key, row in rows.items():
+        row["qa_count"] = summaries.get(targets.get(key, key), {}).get("qa_count", 0)
+
+
 async def list_knowledges(db: AsyncSession, principal: Principal, **query) -> dict[str, Any]:
     if query.get("is_shared") and query.get("parent_id") not in (None, principal.workspace_id):
         raise KnowledgeError.from_code(
@@ -310,11 +344,15 @@ async def list_knowledges(db: AsyncSession, principal: Principal, **query) -> di
         query["exclude_types"] = (
             {item.strip() for item in exclude_types.split(",")} if exclude_types else set()
         )
-        if query["exclude_types"] - {"Folder", "document"}:
+        manager = query.pop("manager", True)
+        accepted = {"Folder", "document", "qa"} if manager else {"Folder", "document"}
+        if query["exclude_types"] - accepted:
             raise KnowledgeError.from_code(
                 "KB_VALIDATION_ERROR",
                 diagnostic="query.exclude_types: expected comma-separated Folder or document",
             )
+        if not manager:
+            query["exclude_types"].add("qa")
         total, owners, sources = await directory_repository.list_knowledges(
             db, principal.workspace_id, **query
         )
@@ -367,6 +405,10 @@ async def create_knowledge(
     runtime: ProcessRuntime,
 ) -> Knowledge:
     config = create_configuration(values)
+    if config.knowledge_type == "QA":
+        from .qa import library
+
+        return await library.create(db, values, principal, runtime, config)
     owner_values = {
         key: value
         for key, value in values.items()
@@ -423,6 +465,8 @@ async def update_status(
     db: AsyncSession, knowledge_id: UUID, status: int, principal: Principal,
 ) -> dict[str, Any]:
     owner = await get_knowledge(db, knowledge_id, principal, for_update=True)
+    if owner.is_qa and owner.permission_id == PermissionType.Share:
+        raise KnowledgeError.from_code("KB_HTTP_FORBIDDEN")
     if owner.is_folder:
         raise KnowledgeError.from_code(
             "KB_VALIDATION_ERROR", status_code=422, diagnostic="Folder: unsupported status update",
@@ -452,6 +496,10 @@ async def prepare_update(
         and PermissionType.Share in {owner.permission_id, values["permission_id"]}
     ):
         raise immutable_field("permission_id")
+    if "qa_config" in values:
+        raise KnowledgeError.from_code(
+            "KB_VALIDATION_ERROR", status_code=422, diagnostic="qa_config 仅适用于问答库"
+        )
     config = knowledge_configuration(owner)
     for field, current in (
         ("type", "Folder" if owner.is_folder else "document"),

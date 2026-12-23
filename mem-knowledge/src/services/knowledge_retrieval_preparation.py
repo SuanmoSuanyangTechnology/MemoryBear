@@ -23,6 +23,7 @@ from ..api.schemas.chunk import (
     IMAGE_QUERY_TOP_N,
     ImageRetrievalQuery,
     KnowledgeBaseConfig,
+    KnowledgeRetrievalSource,
     RetrievalPolicy,
     RetrievalPolicyRequest,
     RetrieveType,
@@ -56,6 +57,7 @@ from ..rag.retrieval.models import (
     RetrievalPreparation,
     RetrievalTarget,
 )
+from ..repositories import qa
 from ..repositories.model_registry import AsyncSQLModelRegistry
 from ..repositories.parser_configuration import knowledge_configuration
 from .knowledge_metadata import KnowledgeMetadataService
@@ -68,6 +70,7 @@ class _KnowledgeRef:
     knowledge: Knowledge
     config: KnowledgeBaseConfig | None
     faq_scope: dict[str, Any] | None = None
+    qa: qa.Library | None = None
 
 
 @dataclass(frozen=True)
@@ -205,6 +208,8 @@ class KnowledgeRetrievalPreparation:
         db: AsyncSession,
         request: RetrievalPolicyRequest,
         principal: Principal,
+        *,
+        allow_qa: bool = True,
     ) -> RetrievalPolicy:
         refs = await cls._resolve_policy_refs(db, request, principal)
         refs = cls._filter_rag_capable_refs(request, refs)
@@ -212,6 +217,10 @@ class KnowledgeRetrievalPreparation:
             raise KnowledgeError.from_code(
                 "KB_RETRIEVAL_KNOWLEDGE_NOT_FOUND",
             )
+        if any(ref.knowledge.is_qa for ref in refs):
+            if not allow_qa:
+                raise KnowledgeError.from_code("KB_RETRIEVAL_KNOWLEDGE_NOT_FOUND")
+            return RetrievalPolicy()
         targets: list[RetrievalPolicyModelTarget] = []
         for ref in refs:
             knowledge = ref.knowledge
@@ -257,6 +266,16 @@ class KnowledgeRetrievalPreparation:
         local_selections = [
             cls._resolve_local_selection(request, ref.config, target_count) for ref in refs
         ]
+        # 手工问答无需强制配置重排模型。未指定模型策略时允许回退至加权。
+        for i, ref in enumerate(refs):
+            if (
+                ref.qa
+                and not ref.knowledge.reranker_id
+                and not request.rerank_id
+                and not local_selections[i][2]
+                and cls._resolve_retrieve_type(request, ref.config) is RetrieveType.HYBRID
+            ):
+                local_selections[i] = (RerankMode.WEIGHTED_SCORE, cls._resolve_weights(None), False)
         single_retrieve_type = (
             cls._resolve_retrieve_type(request, refs[0].config) if target_count == 1 else None
         )
@@ -265,6 +284,14 @@ class KnowledgeRetrievalPreparation:
             target_count,
             single_retrieve_type,
         )
+        if (
+            global_selection
+            and refs[0].qa
+            and not refs[0].knowledge.reranker_id
+            and not request.rerank_id
+            and not global_selection[2]
+        ):
+            global_selection = RerankMode.WEIGHTED_SCORE, cls._resolve_weights(None), False
         global_mode = global_selection[0] if global_selection is not None else None
         cls._validate_weighted_selections(
             request,
@@ -294,7 +321,7 @@ class KnowledgeRetrievalPreparation:
                 )
             )
             for target in targets
-            if target.faq is None
+            if target.faq is None and target.qa is None
         }
         common_metadata_defs = cls._get_common_metadata_defs(metadata_defs_by_kb)
         metadata_llm = None
@@ -390,6 +417,9 @@ class KnowledgeRetrievalPreparation:
     ) -> list[_KnowledgeRef]:
         allowed = []
         for ref in refs:
+            if ref.knowledge.is_qa:
+                allowed.append(ref)
+                continue
             # Policy describes original-text modes and has no per-target retrieve_type.
             retrieve_type = (
                 RetrieveType.HYBRID if isinstance(request, RetrievalPolicyRequest)
@@ -421,10 +451,15 @@ class KnowledgeRetrievalPreparation:
         refs = cls._filter_rag_capable_refs(request, refs)
         # 首批索引可能先于知识库汇总计数可用。只复核计数为零的普通检索目标。
         uncounted = [
-            ref.knowledge.id for ref in refs
-            if not ref.knowledge.chunk_num
-            and cls._resolve_retrieve_type(request, ref.config) in {
-                RetrieveType.PARTICIPLE, RetrieveType.SEMANTIC, RetrieveType.HYBRID,
+            ref.knowledge.id
+            for ref in refs
+            if not ref.knowledge.is_qa
+            and not ref.knowledge.chunk_num
+            and cls._resolve_retrieve_type(request, ref.config)
+            in {
+                RetrieveType.PARTICIPLE,
+                RetrieveType.SEMANTIC,
+                RetrieveType.HYBRID,
             }
         ]
         indexed = set()
@@ -447,6 +482,14 @@ class KnowledgeRetrievalPreparation:
             ))
         prepared = []
         for ref in refs:
+            if ref.knowledge.is_qa:
+                from .qa.retrieval import validate
+
+                validate(request, cls._resolve_retrieve_type(request, ref.config), ref.config)
+                lib = await qa.load_library(db, ref.knowledge.id, active_only=True)
+                if lib is not None and lib.tenant_id == principal.tenant_id:
+                    prepared.append(replace(ref, qa=lib))
+                continue
             if cls._resolve_retrieve_type(request, ref.config) is RetrieveType.WIKI_FAQ:
                 scope = await scope_for_target(db, ref.knowledge)
                 if await has_eligible(db, scope):
@@ -541,6 +584,8 @@ class KnowledgeRetrievalPreparation:
                     require_active=require_active,
                 )
             )
+        if getattr(request, "source", None) is KnowledgeRetrievalSource.EXTERNAL_API:
+            return [ref for ref in refs if not ref.knowledge.is_qa]
         return refs
 
     @classmethod
@@ -680,13 +725,17 @@ class KnowledgeRetrievalPreparation:
             knowledge_id=knowledge.id,
             workspace_id=knowledge.workspace_id,
             index_name=(
-                faq.index_name if faq is not None
+                ref.qa.index_name
+                if ref.qa is not None
+                else faq.index_name
+                if faq is not None
                 else knowledge.chunk_index_name or collection_name_for_knowledge(knowledge.id)
             ),
             params=params,
             embedding=embedding,
             reranker=reranker,
             faq=faq,
+            qa=ref.qa,
         )
 
     @classmethod

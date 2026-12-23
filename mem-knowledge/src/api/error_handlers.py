@@ -335,8 +335,10 @@ def register_error_handlers(application: FastAPI) -> None:
         endpoint = request.scope.get("endpoint")
         identity = (getattr(endpoint, "__module__", ""), getattr(endpoint, "__name__", ""))
         if identity[0] in {
-            "src.api.routes.knowledge_v1", "src.api.routes.document_v1",
+            "src.api.routes.knowledge_v1",
+            "src.api.routes.document_v1",
             "src.api.routes.file_v1",
+            "src.api.routes.qa_entries",
         }:
             errors = [
                 {"loc": error["loc"][:-1] + ("<extra>",)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Annotated, Any
+
 from fastapi import Depends, Request
 from mem_permission.enforcement import (
     exempt,
@@ -142,9 +144,34 @@ require_knowledge_optional_download.__permission_spec__ = getattr(
 
 __all__ = [
     "KNOWLEDGE_MENU",
+    "qa_import_guard",
     "KNOWLEDGE_READ",
     "exempt",
     "require_knowledge_action",
     "require_knowledge_optional_download",
     "require_knowledge_retrieval",
 ]
+
+_qa_upload = require_knowledge_action("upload")
+_qa_replace = require_knowledge_action("delete")
+
+
+async def qa_import_guard(
+    request: Request,
+    identity: Annotated[Any, Depends(get_permission_user)],
+    db: Annotated[Any, Depends(get_permission_db)],
+):
+    """覆盖会撤下整个旧数据集，预览和确认时均另验删除权限。"""
+
+    async def authorize(mode):
+        await _qa_upload(request, current_identity=identity, db=db)
+        if mode == "replace":
+            await _qa_replace(request, current_identity=identity, db=db)
+
+    return authorize
+
+
+qa_import_guard.__permission_spec__ = {
+    **_qa_upload.__permission_spec__,
+    "alternatives": ((KNOWLEDGE_MENU, None, "delete"),),
+}

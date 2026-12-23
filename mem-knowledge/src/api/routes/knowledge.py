@@ -61,6 +61,7 @@ from ..dependencies import (
     get_principal,
     get_runtime,
     get_source,
+    is_manager_request,
     require_knowledge_copy_principal,
 )
 from ..error_handlers import render_error
@@ -124,7 +125,7 @@ def _success(
 async def get_knowledge_types(request: Request) -> SuccessEnvelope[list[str]]:
     return _success(
         request,
-        list(KnowledgeType),
+        [kind for kind in KnowledgeType if kind != KnowledgeType.QA],
         "Successfully obtained the knowledge type",
     )
 
@@ -433,6 +434,7 @@ async def update_knowledge(
             knowledge_id,
             update_data,
             principal,
+            allow_qa_share=source is KnowledgeRetrievalSource.MANAGER_API,
             max_folder_depth=runtime.settings.kb_knowledge_folder_max_depth,
         )
         await authorize_update(plan)
@@ -565,6 +567,7 @@ async def delete_knowledge(
             db,
             knowledge_id,
             principal,
+            allow_qa=is_manager_request(request),
         )
     if outcome.invalidate_workspace_id is not None:
         await knowledge_service.invalidate_storage_type_cache(

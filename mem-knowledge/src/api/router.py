@@ -18,6 +18,7 @@ from .routes.knowledge import router as knowledge_router
 from .routes.knowledge_metadata import router as knowledge_metadata_router
 from .routes.knowledge_share import router as knowledge_share_router
 from .routes.knowledge_v1 import router as knowledge_v1_router
+from .routes.qa_entries import router as qa_entries_router
 from .routes.wiki import router as wiki_router
 from .routes.wiki_faq import router as wiki_faq_router
 from .upload_contract import GATEWAY_UPLOAD_PREFIX
@@ -39,6 +40,7 @@ internal_v1_router.include_router(knowledge_metadata_router)
 internal_v1_router.include_router(knowledge_share_router)
 internal_v1_router.include_router(wiki_router)
 
+internal_v1_router.include_router(qa_entries_router)
 internal_v1_router.include_router(faq_import_router)
 internal_v1_router.include_router(wiki_faq_router)
 

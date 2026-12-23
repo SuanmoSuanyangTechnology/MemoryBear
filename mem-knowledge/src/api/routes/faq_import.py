@@ -11,10 +11,10 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError
 from ...application.runtime import ProcessRuntime
 from ...errors import KnowledgeError
 from ...services import wiki_faq_import as service
-from ..dependencies import Principal, get_runtime
+from ..dependencies import Principal, get_runtime, manager_principal
 from ..permission_dependencies import exempt
 from ..schemas.common import SuccessEnvelope, success
-from .wiki_faq import manager_principal, scope_for
+from .wiki_faq import scope_for
 
 router = APIRouter(prefix="/knowledges/{kb_id}/faqs/import", tags=["wiki-faq"])
 JSON_ENVELOPE_BYTES = 1024 * 1024
