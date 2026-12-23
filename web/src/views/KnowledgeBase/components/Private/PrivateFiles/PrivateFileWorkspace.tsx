@@ -331,11 +331,9 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
             </button>
           );
         }
-        const processing = typeof record.progress === 'number'
-          && record.progress > 0 && record.progress < 1;
         return (
           <span className="rb:text-gray-600">
-            {processing ? t('knowledgeBase.documentWiki.processing') : t('knowledgeBase.documentWiki.pending')}
+            {t('knowledgeBase.documentWiki.pending')}
           </span>
         );
       },
