@@ -14,9 +14,10 @@ interface UseDocumentDetailParams {
 /** Loads document detail, preview URL and paginated v1 chunks for the detail drawer. */
 const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords }: UseDocumentDetailParams) => {
   const { current: requests } = useRef({ detail: 0, chunks: 0 });
-  const [chunkError, setChunkError] = useState(false);
   const [detail, setDetail] = useState<V1DocumentsItem | null>(null);
-  const [fileUrl, setFileUrl] = useState('');
+  const fileUrl = enabled && detail?.id === documentId && detail?.file_id
+    ? `${window.location.origin}/api/files/${detail.file_id}?original=true`
+    : '';
   const [detailLoading, setDetailLoading] = useState(false);
   const [chunks, setChunks] = useState<V1ChunkItem[]>([]);
   const [chunkTotal, setChunkTotal] = useState(0);
@@ -28,24 +29,20 @@ const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords }: U
     if (!documentId || !enabled) return;
     const request = ++requests.detail;
     if (!silent) setDetailLoading(true);
-    setChunkError(false);
     getDocumentDetailV1(documentId)
       .then((response) => {
         if (requests.detail !== request) return;
         setDetail(response);
-        setFileUrl(`${window.location.origin}/api/files/${response.file_id}?original=true`);
       })
-      .catch(() => { if (request === requests.detail) setChunkError(true); })
+      .catch(() => undefined) // Request errors are reported by the shared interceptor.
       .finally(() => { if (request === requests.detail) setDetailLoading(false); });
   }, [documentId, enabled, requests]);
 
   useEffect(() => {
     setDetail(null);
-    setFileUrl('');
     setChunks([]);
     setChunkTotal(0);
     setChunkHasMore(false);
-    setChunkError(false);
     setChunkLoading(false);
     loadDetail();
     return () => {
@@ -56,16 +53,15 @@ const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords }: U
 
   useEffect(() => {
     if (!enabled || detail?.id !== documentId || !detail || !mediaGroup(detail.file_name)
-      || detail.run === 2 || detail.progress < 0 || detail.progress === 1 || chunkError) return;
+      || detail.run === 2 || detail.progress < 0 || detail.progress === 1) return;
     const timer = window.setTimeout(() => loadDetail(true), 4000);
     return () => window.clearTimeout(timer);
-  }, [enabled, detail, documentId, loadDetail, chunkError]);
+  }, [enabled, detail, documentId, loadDetail]);
 
   const loadChunks = useCallback((pageNum: number, append: boolean) => {
     if (!enabled || !documentId || detail?.id !== documentId) return;
     if (!mediaGroup(detail.file_name) && detail.progress !== 1) return;
     const request = ++requests.chunks;
-    setChunkError(false);
     setChunkLoading(true);
     getDocumentChunkListV1(knowledgeBaseId, documentId, {
       keywords: keywords || undefined,
@@ -80,7 +76,7 @@ const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords }: U
         setChunkHasMore(Boolean(response?.page?.has_next ?? response?.page?.hasnext));
         chunkPageRef.current = pageNum;
       })
-      .catch(() => { if (request === requests.chunks) setChunkError(true); })
+      .catch(() => undefined) // Keep the original preview and any already loaded pages.
       .finally(() => { if (request === requests.chunks) setChunkLoading(false); });
   }, [documentId, enabled, detail, knowledgeBaseId, keywords, requests]);
 
@@ -106,11 +102,9 @@ const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords }: U
     chunkTotal,
     chunkHasMore,
     chunkLoading,
-    chunkError,
     setDetail,
     loadMoreChunks,
     reloadChunks: () => loadChunks(1, false),
-    reloadDetail: () => loadDetail(),
   };
 };
 
