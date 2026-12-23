@@ -12,13 +12,11 @@ from ...errors import KnowledgeError
 from ...errors.mapping import map_storage_error
 from ...services import chunk as chunk_service
 from ...services import chunk_management
-from ...services import file as file_service
 from ...services.knowledge_file_storage import KnowledgeFileStorage
 from ...services.knowledge_retrieval import KnowledgeRetrievalService
 from ...services.knowledge_retrieval_preparation import KnowledgeRetrievalPreparation
 from ...services.qa_import import (
     dispatch_qa_import,
-    prepare_qa_import_resources,
     validate_qa_upload,
 )
 from ...tasks.dispatch import TaskDispatcher
@@ -366,56 +364,6 @@ async def retrieve_public_chunks(
     # 保留省略值与显式 null 的差异，只把公开模型已验证的字段交给内部检索。
     payload = ChunkRetrieve.model_validate(retrieve_data.model_dump(exclude_unset=True))
     return await retrieve_chunks(request, payload, principal, source, runtime)
-
-
-@router.post(
-    "/{kb_id}/import_qa",
-    response_model=SuccessEnvelope[dict[str, str]],
-    dependencies=[Depends(require_knowledge_action("upload"))],
-)
-async def import_qa_new_doc(
-    request: Request,
-    kb_id: uuid.UUID,
-    file: Annotated[UploadFile, File(description="CSV or Excel QA file")],
-    principal: Annotated[Principal, Depends(get_principal)],
-    runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
-    parent_id: Annotated[uuid.UUID | None, Query()] = None,
-) -> SuccessEnvelope[dict[str, str]]:
-    filename = file.filename or ""
-    content = await file.read()
-    validate_qa_upload(filename, content)
-    storage = KnowledgeFileStorage(runtime.storage)
-    async with runtime.database.async_session() as db:
-        plan = await prepare_qa_import_resources(
-            db,
-            storage,
-            kb_id=kb_id,
-            parent_id=parent_id,
-            filename=filename,
-            content=content,
-            content_type=file.content_type,
-            principal=principal,
-        )
-    resources = await file_service.save_upload(
-        runtime, storage, plan, principal, content, file.content_type
-    )
-    task_id = await dispatch_qa_import(
-        runtime,
-        TaskDispatcher(runtime=runtime),
-        kb_id,
-        resources.document_id,
-        filename,
-        file_key=plan.file_key,
-    )
-    return _success(
-        request,
-        {
-            "task_id": task_id,
-            "document_id": str(resources.document_id),
-            "file_id": str(resources.file_id),
-        },
-        "QA 导入任务已提交，后台处理中",
-    )
 
 
 @router.post(

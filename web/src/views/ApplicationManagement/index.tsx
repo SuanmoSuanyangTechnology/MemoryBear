@@ -42,7 +42,8 @@ const ApplicationManagement: React.FC = () => {
   const { hasAction } = usePermission();
   const { modal } = App.useApp();
   const [searchParams] = useSearchParams()
-  const { user } = useUser()
+  const { user, storageType } = useUser()
+  const showOntology = storageType === 'neo4j'
   const applicationModalRef = useRef<ApplicationModalRef>(null);
   const scrollListRef = useRef<PageScrollListRef>(null)
   const mySharingRef = useRef<MySharingRef>(null)
@@ -168,10 +169,10 @@ const ApplicationManagement: React.FC = () => {
   }
 
   useEffect(() => {
-    if (isPrivateAvailable) {
+    if (isPrivateAvailable && showOntology) {
       getDefaultOntology()
     }
-  }, [])
+  }, [showOntology])
   return (
     <Flex vertical gap={16} className="rb:h-full">
       <Flex justify="space-between">
@@ -202,23 +203,25 @@ const ApplicationManagement: React.FC = () => {
                   popupMatchSelectWidth={false}
                 />
               </Form.Item>
-              <PrivateWrap>
-                {() => (
-                  <Form.Item name="ontology_status" noStyle>
-                    <Select
-                      placeholder={t('application.ontologyStatusPlaceholder')}
-                      options={['bound', 'default'].map(status => ({
-                        value: status,
-                        label: t(`application.ontology_${status}`)
-                      }))}
-                      allowClear
-                      variant="filled"
-                      className="rb:w-30!"
-                      popupMatchSelectWidth={false}
-                    />
-                  </Form.Item>
-                )}
-              </PrivateWrap>
+              {showOntology &&
+                <PrivateWrap>
+                  {() => (
+                    <Form.Item name="ontology_status" noStyle>
+                      <Select
+                        placeholder={t('application.ontologyStatusPlaceholder')}
+                        options={['bound', 'default'].map(status => ({
+                          value: status,
+                          label: t(`application.ontology_${status}`)
+                        }))}
+                        allowClear
+                        variant="filled"
+                        className="rb:w-30!"
+                        popupMatchSelectWidth={false}
+                      />
+                    </Form.Item>
+                  )}
+                </PrivateWrap>
+              }
               
               <Flex
                 className={clsx("rb-border rb:rounded-lg rb:bg-[#FFFFFF]", {
@@ -336,7 +339,7 @@ const ApplicationManagement: React.FC = () => {
                 }))}
               />
 
-              {item.ontology &&
+              {showOntology && item.ontology &&
                 <PrivateWrap>
                   {() => <AppOntology app={item} className="rb:mt-3!" onClick={(item) => ontologyConfigModalRef.current?.open(item)} />}
                 </PrivateWrap>
@@ -361,17 +364,19 @@ const ApplicationManagement: React.FC = () => {
         ref={uploadModalRef}
         refresh={refresh}
       />
-      <PrivateWrap>
-        {() => (
-          <OntologyConfigModal
-            ref={ontologyConfigModalRef}
-            request={request}
-            defaultOntology={defaultOntology}
-            refresh={refreshOntology}
-            isSuperuser={user?.is_superuser}
-          />
-        )}
-      </PrivateWrap>
+      {showOntology &&
+        <PrivateWrap>
+          {() => (
+            <OntologyConfigModal
+              ref={ontologyConfigModalRef}
+              request={request}
+              defaultOntology={defaultOntology}
+              refresh={refreshOntology}
+              isSuperuser={user?.is_superuser}
+            />
+          )}
+        </PrivateWrap>
+      }
     </Flex>
   );
 };

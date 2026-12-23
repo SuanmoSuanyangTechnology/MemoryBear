@@ -102,7 +102,7 @@ def read_units(client, index: str, claims: Sequence[Claim]) -> dict[str, dict[st
 
 
 def validate_units(claim: Claim, chunk, records: dict[str, dict]) -> None:
-    if claim.deleted or claim.data.pg_only:
+    if claim.deleted or claim.data.reference_only:
         if records:
             raise ProjectionError("已撤下分块仍有搜索记录")
         return
@@ -141,7 +141,8 @@ def copied_operations(claims, profiles, grouped):
         profile = profiles[key]
         rows = grouped.get(key, {})
         actions = [{"_source": source} for source in rows.values()]
-        operations[key], sample = _operations(claim, set(rows), profile, profile.index, actions)
+        slots = {PLAIN_SLOT} if claim.data.reference_only and not claim.deleted else set(rows)
+        operations[key], sample = _operations(claim, slots, profile, profile.index, actions)
         if vector is None:
             vector = sample
     return operations, vector

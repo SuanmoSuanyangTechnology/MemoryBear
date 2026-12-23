@@ -22,6 +22,7 @@ import { types } from '../constants'
 import { ONTOLOGY_LIST } from '@redbear/memory-brick';
 import PrivateWrap from '@/components/PrivateWrap';
 import { typeIcons } from '../constants';
+import { useUser } from '@/store/user';
 
 const FormItem = Form.Item;
 
@@ -40,10 +41,12 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
   refresh
 }, ref) => {
   const { t } = useTranslation();
+  const { storageType } = useUser();
   const [visible, setVisible] = useState(false);
   const [form] = Form.useForm<ApplicationModalData>();
   const [loading, setLoading] = useState(false)
   const [editVo, setEditVo] = useState<Application | null>(null)
+  const showOntology = storageType === 'neo4j' && Boolean(ONTOLOGY_LIST)
 
   const version = useContext(ConfigVersionContext)
 
@@ -170,7 +173,7 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
           />
         </FormItem>
 
-        {!editVo?.id && ONTOLOGY_LIST &&
+        {showOntology &&
           <PrivateWrap>
             {() => (
               <FormItem

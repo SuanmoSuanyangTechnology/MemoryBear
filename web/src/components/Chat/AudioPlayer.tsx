@@ -1,13 +1,9 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-03-16 15:00:07 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-05-26 13:51:48
- */
 import { type FC, useRef, useState, useEffect } from 'react'
-import { Flex, Dropdown, type MenuProps, Slider } from 'antd'
+import { Flex, Dropdown, type MenuProps, Slider, Tooltip } from 'antd'
 import clsx from 'clsx'
 import { useTranslation } from 'react-i18next'
+
+import { formatFileSize } from '@/utils/format'
 
 /** Available playback speed options. */
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
@@ -131,7 +127,7 @@ const AudioPlayer: FC<AudioPlayerProps> = ({ src, fileName, fileSize }) => {
         label: t('perceptualDetail.playbackSpeed'),
         children: SPEEDS.map(s => ({
           key: String(s),
-          label: <span className={s === speed ? 'rb:font-bold rb:text-[#171719]' : ''}>{s === 1 ? 'normal' : s}</span>,
+          label: <span className={s === speed ? 'rb:font-bold rb:text-gray-900' : ''}>{s === 1 ? 'normal' : s}</span>,
           onClick: () => setPlaybackSpeed(s),
         })),
       },
@@ -139,19 +135,21 @@ const AudioPlayer: FC<AudioPlayerProps> = ({ src, fileName, fileSize }) => {
   }
 
   return (
-    <div className="rb-border rb:rounded-xl rb:py-2 rb:px-2.5 rb:w-full">
+    <div className="rb-border rb:rounded-xl rb:py-2 rb:px-2.5 rb:w-full rb:overflow-hidden">
       <audio ref={audioRef} src={src} preload="metadata" />
-      <Flex align="center" wrap={false} justify="space-between">
-        <Flex align="center" wrap={false} gap={12} className="rb:flex-1!  rb:max-w-[calc(100%-60px)]!">
-          <div className="rb:size-5 rb:bg-cover rb:bg-[url('@/assets/images/file/audio.svg')]" />
-          <div className="rb:flex-1 rb:text-left">
-            <div className="rb:font-medium rb:leading-5 rb:text-[14px] rb:wrap-break-word rb:line-clamp-1">{fileName}</div>
-            <div className="rb:text-[#5B6167] rb:text-[12px] rb:leading-4.5">{fileSize || '-'}</div>
+      <Flex align="center" wrap={false} gap={8} justify="space-between" className="rb:w-full rb:overflow-hidden">
+        <Flex align="center" wrap={false} gap={12} className="rb:flex-1 rb:min-w-0!">
+          <div className="rb:shrink-0 rb:size-5 rb:bg-cover rb:bg-[url('@/assets/images/file/audio.svg')]" />
+          <div className="rb:flex-1 rb:min-w-0! rb:text-left">
+            <Tooltip title={fileName}>
+              <div className="rb:font-medium rb:leading-5 rb:text-[14px] rb:wrap-break-word rb:line-clamp-1">{fileName}</div>
+            </Tooltip>
+            <div className="rb:text-gray-600 rb:text-[12px] rb:leading-4.5">{formatFileSize(fileSize) ?? '-'}</div>
           </div>
         </Flex>
-        <Flex align="center" gap={12}>
+        <Flex align="center" gap={8} className="rb:shrink-0!">
           <div
-            className={clsx("rb:cursor-pointer rb:size-5 rb:bg-cover", {
+            className={clsx("rb:cursor-pointer rb:size-4 rb:bg-cover", {
               "rb:bg-[url('@/assets/images/userMemory/play.svg')]": !playing,
               "rb:bg-[url('@/assets/images/userMemory/pause.svg')]": playing,
             })}
@@ -159,7 +157,7 @@ const AudioPlayer: FC<AudioPlayerProps> = ({ src, fileName, fileSize }) => {
           ></div>
           
           <Dropdown menu={mainMenu} trigger={['click']} placement="bottomRight">
-            <div className="rb:cursor-pointer rb:size-5 rb:bg-[url('@/assets/images/common/more.svg')] rb:hover:bg-[url('@/assets/images/common/more_hover.svg')]"></div>
+            <div className="rb:cursor-pointer rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/common/more.svg')] rb:hover:bg-[url('@/assets/images/common/more_hover.svg')]"></div>
           </Dropdown>
         </Flex>
       </Flex>

@@ -82,7 +82,7 @@ def _resolve_profile(
         chunk = claim.data.as_document_chunk(document)
         index_strategy = knowledge_configuration(knowledge).index_strategy
         need_model = index_strategy in {"rag", "rag_wiki"} and not (
-            claim.deleted or claim.data.pg_only
+            claim.deleted or claim.data.reference_only
         )
         configured_model, index = target or (
             knowledge.embedding_id,
@@ -146,9 +146,9 @@ def profile_key(profile: IndexProfile, claim: Claim) -> str:
 
 
 def _desired_slots(claim: Claim, profile: IndexProfile) -> set[str]:
-    if claim.deleted or claim.data.pg_only:
+    if claim.deleted:
         return set()
-    if not profile.multimodal:
+    if claim.data.reference_only or not profile.multimodal:
         return {PLAIN_SLOT}
     return {f"{unit.kind}:{unit.unit_index}" for unit in build_retrieval_units(profile.chunk)}
 
@@ -215,7 +215,7 @@ def _visible(client: Any, index: str, claim: Claim, desired: set[str]) -> bool:
         if hit["_id"] not in expected:
             return False
         row = hit["_source"]
-        if row.get("content_revision") != claim.revision:
+        if "pending_status" in row or row.get("content_revision") != claim.revision:
             return False
         actual[hit["_id"]] = not row.get(DELETE_MARKER, False)
     return all(actual.get(key) == (slot in desired) for key, slot in expected.items())
@@ -226,7 +226,15 @@ def _operations(
     actions: list[dict] | None = None,
 ) -> tuple[list[dict], list[float] | None]:
     sources = {}
-    if desired:
+    if desired and claim.data.reference_only:
+        # 父块和来源块供列表、Wiki 和召回引用回读，不生成向量和检索单元。
+        meta = profile.chunk.metadata
+        sources[PLAIN_SLOT] = {
+            "page_content": profile.chunk.page_content,
+            "metadata": meta,
+            "chunk_type": claim.data.chunk_type,
+        }
+    elif desired:
         if actions is None:
             with handle_chunk_embedding_length():
                 actions = list(profile.store.prepare_chunks([profile.chunk]).actions)
@@ -280,7 +288,10 @@ def _ensure_index(client, profile, index, sample, *, desired):
     if not desired or client.indices.exists(index=index):
         return
     try:
-        profile.store.create_collection(sample)
+        if sample is None and profile.chunk.metadata.get("chunk_type") in {"parent", "source"}:
+            profile.store.create_collection(None, defer_dimension=True)
+        else:
+            profile.store.create_collection(sample)
     except BadRequestError as exc:
         reason = exc.body.get("error", {}) if isinstance(exc.body, dict) else {}
         if (not isinstance(reason, dict)
@@ -349,20 +360,13 @@ def acknowledge(
         row = write_receipt(db, claim, error, budget)
         if row is None:
             return False
-        manual = row.batch_id != document.active_batch_id or row.batch_id is None
-        replacing = document.active_batch_mode == "replace"
-        if error is None and manual and not (replacing and row.deleted):
+        if error is None:
             settle_count(document, row)
-        if error is not None:
+            db.flush([row])
+        else:
             note_index_retry(document, row)
         complete_batch(db, document)
-        return (
-            error is None
-            and manual
-            and document.chunks_delete_requested_at is None
-            and document.run == 0
-            and document.progress == 1
-        )
+        return error is None
 
 
 def record_failure(runtime: ProcessRuntime, claim: Claim, exc: Exception) -> None:
@@ -404,7 +408,4 @@ def index_interactive(
     except Exception as exc:
         record_failure(runtime, claim, exc)
         return
-    if acknowledge(runtime, claim, None):
-        from .chunk_handoffs import dispatch_manual_graph
-
-        dispatch_manual_graph(runtime, claim.knowledge_id, claim.document_id)
+    acknowledge(runtime, claim, None)

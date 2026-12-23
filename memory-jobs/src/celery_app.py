@@ -143,6 +143,15 @@ celery_app.conf.update(
             QueueName.MEMORY_SWEEP.value,
             queue_arguments={"x-max-priority": settings.task_queue_max_priority},
         ),
+        # Declared here so every current memory-jobs dispatcher (including the
+        # admission worker's ``send_task``) declares ``memory_graph_tasks`` with
+        # the same ``x-max-priority`` even before a graph worker starts. Old-
+        # version admission workers do not know this queue and would auto-declare
+        # it without the argument: roll memory-jobs out before memory-profile.
+        Queue(
+            QueueName.MEMORY_GRAPH.value,
+            queue_arguments={"x-max-priority": settings.task_queue_max_priority},
+        ),
         Queue(
             QueueName.METADATA_MIGRATION.value,
             queue_arguments={"x-max-priority": settings.task_queue_max_priority},

@@ -189,7 +189,7 @@ def inspect_document(
     db, spool, doc, *, projection: bool, verify: bool, legacy_index: bool, confirm_empty: bool,
     release: bool = False,
 ) -> Check:
-    """历史来源需要完整，运行态的父块及 QA 来源只要求在 PG 可定位。"""
+    """核对正文与引用。兼容旧版本未投影的引用块，在线切读另行拦截未投影状态。"""
     absent, extra, changed, stale, protected = [], [], [], [], []
     roles, links = {}, []
     source_count = row_count = live_count = count = 0
@@ -201,18 +201,16 @@ def inspect_document(
             revised |= revision != 0
             if live is None:
                 absent.append(key)
-            elif (
-                incoming != live
-                or row.revision != revision
-                or (projection and live.pg_only and not legacy_index)
-            ):
+            elif incoming != live or row.revision != revision:
                 changed.append(key)
-        elif live is not None and not (projection and live.pg_only):
+        elif live is not None and not (
+            projection and live.reference_only and row.index_status == "not_required"
+        ):
             extra.append(key)
         if row is not None:
             row_count += 1
             live_count += not row.deleted
-            local = row.deleted or live.pg_only
+            local = row.deleted or live.reference_only
             aligned = row.index_status == "done" and row.indexed_revision == row.revision
             skipped = local and row.index_status == "not_required" and row.indexed_revision is None
             if row.knowledge_id != doc.kb_id or not (aligned or skipped):

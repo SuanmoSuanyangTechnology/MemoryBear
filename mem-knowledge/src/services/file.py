@@ -47,11 +47,11 @@ from ..repositories.parser_configuration import (
     knowledge_configuration,
 )
 from . import knowledge as knowledge_service
-from .file_cleanup import lock_library
 from .folder_hierarchy import validate_file_hierarchy
 from .knowledge_file_storage import KnowledgeFileStorage, generate_kb_file_key
 from .legacy_projection import document_to_data as document_to_data
 from .qa_export import cleanup_export_file, iter_export_file
+from .upload_leases import knowledge_configuration_init_lease
 from .write_validation import validate_file_size_text, validate_write_fields
 
 logger = logging.getLogger(__name__)
@@ -291,7 +291,8 @@ async def create_folder(
         raise KnowledgeError.from_code(
             "KB_VALIDATION_ERROR", message="文件夹名称不能为空"
         )
-    await lock_library(db, kb_id, principal.workspace_id)
+    if await knowledge_service.get_knowledge(db, kb_id, principal) is None:
+        raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
     await require_parent_folder(db, kb_id, parent_id, principal)
     await db.run_sync(
         validate_file_hierarchy, kb_id, {"parent_id": parent_id, "file_ext": "folder"},
@@ -380,6 +381,7 @@ async def persist_uploaded_content(
     plan: UploadPlan,
     principal: Principal,
     *,
+    runtime: ProcessRuntime | None = None,
     commit: bool = True,
     save_result: UploadSaveResult | None = None,
 ) -> UploadOutcome:
@@ -388,20 +390,31 @@ async def persist_uploaded_content(
     save_result = save_result or UploadSaveResult(plan.file_id, plan.file_key, object_saved=True)
     if plan.created_by != principal.actor_id:
         raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
-    knowledge = await lock_library(db, plan.kb_id, principal.workspace_id)
+    knowledge = await knowledge_service.get_knowledge(db, plan.kb_id, principal)
+    if knowledge is None:
+        raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
     await require_parent_folder(db, plan.kb_id, plan.parent_id, principal)
     try:
         current = knowledge_configuration(knowledge)
         validate_document_chunk_mode(current, plan.configuration)
         if plan.enforce_chunk_mode and current.chunk_method is None:
-            defaults = {
-                spec.column: deepcopy(getattr(plan.configuration, spec.column))
-                for spec in fields_for(Scope.KNOWLEDGE)
-                if spec.scope == Scope.COMMON
-            }
-            await AsyncParserConfigurationRepository(db).write_knowledge(
-                knowledge, lambda _: current.model_copy(update=defaults),
-            )
+            if runtime is None:
+                raise RuntimeError("upload configuration initialization requires runtime")
+            async with knowledge_configuration_init_lease(runtime, plan.kb_id):
+                await db.refresh(knowledge)
+                current = knowledge_configuration(knowledge)
+                validate_document_chunk_mode(current, plan.configuration)
+                if current.chunk_method is None:
+                    defaults = {
+                        spec.column: deepcopy(getattr(plan.configuration, spec.column))
+                        for spec in fields_for(Scope.KNOWLEDGE)
+                        if spec.scope == Scope.COMMON
+                    }
+                    await AsyncParserConfigurationRepository(db).write_knowledge(
+                        knowledge,
+                        lambda _: current.model_copy(update=defaults),
+                        lock=False,
+                    )
         db_file = await file_repository.add_file_async(
             db,
             FileCreate(
@@ -464,7 +477,9 @@ async def save_upload_result(
         await storage.upload(plan.file_key, content, content_type)
         result.object_saved = True
         async with runtime.database.async_session() as db:
-            await persist_uploaded_content(db, plan, principal, save_result=result)
+            await persist_uploaded_content(
+                db, plan, principal, runtime=runtime, save_result=result,
+            )
     except Exception as exc:
         result.error = exc
     return result
@@ -478,7 +493,7 @@ async def save_upload(
     content: bytes,
     content_type: str | None,
 ) -> UploadOutcome:
-    """Keep ordinary/text/QA upload compensation, including uncertain commits."""
+    """保留自定义文本上传的存储补偿行为。"""
     result = await save_upload_result(runtime, storage, plan, principal, content, content_type)
     if result.error is not None and result.object_saved and not result.committed:
         await compensate_storage_upload(storage, plan.file_key)
@@ -519,7 +534,6 @@ async def update_file(
     file = await get_file(db, file_id, principal)
     if file is None:
         raise KnowledgeError.from_code("KB_FILE_NOT_FOUND")
-    await lock_library(db, file.kb_id, principal.workspace_id)
     file = await db.scalar(select(File).where(
         File.id == file_id, File.kb_id == file.kb_id, file_repository.visible_file()
     ).with_for_update().execution_options(populate_existing=True))

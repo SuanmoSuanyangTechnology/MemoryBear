@@ -20,12 +20,12 @@ import { useLocation, useNavigate } from 'react-router-dom';
 
 import { useSubscription } from '@/store/subscription';
 import logo from '@/assets/images/logo.png';
-import { useI18n } from '@/store/locale';
 import { useMenu, type MenuItem } from '@/store/menu';
 import { usePermission } from '@/hooks/usePermission';
 import { resolveRoutePermission } from '@/routes/permissionMap';
 import { useUser } from '@/store/user';
 import { isPrivateAvailable } from '@/utils/private';
+import { buildMenuNameMap, buildGroupNameList, pickLocalizedMenuName } from '@/utils/menuName';
 import styles from './index.module.css';
 import SubscriptionDetailModal, { type SubscriptionDetailModalRef } from './SubscriptionDetailModal';
 import SwitchSpaceModal, { type SwitchSpaceModalRef } from './SwitchSpaceModal';
@@ -88,11 +88,10 @@ const Menu: FC<{
 }> = ({ mode = 'inline', source = 'manage' }) => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { t } = useTranslation();
-  const { language } = useI18n()
+  const { t, i18n } = useTranslation();
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const { allMenus, collapsed, loadMenus, toggleSider } = useMenu()
-  const { hasMenu } = usePermission()
+  const { hasMenu, groups } = usePermission()
   const [menus, setMenus] = useState<MenuItem[]>([])
   const { user, storageType } = useUser()
   const subscriptionDetailRef = useRef<SubscriptionDetailModalRef>(null)
@@ -118,8 +117,26 @@ const Menu: FC<{
     if (storageType === 'rag') {
       list.push('brainMemory');
     }
+    if (storageType !== 'neo4j') {
+      list.push('ontology');
+    }
     return list;
   }, [user, storageType]);
+
+  /** /menus 返回的叶子菜单名称映射：path -> { name, name_en }，菜单显示名称以接口为准 */
+  const menuNameMap = useMemo(() => buildMenuNameMap(groups), [groups]);
+
+  /** /menus 返回的分组名称（按 space_level 过滤 + sort 排序，与本地菜单分组顺序一致） */
+  const groupNameList = useMemo(() => buildGroupNameList(groups, source), [groups, source]);
+
+  /** 菜单显示名称：优先取 /menus 接口的 name/name_en，缺失时回退本地 i18n */
+  const pickMenuName = useCallback((menu: MenuItem): string => {
+    if (menu.type !== 'group') {
+      const remote = pickLocalizedMenuName(menuNameMap, menu.path, i18n.language);
+      if (remote) return remote;
+    }
+    return menu.i18nKey ? t(menu.i18nKey) : menu.label;
+  }, [menuNameMap, i18n.language, t]);
 
   /** Filter by menu permission: leaf menus resolve a menu code from path and hide when unauthorized; groups (type=group) skip permission checks and are hidden only when they have no visible children */
   const filterByMenuPermission = useCallback((list: MenuItem[]): MenuItem[] => {
@@ -152,23 +169,25 @@ const Menu: FC<{
   };
 
   /** Convert custom menu format to Ant Design Menu items format */
-  const generateMenuItems = (menuList: MenuItem[]): MenuProps['items'] => {
+  const generateMenuItems = (menuList: MenuItem[], groupNames: { name: string; name_en?: string | null }[] = []): MenuProps['items'] => {
     const items: MenuProps['items'] = [];
     const filteredMenus = menuList.filter(menu => menu.display);
+    let groupCursor = 0;
 
     filteredMenus.forEach((menu, index) => {
       const iconKey = selectedKeys.includes(menu.path || '') ? menu.active_icon : menu.icon;
       const subs = (menu.subs || []).filter(sub => sub.display);
+      const isGroup = menu.type === 'group';
 
       /** Leaf node - menu item without children */
       if (!subs || subs.length === 0) {
         if (menu.path) {
           items.push({
             key: menu.path,
-            title: menu.i18nKey ? t(menu.i18nKey) : menu.label,
+            title: pickMenuName(menu),
             label: (
               <span data-menu-id={menu.path}>
-                {menu.i18nKey ? t(menu.i18nKey) : menu.label}
+                {pickMenuName(menu)}
               </span>
             ),
             icon: iconKey
@@ -178,11 +197,16 @@ const Menu: FC<{
         }
       } else {
         /** Node with submenu - menu item with children */
-        const menuLabel = collapsed && menu.type === 'group'? '':  menu.i18nKey ? t(menu.i18nKey) : menu.label;
+        const remoteGroup = isGroup ? groupNames[groupCursor++] : undefined;
+        const menuLabel = collapsed && isGroup
+          ? ''
+          : remoteGroup
+            ? (i18n.language === 'en' ? (remoteGroup.name_en || remoteGroup.name) : remoteGroup.name)
+            : pickMenuName(menu);
         const children = generateMenuItems(subs) || [];
         items.push({
           key: `submenu-${menu.id}`,
-          ...(menu.type === 'group' ? { type: 'group' as const } : {}),
+          ...(isGroup ? { type: 'group' as const } : {}),
           title: menuLabel,
           label: menuLabel,
           icon: iconKey
@@ -193,7 +217,7 @@ const Menu: FC<{
       }
 
       /** Add divider after group items (except the last one) */
-      if (menu.type === 'group' && index < filteredMenus.length - 1) {
+      if (isGroup && index < filteredMenus.length - 1) {
         items.push({ type: 'divider', key: `divider-${menu.id}` });
       }
     });
@@ -202,7 +226,7 @@ const Menu: FC<{
   };
 
   /** Generate menu items from configuration */
-  const menuItems = generateMenuItems(menus);
+  const menuItems = generateMenuItems(menus, groupNameList);
   
   /** Load menus on component mount */
   useEffect(() => {
@@ -264,7 +288,7 @@ const Menu: FC<{
   }, [source, fetchSubscription])
 
   const getKeyWithLanguage = (key: string) => {
-    return (language === 'en' ? `${key}_en` : key) as keyof Subscription['package_plan']
+    return (i18n.language === 'en' ? `${key}_en` : key) as keyof Subscription['package_plan']
   }
   const handleViewDetail = () => {
     fetchSubscription()
@@ -296,8 +320,8 @@ const Menu: FC<{
             <Flex align="center" justify="center" className="rb:size-10 rb:rounded-xl rb:bg-primary-600 rb:text-white rb:text-[18px] rb:font-medium">{user.current_workspace_name[0]}</Flex>
             <div className="rb:w-32">
               <div className="rb:text-ellipsis rb:overflow-hidden rb:whitespace-nowrap rb:font-medium rb:text-[16px] rb:leading-5.5">{user.current_workspace_name}</div>
-              <span className="rb:text-[14px] rb:text-[#5B6167] rb:leading-5 rb:font-regular">
-                {t(`space.${storageType}`)}
+              <span className="rb:text-[14px] rb:text-gray-600 rb:leading-5 rb:font-regular">
+                {storageType ? t(`space.${storageType}`) : null}
               </span>
             </div>
           </Flex>
@@ -327,7 +351,7 @@ const Menu: FC<{
       {/* Return to space button for superusers */}
       {source === 'space' &&
         <Flex gap={4} vertical className="rb:my-3! rb:mx-3!">
-          <Divider className="rb:mb-2.5! rb:mt-0! rb:border-[#DFE4ED]! rb:mx-2! rb:min-w-[calc(100%-20px)]! rb:w-[calc(100%-20px)]!" />
+          <Divider className="rb:mb-2.5! rb:mt-0! rb:border-gray-400! rb:mx-2! rb:min-w-[calc(100%-20px)]! rb:w-[calc(100%-20px)]!" />
           <Flex
             gap={8}
             align="center"
@@ -360,7 +384,7 @@ const Menu: FC<{
             </div>
 
             {subscription.expired_at &&
-              <div className="rb:text-[10px] rb:text-[#5B6167]">
+              <div className="rb:text-[10px] rb:text-gray-600">
                 {formatDateTime(subscription.expired_at, 'YYYY-MM-DD')}
                 {t('package.expired')}
               </div>
@@ -371,7 +395,7 @@ const Menu: FC<{
             {['workspace_quota', 'skill_quota', 'app_quota', 'model_quota'].map(key => (
               <div key={key} className="rb:text-center">
                 <div className="rb:text-[13px] rb:font-[MiSans-Semibold] rb:font-semibold">{subscription.quotas?.[key as keyof typeof subscription.quotas] ?? t('package.noLimit')}</div>
-                <div className="rb:mt-1 rb:text-[#5B6167] rb:text-[10px] rb:leading-3.5">{t(`index.${key}`)}</div>
+                <div className="rb:mt-1 rb:text-gray-600 rb:text-[10px] rb:leading-3.5">{t(`index.${key}`)}</div>
               </div>
             ))}
           </div>

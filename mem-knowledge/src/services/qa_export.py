@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from ..application.runtime import ProcessRuntime
 from ..models.owned import Chunk, Document
+from ..repositories import es_chunks
 from ..repositories.chunks import public_documents
 
 QA_EXPORT_COLUMNS = ("question", "answer")
@@ -32,12 +33,29 @@ def make_qa_export_filename(knowledge_name: str | None) -> str:
 
 async def collect_qa_pairs(
     runtime: ProcessRuntime, kb_id: uuid.UUID | str, document_id: uuid.UUID | str | None = None,
+    *, require_complete_doc: bool = False,
 ) -> list[dict[str, str]]:
     kb = uuid.UUID(str(kb_id))
+    # 单文件按当前读源中可见的问答导出，不等待整篇处理完成。删除中的文档始终排除。
+    visibility = public_documents() if require_complete_doc else (
+        Document.chunks_delete_requested_at.is_(None),
+    )
+    if runtime.settings.kb_chunk_read_from_es:
+        scope = es_chunks.scope(kb, *visibility)
+        if document_id is not None:
+            scope = scope.where(Document.id == uuid.UUID(str(document_id)))
+        else:
+            scope = scope.where(Document.status == 1)
+        pairs = [
+            (doc.id, data.sort_id, data.chunk_id, data.question, data.answer)
+            async for doc, data, _, _ in es_chunks.scan(runtime, kb, scope, qa_only=True)
+            if data.chunk_type == "qa" and (document_id is not None or data.status == 1)
+        ]
+        return [{"question": q or "", "answer": a or ""} for _, _, _, q, a in sorted(pairs)]
     query = select(Chunk.question, Chunk.answer).join(
         Document, (Document.id == Chunk.document_id) & (Document.kb_id == Chunk.knowledge_id)
     ).where(Chunk.knowledge_id == kb, Chunk.chunk_type == "qa", Chunk.deleted.is_(False),
-            *public_documents()).order_by(Chunk.document_id, Chunk.sort_id, Chunk.chunk_id)
+            *visibility).order_by(Chunk.document_id, Chunk.sort_id, Chunk.chunk_id)
     if document_id is None:
         query = query.where(Chunk.status == 1, Document.status == 1)
     else:
@@ -47,9 +65,7 @@ async def collect_qa_pairs(
                 for question, answer in (await db.execute(query)).all()]
 
 
-def _write_csv_file(pairs: list[dict[str, str]], *, require_rows: bool) -> str | None:
-    if require_rows and not pairs:
-        return None
+def _write_csv_file(pairs: list[dict[str, str]]) -> str:
     descriptor, path = tempfile.mkstemp(prefix="memorybear-qa-export-", suffix=".csv")
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8-sig", newline="") as output:
@@ -63,9 +79,7 @@ def _write_csv_file(pairs: list[dict[str, str]], *, require_rows: bool) -> str |
     return path
 
 
-def _write_xlsx_file(pairs: list[dict[str, str]]) -> str | None:
-    if not pairs:
-        return None
+def _write_xlsx_file(pairs: list[dict[str, str]]) -> str:
     import openpyxl
 
     descriptor, path = tempfile.mkstemp(prefix="memorybear-qa-export-", suffix=".xlsx")
@@ -87,9 +101,7 @@ def _write_xlsx_file(pairs: list[dict[str, str]]) -> str | None:
 
 async def write_knowledge_csv(runtime: ProcessRuntime, kb_id: uuid.UUID | str) -> str:
     pairs = await collect_qa_pairs(runtime, kb_id)
-    path = await asyncio.to_thread(_write_csv_file, pairs, require_rows=False)
-    assert path is not None
-    return path
+    return await asyncio.to_thread(_write_csv_file, pairs)
 
 
 async def write_document_export(
@@ -97,13 +109,18 @@ async def write_document_export(
     kb_id: uuid.UUID | str,
     document_id: uuid.UUID | str,
     file_ext: str | None,
+    *,
+    export_available: bool = False,
 ) -> tuple[str, str] | None:
-    pairs = await collect_qa_pairs(runtime, kb_id, document_id)
+    pairs = await collect_qa_pairs(
+        runtime, kb_id, document_id, require_complete_doc=not export_available,
+    )
+    # 单文件即使没有问答也保留表头，ZIP 沿用原有空结果处理。
+    if not pairs and not export_available:
+        return None
     if (file_ext or "").lower() in {".xlsx", ".xls"}:
-        path = await asyncio.to_thread(_write_xlsx_file, pairs)
-        return (path, QA_XLSX_MEDIA_TYPE) if path else None
-    path = await asyncio.to_thread(_write_csv_file, pairs, require_rows=True)
-    return (path, QA_CSV_MEDIA_TYPE) if path else None
+        return await asyncio.to_thread(_write_xlsx_file, pairs), QA_XLSX_MEDIA_TYPE
+    return await asyncio.to_thread(_write_csv_file, pairs), QA_CSV_MEDIA_TYPE
 
 
 async def iter_export_file(path: str, chunk_size: int = 1024 * 1024) -> AsyncIterator[bytes]:

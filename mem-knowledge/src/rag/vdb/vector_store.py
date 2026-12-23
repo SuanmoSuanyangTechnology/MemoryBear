@@ -300,13 +300,21 @@ class TaskVectorStore:
         if len(embedded) != expected:
             raise RuntimeError("Embedding result count does not match input count")
 
-    def create_collection(self, sample: list[float] | None) -> None:
+    def create_collection(
+        self, sample: list[float] | None, *, defer_dimension: bool = False,
+    ) -> None:
         dimensions = (
             len(sample)
             if sample is not None
             else (self._embedding_dimension or 768)
         )
-        vector_mapping = dense_vector_mapping(es_version(self._client.info()), dimensions)
+        version = es_version(self._client.info())
+        vector_mapping = dense_vector_mapping(version, dimensions)
+        if defer_dimension and sample is None and self._embedding_dimension is None:
+            # 父块可能先于第一条带向量的子块到达。不能据此把维度固定成 768。
+            if version < (8, 11):
+                raise RuntimeError("当前 ES 版本须等首个向量创建索引后再投递父块")
+            vector_mapping.pop("dims")
         properties: dict[str, Any] = {
             Field.CONTENT_KEY.value: {
                 "type": "text",
@@ -347,7 +355,7 @@ class TaskVectorStore:
             Field.SOURCE_CHUNK_ID.value: {"type": "keyword"},
             Field.PARENT_ID.value: {"type": "keyword"},
         }
-        if self._structured_multimodal:
+        if self._structured_multimodal or defer_dimension:
             properties[Field.UNIT_ID.value] = {"type": "keyword"}
             properties[Field.UNIT_KIND.value] = {"type": "keyword"}
             properties[Field.UNIT_INDEX.value] = {"type": "long"}

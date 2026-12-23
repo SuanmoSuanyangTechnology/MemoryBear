@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import and_, func, or_, select, update
@@ -16,7 +17,7 @@ from ..rag.models.chunk import DocumentChunk
 from ..utils.datetime_utils import to_timestamp_ms, utcnow_naive
 
 PARENT_CHILD_TYPES = frozenset({"parent", "child"})
-PG_ONLY = frozenset({"parent", "source"})
+REFERENCE_ONLY = frozenset({"parent", "source"})
 CHUNK_TYPES = frozenset({"chunk", "parent", "child", "source", "qa"})
 BLOCK_TYPES = frozenset({"text", "table", "list", "image", "code"})
 CHUNK_ORDER = (Chunk.sort_id, Chunk.chunk_id)
@@ -179,8 +180,8 @@ class ChunkData:
         )
 
     @property
-    def pg_only(self) -> bool:
-        return self.chunk_type in PG_ONLY
+    def reference_only(self) -> bool:
+        return self.chunk_type in REFERENCE_ONLY
 
 
 def database_now():
@@ -219,7 +220,13 @@ def require_chunk_type(document: Document, kind: str | None) -> None:
         raise KnowledgeError.from_code("KB_PARENT_CHILD_CHUNK_TYPE_REQUIRED")
 
 
-def check_relations(db: Session, document: Document, chunk: ChunkData) -> None:
+def edit_batch_id(batch: str) -> str:
+    """同一解析批次期间的接口写入单独归组，只保护到本轮收尾。"""
+    return f"edit:{uuid.uuid5(uuid.NAMESPACE_OID, batch).hex}"
+
+
+def check_relations(db: Session, document: Document, chunk: ChunkData) -> list[Chunk]:
+    targets = []
     require_chunk_type(document, chunk.chunk_type)
     for ref, expected in ((chunk.parent_id, "parent"), (chunk.source_chunk_id, "source")):
         if ref is None:
@@ -232,6 +239,28 @@ def check_relations(db: Session, document: Document, chunk: ChunkData) -> None:
             or target.chunk_type != expected
         ):
             raise InvalidChunk("parent_id" if expected == "parent" else "source_chunk_id")
+        targets.append(target)
+    return targets
+
+
+def chunk_values(
+    document: Document, data: ChunkData, *, batch: str | None = None, historical: bool = False,
+) -> dict:
+    require_chunk_type(document, data.chunk_type)
+    return dict(
+        document_id=document.id,
+        knowledge_id=document.kb_id,
+        **asdict(data),
+        batch_id=batch,
+        revision=0,
+        index_attempts=0,
+        deleted=False,
+        es_issued_slots=[],
+        index_status="done" if historical else "pending",
+        indexed_revision=0 if historical else None,
+        counted_in_document=historical and data.counts,
+        updated_at=utcnow_naive(),
+    )
 
 
 def insert_chunk(
@@ -242,21 +271,7 @@ def insert_chunk(
     batch: str | None = None,
     historical: bool = False,
 ) -> Chunk:
-    require_chunk_type(document, data.chunk_type)
-    row = Chunk(
-        document_id=document.id,
-        knowledge_id=document.kb_id,
-        **asdict(data),
-        batch_id=batch,
-        revision=0,
-        index_attempts=0,
-        deleted=False,
-        es_issued_slots=[],
-        index_status=("not_required" if data.pg_only else "done" if historical else "pending"),
-        indexed_revision=0 if historical and not data.pg_only else None,
-        counted_in_document=historical and data.counts,
-        updated_at=utcnow_naive(),
-    )
+    row = Chunk(**chunk_values(document, data, batch=batch, historical=historical))
     db.add(row)
     return row
 
@@ -280,7 +295,7 @@ def change_chunk(row: Chunk, data: ChunkData) -> bool:
         return False
     for field, value in asdict(data).items():
         setattr(row, field, value)
-    revise(row, needs_es=not data.pg_only or bool(row.es_issued_slots))
+    revise(row, needs_es=True)
     return True
 
 
@@ -300,15 +315,14 @@ def retire(row: Chunk) -> bool:
     if row.deleted:
         return retry_failed(row)
     row.deleted = True
-    # 快照迁移的父块/source 仍可能有旧格式 ES 记录。
-    revise(
-        row,
-        needs_es=row.chunk_type not in PG_ONLY or bool(row.es_issued_slots) or row.batch_id is None,
-    )
+    revise(row, needs_es=True)
     return True
 
 
 def settle_count(document: Document, row: Chunk) -> None:
+    # 解析批次仍在完成时统一计数，避免每页索引回执都触发知识库汇总。
+    if document.active_batch_id and row.batch_id == document.active_batch_id:
+        return
     desired = not row.deleted and ChunkData.from_row(row).counts
     difference = int(desired) - int(row.counted_in_document)
     if difference:
@@ -319,8 +333,6 @@ def settle_count(document: Document, row: Chunk) -> None:
 def ensure_writable(document: Document | None) -> Document:
     if document is None or document.chunks_delete_requested_at is not None:
         raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
-    if document.active_batch_id is not None or document.run in {1, 2}:
-        raise KnowledgeError.from_code("KB_CONFLICT")
     return document
 
 
@@ -379,6 +391,13 @@ def claim_chunks(
         .limit(limit)
         .with_for_update(skip_locked=True)
     )
+    return lease_chunks(rows, now, lease_seconds, max_attempts)
+
+
+def lease_chunks(
+    rows: Iterable[Chunk], now: datetime, lease_seconds: int, max_attempts: int,
+) -> list[Claim]:
+    """仅在持有待领取行或本事务新建行时调用，提交时一并公布执行权。"""
     claimed = []
     for row in rows:
         recovery = row.index_attempts >= max_attempts

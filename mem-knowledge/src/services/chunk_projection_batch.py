@@ -31,10 +31,10 @@ from .chunk_indexing import (
 )
 
 
-def profiles_for_document(runtime, claims, *, target=None):
+def profiles_for_document(runtime, claims, *, target=None, api_loop=None):
     """调用方按文档分组，目标模型由同一份配置解析，保留每块的文件资产和元数据。"""
-    first = next((c for c in claims if not c.deleted and not c.data.pg_only), claims[0])
-    profile = _resolve_profile(runtime, first, target=target)
+    first = next((c for c in claims if not c.deleted and not c.data.reference_only), claims[0])
+    profile = _resolve_profile(runtime, first, target=target, api_loop=api_loop)
     with runtime.database.sync_session() as db:
         doc = db.get(Document, first.document_id)
         if doc is None or doc.chunks_delete_requested_at is not None:
@@ -47,7 +47,8 @@ def profiles_for_document(runtime, claims, *, target=None):
 def prepare_operations(claims, profiles):
     profile = profiles[claims[0].data.chunk_id]
     chunks = [
-        profiles[c.data.chunk_id].chunk for c in claims if not c.deleted and not c.data.pg_only
+        profiles[c.data.chunk_id].chunk
+        for c in claims if not c.deleted and not c.data.reference_only
     ]
     grouped = defaultdict(list)
     if chunks:
@@ -151,17 +152,17 @@ def _retire_legacy(client, index, first, keys, errors):
                 errors[key] = "legacy_delete_incomplete"
 
 
-def project_group(runtime, claims):
-    """新建、启停与替换撤下按文档分批。需要核实末次超时的记录单独处理。"""
+def project_group(runtime, claims, *, api_loop=None) -> bool:
+    """按文档分批写入，返回整组是否确认。旧版请求须整组确认，后台可逐条重试。"""
     first = claims[0]
-    profiles = profiles_for_document(runtime, claims)
+    profiles = profiles_for_document(runtime, claims, api_loop=api_loop)
     if not profiles:
-        return None
+        return False
     reserved = []
     legacy = set()
     with runtime.database.sync_session() as db, db.begin():
         if not lock_projection_source(db, first.knowledge_id, first.document_id):
-            return None
+            return False
         for row, claim, _ in _owned_rows(db, claims):
             profile = profiles[row.chunk_id]
             item = record_slots(row, claim, _desired_slots(claim, profile),
@@ -170,8 +171,8 @@ def project_group(runtime, claims):
                 reserved.append(item)
                 if row.batch_id is None and row.revision > 0:
                     legacy.add(row.chunk_id)
-    if not reserved:
-        return None
+    if not reserved or (api_loop is not None and len(reserved) != len(claims)):
+        return False
 
     def valid_keys():
         with runtime.database.sync_session() as db:
@@ -189,23 +190,23 @@ def project_group(runtime, claims):
     except (ApiError, TransportError, RuntimeError) as exc:
         # 成批断网不能触发同一轮按条重发。保留版本与位置，下轮整批幂等重试。
         errors = {c.data.chunk_id: type(exc).__name__ for c in reserved}
-    manual = False
+    # 旧版新增按整批确认。部分失败由请求方撤回，不能先结算成功的子集。
+    if api_loop is not None and errors:
+        raise ProjectionError("批量分块索引写入失败")
     with runtime.database.sync_session() as db, db.begin():
         doc = document_for_update(db, first.document_id, first.knowledge_id)
         if doc is None or doc.chunks_delete_requested_at is not None:
-            return None
-        for row, claim, now in _owned_rows(db, reserved):
+            return False
+        owned = list(_owned_rows(db, reserved))
+        if api_loop is not None and len(owned) != len(claims):
+            return False
+        for row, claim, now in owned:
             error = errors.get(row.chunk_id)
             apply_receipt(row, claim, error, runtime.settings.kb_chunk_es_max_attempts, now)
             if error:
                 note_index_retry(doc, row)
-            independent = row.batch_id is None or row.batch_id != doc.active_batch_id
-            replacing = doc.active_batch_mode == "replace" and row.deleted
-            if not error and independent and not replacing:
+            else:
                 settle_count(doc, row)
-                manual = True
         db.flush()
         complete_batch(db, doc)
-        if manual and doc.run == 0 and doc.progress == 1:
-            return first.knowledge_id, first.document_id
-    return None
+    return not errors and len(owned) == len(claims)

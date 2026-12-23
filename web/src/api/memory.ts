@@ -11,7 +11,7 @@ import type {
   ConfigForm as ExtractionConfigForm
 } from '@/views/MemoryExtractionEngine/types'
 import type {
-  ConfigForm as EmotionConfig
+  ConfigUpdateData as EmotionConfigUpdateData
 } from '@/views/EmotionEngine/types'
 import type {
   ConfigForm as SelfReflectionEngineConfig
@@ -385,7 +385,7 @@ export const getMemoryEmotionConfig = (config_id: string | string) => {
   return request.get('/memory_config/read_config_emotion', { config_id: config_id })
 }
 // Emotion Engine - Update configuration
-export const updateMemoryEmotionConfig = (values: EmotionConfig) => {
+export const updateMemoryEmotionConfig = (values: EmotionConfigUpdateData) => {
   return request.post('/memory_config/update_config_emotion', values)
 }
 // Reflection Engine - Get configuration

@@ -73,7 +73,7 @@ interface PrivateFileWorkspaceProps {
   setQuery: Dispatch<SetStateAction<Record<string, unknown>>>;
   directoryCollapsed: boolean;
   onToggleDirectory: () => void;
-  onRefreshKnowledgeBase: () => Promise<V1KnowledgeListItem | null>;
+  onRefreshKnowledgeBase: (silent?: boolean) => Promise<V1KnowledgeListItem | null>;
   onRefreshDirectory: () => Promise<void>;
   onOpenWikiPage: (pageId: string) => void;
 }
@@ -113,6 +113,11 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   const hasWikiIndex = knowledgeBase.index_strategy === 'wiki' || knowledgeBase.index_strategy === 'rag_wiki';
 
   const refreshTable = useCallback(() => tableRef.current?.loadData(), []);
+  // File changes should refresh both the file table and the knowledge base detail (doc_num etc.).
+  const refreshAfterFileChange = useCallback(() => {
+    refreshTable();
+    void onRefreshKnowledgeBase(true);
+  }, [onRefreshKnowledgeBase, refreshTable]);
 
   useEffect(() => {
     refreshTable();
@@ -229,7 +234,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       onOk: async () => {
         await deleteDocument(item.id as string);
         messageApi.success(t('common.deleteSuccess'));
-        refreshTable();
+        refreshAfterFileChange();
       },
     });
   };
@@ -285,7 +290,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
               {stripFileNameExtension(record.file_name || text, record.file_ext)}
             </span>
             {isQaDocument(record) && (
-              <Tag color="warning">
+              <Tag color="warning" size="small">
                 {t('knowledgeBase.legacyQa')}
               </Tag>
             )}
@@ -326,11 +331,9 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
             </button>
           );
         }
-        const processing = typeof record.progress === 'number'
-          && record.progress > 0 && record.progress < 1;
         return (
           <span className="rb:text-gray-600">
-            {processing ? t('knowledgeBase.documentWiki.processing') : t('knowledgeBase.documentWiki.pending')}
+            {t('knowledgeBase.documentWiki.pending')}
           </span>
         );
       },
@@ -370,7 +373,6 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
         );
       },
     },
-    { title: t('knowledgeBase.processingMode'), dataIndex: 'parser_id', key: 'parser_id', width: 100 },
     { title: 'ID', dataIndex: 'id', key: 'id' },
     ...(hasAction('business.knowledge:download') || hasAction('business.knowledge:delete') || hasAction('business.knowledge:reparse')
       ? [{
@@ -476,7 +478,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       />
       <UploadFileModalV1
         ref={uploadFileModalRef}
-        refresh={refreshTable}
+        refresh={refreshAfterFileChange}
         onRequestFiles={() => openFilePicker('append')}
       />
       <CreateFolderModal ref={createFolderModalRef} refreshTable={onRefreshDirectory} />

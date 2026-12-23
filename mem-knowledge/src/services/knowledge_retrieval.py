@@ -411,7 +411,9 @@ class KnowledgeRetrievalService:
             async with semaphore:
                 eligible = document_ids
                 if target.faq is None:
-                    eligible = await ready_document_ids(runtime, target.knowledge_id, document_ids)
+                    eligible = await ready_document_ids(
+                        runtime, target.knowledge_id, document_ids, request.file_names_filter
+                    )
                     if not eligible:
                         return index, TargetRetrievalResult(candidates=())
                 result = await cls._retrieve_target(
@@ -1226,7 +1228,8 @@ class KnowledgeRetrievalService:
             indices=target.index_name,
             top_k=top_k,
             score_threshold=threshold,
-            file_names_filter=tuple(request.file_names_filter),
+            # 文档改名后 ES 的历史文件名可能已经过期。使用按当前名称筛出的文档 ID。
+            file_names_filter=() if document_ids is not None else tuple(request.file_names_filter),
             document_ids_include=(
                 tuple(document_ids) if document_ids is not None else None
             ),
@@ -1280,7 +1283,8 @@ class KnowledgeRetrievalService:
                 ref_from_view(snapshot, snapshot.tenant_id),
                 pool=runtime.model_runtime,
             )
-            reranked = list(await reranker.acompress_documents(documents, query))
+            # 省略数量时部分适配器只返回默认前三条，后续过滤无法补回其余候选。
+            reranked = list(await reranker.acompress_documents(documents, query, top_n=top_k))
         except asyncio.CancelledError:
             raise
         except Exception as exc:

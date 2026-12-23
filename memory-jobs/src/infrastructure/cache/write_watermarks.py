@@ -3,6 +3,8 @@
 The key ``write_message:last_done:{end_user_id}`` is shared with the API: readers
 (the implicit-profile batch) filter on it, so the graph write must advance it just
 as ``write_message_task`` does, or those batches would never see a graph write.
+Stamps written to the business Redis by earlier graph-write builds are read as a
+legacy fallback until they expire.
 """
 
 import logging
@@ -25,17 +27,43 @@ def last_done_key(end_user_id: str) -> str:
 
 
 class RedisMemoryWriteWatermarks(MemoryWriteWatermarks):
-    def __init__(self, redis: RedisManager) -> None:
+    def __init__(
+        self, redis: RedisManager, legacy_redis: RedisManager | None = None
+    ) -> None:
         self._redis = redis
+        #: Stamps written to the business Redis before the writer was fixed.
+        self._legacy_redis = legacy_redis
 
     def last_done(self, user_ids: list[str]) -> list[str | None] | None:
+        keys = [last_done_key(user_id) for user_id in user_ids]
         try:
-            return self._redis.client().mget(
-                [last_done_key(user_id) for user_id in user_ids]
-            )
+            primary = self._redis.client().mget(keys)
         except RedisError:
             logger.warning("Cannot filter implicit profile batch by write timestamp", exc_info=True)
             return None
+        if self._legacy_redis is None:
+            return primary
+        try:
+            legacy = self._legacy_redis.client().mget(keys)
+        except RedisError:
+            logger.warning(
+                "Cannot read legacy implicit profile write timestamps", exc_info=True
+            )
+            return primary
+        return [_newer_stamp(old, new) for old, new in zip(primary, legacy, strict=True)]
+
+
+def _newer_stamp(primary: str | None, legacy: str | None) -> str | None:
+    if primary is None:
+        return legacy
+    if legacy is None:
+        return primary
+    try:
+        primary_time = datetime.fromisoformat(primary)
+        legacy_time = datetime.fromisoformat(legacy)
+    except (TypeError, ValueError):
+        return primary
+    return primary if primary_time >= legacy_time else legacy
 
 
 class RedisWriteWatermarkWriter:

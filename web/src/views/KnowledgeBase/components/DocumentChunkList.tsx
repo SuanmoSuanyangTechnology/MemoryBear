@@ -7,6 +7,7 @@ import InfiniteScroll from 'react-infinite-scroll-component';
 
 import SearchInput from '@/components/SearchInput';
 import RbMarkdown from '@/components/Markdown';
+import Tag from '@/components/Tag';
 import { deleteDocumentChunkV1 } from '@/api/knowledgeBaseV1';
 import type { V1ChunkItem } from '@/views/KnowledgeBase/typesDocumentV1';
 
@@ -25,7 +26,9 @@ interface DocumentChunkListProps {
   chunkHasMore: boolean;
   chunkLoading: boolean;
   isParentChildMode: boolean;
-  /** Legacy Q&A document: render as Q&A pairs, supports edit/delete/add. */
+  /** Whether chunks are still unavailable because the document is awaiting/undergoing parsing. */
+  isParsing?: boolean;
+  /** Legacy Q&A document: render as read-only Q&A pairs. */
   isQa: boolean;
   keywords?: string;
   knowledgeBaseId: string;
@@ -51,6 +54,7 @@ const DocumentChunkList = ({
   chunkHasMore,
   chunkLoading,
   isParentChildMode,
+  isParsing = false,
   isQa,
   keywords,
   knowledgeBaseId,
@@ -126,7 +130,6 @@ const DocumentChunkList = ({
       setChildContent('');
       message.success(t('knowledgeBase.childChunkAdded'));
     } catch {
-      message.error(t('knowledgeBase.childChunkAddFailed'));
     } finally {
       setChildSubmitting(false);
     }
@@ -228,51 +231,19 @@ const DocumentChunkList = ({
     );
   };
 
-  /** Legacy Q&A: card layout ("Q&A N" index + question/answer badges + delete), click to edit the whole card. */
+  /** Legacy Q&A: read-only card layout ("Q&A N" index + question/answer badges). */
   const renderQaCard = (item: V1ChunkItem, index: number) => {
     const question = item.question || item.content || '';
     const answer = item.answer || '';
     return (
       <article
         key={`qa_${chunkIdOf(item) || index}`}
-        onClick={() => onEditChunk(item, index)}
-        className="rb:cursor-pointer rb:rounded-[10px] rb:border rb:border-[#E5E6EB] rb:bg-white rb:px-3.5 rb:py-3 rb:hover:border-[#155EEF]"
+        className="rb:rounded-[10px] rb:border rb:border-[#E5E6EB] rb:bg-white rb:px-3.5 rb:py-3"
       >
         <Flex align="center" justify="space-between" gap={2} className="rb:mb-2.5!">
           <span className="rb:inline-flex rb:items-center rb:rounded-md rb:bg-[#F2F4F7] rb:px-2 rb:text-[12px] rb:font-semibold rb:leading-4.5 rb:text-[#344054]">
             {t('knowledgeBase.qaItem', { index: index + 1 })}
           </span>
-          <Flex align="center" gap={0.5}>
-            {canEdit && (
-              <Tooltip title={t('knowledgeBase.editChunk')}>
-                <Button
-                  type="text"
-                  size="small"
-                  icon={<EditOutlined />}
-                  aria-label={t('knowledgeBase.editFragment', { index: index + 1 })}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onEditChunk(item, index);
-                  }}
-                />
-              </Tooltip>
-            )}
-            {canEdit && (
-              <Tooltip title={t('knowledgeBase.deleteChunk')}>
-                <Button
-                  type="text"
-                  size="small"
-                  danger
-                  icon={<DeleteOutlined />}
-                  aria-label={t('knowledgeBase.deleteFragment', { index: index + 1 })}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleDeleteChunk(item, index);
-                  }}
-                />
-              </Tooltip>
-            )}
-          </Flex>
         </Flex>
 
         <Flex align="flex-start" gap={8}>
@@ -319,31 +290,40 @@ const DocumentChunkList = ({
             <h3 className="rb:text-[14px] rb:font-semibold rb:leading-5 rb:text-[#1D2129]">
               {isQa ? t('knowledgeBase.qaContent') : t('knowledgeBase.chunkContent')}
             </h3>
-            <span className="rb:text-[12px] rb:leading-4.5 rb:text-gray-600">{t('knowledgeBase.chunkTotalCount', { count: chunkTotal })}</span>
+            <span className="rb:text-[12px] rb:leading-4.5 rb:text-gray-600">
+              {isParsing
+                ? t('knowledgeBase.chunkUnavailable')
+                : t('knowledgeBase.chunkTotalCount', { count: chunkTotal })}
+            </span>
           </Flex>
-          {canEdit && (isQa ? (
-            <Button type="primary" size="small" icon={<PlusOutlined />} onClick={() => onInsertChunk()}>
-              {t('knowledgeBase.addQa')}
+          {!isParsing && isQa ? (
+            <Tag color="warning" circle size="small" className="rb:shrink-0">
+              {t('knowledgeBase.readOnly')}
+            </Tag>
+          ) : !isParsing && canEdit && !isParentChildMode && (
+            <Button type="primary" onClick={() => onInsertChunk()}>
+              + {t('knowledgeBase.addChunk')}
             </Button>
-          ) : !isParentChildMode && (
-            <Button type="primary" size="small" icon={<PlusOutlined />} onClick={() => onInsertChunk()}>
-              {t('knowledgeBase.addChunk')}
-            </Button>
-          ))}
+          )}
         </Flex>
-        <div className="rb:mt-3">
-          <SearchInput
-            placeholder={isQa ? t('knowledgeBase.searchQuestionOrAnswer') : t('knowledgeBase.searchChunk')}
-            onSearch={onSearch}
-            debounceDelay={300}
-            defaultValue={keywords}
-            variant="outlined"
-            className="rb:w-full!"
-          />
-        </div>
+        {!isParsing && (
+          <div className="rb:mt-3">
+            <SearchInput
+              placeholder={isQa ? t('knowledgeBase.searchQuestionOrAnswer') : t('knowledgeBase.searchChunk')}
+              onSearch={onSearch}
+              debounceDelay={300}
+              variant="outlined"
+              className="rb:w-full!"
+            />
+          </div>
+        )}
       </div>
 
-      {chunkLoading && chunks.length === 0 ? (
+      {isParsing ? (
+        <div className="rb:rounded-lg rb:border rb:border-dashed rb:border-[#D9D9D9] rb:px-4 rb:py-5 rb:text-center rb:text-[12px] rb:leading-5 rb:text-gray-500">
+          {t('knowledgeBase.parsingChunkTip')}
+        </div>
+      ) : chunkLoading && chunks.length === 0 ? (
         <Flex vertical gap={2.5}>
           <Skeleton active paragraph={{ rows: 2 }} />
           <Skeleton active paragraph={{ rows: 2 }} />

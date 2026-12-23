@@ -495,6 +495,8 @@ class KnowledgeMetadataService:
     async def get_document_metadata_async(
         db: AsyncSession,
         document_id: uuid.UUID,
+        *,
+        include_unbound: bool = False,
     ) -> dict[str, Any]:
         document = await db.get(Document, document_id)
         if document is None:
@@ -515,18 +517,22 @@ class KnowledgeMetadataService:
             document.meta_data or {},
             fields_by_name,
         )
-        fields = []
-        for binding in bindings:
-            field = fields_by_id.get(binding.metadata_id)
-            if field is not None:
-                fields.append(
-                    {
-                        "field_id": str(field.id),
-                        "name": field.name,
-                        "type": field.type,
-                        "value": metadata.get(field.name),
-                    }
-                )
+        bound_fields = {
+            binding.metadata_id: fields_by_id[binding.metadata_id]
+            for binding in bindings
+            if binding.metadata_id in fields_by_id
+        }
+        visible_fields = custom_fields if include_unbound else bound_fields.values()
+        fields = [
+            {
+                "field_id": str(field.id),
+                "name": field.name,
+                "type": field.type,
+                # A reused name may still have a value from an older field ID.
+                "value": metadata.get(field.name) if field.id in bound_fields else None,
+            }
+            for field in visible_fields
+        ]
         return {
             "document_id": str(document_id),
             "metadata": metadata,

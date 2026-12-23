@@ -14,7 +14,6 @@ from ..models.owned.chunk_jobs import KNN_FORWARD, KNN_REVERSE, KnnStage
 from ..rag.vdb.snapshot import require_complete
 from ..rag.vdb.vector_store import collection_name_for_knowledge
 from ..repositories.chunks import (
-    PG_ONLY,
     ChunkData,
     Claim,
     database_now,
@@ -158,7 +157,6 @@ def _switch(runtime, key, count, *, idle_legacy=frozenset()):
                 return
         logical = _scope(job).where(
             Chunk.deleted.is_(False),
-            or_(Chunk.chunk_type.is_(None), Chunk.chunk_type.not_in(PG_ONLY)),
         )
         if db.scalar(select(func.count()).select_from(logical.subquery())) != count:
             raise ProjectionError("目标索引逻辑记录计数不符")
@@ -196,7 +194,8 @@ def _rows(db, key, claims, *, reserve=False, profiles=None, copied=None):
         if reserve:
             slots = (
                 _desired_slots(claim, profiles[row.chunk_id])
-                if copied is None else set(copied.get(row.chunk_id, {}))
+                if copied is None or claim.data.reference_only
+                else set(copied.get(row.chunk_id, {}))
             )
             row.es_issued_slots = sorted(slots | set(row.es_issued_slots))
             claim = replace(claim, issued=tuple(row.es_issued_slots))
@@ -274,7 +273,7 @@ def _load_vectors(runtime, key, job, claims, profiles):
         for claim in claims:
             chunk_id = claim.data.chunk_id
             profile = profiles[chunk_id]
-            if not (claim.deleted or claim.data.pg_only or profile.multimodal):
+            if not (claim.deleted or claim.data.reference_only or profile.multimodal):
                 raise ProjectionError("迁移期间向量模型类型已改变")
             validate_units(claim, profile.chunk, copied.get(chunk_id, {}))
         return copied
