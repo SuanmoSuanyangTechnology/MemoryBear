@@ -147,7 +147,7 @@ def _auth_error(
     return JSONResponse(
         status_code=status_code,
         content=fail(code=code.value, msg=message, error=detail),
-        headers={TRACE_ID_HEADER: request.state.trace_id},
+        headers={TRACE_ID_HEADER: request.state.trace_id} if getattr(request.state, 'trace_id', None) else None,
     )
 
 
@@ -170,6 +170,8 @@ class ModelAuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         if self._gateway is not None:
             return await self._gateway_dispatch(request, call_next)
+        if request.url.path.startswith('/internal/v1/billing/'):
+            return _auth_error(request, 403, 'Billing requires gateway service verification; direct mode is unsupported')
         # direct: the only path trusts the X-Model-* identity headers injected
         # by the upstream (gateway after terminating credentials / host proxy
         # wiring). Credentials are neither verified nor consumed here — the
@@ -207,6 +209,8 @@ class ModelAuthMiddleware(BaseHTTPMiddleware):
             return _auth_error(request, 401, "invalid token", exception=exc)
         if ctx is None:
             # 通道 2：宿主代理直连豁免（过渡态，NetworkPolicy 兜底受信来源）
+            if request.url.path.startswith('/internal/v1/billing/'):
+                return _auth_error(request, 403, 'Billing requires gateway service verification; host proxy is unsupported')
             return await call_next(request)
         # Empty strings are a valid wire form for absent optional claims (the
         # interpreter defaults a missing workspace_id to ""); normalize them and
@@ -220,6 +224,8 @@ class ModelAuthMiddleware(BaseHTTPMiddleware):
             )
         except ValidationError as exc:
             return _auth_error(request, 401, "invalid token claims", exception=exc)
+        request.state.verified_caller_service = getattr(ctx, "caller_service", None)
+        request.state.verified_auth_type = getattr(ctx, 'auth_type', None)
         request.state.is_api_key = getattr(ctx, "auth_type", None) == "api_key" and bool(getattr(ctx, "api_key_id", None))
         request.state.principal = principal
         return await call_next(request)
