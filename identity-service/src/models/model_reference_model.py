@@ -24,5 +24,8 @@ class ModelConfig(ReadOnlyBase):
 
     id = Column(UUID(as_uuid=True), primary_key=True)
     model_id = Column(UUID(as_uuid=True), nullable=True)
+    tenant_id = Column(UUID(as_uuid=True), nullable=False)
+    provider = Column(String, nullable=False)
+    is_public = Column(Boolean, default=False, nullable=False)
     name = Column(String, nullable=False)
     display_name = Column(String(255), nullable=True)
