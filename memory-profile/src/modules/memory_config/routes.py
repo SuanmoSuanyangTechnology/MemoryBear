@@ -15,11 +15,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Query, Request
 from fastapi.responses import JSONResponse
+from mem_permission.enforcement import require_tenant_read
 
 from src.common.external_api import external_api
 from src.common.responses import ApiResponse
 from src.middleware.auth import MemoryPrincipal
-from mem_permission.enforcement import require_tenant_read
 from src.middleware.identity import require_memory_context
 from src.modules.memory_config.handler import MemoryConfigHandler
 from src.permission_runtime import require_tenant_action, require_tenant_menu
