@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter
 
+from .routes.billing import router as billing_router
 from .routes.health import router as health_router
 from .routes.invoke import router as invoke_router
 from .routes.metrics import router as metrics_router
@@ -13,6 +14,7 @@ from .routes.workspace_model_selection import router as workspace_model_selectio
 
 internal_v1_router = APIRouter(prefix="/internal/v1")
 internal_v1_router.include_router(health_router)
+internal_v1_router.include_router(billing_router)
 internal_v1_router.include_router(invoke_router)
 internal_v1_router.include_router(models_router)
 internal_v1_router.include_router(workspace_model_selection_router)

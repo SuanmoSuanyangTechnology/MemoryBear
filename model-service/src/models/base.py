@@ -27,10 +27,8 @@ class ReadOnlyBase(DeclarativeBase):
     pass
 
 
-# Tables this service writes at runtime — the only DML targets allowed by
-# scripts/check_no_host_writes.py. Their DDL is managed by the host
-# (enterprise) migration chain (ownership moved back there).
-SERVICE_WRITE_TABLES = frozenset(
+# Historical mappings still excluded from this service's migration chain.
+_HOST_MODEL_TABLES = frozenset(
     {
         "model_configs",
         "model_bases",
@@ -46,13 +44,17 @@ SERVICE_WRITE_TABLES = frozenset(
 # - model_api_keys / model_config_api_key_association: frozen transitional
 #   entities (retired with the old write path), host-managed
 # - tenants: minimal FK anchor, monolith table
-HOST_OWNED_TABLES = SERVICE_WRITE_TABLES | frozenset(
+HOST_OWNED_TABLES = _HOST_MODEL_TABLES | frozenset(
     {
         "model_api_keys",
         "model_config_api_key_association",
         "tenants",
     }
 )
+
+
+# Billing tables belong to this service for both DML and DDL.
+SERVICE_WRITE_TABLES = _HOST_MODEL_TABLES | {'model_billing_details', 'model_billing_exceptions'}
 
 
 def utcnow_naive() -> datetime:

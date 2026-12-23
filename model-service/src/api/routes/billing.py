@@ -1,0 +1,91 @@
+"""Internal M7 reads. Only the ledger knows the posting month, not the model clock."""
+from decimal import Decimal
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ...models.billing import ModelBillingDetail as Detail
+from ...utils.datetime_utils import to_timestamp_ms
+from ..dependencies import Principal, get_async_db
+from ..schemas.common import success
+
+router = APIRouter(prefix='/billing', tags=['Billing'])
+
+
+async def _tenant(request: Request, tenant_id: UUID) -> UUID:
+    principal = getattr(request.state, 'principal', None)
+    if (getattr(request.state, 'verified_caller_service', None) != 'ops-service'
+            or not isinstance(principal, Principal) or principal.tenant_id != tenant_id
+            or getattr(request.state, 'is_api_key', False)):
+        raise HTTPException(403, 'Billing reads require the verified tenant-scoped ops service')
+    return tenant_id
+
+
+Tenant = Annotated[UUID, Depends(_tenant)]
+Database = Annotated[AsyncSession, Depends(get_async_db)]
+UsageId = Annotated[int, Query(gt=0, le=2**63 - 1)]
+
+
+def _wire(row):
+    item = dict(row)
+    item['amount'] = format(item['amount'], 'f')
+    item['created_at'] = to_timestamp_ms(item['created_at'])
+    return item
+
+
+@router.get('/details')
+async def details(tenant: Tenant, db: Database,
+                  usage_record_id: list[UsageId] | None = Query(None, max_length=200),
+                  event_id: UUID | None = None, page: int = Query(1, ge=1),
+                  pagesize: int = Query(20, ge=1, le=100),
+                  after_usage_id: int | None = Query(None, ge=0, le=2**63 - 1),
+                  limit: int = Query(200, ge=1, le=200), billed_only: bool = False):
+    """List by tenant, batch by usage IDs, or scan all positive rows independently of posting month."""
+    d = Detail
+    scope = [d.tenant_id == tenant]
+    fields = (d.id, d.tenant_id, d.usage_record_id, d.amount, d.currency, d.status,
+              d.ledger_entry_id, d.created_at)
+    if billed_only and (usage_record_id or after_usage_id is not None):
+        raise HTTPException(400, 'Reconciliation requires all statuses')
+    if after_usage_id is not None:
+        if usage_record_id or event_id:
+            raise HTTPException(400, 'Reverse scan cannot be restricted to selected events')
+        rows = (await db.execute(select(*fields).where(*scope, d.amount > 0,
+            d.usage_record_id > after_usage_id).order_by(d.usage_record_id).limit(limit + 1))).mappings().all()
+        return success(data={'items': [_wire(r) for r in rows[:limit]], 'scope': 'all_positive',
+                             'hasnext': len(rows) > limit})
+    if usage_record_id:
+        if len(set(usage_record_id)) != len(usage_record_id) or event_id:
+            raise HTTPException(400, 'Invalid billing batch')
+        rows = (await db.execute(select(*fields).where(*scope, d.usage_record_id.in_(usage_record_id))
+                                 .order_by(d.usage_record_id))).mappings().all()
+        return success(data={'items': [_wire(r) for r in rows], 'scope': 'batch'})
+    if billed_only:
+        scope.append(d.status == 'billed')
+    if event_id:
+        scope.append(d.event_id == event_id)
+    total = await db.scalar(select(func.count()).select_from(d).where(*scope))
+    rows = (await db.execute(select(*fields, d.event_id, d.config_id, d.public_model_name,
+        d.billing_type, d.business_source, d.usage_details, d.unit_prices, d.input_tokens,
+        d.output_tokens, d.price_version_id).where(*scope).order_by(d.created_at.desc(), d.id.desc())
+        .offset((page - 1) * pagesize).limit(pagesize))).mappings().all()
+    return success(data={'items': [_wire(r) for r in rows],
+                         'page': dict(page=page, pagesize=pagesize, total=total, hasnext=page * pagesize < total)})
+
+
+@router.get('/summary')
+async def summary(tenant: Tenant, db: Database,
+                  status: Literal['pending', 'billed', 'failed'] | None = None):
+    """Diagnostic totals by currency and status, never a substitute for the ops ledger."""
+    d = Detail
+    stmt = select(d.currency, d.status, func.count().label('detail_count'),
+                  func.sum(d.amount).label('amount'), func.sum(d.input_tokens).label('input_tokens'),
+                  func.sum(d.output_tokens).label('output_tokens')).where(d.tenant_id == tenant)
+    if status:
+        stmt = stmt.where(d.status == status)
+    rows = (await db.execute(stmt.group_by(d.currency, d.status).order_by(d.currency, d.status))).mappings()
+    return success(data={'tenant_id': str(tenant), 'scope': 'all_periods',
+                         'items': [dict(r, amount=format(r['amount'] or Decimal(0), 'f')) for r in rows]})
