@@ -1,18 +1,22 @@
-import type { FC } from 'react'
+import { useState, type FC } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Flex } from 'antd'
 
 import type { LogItem } from '../types'
 import type { MemoryStageKey } from '../constants'
 import CodeBlock from '@/components/Markdown/CodeBlock'
+import CopyBtn from '@/components/Markdown/CopyBtn'
+import Tag from '@/components/Tag'
 import ScoreMergeContent from './ScoreMergeContent'
 import UserMetadataContent from './UserMetadataContent'
+import HybridRetrievalContent from './HybridRetrievalContent'
 import CommunityStageContent from './CommunityStageContent'
-import Markdown from '@/components/Markdown';
+import Markdown from '@/components/Markdown'
 
 interface StageContentProps {
   stage: MemoryStageKey
   log: LogItem
+  agentContext?: string
 }
 
 type RecordValue = Record<string, unknown>
@@ -136,14 +140,28 @@ const QueryPreprocessContent: FC<{ log: LogItem }> = ({ log }) => {
     ['processed_query', 'rewritten_query', 'normalized_query', 'result'],
   )
   const results = Array.isArray(result) ? result : [result ?? original]
+  const willSplit = data.will_split
 
   return (
     <Flex vertical gap={10} className="rb:text-[12px] rb:leading-4">
       <div>
-        <p className="rb:mt-0.5 rb:text-gray-500">
-          {t('memoryConversation.queryPreprocess.original')}
-        </p>
-        <p className="rb:text-gray-900">
+        <Flex align="center" justify="space-between" gap={8}>
+          <p className="rb:mt-0.5 rb:text-gray-500">
+            {t('memoryConversation.queryPreprocess.original')}
+          </p>
+          {typeof willSplit === 'boolean' && (
+            <Tag
+              size="small"
+              variant="borderless"
+              color={willSplit ? 'processing' : 'default'}
+            >
+              {t(willSplit
+                ? 'memoryConversation.queryPreprocess.willSplit'
+                : 'memoryConversation.queryPreprocess.noSplit')}
+            </Tag>
+          )}
+        </Flex>
+        <p className="rb:text-gray-900 rb:wrap-break-word">
           {textValue(original)}
         </p>
       </div>
@@ -154,7 +172,7 @@ const QueryPreprocessContent: FC<{ log: LogItem }> = ({ log }) => {
         <Flex wrap gap={6}>
           {results.map((item, index) => (
             <span
-              className="rb:inline-block rb:rounded-md rb:bg-[#ECF2FE] rb:px-2 rb:py-1"
+              className="rb:inline-block rb:rounded-md rb:bg-[#ECF2FE] rb:px-2 rb:py-1 rb:wrap-break-word"
               key={`${textValue(item)}-${index}`}
             >
               {textValue(item, textValue(original))}
@@ -215,14 +233,58 @@ const ProblemSplitContent: FC<{ log: LogItem }> = ({ log }) => {
   )
 }
 
-const FinalAnswerContent: FC<{ log: LogItem }> = ({ log }) => {
+const SectionLabel: FC<{ children: React.ReactNode }> = ({ children }) => (
+  <p className="rb:mb-1 rb:text-[11px] rb:leading-4 rb:text-gray-600">
+    {children}
+  </p>
+)
+
+const FinalAnswerContent: FC<{ log: LogItem; agentContext?: string }> = ({ log, agentContext }) => {
   const { t } = useTranslation()
   const data = getData(log)
+  const [showRaw, setShowRaw] = useState(false)
   const resultStages = getResultStages(data.result)
   const stages = resultStages.length ? resultStages : getResultStages(log.data)
+  const rawContext = agentContext
+    ?? (typeof data.result === 'string' && data.result.trim() ? data.result : undefined)
+  const context = rawContext
+    ? rawContext
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#x27;/g, "'")
+        .replace(/&#39;/g, "'")
+        .replace(/&amp;/g, '&')
+    : undefined
+  const rawResult = Array.isArray(data.raw_result) ? data.raw_result : []
+  const rawIntermediateOutputs = Array.isArray(data.raw_intermediate_outputs)
+    ? data.raw_intermediate_outputs.map(asRecord)
+    : []
+  const answer = firstValue(data, ['answer', 'content'])
 
   return (
-    <Flex vertical gap={10}>
+    <Flex vertical gap={12}>
+      {rawIntermediateOutputs.length > 0 && (
+        <div>
+          <SectionLabel>
+            {t('memoryConversation.finalAnswer.intermediate')}
+          </SectionLabel>
+          <Flex gap={6} wrap>
+            {rawIntermediateOutputs.map((item, index) => (
+              <Tag
+                size="small"
+                variant="borderless"
+                color="default"
+                key={`${textValue(item.type, 'output')}-${index}`}
+              >
+                {textValue(item.title ?? item.type, 'output')}
+                {Array.isArray(item.data) ? ` · ${item.data.length}` : ''}
+                {item.total !== undefined ? ` · ${textValue(item.total)}` : ''}
+              </Tag>
+            ))}
+          </Flex>
+        </div>
+      )}
       {stages.length > 0 && (
         <div>
           <p className="rb:mb-1 rb:text-[12px] rb:leading-4.5 rb:text-gray-600">
@@ -240,27 +302,75 @@ const FinalAnswerContent: FC<{ log: LogItem }> = ({ log }) => {
           </Flex>
         </div>
       )}
+      {context && (
+        <div>
+          <Flex align="center" justify="space-between" gap={8} className="rb:mb-1!">
+            <div className="rb:min-w-0">
+              <p className="rb:text-[12px] rb:font-medium rb:leading-4.5 rb:text-gray-900">
+                {t('memoryConversation.finalAnswer.agentContext')}
+              </p>
+              <p className="rb:text-[10px] rb:leading-4 rb:text-gray-500">
+                {t('memoryConversation.finalAnswer.agentContextDesc')}
+                {' · '}
+                {t('memoryConversation.finalAnswer.agentContextChars', { count: context.length })}
+              </p>
+            </div>
+            <CopyBtn value={context} className="rb:shrink-0!" />
+          </Flex>
+          <div className="rb:max-h-60 rb:overflow-auto rb:whitespace-pre-wrap rb:wrap-break-word rb:rounded-lg rb:border rb:border-gray-200 rb:bg-white rb:p-2.5 rb:text-[11px] rb:leading-5 rb:text-gray-800">
+            {context}
+          </div>
+        </div>
+      )}
+      {rawResult.length > 0 && (
+        <div>
+          <Flex align="center" justify="space-between" gap={8} className="rb:mb-1!">
+            <SectionLabel>
+              {t('memoryConversation.finalAnswer.rawResult')}
+              {' · '}
+              {t('memoryConversation.finalAnswer.rawResultCount', { count: rawResult.length })}
+            </SectionLabel>
+            <button
+              type="button"
+              className="rb:cursor-pointer rb:border-0 rb:bg-transparent rb:p-0 rb:text-[11px] rb:text-blue-500"
+              onClick={() => setShowRaw(previous => !previous)}
+            >
+              {t(showRaw ? 'memoryConversation.collapseRaw' : 'memoryConversation.expandRaw')}
+            </button>
+          </Flex>
+          {showRaw && (
+            <div className="rb:rounded-lg rb:border rb:border-gray-200 rb:overflow-hidden">
+              <CodeBlock
+                size="small"
+                background="#FFFFFF"
+                needCopy
+                value={JSON.stringify(rawResult, null, 2)}
+              />
+            </div>
+          )}
+        </div>
+      )}
       <div>
         <p className="rb:mb-2 rb:text-[12px] rb:leading-4.5 rb:text-gray-600">
           {t('memoryConversation.finalAnswer.answer')}
         </p>
         <p className="rb:text-[12px] rb:leading-4.5 rb:text-gray-900">
-          <Markdown content={textValue(firstValue(data, ['answer', 'content']))} />
+          <Markdown content={textValue(answer)} />
         </p>
       </div>
     </Flex>
   )
 }
 
-const StageContent: FC<StageContentProps> = ({ stage, log }) => {
+const StageContent: FC<StageContentProps> = ({ stage, log, agentContext }) => {
   if (stage.startsWith('community')) return <CommunityStageContent stage={stage} log={log} />
   if (stage === 'requestMode') return <RequestModeContent log={log} />
   if (stage === 'queryPreprocess') return <QueryPreprocessContent log={log} />
   if (stage === 'problemSplit') return <ProblemSplitContent log={log} />
   if (stage === 'userMetadata') return <UserMetadataContent log={log} />
-  if (stage === 'hybridRetrieval') return null
+  if (stage === 'hybridRetrieval') return <HybridRetrievalContent log={log} />
   if (stage === 'scoreMerge') return <ScoreMergeContent log={log} />
-  if (stage === 'finalAnswer') return <FinalAnswerContent log={log} />
+  if (stage === 'finalAnswer') return <FinalAnswerContent log={log} agentContext={agentContext} />
   return null
 }
 
