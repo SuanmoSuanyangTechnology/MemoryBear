@@ -35,7 +35,8 @@ dependencies = [
     "certifi==2026.11.20",
     "elasticsearch[async]==8.16.0",
     "error-core",
-    "fastapi==0.165.0",
+    # OTel extra: FastAPI 0.165 native telemetry needs the SDK + OTLP HTTP exporter.
+    "fastapi[opentelemetry]==0.165.0",
     # Pins are explicit per service: this one runs the migrated generation
     # pipelines on its own FastAPI line and may lead the API host's versions,
     # so do not "align" them with api/pyproject.toml without re-validating the

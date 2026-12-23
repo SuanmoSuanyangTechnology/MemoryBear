@@ -80,6 +80,15 @@ class CeleryUnitPublisher(UnitPublisher):
             priority=int(TaskPriority.BACKGROUND),
         )
 
+    def publish_expired_end_user_delete(
+        self, *, end_user_id: str, inflight_token: str
+    ) -> None:
+        self._sender().send_task(
+            TaskName.EXPIRED_END_USER_DELETE.value,
+            kwargs={"end_user_id": end_user_id, "inflight_token": inflight_token},
+            priority=int(TaskPriority.BACKGROUND),
+        )
+
     def publish_profile_cache(
         self,
         *,

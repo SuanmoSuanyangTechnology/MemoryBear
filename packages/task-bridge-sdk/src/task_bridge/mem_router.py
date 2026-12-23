@@ -49,6 +49,10 @@ class TaskName(StrEnum):
     REEMBED_END_USER = "memory_jobs.reembed.end_user"
     USER_TAGS_SCAN = "memory_jobs.user_tags.scan"
     USER_TAGS_REFRESH = "memory_jobs.user_tags.refresh"
+    #: Periodic sweep dispatching soft deletion of expired temporary end users.
+    EXPIRED_END_USER_SCAN = "memory_jobs.expired_end_user.scan"
+    #: Soft-delete one expired temporary end user under the memory_write lock.
+    EXPIRED_END_USER_DELETE = "memory_jobs.expired_end_user.delete"
     GDS_TOPOLOGY_SCAN = "memory_jobs.gds_topology.scan"
     GDS_TOPOLOGY_COMPUTE = "memory_jobs.gds_topology.compute"
     METADATA_MIGRATION_SCAN = "memory_jobs.metadata_migration.scan"
@@ -217,6 +221,7 @@ _SWEEP_TASKS = frozenset(
     {
         TaskName.WORKSPACE_STATISTICS_SCAN.value,
         TaskName.USER_TAGS_SCAN.value,
+        TaskName.EXPIRED_END_USER_SCAN.value,
         TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
         TaskName.SCENE_SUMMARY_SCAN_IDLE.value,
         TaskName.FORGETTING_SCAN.value,

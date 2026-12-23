@@ -10,6 +10,9 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from src.models.base import Base
 
+#: Host-owned ``end_users.identity_status`` value for temporary identities.
+IDENTITY_STATUS_TEMPORARY = "temporary"
+
 
 def _utcnow_naive() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
@@ -22,11 +25,23 @@ class EndUser(Base):
     workspace_id = Column(UUID(as_uuid=True), nullable=False)
     other_name = Column(String, nullable=False, default="")
     is_active = Column(Boolean, nullable=False, default=True)
+    identity_status = Column(
+        String,
+        nullable=False,
+        default=IDENTITY_STATUS_TEMPORARY,
+        server_default=IDENTITY_STATUS_TEMPORARY,
+        comment="身份状态: temporary / confirmed / expired",
+    )
     memory_count = Column(Integer, nullable=False, default=0)
     memory_tags = Column(JSONB, nullable=True)
     memory_tags_source_fingerprint = Column(String, nullable=True)
     memory_tags_updated_at = Column(DateTime, nullable=True)
     write_time = Column(DateTime, nullable=True)
+    grace_period_until = Column(
+        DateTime,
+        nullable=True,
+        comment="宽限期截止时间，NULL 表示未触发宽限期",
+    )
     created_at = Column(DateTime, nullable=True, default=_utcnow_naive)
     memory_insight = Column(Text, nullable=True)
     behavior_pattern = Column(Text, nullable=True)

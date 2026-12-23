@@ -213,6 +213,16 @@ class JobsSettings(BaseSettings):
     user_tag_refresh_minute: int = Field(
         30, ge=0, le=59, validation_alias="USER_TAG_REFRESH_MINUTE"
     )
+    # Daily expired temporary end-user cleanup, reusing the API's names (UTC).
+    expired_end_user_scan_enabled: bool = Field(
+        True, validation_alias="JOBS_EXPIRED_END_USER_SCAN_ENABLED"
+    )
+    expired_end_user_scan_hour: int = Field(
+        17, ge=0, le=23, validation_alias="EXPIRED_END_USER_SCAN_HOUR"
+    )
+    expired_end_user_scan_minute: int = Field(
+        0, ge=0, le=59, validation_alias="EXPIRED_END_USER_SCAN_MINUTE"
+    )
 
     # Daily workspace memory totals, using the original API schedule (UTC).
     memory_increment_hour: int = Field(2, ge=0, le=23, validation_alias="MEMORY_INCREMENT_HOUR")
