@@ -69,6 +69,26 @@ def _build_workspace_models_response(
     }
 
 
+def _model_deprecation_flags(
+    db: Session, values: dict[str, Any]
+) -> dict[str, bool]:
+    """Per-slot deprecation flags read from the reference model tables."""
+
+    flags = workspace_repository.get_model_deprecation_flags(
+        db, [values.get(slot) for slot in WORKSPACE_MODEL_SLOTS]
+    )
+    deprecated = {slot: False for slot in WORKSPACE_MODEL_SLOTS}
+    for slot in WORKSPACE_MODEL_SLOTS:
+        raw = values.get(slot)
+        if not raw:
+            continue
+        try:
+            deprecated[slot] = flags.get(str(uuid.UUID(str(raw))), False)
+        except (TypeError, ValueError):
+            continue
+    return deprecated
+
+
 def _resolve_update_target(
     db: Session,
     workspace: Workspace,
@@ -179,13 +199,18 @@ def get_workspace_models(
     """Workspace slots + active reembed job id (job lookup degrades to None)."""
 
     workspace = _workspace_or_not_found(db, workspace_id)
+    values = {slot: getattr(workspace, slot) for slot in WORKSPACE_MODEL_SLOTS}
     response = _build_workspace_models_response(
         {
-            **{slot: getattr(workspace, slot) for slot in WORKSPACE_MODEL_SLOTS},
+            **values,
             "is_default_config": workspace.is_default_config,
             "default_model_notice_pending": workspace.default_model_notice_pending,
         },
         locale=locale,
+    )
+    deprecated = _model_deprecation_flags(db, values)
+    response.update(
+        {f"{slot}_deprecated": deprecated[slot] for slot in WORKSPACE_MODEL_SLOTS}
     )
     tenant_id = workspace.tenant_id
     actor_id = actor.id

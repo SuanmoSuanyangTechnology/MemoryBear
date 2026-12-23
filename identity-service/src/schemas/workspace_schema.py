@@ -190,6 +190,17 @@ class WorkspaceModelsResponse(WorkspaceModelsConfig):
     )
 
 
+class WorkspaceModelsDetailResponse(WorkspaceModelsResponse):
+    """``GET /workspace_models`` 响应：模型配置 + 各槽位模型是否已弃用。"""
+
+    llm_deprecated: bool = Field(default=False, description="LLM模型是否已弃用")
+    embedding_deprecated: bool = Field(default=False, description="嵌入模型是否已弃用")
+    rerank_deprecated: bool = Field(default=False, description="重排序模型是否已弃用")
+    vision_deprecated: bool = Field(default=False, description="视觉模型是否已弃用")
+    audio_deprecated: bool = Field(default=False, description="音频模型是否已弃用")
+    video_deprecated: bool = Field(default=False, description="视频模型是否已弃用")
+
+
 class WorkspaceModelOptionItem(BaseModel):
     """候选/默认模型条目（契约 v2 三列能力载体）。"""
 
