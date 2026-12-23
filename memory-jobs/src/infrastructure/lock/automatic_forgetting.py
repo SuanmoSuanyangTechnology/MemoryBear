@@ -69,9 +69,8 @@ class _AutomaticForgettingWriteLock(RedisFairLock):
 
 
 class RedisAutomaticForgetting(AutomaticForgettingCoordination):
-    def __init__(self, redis: RedisManager, backend_redis: RedisManager) -> None:
+    def __init__(self, redis: RedisManager) -> None:
         self._redis = redis
-        self._backend_redis = backend_redis
 
     def recover_expired(self) -> int:
         return int(self._redis.client().eval(_REAP, len(_KEYS), *_KEYS, 500))
@@ -112,7 +111,7 @@ class RedisAutomaticForgetting(AutomaticForgettingCoordination):
     def write_lock(self, user_id: str) -> Iterator[_AutomaticForgettingWriteLock]:
         lock = _AutomaticForgettingWriteLock(
             key=f"memory_write:{user_id}",
-            redis_client=self._backend_redis.client(),
+            redis_client=self._redis.client(),
             expire=1200,
             timeout=60,
             auto_renewal=True,

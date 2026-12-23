@@ -325,6 +325,8 @@ PeriodicTask(
 - `DATABASE_*` / `REDIS_*` / `ELASTICSEARCH_*` / `NEO4J_*` 与 API 同名，可复用同一份部署配置。
 - `DATABASE_URL` 允许是 `postgresql+asyncpg://`，服务会自动改写为 `postgresql+psycopg://`。
 - `REDIS_DB_CELERY_BROKER=3`、`REDIS_DB_CELERY_BACKEND=4` 必须与 API 一致。
+- 所有 `memory_write:{end_user_id}` 写锁统一使用业务 Redis（`REDIS_DB`），
+  与 memory-profile 的删除/归并路径共用同一 keyspace；不要把写锁放到结果后端库。
 - 不要设置裸的 `BROKER_URL` / `RESULT_BACKEND`：会被 Celery 的 Click CLI 劫持。
 - `JOBS_STARTUP_DEPENDENCY_CHECK=true` 可让 worker 在依赖不可用时启动失败（默认关闭，
   避免瞬时故障导致 worker 无法就绪）。
@@ -392,13 +394,16 @@ docker build -f memory-jobs/Dockerfile -t harbor.rboa.redbearai.com/rb/memory-jo
 部署已有覆盖值时必须原样传给新 Beat 和 Worker。
 
 扫描按原 PG 条件以 500 个 ID 分页，用 `gds_topology:inflight:{end_user_id}` 去重。
-计算核对 token 后，用结果后端 Redis 上的 `memory_write:{end_user_id}` 公平写锁
-（600 秒租期、30 秒等待、自动续期）保护 Neo4j 建图、算分、清图及 PG Outbox 入队。
-扫描占位、token 读取、公平写锁和最终 Lua 删除共用 runtime 的
-`result_backend_redis`，连接地址取 `resolved_celery_result_backend`。
-显式配置 `CELERY_RESULT_BACKEND` 时，GDS 使用该地址；默认由业务 Redis URL 和
-`REDIS_DB_CELERY_BACKEND`（默认 DB 4）生成。该连接参与依赖探测、连接池快照，
-由 runtime 懒初始化、fork 后重置并关闭。
+扫描占位、token 读取和最终 Lua 删除使用 runtime 的 `result_backend_redis`，
+连接地址取 `resolved_celery_result_backend`。显式配置 `CELERY_RESULT_BACKEND` 时，
+GDS 使用该地址；默认由业务 Redis URL 和 `REDIS_DB_CELERY_BACKEND`（默认 DB 4）生成。
+该连接参与依赖探测、连接池快照，由 runtime 懒初始化、fork 后重置并关闭。
+
+计算核对 token 后，用业务 Redis（`runtime.redis`，`REDIS_DB`）上的
+`memory_write:{end_user_id}` 公平写锁（600 秒租期、30 秒等待、自动续期）保护
+Neo4j 建图、算分、清图及 PG Outbox 入队；与 memory-profile 的删除/归并、
+memory-jobs 的其他用户写锁共用同一把锁。这与原 API 写锁落在结果后端库不同，
+迁移后所有 memory-jobs 的 `memory_write:*` 都统一使用业务 Redis。
 
 三条自动提交 Cypher 与 API 原实现逐字一致。GDS 专用 WRITE session 不传 database，
 沿用旧 API 连接账号的默认库；其他任务仍遵守 `NEO4J_DATABASE`。
@@ -419,8 +424,10 @@ Celery 扫描入口只接受零个业务参数；计算入口为
 ### 切换与回退
 
 1. 先部署含新 task-bridge 契约和两个注册项的 Worker，暂不启动新版 Beat；
-   核对结果后端 Redis 地址与 API 锁连接指向同一实例和库，以及 PG、Neo4j 账号默认库
-   和 GDS 权限。覆盖默认及自定义 Redis 库，并实际验证新旧进程的占位去重和用户写锁。
+   核对结果后端 Redis 地址与 API 在途占位连接指向同一实例和库、业务 Redis 与
+   memory-profile/API 写入删除路径的 `memory_write:*` 锁指向同一实例和库，以及
+   PG、Neo4j 账号默认库和 GDS 权限。覆盖默认及自定义 Redis 库，并实际验证新旧进程的
+   占位去重和用户写锁。
    核对各队列沿用已有的池类型与并发配置，并验证 Redis、PostgreSQL 和 Neo4j
    的连接与请求超时配置。
 2. 停止 API Beat 的 `run-gds-topology-score` 投递，随后启动新版 memory-jobs Beat。
@@ -499,7 +506,8 @@ key、字段与任务名）。
 使用 `result_backend_redis`，与 API 原 `get_sync_redis_client` 的 keyspace 一致（需与 API
 的 `REDIS_DB_CELERY_BACKEND` 指向同一实例和库）；用户写锁 `memory_write:{end_user_id}`
 （1200 秒租期、60 秒等待、自动续期）使用业务 Redis（`runtime.redis`），与
-`MemoryWriteLockFactory` 及 API 写入控制器共用同一把锁。删除单元在写锁内确认锁仍有效后，
+`MemoryWriteLockFactory`、memory-profile 删除/归并及 API 写入删除控制器共用同一把锁。
+删除单元在写锁内确认锁仍有效后，
 用单条带完整过期条件的 UPDATE 置 `is_active=false`；写锁超时或失效时任务失败，条件不再
 满足或已非活跃时跳过，不改 `identity_status`，也不清理 Neo4j 数据。过时超过 1 小时的定时
 扫描消息由 `expires=3600` 丢弃，避免恢复后补跑。
