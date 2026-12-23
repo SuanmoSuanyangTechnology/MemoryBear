@@ -66,6 +66,7 @@ _RESOURCE_NOT_FOUND = {
     "update_knowledge": "KB_KNOWLEDGE_NOT_FOUND",
     "delete_knowledge": "KB_KNOWLEDGE_NOT_FOUND",
     "get_document": "KB_DOCUMENT_NOT_FOUND",
+    "patch_document_configuration": "KB_DOCUMENT_NOT_FOUND",
     "update_document": "KB_DOCUMENT_NOT_FOUND",
     "delete_document": "KB_DOCUMENT_NOT_FOUND",
     "get_file": "KB_FILE_NOT_FOUND",
