@@ -61,6 +61,7 @@
 | `memory_jobs.metadata_migration.scan` | 元数据迁移扫描（真正执行单元 `do` 在专用队列） |
 | `memory_jobs.reembed.run_job` | 存量向量重算驱动：自检、维度探测、枚举 end_user 并扇出 |
 | `memory_jobs.reembed.end_user` | 单个 end_user 的存量向量重算（图侧或 RAG 侧） |
+| `memory_jobs.expired_end_user.delete` | 软删单个过期临时终端身份，由 `expired_end_user.scan` 派发 |
 
 特点：
 
@@ -120,12 +121,13 @@ memory-profile 投递。
 | `memory_jobs.scene_community.scan_pending` | 每日扫描待处理的场景社区数据，派发 `scene_community.incremental` |
 | `memory_jobs.write.flush_conversation` | 兜底写入扫描：找出滑动窗口未填满的会话，通过 dispatch admission 准入其待写图数据（被准入的单元仍由 API worker 执行） |
 | `memory_jobs.reembed.scan` | 重算对账：终结核验已跑完的 job，并重新派发扇出丢失或 worker 已死的 job |
+| `memory_jobs.expired_end_user.scan` | 每日扫描超过空间保留期与宽限期的临时终端身份，派发 `expired_end_user.delete` |
 
 特点：
 
 - 错过的扫描无需要重放：下一次运行会重新枚举同样的状态，因此 beat 条目带 `expires`，
   积压的旧消息可直接丢弃。
-- 三个条目都是 `BACKGROUND` 优先级。
+- 上述条目都是 `BACKGROUND` 优先级。
 
 ### 2.5 `metadata_migration_tasks` —— 元数据迁移执行队列
 
@@ -165,7 +167,7 @@ memory-profile 投递。
 ```text
 memory_admission_tasks   ← admission.dispatch, admission.recover
 memory_projection_tasks  ← outbox.projection, outbox.cleanup
-memory_sweep_tasks       ← scene_community.scan_pending, gds_topology.scan, write.flush_conversation, reembed.scan
+memory_sweep_tasks       ← scene_community.scan_pending, gds_topology.scan, write.flush_conversation, reembed.scan, expired_end_user.scan
 memory_jobs_fast_tasks   ← write.fast, write.rag
 memory_graph_tasks       ← write.graph
 metadata_migration_tasks ← metadata_migration.do（显式覆盖）
@@ -200,6 +202,7 @@ memory_jobs_tasks        ← 其余全部（默认）
 | `outbox-projection` | `outbox.projection` | `memory_projection_tasks` | 每 `OUTBOX_SCAN_INTERVAL_SECONDS`（默认 5 秒） |
 | `outbox-cleanup` | `outbox.cleanup` | `memory_projection_tasks` | 每日 `JOBS_OUTBOX_CLEANUP_HOUR`:00 |
 | `scan-reembed-jobs` | `reembed.scan` | `memory_sweep_tasks` | 每 5 分钟 |
+| `scan-expired-end-users` | `expired_end_user.scan` | `memory_sweep_tasks` | 每日 `EXPIRED_END_USER_SCAN_HOUR`:`EXPIRED_END_USER_SCAN_MINUTE`（默认 17:00 UTC） |
 
 beat 只负责发布消息，实际执行由对应队列上的 worker 完成。beat 必须**全局单副本**运行。
 

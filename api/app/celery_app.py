@@ -322,13 +322,16 @@ beat_schedule_config = {
     #     "task": "app.tasks.scan_forget_candidates",
     #     "schedule": forget_scan_schedule,
     # },
-    "scan-expired-end-users": {
-        "task": "app.tasks.scan_expired_end_users",
-        "schedule": crontab(
-            hour=settings.EXPIRED_END_USER_SCAN_HOUR,
-            minute=settings.EXPIRED_END_USER_SCAN_MINUTE,
-        ),
-    },
+    # 已迁移至 memory-jobs Beat（memory_jobs.expired_end_user.scan，队列
+    # memory_sweep_tasks）；旧任务 app.tasks.scan_expired_end_users /
+    # do_soft_delete_end_users 及其路由保留，便于回滚和消费迁移前已在队列中的消息。
+    # "scan-expired-end-users": {
+    #     "task": "app.tasks.scan_expired_end_users",
+    #     "schedule": crontab(
+    #         hour=settings.EXPIRED_END_USER_SCAN_HOUR,
+    #         minute=settings.EXPIRED_END_USER_SCAN_MINUTE,
+    #     ),
+    # },
     # "run-forgetting-cycle": {
     #     "task": "app.tasks.run_forgetting_cycle_task",
     #     "schedule": forgetting_cycle_schedule,

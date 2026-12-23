@@ -40,6 +40,7 @@ from src.application.jobs.automatic_forgetting import RunAutomaticForgettingJob
 from src.application.jobs.background import ScanBackgroundJob
 from src.application.jobs.conversation_detail_generate import GenerateConversationDetailJob
 from src.application.jobs.emotion_suggestions_generate import GenerateEmotionSuggestionsJob
+from src.application.jobs.expired_end_user import DeleteExpiredEndUserJob
 from src.application.jobs.forgetting_trigger import TriggerForgettingJob
 from src.application.jobs.gds_topology import ComputeGdsTopologyJob, ScanGdsTopologyJob
 from src.application.jobs.implicit_emotions import (
@@ -228,6 +229,20 @@ JOBS: tuple[JobRegistration, ...] = (
         time_limit=120,
         soft_time_limit=90,
         bind_payload=RefreshUserTagsJob.bind_payload,
+    ),
+    JobRegistration(
+        name=TaskName.EXPIRED_END_USER_SCAN.value,
+        spec=ScanBackgroundJob.spec,
+        build=lambda: ScanBackgroundJob(_container().expired_end_user.scan),
+        time_limit=600,
+        soft_time_limit=540,
+        bind_payload=ScanBackgroundJob.bind_payload,
+    ),
+    JobRegistration(
+        name=TaskName.EXPIRED_END_USER_DELETE.value,
+        spec=DeleteExpiredEndUserJob.spec,
+        build=lambda: DeleteExpiredEndUserJob(_container().expired_end_user),
+        bind_payload=DeleteExpiredEndUserJob.bind_payload,
     ),
     JobRegistration(
         name=TaskName.PROFILE_CACHE_GENERATE.value,
