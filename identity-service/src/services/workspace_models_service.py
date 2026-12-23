@@ -69,24 +69,31 @@ def _build_workspace_models_response(
     }
 
 
-def _model_deprecation_flags(
-    db: Session, values: dict[str, Any]
-) -> dict[str, bool]:
-    """Per-slot deprecation flags read from the reference model tables."""
+def _model_slot_fields(
+    db: Session, values: dict[str, Any], *, tenant_id: uuid.UUID
+) -> dict[str, Any]:
+    """Per-slot model names and deprecation flags read from the reference tables."""
 
-    flags = workspace_repository.get_model_deprecation_flags(
-        db, [values.get(slot) for slot in WORKSPACE_MODEL_SLOTS]
+    details = workspace_repository.get_model_config_details(
+        db,
+        [values.get(slot) for slot in WORKSPACE_MODEL_SLOTS],
+        tenant_id=tenant_id,
     )
-    deprecated = {slot: False for slot in WORKSPACE_MODEL_SLOTS}
+    fields: dict[str, Any] = {}
     for slot in WORKSPACE_MODEL_SLOTS:
         raw = values.get(slot)
-        if not raw:
-            continue
-        try:
-            deprecated[slot] = flags.get(uuid.UUID(str(raw)), False)
-        except (TypeError, ValueError):
-            continue
-    return deprecated
+        detail = None
+        if raw:
+            try:
+                detail = details.get(uuid.UUID(str(raw)))
+            except (TypeError, ValueError):
+                detail = None
+        if detail is None:
+            fields[f"{slot}_name"] = None
+        else:
+            fields[f"{slot}_name"] = detail.display_name or detail.name
+        fields[f"{slot}_deprecated"] = detail.is_deprecated if detail else False
+    return fields
 
 
 def _resolve_update_target(
@@ -208,11 +215,8 @@ def get_workspace_models(
         },
         locale=locale,
     )
-    deprecated = _model_deprecation_flags(db, values)
-    response.update(
-        {f"{slot}_deprecated": deprecated[slot] for slot in WORKSPACE_MODEL_SLOTS}
-    )
     tenant_id = workspace.tenant_id
+    response.update(_model_slot_fields(db, values, tenant_id=tenant_id))
     actor_id = actor.id
     # Close the read transaction before the outbound call: the lookup can
     # take its full read timeout and must not hold a pooled connection open.
