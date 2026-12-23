@@ -36,6 +36,7 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
   const { hasAction } = usePermission();
   const canUpdateChunk = hasAction('business.knowledge:chunk_update');
   const canDownload = hasAction('business.knowledge:download');
+  const canSaveConfig = hasAction('business.knowledge:save_config');
   const [visible, setVisible] = useState(false);
   const [activeDocument, setActiveDocument] = useState<V1DocumentsItem | null>(null);
   const [folderPath, setFolderPath] = useState<BreadcrumbItem[]>([]);
@@ -71,7 +72,7 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
   const isQa = isQaDocument(currentDocument);
 
   const handleStatusChange = useCallback((checked: boolean) => {
-    if (!documentId) return;
+    if (!documentId || !canSaveConfig) return;
     updateDocument(documentId, { status: checked ? 1 : 0 })
       .then((res) => {
         setDetail(res as unknown as V1DocumentsItem)
@@ -158,12 +159,14 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
               </Flex>
             </Flex>
             <Flex align="center" gap={8} className="rb:shrink-0">
-              <Switch
-                checkedChildren={t('common.enable')}
-                unCheckedChildren={t('common.disable')}
-                checked={currentDocument.status === 1}
-                onChange={handleStatusChange}
-              />
+              {canSaveConfig && (
+                <Switch
+                  checkedChildren={t('common.enable')}
+                  unCheckedChildren={t('common.disable')}
+                  checked={currentDocument.status === 1}
+                  onChange={handleStatusChange}
+                />
+              )}
               {canDownload && isQa && (
                 <Button icon={<DownloadOutlined />} onClick={handleExportQa}>
                   {t('knowledgeBase.exportQaPairs')}

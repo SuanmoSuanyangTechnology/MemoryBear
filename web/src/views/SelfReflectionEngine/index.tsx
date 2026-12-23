@@ -94,6 +94,9 @@ const SelfReflectionEngine: React.FC = () => {
   const [result, setResult] = useState<Result | null>(null)
   const { language } = useI18n()
   const [isDefault, setIsDefault] = useState(true)
+  const canUpdateConfig = hasAction('business.memory:update_config');
+  const canDebug = hasAction('business.memory:debug');
+  const isReadOnly = isDefault || !canUpdateConfig;
 
   const values = Form.useWatch([], form);
 
@@ -117,7 +120,7 @@ const SelfReflectionEngine: React.FC = () => {
           ...response,
         }
         setConfigData(initialValues);
-        setIsDefault(response.is_default || !hasAction('business.memory:update_config'))
+        setIsDefault(Boolean(response.is_default))
         form.setFieldsValue(initialValues);
       })
       .catch(() => {
@@ -131,6 +134,10 @@ const SelfReflectionEngine: React.FC = () => {
   /** Save configuration */
   const handleSave = () => {
     if (!id) {
+      return
+    }
+    if (!canUpdateConfig) {
+      message.warning(t('common.permissionDenied'));
       return
     }
     setLoading(true)
@@ -149,6 +156,10 @@ const SelfReflectionEngine: React.FC = () => {
   /** Run pilot test */
   const handleRun = () => {
     if (!id) {
+      return
+    }
+    if (!canUpdateConfig || !canDebug) {
+      message.warning(t('common.permissionDenied'));
       return
     }
     setRunLoading(true)
@@ -184,8 +195,8 @@ const SelfReflectionEngine: React.FC = () => {
         <RbCard
           title={t('reflectionEngine.reflectionEngineConfig')}
           extra={<Space>
-            <Button onClick={handleReset} disabled={isDefault}>{t('common.reset')}</Button>
-            <Button type="primary" loading={loading} onClick={handleSave} disabled={isDefault}>{t('common.save')}</Button>
+            <Button onClick={handleReset} disabled={isReadOnly}>{t('common.reset')}</Button>
+            <Button type="primary" loading={loading} onClick={handleSave} disabled={isReadOnly}>{t('common.save')}</Button>
           </Space>}
           headerType="borderless"
           headerClassName="rb:min-h-[54px]! rb:font-[MiSans-Bold] rb:font-bold"
@@ -195,7 +206,7 @@ const SelfReflectionEngine: React.FC = () => {
           <Form
             form={form}
             layout="vertical"
-            disabled={isDefault}
+            disabled={isReadOnly}
             initialValues={{
               offset: 0,
               lambda_time: 0.03,
@@ -252,7 +263,7 @@ const SelfReflectionEngine: React.FC = () => {
                             label: t(`reflectionEngine.${vo.label}`),
                           }))}
                           placeholder={t('common.pleaseSelect')}
-                          disabled={isDefault || (!values?.reflection_enabled && config.key !== 'reflection_enabled')}
+                          disabled={isReadOnly || (!values?.reflection_enabled && config.key !== 'reflection_enabled')}
                         />
                       </Form.Item>
                     </div>
@@ -269,7 +280,7 @@ const SelfReflectionEngine: React.FC = () => {
                       <div className="rb:mt-1 rb:text-[12px] rb:text-gray-600 rb:font-regular rb:leading-4">{t(`reflectionEngine.${config.key}_desc`)}</div>
                     </>}
                     className="rb:mb-6"
-                    disabled={isDefault || (!values?.reflection_enabled && config.key !== 'reflection_enabled')}
+                    disabled={isReadOnly || (!values?.reflection_enabled && config.key !== 'reflection_enabled')}
                   />
                 )
               })}
@@ -281,7 +292,7 @@ const SelfReflectionEngine: React.FC = () => {
         <RbCard
           title={t('memoryExtractionEngine.example')}
           extra={<Space>
-            <Button type="primary" loading={runLoading} disabled={!values?.reflection_enabled || !hasAction('business.memory:debug')} onClick={handleRun}>{t('reflectionEngine.run')}</Button>
+            <Button type="primary" loading={runLoading} disabled={!values?.reflection_enabled || !canUpdateConfig || !canDebug} onClick={handleRun}>{t('reflectionEngine.run')}</Button>
           </Space>}
           headerType="borderless"
           headerClassName="rb:min-h-[54px]! rb:font-[MiSans-Bold] rb:font-bold"
