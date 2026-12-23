@@ -83,6 +83,7 @@ export const qaLibrary = {
   formats: "支持 CSV、XLSX 或 JSON，每次最多 10,000 条。问题和答案必填，表格中多个问法用分号分隔。",
   chooseFirst: "请先上传文件",
   checking: "正在校验文件…",
+  confirmImport: "确认导入",
   confirm: "确认导入 {{count}} 条",
   previewOk: "全部 {{total}} 条校验通过，可以导入。",
   previewInvalid: "共 {{total}} 条，{{invalid}} 条有误。整批未导入，请修正后重新上传。",

@@ -123,7 +123,7 @@
 .negative span { background: #fff2ed; color: #b93815; }
 .phrases button { color: #155eef; border: 0; background: none; cursor: pointer; }
 .footer { flex-wrap: wrap; margin-top: auto; padding-top: 10px; color: #667085; border-top: 1px solid #eff1f5; font-size: 12px; }
-.source { min-width: 68px; flex: 1; }
+.source { min-width: 68px; max-width: 45%; flex: 0 1 auto; }
 .footer time { white-space: nowrap; }
 .footer time::before { content: '·'; margin-right: 7px; }
 .actions { margin-left: auto; gap: 0; }

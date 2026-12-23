@@ -11,7 +11,7 @@ import styles from './qa.module.css';
 interface Props {
   kb: string;
   canReplace: boolean;
-  onFinished: () => void;
+  onFinished: (changed: boolean) => void;
 }
 
 const active = (job: QaProgress) => job.status === 'pending' || job.status === 'running';
@@ -25,12 +25,12 @@ function requestKey() {
   return hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
 }
 
-function Issues({ errors, json }: { errors: ImportIssue[]; json: boolean }) {
+function Issues({ errors, json }: { errors: ImportIssue[]; json?: boolean }) {
   const { t } = useTranslation();
   if (!errors.length) return null;
   return <ul className={styles.errors}>
     {errors.map((issue, index) => <li key={`${issue.position}-${index}`}>
-      <b>{t(json ? 'knowledgeBase.qaLibrary.jsonPosition' : 'knowledgeBase.qaLibrary.rowPosition', { position: issue.position })}</b>
+      <b>{t(json === false ? 'knowledgeBase.qaLibrary.rowPosition' : 'knowledgeBase.qaLibrary.jsonPosition', { position: issue.position })}</b>
       {issue.message}
     </li>)}
   </ul>;
@@ -53,6 +53,7 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
   const [iteration, setIteration] = useState(0);
   const [resuming, setResuming] = useState(true);
   const previewController = useRef<AbortController>();
+  const submittedJson = useRef<boolean>();
   const idempotency = useRef('');
   const storageKey = `kb-qa-import:${kb}`;
   const lastRefresh = useRef(onFinished);
@@ -87,7 +88,7 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
         } else {
           sessionStorage.removeItem(storageKey);
           setTask(undefined);
-          lastRefresh.current();
+          lastRefresh.current(result.success_count > 0);
         }
       } catch (err) {
         if (controller.signal.aborted) return;
@@ -137,6 +138,7 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
 
   const track = (id: string) => {
     sessionStorage.setItem(storageKey, id);
+    submittedJson.current = file?.name.toLowerCase().endsWith('.json');
     setTask(id);
     setProgress(undefined);
     setPollError(false);
@@ -210,7 +212,7 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
             })}
             description={<>
               {progress.message}
-              <Issues errors={progress.errors} json={!!file?.name.toLowerCase().endsWith('.json')} />
+              <Issues errors={progress.errors} json={submittedJson.current} />
             </>}
           />}
       </div>
@@ -224,7 +226,9 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
           <Button disabled={submitting} onClick={() => { previewController.current?.abort(); setOpened(false); }}>{t('common.cancel')}</Button>
           <Button type="primary" danger={mode === 'replace'} onClick={confirm} loading={submitting}
             disabled={!preview?.can_import || expired || checking || (mode === 'replace' && !canReplace)}>
-            {t('knowledgeBase.qaLibrary.confirm', { count: preview?.valid_count ?? 0 })}
+            {preview?.can_import && !expired
+              ? t('knowledgeBase.qaLibrary.confirm', { count: preview.valid_count })
+              : t('knowledgeBase.qaLibrary.confirmImport')}
           </Button>
         </Flex>
       </Flex>}>

@@ -3,7 +3,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  useMemo,
 } from 'react';
 import { Button, Flex, Form, Input, InputNumber, Select, Switch, App } from 'antd';
 import { useTranslation } from 'react-i18next';
@@ -106,12 +105,9 @@ const RecallTest = ({ qaLibrary }: { qaLibrary?: V1KnowledgeListItem }) => {
   const [retrievalPolicy, setRetrievalPolicy] = useState<RetrievalPolicy>({});
   const retrievalPolicyRequestIdRef = useRef(0);
 
-  const supportsImage = useMemo(() => {
-    const { retrieve_type, rerank_mode, enable_graph_retrieval } = formValues || {};
-    return !qa && retrievalPolicy[retrieve_type]?.includes('image')
-    && !(retrieve_type === 'hybrid' && rerank_mode === 'weighted_score')
-    && !(retrieve_type === 'hybrid' && enable_graph_retrieval);
-  }, [retrievalPolicy, formValues, qa])
+  const supportsImage = !qa && retrievalPolicy[formValues.retrieve_type]?.includes('image')
+    && !(formValues.retrieve_type === 'hybrid' && formValues.rerank_mode === 'weighted_score')
+    && !(formValues.retrieve_type === 'hybrid' && formValues.enable_graph_retrieval);
 
   useEffect(() => {
     if (!supportsImage) {
@@ -146,11 +142,12 @@ const RecallTest = ({ qaLibrary }: { qaLibrary?: V1KnowledgeListItem }) => {
     setFailed(false);
     form.setFieldsValue({
       retrieve_type: 'hybrid',
+      ...(qa ? { top_k: 5 } : {}),
       rerank_mode: weighted ? 'weighted_score' : 'reranking_model',
       ...(weighted ? { rerank_weights: { semantic_weight: 0.7, participle_weight: 0.3 } } : {}),
     });
-    getRetrievalPolicy(nextKnowledgeBaseId);
-  }, [knowledgeBaseId, weighted, form])
+    if (!qa) getRetrievalPolicy(nextKnowledgeBaseId);
+  }, [knowledgeBaseId, weighted, form, qa])
 
   const fetchData = (params: RecallTestParams) => {
     if (loading) return;
@@ -209,7 +206,7 @@ const RecallTest = ({ qaLibrary }: { qaLibrary?: V1KnowledgeListItem }) => {
               }
             : {}),
           vector_similarity_weight: vector_similarity_weight ?? 0.3,
-          top_k: top_k || 100,
+          top_k: top_k || (qa ? 5 : 100),
           // hybrid: values.retrieve_type !== hybrid ? true : false,
           retrieve_type,
           enable_graph_retrieval:

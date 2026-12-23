@@ -202,7 +202,7 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
       <Input allowClear prefix={<SearchOutlined />} placeholder={t('knowledgeBase.qaLibrary.search')}
         className={styles.search} value={state.input} onChange={e => state.setInput(e.target.value)} />
       <span className={styles.spacer} />
-      {canImport && <ImportPanel kb={kb} canReplace={canDelete} onFinished={() => refresh(true)} />}
+      {canImport && <ImportPanel kb={kb} canReplace={canDelete} onFinished={refresh} />}
       {canExport && <Tooltip title={t('knowledgeBase.qaLibrary.exportFilter')}>
         <Button icon={<DownloadOutlined />} loading={exporting} disabled={!data?.page.total || state.loading || state.input.trim() !== (state.criteria.keyword ?? '')}
           onClick={() => void exportItems(false)}>{t('knowledgeBase.qaLibrary.export')}</Button>

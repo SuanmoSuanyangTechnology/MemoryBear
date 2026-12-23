@@ -133,7 +133,9 @@ export default function EntryEditor({ kb, entry, onClose, onSaved }: Props) {
       onSaved(!snapshot);
     } catch (err) {
       if (isAxiosError(err) && err.response?.status === 409) {
-        const stale = !!snapshot && !String(err.response.data?.error).includes('标准问已存在');
+        // 旧版本和重名都返回 409。以服务端行版本判断，避免依赖后端提示的语言。
+        const latest = snapshot ? await getQaEntry(kb, snapshot.id).catch(() => null) : null;
+        const stale = !!snapshot && latest?.row_version !== snapshot.row_version;
         setConflict(stale);
         setError(t(stale ? 'knowledgeBase.qaLibrary.stale' : 'knowledgeBase.qaLibrary.questionExists'));
       } else setError(t('knowledgeBase.qaLibrary.saveFailed'));

@@ -83,6 +83,7 @@ export const qaLibrary = {
   formats: "CSV, XLSX or JSON, up to 10,000 entries. Questions and answers are required. Separate multiple phrasings with semicolons in spreadsheets.",
   chooseFirst: "Select a file first",
   checking: "Checking file…",
+  confirmImport: "Confirm import",
   confirm: "Import {{count}} entries",
   previewOk: "All {{total}} entries passed validation.",
   previewInvalid: "{{invalid}} of {{total}} entries failed validation. No entries were imported. Correct the file and upload it again.",
