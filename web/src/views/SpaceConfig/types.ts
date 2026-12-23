@@ -5,6 +5,8 @@
  * @Last Modified time: 2026-02-03 17:48:06 
  */
 
+export type SpaceModelSlot = 'llm' | 'embedding' | 'rerank' | 'vision' | 'audio' | 'video';
+
 /**
  * Space configuration data
  */
@@ -17,6 +19,18 @@ export interface SpaceConfigData {
   vision?: string;
   audio?: string;
   video?: string;
+  llm_deprecated?: boolean;
+  embedding_deprecated?: boolean;
+  rerank_deprecated?: boolean;
+  vision_deprecated?: boolean;
+  audio_deprecated?: boolean;
+  video_deprecated?: boolean;
+  llm_name?: string | null;
+  embedding_name?: string | null;
+  rerank_name?: string | null;
+  vision_name?: string | null;
+  audio_name?: string | null;
+  video_name?: string | null;
   
   default_config_updated: boolean;
   default_config_notice: null;
