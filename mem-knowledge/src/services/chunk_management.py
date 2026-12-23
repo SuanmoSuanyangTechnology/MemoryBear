@@ -106,8 +106,8 @@ async def _mutate(
 ) -> list[Mutation]:
     legacy_batch = batch and not versioned
     if items is not None:
-        if legacy_batch:
-            # 旧版按文档模式校验，父子模式允许批量新增父块。
+        if not versioned:
+            # 旧版单条和批量均按文档模式校验，父子模式允许新增父块。
             for item in items:
                 legacy.validate_chunk_create(snapshot.parent_child_mode, item)
         elif any(item.chunk_type == ChunkType.PARENT for item in items):
@@ -138,6 +138,9 @@ async def _mutate(
                 raise KnowledgeError.from_code("KB_CHUNK_NOT_FOUND")
             expected_revision = previous.revision
             value = ChunkData.from_row(previous)
+        if not versioned and payload.is_qa and value.chunk_type in (None, "chunk"):
+            # 旧版允许普通块改为问答。父子块和自动问答的来源关系不能被覆盖。
+            value = replace(value, chunk_type="qa")
         if value.chunk_type == "qa":
             if not payload.chunk_content.strip():
                 raise _invalid("content.question")
