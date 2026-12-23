@@ -45,6 +45,8 @@ _list_permission = require_tenant_read(
     ("business.memory_verification", None, None),
     ("business.user_memory", None, None),
     ("tenant.settings_keys", None, None),
+    ("business.memory", None, None),
+    ("business.brain_memory", None, None),
     resource_guard="current_workspace",
 )
 

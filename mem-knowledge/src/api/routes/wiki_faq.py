@@ -6,6 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
+from mem_permission.enforcement import exempt
 
 from ...application.runtime import ProcessRuntime
 from ...errors import KnowledgeError
@@ -88,8 +89,8 @@ async def list_faqs(
 @router.post(
     "",
     response_model=SuccessEnvelope[dict],
-    dependencies=[Depends(require_knowledge_action("save_config"))],
 )
+@exempt("待确认")
 async def create_faq(
     kb_id: UUID,
     payload: FAQCreate,
@@ -122,8 +123,8 @@ async def batch_review_context(
 @router.post(
     "/batch/approve",
     response_model=SuccessEnvelope[dict],
-    dependencies=[Depends(require_knowledge_action("save_config"))],
 )
+@exempt("待确认")
 async def batch_approve(
     kb_id: UUID,
     payload: FAQBatchApprove,
@@ -150,8 +151,8 @@ async def batch_approve(
 @router.patch(
     "/batch/enabled",
     response_model=SuccessEnvelope[dict],
-    dependencies=[Depends(require_knowledge_action("save_config"))],
 )
+@exempt("待确认")
 async def batch_enabled(
     kb_id: UUID,
     payload: FAQBatchEnabled,
@@ -208,8 +209,8 @@ async def get_faq(
 @router.patch(
     "/{faq_id}",
     response_model=SuccessEnvelope[dict],
-    dependencies=[Depends(require_knowledge_action("save_config"))],
 )
+@exempt("待确认")
 async def edit_faq(
     kb_id: UUID,
     faq_id: UUID,
@@ -233,8 +234,8 @@ async def edit_faq(
 @router.patch(
     "/{faq_id}/enabled",
     response_model=SuccessEnvelope[dict],
-    dependencies=[Depends(require_knowledge_action("save_config"))],
 )
+@exempt("待确认")
 async def enable_faq(
     kb_id: UUID,
     faq_id: UUID,
@@ -293,8 +294,8 @@ async def get_review_context(
 @router.post(
     "/{faq_id}/approve",
     response_model=SuccessEnvelope[dict],
-    dependencies=[Depends(require_knowledge_action("save_config"))],
 )
+@exempt("待确认")
 async def approve_faq(
     kb_id: UUID,
     faq_id: UUID,
