@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { formatDateTime, formatFileSize } from '@/utils/format';
 import type { BreadcrumbItem } from '@/hooks/useBreadcrumbManager';
 import type { V1ChunkItem, V1DocumentsItem } from '@/views/KnowledgeBase/typesDocumentV1';
-import { isQaDocument } from '@/views/KnowledgeBase/typesDocumentV1';
+import { isDocumentParsing, isQaDocument } from '@/views/KnowledgeBase/typesDocumentV1';
 import DocumentChunkList from '../../../DocumentChunkList';
 import DocumentMetadata from '../../../DocumentMetadata';
 import InfoPanel, { type InfoItem } from '../../../InfoPanel';
@@ -59,6 +59,7 @@ const DocumentInfoSidebar = ({
   const { message } = App.useApp();
 
   const isQa = isQaDocument(detail);
+  const isParsing = isDocumentParsing(detail);
   /** Temporarily hide the legacy Q&A notice above basic info (kept for potential reuse). */
   const showLegacyQaNotice = false;
 
@@ -129,14 +130,14 @@ const DocumentInfoSidebar = ({
     {
       key: 'chunk_num',
       label: t('knowledgeBase.chunkCount'),
-      value: detail.chunk_num ?? 0,
+      value: isParsing ? '—' : (detail.chunk_num ?? 0),
     },
     {
       key: 'created_at',
       label: t('knowledgeBase.created_at'),
       value: formatDateTime(detail.created_at, 'YYYY-MM-DD HH:mm:ss'),
     },
-  ], [detail, directory, handleCopy, statusInfo, t]);
+  ], [detail, directory, handleCopy, isParsing, statusInfo, t]);
 
   return (
     <Flex vertical className="rb:h-full rb:min-h-0 rb:overflow-hidden">
@@ -173,6 +174,7 @@ const DocumentInfoSidebar = ({
           chunkHasMore={chunkHasMore}
           chunkLoading={chunkLoading}
           isParentChildMode={isParentChildMode}
+          isParsing={isParsing}
           isQa={isQa}
           keywords={keywords}
           knowledgeBaseId={knowledgeBaseId}

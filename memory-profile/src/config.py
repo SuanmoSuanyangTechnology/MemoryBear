@@ -537,7 +537,13 @@ class ProfileSettings(BaseSettings):
 
     @property
     def memory_write_redis_url(self) -> str:
-        """Redis URL of the Celery-backend DB that holds the merge write lock."""
+        """Redis URL of the business DB shared by all ``memory_write:*`` locks."""
+
+        return self.resolved_redis_url
+
+    @property
+    def dashboard_redis_url(self) -> str:
+        """Redis URL of the Celery-backend DB used for dashboard throttles."""
 
         if self.redis_url:
             return _redis_url_with_db(self.redis_url, self.redis_db_celery_backend)

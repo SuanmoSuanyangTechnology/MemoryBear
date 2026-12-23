@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import uuid
 from dataclasses import dataclass, replace
 from itertools import batched
@@ -12,10 +13,12 @@ from itertools import batched
 from elasticsearch import ApiError, TransportError
 from sqlalchemy import String, any_, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.schemas.chunk import ChunkCreate, ChunkType, ChunkUpdate
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
+from ..errors.mapping import map_text_embedding_error
 from ..models.owned import Chunk, Document
 from ..rag.models.chunk import DocumentChunk
 from ..rag.retrieval.async_elasticsearch import AsyncChunkStore
@@ -25,16 +28,19 @@ from ..repositories.chunks import (
     CHUNK_ORDER,
     REFERENCE_ONLY,
     ChunkData,
+    Claim,
     InvalidChunk,
     allocate_sort_ids,
     change_chunk,
     check_relations,
     checked_text,
     chunk_rows,
+    database_now,
     document_for_update,
     edit_batch_id,
     ensure_writable,
     insert_chunk,
+    lease_chunks,
     retire,
     retry_failed,
     settle_count,
@@ -42,6 +48,7 @@ from ..repositories.chunks import (
 from . import chunk as legacy
 from .chunk_indexing import index_interactive
 from .chunk_online import prepare_edit
+from .chunk_projection_batch import project_group
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +59,7 @@ class Mutation:
     revision: int
     index_status: str
     chunk: dict
+    claim: Claim | None = None
 
 
 def chunk_view(row: Chunk, document: Document, *, versioned: bool, qa_list: bool = False) -> dict:
@@ -86,6 +94,27 @@ def _invalid(field: str) -> KnowledgeError:
     )
 
 
+def _legacy_create_view(item: ChunkCreate, chunk: DocumentChunk) -> dict:
+    # 0.5.9 直接返回创建时的分块，只有结构化问答携带 question 和 answer。
+    if item.chunk_type == ChunkType.QA and isinstance(item.content, str):
+        return chunk.model_dump(mode="json", exclude={"metadata": {"question", "answer"}})
+    return chunk.model_dump(mode="json")
+
+
+async def _has_dependents(db: AsyncSession, row: Chunk) -> bool:
+    if row.chunk_type not in REFERENCE_ONLY:
+        return False
+    return await db.scalar(
+        select(Chunk.chunk_id)
+        .where(
+            Chunk.document_id == row.document_id,
+            Chunk.deleted.is_(False),
+            or_(Chunk.parent_id == row.chunk_id, Chunk.source_chunk_id == row.chunk_id),
+        )
+        .limit(1)
+    ) is not None
+
+
 async def _mutate(
     runtime: ProcessRuntime,
     snapshot: legacy.ChunkDocumentSnapshot,
@@ -98,7 +127,11 @@ async def _mutate(
     create_identity: tuple[uuid.UUID, uuid.UUID] | None,
 ) -> list[Mutation]:
     if items is not None:
-        if any(item.chunk_type == ChunkType.PARENT for item in items):
+        if not versioned:
+            # 旧版单条和批量均按文档模式校验，父子模式允许新增父块。
+            for item in items:
+                legacy.validate_chunk_create(snapshot.parent_child_mode, item)
+        elif any(item.chunk_type == ChunkType.PARENT for item in items):
             raise _invalid("chunk_type")
         if len(items) > runtime.settings.max_chunk_batch_size:
             raise KnowledgeError.from_code(
@@ -126,6 +159,9 @@ async def _mutate(
                 raise KnowledgeError.from_code("KB_CHUNK_NOT_FOUND")
             expected_revision = previous.revision
             value = ChunkData.from_row(previous)
+        if not versioned and payload.is_qa and value.chunk_type in (None, "chunk"):
+            # 旧版允许普通块改为问答。父子块和自动问答的来源关系不能被覆盖。
+            value = replace(value, chunk_type="qa")
         if value.chunk_type == "qa":
             if not payload.chunk_content.strip():
                 raise _invalid("content.question")
@@ -164,13 +200,15 @@ async def _mutate(
             if document.file_id != snapshot.file_id:
                 raise KnowledgeError.from_code("KB_CONFLICT")
             references = []
+            created: list[DocumentChunk] = []
             if items is not None:
                 # 首次解析期间新增的块随本轮保留。重新解析仍按整篇替换。
                 keep_in_batch = document.last_completed_batch_id is None
                 sort_id = max(historical_sort, await db.run_sync(allocate_sort_ids, document))
+                created = legacy.build_new_chunks(snapshot, items, current_sort_id=sort_id)
                 data = [
                     replace(ChunkData.from_document_chunk(chunk), status=int(document.status == 1))
-                    for chunk in legacy.build_new_chunks(snapshot, items, current_sort_id=sort_id)
+                    for chunk in created
                 ]
                 for value in data:
                     references.extend(await db.run_sync(check_relations, document, value))
@@ -201,22 +239,7 @@ async def _mutate(
                     raise KnowledgeError.from_code("KB_CHUNK_NOT_FOUND")
                 keep_in_batch = row.batch_id == document.active_batch_id
                 if payload is None:
-                    if (
-                        row.chunk_type in REFERENCE_ONLY
-                        and await db.scalar(
-                            select(Chunk.chunk_id)
-                            .where(
-                                Chunk.document_id == document.id,
-                                Chunk.deleted.is_(False),
-                                or_(
-                                    Chunk.parent_id == row.chunk_id,
-                                    Chunk.source_chunk_id == row.chunk_id,
-                                ),
-                            )
-                            .limit(1)
-                        )
-                        is not None
-                    ):
+                    if await _has_dependents(db, row):
                         raise KnowledgeError.from_code(
                             "KB_CONFLICT", diagnostic="dependent chunks still exist"
                         )
@@ -239,6 +262,26 @@ async def _mutate(
             for row in rows:
                 if row.index_status == "not_required":
                     settle_count(document, row)
+            if not versioned and items is not None and create_identity is None:
+                # 无幂等键的旧版新增在提交前领取新行，避免与后台争抢同一次写入。
+                claims = lease_chunks(
+                    rows, await db.scalar(select(database_now())),
+                    max(
+                        runtime.settings.kb_chunk_es_lease_seconds,
+                        math.ceil(runtime.settings.kb_chunk_legacy_wait_seconds) + 1,
+                    ),
+                    runtime.settings.kb_chunk_es_max_attempts,
+                )
+                return [
+                    Mutation(
+                        row.chunk_id,
+                        row.revision,
+                        row.index_status,
+                        _legacy_create_view(item, chunk),
+                        claim,
+                    )
+                    for row, item, chunk, claim in zip(rows, items, created, claims, strict=True)
+                ]
             # 未迁文档的局部变更不能把整篇标成已接管。
             return [
                 Mutation(
@@ -299,6 +342,68 @@ async def wait_indexed(
             await asyncio.sleep(0.1)
 
 
+async def _withdraw_failed_creates(
+    runtime: ProcessRuntime, claims: list[Claim],
+) -> bool:
+    """仅撤回本次未被修改或引用的新增，返回是否已全部撤回。"""
+    first = claims[0]
+    by_key = {claim.data.chunk_id: claim for claim in claims}
+    withdrawn = True
+    async with runtime.database.async_session() as db, db.begin():
+        document = await db.run_sync(document_for_update, first.document_id, first.knowledge_id)
+        if document is None or document.chunks_delete_requested_at is not None:
+            return False
+        rows = await db.scalars(
+            chunk_rows(document.id).where(
+                Chunk.chunk_id.in_(by_key.keys()), Chunk.deleted.is_(False),
+            )
+        )
+        for row in rows:
+            claim = by_key[row.chunk_id]
+            if row.revision != claim.revision:
+                withdrawn = False
+                continue
+            if await _has_dependents(db, row):
+                # 并发新增的子块仍需父块。让后台立即接管失效请求留下的租约。
+                withdrawn = False
+                if row.lease_token == claim.token:
+                    row.lease_expires_at = database_now()
+                continue
+            # 撤下可见性并递增修订，迟到的 ES 写入无法越过新版本的删除标记。
+            retire(row)
+            settle_count(document, row)
+    return withdrawn
+
+
+async def _index_legacy_creates(runtime: ProcessRuntime, claims: list[Claim]) -> None:
+    try:
+        async with asyncio.timeout(runtime.settings.kb_chunk_legacy_wait_seconds):
+            confirmed = await asyncio.to_thread(
+                project_group, runtime, claims, api_loop=asyncio.get_running_loop(),
+            )
+            if not confirmed:
+                raise KnowledgeError.from_code("KB_CONFLICT")
+    except (Exception, asyncio.CancelledError) as exc:
+        withdrawn = await _withdraw_failed_creates(runtime, claims)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        if not withdrawn:
+            raise KnowledgeError.from_code("KB_CONFLICT") from exc
+        if isinstance(exc, (TimeoutError, ApiError, TransportError, RuntimeError)):
+            logger.warning(
+                "旧版新增分块索引未完成 document_id=%s size=%s cause=%s",
+                claims[0].document_id, len(claims), type(exc).__name__,
+            )
+            raise KnowledgeError.from_code(
+                "KB_SEARCH_UNAVAILABLE", http_status_override=503,
+            ) from exc
+        if not isinstance(exc, KnowledgeError):
+            mapped = map_text_embedding_error(exc)
+            if mapped is not None:
+                raise mapped from exc
+        raise
+
+
 async def mutate_chunks(
     runtime: ProcessRuntime,
     snapshot: legacy.ChunkDocumentSnapshot,
@@ -320,14 +425,12 @@ async def mutate_chunks(
         batch=batch,
         create_identity=create_identity,
     )
-    if batch:
-        # 批量请求只提交 PG，正式索引由 ChunkIndexer 异步写入。
-        if not versioned:
-            result = [
-                replace(item, chunk={**item.chunk, "index_status": item.index_status})
-                for item in result
-            ]
+    if batch and versioned:
         return result
+    claims = [item.claim for item in result if item.claim is not None]
+    if claims:
+        await _index_legacy_creates(runtime, claims)
+        return [replace(item, index_status="done", claim=None) for item in result]
     loop = asyncio.get_running_loop()
     try:
         async with asyncio.timeout(runtime.settings.kb_chunk_legacy_wait_seconds):

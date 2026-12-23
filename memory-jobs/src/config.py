@@ -110,6 +110,12 @@ class JobsSettings(BaseSettings):
     database_connect_timeout_seconds: int = Field(
         10, ge=1, validation_alias="JOBS_DATABASE_CONNECT_TIMEOUT_SECONDS"
     )
+    database_statement_timeout_ms: int = Field(
+        60000, ge=1, validation_alias="JOBS_DATABASE_STATEMENT_TIMEOUT_MS"
+    )
+    database_lock_timeout_ms: int = Field(
+        15000, ge=1, validation_alias="JOBS_DATABASE_LOCK_TIMEOUT_MS"
+    )
 
     # --------------------------------------------------------------------- Redis
     redis_url: str | None = Field(
@@ -206,6 +212,16 @@ class JobsSettings(BaseSettings):
     user_tag_refresh_hour: int = Field(18, ge=0, le=23, validation_alias="USER_TAG_REFRESH_HOUR")
     user_tag_refresh_minute: int = Field(
         30, ge=0, le=59, validation_alias="USER_TAG_REFRESH_MINUTE"
+    )
+    # Daily expired temporary end-user cleanup, reusing the API's names (UTC).
+    expired_end_user_scan_enabled: bool = Field(
+        True, validation_alias="JOBS_EXPIRED_END_USER_SCAN_ENABLED"
+    )
+    expired_end_user_scan_hour: int = Field(
+        17, ge=0, le=23, validation_alias="EXPIRED_END_USER_SCAN_HOUR"
+    )
+    expired_end_user_scan_minute: int = Field(
+        0, ge=0, le=59, validation_alias="EXPIRED_END_USER_SCAN_MINUTE"
     )
 
     # Daily workspace memory totals, using the original API schedule (UTC).

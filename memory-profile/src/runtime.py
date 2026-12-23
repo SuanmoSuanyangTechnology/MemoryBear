@@ -47,7 +47,7 @@ class ProfileRuntime:
         self.postgres = PostgresManager(settings)
         self.neo4j = Neo4jManager(settings)
         self.redis = RedisManager(settings)
-        self.dashboard_redis = RedisManager(settings, settings.memory_write_redis_url)
+        self.dashboard_redis = RedisManager(settings, settings.dashboard_redis_url)
         self.elasticsearch = ElasticsearchManager(settings)
         # 生成类用例专用；只读端点不会触碰它，因此它不参与 readiness 探测。
         self.model_service = ModelServiceManager(settings)
