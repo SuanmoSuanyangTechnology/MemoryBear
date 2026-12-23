@@ -43,7 +43,6 @@ def _set_batch(document: Document, batch: str, mode: str) -> None:
     document.active_batch_mode = mode
     document.active_batch_sealed_at = None
     document.active_batch_handoffs = []
-    document.pending_handoffs = []
     document.progress = 0.0
     document.progress_msg = progress_line("正在排队，等待处理")
     document.run = 0
@@ -75,10 +74,11 @@ def register_batch(
             require_chunk_type(document, "qa")
         if batch in {document.active_batch_id, document.last_completed_batch_id}:
             return
-        # 先在同一文档锁内判定资格，再写进度。追加不得取消上一批，更不能清掉交接。
+        # 整篇替换不等待旧 Wiki 或图谱交接。追加仍依赖上一批，不能抢占。
         busy = document.active_batch_id is not None and document.progress >= 0
         if (
-            busy or document.pending_handoffs or document.run == 1
+            busy or document.run == 1
+            or (mode != "replace" and document.pending_handoffs)
             or (mode == "append" and (document.run == 2 or document.active_batch_id))
             or (existing_document and document.progress != 1)
         ):
@@ -156,8 +156,12 @@ def start_batch(
                 document.progress_msg = progress_line("正在重新建立分块索引")
                 complete_batch(db, document)
             return None
+        # 排队时 active_batch_id 已暂停旧交接。等 Worker 接管后再清理，
+        # 这样确认未发布并撤销登记时，原批次仍可继续交接。
+        document.pending_handoffs = []
+        document.chunks_handoff_retry_at = None
         db.flush()
-        # Wiki 创建轮次会重置文档状态。持有相同批次锁，先建立轮次再置 run=1。
+        # 同一批次内登记 Wiki 来源，文档进度只由源任务维护。
         wiki = _source_start(db, document_id, batch.split(":", 1)[1], replace=True)
         if document.run != 1:
             document.process_begin_at = utcnow_naive()
@@ -445,10 +449,8 @@ def complete_batch(db: Session, document: Document) -> None:
     if "wiki_incomplete" in document.pending_handoffs:
         result += "，部分问答未导入"
     elif "wiki" in document.pending_handoffs:
-        result += "，等待整理 Wiki"
-    if "graph" in document.pending_handoffs:
-        result += "，知识图谱将单独更新"
-    if not is_qa and document.process_begin_at and not document.pending_handoffs:
+        result += "，Wiki 将单独整理"
+    elif not is_qa and document.process_begin_at:
         seconds = int(document.process_duration)
         if seconds >= 0:
             result += f"，用时 {seconds} 秒" if seconds else "，用时不足 1 秒"

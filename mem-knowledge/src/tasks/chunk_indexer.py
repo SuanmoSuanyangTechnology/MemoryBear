@@ -8,6 +8,7 @@ import signal
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, wait
+from itertools import batched
 from pathlib import Path
 from threading import Event
 
@@ -55,12 +56,17 @@ def _index_group(runtime, claims):
             _index_one(runtime, claim)
 
 
+def _worker_count(runtime: ProcessRuntime) -> int:
+    return min(10, runtime.settings.kb_chunk_es_fetch_size)
+
+
 def index_once(runtime: ProcessRuntime, pool: ThreadPoolExecutor) -> int:
     settings = runtime.settings
+    batch_size = settings.embedding_batch_size
     with runtime.database.sync_session() as db, db.begin():
         claims = claim_chunks(
             db,
-            settings.kb_chunk_es_fetch_size,
+            _worker_count(runtime) * batch_size,
             settings.kb_chunk_es_lease_seconds,
             settings.kb_chunk_es_max_attempts,
         )
@@ -69,7 +75,11 @@ def index_once(runtime: ProcessRuntime, pool: ThreadPoolExecutor) -> int:
         # 撤下无需模型。末次租约结果未知时必须逐条核验，不能再次写入。
         kind = claim.token if claim.recovery_only else claim.deleted or claim.data.reference_only
         groups[(claim.document_id, kind)].append(claim)
-    pending = {pool.submit(_index_group, runtime, group): group for group in groups.values()}
+    pending = {
+        pool.submit(_index_group, runtime, batch): batch
+        for group in groups.values()
+        for batch in batched(group, batch_size)
+    }
     renewal = min(
         settings.kb_chunk_es_lease_renew_interval_seconds, settings.kb_chunk_es_lease_seconds / 3
     )
@@ -139,7 +149,7 @@ def run_worker(runtime: ProcessRuntime, stop: Event) -> None:
     try:
         _check_dependencies(runtime)
         transition_worker_state(path, WorkerPhase.READY)
-        workers = min(10, runtime.settings.kb_chunk_es_fetch_size)
+        workers = _worker_count(runtime)
         background = (resume_handoffs, resume_deletions, resume_file_deletions, rebuild_once)
         with (
             ThreadPoolExecutor(max_workers=workers) as pool,

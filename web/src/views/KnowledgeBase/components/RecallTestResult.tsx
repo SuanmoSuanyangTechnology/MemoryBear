@@ -331,7 +331,7 @@ const RecallTestResult = ({
                 <span className='rb:text-gray-500 rb:text-xs rb:bg-[#DFDFDF] rb:px-1 rb:py-0.5 rb:rounded'>
                   chunk_{item.metadata?.sort_id || index}
                 </span>
-                {hasAction('business.knowledge:chunk_delete') && <div
+                {editable && hasAction('business.knowledge:chunk_delete') && <div
                   className="rb:size-5 rb:cursor-pointer rb:bg-cover rb:bg-[url('@/assets/images/common/delete.svg')] rb:hover:bg-[url('@/assets/images/common/delete_hover.svg')]"
                   onClick={(e) => handleDelete(e, item)}
                 ></div>}

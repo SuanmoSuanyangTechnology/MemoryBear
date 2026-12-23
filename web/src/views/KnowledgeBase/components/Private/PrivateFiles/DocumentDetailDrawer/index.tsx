@@ -77,7 +77,6 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
         setDetail(res as unknown as V1DocumentsItem)
         onStatusChange?.();
       })
-      .catch(() => message.error(t('common.loadFailed')));
   }, [documentId, message, setDetail, onStatusChange, t]);
 
   // Download original file: always return the original file (original=true).

@@ -122,7 +122,7 @@ const Private: FC = () => {
             setQuery={setQuery}
             directoryCollapsed={directoryCollapsed}
             onToggleDirectory={onToggleDirectory}
-            onRefreshKnowledgeBase={fetchKnowledgeBaseDetail}
+            onRefreshKnowledgeBase={(silent) => fetchKnowledgeBaseDetail(undefined, silent)}
             onRefreshDirectory={refreshDirectoryTree}
             onOpenWikiPage={openWikiPage}
           />

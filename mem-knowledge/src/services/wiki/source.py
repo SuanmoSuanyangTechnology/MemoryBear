@@ -1,4 +1,4 @@
-"""Source lifecycle handoff and progress adaptation without holding model-time sessions."""
+"""登记文档来源并交接 Wiki 任务。"""
 
 from __future__ import annotations
 
@@ -15,9 +15,7 @@ from ...repositories.wiki.common import (
     as_uuid,
     lock_document,
     lock_knowledge,
-    settle_wiki_failure,
 )
-from ...tasks.observability import current_parent_task_id
 from .runtime import transaction
 
 logger = logging.getLogger(__name__)
@@ -65,8 +63,7 @@ def _incomplete_source(session, document_id, source_task_id):
     for task in current_tasks(session, state):
         task.status, task.error_code, task.error_stage = "failed", state.error_code, "source"
     # 已导入的问答保留导入结果，Wiki 仍要求来源完整。
-    document.run, document.progress = 0, 1.0
-    state.last_progress = document.progress
+    state.last_progress = -1.0
     append_log(
         document, "部分问答未导入，Wiki 暂未生成。请检查问答表的前两列"
     )
@@ -102,7 +99,7 @@ def _handoff_failed(session, document_id, task_id):
         and not state.publish_confirmed
         and document.run != 2
     ):
-        settle_wiki_failure(document, state)
+        state.last_progress = -1.0
         state.error_code, state.error_stage = "WIKI_DISPATCH_FAILED", "map_pending"
         append_log(
             document, "文档已保存，Wiki 暂未生成。如问题持续，请联系管理员"
@@ -111,61 +108,6 @@ def _handoff_failed(session, document_id, task_id):
 
 def handoff_failed(runtime, document_id, task_id):
     transaction(runtime, _handoff_failed, document_id, task_id)
-
-
-def apply_source_update(session, document, updater, task_id=None):
-    """Adapt existing processor callbacks in their own short transaction."""
-    task_id = task_id or current_parent_task_id()
-    state = session.get(WikiDocumentState, document.id)
-    if state is None:
-        updater(document)
-        return
-    lock_knowledge(session, document.kb_id)
-    document, state = lock_document(session, document.kb_id, document.id)
-    if state.source_ready and state.source_task_id is None:
-        # Backfill may have admitted a source between its commit and final source callbacks.
-        return
-    if (
-        state.source_task_id != task_id
-        or document.status != 1
-        or document.run == 2
-        or state.status in {"cancelled", "failed"}
-    ):
-        raise WikiSuperseded("WIKI_SOURCE_TASK_SUPERSEDED", retryable=False)
-    if state.source_ready:
-        return
-    previous = max(0.0, state.last_progress)
-    updater(document)
-    if document.progress >= 0:
-        document.progress = max(previous, min(0.7, document.progress * 0.7))
-        document.run = 1
-        state.last_progress = document.progress
-    else:
-        state.status, state.error_code = "failed", "WIKI_SOURCE_FAILED"
-
-
-def handle_source_event(session, document, event, messages):
-    """Return whether a Wiki source round owns the event's document progress."""
-    state = session.get(WikiDocumentState, document.id)
-    if state is None:
-        return False
-    lock_knowledge(session, document.kb_id)
-    document, state = lock_document(session, document.kb_id, document.id)
-    if state.source_task_id != event.context.task_id or document.run == 2:
-        return True
-    if state.source_ready or state.status in {"cancelled", "ready", "skipped", "failed"}:
-        return True
-    if event.event == "kb_task_failed":
-        state.status, state.error_code = "failed", event.error_code or "WIKI_SOURCE_FAILED"
-        document.run, document.progress = 0, -1.0
-    elif event.event != "kb_task_finished":
-        document.run = 1
-        if event.progress is not None:
-            document.progress = max(state.last_progress, min(0.7, float(event.progress) * 0.7))
-            state.last_progress = document.progress
-    for message in messages:
-        append_log(document, message.rstrip("\n"))
-    return True
 
 
 async def register_chunk_change(runtime, kb_id, document_id, *, incomplete=False):
