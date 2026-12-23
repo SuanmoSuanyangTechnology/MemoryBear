@@ -208,11 +208,7 @@ async def prepare_migration_metadata(
     language: str = "zh",
 ) -> tuple[dict, int, int]:
     """只转换、不提交；用户归并可以在自身事务中保存全部补迁结果。"""
-    # NULL 是合法空历史数据；其他非对象类型不得伪装成 no_legacy。
-    if original is not None and not isinstance(original, dict):
-        raise ValueError("历史 metadata 类型损坏")
-    existing = original if original is not None else {}
-    legacy = legacy_metadata_input(existing)
+    legacy = legacy_metadata_input(original)
     if not legacy:
         return {}, 0, 0
 
@@ -227,4 +223,4 @@ async def prepare_migration_metadata(
         [{"role": "user", "content": prompt}],
         MigrationResponse,
     )
-    return apply_migration_response(existing, raw, end_user_id)
+    return apply_migration_response(original, raw, end_user_id)

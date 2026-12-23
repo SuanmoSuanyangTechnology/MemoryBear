@@ -33,8 +33,10 @@ def metadata_migration_circuit_breaker_key(workspace_id: str) -> str:
     return METADATA_MIGRATION_CIRCUIT_BREAKER_KEY_FMT.format(workspace_id=workspace_id)
 
 
-def legacy_metadata_input(metadata: Mapping[str, object]) -> dict[str, object]:
+def legacy_metadata_input(metadata: object) -> dict[str, object]:
     """Select only populated fields permitted in the migration prompt."""
+    if not isinstance(metadata, Mapping):
+        return {}
     return {field: metadata[field] for field in LEGACY_INPUT_FIELDS if metadata.get(field)}
 
 
@@ -51,22 +53,13 @@ def apply_migration_response_operations(
 
 
 def metadata_has_payload(metadata: object) -> bool:
-    """Return whether metadata contains a known profile payload or any data.
-
-    An empty object is the new-user baseline. Any non-empty object is retained in
-    the legacy column until the migration task has atomically copied or converted
-    it, so unknown historical keys are not silently bypassed by the write router.
-    """
-    if metadata is None:
-        return False
-    if not isinstance(metadata, Mapping):
-        raise ValueError("metadata must be an object")
-    return bool(metadata)
+    """Return whether the legacy column holds a non-empty metadata object."""
+    return isinstance(metadata, Mapping) and bool(metadata)
 
 
 def metadata_has_legacy_input(metadata: object) -> bool:
     """Return whether the migration prompt has populated legacy fields."""
-    return isinstance(metadata, Mapping) and bool(legacy_metadata_input(metadata))
+    return bool(legacy_metadata_input(metadata))
 
 
 def metadata_has_unsupported_legacy(metadata: object) -> bool:

@@ -71,11 +71,7 @@ async def prepare_migration_metadata(
 ) -> tuple[dict[str, object], int, int]:
     """Convert legacy metadata without committing it; return ``(merged, applied, rejected)``."""
 
-    # NULL is legitimate empty history; any other non-object must not pose as it.
-    if original is not None and not isinstance(original, dict):
-        raise ValueError("历史 metadata 类型损坏")
-    existing = original if original is not None else {}
-    legacy = legacy_metadata_input(existing)
+    legacy = legacy_metadata_input(original)
     if not legacy:
         return {}, 0, 0
 
@@ -90,7 +86,7 @@ async def prepare_migration_metadata(
         [{"role": "user", "content": prompt}],
         MigrationResponse,
     )
-    return apply_migration_response(existing, raw, end_user_id)
+    return apply_migration_response(original, raw, end_user_id)
 
 
 __all__ = [

@@ -454,11 +454,7 @@ class EndUserMergeService:
                     f"Inactive source has unmigrated metadata: {end_user_id}"
                 )
             original = info.meta_data
-            if original is not None and not isinstance(original, dict):
-                raise MergeRejected(
-                    f"Invalid metadata before merge: {end_user_id}"
-                )
-            if not legacy_metadata_input(original or {}):
+            if not legacy_metadata_input(original):
                 merged: dict[str, Any] = {}
                 await self._persist_metadata_new(
                     session, end_user_id, lock, original, merged
@@ -496,7 +492,7 @@ class EndUserMergeService:
         baseline_matches = (
             EndUserInfo.meta_data.is_(None)
             if original is None
-            else EndUserInfo.meta_data == original
+            else EndUserInfo.meta_data == sa.type_coerce(original, EndUserInfo.meta_data.type)
         )
         result = await session.execute(
             sa.update(EndUserInfo)

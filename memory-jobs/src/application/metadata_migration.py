@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -176,10 +175,7 @@ class MetadataMigrationUseCase:
                 workspace_id=str(workspace_id),
                 reason="missing_info_row",
             )
-        if candidate.meta_data is not None and not isinstance(candidate.meta_data, Mapping):
-            raise ValueError("legacy metadata must be an object")
-        existing = candidate.meta_data if candidate.meta_data is not None else {}
-        legacy = legacy_metadata_input(existing)
+        legacy = legacy_metadata_input(candidate.meta_data)
         if not legacy:
             return self._commit(
                 user_id,
@@ -212,7 +208,7 @@ class MetadataMigrationUseCase:
             input_json={"entity_id": str(user_id), **legacy},
         )
         raw = model.call_structured([{"role": "user", "content": prompt}], MigrationResponse)
-        merged, applied, rejected = apply_migration_response(existing, raw, str(user_id))
+        merged, applied, rejected = apply_migration_response(candidate.meta_data, raw, str(user_id))
         return self._commit(user_id, workspace_id, candidate.meta_data, merged, applied, rejected)
 
     def _commit(
