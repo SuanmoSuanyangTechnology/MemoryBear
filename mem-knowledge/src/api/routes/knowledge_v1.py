@@ -18,6 +18,7 @@ from ..dependencies import Principal, get_principal, get_runtime, get_source, is
 from ..knowledge_capacity import check_workspace_capacity
 from ..permission_dependencies import (
     KNOWLEDGE_READ,
+    KNOWLEDGE_SELECTION,
     knowledge_update_guard,
     require_knowledge_action,
 )
@@ -95,7 +96,7 @@ async def get_folder_tree(
 @router.get(
     "/selection",
     response_model=SuccessEnvelope[dict[str, Any]],
-    dependencies=[Depends(KNOWLEDGE_READ)],
+    dependencies=[Depends(KNOWLEDGE_SELECTION)],
 )
 async def list_knowledge_selection(
     request: Request,

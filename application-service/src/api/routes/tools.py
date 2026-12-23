@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy.orm import Session
 
-from mem_permission.enforcement import exempt, require_either_tenant_tab, require_tenant_action, require_tenant_tab
+from mem_permission.enforcement import exempt, require_either_tenant_tab, require_tenant_action, require_tenant_read, require_tenant_tab
 
 from ...errors import BizCode, BusinessException
 from ...models.tool_model import AuthType, ToolStatus, ToolType
@@ -189,11 +189,13 @@ def get_tool_methods(tool_id: str, db: DbSession, principal: Caller):
     "/{tool_id}",
     summary="获取工具详情",
     response_model=ApiResponse,
-    # 详情包含自定义工具认证和 MCP 连接配置，不能与编排页签共享。
-    dependencies=[Depends(_resource_tool_read)],
 )
 def get_tool(
         tool_id: str,
+        matched: Annotated[tuple, Depends(require_tenant_read(
+            (*_TOOL_TAB, None), ("business.application", None, None),
+            resource_guard="resource_center_read",
+        ))],
         db: DbSession,
         principal: Caller,
         runtime: RuntimeDep,
@@ -207,6 +209,8 @@ def get_tool(
         tool = None
     if not tool:
         raise BusinessException("工具不存在", BizCode.TOOL_NOT_FOUND)
+    if matched[:2] != _TOOL_TAB:
+        return success(data={"tool_type": tool.tool_type}, msg="获取工具详情成功")
     tool = asyncio.run(service.enrich_tool_detail(
         tool,
         principal.tenant_id,
@@ -393,8 +397,10 @@ def set_tool_active(tool_id: str, request: ToolActiveUpdate, db: DbSession, prin
     response_model=ApiResponse,
     dependencies=[
         Depends(
-            require_tenant_action(
-                "business.resources", "create", "tool", resource_guard="workspace_member"
+            require_tenant_read(
+                ("business.resources", "tool", "create"),
+                ("business.resources", "tool", "update"),
+                resource_guard="workspace_member",
             )
         )
     ],
@@ -416,13 +422,7 @@ def parse_openapi_schema(request: ParseSchemaRequest, db: DbSession, principal: 
     "/execution/execute",
     summary="执行工具",
     response_model=ApiResponse,
-    dependencies=[
-        Depends(
-            require_tenant_action(
-                "business.resources", "test", "tool", resource_guard="workspace_member"
-            )
-        )
-    ],
+    dependencies=[Depends(require_tenant_tab(*_TOOL_TAB, resource_guard="workspace_member"))],
 )
 def execute_tool(request: ToolExecuteRequest, db: DbSession, principal: Caller):
     """Execute a tool"""
@@ -504,13 +504,7 @@ def sync_mcp_tools(tool_id: str, db: DbSession, principal: Caller):
     "/{tool_id}/test",
     summary="测试工具连接",
     response_model=ApiResponse,
-    dependencies=[
-        Depends(
-            require_tenant_action(
-                "business.resources", "test", "tool", resource_guard="workspace_member"
-            )
-        )
-    ],
+    dependencies=[Depends(require_tenant_tab(*_TOOL_TAB, resource_guard="workspace_member"))],
 )
 def test_tool_connection(
         tool_id: str,

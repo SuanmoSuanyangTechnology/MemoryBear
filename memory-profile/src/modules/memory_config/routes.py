@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 from src.common.external_api import external_api
 from src.common.responses import ApiResponse
 from src.middleware.auth import MemoryPrincipal
+from mem_permission.enforcement import require_tenant_read
 from src.middleware.identity import require_memory_context
 from src.modules.memory_config.handler import MemoryConfigHandler
 from src.permission_runtime import require_tenant_action, require_tenant_menu
@@ -309,7 +310,11 @@ async def read_config_scene_community(
 @router.get(
     "/read_all_config",
     response_model=ApiResponse[list[ConfigSummaryData]],
-    dependencies=[_MEMORY_MENU],
+    dependencies=[Depends(require_tenant_read(
+        ("business.memory", None, None),
+        ("business.application", None, None),
+        resource_guard="current_workspace",
+    ))],
 )
 @external_api
 async def read_all_config(
@@ -471,11 +476,19 @@ async def update_config_emotion(
     return await _handler(request).update_config_emotion(context, body, request)
 
 
-@router.api_route(
+@router.put(
     "/update_config_reflection",
-    methods=["PUT", "POST"],
     response_model=ApiResponse[ReflectionMutationData],
     dependencies=[_UPDATE_CONFIG],
+)
+@router.post(
+    "/update_config_reflection",
+    response_model=ApiResponse[ReflectionMutationData],
+    dependencies=[Depends(require_tenant_read(
+        ("business.memory", None, "update_config"),
+        ("business.memory", None, "debug"),
+        resource_guard="current_workspace",
+    ))],
 )
 @external_api
 async def update_config_reflection(
