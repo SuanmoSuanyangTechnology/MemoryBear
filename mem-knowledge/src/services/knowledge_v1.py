@@ -340,15 +340,23 @@ async def list_knowledges(db: AsyncSession, principal: Principal, **query) -> di
 
 async def _workspace_multimodal_defaults(
     db: AsyncSession, config: KnowledgeConfiguration, workspace: Workspace | None,
+    principal: Principal, runtime: ProcessRuntime,
 ) -> dict[str, UUID]:
     if not config.multimodal_enabled or workspace is None:
         return {}
     inherited = config.model_copy()
     await shared._inherit_workspace_media_models(db, config, inherited, workspace)
+    candidates = {
+        field: getattr(inherited, field)
+        for field in shared._WORKSPACE_MEDIA_MODEL_FIELDS
+        if getattr(config, field) is None and getattr(inherited, field) is not None
+    }
+    available = await validate_requested_knowledge_model_availability(
+        candidates, principal, runtime.model_runtime, optional_defaults=True,
+    )
     return {
-        f"{kind}_model_id": model_id
-        for field, kind in shared._WORKSPACE_MEDIA_MODEL_FIELDS.items()
-        if getattr(config, field) is None and (model_id := getattr(inherited, field)) is not None
+        f"{shared._WORKSPACE_MEDIA_MODEL_FIELDS[field]}_model_id": model_id
+        for field, model_id in candidates.items() if model_id in available
     }
 
 
@@ -404,7 +412,9 @@ async def create_knowledge(
         )
         if config.multimodal_enabled:
             workspace = await ReferenceRepository.get_workspace(db, principal.workspace_id)
-            inherited = await _workspace_multimodal_defaults(db, config, workspace)
+            inherited = await _workspace_multimodal_defaults(
+                db, config, workspace, principal, runtime,
+            )
             config = patch_configuration(config, {"multimodal": inherited})
     return await repository.create_knowledge_async(db, prepared, configuration=config)
 
@@ -489,7 +499,9 @@ async def prepare_update(
         await validate_requested_knowledge_model_availability(
             models, principal, runtime.model_runtime
         )
-        inherited = await _workspace_multimodal_defaults(db, next_config, workspace)
+        inherited = await _workspace_multimodal_defaults(
+            db, next_config, workspace, principal, runtime,
+        )
         if inherited:
             nested = {
                 **nested,
