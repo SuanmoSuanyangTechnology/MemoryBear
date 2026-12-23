@@ -204,7 +204,9 @@ def get_model_deprecation_flags(
     The model tables are mirror-mapped as read-only ORM models (model-service
     owns their schema). Returns flags keyed by canonical ``uuid.UUID`` so
     callers share one key format; ids that are empty, malformed or no longer
-    present are omitted, so callers default them to not deprecated.
+    present are omitted, so callers default them to not deprecated. A config
+    with a NULL ``model_id`` (or no matching base row) joins to ``NULL`` and is
+    likewise treated as not deprecated.
     """
 
     canonical_ids: set[uuid.UUID] = set()
