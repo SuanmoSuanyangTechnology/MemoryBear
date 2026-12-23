@@ -4,6 +4,8 @@ from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 from uuid import UUID
 
+from ..utils.datetime_utils import as_utc_aware
+
 
 @dataclass(frozen=True)
 class Usage:
@@ -72,14 +74,17 @@ def _decimal(value) -> Decimal:
 
 
 def snapshot(u: Usage, quote: Quote | None) -> dict:
-    if not eligible(u) or u.status not in ('success', 'user_stopped') or not u.delivered:
+    if not eligible(u) or u.status not in ('success', 'ok', 'fallback_succeeded', 'user_stopped') or u.delivered is not True:
         raise BillingError('review')
-    if not u.channel_id or not u.invocation_id or not u.started_at or u.cutover_version < 1:
+    if not u.channel_id or not u.invocation_id or not isinstance(u.started_at, datetime) or u.cutover_version < 1:
         raise BillingError('usage_missing')
+    started = as_utc_aware(u.started_at)
     if (not quote or not quote.rates or quote.currency != 'CNY'
+            or not isinstance(quote.effective_from, datetime)
+            or (quote.effective_until is not None and not isinstance(quote.effective_until, datetime))
             or quote.price_version_id != u.price_version_id or quote.model_base_id != u.model_base_id
-            or quote.billing_type != u.billing_type or quote.effective_from > u.started_at
-            or (quote.effective_until is not None and u.started_at >= quote.effective_until)):
+            or quote.billing_type != u.billing_type or as_utc_aware(quote.effective_from) > started
+            or (quote.effective_until is not None and started >= as_utc_aware(quote.effective_until))):
         raise BillingError('missing_price')
     if u.billing_type == 'usage' and set(quote.rates) != {'input_tokens', 'output_tokens'}:
         raise BillingError('missing_price')
@@ -116,5 +121,5 @@ def snapshot(u: Usage, quote: Quote | None) -> dict:
                 business_source=u.business_source, price_version_id=u.price_version_id,
                 usage_details=dict(**quantities, invocation_id=str(u.invocation_id),
                                    channel_id=str(u.channel_id), model_base_id=str(u.model_base_id),
-                                   started_at=u.started_at.isoformat(), cutover_version=u.cutover_version),
+                                   started_at=started.replace(tzinfo=None).isoformat(), cutover_version=u.cutover_version),
                 unit_prices=prices, amount=amount, currency=quote.currency, **tokens)

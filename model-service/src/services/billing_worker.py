@@ -28,12 +28,9 @@ class LostLease(Exception):
 
 
 class BillingWorker:
-    def __init__(self, sessions, leases: Leases, locked_quote, *, deduct=None, max_retries=5):
-        if leases is None or locked_quote is None or max_retries < 0:
+    def __init__(self, sessions, leases: Leases, locked_quote, *, deduct, max_retries=5):
+        if leases is None or not callable(locked_quote) or not callable(deduct) or max_retries < 0:
             raise ValueError('billing adapters or retry policy missing')
-        if deduct is None:
-            from .billing_client import deduct_credit
-            deduct = deduct_credit
         self.sessions, self.leases, self.price = sessions, leases, locked_quote
         self.deduct, self.max_retries = deduct, max_retries
 
@@ -58,6 +55,7 @@ class BillingWorker:
                                   .with_for_update())
             if row is not None:
                 if (row.id != detail_id or row.tenant_id != u.tenant_id or row.status == 'failed'
+                        or (row.amount > 0) != (entry_id is not None)
                         or row.ledger_entry_id not in (None, entry_id)):
                     raise BillingError('snapshot_conflict')
                 row.ledger_entry_id, row.status = entry_id, 'billed'
@@ -67,28 +65,45 @@ class BillingWorker:
                 Issue.usage_record_id == u.usage_record_id, Issue.status.in_(['open', 'retrying']))
                 .values(status='resolved'))
 
-    async def _record(self, u, reason):
-        manual = reason in {'snapshot_conflict', 'deduct_conflict', 'review'}
+    async def _record(self, u, owner, reason):
+        # A stale network reply must not reopen another owner's settled charge.
+        if not await self.leases.renew(u, owner):
+            return 'lost_lease'
+        manual = reason in {'snapshot_conflict', 'deduct_conflict', 'review', 'invalid_receipt',
+                            'invalid_deduction', 'ledger_config'}
         async with self.sessions.begin() as db:
+            # Match _confirm's lock order: detail first, then issue.
+            detail = await db.scalar(select(Detail).where(
+                Detail.usage_record_id == u.usage_record_id).with_for_update())
+            if detail is not None:
+                if detail.tenant_id != u.tenant_id or detail.event_id != u.event_id:
+                    raise BillingError('snapshot_conflict')
+                if detail.status == 'billed' and reason != 'snapshot_conflict':
+                    return 'billed'
             stmt = insert(Issue).values(usage_record_id=u.usage_record_id, reason=reason,
                 tenant_id=u.tenant_id, event_id=u.event_id, last_error=reason,
                 payload={'price_version_id': str(u.price_version_id)})
             await db.execute(stmt.on_conflict_do_nothing())
             issue = await db.scalar(select(Issue).where(Issue.usage_record_id == u.usage_record_id,
                 Issue.reason == reason, Issue.status != 'resolved').with_for_update())
+            if issue is None:
+                # A concurrent resolver closed the issue between INSERT and SELECT.
+                return 'resolved'
             if issue.tenant_id != u.tenant_id or issue.event_id != u.event_id:
                 raise BillingError('snapshot_conflict')
+            if issue.status == 'manual':
+                return 'manual'
             issue.retry_count += 1
             if manual or issue.retry_count > self.max_retries:
                 issue.status = 'manual'
                 logger.error('Billing requires review usage=%s reason=%s', u.usage_record_id, reason)
             elif issue.retry_count > 1:
                 issue.status = 'retrying'
-            if reason in ('deduct_conflict', 'deduct_failed'):
-                await db.execute(update(Detail).where(Detail.usage_record_id == u.usage_record_id,
-                    Detail.tenant_id == u.tenant_id, Detail.status == 'pending').values(
-                        retry_count=Detail.retry_count + 1,
-                        status='failed' if reason == 'deduct_conflict' else 'pending'))
+            if detail is not None and detail.status == 'pending':
+                if reason in ('deduct_conflict', 'deduct_failed'):
+                    detail.retry_count += 1
+                if reason == 'deduct_conflict':
+                    detail.status = 'failed'
             return issue.status
 
     async def process(self, u: Usage, owner: str):
@@ -105,19 +120,26 @@ class BillingWorker:
                        for i in issues):
                     return 'deferred'
             if u.status == 'failed':
+                # Confirmed failures retain usage evidence only, never a zero-price invoice.
                 await self._confirm(u, owner)
                 return 'not_charged'
             try:
                 quote = await self.price(u)
-            except Exception as exc:
+            except BillingError:
+                raise
+            except LookupError as exc:
                 raise BillingError('missing_price') from exc
+            except Exception as exc:
+                logger.warning('Price lookup unavailable usage=%s error=%s', u.usage_record_id, type(exc).__name__)
+                raise BillingError('price_unavailable') from exc
             values = snapshot(u, quote)
             await self._renew(u, owner)
             detail_id, status, entry_id = await self._prepare(u, values)
             if status == 'failed':
                 raise BillingError('deduct_conflict')
             if status == 'pending' and values['amount'] > 0:
-                from .billing_client import DeductionConflict
+                from .billing_client import (DeductionConflict, DeductionUnconfirmed,
+                                             InvalidReceipt, LedgerConfigError)
                 await self._renew(u, owner)
                 payload = dict(tenant_id=str(u.tenant_id), usage_record_id=u.usage_record_id,
                     cutover_version=u.cutover_version, model_name=u.public_model_name,
@@ -125,17 +147,26 @@ class BillingWorker:
                     occurred_at=to_timestamp_ms(u.started_at))
                 try:
                     response = await self.deduct(payload)
-                    entry_id = UUID(str(response['entry_id']))
                 except DeductionConflict as exc:
                     raise BillingError('deduct_conflict') from exc
-                except Exception as exc:
+                except InvalidReceipt as exc:
+                    raise BillingError('invalid_receipt') from exc
+                except LedgerConfigError as exc:
+                    raise BillingError('ledger_config') from exc
+                except (DeductionUnconfirmed, TimeoutError, ConnectionError) as exc:
                     raise BillingError('deduct_failed') from exc
+                except Exception as exc:
+                    raise BillingError('invalid_deduction') from exc
+                try:
+                    entry_id = UUID(str(response['entry_id']))
+                except (ValueError, TypeError, KeyError) as exc:
+                    raise BillingError('invalid_receipt') from exc
             await self._confirm(u, owner, detail_id, entry_id)
             return 'billed'
         except LostLease:
             return 'lost_lease'
         except BillingError as exc:
-            return await self._record(u, exc.reason)
+            return await self._record(u, owner, exc.reason)
 
     async def run_once(self, limit: int = 20):
         if not 1 <= limit <= 100:

@@ -19,6 +19,7 @@ async def _tenant(request: Request, tenant_id: UUID) -> UUID:
     principal = getattr(request.state, 'principal', None)
     if (getattr(request.state, 'verified_caller_service', None) != 'ops-service'
             or not isinstance(principal, Principal) or principal.tenant_id != tenant_id
+            or getattr(request.state, 'verified_auth_type', None) == 'api_key'
             or getattr(request.state, 'is_api_key', False)):
         raise HTTPException(403, 'Billing reads require the verified tenant-scoped ops service')
     return tenant_id
@@ -37,8 +38,8 @@ def _wire(row):
 
 
 @router.get('/details')
-async def details(tenant: Tenant, db: Database,
-                  usage_record_id: list[UsageId] | None = Query(None, max_length=200),
+async def details(request: Request, tenant: Tenant, db: Database,
+                  usage_record_id: list[UsageId] | None = Query(None),
                   event_id: UUID | None = None, page: int = Query(1, ge=1),
                   pagesize: int = Query(20, ge=1, le=100),
                   after_usage_id: int | None = Query(None, ge=0, le=2**63 - 1),
@@ -48,6 +49,10 @@ async def details(tenant: Tenant, db: Database,
     scope = [d.tenant_id == tenant]
     fields = (d.id, d.tenant_id, d.usage_record_id, d.amount, d.currency, d.status,
               d.ledger_entry_id, d.created_at)
+    if (usage_record_id or after_usage_id is not None) and ('page' in request.query_params or 'pagesize' in request.query_params):
+        raise HTTPException(400, 'Page parameters cannot be used for reconciliation')
+    if after_usage_id is None and 'limit' in request.query_params:
+        raise HTTPException(400, 'Limit requires after_usage_id')
     if billed_only and (usage_record_id or after_usage_id is not None):
         raise HTTPException(400, 'Reconciliation requires all statuses')
     if after_usage_id is not None:
@@ -55,10 +60,15 @@ async def details(tenant: Tenant, db: Database,
             raise HTTPException(400, 'Reverse scan cannot be restricted to selected events')
         rows = (await db.execute(select(*fields).where(*scope, d.amount > 0,
             d.usage_record_id > after_usage_id).order_by(d.usage_record_id).limit(limit + 1))).mappings().all()
-        return success(data={'items': [_wire(r) for r in rows[:limit]], 'scope': 'all_positive',
-                             'hasnext': len(rows) > limit})
+        data = {'items': [_wire(r) for r in rows[:limit]], 'scope': 'all_positive',
+                'hasnext': len(rows) > limit}
+        if not data['hasnext']:
+            # Count once per scan, without the cursor. Late low IDs must invalidate the scan.
+            data['positive_count'] = await db.scalar(select(func.count()).select_from(d)
+                                                     .where(*scope, d.amount > 0))
+        return success(data=data)
     if usage_record_id:
-        if len(set(usage_record_id)) != len(usage_record_id) or event_id:
+        if len(usage_record_id) > 200 or len(set(usage_record_id)) != len(usage_record_id) or event_id:
             raise HTTPException(400, 'Invalid billing batch')
         rows = (await db.execute(select(*fields).where(*scope, d.usage_record_id.in_(usage_record_id))
                                  .order_by(d.usage_record_id))).mappings().all()

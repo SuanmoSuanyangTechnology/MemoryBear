@@ -11,6 +11,14 @@ from auth_sdk.token import LocalTokenIssuer
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 
+class LedgerConfigError(ValueError):
+    """Configuration must be fixed before claiming settlement work."""
+
+
+class InvalidReceipt(ValueError):
+    """A purported success cannot be reconciled; never infer that no debit occurred."""
+
+
 class DeductionConflict(RuntimeError):
     """Only an explicit ledger conflict stops automatic replay."""
 
@@ -35,14 +43,25 @@ class _Receipt(BaseModel):
     idempotent_replay: StrictBool
 
 
+def _validate_config(origin, issuer):
+    try:
+        url = httpx.URL(origin)
+    except (TypeError, ValueError, httpx.InvalidURL):
+        raise LedgerConfigError('Invalid ledger origin') from None
+    # Only literal loopback addresses can use plaintext; never rely on DNS for this exception.
+    loopback = url.scheme == 'http' and url.host in ('127.0.0.1', '::1')
+    if (not url.host or (url.scheme != 'https' and not loopback) or url.userinfo or url.query
+            or url.fragment or url.path != '/' or getattr(issuer, 'issuer', None) != 'model-service'
+            or not getattr(issuer, 'private_key', None) or not getattr(issuer, 'kid', None)
+            or not callable(getattr(issuer, 'issue_internal_token', None))):
+        raise LedgerConfigError('Missing or invalid ledger configuration')
+    return url
+
+
 @asynccontextmanager
 async def billing_client(base_url: str, issuer: LocalTokenIssuer, *, transport=None):
     """Host supplies a trusted ops origin and dedicated issuer at worker startup."""
-    url = httpx.URL(base_url)
-    if (not url.host or url.scheme not in ('https', 'http') or url.userinfo or url.query
-            or url.fragment or url.path != '/' or not issuer or issuer.issuer != 'model-service'
-            or not issuer.private_key or not issuer.kid):
-        raise DeductionUnconfirmed('Missing or invalid ledger configuration')
+    url = _validate_config(base_url, issuer)
     async with httpx.AsyncClient(base_url=url, timeout=5, trust_env=False,
                                  follow_redirects=False, transport=transport) as client:
         async def send(payload: dict) -> dict:
@@ -51,16 +70,24 @@ async def billing_client(base_url: str, issuer: LocalTokenIssuer, *, transport=N
 
 
 async def deduct_credit(payload: dict, *, client=None, issuer=None) -> dict:
-    if client is None or issuer is None or issuer.issuer != 'model-service':
-        raise DeductionUnconfirmed('Ledger client is not configured')
+    _validate_config(getattr(client, 'base_url', None), issuer)
     body = _Deduction.model_validate(payload).model_dump(mode='json')
     if not body['amount'].strip('0.'):
         raise ValueError('扣款金额必须为正数')
     identity = UserContext(user_id='model-service', tenant_id=body['tenant_id'], workspace_id='')
-    async with asyncio.timeout(6):
-        token = await asyncio.to_thread(issuer.issue_internal_token, identity, 'ops-service')
-        response = await client.post('/internal/v1/credit/deduct', json=body,
-                                     headers={'Authorization': f'Bearer {token}'})
+    try:
+        async with asyncio.timeout(6):
+            token = await asyncio.to_thread(issuer.issue_internal_token, identity, 'ops-service')
+            if not token:
+                raise LedgerConfigError('Missing ledger identity')
+            response = await client.post('/internal/v1/credit/deduct', json=body,
+                                         follow_redirects=False, headers={'Authorization': f'Bearer {token}'})
+    except (TimeoutError, httpx.TransportError) as exc:
+        raise DeductionUnconfirmed('Ledger transport failed') from exc
+    if response.is_redirect or response.status_code in (401, 403):
+        raise LedgerConfigError('Ledger rejected service identity or origin')
+    if response.status_code not in (200, 409):
+        raise DeductionUnconfirmed('Ledger did not confirm deduction')
     try:
         envelope = response.json()
         code = envelope['code']
@@ -70,4 +97,4 @@ async def deduct_credit(payload: dict, *, client=None, issuer=None) -> dict:
             raise DeductionUnconfirmed('Ledger did not confirm deduction')
         return _Receipt.model_validate(envelope['data']).model_dump(mode='json')
     except (ValueError, TypeError, KeyError):
-        raise DeductionUnconfirmed('Invalid ledger receipt') from None
+        raise InvalidReceipt('Invalid ledger receipt') from None

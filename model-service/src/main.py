@@ -7,6 +7,10 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .services.billing_worker import BillingWorker
 
 from fastapi import FastAPI
 from observability_core.logging import setup_logging
@@ -64,8 +68,15 @@ def _sync_seed_models(runtime: ProcessRuntime, settings: ModelServiceSettings) -
         logger.warning("加载预定义模型时出错: %s", exc)
 
 
-def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
-    """Construct the internal API without connecting to dependencies."""
+def create_app(settings: ModelServiceSettings | None = None, *, billing_worker: BillingWorker | None = None) -> FastAPI:
+    """Inject a configured worker only while its billing_client context is open."""
+    if billing_worker is not None:
+        callbacks = (getattr(billing_worker, name, None) for name in ('run', 'price', 'deduct'))
+        leases = getattr(billing_worker, 'leases', None)
+        if not all(map(callable, callbacks)) or not all(
+            callable(getattr(leases, name, None)) for name in ('claim', 'renew', 'mark_settled')
+        ):
+            raise ValueError('Incomplete billing worker configuration')
 
     load_catalogs()
     service_settings = settings or get_settings()
@@ -137,13 +148,16 @@ def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
         usage_consumer = asyncio.create_task(
             run_usage_consumer(application.state.runtime.database.async_session)
         )
-        if grpc_server is not None:
-            await grpc_server.start()
+        tasks = [invalidation_listener, usage_consumer]
         try:
+            if grpc_server is not None:
+                await grpc_server.start()
+            if billing_worker is not None:
+                tasks.append(asyncio.create_task(billing_worker.run(), name='billing-worker'))
             yield
         finally:
             # 先停常驻任务再关连接池：任务取消期间仍可能持有会话/连接
-            for task in (invalidation_listener, usage_consumer):
+            for task in reversed(tasks):
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
