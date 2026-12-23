@@ -33,6 +33,7 @@ from mem_permission.enforcement import (
 
 from ...errors import BizCode, BusinessException, ResourceNotFoundException
 from ...guards.workspace_access import require_workspace_access
+from ...permission_runtime import config_read_permission
 from ...integrations.knowledge.contracts import (
     KnowledgeCallContext,
     KnowledgeConfigurationError,
@@ -260,13 +261,7 @@ def list_apps(
     "/my-shared-out",
     summary="列出本工作空间主动分享出去的记录",
     response_model=ApiResponse,
-    dependencies=[
-        Depends(
-            require_tenant_tab(
-                "business.application", "publish", resource_guard="workspace_member"
-            )
-        )
-    ],
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="workspace_member"))],
 )
 def list_my_shared_out(
         workspace_id: WorkspaceId,
@@ -622,13 +617,7 @@ def get_agent_model_parameters(
     "/{app_id}/config",
     summary="获取 Agent 配置",
     response_model=ApiResponse,
-    dependencies=[
-        Depends(
-            require_tenant_tab(
-                "business.application", "orchestration", resource_guard="application"
-            )
-        )
-    ],
+    dependencies=[Depends(config_read_permission())],
 )
 def get_agent_config(
         app_id: UUID,
@@ -680,13 +669,7 @@ def get_opening(
 @router.get(
     "/{app_id}/workflow",
     response_model=ApiResponse,
-    dependencies=[
-        Depends(
-            require_tenant_tab(
-                "business.application", "orchestration", resource_guard="application"
-            )
-        )
-    ],
+    dependencies=[Depends(config_read_permission())],
 )
 def get_workflow_config(
         app_id: UUID,
@@ -1381,10 +1364,9 @@ def get_workspace_api_statistics(
     response_model=ApiResponse,
     dependencies=[
         Depends(
-            require_tenant_action(
-                "business.application",
-                "publish_tool",
-                "publish",
+            require_tenant_read(
+                ("business.application", "publish", "publish_tool"),
+                ("business.resources", "tool", "update"),
                 resource_guard="application_write",
             )
         )

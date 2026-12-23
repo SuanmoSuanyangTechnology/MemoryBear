@@ -18,7 +18,7 @@ from fastapi.responses import StreamingResponse
 from observability_core.trace import get_trace_id
 from sqlalchemy.orm import Session
 
-from mem_permission.enforcement import require_tenant_action, require_tenant_menu
+from mem_permission.enforcement import require_tenant_action, require_tenant_menu, require_tenant_read
 
 from ...db import get_async_db_context
 from ...i18n import get_current_locale
@@ -48,8 +48,10 @@ Caller = Annotated[Principal, Depends(get_principal)]
     response_model=ApiResponse,
     dependencies=[
         Depends(
-            require_tenant_action(
-                "business.prompt_tuning", "create", resource_guard="workspace_member"
+            require_tenant_read(
+                ("business.prompt_tuning", None, "create"),
+                ("business.application", None, None),
+                resource_guard="workspace_member",
             )
         )
     ],
@@ -93,8 +95,10 @@ def get_prompt_session(session_id: uuid.UUID, db: DbSession, principal: Caller):
     summary="Get prompt optimization",
     dependencies=[
         Depends(
-            require_tenant_action(
-                "business.prompt_tuning", "run", resource_guard="workspace_member"
+            require_tenant_read(
+                ("business.prompt_tuning", None, "run"),
+                ("business.application", None, None),
+                resource_guard="workspace_member",
             )
         )
     ],
