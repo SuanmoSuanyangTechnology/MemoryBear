@@ -145,20 +145,6 @@ class SqlAlchemyMetadataMigrationRepository(MetadataMigrationRepository):
                 "end_user_id": end_user_id.value,
             },
         ).first()
-        if row is not None:
-            self._session.execute(
-                text("""
-            UPDATE end_users SET memory_tags = NULL, memory_tags_updated_at = NULL,
-                memory_tags_source_fingerprint = NULL,
-                memory_insight = NULL, key_findings = NULL,
-                behavior_pattern = NULL, growth_trajectory = NULL,
-                memory_insight_updated_at = NULL,
-                user_summary = NULL, personality_traits = NULL, core_values = NULL,
-                one_sentence_summary = NULL, user_summary_updated_at = NULL
-            WHERE id = :user_id AND is_active IS TRUE
-"""),
-                {"user_id": end_user_id.value},
-            )
         return row is not None
 
 

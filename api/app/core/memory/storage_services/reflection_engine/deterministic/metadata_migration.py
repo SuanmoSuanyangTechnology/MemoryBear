@@ -146,20 +146,6 @@ def _commit_migration(end_user_id: str, original: object, merged: dict) -> bool:
             },
         )
         saved = bool(result.rowcount)
-        if saved:
-            db.execute(
-                text("""
-            UPDATE end_users SET memory_tags = NULL, memory_tags_updated_at = NULL,
-                memory_tags_source_fingerprint = NULL,
-                memory_insight = NULL, key_findings = NULL,
-                behavior_pattern = NULL, growth_trajectory = NULL,
-                memory_insight_updated_at = NULL,
-                user_summary = NULL, personality_traits = NULL, core_values = NULL,
-                one_sentence_summary = NULL, user_summary_updated_at = NULL
-            WHERE id = :user_id AND is_active IS TRUE
-"""),
-                {"user_id": uuid.UUID(end_user_id)},
-            )
         db.commit()
         return saved
 
