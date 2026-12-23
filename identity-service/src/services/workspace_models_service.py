@@ -69,24 +69,28 @@ def _build_workspace_models_response(
     }
 
 
-def _model_deprecation_flags(
+def _model_slot_fields(
     db: Session, values: dict[str, Any]
-) -> dict[str, bool]:
-    """Per-slot deprecation flags read from the reference model tables."""
+) -> dict[str, Any]:
+    """Per-slot model names and deprecation flags read from the reference tables."""
 
-    flags = workspace_repository.get_model_deprecation_flags(
+    details = workspace_repository.get_model_config_details(
         db, [values.get(slot) for slot in WORKSPACE_MODEL_SLOTS]
     )
-    deprecated = {slot: False for slot in WORKSPACE_MODEL_SLOTS}
+    fields: dict[str, Any] = {}
     for slot in WORKSPACE_MODEL_SLOTS:
         raw = values.get(slot)
-        if not raw:
-            continue
-        try:
-            deprecated[slot] = flags.get(uuid.UUID(str(raw)), False)
-        except (TypeError, ValueError):
-            continue
-    return deprecated
+        detail = None
+        if raw:
+            try:
+                detail = details.get(uuid.UUID(str(raw)))
+            except (TypeError, ValueError):
+                detail = None
+        fields[f"{slot}_name"] = (
+            detail.display_name or detail.name if detail is not None else None
+        )
+        fields[f"{slot}_deprecated"] = detail.is_deprecated if detail else False
+    return fields
 
 
 def _resolve_update_target(
@@ -208,10 +212,7 @@ def get_workspace_models(
         },
         locale=locale,
     )
-    deprecated = _model_deprecation_flags(db, values)
-    response.update(
-        {f"{slot}_deprecated": deprecated[slot] for slot in WORKSPACE_MODEL_SLOTS}
-    )
+    response.update(_model_slot_fields(db, values))
     tenant_id = workspace.tenant_id
     actor_id = actor.id
     # Close the read transaction before the outbound call: the lookup can
