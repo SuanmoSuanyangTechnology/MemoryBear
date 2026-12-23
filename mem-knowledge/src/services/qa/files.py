@@ -3,7 +3,6 @@
 import csv
 import io
 import json
-import re
 import zipfile
 from datetime import timedelta
 from pathlib import Path
@@ -28,6 +27,7 @@ FIELDS = {
     "状态": "is_enabled",
     "enabled": "is_enabled",
 }
+PHRASE_SEPARATOR = "#"
 MAX_ROWS = 10000
 MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
 MAX_CELLS = 64
@@ -50,7 +50,7 @@ def _strings(value):
                 return parsed
         except ValueError:
             pass
-    return [q.strip() for q in re.split(r"[;；]", value) if q.strip()]
+    return [q.strip() for q in value.split(PHRASE_SEPARATOR) if q.strip()]
 
 
 def _key(value):
@@ -201,9 +201,9 @@ def parse_file(filename, data):
 
 
 def _multiple(values):
-    if any(re.search(r"[;；]", v) or v.startswith("[") for v in values):
+    if any(PHRASE_SEPARATOR in v or v.startswith("[") for v in values):
         return json.dumps(values, ensure_ascii=False)
-    return ";".join(values)
+    return PHRASE_SEPARATOR.join(values)
 
 
 def _cell(value):
