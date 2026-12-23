@@ -323,7 +323,7 @@ const BasicSection = ({ active, editing }: SectionProps & { editing?: boolean })
   );
 };
 
-export const QaSection = ({ active, rebuilding }: SectionProps & { rebuilding: boolean }) => {
+export const QaSection = ({ active }: SectionProps) => {
   const { t } = useTranslation();
   return (
     <section hidden={!active} aria-label={t('knowledgeBase.qaLibrary.config')}>
@@ -332,7 +332,7 @@ export const QaSection = ({ active, rebuilding }: SectionProps & { rebuilding: b
       <Form.Item name={['qa_config', 'index_mode']} rules={[{ required: true }]} layout="vertical"
         labelCol={{ span: 24 }} label={t('knowledgeBase.qaLibrary.indexMode')}
         extra={t('knowledgeBase.qaLibrary.indexHint')}>
-        <Radio.Group optionType="button" buttonStyle="solid" disabled={rebuilding}
+        <Radio.Group optionType="button" buttonStyle="solid"
           options={[
             { label: t('knowledgeBase.qaLibrary.questionsOnly'), value: 'question_only' },
             { label: t('knowledgeBase.qaLibrary.withAnswer'), value: 'question_answer' },
@@ -342,19 +342,18 @@ export const QaSection = ({ active, rebuilding }: SectionProps & { rebuilding: b
       <Form.Item name={['qa_config', 'question_index_mode']} rules={[{ required: true }]} layout="vertical"
         labelCol={{ span: 24 }} label={t('knowledgeBase.qaLibrary.questionMode')}
         extra={t('knowledgeBase.qaLibrary.questionHint')}>
-        <Radio.Group optionType="button" buttonStyle="solid" disabled={rebuilding}
+        <Radio.Group optionType="button" buttonStyle="solid"
           options={[
             { label: t('knowledgeBase.qaLibrary.combined'), value: 'combined' },
             { label: t('knowledgeBase.qaLibrary.separate'), value: 'separate' },
           ]}
         />
       </Form.Item>
-      {rebuilding && <p>{t('knowledgeBase.qaLibrary.rebuilding')}</p>}
     </section>
   );
 };
 
-const ModelsSection = ({ active, customModels, onEmbeddingChange, qa, rebuilding }: SectionProps & { qa?: boolean; rebuilding?: boolean; customModels: KnowledgeModelOptions; onEmbeddingChange?: (value?: string) => void }) => {
+const ModelsSection = ({ active, customModels, onEmbeddingChange, qa }: SectionProps & { qa?: boolean; customModels: KnowledgeModelOptions; onEmbeddingChange?: (value?: string) => void }) => {
   const { t } = useTranslation();
   return (
     <section aria-label={t('knowledgeBase.createModal.modelsConfig')} hidden={!active}>
@@ -368,7 +367,6 @@ const ModelsSection = ({ active, customModels, onEmbeddingChange, qa, rebuilding
           title={t(item.title)}
           options={customModels[item.type]}
           required={qa ? item.name === 'embedding' : item.required}
-          disabled={rebuilding && item.name === 'embedding'}
           onChange={item.name === 'embedding' ? onEmbeddingChange : undefined}
         />
       ))}

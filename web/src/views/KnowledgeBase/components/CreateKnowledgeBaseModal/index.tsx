@@ -200,7 +200,6 @@ const CreateKnowledgeBaseModal = forwardRef<
   const { models: customModels, load, failed, reset, retry } = useKnowledgeOptions();
   const [isParentChildMode, setIsParentChildMode] = useState<boolean | null>(null);
 
-  const rebuilding = editing?.qa_rebuild?.status === 'pending' || editing?.qa_rebuild?.status === 'running';
   const sections = qa
     ? [...sectionList.filter(({ key }) => key === 'basic' || key === 'models'), { key: 'qa' as const, label: 'knowledgeBase.qaLibrary.config' }]
     : sectionList;
@@ -428,6 +427,7 @@ const CreateKnowledgeBaseModal = forwardRef<
   useImperativeHandle(ref, () => ({ handleOpen }));
 
   const isEditing = Boolean(editing?.id);
+  const savingQa = qa && loading;
 
   return (
     <RbModal
@@ -435,10 +435,12 @@ const CreateKnowledgeBaseModal = forwardRef<
       title={isEditing ? t('knowledgeBase.editKnowledgeBase') : t('knowledgeBase.createModal.createTitle')}
       open={visible}
       onCancel={handleClose}
+      closable={!savingQa}
+      keyboard={!savingQa}
       width={860}
       destroyOnHidden
       footer={[
-        <Button key="cancel" onClick={handleClose}>
+        <Button key="cancel" disabled={savingQa} onClick={handleClose}>
           {t('common.cancel')}
         </Button>,
         <Button key="submit" type="primary" disabled={!customModels} loading={loading} onClick={handleSubmit}>
@@ -448,6 +450,7 @@ const CreateKnowledgeBaseModal = forwardRef<
     >
       <Form
         form={form}
+        disabled={savingQa}
         labelAlign="left"
         labelCol={{span: 12}}
         labelWrap={true}
@@ -482,8 +485,8 @@ const CreateKnowledgeBaseModal = forwardRef<
         <div className={clsx('rb:min-w-0 rb:overflow-auto rb:pl-4 rb:pr-2 rb:pb-6')}>
           {!customModels ? <OptionsLoading failed={failed} retry={retry} /> : (<>
             <BasicSection active={activeSection === 'basic'} editing={isEditing} />
-            <ModelsSection qa={qa} rebuilding={rebuilding} active={activeSection === 'models'} customModels={customModels} onEmbeddingChange={handleEmbeddingChange} />
-            {qa ? <QaSection active={activeSection === 'qa'} rebuilding={rebuilding} /> : <>
+            <ModelsSection qa={qa} active={activeSection === 'models'} customModels={customModels} onEmbeddingChange={handleEmbeddingChange} />
+            {qa ? <QaSection active={activeSection === 'qa'} /> : <>
             <ParsingSection active={activeSection === 'parsing'} />
             <ChunkSection active={activeSection === 'chunk'} isParentChildMode={isParentChildMode} onChunkMethodChange={handleChunkMethodChange} />
             <MultimodalSection active={activeSection === 'multimodal'} customModels={customModels} />

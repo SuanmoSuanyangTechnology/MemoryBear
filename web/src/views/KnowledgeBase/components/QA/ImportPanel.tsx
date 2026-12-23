@@ -200,9 +200,11 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
         {pollError ? <Alert type="warning" showIcon message={t('knowledgeBase.qaLibrary.pollError')}
           action={<Button onClick={() => { setPollError(false); setIteration(i => i + 1); }} size="small">{t('knowledgeBase.qaLibrary.resume')}</Button>} />
           : task ? <Flex align="center" gap={14}>
-            <span>{t('knowledgeBase.qaLibrary.importing', { done: progress?.processed ?? 0, total: progress?.total ?? '…' })}</span>
+            <span>{progress?.stage === 'committing'
+              ? t('knowledgeBase.qaLibrary.finishing')
+              : t('knowledgeBase.qaLibrary.importing', { done: progress?.processed ?? 0, total: progress?.total ?? '…' })}</span>
             <Progress className={styles.progress} size="small" showInfo={false}
-              percent={progress?.total ? (progress.processed / progress.total) * 100 : 0} />
+              percent={progress?.total ? Math.min(99, (progress.processed / progress.total) * 100) : 0} />
           </Flex>
           : progress && <Alert showIcon closable onClose={() => setProgress(undefined)}
             type={progress.status === 'succeeded' ? 'success' : progress.status === 'failed' ? 'error' : 'warning'}

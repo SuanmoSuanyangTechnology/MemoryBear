@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Alert, App, Button, Drawer, Dropdown, Empty, Input, Pagination, Segmented, Spin, Tooltip, type MenuProps } from 'antd';
 import {
   CopyOutlined, DownloadOutlined, ExperimentOutlined, MessageOutlined, MoreOutlined,
@@ -9,7 +9,7 @@ import { isAxiosError } from 'axios';
 import copy from 'copy-to-clipboard';
 import { usePermission } from '@/hooks/usePermission';
 import { getKnowledgeBaseDetailV1, patchKnowledgeBaseV1 } from '@/api/knowledgeBaseV1';
-import { deleteQaEntry, exportQaEntries, getQaEntry, retryQaIndex, setQaEnabled } from '@/api/qaEntries';
+import { deleteQaEntry, exportQaEntries, getQaEntry, setQaEnabled } from '@/api/qaEntries';
 import type { QaEntry } from '../../qaTypes';
 import type { V1KnowledgeListItem } from '../../typesV1';
 import type { ShareModalRef } from '../../types';
@@ -35,10 +35,10 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
   const canImport = !readOnly && hasAction('business.knowledge:upload');
   const enabled = library.status === 1 && library.source_status !== 0;
   const [editor, setEditor] = useState<{ entry?: QaEntry }>();
-  const [busyId, setBusyId] = useState('');
+  const [pending, setPending] = useState<{ id: string; action: EntryAction }>();
   const [exporting, setExporting] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [rebuildError, setRebuildError] = useState(false);
+  const [reloadError, setReloadError] = useState(false);
   const [headerBusy, setHeaderBusy] = useState(false);
   const settings = useRef<CreateKnowledgeBaseModalRef>(null);
   const share = useRef<ShareModalRef>(null);
@@ -48,28 +48,9 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
   const reload = useCallback(async () => {
     const latest = await getKnowledgeBaseDetailV1(kb);
     setLibrary(latest);
-    setRebuildError(false);
+    setReloadError(false);
     return latest;
   }, [kb]);
-
-  useEffect(() => {
-    if (!library.qa_rebuild || library.qa_rebuild.status === 'failed') return;
-    let stopped = false;
-    const timer = window.setTimeout(async () => {
-      try {
-        const current = await getKnowledgeBaseDetailV1(kb);
-        if (stopped) return;
-        setLibrary(current);
-        if (!current.qa_rebuild) {
-          refresh();
-          message.success(t('knowledgeBase.qaLibrary.rebuilt'));
-        }
-      } catch {
-        if (!stopped) setRebuildError(true);
-      }
-    }, 2000);
-    return () => { stopped = true; clearTimeout(timer); };
-  }, [library, kb, refresh, message, t]);
 
   const exportItems = async (all: boolean) => {
     if (exporting) return;
@@ -85,13 +66,12 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
   };
 
   const runAction = async (entry: QaEntry, action: EntryAction) => {
-    setBusyId(entry.id);
+    setPending({ id: entry.id, action });
     try {
       if (action === 'edit') {
         setEditor({ entry: await getQaEntry(kb, entry.id) });
         return;
       }
-      if (action === 'retry') await retryQaIndex(kb, entry);
       if (action === 'toggle') await setQaEnabled(kb, entry);
       if (action === 'delete') await deleteQaEntry(kb, entry);
       message.success(t(action === 'delete' ? 'common.deleteSuccess' : 'common.saveSuccess'));
@@ -102,12 +82,12 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
         refresh();
       }
     } finally {
-      setBusyId('');
+      setPending(undefined);
     }
   };
 
   const act = (entry: QaEntry, action: EntryAction) => {
-    if (busyId) return;
+    if (pending) return;
     if (action !== 'delete') return void runAction(entry, action);
     modal.confirm({
       title: t('knowledgeBase.qaLibrary.remove'),
@@ -123,7 +103,7 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
     try {
       settings.current?.handleOpen(await reload());
     } catch {
-      setRebuildError(true);
+      setReloadError(true);
     } finally {
       setHeaderBusy(false);
     }
@@ -150,7 +130,7 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
         try {
           setLibrary(await patchKnowledgeBaseV1(kb, { status: enabled ? 0 : 1 }));
         } catch {
-          void reload().catch(() => setRebuildError(true));
+          void reload().catch(() => setReloadError(true));
         } finally {
           setHeaderBusy(false);
         }
@@ -188,13 +168,8 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
         <Button loading={headerBusy} icon={<MoreOutlined rotate={90} />}>{t('knowledgeBase.qaLibrary.operations')}</Button>
       </Dropdown>}
     </header>
-    {rebuildError ? <Alert showIcon type="warning" message={t('knowledgeBase.qaLibrary.pollError')}
-      action={<Button onClick={() => void reload().catch(() => setRebuildError(true))}>{t('knowledgeBase.qaLibrary.resume')}</Button>} />
-      : library.qa_rebuild && <Alert showIcon type={library.qa_rebuild.status === 'failed' ? 'error' : 'info'}
-        message={library.qa_rebuild.status === 'failed'
-          ? t('knowledgeBase.qaLibrary.rebuildFailed', { reason: library.qa_rebuild.error_message })
-          : t('knowledgeBase.qaLibrary.rebuilding')}
-        action={canEdit && library.qa_rebuild.status === 'failed' && <Button size="small" onClick={openSettings}>{t('knowledgeBase.qaLibrary.settings')}</Button>} />}
+    {reloadError && <Alert showIcon type="warning" message={t('knowledgeBase.qaLibrary.pollError')}
+      action={<Button onClick={() => void reload().catch(() => setReloadError(true))}>{t('knowledgeBase.qaLibrary.resume')}</Button>} />}
     <div className={styles.toolbar}>
       <Segmented value={state.filter} options={filters.map(f => ({
         value: f.value, label: `${f.label} (${f.count ?? '–'})`,
@@ -209,13 +184,12 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
       </Tooltip>}
       {canEdit && <Button type="primary" icon={<PlusOutlined />} onClick={add}>{t('knowledgeBase.qaLibrary.add')}</Button>}
     </div>
-    {state.paused && <Alert type="warning" showIcon action={retry} message={t('knowledgeBase.qaLibrary.pollError')} />}
     <div className={styles.viewport} key={`${state.page}:${state.filter}:${state.criteria.keyword}`}>
       {state.failed ? <Alert type="error" showIcon action={retry} message={t('knowledgeBase.qaLibrary.loadFailed')} />
         : state.loading ? <div className={styles.center}><Spin /></div>
         : data?.items.length ? <div className={styles.cards}>
           {data.items.map(entry => <EntryCard key={entry.id} entry={entry}
-            canEdit={canEdit} canDelete={canDelete} busy={!!busyId} act={act} />)}
+            canEdit={canEdit} canDelete={canDelete} busy={!!pending} pendingAction={pending?.id === entry.id ? pending.action : undefined} act={act} />)}
         </div>
         : <div className={styles.center}>
           <Empty description={t(data?.total_all ? 'knowledgeBase.qaLibrary.noMatch' : 'knowledgeBase.qaLibrary.empty')}>
@@ -234,7 +208,7 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
     </Drawer>
     {!readOnly && <>
       <ShareModal ref={share} />
-      <CreateKnowledgeBaseModal ref={settings} refreshTable={() => void reload().catch(() => setRebuildError(true))} />
+      <CreateKnowledgeBaseModal ref={settings} refreshTable={() => void reload().catch(() => setReloadError(true))} />
     </>}
   </section>;
 }

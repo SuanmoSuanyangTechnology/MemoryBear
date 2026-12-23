@@ -5,11 +5,12 @@ import { formatDateTime } from '@/utils/format';
 import type { QaEntry } from '../../qaTypes';
 import styles from './qa.module.css';
 
-export type EntryAction = 'edit' | 'toggle' | 'delete' | 'retry';
+export type EntryAction = 'edit' | 'toggle' | 'delete';
 
 interface Props {
   entry: QaEntry;
   busy: boolean;
+  pendingAction?: EntryAction;
   canEdit: boolean;
   canDelete: boolean;
   act: (entry: QaEntry, action: EntryAction) => void;
@@ -32,14 +33,12 @@ function Phrases({ values, negative = false }: { values: string[]; negative?: bo
   </div>;
 }
 
-export default function EntryCard({ entry, busy, canEdit, canDelete, act }: Props) {
+export default function EntryCard({ entry, busy, pendingAction, canEdit, canDelete, act }: Props) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
-  const status = entry.indexing.status;
-  const indexing = status === 'indexing' || status === 'pending';
   const source = entry.source === '手动创建' ? t('knowledgeBase.qaLibrary.manual') : entry.source;
   return (
-    <article className={styles.card} aria-busy={busy}>
+    <article className={styles.card} aria-busy={!!pendingAction}>
       <div className={styles.title}>
         <span className={styles.q}>Q</span>
         <h3>{entry.standard_question}</h3>
@@ -62,12 +61,6 @@ export default function EntryCard({ entry, busy, canEdit, canDelete, act }: Prop
         <Phrases values={entry.similar_questions} />
         <Phrases values={entry.negative_questions} negative />
       </div>
-      {indexing && <div role="status" className={styles.indexing}>{t('knowledgeBase.qaLibrary.indexing')}</div>}
-      {status === 'failed' && <div className={styles.failure}>
-        <span>{entry.indexing.error_message || t('knowledgeBase.qaLibrary.indexFailed')}</span>
-        {entry.indexing.retryable && canEdit && <Button type="link" size="small" disabled={busy}
-          onClick={() => act(entry, 'retry')}>{t('knowledgeBase.qaLibrary.retry')}</Button>}
-      </div>}
       <footer className={styles.footer}>
         <Tooltip title={source}>
           <span className={styles.source}>{t('knowledgeBase.qaLibrary.source', { source })}</span>
@@ -75,12 +68,12 @@ export default function EntryCard({ entry, busy, canEdit, canDelete, act }: Prop
         <time>{formatDateTime(entry.updated_at, 'YYYY-MM-DD HH:mm')}</time>
         {(canEdit || canDelete) && <div className={styles.actions}>
           {canEdit && <>
-            <Button type="link" size="small" disabled={busy} onClick={() => act(entry, 'edit')}>{t('common.edit')}</Button>
-            <Button type="link" size="small" disabled={busy} onClick={() => act(entry, 'toggle')}>
+            <Button type="link" size="small" loading={pendingAction === 'edit'} disabled={busy} onClick={() => act(entry, 'edit')}>{t('common.edit')}</Button>
+            <Button type="link" size="small" loading={pendingAction === 'toggle'} disabled={busy} onClick={() => act(entry, 'toggle')}>
               {t(entry.is_enabled ? 'common.disable' : 'common.enable')}
             </Button>
           </>}
-          {canDelete && <Button type="link" size="small" danger disabled={busy} onClick={() => act(entry, 'delete')}>{t('common.delete')}</Button>}
+          {canDelete && <Button type="link" size="small" danger loading={pendingAction === 'delete'} disabled={busy} onClick={() => act(entry, 'delete')}>{t('common.delete')}</Button>}
         </div>}
       </footer>
     </article>

@@ -1,6 +1,6 @@
 /** Knowledge base v1 API types (mapping to design docs / API docs / knowledge base) */
 
-import type { QaConfig, QaRebuild } from './qaTypes';
+import type { QaConfig } from './qaTypes';
 
 export type V1PermissionType = 'Private' | 'Share' | 'Memory';
 export type V1KnowledgeType = 'document' | 'Folder' | 'qa' | 'QA';
@@ -126,7 +126,6 @@ export interface V1KnowledgeListItem {
   qa_count?: number;
   qa_enabled_count?: number;
   qa_config?: QaConfig;
-  qa_rebuild?: QaRebuild | null;
   /**
    * Whether this is a shared reference received by the current space.
    */

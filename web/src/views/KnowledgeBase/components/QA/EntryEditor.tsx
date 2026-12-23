@@ -126,10 +126,9 @@ export default function EntryEditor({ kb, entry, onClose, onSaved }: Props) {
     }
     setSaving(true);
     try {
-      const result = snapshot
-        ? await updateQaEntry(kb, snapshot, data)
-        : await createQaEntry(kb, data);
-      message.success(t(result.is_enabled ? 'knowledgeBase.qaLibrary.savedIndexing' : 'common.saveSuccess'));
+      if (snapshot) await updateQaEntry(kb, snapshot, data);
+      else await createQaEntry(kb, data);
+      message.success(t(snapshot ? 'knowledgeBase.qaLibrary.updated' : 'knowledgeBase.qaLibrary.created'));
       onSaved(!snapshot);
     } catch (err) {
       if (isAxiosError(err) && err.response?.status === 409) {

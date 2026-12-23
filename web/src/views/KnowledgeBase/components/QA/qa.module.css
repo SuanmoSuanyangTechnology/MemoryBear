@@ -13,7 +13,7 @@
   container-type: inline-size;
 }
 
-.header, .title, .details, .toolbar, .footer, .actions, .failure, .phrases, .similar, .negative, .editTags {
+.header, .title, .details, .toolbar, .footer, .actions, .phrases, .similar, .negative, .editTags {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -128,8 +128,6 @@
 .footer time::before { content: '·'; margin-right: 7px; }
 .actions { margin-left: auto; gap: 0; }
 .actions :global(.ant-btn) { padding-inline: 6px; font-size: 13px; }
-.indexing { color: #57687f; font-size: 12px; }
-.failure { justify-content: space-between; color: #b42318; overflow-wrap: anywhere; }
 .workspace .pages { flex-shrink: 0; padding: 12px 20px; }
 .editTags { margin-top: 8px; flex-wrap: wrap; }
 .editTags :global(.ant-tag) { max-width: 100%; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -24,11 +24,6 @@ export const setQaEnabled = (kb: string, entry: QaEntry) =>
     expected_row_version: entry.row_version, is_enabled: !entry.is_enabled,
   });
 
-export const retryQaIndex = (kb: string, entry: QaEntry) =>
-  request.post<QaEntry>(`${base(kb)}/${entry.id}/index/retry`, {
-    expected_row_version: entry.row_version,
-  });
-
 export const deleteQaEntry = (kb: string, entry: QaEntry) =>
   request.delete<{ id: string; deleted: true }>(`${base(kb)}/${entry.id}`, {
     params: { expected_row_version: entry.row_version },

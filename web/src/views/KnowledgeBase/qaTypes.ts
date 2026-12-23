@@ -16,14 +16,6 @@ interface LibraryNode { type?: string; children?: LibraryNode[] }
 export const includesQa = (item?: LibraryNode | null): boolean =>
   !!item && (isQaLibrary(item.type) || !!item.children?.some(includesQa));
 
-export interface QaRebuild {
-  task_id: string;
-  status: 'pending' | 'running' | 'failed';
-  target_config: QaConfig;
-  target_embedding_id: string;
-  error_message: string | null;
-}
-
 export interface QaContent {
   standard_question: string;
   standard_answer: string;
@@ -40,11 +32,6 @@ export interface QaEntry extends QaContent {
   updated_at: number;
   row_version: number;
   content_revision: number;
-  indexing: {
-    status: 'pending' | 'indexing' | 'ready' | 'failed' | 'disabled';
-    retryable: boolean;
-    error_message: string | null;
-  };
 }
 
 export interface QaFilter {
