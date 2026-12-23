@@ -193,32 +193,28 @@ class WorkspaceModelsResponse(WorkspaceModelsConfig):
 class WorkspaceModelsDetailResponse(WorkspaceModelsResponse):
     """``GET /workspace_models`` 响应：模型配置、各槽位模型名称与弃用状态。"""
 
-    llm_name: str | None = Field(default=None, description="LLM模型名称")
-    llm_display_name: str | None = Field(default=None, description="LLM模型展示名称")
+    llm_name: str | None = Field(
+        default=None, description="LLM模型名称（display_name 优先，空则回退 name）"
+    )
     llm_deprecated: bool = Field(default=False, description="LLM模型是否已弃用")
-    embedding_name: str | None = Field(default=None, description="嵌入模型名称")
-    embedding_display_name: str | None = Field(
-        default=None, description="嵌入模型展示名称"
+    embedding_name: str | None = Field(
+        default=None, description="嵌入模型名称（display_name 优先，空则回退 name）"
     )
     embedding_deprecated: bool = Field(default=False, description="嵌入模型是否已弃用")
-    rerank_name: str | None = Field(default=None, description="重排序模型名称")
-    rerank_display_name: str | None = Field(
-        default=None, description="重排序模型展示名称"
+    rerank_name: str | None = Field(
+        default=None, description="重排序模型名称（display_name 优先，空则回退 name）"
     )
     rerank_deprecated: bool = Field(default=False, description="重排序模型是否已弃用")
-    vision_name: str | None = Field(default=None, description="视觉模型名称")
-    vision_display_name: str | None = Field(
-        default=None, description="视觉模型展示名称"
+    vision_name: str | None = Field(
+        default=None, description="视觉模型名称（display_name 优先，空则回退 name）"
     )
     vision_deprecated: bool = Field(default=False, description="视觉模型是否已弃用")
-    audio_name: str | None = Field(default=None, description="音频模型名称")
-    audio_display_name: str | None = Field(
-        default=None, description="音频模型展示名称"
+    audio_name: str | None = Field(
+        default=None, description="音频模型名称（display_name 优先，空则回退 name）"
     )
     audio_deprecated: bool = Field(default=False, description="音频模型是否已弃用")
-    video_name: str | None = Field(default=None, description="视频模型名称")
-    video_display_name: str | None = Field(
-        default=None, description="视频模型展示名称"
+    video_name: str | None = Field(
+        default=None, description="视频模型名称（display_name 优先，空则回退 name）"
     )
     video_deprecated: bool = Field(default=False, description="视频模型是否已弃用")
 

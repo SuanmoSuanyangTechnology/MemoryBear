@@ -86,8 +86,9 @@ def _model_slot_fields(
                 detail = details.get(uuid.UUID(str(raw)))
             except (TypeError, ValueError):
                 detail = None
-        fields[f"{slot}_name"] = detail.name if detail else None
-        fields[f"{slot}_display_name"] = detail.display_name if detail else None
+        fields[f"{slot}_name"] = (
+            detail.display_name or detail.name if detail is not None else None
+        )
         fields[f"{slot}_deprecated"] = detail.is_deprecated if detail else False
     return fields
 
