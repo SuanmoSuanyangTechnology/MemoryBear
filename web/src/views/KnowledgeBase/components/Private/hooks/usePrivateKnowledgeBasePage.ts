@@ -50,9 +50,9 @@ export const usePrivateKnowledgeBasePage = () => {
   });
   const [directoryCollapsed, setDirectoryCollapsed] = useState(false);
 
-  const fetchKnowledgeBaseDetail = useCallback(async (id = knowledgeBaseId) => {
+  const fetchKnowledgeBaseDetail = useCallback(async (id = knowledgeBaseId, silent = false) => {
     if (!id) return null;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const detail = await getKnowledgeBaseDetailV1(id);
       setKnowledgeBase(detail);
@@ -63,7 +63,7 @@ export const usePrivateKnowledgeBasePage = () => {
       })));
       return detail;
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [knowledgeBaseId]);
 
