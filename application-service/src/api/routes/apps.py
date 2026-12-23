@@ -127,7 +127,11 @@ def create_app(
     summary="应用列表（分页）",
     response_model=ApiResponse,
     dependencies=[
-        Depends(require_tenant_menu("business.application", resource_guard="workspace_member"))
+        Depends(require_tenant_read(
+            ("business.application", None, None),
+            ("business.ontology_management", None, None),
+            resource_guard="workspace_member",
+        ))
     ],
 )
 def list_apps(
@@ -1404,8 +1408,10 @@ def publish_workflow_as_tool(
     response_model=ApiResponse,
     dependencies=[
         Depends(
-            require_tenant_tab(
-                "business.application", "publish", resource_guard="application"
+            require_tenant_read(
+                ("business.application", "publish", None),
+                ("business.resources", "tool", "update"),
+                resource_guard="application",
             )
         )
     ],

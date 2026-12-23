@@ -670,7 +670,12 @@ def get_workspace_model_options(
     "/workspace_models",
     response_model=ApiResponse,
     dependencies=[
-        Depends(require_tenant_read(_MODEL_TAB, _KNOWLEDGE_UPLOAD, resource_guard="current_workspace"))
+        Depends(require_tenant_read(
+            _MODEL_TAB, _KNOWLEDGE_UPLOAD,
+            ("business.memory", None, None),
+            ("business.prompt_tuning", None, None),
+            resource_guard="current_workspace",
+        ))
     ],
 )
 @cur_workspace_access_guard()
