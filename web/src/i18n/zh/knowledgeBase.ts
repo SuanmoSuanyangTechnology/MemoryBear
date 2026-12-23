@@ -1,5 +1,6 @@
 import { privateWiki } from './privateWiki';
 import { faq } from './faq';
+import { qaLibrary } from './qaLibrary';
 
 export const knowledgeBase = {
     knowledgeBase: {
@@ -14,6 +15,7 @@ export const knowledgeBase = {
       configConflict: '文档正在处理或配置已变更。请重新加载后再试。',
       reloadConfig: '重新加载',
       mediaReparse: '调整「{{name}}」的解析配置并重新分块？提交后，新分块将替换原有分块。',
+      qaLibrary,
       managementTitle: '知识库管理',
       searchKnowledgeBases: '搜索知识库',
       directory: '目录',

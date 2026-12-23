@@ -85,6 +85,8 @@ export const getFieldSection = (namePath: (string | number)[]): SectionKey | und
     return undefined;
   }
   switch (root) {
+    case 'qa_config':
+      return 'qa';
     case 'name':
     case 'description':
     case 'content_type':

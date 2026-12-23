@@ -5,6 +5,7 @@ import type {
   V1FolderCreate,
   V1FolderTreeData,
   V1KnowledgeCreate,
+  V1QaCreate,
   V1KnowledgeListItem,
   V1KnowledgeListResponse,
   V1ListQuery,
@@ -39,7 +40,7 @@ export const getKnowledgeBaseDetailV1 = (id: string) =>
 
 /** Create a knowledge base or directory */
 export const createKnowledgeBaseV1 = (
-  data: V1KnowledgeCreate | V1FolderCreate,
+  data: V1KnowledgeCreate | V1QaCreate | V1FolderCreate,
 ) => request.post<V1KnowledgeListItem>('/knowledges/v1', data);
 
 /** Partially modify a knowledge base */

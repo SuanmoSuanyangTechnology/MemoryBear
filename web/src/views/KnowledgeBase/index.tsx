@@ -27,6 +27,7 @@ import type {
 } from '@/views/KnowledgeBase/typesV1';
 import { menuItems } from './constants';
 import CreateFolderV1Modal, { type CreateFolderV1ModalRef } from './components/CreateFolderV1Modal';
+import { isQaLibrary } from './qaTypes';
 import CreateKnowledgeBaseModal, { type CreateKnowledgeBaseModalRef } from './components/CreateKnowledgeBaseModal';
 import CopyModal, { type CopyModalRef } from './components/CopyModal';
 import DirectorySidebar from './components/DirectorySidebar';
@@ -117,11 +118,14 @@ const KnowledgeBaseManagement: FC = () => {
       navigateToFolder?: string;
       folderPath?: BreadcrumbItem[];
       resetToRoot?: boolean;
+      createQa?: boolean;
     } | null;
 
     if (!state || Object.keys(state).length === 0) return;
 
-    if (state.resetToRoot) {
+    if (state.createQa && hasAction('business.knowledge:create')) {
+      kbModalRef.current?.handleOpen(null, 'qa');
+    } else if (state.resetToRoot) {
       handleSelectAll();
       setAutoExpandPath([]);
     } else if (state.navigateToFolder && state.folderPath?.length) {
@@ -142,7 +146,7 @@ const KnowledgeBaseManagement: FC = () => {
 
     // Clear the consumed state to avoid re-triggering on re-render.
     navigate(location.pathname, { replace: true, state: {} });
-  }, [location.state, location.pathname, navigate, handleSelectAll]);
+  }, [location.state, location.pathname, navigate, handleSelectAll, hasAction]);
 
   const { updateBreadcrumbs } = useBreadcrumbManager({
     breadcrumbType: 'list',
@@ -248,7 +252,9 @@ const KnowledgeBaseManagement: FC = () => {
       copy: 'business.knowledge:copy',
       delete: 'business.knowledge:delete',
     };
+    if (isQaLibrary(item.type) && item.is_shared) return [];
     return (item.is_shared ? menuItems.filter(menu => menu.key === 'delete') : menuItems)
+      .filter(menu => !isQaLibrary(item.type) || menu.key !== 'copy')
       .filter((menu) => hasAction(permissionCodeOf[menu.key]))
       .map((menu) => ({
         ...menu,

@@ -1,3 +1,5 @@
+import QaWorkspace from '../components/QA/QaWorkspace';
+import { isQaLibrary } from '../qaTypes';
 import { useEffect, useState, type FC } from 'react';
 import { useParams, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -145,7 +147,7 @@ const Share: FC = () => {
     getKnowledgeBaseDetailV1(id)
       .then((detail) => {
         setKnowledgeBase(detail);
-        setInfoItems(formatInfoItems(detail));
+        if (!isQaLibrary(detail.type)) setInfoItems(formatInfoItems(detail));
       })
       .finally(() => {
         setLoading(false);
@@ -175,6 +177,10 @@ const Share: FC = () => {
         className="rb:h-full!"
       />
     );
+  }
+
+  if (isQaLibrary(knowledgeBase.type)) {
+    return <QaWorkspace key={knowledgeBase.id} initial={knowledgeBase} />;
   }
 
   return (

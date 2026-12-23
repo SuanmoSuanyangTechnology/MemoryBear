@@ -1,5 +1,6 @@
 import { privateWiki } from './privateWiki';
 import { faq } from './faq';
+import { qaLibrary } from './qaLibrary';
 
 export const knowledgeBase = {
     knowledgeBase: {
@@ -14,6 +15,7 @@ export const knowledgeBase = {
       configConflict: 'The document is processing or its settings have changed. Reload before retrying.',
       reloadConfig: 'Reload',
       mediaReparse: 'Review processing settings for “{{name}}”? Submitting will replace existing chunks.',
+      qaLibrary,
       managementTitle: 'Knowledge base management',
       searchKnowledgeBases: 'Search knowledge bases',
       directory: 'Directory',

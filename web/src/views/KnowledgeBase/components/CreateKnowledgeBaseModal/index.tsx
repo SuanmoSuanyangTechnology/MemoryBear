@@ -7,6 +7,8 @@
  * Only content_type / rag_enabled / wiki_enabled / qa_enabled are UI helper fields, derived into API fields on submit.
  */
 import { forwardRef, useImperativeHandle, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { defaultQaConfig, isQaLibrary } from '../../qaTypes';
 import { flushSync } from 'react-dom';
 import { App, Button, Flex, Form } from 'antd';
 import { useTranslation } from 'react-i18next';
@@ -35,6 +37,7 @@ import {
   ModelsSection,
   MultimodalSection,
   ParsingSection,
+  QaSection,
 } from './Sections';
 import type {
   CreateKbFormValues,
@@ -82,7 +85,8 @@ const toFormValues = (record: V1KnowledgeListItem, base: V1ProcessingConfigurati
   return {
     name: record.name,
     description: record.description ?? '',
-    content_type: ['rag', 'wiki', 'rag_wiki'].includes(indexStrategy) ? 'document' : 'qa',
+    content_type: isQaLibrary(record.type) ? 'qa' : 'document',
+    qa_config: record.qa_config ?? defaultQaConfig,
     rag_enabled: indexStrategy !== 'wiki',
     wiki_enabled: indexStrategy === 'wiki' || indexStrategy === 'rag_wiki',
     qa_enabled: (pc.defaults?.qa?.questions_per_chunk ?? 0) > 0,
@@ -182,6 +186,8 @@ const CreateKnowledgeBaseModal = forwardRef<
   const { t } = useTranslation();
   const { message: messageApi, modal } = App.useApp();
   const [form] = Form.useForm<CreateKbFormValues>();
+  const navigate = useNavigate();
+  const qa = Form.useWatch('content_type', form) === 'qa';
   const [visible, setVisible] = useState(false);
   const [loading, setLoading] = useState(false);
   const [generatingEntityTypes, setGeneratingEntityTypes] = useState(false);
@@ -193,6 +199,11 @@ const CreateKnowledgeBaseModal = forwardRef<
   const [configurationOptions, setConfigurationOptions] = useState<V1ConfigurationOptions | null>(null);
   const { models: customModels, load, failed, reset, retry } = useKnowledgeOptions();
   const [isParentChildMode, setIsParentChildMode] = useState<boolean | null>(null);
+
+  const rebuilding = editing?.qa_rebuild?.status === 'pending' || editing?.qa_rebuild?.status === 'running';
+  const sections = qa
+    ? [...sectionList.filter(({ key }) => key === 'basic' || key === 'models'), { key: 'qa' as const, label: 'knowledgeBase.qaLibrary.config' }]
+    : sectionList;
 
   const handleClose = () => {
     setVisible(false);
@@ -237,14 +248,14 @@ const CreateKnowledgeBaseModal = forwardRef<
   const handleOpen = (record?: V1KnowledgeListItem | null, initialSection?: SectionKey, parent?: string, isRebuild?: boolean) => {
     setEditing(record ?? null);
     setParentId(parent ?? record?.parent_id ?? undefined);
-    setActiveSection(initialSection ?? 'basic');
+    setActiveSection(initialSection === 'qa' ? 'basic' : initialSection ?? 'basic');
     setIsRebuildMode(Boolean(isRebuild));
     setVisible(true);
     setIsParentChildMode(null);
     load(
       () => Promise.all([
         getKnowledgeConfigurationOptions(),
-        record?.id ? knowledgesChunkPolicy(record.id).catch(() => null) : null,
+        record?.id && !isQaLibrary(record.type) ? knowledgesChunkPolicy(record.id).catch(() => null) : null,
       ]),
       ([options, policy], models) => {
         form.resetFields();
@@ -254,6 +265,10 @@ const CreateKnowledgeBaseModal = forwardRef<
           form.setFieldsValue(toFormValues(record, options.knowledge_defaults) as never);
         } else {
           fillCreateDefaults(options, models);
+          form.setFieldsValue({
+            content_type: initialSection === 'qa' ? 'qa' : 'document',
+            qa_config: options.qa_defaults ?? defaultQaConfig,
+          });
         }
       },
     );
@@ -290,46 +305,44 @@ const CreateKnowledgeBaseModal = forwardRef<
   /** Save or create the knowledge base (invoked after the rebuild confirmation passes). */
   const performSave = (values: CreateKbFormValues) => {
     setLoading(true);
-    const source: V1Source = values.source ?? 'space';
-    const indexStrategy: V1IndexStrategy = values.content_type === 'qa'
-      ? 'wiki'
-      : values.wiki_enabled
+    const fields = {
+      name: values.name!.trim(),
+      description: values.description?.trim() || null,
+      embedding_id: values.embedding_id ?? null,
+      llm_id: values.llm_id ?? null,
+      reranker_id: values.reranker_id ?? null,
+    };
+    const payload = () => {
+      if (values.content_type === 'qa') {
+        const data = { ...fields, qa_config: values.qa_config ?? defaultQaConfig };
+        return editing
+          ? patchKnowledgeBaseV1(editing.id, data)
+          : createKnowledgeBaseV1({ ...data, type: 'qa', parent_id: parentId ?? null });
+      }
+      const source: V1Source = values.source ?? 'space';
+      const strategy: V1IndexStrategy = values.wiki_enabled
         ? (values.rag_enabled ? 'rag_wiki' : 'wiki')
         : 'rag';
-    const processingConfiguration = finalizeProcessingConfiguration(
-      values.processing_configuration ?? {},
-      source,
-      indexStrategy,
-      values.qa_enabled ?? false,
-    );
+      const processing_configuration = finalizeProcessingConfiguration(
+        values.processing_configuration ?? {}, source, strategy, values.qa_enabled ?? false,
+      );
+      return editing
+        ? patchKnowledgeBaseV1(editing.id, { ...fields, processing_configuration })
+        : createKnowledgeBaseV1({
+            ...fields, type: 'document', parent_id: parentId ?? null,
+            source, index_strategy: strategy, processing_configuration,
+          });
+    };
 
-    const request = editing
-      ? patchKnowledgeBaseV1(editing.id, {
-        name: values.name,
-        description: values.description?.trim() || null,
-        embedding_id: values.embedding_id ?? null,
-        llm_id: values.llm_id ?? null,
-        reranker_id: values.reranker_id ?? null,
-        processing_configuration: processingConfiguration,
-      })
-      : createKnowledgeBaseV1({
-        name: values.name!,
-        type: 'document',
-        source,
-        index_strategy: indexStrategy,
-        processing_configuration: processingConfiguration,
-        parent_id: parentId ?? null,
-        description: values.description?.trim() || null,
-        embedding_id: values.embedding_id ?? null,
-        llm_id: values.llm_id ?? null,
-        reranker_id: values.reranker_id ?? null,
-      });
-
-    request
-      .then(() => {
+    payload()
+      .then((saved) => {
         messageApi.success(editing ? t('common.saveSuccess') : t('common.createSuccess'));
-        refreshTable?.();
         handleClose();
+        if (!editing && values.content_type === 'qa') {
+          navigate(`/knowledge-base/${saved.id}/private`);
+        } else {
+          refreshTable?.();
+        }
       })
       .catch(() => undefined)
       .finally(() => setLoading(false));
@@ -339,6 +352,18 @@ const CreateKnowledgeBaseModal = forwardRef<
     form
       .validateFields()
       .then((values) => {
+        if (editing && values.content_type === 'qa' && (
+          editing.embedding_id !== values.embedding_id ||
+          editing.qa_config?.index_mode !== values.qa_config?.index_mode ||
+          editing.qa_config?.question_index_mode !== values.qa_config?.question_index_mode
+        )) {
+          modal.confirm({
+            title: t('knowledgeBase.qaLibrary.rebuildTitle'),
+            content: t('knowledgeBase.qaLibrary.rebuildHint'),
+            onOk: () => performSave(values),
+          });
+          return;
+        }
         // Rebuild graph: ask for confirmation before submitting.
         const graphEnabled = Boolean(values.processing_configuration?.graph?.enabled);
         if (isRebuildMode && graphEnabled) {
@@ -379,7 +404,7 @@ const CreateKnowledgeBaseModal = forwardRef<
 
   /** Switch embedding model: confirm when editing an existing KB, revert to the original value on cancel. */
   const handleEmbeddingChange = (value?: string) => {
-    if (!editing?.id) {
+    if (!editing?.id || qa) {
       form.setFieldValue('embedding_id', value ?? null);
       return;
     }
@@ -429,6 +454,7 @@ const CreateKnowledgeBaseModal = forwardRef<
         className="rb:grid rb:grid-cols-[200px_minmax(0,1fr)] rb:max-sm:grid-cols-[100px_minmax(0,1fr)] rb:h-[calc(100vh-202px)] rb:min-h-65 rb:overflow-hidden"
         initialValues={{
           content_type: 'document',
+          qa_config: defaultQaConfig,
           source: 'space',
           rag_enabled: true,
           wiki_enabled: false,
@@ -436,7 +462,7 @@ const CreateKnowledgeBaseModal = forwardRef<
         }}
       >
         <Flex vertical gap={4} className="rb:h-full rb:overflow-y-auto rb-border-r rb:pr-3! rb:pt-1! rb:pb-3!" aria-label={t('knowledgeBase.createModal.configCategories')}>
-          {sectionList.map((section) => (
+          {sections.map((section) => (
             <div
               key={section.key}
               className={clsx(
@@ -456,7 +482,8 @@ const CreateKnowledgeBaseModal = forwardRef<
         <div className={clsx('rb:min-w-0 rb:overflow-auto rb:pl-4 rb:pr-2 rb:pb-6')}>
           {!customModels ? <OptionsLoading failed={failed} retry={retry} /> : (<>
             <BasicSection active={activeSection === 'basic'} editing={isEditing} />
-            <ModelsSection active={activeSection === 'models'} customModels={customModels} onEmbeddingChange={handleEmbeddingChange} />
+            <ModelsSection qa={qa} rebuilding={rebuilding} active={activeSection === 'models'} customModels={customModels} onEmbeddingChange={handleEmbeddingChange} />
+            {qa ? <QaSection active={activeSection === 'qa'} rebuilding={rebuilding} /> : <>
             <ParsingSection active={activeSection === 'parsing'} />
             <ChunkSection active={activeSection === 'chunk'} isParentChildMode={isParentChildMode} onChunkMethodChange={handleChunkMethodChange} />
             <MultimodalSection active={activeSection === 'multimodal'} customModels={customModels} />
@@ -467,6 +494,7 @@ const CreateKnowledgeBaseModal = forwardRef<
               setShowEntityGenerate={setShowEntityGenerate}
               generateEntityTypes={generateEntityTypes}
             />
+            </>}
           </>)}
         </div>
       </Form>

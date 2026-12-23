@@ -19,6 +19,8 @@ import { getRetrievalModeType, reChunks, retrievalPolicyApi } from '@/api/knowle
 import WeightBalanceSlider from '@/components/Knowledge/WeightBalanceSlider';
 import RecallImageUpload from './RecallImageUpload';
 import RecallTestResult from './RecallTestResult';
+import QaResults from './QA/QaResults';
+import type { V1KnowledgeListItem } from '../typesV1';
 
 const { TextArea } = Input;
 
@@ -27,12 +29,17 @@ interface RetrievalModeOption {
   value: string;
 }
 
-const RecallTest = () => {
+const RecallTest = ({ qaLibrary }: { qaLibrary?: V1KnowledgeListItem }) => {
+  const [tested, setTested] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const qa = Boolean(qaLibrary);
+  const weighted = qa && !qaLibrary?.reranker_id;
   const [form] = Form.useForm();
   const { message } = App.useApp();
   const { t } = useTranslation();
   const [data, setData] = useState<RecallTestData[]>([]);
-  const { knowledgeBaseId } = useParams()
+  const { knowledgeBaseId: routeId } = useParams()
+  const knowledgeBaseId = qaLibrary?.id ?? routeId;
   const [loading, setLoading] = useState(false);
   const layoutContainerRef = useRef<HTMLDivElement>(null);
   const [isWideLayout, setIsWideLayout] = useState(false);
@@ -63,7 +70,7 @@ const RecallTest = () => {
     return () => resizeObserver.disconnect();
   }, []);
 
-  console.log('RecallTest - knowledgeBaseId:', knowledgeBaseId);
+
   // Get retrieval mode options
   useEffect(() => {
     const fetchRetrievalModeOptions = async () => {
@@ -89,18 +96,22 @@ const RecallTest = () => {
       }
     };
 
-    void fetchRetrievalModeOptions();
-  }, [t]);
+    if (qa) {
+      setRetrievalModeOptions(['hybrid', 'participle', 'semantic'].map(value => ({
+        value, label: t(`knowledgeBase.${value}`) + ' ' + t('knowledgeBase.retrieve'),
+      })));
+    } else void fetchRetrievalModeOptions();
+  }, [t, qa]);
 
   const [retrievalPolicy, setRetrievalPolicy] = useState<RetrievalPolicy>({});
   const retrievalPolicyRequestIdRef = useRef(0);
 
   const supportsImage = useMemo(() => {
     const { retrieve_type, rerank_mode, enable_graph_retrieval } = formValues || {};
-    return retrievalPolicy[retrieve_type]?.includes('image')
+    return !qa && retrievalPolicy[retrieve_type]?.includes('image')
     && !(retrieve_type === 'hybrid' && rerank_mode === 'weighted_score')
     && !(retrieve_type === 'hybrid' && enable_graph_retrieval);
-  }, [retrievalPolicy, formValues])
+  }, [retrievalPolicy, formValues, qa])
 
   useEffect(() => {
     if (!supportsImage) {
@@ -131,17 +142,30 @@ const RecallTest = () => {
     form.resetFields();
     setData([]);
     // Ensure form field is also set to default value
-    form.setFieldsValue({ retrieve_type: 'hybrid', rerank_mode: 'reranking_model' });
+    setTested(false);
+    setFailed(false);
+    form.setFieldsValue({
+      retrieve_type: 'hybrid',
+      rerank_mode: weighted ? 'weighted_score' : 'reranking_model',
+      ...(weighted ? { rerank_weights: { semantic_weight: 0.7, participle_weight: 0.3 } } : {}),
+    });
     getRetrievalPolicy(nextKnowledgeBaseId);
-  }, [knowledgeBaseId])
+  }, [knowledgeBaseId, weighted, form])
 
   const fetchData = (params: RecallTestParams) => {
     if (loading) return;
     setLoading(true);
+    setFailed(false);
+    setTested(true);
     reChunks(params)
       .then((res) => {
-        const response = res as RecallTestData[];
-        setData(response || []);
+        const chunks = Array.isArray(res) ? res : res?.chunks;
+        setData(Array.isArray(chunks) ? chunks : []);
+        setFailed(!Array.isArray(chunks));
+      })
+      .catch(() => {
+        setFailed(true);
+        setData([]);
       })
       .finally(() => {
         setLoading(false);
@@ -181,15 +205,15 @@ const RecallTest = () => {
           ...(retrieve_type !== 'wiki-FAQ'
             ? {
                 similarity_threshold:
-                  retrieve_type === 'participle' ? undefined : similarity_threshold || 0.2,
+                  retrieve_type === 'participle' ? undefined : similarity_threshold ?? 0.2,
               }
             : {}),
-          vector_similarity_weight: vector_similarity_weight || 0.3,
+          vector_similarity_weight: vector_similarity_weight ?? 0.3,
           top_k: top_k || 100,
           // hybrid: values.retrieve_type !== hybrid ? true : false,
           retrieve_type,
           enable_graph_retrieval:
-            retrieve_type === 'hybrid' ? enable_graph_retrieval : undefined,
+            retrieve_type === 'hybrid' && !qa ? enable_graph_retrieval : undefined,
           ...(retrieve_type === 'hybrid' && rerank_mode
             ? {
                 rerank_mode,
@@ -287,6 +311,7 @@ const RecallTest = () => {
                         {
                           label: t('application.reranking_model'),
                           value: 'reranking_model',
+                          disabled: weighted,
                         },
                         {
                           label: t('application.weighted_score'),
@@ -382,7 +407,7 @@ const RecallTest = () => {
               </div>
             )}
 
-            {formValues.retrieve_type === 'hybrid' &&
+            {!qa && formValues.retrieve_type === 'hybrid' &&
               formValues.rerank_mode === 'reranking_model' && (
                 <div>
                   <Form.Item
@@ -441,7 +466,9 @@ const RecallTest = () => {
           isWideLayout && 'rb:basis-1/2 rb-border rb:rounded-xl rb:p-3',
         )}
       >
-        <RecallTestResult data={data} showEmpty={true} />
+        {qa
+          ? <QaResults items={data} tested={tested} loading={loading} failed={failed} />
+          : <RecallTestResult data={data} showEmpty loading={loading} />}
       </div>
     </div>
   );
