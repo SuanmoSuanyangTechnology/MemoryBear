@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING
 
 
 if TYPE_CHECKING:
-    from .services.billing_worker import BillingWorker
     from .services.platform_inference import PlatformInference
 
 from fastapi import FastAPI
@@ -74,17 +73,9 @@ def _sync_seed_models(runtime: ProcessRuntime, settings: ModelServiceSettings) -
 def create_app(
     settings: ModelServiceSettings | None = None,
     *,
-    billing_worker: BillingWorker | None = None,
     platform: PlatformInference | None = None,
 ) -> FastAPI:
-    """平台推理由运行时关闭，扣款任务仅在宿主的 billing_client 上下文中运行。"""
-    if billing_worker is not None:
-        callbacks = (getattr(billing_worker, name, None) for name in ('run', 'price', 'deduct'))
-        leases = getattr(billing_worker, 'leases', None)
-        from .services.billing_worker import validate_leases
-        validate_leases(leases)
-        if not all(map(callable, callbacks)):
-            raise ValueError('Incomplete billing worker configuration')
+    """平台推理由运行时关闭，结算仅由独立 Celery Worker 执行。"""
 
     load_catalogs()
     service_settings = settings or get_settings()
@@ -165,9 +156,6 @@ def create_app(
         try:
             if grpc_server is not None:
                 await grpc_server.start()
-            # Explicit host injection only. Normal settlement belongs to Celery.
-            if billing_worker is not None:
-                tasks.append(asyncio.create_task(billing_worker.run(), name='billing-worker'))
             yield
         finally:
             # 先停常驻任务再关连接池：任务取消期间仍可能持有会话/连接

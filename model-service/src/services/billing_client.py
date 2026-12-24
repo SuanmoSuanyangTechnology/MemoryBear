@@ -171,9 +171,10 @@ async def _post_deduction(body, client, issuer, *, batch):
         raise DeductionUnconfirmed('Ledger transport failed') from exc
     if response.is_redirect or response.status_code in (401, 403):
         raise LedgerConfigError('Ledger rejected service identity or origin')
-    if batch and response.status_code in (404, 405, 409):
-        # Rolling upgrades or a rolled-back batch: let the worker isolate individual items.
-        raise DeductionConflict('Batch unavailable or rejected')
+    if batch and response.status_code in (404, 405):
+        raise LedgerConfigError(f'Batch deduction endpoint unavailable: HTTP {response.status_code}')
+    if batch and response.status_code == 409:
+        raise DeductionConflict('Batch deduction conflict')
     if response.status_code not in (200, 409):
         raise DeductionUnconfirmed('Ledger did not confirm deduction')
     try:
