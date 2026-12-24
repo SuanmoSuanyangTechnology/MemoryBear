@@ -194,7 +194,8 @@ class BillingWorker:
                 failed.append(f'{lane}:{type(exc).__name__}')
         if failed:
             logger.error('Billing scans failed: %s', ', '.join(failed))
-            raise RuntimeError('Billing scans incomplete')
+            if not total:
+                raise RuntimeError('Billing scans incomplete')
         return total
 
     async def _drain(self, claim, limit):

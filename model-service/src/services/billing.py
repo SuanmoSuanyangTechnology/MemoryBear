@@ -73,8 +73,9 @@ def _decimal(value) -> Decimal:
 
 
 CHARGEABLE = ('success', 'ok', 'fallback_succeeded', 'user_stopped')
-OMNI_KEYS = ('omni_text_input', 'omni_audio_input', 'omni_image_video_input',
-             'omni_text_only_output', 'omni_multimodal_output', 'omni_audio_output')
+OMNI_INPUT_KEYS = ('omni_text_input', 'omni_audio_input', 'omni_image_video_input')
+OMNI_OUTPUT_KEYS = ('omni_text_only_output', 'omni_multimodal_output', 'omni_audio_output')
+OMNI_KEYS = OMNI_INPUT_KEYS + OMNI_OUTPUT_KEYS
 
 
 def snapshot(u: Usage, quote: Quote | None) -> dict:
@@ -116,7 +117,7 @@ def snapshot(u: Usage, quote: Quote | None) -> dict:
             if name in ('input_tokens', 'output_tokens') or u.billing_type == 'omni':
                 if value != int(value) or value >= 2**63:
                     raise BillingError('calc_error')
-                side = ('input_tokens' if name in OMNI_KEYS[:3] else 'output_tokens') if u.billing_type == 'omni' else name
+                side = ('input_tokens' if name in OMNI_INPUT_KEYS else 'output_tokens') if u.billing_type == 'omni' else name
                 tokens[side] = tokens.get(side, 0) + int(value)
                 if tokens[side] >= 2**63:
                     raise BillingError('calc_error')

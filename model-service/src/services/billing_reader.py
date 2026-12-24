@@ -9,7 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..models.model_supply import ModelPriceVersion as Price
 from ..models.model_usage_record import ModelUsageRecord as Record
 from ..repositories.model_usage_repository import ready_page
-from .billing import CHARGEABLE, OMNI_KEYS, BillingError, Quote, Rate, Usage, _decimal, snapshot
+from .billing import (CHARGEABLE, OMNI_INPUT_KEYS, OMNI_KEYS, OMNI_OUTPUT_KEYS, BillingError, Quote, Rate,
+                      Usage, _decimal, snapshot)
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,8 @@ def _meter(row, billing_type, terminal):
             quantity = _decimal(quantity)
         if unit == 'call' and (type(quantity) is not int or quantity != 1):
             raise BillingError('usage_missing')
+        if unit == 'image' and (type(quantity) is not int or quantity <= 0):
+            raise BillingError('usage_missing')
         quantities = {'quantity': quantity}
     elif kind == 'omni':
         unit = 'token'
@@ -102,8 +105,8 @@ def _meter(row, billing_type, terminal):
         quantities = {key: receipt.get(key) for key in keys}
         if any(type(n) is not int or n < 0 for n in quantities.values()):
             raise BillingError('usage_missing')
-        if (receipt.get('unit') != unit or sum(quantities[k] for k in keys[:3]) != row['input_tokens']
-                or sum(quantities[k] for k in keys[3:]) != row['output_tokens']):
+        if (receipt.get('unit') != unit or sum(quantities[k] for k in OMNI_INPUT_KEYS) != row['input_tokens']
+                or sum(quantities[k] for k in OMNI_OUTPUT_KEYS) != row['output_tokens']):
             raise BillingError('review')
     elif kind == 'tts':
         unit = receipt.get('unit')
@@ -120,13 +123,14 @@ def _meter(row, billing_type, terminal):
 
 
 def _project(row, price, terminal):
-    kind = price.billing_type if price else None
+    if price is None or price.finalized_at is None or not isinstance(price.sale_prices, dict):
+        raise BillingError('missing_price')
+    if not isinstance(price.unit_bases, dict):
+        raise BillingError('missing_price')
+    kind = price.billing_type
     unit, dimensions, quantities = _meter(row, kind, terminal)
     meta = row['metering_detail']
     version = meta['cutover_version']
-    if (price is None or price.finalized_at is None or not isinstance(price.sale_prices, dict)
-            or not isinstance(price.unit_bases, dict)):
-        raise BillingError('missing_price')
     sale = price.sale_prices
     if kind in ('asr', 'per_call') and sale.get('variants'):
         raise BillingError('review')

@@ -178,7 +178,9 @@ def _catalog_price(
     if billing_type in ('per_call', 'asr'):
         units = {'image': ('image', 'call'), 'video': ('second', 'call'), 'asr': ('second',)}
         basis = row.unit_bases.get(dimensions[0])
-        if not isinstance(basis, dict) or basis.get('unit') not in units[capability] or row.sale_prices.get('variants'):
+        if (not isinstance(basis, dict)
+                or basis.get('unit') not in units.get(capability, ())
+                or row.sale_prices.get('variants')):
             raise ValueError('售价单位或规格不匹配')
         unit = basis['unit']
     for key in dimensions:
@@ -413,10 +415,16 @@ class PlatformInference:
             ]
             if len(active) == 1:
                 price = active[0]
+                allowed_units = {
+                    'image': {'image', 'call'},
+                    'video': {'second', 'call'},
+                    'asr': {'second'},
+                    'tts': {'second', 'minute', 'token', 'character'},
+                }.get(capability, {'token'})
                 if (
                     price.model_id == model_id
                     and price.capability == capability
-                    and price.unit == unit
+                    and price.unit in allowed_units
                     and isinstance(price.version_id, str)
                     and price.version_id.strip()
                 ):

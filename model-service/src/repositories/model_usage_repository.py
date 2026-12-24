@@ -135,19 +135,23 @@ async def reserve(
             if await db.scalar(authorized) is None:
                 return 0
             # 仅回收未获出站权的登记；与 authorize_dispatch 的条件更新互斥。
-            await db.execute(update(Record).where(
+            expired = select(Record.id).where(
                 Record.tenant_id == event.tenant_id, Record.metering_state == 'pending',
                 Record.metering_detail['ledger_mode'].as_string() == 'awaiting_admission',
                 Record.created_at < func.timezone('UTC', func.now()) - text("interval '1 minute'"),
-            ).values(status='failed', metering_state='not_applicable', error_type='not_sent')
+            ).order_by(Record.created_at, Record.id).limit(MAX_UNSETTLED).with_for_update(skip_locked=True)
+            await db.execute(update(Record).where(Record.id.in_(expired))
+              .values(status='failed', metering_state='not_applicable', error_type='not_sent')
               .execution_options(synchronize_session=False))
             occupied = await db.scalar(select(func.count()).select_from(_unsettled(event.tenant_id).subquery()))
-            if occupied >= MAX_UNSETTLED:
-                raise AdmissionLimit
-            detail['registration_count'] = occupied + 1
-            statement = (insert(table).values(**values, tenant_id=event.tenant_id, channel_id=binding.channel_id)
-                         .on_conflict_do_nothing(index_elements=['event_id']).returning(table.c.event_id))
-            inserted = await db.scalar(statement)
+            if occupied < MAX_UNSETTLED:
+                detail['registration_count'] = occupied + 1
+                statement = (insert(table).values(**values, tenant_id=event.tenant_id, channel_id=binding.channel_id)
+                             .on_conflict_do_nothing(index_elements=['event_id']).returning(table.c.event_id))
+                inserted = await db.scalar(statement)
+        # Commit reclaimed slots even when the remaining backlog still blocks admission.
+        if occupied >= MAX_UNSETTLED:
+            raise AdmissionLimit
         if inserted == event.event_id:
             return occupied + 1
     except (SQLAlchemyError, OSError, TimeoutError):
