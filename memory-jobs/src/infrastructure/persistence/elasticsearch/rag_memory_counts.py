@@ -13,7 +13,7 @@ _REQUEST_TIMEOUT_SECONDS = 20
 _MAX_RETRIES = 2
 # Keep each terms filter and aggregation well below Elasticsearch's
 # index.max_terms_count / search.max_buckets limits.
-_USER_BATCH_SIZE = 1000
+_USER_BATCH_SIZE = 5000
 
 
 class RagMemoryCounts:

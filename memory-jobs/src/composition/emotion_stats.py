@@ -19,10 +19,11 @@ def build_emotion_stats_wiring(runtime: JobsRuntime, shared: SharedDependencies)
     def reservation() -> RedisBackgroundReservation | None:
         # Only construction is best effort. GET/SET failures reach the task as in the API.
         try:
-            return lock if redis.client() is not None else None
+            redis.client()
         except Exception:
             logger.exception("Emotion stats Redis client unavailable")
             return None
+        return lock
 
     return EmotionStats(
         repository=PostgresEmotionStats(runtime.postgres.session_factory()),
