@@ -5,7 +5,7 @@ from uuid import UUID
 
 from redbear_model import ChannelSnapshot
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from ..errors import BizCode, BusinessException
 from ..infrastructure.model_provider_config import validate_provider_supports_model_type
@@ -123,19 +123,18 @@ def management_views(
         db, list(configs.values()), tenant_id, for_members=candidates or bool(keys)
     )
     ids = {r.custom_channel_id for r in configs.values() if r.custom_channel_id is not None}
-    names = (
-        dict(
-            db.execute(
-                select(ModelChannel.id, ModelChannel.extra["connection_name"].astext).where(
-                    ModelChannel.id.in_(ids),
-                    ModelChannel.tenant_id == tenant_id,
-                    ModelChannel.source == "custom",
-                )
-            ).all()
+    names = {}
+    if ids:
+        channels = db.scalars(
+            select(ModelChannel)
+            .options(load_only(ModelChannel.id, ModelChannel.provider, ModelChannel.extra))
+            .where(
+                ModelChannel.id.in_(ids),
+                ModelChannel.tenant_id == tenant_id,
+                ModelChannel.source.in_(("manual", "custom")),
+            )
         )
-        if ids
-        else {}
-    )
+        names = {channel.id: channel.connection_name for channel in channels}
     reasons = {
         key: _reason(row, bool(chains[key]), member=candidates or key in member_ids)
         for key, row in configs.items()

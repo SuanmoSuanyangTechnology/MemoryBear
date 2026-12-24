@@ -32,7 +32,6 @@ class Query(Contract):
     workspace_ids: list[UUID] = Field(default_factory=list)
     actor_id: UUID | None = None
     workspace_id: UUID | None = None
-    preview: bool = False
     history: bool = False
     impact: bool = False
     public: bool = False
@@ -46,8 +45,6 @@ class References(Contract):
     bindings: list[Binding]
     visible: list[UUID] = Field(default_factory=list)
     prior: list[UUID] = Field(default_factory=list)
-    locations: dict[UUID, list[str]] = Field(default_factory=dict)
-    indexes: dict[str, list[str | int | None]] = Field(default_factory=dict)
     invalid: list[str] = Field(default_factory=list)
     impacts: list[dict[str, str]] = Field(default_factory=list)
 

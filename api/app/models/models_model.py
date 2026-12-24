@@ -137,7 +137,9 @@ class ModelConfig(BaseModel):
             "channel_id",
             text("lower(btrim(name))"),
             unique=True,
-            postgresql_where=text("channel_id IS NOT NULL AND custom_removed_at IS NULL"),
+            postgresql_where=text(
+                "channel_id IS NOT NULL AND NOT is_legacy_channel AND custom_removed_at IS NULL"
+            ),
         ),
     )
 
@@ -147,6 +149,7 @@ class ModelConfig(BaseModel):
     model_id = Column(UUID(as_uuid=True), ForeignKey("model_bases.id"), nullable=True, index=True, comment="基础模型ID")
     channel_id = Column(UUID(as_uuid=True), nullable=True, index=True, comment="Custom model connection ID; null for platform configs")
     custom_channel_id = synonym("channel_id")
+    is_legacy_channel = Column(Boolean, nullable=False, server_default="false")
     tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False, index=True, comment="租户ID")
     logo = Column(String(255), nullable=True, comment="模型logo图片URL")
     name = Column(String, nullable=False, comment="模型显示名称")

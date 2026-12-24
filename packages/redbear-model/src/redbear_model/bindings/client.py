@@ -1,4 +1,4 @@
-"""模型服务、业务写入和迁移工具共用的内部请求。缺少任一来源时不能推断引用为空。"""
+"""模型服务和业务写入共用的内部请求。缺少任一来源时不能推断引用为空。"""
 
 import asyncio
 import os
@@ -39,7 +39,7 @@ class Unavailable(Exception):
 
 
 class Rejected(Exception):
-    """模型已变化、不可用或正在切换。"""
+    """模型已变化或不可用。"""
 
 
 def internal_token() -> str:
@@ -59,7 +59,7 @@ def _post(owner: str, action: str, body: BaseModel) -> object:
         with httpx.Client(timeout=5, trust_env=False, follow_redirects=False) as client:
             response = client.post(url, json=body.model_dump(mode="json"), headers={_HEADER: token})
             if response.status_code == 409 and action in {"validate", "embedding-models"}:
-                raise Rejected("模型已变化或正在切换，请刷新后重试")
+                raise Rejected("模型已变化或不可用，请刷新后重试")
             response.raise_for_status()
             return response.json()
     except (httpx.HTTPError, ValueError) as exc:
@@ -155,13 +155,11 @@ def _read(owner: str, query: Query) -> References:
     except ValidationError as exc:
         raise Unavailable("模型引用响应不完整") from exc
     required = set()
-    if query.preview:
-        required.update(("locations", "indexes", "invalid"))
     if query.history:
         required.add("prior")
     if query.impact:
         required.add("impacts")
-    if not required.issubset(data.model_fields_set) or (data.invalid and not query.preview):
+    if not required.issubset(data.model_fields_set) or data.invalid:
         raise Unavailable("引用检查未完成")
     scope = set(data.workspace_ids)
     if (
@@ -205,8 +203,4 @@ def collect(query: Query) -> References:
         result.bindings.extend(data.bindings)
         result.prior.extend(data.prior)
         result.impacts.extend(data.impacts)
-        result.indexes.update(data.indexes)
-        result.invalid.extend(data.invalid)
-        for mid, locations in data.locations.items():
-            result.locations.setdefault(mid, []).extend(locations)
     return result

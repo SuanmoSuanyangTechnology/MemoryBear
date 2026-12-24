@@ -50,19 +50,20 @@ _CACHE_TTL_SECONDS = 300
 
 def _serialize_option(model: ModelConfig) -> dict[str, Any]:
     profile = profile_of(model)
+    custom = model.custom_channel_id is not None and not model.is_legacy_channel
     return {
         "id": str(model.id),
         "name": model.name,
         "display_name": getattr(model, "display_name", None),
         "provider": getattr(model.provider, "value", model.provider),
         "type": profile.type.value
-        if model.custom_channel_id is not None
+        if custom
         else getattr(model.type, "value", model.type),
         # 契约 v2 三列承载能力，旧 capability 键已从载荷下线
         "input_modalities": [str(item) for item in profile.input_modalities],
         "output_modalities": (
             custom_outputs(model)
-            if model.custom_channel_id is not None
+            if custom
             else [str(item) for item in profile.output_modalities]
         ),
         "features": [str(item) for item in profile.features],

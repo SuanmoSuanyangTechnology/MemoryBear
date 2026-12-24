@@ -124,6 +124,7 @@ class ModelConfig(BaseModel):
     __tablename__ = "model_configs"
 
     custom_channel_id: Mapped[uuid.UUID | None] = mapped_column("channel_id", UUID(as_uuid=True))
+    is_legacy_channel: Mapped[bool] = mapped_column(Boolean, server_default="false")
     model_id = Column(UUID(as_uuid=True), ForeignKey("model_bases.id"), nullable=True, index=True, comment="基础模型ID")
     tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False, index=True, comment="租户ID")
     logo = Column(String(255), nullable=True, comment="模型logo图片URL")

@@ -138,7 +138,6 @@ def create_app(
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         from .services.channel_registry import run_channel_invalidation_listener
         from .services.usage_consumer import run_usage_consumer
-        from .services.tenant_migration import restore_pending
 
         # Built here so HTTP and gRPC share one enterprise auth handler; the
         # lifespan owns its refresh task. A missing package raises during
@@ -163,9 +162,7 @@ def create_app(
         if gateway_auth is not None and hasattr(gateway_auth, "prefetch_jwks"):
             await gateway_auth.prefetch_jwks()
         # 多副本渠道缓存失效广播：Redis 不可用时自行退避重连，不阻断启动与请求
-        database = application.state.runtime.database
-        await asyncio.to_thread(restore_pending, database)
-        invalidation_listener = asyncio.create_task(run_channel_invalidation_listener(database))
+        invalidation_listener = asyncio.create_task(run_channel_invalidation_listener())
         # 用量事件消费（承接 G5 前的宿主 beat）：同上自行退避重连
         usage_consumer = asyncio.create_task(
             run_usage_consumer(application.state.runtime.database.async_session)

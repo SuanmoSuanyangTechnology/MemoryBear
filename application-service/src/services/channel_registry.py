@@ -147,6 +147,8 @@ def to_profile(row: ModelConfig) -> ModelProfile:
 def _config_snapshot(row: ModelConfig) -> ModelConfigSnapshot:
     return ModelConfigSnapshot(
         model_config_id=row.id,
+        custom_channel_id=row.custom_channel_id,
+        is_legacy_channel=row.is_legacy_channel is True,
         tenant_id=row.tenant_id,
         provider=ModelProvider(row.provider),
         name=row.name,
@@ -201,6 +203,8 @@ def _resolve_plan_sync(
     if config is None:
         return None
     effective_tenant = _normalize_tenant_id(tenant_id) or config.tenant_id
+    if config.is_legacy_channel:
+        registry = SyncSQLChannelRegistry(registry.db, SOURCE)
     channels = registry.get_active_channels(effective_tenant, provider=config.provider)
     if not config.is_public:
         channels = [ch for ch in channels if ch.source != "platform"]
@@ -237,6 +241,8 @@ async def _resolve_plan_async(
     if config is None:
         return None
     effective_tenant = _normalize_tenant_id(tenant_id) or config.tenant_id
+    if config.is_legacy_channel:
+        registry = AsyncSQLChannelRegistry(registry.db, SOURCE)
     channels = await registry.get_active_channels(effective_tenant, provider=config.provider)
     loads = await channel_loads_async(registry.db, effective_tenant)
     resolved, chain = resolve_and_chain_from_pool(
@@ -576,7 +582,8 @@ def resolve_composite_plan_sync(
         raise _composite_unresolvable(
             composite, "composite members unresolved (deprecated/nested/invalid provider)"
         )
-    channels = SyncSQLChannelRegistry(db, SOURCE, cache=_shared_cache).get_active_channels(
+    cache = None if any(m.config.is_legacy_channel for m in members) else _shared_cache
+    channels = SyncSQLChannelRegistry(db, SOURCE, cache=cache).get_active_channels(
         effective_tenant, provider=None
     )
     # 平台成员只能由模型服务执行。自备候选为空时不初始化凭据解密器。
@@ -625,8 +632,9 @@ async def resolve_composite_plan_async(
         raise _composite_unresolvable(
             composite, "composite members unresolved (deprecated/nested/invalid provider)"
         )
+    cache = None if any(m.config.is_legacy_channel for m in members) else _shared_cache
     channels = (
-        await AsyncSQLChannelRegistry(db, SOURCE, cache=_shared_cache).get_active_channels(
+        await AsyncSQLChannelRegistry(db, SOURCE, cache=cache).get_active_channels(
             effective_tenant, provider=None
         )
     )

@@ -50,6 +50,20 @@ def resolve_dashscope_native_base_address(base_url: str | None) -> str | None:
     return normalized
 
 
+class DashScopeChannelClient:
+    """按次向原生 SDK 传入绑定渠道，避免不同请求共享进程级凭据。"""
+
+    def __init__(self, client: Any, config: ResolvedModelConfig) -> None:
+        self._client = client
+        self._key = config.api_key
+        self._base = resolve_dashscope_native_base_address(config.base_url)
+
+    def call(self, **kwargs: Any) -> Any:
+        kwargs["api_key"] = self._key.get_secret_value()
+        kwargs["base_address"] = self._base
+        return self._client.call(**kwargs)
+
+
 def is_dashscope_multimodal_input_limit(response: Any) -> bool:
     if isinstance(response, Mapping):
         status = response.get("status_code")

@@ -202,6 +202,7 @@ model_configs = Table(
     "model_configs",
     cross_domain_metadata,
     Column("channel_id", PgUUID(as_uuid=True), key="custom_channel_id"),
+    Column("is_legacy_channel", Boolean, nullable=False, server_default="false"),
     Column("custom_removed_at", DateTime),
     Column("features", ARRAY(String)),
     Column("input_modalities", ARRAY(String)),
@@ -738,18 +739,24 @@ def get_skill_row(db: Session, skill_id: UUID) -> Row | None:
 def _importable_model(tenant_id: UUID, require_tools: bool):
     """按专用渠道归属检查自备配置，旧配置沿用租户及公开范围。"""
     model, channel = model_configs.c, model_channels.c
-    bound = exists().where(
+    available = exists().where(
         channel.id == model.custom_channel_id,
         channel.tenant_id == tenant_id,
         channel.provider == model.provider,
+        channel.is_active.is_(True),
+        ~func.coalesce(channel.extra.has_key("revoked"), False),
+    )
+    legacy = available.where(
+        model.is_legacy_channel.is_(True),
+        channel.source == "manual",
+        (channel.model_names == []) | channel.model_names.has_key(model.name),
+    )
+    bound = available.where(
+        model.is_legacy_channel.is_(False),
         channel.source == "custom",
         channel.custom_protocol == "openai",
-        channel.is_active.is_(True),
-        func.coalesce(
-            func.nullif(channel.api_base, ""), channel.extra["verified_api_base"].astext
-        ) != "",
+        channel.api_base != "",
         channel.model_names.has_key(model.name),
-        ~func.coalesce(channel.extra.has_key("revoked"), False),
     )
     supported = or_(
         model.type.in_(LLM_FAMILY_TYPES) & model.provider.in_(OPENAI_CHAT_PROVIDERS)
@@ -767,7 +774,7 @@ def _importable_model(tenant_id: UUID, require_tools: bool):
             (model.tenant_id == tenant_id) & model.is_public.is_(False)
             # 已核实的历史 SpeedBear 自备渠道也按上面的连接归属和来源校验。
             & model.custom_removed_at.is_(None)
-            & model.input_modalities.any("text") & supported & bound,
+            & (legacy | (model.input_modalities.any("text") & supported & bound)),
         )
     )
 

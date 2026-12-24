@@ -86,7 +86,6 @@ from ..sensitive import SensitiveDataFilter
 from ..utils.datetime_utils import utcnow_naive
 from .channel_registry import (
     notify_channel_change,
-    public_target,
     candidate_channels_batch_sync,
     candidate_channels_sync,
     resolve_composite_plan_async,
@@ -99,7 +98,6 @@ from .channel_service import ChannelService
 from .composite_members import management_views, resolve_new_members
 from .custom_references import check_references
 from .custom_connection import bind_catalog_model
-from .tenant_migration import require_legacy_entry
 from .embedding_space import has_prior_use
 from .model_impact_service import collect_model_impact
 from .platform_probe import TEST_DOCUMENTS, ProbeContext
@@ -412,6 +410,7 @@ def _resolve_stored_probe_inputs(
         )
     plan = key.failover_plan
     return {
+        "is_legacy_channel": bool(plan and plan.candidates[0].config.is_legacy_channel),
         "custom_channel": plan.candidates[0].channel if plan and plan.candidates[0].channel.custom_protocol else None,
         "model_name": key.model_name,
         "provider": key.provider,
@@ -1175,6 +1174,7 @@ class ModelConfigService:
     async def validate_resolved_config(
         *,
         custom_channel: ChannelSnapshot | None = None,
+        is_legacy_channel: bool = False,
         probe: ProbeContext | None = None,
         config_id: uuid.UUID | None = None,
         client_pool: ModelClientPool | None = None,
@@ -1259,6 +1259,8 @@ class ModelConfigService:
             )
 
             pool = client_pool if custom_channel is not None else None
+            if is_legacy_channel:
+                shared_config = shared_config.model_copy(update={"is_legacy_channel": True})
             if custom_channel is not None:
                 settings = current_settings()
                 shared_config = shared_config.model_copy(update={
@@ -1597,7 +1599,6 @@ class ModelConfigService:
         """
         if model_data.provider == ModelProvider.COMPOSITE:
             raise BusinessException("请通过组合模型接口创建分组", BizCode.INVALID_PARAMETER)
-        await asyncio.to_thread(require_legacy_entry, db, tenant_id)
         # 广场已收录（同 name/provider/type 且未下线）→ 引导走广场添加，不再落重复自定义行
         await run_in_threadpool(
             _assert_plaza_entry_absent, db, name=model_data.name, provider=model_data.provider, model_type=model_data.type
@@ -1728,7 +1729,7 @@ class ModelConfigService:
             raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
         if model.tenant_id != tenant_id and tenant_id is not None:
             raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
-        if model.custom_channel_id is not None:
+        if model.custom_channel_id is not None and not model.is_legacy_channel:
             raise BusinessException("请通过自定义连接管理模型", BizCode.FORBIDDEN)
         if model.provider == ModelProvider.COMPOSITE:
             db.refresh(model, with_for_update={"of": ModelConfig})
@@ -2114,7 +2115,6 @@ class ModelApiKeyService:
             if model_config.provider == ModelProvider.COMPOSITE:
                 outcome = await resolve_composite_plan_async(db, model_config, tenant_id=tenant_id)
             else:
-                model_config = await public_target(db, model_config, tenant_id)
                 outcome = await resolve_config_plan_async(
                     db, model_config.id, tenant_id=tenant_id, config_row=model_config
                 )
@@ -2278,8 +2278,6 @@ class ModelBaseService:
         connection_id: uuid.UUID | None = None,
     ) -> ModelConfig:
         """未选择专用连接时保留旧广场入口和原有维护限制。"""
-        if connection_id is None:
-            require_legacy_entry(db, tenant_id)
         model_base = db.get(ModelBase, model_base_id, with_for_update=True, populate_existing=True)
         if not model_base:
             raise BusinessException("基础模型不存在", BizCode.MODEL_NOT_FOUND)

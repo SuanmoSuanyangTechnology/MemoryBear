@@ -70,12 +70,11 @@ from redbear_model import (
 )
 from redbear_model.providers.openai import OPENAI_CHAT_PROVIDERS, OPENAI_EMBEDDING_PROVIDERS
 from redis.exceptions import TimeoutError as RedisTimeoutError
-from sqlalchemy import Select, String, cast, or_, select, tuple_
+from sqlalchemy import Select, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session, aliased, joinedload
+from sqlalchemy.orm import Session, joinedload
 
 from ..config import current_settings
-from ..db import DatabaseManager
 from ..infrastructure.redis import get_async_client, get_sync_client
 from ..infrastructure.redis_cache import invalidate_workspace_model_options
 from ..models.models_model import LLM_FAMILY_TYPES, ModelBase, ModelChannel, ModelConfig
@@ -83,7 +82,6 @@ from ..schemas.model_schema import CompositeMemberSpec, parse_member_specs
 from ..utils.datetime_utils import to_timestamp_ms
 from .channel_service import cipher_from_env
 from .embedding_space import compatible, evidence, has_prior_use
-from .tenant_migration import handle_cutover
 from .usage_load import channel_loads_async, channel_loads_sync
 
 _CHANNEL_CACHE_TTL_MS = 60_000
@@ -217,23 +215,26 @@ def supports_custom(provider: str, family: str) -> bool:
 
 
 def custom_callable(row: ModelConfig) -> bool:
-    """自定义模型只开放有声明的兼容对话和文本向量，不走旧档案的能力兜底。"""
+    """存量绑定保留原适配器能力，新连接只开放已声明的兼容对话和文本向量。"""
     if row.custom_removed_at is not None or not row.is_active or row.is_public:
         return False
+    if row.is_legacy_channel:
+        return bool(row.type)
     if not supports_custom(str(row.provider), str(row.type)) or "text" not in row.input_modalities:
         return False
     return str(row.type) == "embedding" or "text" in row.output_modalities
 
 
 def _config_snapshot(row: ModelConfig) -> ModelConfigSnapshot:
-    custom = row.custom_channel_id is not None
+    custom = row.custom_channel_id is not None and not row.is_legacy_channel
     if custom and not custom_callable(row):
         raise NoAvailableChannelError(row.id, str(row.provider), str(row.name))
     return ModelConfigSnapshot(
         model_config_id=row.id,
         custom_channel_id=row.custom_channel_id,
+        is_legacy_channel=row.is_legacy_channel is True,
         platform_model_id=platform_model_id(row)
-        if row.provider == ModelProvider.SPEEDBEAR and not custom else None,
+        if row.provider == ModelProvider.SPEEDBEAR and row.custom_channel_id is None else None,
         embedding_space_pending=(row.config or {}).get("embedding_space_pending") is True,
         embedding_space=(row.config or {}).get("embedding_space")
         if row.provider == ModelProvider.COMPOSITE and row.type == "embedding" else None,
@@ -261,7 +262,7 @@ def _channel_snapshot(row: ModelChannel) -> ChannelSnapshot:
         tenant_id=row.tenant_id,
         provider=row.provider,
         model_names=tuple(row.model_names or []),
-        api_base=row.effective_api_base,
+        api_base=row.api_base,
         credential_encrypted=row.credential_encrypted,
         credential_sha256=row.credential_sha256,
         credential_masked=row.credential_masked,
@@ -285,40 +286,6 @@ SOURCE = RegistrySQLSource(
 )
 
 
-def _linked_public(row: ModelConfig) -> bool:
-    return bool(
-        row.is_public
-        and row.provider not in (ModelProvider.SPEEDBEAR, ModelProvider.COMPOSITE)
-        and not (row.model_base and row.model_base.is_deprecated)
-    )
-
-
-def _public_targets(tenant: uuid.UUID, ids: list[uuid.UUID]):
-    # 只读本租户经预检确认的 ID 对，不因同名新建或公开配置变更改选凭据。
-    public = aliased(ModelConfig)
-    return (
-        select(public.id, ModelConfig)
-        .select_from(ModelChannel)
-        .join(ModelConfig, ModelConfig.custom_channel_id == ModelChannel.id)
-        .join(public, ModelChannel.extra["public_bindings"][cast(public.id, String)].astext
-              == cast(ModelConfig.id, String))
-        .options(joinedload(ModelConfig.model_base))
-        .where(
-            ModelChannel.tenant_id == tenant, ModelChannel.source == "custom",
-            ModelConfig.tenant_id == tenant, ModelConfig.is_public.is_(False),
-            public.id.in_(ids), public.is_public.is_(True), public.is_active.is_(True),
-            public.name == ModelConfig.name, public.provider == ModelConfig.provider,
-        )
-    )
-
-
-async def public_target(db: AsyncSession, row: ModelConfig, tenant: uuid.UUID) -> ModelConfig:
-    if not _linked_public(row):
-        return row
-    target = (await db.execute(_public_targets(tenant, [row.id]))).one_or_none()
-    return target[1] if target else row
-
-
 def _bound_channel(config: ModelConfigSnapshot, tenant_id: uuid.UUID):
     # 直接按绑定 ID 读取当前归属和状态，避免缓存失效广播丢失后继续发送旧凭据。
     return select(ModelChannel).where(
@@ -335,10 +302,6 @@ def _resolve_plan_sync(
     config_row: ModelConfig | None = None,
 ) -> ResolvedWithPlan | None:
     # config_row：调用方已加载 ORM 行时直接投影，省一次 SELECT（两者语义一致）
-    if config_row is not None and tenant_id is not None and _linked_public(config_row):
-        linked = registry.db.execute(_public_targets(tenant_id, [config_id])).one_or_none()
-        if linked is not None:
-            config_row = linked[1]
     config = SOURCE.config_snapshot(config_row) if config_row is not None else registry.get_config(config_id)
     if config is None:
         return None
@@ -568,7 +531,7 @@ def apply_channel_invalidation(payload: str | bytes | dict) -> bool:
     return True
 
 
-async def run_channel_invalidation_listener(database: DatabaseManager) -> None:
+async def run_channel_invalidation_listener() -> None:
     """常驻订阅他副本的渠道失效广播；断订阅退避重连，不阻塞主流程。
 
     本地失效经 ``asyncio.to_thread``：``invalidate_channel_cache`` 内含同步 Redis 删除，
@@ -598,44 +561,24 @@ async def run_channel_invalidation_listener(database: DatabaseManager) -> None:
         idle_reconnect = False
         logger.warning("渠道失效订阅中断，%.1fs 后重连: %s", delay, exc)
 
-    # 同租户按发布顺序完成。长流排空不阻塞其他租户的切换和普通失效广播。
-    pending: dict[uuid.UUID, asyncio.Task[None]] = {}
-
-    async def _cutover(tenant, data, previous) -> None:
-        try:
-            if previous is not None:
-                await previous
-            await handle_cutover(data, database, _INSTANCE_ID, await get_async_client())
-        except Exception:
-            logger.warning("租户模型切换未确认: tenant=%s", tenant, exc_info=True)
-        finally:
-            if pending.get(tenant) is asyncio.current_task():
-                del pending[tenant]
-
     async def _on_message(message) -> None:
         data = message.get("data") if isinstance(message, dict) else None
         if data is None:
             return
         try:
-            parsed = json.loads(data)
-            if isinstance(parsed, dict) and "cutover" in parsed:
-                tenant = uuid.UUID(parsed["tenant_id"])
-                pending[tenant] = tasks.create_task(_cutover(tenant, parsed, pending.get(tenant)))
-            else:
-                await asyncio.to_thread(apply_channel_invalidation, parsed)
+            await asyncio.to_thread(apply_channel_invalidation, data)
         except Exception:
             logger.warning("应用渠道失效广播失败: %r", data, exc_info=True)
 
-    async with asyncio.TaskGroup() as tasks:
-        await run_pubsub_listener(
-            get_async_client,
-            channel,
-            _on_message,
-            on_subscribed=_on_subscribed,
-            on_interrupted=_on_interrupted,
-            base_delay=_RECONNECT_BASE_DELAY_S,
-            max_delay=_RECONNECT_MAX_DELAY_S,
-        )
+    await run_pubsub_listener(
+        get_async_client,
+        channel,
+        _on_message,
+        on_subscribed=_on_subscribed,
+        on_interrupted=_on_interrupted,
+        base_delay=_RECONNECT_BASE_DELAY_S,
+        max_delay=_RECONNECT_MAX_DELAY_S,
+    )
 
 
 def parse_members(config: dict | None) -> list[tuple[str, str]]:
@@ -668,7 +611,7 @@ def _member_queries(tenant_id: uuid.UUID, keys: Sequence[MemberKey]):
             ModelConfig.provider != ModelProvider.COMPOSITE,
             or_(
                 ModelConfig.id.in_(ids) & ModelConfig.custom_channel_id.is_not(None),
-                ModelConfig.custom_channel_id.is_(None)
+                (ModelConfig.custom_channel_id.is_(None) | ModelConfig.is_legacy_channel)
                 & tuple_(ModelConfig.provider, ModelConfig.name).in_(pairs),
             ),
         )
@@ -684,8 +627,11 @@ def _member_queries(tenant_id: uuid.UUID, keys: Sequence[MemberKey]):
 def _member_index(rows, deprecated) -> _MemberIndex:
     index: dict[MemberKey, ModelConfig] = {}
     for row in rows:
-        key = row.id if row.custom_channel_id is not None else (row.provider, row.name)
-        index.setdefault(key, row)
+        if row.custom_channel_id is not None:
+            index.setdefault(row.id, row)
+        # 存量分组只保存供应商和调用名。仍需读出原配置及其归属，避免合成无绑定的成员。
+        if row.custom_channel_id is None or row.is_legacy_channel:
+            index.setdefault((row.provider, row.name), row)
     return _MemberIndex(index, frozenset((provider, name) for provider, name in deprecated))
 
 
@@ -838,7 +784,8 @@ def management_members(
         if lock:
             query = query.order_by(ModelConfig.id).with_for_update(read=True, of=ModelConfig)
         rows = db.scalars(query.where(ModelConfig.custom_removed_at.is_(None)))
-        result.update(_member_index(rows, ()).rows)
+        indexed = _member_index(rows, ()).rows
+        result.update({key: indexed[key] for key in private if key in indexed})
     if names:
         query = _platform_configs(names, tenant_id)
         if lock:
@@ -892,6 +839,8 @@ async def platform_candidates(
                     config, pool, tenant_id=tenant_id, loads=loads, validate_access=False
                 )
             ]
+            if config.is_legacy_channel:
+                chains[(config.provider, member.model_name)] = chains[key]
 
     # 全冷却时照常按原序尝试。平台即使冷却也保留位置，实际复核权限后才能跳过。
     cooled: set[uuid.UUID] = set()
@@ -985,7 +934,8 @@ def resolve_composite_plan_sync(
         raise _composite_unresolvable(
             composite, "composite members unresolved (deprecated/nested/invalid provider)"
         )
-    channels = SyncSQLChannelRegistry(db, SOURCE, cache=_candidate_cache(composite)).get_active_channels(
+    cache = None if any(m.config.is_legacy_channel for m in members) else _candidate_cache(composite)
+    channels = SyncSQLChannelRegistry(db, SOURCE, cache=cache).get_active_channels(
         effective_tenant, provider=None
     )
     return _resolve_members(composite, members, channels, effective_tenant, channel_loads_sync(db, effective_tenant))
@@ -1010,8 +960,9 @@ async def resolve_composite_plan_async(
         raise _composite_unresolvable(
             composite, "composite members unresolved (deprecated/nested/invalid provider)"
         )
+    cache = None if any(m.config.is_legacy_channel for m in members) else _candidate_cache(composite)
     channels = (
-        await AsyncSQLChannelRegistry(db, SOURCE, cache=_candidate_cache(composite)).get_active_channels(
+        await AsyncSQLChannelRegistry(db, SOURCE, cache=cache).get_active_channels(
             effective_tenant, provider=None
         )
     )
@@ -1233,8 +1184,6 @@ def candidate_channels_sync(
     普通模型 = provider 活跃池 × 覆盖匹配（provider 级 [] 记公共备援）；组合 = 成员声明
     分别匹配后展平。空列表 = 运行期不可解析（组合成员全部不可用同理）。
     """
-    if tenant_id is not None and _linked_public(config_row):
-        return candidate_channels_batch_sync(db, [config_row], tenant_id)[config_row.id]
     if config_row.custom_channel_id is not None and not custom_callable(config_row):
         return []
     config = SOURCE.config_snapshot(config_row)
@@ -1258,8 +1207,6 @@ async def candidate_channels_async(
     tenant_id: uuid.UUID | None = None,
 ) -> list[ChannelSnapshot]:
     """异步态候选探测（GC#11：async 上下文禁止 sync session）。"""
-    if tenant_id is not None:
-        config_row = await public_target(db, config_row, tenant_id)
     if config_row.custom_channel_id is not None and not custom_callable(config_row):
         return []
     config = SOURCE.config_snapshot(config_row)
@@ -1292,11 +1239,10 @@ def candidate_channels_batch_sync(
     if not config_rows:
         return {}
     tenant_id = _normalize_tenant_id(tenant_id)
-    ids = [row.id for row in config_rows if _linked_public(row)]
-    linked = {key: row for key, row in db.execute(_public_targets(tenant_id, ids))} if ids else {}
     snapshots = {
-        row.id: SOURCE.config_snapshot(target) for row in config_rows
-        if (target := linked.get(row.id, row)).custom_channel_id is None or custom_callable(target)
+        row.id: SOURCE.config_snapshot(row)
+        for row in config_rows
+        if row.custom_channel_id is None or custom_callable(row)
     }
     cache = _shared_cache if not for_members and all(
         _candidate_cache(c) is not None for c in snapshots.values()

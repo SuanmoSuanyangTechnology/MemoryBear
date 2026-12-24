@@ -71,7 +71,6 @@ def _config(src: Source, source: str, row: Any) -> None:
             row.workspace_id,
             "model_config_id",
             "embedding",
-            f"annotation:{row.app_id}:model",
             label=row.name,
         )
         return
@@ -81,7 +80,7 @@ def _config(src: Source, source: str, row: Any) -> None:
         return
 
     def add(
-        value: object, slot: str, location: str, params: dict | None = None, kind: str = "llm"
+        value: object, slot: str, params: dict | None = None, kind: str = "llm"
     ) -> None:
         src.add(
             value,
@@ -90,7 +89,6 @@ def _config(src: Source, source: str, row: Any) -> None:
             row.workspace_id,
             slot,
             kind,
-            prefix + location,
             params=params,
             label=row.name,
             version=row.version,
@@ -99,12 +97,11 @@ def _config(src: Source, source: str, row: Any) -> None:
     params = cfg
     if row.type == "multi_agent":
         params = {**cfg, **(cfg.get("supervisor_config") or {})}
-    add(row.model, "default_model_config_id", "model", params)
+    add(row.model, "default_model_config_id", params)
     if row.type in ("agent", "multi_agent"):
         add(
             (params.get("knowledge_retrieval") or {}).get("reranker_id"),
             "knowledge_retrieval.reranker_id",
-            "reranker",
             kind="rerank",
         )
     if row.type not in ("workflow", "pure_workflow"):
@@ -123,7 +120,7 @@ def _config(src: Source, source: str, row: Any) -> None:
             src.data.invalid.append(prefix + loc + "config")
             continue
         if kind in ("llm", "question-classifier", "parameter-extractor"):
-            add(opts.get("model_id"), slot + "model_id", loc + "model_id", opts)
+            add(opts.get("model_id"), slot + "model_id", opts)
         elif kind == "agent" and opts.get("mode") != "reference":
             model, retrieval = opts.get("model") or {}, opts.get("knowledge_retrieval") or {}
             if not isinstance(model, dict) or not isinstance(retrieval, dict):
@@ -132,17 +129,15 @@ def _config(src: Source, source: str, row: Any) -> None:
             add(
                 model.get("model_id"),
                 slot + "model.model_id",
-                loc + "model.model_id",
                 {**opts, **(model.get("completion_params") or {})},
             )
             add(
                 retrieval.get("reranker_id") or opts.get("reranker_id"),
                 slot + "reranker_id",
-                loc + "reranker_id",
                 kind="rerank",
             )
         elif kind == "knowledge-retrieval":
-            add(opts.get("reranker_id"), slot + "reranker_id", loc + "reranker_id", kind="rerank")
+            add(opts.get("reranker_id"), slot + "reranker_id", kind="rerank")
             if opts.get("metadata_filter_mode") == "auto":
                 model = opts.get("metadata_model")
                 if not isinstance(model, dict):
@@ -151,7 +146,6 @@ def _config(src: Source, source: str, row: Any) -> None:
                 add(
                     model.get("model_id"),
                     slot + "metadata_model.model_id",
-                    loc + "metadata_model",
                     model.get("completion_params"),
                 )
 

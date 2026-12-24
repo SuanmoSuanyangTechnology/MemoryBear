@@ -101,7 +101,7 @@ def query_local(db: Session, owner: Owner, query: Query) -> References:
     if query.public:
         if (
             not query.impact or owner == "memory"
-            or query.history or query.preview or query.workspace_ids
+            or query.history or query.workspace_ids
         ):
             raise client.Unavailable("公共模型范围只用于指定模型的影响检查")
         verify_public(query.tenant_id, query.model_ids)
@@ -119,7 +119,7 @@ def query_local(db: Session, owner: Owner, query: Query) -> References:
     )
     src = Source(db, owner, query)
     _READ[owner](src)
-    if src.data.invalid and not query.preview:
+    if src.data.invalid:
         raise client.Unavailable("存在无法解析的引用")
     return src.data
 
@@ -146,11 +146,9 @@ def check_write(
         if src.data.invalid:
             raise client.Rejected("无法确认模型引用")
         _lock(db, owner, tenant, writing=True, model_ids=[r.model_id for r in src.data.bindings])
-        # 空引用、删除、停用同样要检查切换状态。空间恢复时重新核对子对象。
-        client.validate(
-            Validation(
-                tenant_id=tenant,
-                bindings=src.data.bindings,
-                restored=list(set(active).intersection(restored)),
+        # 恢复空间时即使空间自身没有引用，也要重新核对子对象。
+        restored_spaces = list(set(active).intersection(restored))
+        if src.data.bindings or restored_spaces:
+            client.validate(
+                Validation(tenant_id=tenant, bindings=src.data.bindings, restored=restored_spaces)
             )
-        )

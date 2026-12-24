@@ -441,6 +441,8 @@ class ModelConfigSnapshot(ContractModel):
     embedding_space: dict | None = Field(default=None, exclude=True)
     embedding_space_pending: bool = Field(default=False, exclude=True)
     custom_channel_id: UUID | None = None
+    # 存量绑定也只用指定渠道，调用协议仍由原供应商决定。
+    is_legacy_channel: bool = False
     model_config_id: UUID
     tenant_id: UUID
     provider: ModelProvider
@@ -465,6 +467,7 @@ class ModelConfigSnapshot(ContractModel):
 
 class ResolvedModelConfig(ContractModel):
     custom_protocol: str | None = None
+    is_legacy_channel: bool = Field(default=False, exclude=True)
     text_embeddings: bool = False
     model_config_id: UUID
     key_id: UUID | None  # v1 遗留：旧 usage 回写用，M3 渠道化后废弃

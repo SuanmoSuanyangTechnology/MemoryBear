@@ -131,7 +131,9 @@ class ModelConfig(BaseModel):
             "channel_id",
             text("lower(btrim(name))"),
             unique=True,
-            postgresql_where=text("channel_id IS NOT NULL AND custom_removed_at IS NULL"),
+            postgresql_where=text(
+                "channel_id IS NOT NULL AND NOT is_legacy_channel AND custom_removed_at IS NULL"
+            ),
         ),
     )
 
@@ -143,6 +145,9 @@ class ModelConfig(BaseModel):
     channel_id = Column(UUID(as_uuid=True), nullable=True, index=True, comment="Custom model connection ID; null for platform configs")
     # 自定义连接和模型广场共用同一个归属字段。
     custom_channel_id = synonym("channel_id")
+    is_legacy_channel: Mapped[bool] = mapped_column(
+        Boolean, server_default="false", comment="存量绑定，仅使用所属手动渠道并沿用原供应商适配器"
+    )
     tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False, index=True, comment="租户ID")
     logo = Column(String(255), nullable=True, comment="模型logo图片URL")
     name = Column(String, nullable=False, comment="模型显示名称")
@@ -272,14 +277,13 @@ class ModelChannel(BaseModel):
         server_default="manual",
         comment="manual|platform|custom",
     )
-    @property
-    def effective_api_base(self) -> str | None:
-        # 旧通用渠道的 NULL 参与唯一性语义，迁后只在读侧使用核验过的实际地址。
-        if self.source == "custom" and not self.api_base:
-            return self.extra.get("verified_api_base")
-        return self.api_base
-
     custom_protocol: Mapped[str | None] = mapped_column(String(32))
+
+    @property
+    def connection_name(self) -> str:
+        """旧渠道没有连接名时用供应商和渠道编号展示，不改写地址或备注。"""
+        return self.extra.get("connection_name") or f"{self.provider}-{str(self.id)[:8]}"
+
     extra: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"), comment="speedbear 等企业语义")
     remark = Column(Text, nullable=True)
     created_by = Column(UUID(as_uuid=True), nullable=True, comment="登记人弱引用（不建 FK）")

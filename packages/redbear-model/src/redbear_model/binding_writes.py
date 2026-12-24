@@ -51,9 +51,8 @@ _FIELDS = {
     ),
     "workflow_configs": ("app_id", "nodes"),
     "app_releases": ("app_id", "type", "default_model_config_id", "config", "is_active"),
-    # 模型和渠道的修改也必须与存量切换互斥。
+    # 仅分组声明会新增模型引用。
     "model_configs": (),
-    "model_channels": (),
 }
 
 
@@ -70,8 +69,9 @@ def check_model_write(
     if not ids or session.get_bind().dialect.name != "postgresql":
         return
     with session.no_autoflush:
-        if table in ("model_channels", "model_configs", "tenant_channels"):
-            model.check_write(session, table, ids, deleting, retained or {})
+        if table == "model_configs":
+            if not deleting:
+                model.check_group_write(session, ids, retained or {})
         else:
             owners.check_write(session, table, ids, deleting, restored)
 
@@ -136,6 +136,9 @@ class ModelBindingSession(Session):
                 for field in ("reflection_model_id", "emotion_model_id")
             ):
                 continue
+            # 未赋值时数据库会使用默认供应商 composite，落库后统一复核。
+            if table == "model_configs" and row.provider not in (None, "composite"):
+                continue
             if table in _FIELDS:
                 writes[table].append(row)
         for row in dirty:
@@ -154,7 +157,9 @@ class ModelBindingSession(Session):
                 and row.is_active
             ):
                 restored.append(state.identity[0])
-            if table == "model_configs" and state.dict.get("provider") == "composite":
+            if table == "model_configs" and "provider" in state.dict:
+                if state.dict["provider"] != "composite":
+                    continue
                 retained[str(state.identity[0])] = _retained_members(row)
             writes[table].append(row)
 

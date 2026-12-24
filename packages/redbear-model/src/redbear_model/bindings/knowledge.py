@@ -61,7 +61,7 @@ def read(src: Source) -> None:
         for row in src.rows(
             f"""
             SELECT k.id, k.workspace_id, k.name, k.llm_id, k.embedding_id, k.reranker_id,
-                   k.image2text_id, k.audio2text_id, k.video2text_id, k.chunk_index_name, k.chunk_num
+                   k.image2text_id, k.audio2text_id, k.video2text_id
             FROM knowledges k WHERE {_ACTIVE}
         """,
             "k.id",
@@ -74,9 +74,7 @@ def read(src: Source) -> None:
                     row.workspace_id,
                     key,
                     kind,
-                    f"knowledge:{row.id}:{key}",
                     label=row.name,
-                    index=[row.chunk_index_name, row.chunk_num] if kind == "embedding" else None,
                 )
     if src.changed in (None, "knowledges", "documents", "document_parser_configs"):
         for row in src.rows(
@@ -95,31 +93,24 @@ def read(src: Source) -> None:
                     row.workspace_id,
                     key,
                     kind,
-                    f"document:{row.id}:{key}",
                     label=row.name,
                 )
     if src.changed in (None, "knowledges", "chunk_index_builds"):
         for row in src.rows(
             f"""
-            SELECT k.id, k.workspace_id, k.name, b.generation, b.status, b.source_embedding_id,
-                   b.target_embedding_id, b.source_index, b.target_index
+            SELECT k.id, k.workspace_id, k.name, b.status, b.target_embedding_id
             FROM chunk_index_builds b JOIN knowledges k ON k.id=b.knowledge_id WHERE {_ACTIVE}
         """,
             "k.id",
         ):
             if row.status in ("done", "knn_finished", "knn_reverted", "knn_cancelled"):
                 continue
-            for side in ("source", "target"):
-                key = f"{side}_embedding_id"
-                src.add(
-                    row[key],
-                    "chunk_index_builds",
-                    row.id,
-                    row.workspace_id,
-                    key,
-                    "embedding",
-                    f"build:{row.generation}:{side}",
-                    label=row.name,
-                    effective=side == "target",
-                    index=[row.status, row[f"{side}_index"]],
-                )
+            src.add(
+                row.target_embedding_id,
+                "chunk_index_builds",
+                row.id,
+                row.workspace_id,
+                "target_embedding_id",
+                "embedding",
+                label=row.name,
+            )

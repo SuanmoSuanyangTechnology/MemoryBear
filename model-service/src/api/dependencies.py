@@ -14,7 +14,6 @@ from sqlalchemy.orm import Session
 
 from ..errors import BizCode, BusinessException
 from ..runtime import ProcessRuntime
-from ..services.tenant_migration import request_scope
 
 ACTOR_ID_HEADER = "X-Model-Actor-ID"
 ACTOR_NAME_HEADER = "X-Model-Actor-Name"
@@ -104,27 +103,20 @@ def invoke_principal_from_headers(request: Request) -> InvokePrincipal:
         raise BusinessException("invalid principal headers", BizCode.UNAUTHORIZED) from exc
 
 
-async def authenticated_principal(request: Request) -> Principal:
+async def get_principal(request: Request) -> Principal:
     """管理面身份依赖：中间件解析结果优先，缺失时按内部头兜底解析。"""
 
     principal = getattr(request.state, "principal", None)
     return principal if isinstance(principal, Principal) else principal_from_headers(request)
 
 
-async def get_principal(request: Request) -> AsyncIterator[Principal]:
-    principal = await authenticated_principal(request)
-    with request_scope(principal.tenant_id):
-        yield principal
-
-
-async def get_invoke_principal(request: Request) -> AsyncIterator[InvokePrincipal]:
+async def get_invoke_principal(request: Request) -> InvokePrincipal:
     """运行面身份依赖：中间件结果优先（管理面严格主体是其子类，同样兼容）。"""
 
     principal = getattr(request.state, "principal", None)
-    if not isinstance(principal, InvokePrincipal):
-        principal = invoke_principal_from_headers(request)
-    with request_scope(principal.tenant_id):
-        yield principal
+    if isinstance(principal, InvokePrincipal):
+        return principal
+    return invoke_principal_from_headers(request)
 
 
 async def get_optional_principal(request: Request) -> Principal | None:

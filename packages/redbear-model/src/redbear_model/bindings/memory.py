@@ -24,7 +24,6 @@ def read(src: Source) -> None:
                         row.workspace_id,
                         key,
                         "llm",
-                        f"memory:{row.config_id}:{key}",
                     )
     if src.changed in (None, "memory_reembed_jobs"):
         for row in src.rows(
@@ -39,18 +38,11 @@ def read(src: Source) -> None:
                 continue
             if row.status not in ("pending", "running", "failed"):
                 continue
-            for side, key in (
-                ("source", "old_embedding_config_id"),
-                ("target", "new_embedding_config_id"),
-            ):
-                src.add(
-                    row[key],
-                    "memory_reembed_jobs",
-                    row.id,
-                    row.workspace_id,
-                    key,
-                    "embedding",
-                    f"reembed:{row.id}:{side}",
-                    effective=side == "target",
-                    index=[row.status],
-                )
+            src.add(
+                row.new_embedding_config_id,
+                "memory_reembed_jobs",
+                row.id,
+                row.workspace_id,
+                "new_embedding_config_id",
+                "embedding",
+            )
