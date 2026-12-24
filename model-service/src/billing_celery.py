@@ -1,5 +1,6 @@
 """Dedicated billing worker. The shared ops-beat owns both schedules."""
 import asyncio
+import logging
 from contextlib import AsyncExitStack
 from functools import lru_cache
 
@@ -44,12 +45,13 @@ class _Process:
         async with AsyncExitStack() as stack:
             runtime = ProcessRuntime(cfg)
             stack.push_async_callback(runtime.aclose)
-            redis.configure(runtime.redis)
             send = await stack.enter_async_context(billing_client(cfg.ops_service_base_url, issuer))
             sessions = runtime.database._get_async_session_factory()
-            self.worker = BillingWorker(sessions, BillingLeases(sessions), locked_quote,
-                                        deduct=send, stream=BillingStream())
+            worker = BillingWorker(sessions, BillingLeases(sessions), locked_quote,
+                                   deduct=send, stream=BillingStream())
+            redis.configure(runtime.redis)
             self.resources = stack.pop_all()
+            self.worker = worker
 
     async def tick(self, *, reconcile):
         if self.worker is None:
@@ -57,7 +59,7 @@ class _Process:
         if reconcile:
             # Bound catch-up work so the next normal tick isn't starved by a backlog.
             for _ in range(5):
-                if await self.worker.run_once(100) < 100:
+                if await self.worker.run_once(100, count_claimed=True) < 100:
                     break
         else:
             await self.worker.consume_once()
@@ -74,8 +76,13 @@ def _shutdown(**kwargs):
     if _process.cache_info().currsize:
         process = _process()
         _process.cache_clear()
-        with process.runner as runner:
-            runner.run(process.resources.aclose())
+        try:
+            with process.runner as runner:
+                runner.run(process.resources.aclose())
+        except Exception:
+            logging.getLogger(__name__).exception('Billing worker shutdown failed')
+        finally:
+            process.worker = None
 
 
 @celery_app.task(name='model.billing.consume')

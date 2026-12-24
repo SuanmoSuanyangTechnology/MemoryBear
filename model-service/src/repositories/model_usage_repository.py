@@ -10,7 +10,7 @@ from datetime import datetime
 from uuid import UUID
 
 from redbear_model import UsageEvent
-from sqlalchemy import RowMapping, Select, and_, func, or_, select, text, tuple_, update
+from sqlalchemy import RowMapping, Select, String, and_, cast, func, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -85,7 +85,8 @@ def _unsettled(tenant_id: UUID):
         Record.tenant_id == tenant_id,
         Record.metering_state.in_(['pending', 'ready', 'review']),
         meta['source'].as_string() == 'platform',
-        meta['billing_version'].as_integer() == 1,
+        # Match billing_runtime._scope: JSON number 1, not the quoted string "1".
+        cast(meta['billing_version'], String) == '1',
         meta['settled_at'].as_string().is_(None),
     ).limit(MAX_UNSETTLED)
 
@@ -100,7 +101,7 @@ async def reclaim_unsent(db: AsyncSession, limit: int, *, tenant_id: UUID | None
         Record.call_status.is_(None), Record.call_completed_at.is_(None),
         Record.input_tokens.is_(None), Record.output_tokens.is_(None),
         Record.created_at < func.timezone('UTC', func.now()) - text("interval '1 minute'"),
-        meta['source'].as_string() == 'platform', meta['billing_version'].as_string() == '1',
+        meta['source'].as_string() == 'platform', cast(meta['billing_version'], String) == '1',
         ~meta.op('?')('receipt'), ~meta.op('?')('settled_at'),
         or_(and_(meta['ledger_mode'].as_string() == 'awaiting_admission', ~meta.op('?')('dispatch_state')),
             and_(meta['ledger_mode'].as_string() == 'local', meta['dispatch_state'].as_string() == 'unsent')),

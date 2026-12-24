@@ -19,7 +19,7 @@ async def settle_groups(worker, rows, owner):
     # Keep one transaction owner per tenant; bound pool pressure across tenants.
     queue = iter(groups.values())
     remaining = {u.usage_record_id for group in groups.values() for u in group}
-    failures = 0
+    failures = lost = 0
 
     async def heartbeat():
         while remaining:
@@ -28,14 +28,14 @@ async def settle_groups(worker, rows, owner):
                 await worker.leases.renew_remaining(list(remaining), owner)
 
     async def drain():
-        nonlocal failures
+        nonlocal failures, lost
         count = 0
         for group in queue:
             group.sort(key=lambda u: u.usage_record_id)
             try:
                 count += await _settle(worker, group, owner)
             except LostLease:
-                continue
+                lost += 1
             except Exception as exc:
                 failures += 1
                 logger.error('Batch interrupted tenant=%s error=%s', group[0].tenant_id, type(exc).__name__)
@@ -51,6 +51,9 @@ async def settle_groups(worker, rows, owner):
         finally:
             if pulse:
                 pulse.cancel()
+    log = logger.warning if failures or lost else logger.info
+    log('Billing batch claimed=%d progressed=%d groups=%d failed_groups=%d lost_lease_groups=%d',
+        len(rows), total, len(groups), failures, lost)
     if failures and not total:
         raise RuntimeError('Billing groups failed')
     return total
@@ -194,6 +197,8 @@ async def _defer_batch(worker, usages, owner, payloads, reason):
         ).returning(Issue.retry_count)
         attempts = (await db.scalars(stmt)).all()
         if len(attempts) != len(ids):
+            logger.warning('Billing issue state or identity conflict tenant=%s reason=%s rejected=%d',
+                           tid, reason, len(ids) - len(attempts))
             raise LostLease
     if worker.max_retries + 1 in attempts:
         logger.error('Batch settlement entering slow recovery tenant=%s reason=%s count=%d', tid, reason, len(ids))
