@@ -1,4 +1,4 @@
-"""Batch the normal path. Keep the serial path for exceptional rows and rolling upgrades."""
+"""Batch normal charges; isolate individual conflicts and exceptional rows."""
 import asyncio
 from collections import defaultdict
 from uuid import UUID
@@ -57,14 +57,11 @@ async def settle_groups(worker, rows, owner):
 
 
 async def _settle(worker, group, owner):
-    if len(group) == 1:
-        return await worker._serial(group, owner)
     ids = [u.usage_record_id for u in group]
     async with worker.sessions() as db:
         issues = (await db.scalars(select(Issue).where(
             Issue.usage_record_id.in_(ids), Issue.status != 'resolved'))).all()
-        # The lease scan already excludes cooling-down retries. Only retry a complete
-        # timeout as a batch; an incomplete receipt needs per-usage confirmation.
+        # Keep batch endpoint failures on the batch path even if only one retry remains.
         by_id = {u.usage_record_id: u for u in group}
         exceptional = set()
         for issue in issues:
@@ -72,8 +69,10 @@ async def _settle(worker, group, owner):
             if (issue.tenant_id, issue.event_id) != (u.tenant_id, u.event_id):
                 logger.error('Billing issue identity conflict usage=%s', u.usage_record_id)
                 raise LostLease
-            if issue.reason != 'deduct_failed' or issue.status != 'retrying':
+            if issue.reason not in ('deduct_failed', 'ledger_config') or issue.status != 'retrying':
                 exceptional.add(issue.usage_record_id)
+    if len(group) == 1 and not any(issue.reason == 'ledger_config' for issue in issues):
+        return await worker._serial(group, owner)
     normal, fallback, values = [], [], {}
     for u in group:
         if u.usage_record_id in exceptional or u.status == 'failed':
