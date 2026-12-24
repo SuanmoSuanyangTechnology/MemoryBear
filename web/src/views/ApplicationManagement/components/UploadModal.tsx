@@ -21,7 +21,7 @@ import { useNavigate } from 'react-router-dom';
 import type { Application, UploadModalRef } from '../types'
 import RbModal from '@/components/RbModal'
 import UploadFiles from '@/components/Upload/UploadFiles'
-import { appImport } from '@/api/application'
+import { appImport, getApplication } from '@/api/application'
 
 /**
  * Props for UploadModal component
@@ -49,7 +49,7 @@ const steps = [
  */
 const UploadModal = forwardRef<UploadModalRef, UploadModalProps>(({
   refresh,
-  id
+  id,
 }, ref) => {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -89,7 +89,7 @@ const UploadModal = forwardRef<UploadModalRef, UploadModalProps>(({
    * Handle save/submit action
    * Processes different logic based on current step
    */
-  const handleSave = () => {
+  const handleSave = async () => {
     const values = form.getFieldsValue();
 
     switch (current) {
@@ -100,25 +100,33 @@ const UploadModal = forwardRef<UploadModalRef, UploadModalProps>(({
         }
         const formData = new FormData();
         formData.append('file', values.file[0]);
-        if (id) {
-          formData.append('app_id', id)
-        }
-
-        setLoading(true)
-        // Call import API
-        appImport(formData)
-          .then(res => {
-            const { warnings, app } = res as { warnings: string[]; app: Application };
-
-            setAppId(app?.id)
-            if (warnings.length) {
-              setCurrent(1)
-              setWarnings(warnings)
-            } else {
-              setCurrent(2)
+        setLoading(true);
+        try {
+          if (id) {
+            formData.append('app_id', id);
+            // Overwrite import requires the current application detail's config_version as a string.
+            const detail = await getApplication(id);
+            const configVersion = detail?.config_version;
+            if (configVersion === undefined || configVersion === null) {
+              message.error(t('application.configVersionInvalid'));
+              return;
             }
-          })
-          .finally(() => setLoading(false));
+            formData.append('config_version', String(configVersion));
+          }
+          const res = await appImport(formData);
+          const { warnings, app } = res as { warnings: string[]; app: Application };
+          setAppId(app?.id);
+          if (warnings.length) {
+            setCurrent(1);
+            setWarnings(warnings);
+          } else {
+            setCurrent(2);
+          }
+        } catch (error) {
+          console.error('Failed to import application:', error);
+        } finally {
+          setLoading(false);
+        }
         break;
       case 2:
         break;
