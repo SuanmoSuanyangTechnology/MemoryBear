@@ -2,7 +2,7 @@
 
 Every response uses the project envelope ``{"code", "msg", "data", "error", "time"}``
 (success is ``code: 0``). Errors come from ``SandboxError`` and keep the HTTP status
-from ``ERROR_TABLE``. Everything except ``/health`` needs the service Bearer token.
+from ``ERROR_TABLE``. Only ``/health/live`` and ``/health`` skip Bearer authentication.
 """
 
 from __future__ import annotations
@@ -220,6 +220,11 @@ def create_app(
         return _error_response(
             SandboxError("invalid_request", "malformed request body", params={"fields": fields})
         )
+
+    @app.get("/health/live")
+    async def live() -> JSONResponse:
+        """Check the HTTP worker without contacting the sandbox backend."""
+        return JSONResponse(status_code=200, content=_envelope(0, "OK", {"ok": True}))
 
     @app.get("/health")
     async def health() -> JSONResponse:

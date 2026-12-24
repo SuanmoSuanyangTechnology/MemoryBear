@@ -19,7 +19,7 @@
 
 import { Outlet } from 'react-router-dom';
 import { useEffect, type FC } from 'react';
-import { Layout, Flex } from 'antd';
+import { Layout, Flex, Spin } from 'antd';
 
 import useRouteGuard from '@/hooks/useRouteGuard';
 import { useNavigationBreadcrumbs } from '@/hooks/useNavigationBreadcrumbs';
@@ -43,7 +43,7 @@ const AuthSpaceLayout: FC = () => {
   const { getUserInfo, getStorageType } = useUser();
   const fetchWorkspaceModels = useWorkspaceModels((state) => state.fetch);
   const clearWorkspaceModels = useWorkspaceModels((state) => state.clear);
-  
+
   // Use route guard hook to handle authentication, permission and storage type checks for space context
   const { isBlocked } = useRouteGuard('space');
   

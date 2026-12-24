@@ -10,6 +10,7 @@ from src.common.external_api import external_api
 from src.middleware.auth import MemoryPrincipal
 from src.middleware.identity import require_memory_context
 from src.modules.short.handler import ShortMemoryHandler
+from src.permission_runtime import require_tenant_menu
 from src.schemas.short_memory import (
     MemoDateType,
     MemoScope,
@@ -19,14 +20,16 @@ from src.schemas.short_memory import (
 
 router = APIRouter(prefix="/memory/short", tags=["Memory"])
 Context = Annotated[MemoryPrincipal, Depends(require_memory_context)]
+_USER_MEMORY = Depends(
+    require_tenant_menu("business.user_memory", resource_guard="current_workspace")
+)
 
 
 def _handler(request: Request) -> ShortMemoryHandler:
     return ShortMemoryHandler(request.app.state.runtime)
 
 
-@router.get("/memos", response_model=ShortTermMemoResponse)
-@external_api
+@router.get("/memos", response_model=ShortTermMemoResponse, dependencies=[_USER_MEMORY])
 async def list_short_term_memos(
     request: Request,
     context: Context,
@@ -47,8 +50,7 @@ async def list_short_term_memos(
     )
 
 
-@router.get("/short_term", response_model=ShortTermResponse)
-@external_api
+@router.get("/short_term", response_model=ShortTermResponse, dependencies=[_USER_MEMORY])
 async def short_term_configs(
     request: Request,
     context: Context,

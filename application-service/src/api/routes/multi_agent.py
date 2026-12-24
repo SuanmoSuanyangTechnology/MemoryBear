@@ -19,6 +19,7 @@ from mem_permission.enforcement import require_tenant_action, require_tenant_men
 
 from ...db import get_async_db_context, get_db_context
 from ...guards.workspace_access import require_workspace_access
+from ...permission_runtime import config_read_permission
 from ...i18n import get_current_locale
 from ...integrations.model.errors import ModelInvokeCancelledError
 from ...schemas.multi_agent_schema import (
@@ -49,13 +50,7 @@ WorkspaceId = Annotated[UUID, Depends(require_workspace_access)]
     "/{app_id}/multi-agent",
     summary="获取当前应用的最新有效多 Agent 配置",
     response_model=ApiResponse,
-    dependencies=[
-        Depends(
-            require_tenant_tab(
-                "business.application", "orchestration", resource_guard="application"
-            )
-        )
-    ],
+    dependencies=[Depends(config_read_permission())],
 )
 def get_multi_agent_configs(
     app_id: UUID,
