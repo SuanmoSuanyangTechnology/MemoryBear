@@ -62,7 +62,6 @@ if TYPE_CHECKING:
     from ..models import Message as MessageModel
 from ..model_clients.embedding import RedBearEmbeddings
 from ..models.workflow_model import WorkflowConfig, WorkflowExecution, WorkflowNodeCache, WorkflowNodeExecution
-from ..repositories import knowledge_repository
 from ..repositories.workflow_repository import (
     WorkflowConfigRepository,
     WorkflowExecutionRepository,
@@ -5065,80 +5064,46 @@ class WorkflowService:
 
     def _get_memory_store_info(self, workspace_id: uuid.UUID) -> tuple[str, str]:
         storage_type = get_workspace_storage_type_without_auth(self.db, workspace_id)
-        user_rag_memory_id = ""
         # Fall back to the default 'neo4j' when storage_type is None
         if not storage_type:
             storage_type = 'neo4j'
             logger.warning(
                 f"Storage type not set for workspace {workspace_id}, using default: neo4j"
             )
-        if storage_type == "rag":
-            knowledge = knowledge_repository.get_knowledge_by_name(
-                db=self.db,
-                name="USER_RAG_MERORY",
-                workspace_id=workspace_id
-            )
-            if knowledge:
-                user_rag_memory_id = str(knowledge.id)
-            else:
-                logger.warning(
-                    f"No knowledge base named 'USER_RAG_MEMORY' found, "
-                    f"workspace_id: {workspace_id}, will use neo4j storage"
-                )
-                storage_type = 'neo4j'
-        return storage_type, user_rag_memory_id
+        return storage_type, ""
 
     async def _get_memory_store_info_async(self, workspace_id: uuid.UUID) -> tuple[str, str]:
-        """Return (storage_type, user_rag_memory_id) with Redis caching.
+        """Return (storage_type, "") with Redis caching.
 
-        Workspace storage type and RAG memory knowledge id change infrequently,
-        so this lookup is cached for 5 minutes to avoid a DB round-trip on
-        every workflow request.
+        RAG memory lives in its own ES index and no longer depends on the
+        USER_RAG_MERORY knowledge base. Workspace storage type changes
+        infrequently, so this lookup is cached for 5 minutes to avoid a DB
+        round-trip on every workflow request.
         """
-        cache_key = f"wf_mem_store:{workspace_id}"
+        cache_key = f"wf_mem_store_v2:{workspace_id}"
         cached = await get_json_async(cache_key)
         if cached is not CACHE_MISS and isinstance(cached, dict):
-            return cached.get("storage_type", "neo4j"), cached.get("user_rag_memory_id", "")
+            return cached.get("storage_type", "neo4j"), ""
 
         from ..models.workspace_model import Workspace
-        from ..models.knowledge_model import Knowledge
 
         async with get_async_db_context() as db:
             result = await db.execute(
                 select(Workspace.storage_type).where(Workspace.id == workspace_id)
             )
             storage_type = result.scalar_one_or_none()
-            user_rag_memory_id = ""
 
-            if not storage_type:
-                storage_type = "neo4j"
-                logger.warning(
-                    f"Storage type not set for workspace {workspace_id}, using default: neo4j"
-                )
-
-            if storage_type == "rag":
-                result = await db.execute(
-                    select(Knowledge.id).where(
-                        Knowledge.name == "USER_RAG_MERORY",
-                        Knowledge.workspace_id == workspace_id,
-                        Knowledge.status == 1,
-                    ).limit(1)
-                )
-                knowledge_id = result.scalar_one_or_none()
-                if knowledge_id:
-                    user_rag_memory_id = str(knowledge_id)
-                else:
-                    logger.warning(
-                        f"No knowledge base named 'USER_RAG_MEMORY' found, "
-                        f"workspace_id: {workspace_id}, will use neo4j storage"
-                    )
-                    storage_type = "neo4j"
+        if not storage_type:
+            storage_type = "neo4j"
+            logger.warning(
+                f"Storage type not set for workspace {workspace_id}, using default: neo4j"
+            )
 
         await set_json_async(cache_key, {
             "storage_type": storage_type,
-            "user_rag_memory_id": user_rag_memory_id,
+            "user_rag_memory_id": "",
         }, ttl=300)
-        return storage_type, user_rag_memory_id
+        return storage_type, ""
 
     @staticmethod
     def _extract_human_message_and_meta(

@@ -71,6 +71,18 @@ class LongTermMemoryInput(BaseModel):
     )
 
 
+class RagLongTermMemoryInput(LongTermMemoryInput):
+    """长期记忆工具输入参数（RAG 空间，仅对话检索）"""
+
+    search_mode: str = Field(
+        default="express",
+        description="检索模式（默认为 express），均从历史对话中检索。"
+                    "normal=普通检索：拆解问题做混合检索，返回汇总答案，适合一般性问题；"
+                    "quick=快速检索：单次混合检索直接返回原始数据(不拆解/不汇总)，需自行据此推断，适合简单查询或需要原始证据；"
+                    "express=极速检索：单次关键词检索直接返回原始数据(不拆解/不汇总)，需自行据此推断，适合简单查询或需要原始证据。",
+    )
+
+
 class _MemoryRecord:
     """Read-result item wrapper whose ``model_dump`` matches the host model."""
 
@@ -424,7 +436,11 @@ def create_long_term_memory_tool(
         storage_type,
     )
 
-    @tool(args_schema=LongTermMemoryInput)
+    tool_input_schema = (
+        RagLongTermMemoryInput if storage_type == "rag" else LongTermMemoryInput
+    )
+
+    @tool(args_schema=tool_input_schema)
     async def long_term_memory(question: str, search_mode: str) -> str:
         """检索用户的历史记忆，用于了解其背景、偏好和过往对话。
 
