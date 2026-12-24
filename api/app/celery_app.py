@@ -383,8 +383,8 @@ beat_schedule_config = {
     #     "options": {"queue": "periodic_tasks"},
     # },
     # 兜底写入扫描已迁移到 memory-jobs（memory_jobs.write.flush_conversation，
-    # 走 memory_sweep_tasks 专用队列，写入仍投递回本服务的
-    # app.core.memory.agent.write_message）。这里注释掉，避免两个服务同时扫描。
+    # 走 memory_sweep_tasks 专用队列，写入也由 memory-jobs 的
+    # memory_jobs.write.graph 执行）。这里注释掉，避免两个服务同时扫描。
     # 任务本体 app.tasks.flush_conversation 暂保留，便于回滚时直接恢复该条目。
     # "flush-conversation": {
     #     # 每分钟扫描空闲对话并派发兜底写入
