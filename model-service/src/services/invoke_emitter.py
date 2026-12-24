@@ -11,9 +11,11 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
+
+from anyio import CancelScope
 
 from ..errors import BizCode
 from .invoke_service import InvokeFailure, InvokeOutcome
@@ -31,6 +33,24 @@ EVENT_DONE = "done"
 class InvokeEvent:
     kind: str
     payload: dict[str, Any]
+
+
+def failure_envelope(failure: InvokeFailure) -> dict[str, Any]:
+    """HTTP 和 gRPC 的非流式失败共用同一信封，保留服务明确禁止重试的决定。"""
+    from error_core.codes import coerce_code
+    from error_core.envelope import fail
+    from error_core.messages import user_message
+
+    from ..i18n import get_current_locale
+
+    code = coerce_code(failure.code)
+    if code is None:
+        code = BizCode.INTERNAL_ERROR.value
+    msg = failure.msg or user_message(code, get_current_locale()) or failure.message
+    payload = fail(code, msg, error=failure.detail or failure.message)
+    if failure.http_status >= 500 and not failure.retryable:
+        payload["retryable"] = False
+    return payload
 
 
 def error_payload(failure: InvokeFailure) -> dict[str, Any]:
@@ -166,7 +186,7 @@ async def stream_events(
 
 
 async def chunk_events(
-    task: asyncio.Task[InvokeOutcome],
+    call: Callable[[], Awaitable[InvokeOutcome]],
     sink: asyncio.Queue[dict[str, Any]],
 ) -> AsyncGenerator[InvokeEvent, None]:
     """Streamed llm order: chunk* then usage then done.
@@ -178,7 +198,8 @@ async def chunk_events(
     ``put`` can happen, so ``get_nowait`` is safe (a sentinel would need an
     await in ``finally`` and deadlock the route when the queue is full).
     """
-    closing = False
+    # 响应开始迭代时才派发，避免客户端在响应头阶段断开后留下无人收尾的任务。
+    task = asyncio.ensure_future(call())
     seq = 0
     try:
         try:
@@ -212,20 +233,15 @@ async def chunk_events(
         except InvokeFailure as failure:
             for event in failure_events(failure):
                 yield event
-        except GeneratorExit:
-            closing = True
-            raise
-        except asyncio.CancelledError:
-            raise
         except Exception as exc:
             logger.exception("invoke chunk stream crashed: %s", type(exc).__name__)
             yield internal_error_event()
     finally:
         if not task.done():
             task.cancel()
-        if not closing:
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+        # ASGI 断连会反复取消当前作用域，等待受保护的原行收尾后才能归还会话。
+        with CancelScope(shield=True), contextlib.suppress(asyncio.CancelledError, Exception):
+            await task
 
 
 def _frame(event: str, payload: Any) -> str:

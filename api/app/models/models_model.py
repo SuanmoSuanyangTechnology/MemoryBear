@@ -10,6 +10,7 @@ from enum import StrEnum
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
@@ -21,7 +22,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSON, JSONB, UUID
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, synonym
 
 from app.core.utils.datetime_utils import utcnow_naive
 from app.db import Base
@@ -129,9 +130,23 @@ class LoadBalanceStrategy(StrEnum):
 class ModelConfig(BaseModel):
     """模型配置表"""
     __tablename__ = "model_configs"
+    __table_args__ = (
+        Index(
+            "uq_custom_channel_model",
+            "tenant_id",
+            "channel_id",
+            text("lower(btrim(name))"),
+            unique=True,
+            postgresql_where=text("channel_id IS NOT NULL AND custom_removed_at IS NULL"),
+        ),
+    )
+
+    custom_removed_at = Column(DateTime, nullable=True)
+    custom_indexed = Column(Boolean, nullable=True)
 
     model_id = Column(UUID(as_uuid=True), ForeignKey("model_bases.id"), nullable=True, index=True, comment="基础模型ID")
     channel_id = Column(UUID(as_uuid=True), nullable=True, index=True, comment="Custom model connection ID; null for platform configs")
+    custom_channel_id = synonym("channel_id")
     tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False, index=True, comment="租户ID")
     logo = Column(String(255), nullable=True, comment="模型logo图片URL")
     name = Column(String, nullable=False, comment="模型显示名称")
@@ -222,22 +237,40 @@ class ModelChannel(BaseModel):
 
     tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False, comment="凭据归属租户")
     provider = Column(String(50), nullable=False, comment="供应商（不允许 composite）")
-    model_names = Column(JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"), comment="覆盖模型集；[]=provider 级默认渠道")
+    model_names = Column(
+        JSONB,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+        comment="覆盖模型集；专用渠道空清单不匹配",
+    )
     api_base = Column(String(512), nullable=True, comment="执行端点；空=provider 默认 base_url（不参与覆盖匹配）")
     credential_encrypted = Column(Text, nullable=False, comment="信封 v{ver}:iv:tag:ct")
     credential_sha256 = Column(String(64), nullable=False, comment="凭据指纹（幂等合并键）")
     credential_masked = Column(String(255), nullable=False, comment="展示用掩码 sk-****abcd")
     priority = Column(Integer, nullable=False, default=0, server_default="0", comment="同精确度主备权重")
     cooldown_until_ms = Column(BigInteger, nullable=True, comment="熔断预留（阶段一恒空）")
-    source = Column(String(20), nullable=False, default="manual", server_default="manual", comment="manual|platform")
+    source = Column(
+        String(20),
+        nullable=False,
+        default="manual",
+        server_default="manual",
+        comment="manual|platform|custom",
+    )
+    custom_protocol = Column(String(32), nullable=True)
     extra = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"), comment="speedbear 等企业语义")
     remark = Column(Text, nullable=True)
     created_by = Column(UUID(as_uuid=True), nullable=True, comment="登记人弱引用（不建 FK）")
 
     __table_args__ = (
+        CheckConstraint(
+            "(source = 'custom') = (custom_protocol IS NOT NULL)", name="ck_channel_custom_protocol"
+        ),
         UniqueConstraint("provider", "tenant_id", "api_base", "credential_sha256",
                          name="uq_channel_credential", postgresql_nulls_not_distinct=True),
         Index("ix_channel_tenant_provider", "tenant_id", "provider"),
+        Index("uq_speedbear_platform_tenant", "tenant_id", unique=True,
+              postgresql_where=text("provider = 'speedbear' AND source = 'platform'")),
     )
 
     def __repr__(self):

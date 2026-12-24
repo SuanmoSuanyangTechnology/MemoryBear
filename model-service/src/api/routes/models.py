@@ -6,12 +6,11 @@
   分别对应宿主 ``current_user`` 的 tenant_id / id / username
 - 配额装饰器换服务侧实现（D-M7-4），签名按 kwargs 取 ``db``/``principal``
 """
-from __future__ import annotations
 
 import json
 import logging
 import uuid
-from typing import Optional
+from typing import Any, Optional
 
 from error_core.diagnostics import format_diagnostics
 from error_core.messages import user_message
@@ -23,27 +22,40 @@ from mem_permission.enforcement import (
     require_tenant_tab,
 )
 from observability_core.trace import get_trace_id
+from pydantic import NaiveDatetime
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from ...errors import BizCode, BusinessException
 from ...i18n import get_current_locale
 from ...infrastructure.model_provider_config import get_model_provider_metadata
-from ...models.models_model import LoadBalanceStrategy, ModelProvider, ModelType
+from ...models.models_model import LoadBalanceStrategy, ModelConfig, ModelProvider, ModelType
 from ...permission_runtime import configure_permission_runtime, get_permission_user
-from ...repositories.model_repository import ModelConfigRepository
+from ...runtime import ProcessRuntime
 from ...schemas import model_schema
+from ...schemas.custom_connection import (
+    CreateConnection,
+    DiscoverModels,
+    EditConnection,
+    EditModel,
+)
+from ...services import custom_connection
+from ...services.composite_members import management_views
 from ...services.model_channel_service import ChannelApiKeyService
 from ...services.model_impact_service import collect_model_impact
 from ...services.model_plaza_service import ModelPlazaService
 from ...services.model_profile_view import wire_model_base, wire_model_config
 from ...services.model_quota import check_model_activation_quota, check_model_quota
 from ...services.model_service import ModelBaseService, ModelConfigService
+from ...services.platform_probe import ProbeContext
 from ..dependencies import (
     InvokePrincipal,
     Principal,
     get_async_db,
     get_invoke_principal,
     get_principal,
+    get_runtime,
     get_sync_db,
 )
 from ..schemas.common import fail, success
@@ -114,6 +126,135 @@ async def _grouped_models_read(
 
 # 启动对账登记全部可能的读取目标；实际分支由查询参数决定。
 _grouped_models_read.__permission_spec__ = _base_read.__permission_spec__
+
+
+_custom_model = require_tenant_action("tenant.models", "custom_model", "model_list")
+_create_connection = require_tenant_action("tenant.models", "create_connection", "model_list")
+_update_model = require_tenant_action("tenant.models", "update_model", "model_list")
+_update_group = require_tenant_action("tenant.models", "update_composite", "composite")
+_custom_write = [Depends(_custom_model), Depends(_create_connection)]
+_custom_edit = [Depends(_custom_model), Depends(_update_model)]
+
+
+async def _plaza_connection(
+    request: Request,
+    connection_id: uuid.UUID | None = Query(None),
+    user: Any = Depends(get_permission_user),
+    db: AsyncSession = Depends(get_async_db),
+) -> uuid.UUID | None:
+    if connection_id is not None:
+        await _custom_model(request, user, db)
+        await _update_model(request, user, db)
+    return connection_id
+
+
+async def _discovery_target(
+    request: Request, body: DiscoverModels, user=Depends(get_permission_user),
+    db: AsyncSession = Depends(get_async_db),
+) -> DiscoverModels:
+    authorize = _create_connection if body.connection_id is None else _update_model
+    await authorize(request, user, db)
+    return body
+
+
+async def _model_write(
+    request: Request, model_id: uuid.UUID, user=Depends(get_permission_user),
+    db: AsyncSession = Depends(get_async_db), principal: Principal = Depends(get_principal),
+) -> None:
+    """通用路径按已存对象授权，不能由请求体选择权限。"""
+    provider = await db.scalar(select(ModelConfig.provider).where(
+        ModelConfig.id == model_id, ModelConfig.tenant_id == principal.tenant_id,
+        ModelConfig.custom_removed_at.is_(None),
+    ))
+    if provider == ModelProvider.COMPOSITE:
+        await _update_group(request, user, db)
+    else:
+        await _update_model(request, user, db)
+
+
+# 启动期登记两种可能的操作，实际授权始终取决于库中的对象类型。
+_model_write.__permission_spec__ = {
+    **_update_model.__permission_spec__,
+    "alternatives": (("tenant.models", "composite", "update_composite"),),
+}
+_discovery_target.__permission_spec__ = {
+    **_create_connection.__permission_spec__,
+    "alternatives": (("tenant.models", "model_list", "update_model"),),
+}
+
+
+@router.get("/custom", response_model=ApiResponse,
+            dependencies=[Depends(require_tenant_tab("tenant.models", "model_list"))])
+def list_custom_connections(
+    db: Session = Depends(get_sync_db), principal: Principal = Depends(get_principal),
+) -> dict:
+    return success(data=custom_connection.list_connections(db, principal.tenant_id))
+
+
+@router.post("/custom/discover", response_model=ApiResponse, dependencies=[Depends(_custom_model)])
+async def discover_custom_models(
+    body: DiscoverModels = Depends(_discovery_target), runtime: ProcessRuntime = Depends(get_runtime),
+    db: AsyncSession = Depends(get_async_db),
+    principal: Principal = Depends(get_principal),
+) -> dict:
+    client = runtime.model_runtime.pool.custom_clients().async_client
+    return success(data=await custom_connection.discover_models(
+        db, principal.tenant_id, body, client
+    ))
+
+
+@router.post("/custom/connections", response_model=ApiResponse, dependencies=_custom_write)
+def create_custom_connection(
+    body: CreateConnection, db: Session = Depends(get_sync_db),
+    principal: Principal = Depends(get_principal),
+) -> dict | JSONResponse:
+    try:
+        return success(data=custom_connection.create_connection(
+            db, principal.tenant_id, principal.actor_id, body
+        ))
+    except BusinessException as exc:
+        if exc.code != BizCode.RESOURCE_ALREADY_EXISTS:
+            raise
+        return JSONResponse(status_code=409, content=fail(BizCode.RESOURCE_ALREADY_EXISTS.value, exc.message, data=exc.context))
+
+
+@router.patch("/custom/connections/{connection_id}", response_model=ApiResponse,
+              dependencies=_custom_edit)
+def edit_custom_connection(
+    connection_id: uuid.UUID, body: EditConnection, db: Session = Depends(get_sync_db),
+    principal: Principal = Depends(get_principal),
+) -> dict:
+    return success(data=custom_connection.maintain(db, principal, connection_id, body))
+
+
+@router.patch("/custom/models/{config_id}", response_model=ApiResponse, dependencies=_custom_edit)
+def edit_custom_model(
+    config_id: uuid.UUID, body: EditModel, db: Session = Depends(get_sync_db),
+    principal: Principal = Depends(get_principal),
+) -> dict:
+    return success(data=custom_connection.maintain(db, principal, config_id, body))
+
+
+@router.delete("/custom/models/{config_id}", response_model=ApiResponse, dependencies=_custom_edit)
+def remove_custom_model(
+    config_id: uuid.UUID, version: NaiveDatetime, db: Session = Depends(get_sync_db),
+    principal: Principal = Depends(get_principal),
+) -> dict:
+    return success(data=custom_connection.maintain(
+        db, principal, config_id, EditModel(version=version), delete=True
+    ))
+
+
+@router.delete("/custom/connections/{connection_id}", response_model=ApiResponse,
+               dependencies=[Depends(_custom_model), Depends(require_tenant_action(
+                   "tenant.models", "delete_connection", "model_list"))])
+def delete_custom_connection(
+    connection_id: uuid.UUID, version: NaiveDatetime, db: Session = Depends(get_sync_db),
+    principal: Principal = Depends(get_principal),
+) -> dict:
+    return success(data=custom_connection.maintain(
+        db, principal, connection_id, EditConnection(version=version), delete=True
+    ))
 
 
 @router.get("/type", response_model=ApiResponse, dependencies=[Depends(_filter_read)])
@@ -309,11 +450,13 @@ def delete_model_base(
 def add_model_from_plaza(
     model_base_id: uuid.UUID,
     db: Session = Depends(get_sync_db),
-    principal: Principal = Depends(get_principal)
-):
+    principal: Principal = Depends(get_principal),
+    connection_id: uuid.UUID | None = Depends(_plaza_connection),
+) -> dict:
     """从模型广场添加模型到模型列表"""
-
-    result = ModelBaseService.add_model_from_plaza(db=db, model_base_id=model_base_id, tenant_id=principal.tenant_id)
+    result = ModelBaseService.add_model_from_plaza(
+        db=db, model_base_id=model_base_id, tenant_id=principal.tenant_id, connection_id=connection_id
+    )
     return success(data=wire_model_config(result), msg="模型添加成功")
 
 
@@ -331,7 +474,7 @@ def get_tenant_model_plaza(
     is_official: Optional[bool] = Query(None, description="是否官方模型"),
     db: Session = Depends(get_sync_db),
     principal: Principal = Depends(get_principal),
-):
+) -> dict:
     data = ModelPlazaService.list_plaza(
         db,
         tenant_id=principal.tenant_id,
@@ -354,11 +497,21 @@ def add_model_from_tenant_plaza(
     model_base_id: uuid.UUID,
     db: Session = Depends(get_sync_db),
     principal: Principal = Depends(get_principal),
-):
+) -> dict:
     data = ModelPlazaService.add_from_plaza(
         db, tenant_id=principal.tenant_id, model_base_id=model_base_id
     )
     return success(data=data, msg="模型添加成功")
+
+
+@router.get("/composite", response_model=ApiResponse, dependencies=[Depends(_group_read)])
+def get_composite_models(
+    search: str | None = Query(None, max_length=255, description="按分组名称模糊搜索"),
+    db: Session = Depends(get_sync_db),
+    principal: Principal = Depends(get_principal),
+) -> dict:
+    """查询可见的模型分组和按调度顺序排列的成员。"""
+    return success(data=ModelConfigService.get_composite_list(db, principal.tenant_id, search))
 
 
 @router.get("/{model_id}", response_model=ApiResponse)
@@ -366,7 +519,7 @@ def get_model_by_id(
     model_id: uuid.UUID,
     db: Session = Depends(get_sync_db),
     principal: Principal = Depends(get_principal)
-):
+) -> dict:
     """
     根据ID获取模型配置（管理详情；弃用模型返回 200 并携带 is_deprecated 标记）
     """
@@ -377,12 +530,13 @@ def get_model_by_id(
         result_orm = ModelConfigService.get_model_detail(db=db, model_id=model_id, tenant_id=principal.tenant_id)
         logger.info(f"模型配置获取成功: {result_orm.name}")
 
-        # 将ORM对象转换为Pydantic模型
+        if result_orm.provider == ModelProvider.COMPOSITE:
+            detail = management_views(db, principal.tenant_id, [result_orm])[model_id]
+            return success(data=detail, msg="模型配置获取成功")
         result_pydantic = wire_model_config(result_orm)
         result_pydantic.is_available = ModelConfigService.is_model_available(
             db, result_orm, principal.tenant_id
         )
-
         return success(data=result_pydantic, msg="模型配置获取成功")
     except Exception as e:
         logger.error(f"获取模型配置失败: model_id={model_id} - {str(e)}")
@@ -424,25 +578,20 @@ async def create_model(
 @router.post("/composite", response_model=ApiResponse,
              dependencies=[Depends(require_tenant_action("tenant.models", "create_composite", "composite"))])
 @check_model_quota
-async def create_composite_model(
+def create_composite_model(
     model_data: model_schema.CompositeModelCreate,
     db: Session = Depends(get_sync_db),
     principal: Principal = Depends(get_principal)
-):
-    """
-    创建组合模型
-
-    - 绑定一个或多个现有的 API Key
-    - 所有 API Key 必须来自非组合模型
-    - 所有 API Key 关联的模型类型必须与组合模型类型一致
-    """
+) -> dict:
+    """创建分组，按提交顺序调度同类型成员。"""
     logger.info(f"创建组合模型请求: {model_data.name}, 用户: {principal.actor_name}, tenant_id={principal.tenant_id}")
 
     try:
-        result_orm = await ModelConfigService.create_composite_model(db=db, model_data=model_data, tenant_id=principal.tenant_id)
+        result_orm = ModelConfigService.create_composite_model(db=db, model_data=model_data, tenant_id=principal.tenant_id)
         logger.info(f"组合模型创建成功: {result_orm.name} (ID: {result_orm.id})")
 
-        result = wire_model_config(result_orm)
+        result = wire_model_config(result_orm).model_dump(mode="json")
+        result["routing_strategy"] = model_data.routing_strategy
         return success(data=result, msg="组合模型创建成功")
     except Exception as e:
         logger.error(f"创建组合模型失败: {model_data.name} - {str(e)}")
@@ -450,41 +599,48 @@ async def create_composite_model(
 
 
 @router.put("/composite/{model_id}", response_model=ApiResponse,
-            dependencies=[Depends(require_tenant_action("tenant.models", "update_composite", "composite"))])
+            dependencies=[Depends(_update_group)])
 @check_model_activation_quota
-async def update_composite_model(
+def update_composite_model(
     model_id: uuid.UUID,
     model_data: model_schema.CompositeModelCreate,
     db: Session = Depends(get_sync_db),
     principal: Principal = Depends(get_principal)
-):
+) -> dict | JSONResponse:
     """更新组合模型"""
     logger.info(f"更新组合模型请求: model_id={model_id}, 用户: {principal.actor_name}")
 
     try:
         if model_data.type is not None:
             raise BusinessException("不允许更改模型类型", BizCode.INVALID_PARAMETER)
-        result_orm = await ModelConfigService.update_composite_model(db=db, model_id=model_id, model_data=model_data, tenant_id=principal.tenant_id)
+        result_orm = ModelConfigService.update_composite_model(
+            db=db, model_id=model_id, model_data=model_data, principal=principal
+        )
         logger.info(f"组合模型更新成功: {result_orm.name} (ID: {model_id})")
 
-        result = wire_model_config(result_orm)
+        result = wire_model_config(result_orm).model_dump(mode="json")
+        result["routing_strategy"] = model_data.routing_strategy
         return success(data=result, msg="组合模型更新成功")
+    except BusinessException as exc:
+        if exc.code != BizCode.RESOURCE_IN_USE:
+            raise
+        return JSONResponse(status_code=409, content=fail(BizCode.RESOURCE_IN_USE.value, exc.message))
     except Exception as e:
         logger.error(f"更新组合模型失败: model_id={model_id} - {str(e)}")
         raise
 
 
-@router.delete("/composite/{model_id}", response_model=ApiResponse)
+@router.delete("/composite/{model_id}", response_model=ApiResponse, dependencies=[Depends(_update_group)])
 def delete_composite_model(
     model_id: uuid.UUID,
     db: Session = Depends(get_sync_db),
     principal: Principal = Depends(get_principal)
-):
+) -> dict | JSONResponse:
     """删除组合模型"""
     logger.info(f"删除组合模型请求: model_id={model_id}, 用户: {principal.actor_name}")
 
     try:
-        ModelConfigService.delete_model(db=db, model_id=model_id, tenant_id=principal.tenant_id)
+        ModelConfigService.delete_model(db=db, model_id=model_id, principal=principal, composite_only=True)
         logger.info(f"组合模型删除成功: model_id={model_id}")
         return success(data={}, msg="组合模型删除成功")
     except BusinessException as exc:
@@ -498,14 +654,14 @@ def delete_composite_model(
         raise
 
 
-@router.put("/{model_id}", response_model=ApiResponse,
-            dependencies=[Depends(require_tenant_action("tenant.models", "update_model", "model_list"))])
+@router.put("/{model_id}", response_model=ApiResponse, dependencies=[Depends(_model_write)])
+@check_model_activation_quota
 def update_model(
     model_id: uuid.UUID,
     model_data: model_schema.ModelConfigUpdate,
     db: Session = Depends(get_sync_db),
     principal: Principal = Depends(get_principal)
-):
+) -> dict | JSONResponse:
     """
     更新模型配置（启用前做渠道可用性预检：无候选 409，组合成员为空 400；
     显式禁用命中业务引用 409，影响面清单仅进入诊断串 error）
@@ -516,12 +672,12 @@ def update_model(
         raise BusinessException("不允许更改模型类型和供应商", BizCode.INVALID_PARAMETER)
 
     if model_data.is_active is not None:
-        model_config = ModelConfigRepository.get_by_id(db, model_id, tenant_id=principal.tenant_id)
-        if not model_config:
-            raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
+        model_config = ModelConfigService.get_editable_model(db, model_id, principal.tenant_id)
         if model_data.is_active:
             ChannelApiKeyService.assert_enableable(db, model_config, principal.tenant_id)
         elif model_config.is_active:
+            if model_config.provider == ModelProvider.COMPOSITE:
+                ModelConfigService.check_group_references(db, principal, model_config)
             # 显式禁用（true→false 跃迁）引用门禁（D13②）：编辑已禁用模型不误拦
             impact = collect_model_impact(db, [model_id])
             if impact["total"] > 0:
@@ -550,12 +706,12 @@ def update_model(
         raise
 
 
-@router.delete("/{model_id}", response_model=ApiResponse)
+@router.delete("/{model_id}", response_model=ApiResponse, dependencies=[Depends(_model_write)])
 def delete_model(
     model_id: uuid.UUID,
     db: Session = Depends(get_sync_db),
     principal: Principal = Depends(get_principal)
-):
+) -> dict | JSONResponse:
     """
     删除模型配置
     """
@@ -563,7 +719,7 @@ def delete_model(
 
     try:
         logger.debug(f"开始删除模型配置: model_id={model_id}")
-        ModelConfigService.delete_model(db=db, model_id=model_id, tenant_id=principal.tenant_id)
+        ModelConfigService.delete_model(db=db, model_id=model_id, principal=principal)
         logger.info(f"模型配置删除成功: model_id={model_id}")
         return success(data={}, msg="模型配置删除成功")
     except BusinessException as exc:
@@ -802,10 +958,12 @@ def unbind_model_api_key(
 
 @router.post("/validate", response_model=ApiResponse)
 async def validate_model_config(
+    request: Request,
     validate_data: model_schema.ModelValidateRequest,
     db: Session = Depends(get_sync_db),
-    principal: InvokePrincipal = Depends(get_invoke_principal)
-):
+    principal: InvokePrincipal = Depends(get_invoke_principal),
+    runtime: ProcessRuntime = Depends(get_runtime),
+) -> dict:
     """
     验证模型配置是否有效
 
@@ -815,7 +973,7 @@ async def validate_model_config(
     - rerank: 重排序模型
 
     二选一形态：候选明文凭据（model_name/provider/api_key），或既有配置
-    config_id（凭据与能力列由服务内解析，明文不出宿主边界）。只读探测、不落库，
+    config_id（凭据与能力列由服务内解析，明文不出宿主边界）。平台试调记录实际用量，
     actor 可缺省（宿主 SSO 等无用户身份的调用方）；tenant 头仍必填。
     """
     logger.info(
@@ -835,6 +993,8 @@ async def validate_model_config(
         output_modalities=validate_data.output_modalities,
         features=validate_data.features,
         model_config_id=validate_data.model_config_id,
+        context=ProbeContext.from_request(request, principal),
+        client_pool=runtime.model_runtime.pool,
         tenant_id=principal.tenant_id,
     )
 

@@ -9,6 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from dotenv import dotenv_values
+from pydantic import SecretStr
 
 from .config import ModelServiceSettings
 
@@ -88,7 +89,16 @@ def load_settings(
     merged.update(_read_env_file(resolved_paths.root_env_file))
     merged.update(_read_env_file(resolved_paths.service_env_file))
     merged.update(process_env)
-    return ModelServiceSettings(**merged)
+    # 两级 .env 和字段别名都不能覆盖进程注入的项目凭据和服务签名私钥。
+    secrets = ("SPEEDBEAR_INFERENCE_API_KEY", "MODEL_SERVICE_ISSUER_PRIVATE_KEY")
+    for name in secrets:
+        merged.pop(name.lower(), None)
+        merged.pop(name, None)
+    # 校验失败时 Pydantic 会回显整个输入，所以在校验完成后才注入。
+    settings = ModelServiceSettings.model_validate(merged)
+    return settings.model_copy(
+        update={name.lower(): SecretStr(process_env.get(name, "")) for name in secrets}
+    )
 
 
 @lru_cache(maxsize=1)

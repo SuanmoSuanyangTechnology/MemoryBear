@@ -11,11 +11,13 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .services.billing_worker import BillingWorker
+    from .services.platform_inference import PlatformInference
 
 from fastapi import FastAPI
 from observability_core.logging import setup_logging
 from observability_core.middleware import TraceIdMiddleware
 from observability_core.request_logging import RequestLoggingFastAPI
+from redbear_model.bindings.api import install as install_model_references
 
 from .api.error_handlers import register_error_handlers
 from .api.router import internal_v1_router
@@ -68,8 +70,13 @@ def _sync_seed_models(runtime: ProcessRuntime, settings: ModelServiceSettings) -
         logger.warning("加载预定义模型时出错: %s", exc)
 
 
-def create_app(settings: ModelServiceSettings | None = None, *, billing_worker: BillingWorker | None = None) -> FastAPI:
-    """Inject a configured worker only while its billing_client context is open."""
+def create_app(
+    settings: ModelServiceSettings | None = None,
+    *,
+    billing_worker: BillingWorker | None = None,
+    platform: PlatformInference | None = None,
+) -> FastAPI:
+    """平台推理由运行时关闭，扣款任务仅在宿主的 billing_client 上下文中运行。"""
     if billing_worker is not None:
         callbacks = (getattr(billing_worker, name, None) for name in ('run', 'price', 'deduct'))
         leases = getattr(billing_worker, 'leases', None)
@@ -92,6 +99,7 @@ def create_app(settings: ModelServiceSettings | None = None, *, billing_worker: 
     configure_i18n(service_settings.i18n_default_language)
     configure_settings(service_settings)
     runtime = ProcessRuntime(service_settings)
+    runtime.model_runtime.platform = platform
     # 迁入模块（channel_service / usage_publisher / redis_cache）经进程 runtime 取连接
     infrastructure_redis.configure(runtime.redis)
 
@@ -119,6 +127,7 @@ def create_app(settings: ModelServiceSettings | None = None, *, billing_worker: 
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         from .services.channel_registry import run_channel_invalidation_listener
         from .services.usage_consumer import run_usage_consumer
+        from .services.tenant_migration import restore_pending
 
         # Built here so HTTP and gRPC share one enterprise auth handler; the
         # lifespan owns its refresh task. A missing package raises during
@@ -143,7 +152,9 @@ def create_app(settings: ModelServiceSettings | None = None, *, billing_worker: 
         if gateway_auth is not None and hasattr(gateway_auth, "prefetch_jwks"):
             await gateway_auth.prefetch_jwks()
         # 多副本渠道缓存失效广播：Redis 不可用时自行退避重连，不阻断启动与请求
-        invalidation_listener = asyncio.create_task(run_channel_invalidation_listener())
+        database = application.state.runtime.database
+        await asyncio.to_thread(restore_pending, database)
+        invalidation_listener = asyncio.create_task(run_channel_invalidation_listener(database))
         # 用量事件消费（承接 G5 前的宿主 beat）：同上自行退避重连
         usage_consumer = asyncio.create_task(
             run_usage_consumer(application.state.runtime.database.async_session)
@@ -194,6 +205,9 @@ def create_app(settings: ModelServiceSettings | None = None, *, billing_worker: 
     )
     # 语言解析最外层：401 等鉴权期响应也带正确 Content-Language（鉴权内部自取 lang 头）
     application.add_middleware(LanguageContextMiddleware)
+    install_model_references(
+        application, "model", lambda request: request.app.state.runtime.database.async_session()
+    )
     application.include_router(internal_v1_router)
 
     register_error_handlers(application)

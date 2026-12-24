@@ -275,6 +275,7 @@ def _write_columns(
             default_model_notice_pending=False,
         )
     )
+    workspace_repository.check_workspace_bindings(db, workspace_id)
     db.commit()
 
 
@@ -293,12 +294,14 @@ def _rollback_columns(
     """
 
     try:
-        db.execute(
+        result = db.execute(
             update(Workspace)
             .where(Workspace.id == workspace_id)
             .where(Workspace.embedding.is_not_distinct_from(written_embedding))
             .values(**pre_image)
         )
+        if result.rowcount:
+            workspace_repository.check_workspace_bindings(db, workspace_id)
         db.commit()
         return True
     except Exception:

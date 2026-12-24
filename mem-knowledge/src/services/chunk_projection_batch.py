@@ -1,16 +1,26 @@
 """同文档同目标一次向量化和 Bulk。PG 登记位置、回执分属两个短事务。"""
 
+import asyncio
+import json
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import replace
 from itertools import batched
 
 from elasticsearch import ApiError, TransportError
 from sqlalchemy import select
 
-from ..errors.mapping import handle_chunk_embedding_length
+from ..application.runtime import ProcessRuntime
+from ..errors.mapping import (
+    handle_chunk_embedding_length,
+    model_admission_denied,
+    model_progress_reason,
+)
+from ..integrations.model.errors import ModelInvokeFailedError
 from ..models.owned import Chunk, Document
 from ..rag.vdb.snapshot import iter_snapshot, require_complete
 from ..repositories.chunks import (
+    Claim,
     apply_receipt,
     database_now,
     document_for_update,
@@ -152,7 +162,12 @@ def _retire_legacy(client, index, first, keys, errors):
                 errors[key] = "legacy_delete_incomplete"
 
 
-def project_group(runtime, claims, *, api_loop=None) -> bool:
+def project_group(
+    runtime: ProcessRuntime,
+    claims: Sequence[Claim],
+    *,
+    api_loop: asyncio.AbstractEventLoop | None = None,
+) -> bool:
     """按文档分批写入，返回整组是否确认。旧版请求须整组确认，后台可逐条重试。"""
     first = claims[0]
     profiles = profiles_for_document(runtime, claims, api_loop=api_loop)
@@ -180,16 +195,28 @@ def project_group(runtime, claims, *, api_loop=None) -> bool:
                 return set()
             return {row.chunk_id for row, _, _ in _owned_rows(db, reserved)}
 
-    ops, vector = prepare_operations(reserved, profiles)
+    terminal = False
     try:
-        group = profiles[first.data.chunk_id]
-        errors = write_operations(runtime, group, ops, vector, valid_keys)
-        if legacy:
-            keys = legacy.intersection(valid_keys()).difference(errors)
-            _retire_legacy(runtime.elasticsearch.sync_client(), group.index, first, keys, errors)
-    except (ApiError, TransportError, RuntimeError) as exc:
-        # 成批断网不能触发同一轮按条重发。保留版本与位置，下轮整批幂等重试。
-        errors = {c.data.chunk_id: type(exc).__name__ for c in reserved}
+        ops, vector = prepare_operations(reserved, profiles)
+    except ModelInvokeFailedError as exc:
+        # 旧版请求由调用方整批撤回。后台准入被拒时直接结束本批，避免拆成单块重发。
+        if api_loop is not None or not model_admission_denied(exc):
+            raise
+        terminal = True
+        detail = json.dumps({"model_message": model_progress_reason(exc)}, ensure_ascii=False)
+        errors = {c.data.chunk_id: detail for c in reserved}
+    else:
+        try:
+            group = profiles[first.data.chunk_id]
+            errors = write_operations(runtime, group, ops, vector, valid_keys)
+            if legacy:
+                keys = legacy.intersection(valid_keys()).difference(errors)
+                _retire_legacy(
+                    runtime.elasticsearch.sync_client(), group.index, first, keys, errors
+                )
+        except (ApiError, TransportError, RuntimeError) as exc:
+            # 成批断网不能触发同一轮按条重发。保留版本与位置，下轮整批幂等重试。
+            errors = {c.data.chunk_id: type(exc).__name__ for c in reserved}
     # 旧版新增按整批确认。部分失败由请求方撤回，不能先结算成功的子集。
     if api_loop is not None and errors:
         raise ProjectionError("批量分块索引写入失败")
@@ -202,7 +229,8 @@ def project_group(runtime, claims, *, api_loop=None) -> bool:
             return False
         for row, claim, now in owned:
             error = errors.get(row.chunk_id)
-            apply_receipt(row, claim, error, runtime.settings.kb_chunk_es_max_attempts, now)
+            budget = claim.attempts if terminal else runtime.settings.kb_chunk_es_max_attempts
+            apply_receipt(row, claim, error, budget, now)
             if error:
                 note_index_retry(doc, row)
             else:

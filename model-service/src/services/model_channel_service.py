@@ -21,6 +21,7 @@ M7 机械移植自老单体 ``app/services/model_channel_service.py``，服务�
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import uuid
@@ -47,6 +48,7 @@ from .channel_registry import (
     parse_members,
 )
 from .channel_service import ChannelService, describe_channel
+from .tenant_migration import require_legacy_entry
 from .model_profile_view import profile_columns
 from .model_service import (
     ModelConfigService,
@@ -204,6 +206,7 @@ def _named_channels_for_model(
         row
         for row in rows
         if row.provider == provider
+        and row.source != ChannelSource.CUSTOM
         and row.model_names
         and model_name in row.model_names
     ]
@@ -233,6 +236,8 @@ class ChannelApiKeyService:
         model_config = ModelConfigRepository.get_by_id(db, model_id, tenant_id=tenant_id)
         if not model_config:
             raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
+        if model_config.custom_channel_id is not None:
+            raise BusinessException("请通过自定义连接管理凭据", BizCode.FORBIDDEN)
         if model_config.provider == ModelProvider.COMPOSITE:
             raise BusinessException(
                 "组合模型不支持直接登记凭据；请为成员模型登记，或在 Provider 域登记公共凭据",
@@ -241,10 +246,14 @@ class ChannelApiKeyService:
         return model_config
 
     @staticmethod
-    def _owned_channel(db: Session, apikey_id: uuid.UUID, tenant_id: uuid.UUID) -> ModelChannel:
+    def _owned_channel(
+        db: Session, apikey_id: uuid.UUID, tenant_id: uuid.UUID, *, manage: bool = False
+    ) -> ModelChannel:
         row = ModelChannelRepository(db).get(apikey_id)
-        if row is None or row.tenant_id != tenant_id:
+        if row is None or row.tenant_id != tenant_id or row.source == ChannelSource.CUSTOM:
             raise BusinessException("API Key不存在", BizCode.NOT_FOUND)
+        if manage and row.source == ChannelSource.PLATFORM:
+            raise BusinessException("请通过平台授权入口管理该渠道", BizCode.FORBIDDEN)
         return row
 
     # ---- 启用预检（列表/详情可用性探测在 channel_registry，不解密、不落库）----
@@ -266,7 +275,7 @@ class ChannelApiKeyService:
                 BizCode.MODEL_DEPRECATED,
             )
         if model_config.provider == ModelProvider.COMPOSITE:
-            if not parse_members(model_config.config):
+            if not model_schema.parse_member_specs(model_config.config):
                 raise BusinessException(
                     "组合模型缺少成员，无法启用", BizCode.INVALID_PARAMETER
                 )
@@ -313,6 +322,8 @@ class ChannelApiKeyService:
         model_config = ModelConfigRepository.get_by_id(db, model_id, tenant_id=tenant_id)
         if not model_config:
             raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
+        if model_config.custom_channel_id is not None:
+            return []
         rows = ChannelService(db).list_tenant(tenant_id=tenant_id)
         if model_config.provider == ModelProvider.COMPOSITE:
             rows = _named_channels_for_members(rows, parse_members(model_config.config))
@@ -472,7 +483,7 @@ class ChannelApiKeyService:
         返回体不变。
         """
         model_config = ChannelApiKeyService._config(db, model_id, tenant_id)
-        row = ChannelApiKeyService._owned_channel(db, apikey_id, tenant_id)
+        row = ChannelApiKeyService._owned_channel(db, apikey_id, tenant_id, manage=True)
         if row.provider != _provider_value(model_config.provider):
             raise BusinessException("该凭据供应商与模型不匹配", BizCode.INVALID_PARAMETER)
         if not row.model_names:
@@ -522,7 +533,7 @@ class ChannelApiKeyService:
             is_active=is_active,
             source=source,
         )
-        rows = [row for row in rows if not row.model_names]
+        rows = [row for row in rows if not row.model_names and row.source != ChannelSource.CUSTOM]
         total = len(rows)
         pages = math.ceil(total / pagesize) if total > 0 else 0
         start = (page - 1) * pagesize
@@ -551,6 +562,7 @@ class ChannelApiKeyService:
         失败 400 零落库；同幂等键命中同凭据点名行 → 原地升级为 provider 级
         （"upgraded"，覆盖集扩展为该供应商全部未点名模型）；已 provider 级 → merged。
         """
+        await asyncio.to_thread(require_legacy_entry, db, tenant_id)
         provider = _provider_value(data.provider)
         if provider == ModelProvider.COMPOSITE.value:
             raise BusinessException(
@@ -602,7 +614,13 @@ class ChannelApiKeyService:
         重填 api_key 时先做活体验证（失败 400 零写入）；点名渠道重填不验证。
         点名渠道改 api_base：格式硬校验；仅当绑定模型全部不读取自定义地址时套官方白名单。
         """
-        row = ChannelApiKeyService._owned_channel(db, apikey_id, tenant_id)
+        row = ChannelApiKeyService._owned_channel(
+            db, apikey_id, tenant_id,
+            manage=(
+                data.api_key is not None or data.is_active is not None
+                or "api_base" in data.model_fields_set
+            ),
+        )
         provided = data.model_dump(exclude_unset=True)
         api_key = provided.pop("api_key", None)
         if "api_base" in provided:
@@ -672,7 +690,7 @@ class ChannelApiKeyService:
         2026-09-16 治理批次 G：不再联动停用模型——删除后无渠道模型由 `is_available=false`
         从选择器隐藏（`is_active` 仅用户显式操作）。
         """
-        row = ChannelApiKeyService._owned_channel(db, apikey_id, tenant_id)
+        row = ChannelApiKeyService._owned_channel(db, apikey_id, tenant_id, manage=True)
         provider = _provider_value(row.provider)
         try:
             deleted = ChannelService(db).delete(apikey_id)

@@ -36,7 +36,7 @@ from ..errors import BizCode, BusinessException
 from ..i18n import get_current_locale
 from ..integrations.file_service import get_file_service_client
 from ..integrations.knowledge.contracts import KnowledgeRetrievalSource
-from ..integrations.model.errors import ModelInvokeCancelledError
+from ..integrations.model.errors import ModelInvokeCancelledError, ModelInvokeFailedError
 from ..memory.emotion.emotion_resolver import (
     apply_detection as apply_emotion_detection,
     cancel_detection as cancel_emotion_detection,
@@ -584,6 +584,12 @@ class AppChatService:
         next_history.append({"role": role, "content": content})
         return next_history
 
+    async def _execution_release_id(self, config: AgentConfig) -> uuid.UUID | None:
+        if config.release_id is not None:
+            return config.release_id
+        app = await self._db_get(App, config.app_id)
+        return app.current_release_id if app else None
+
     async def _create_agent_execution(self, repo: AgentExecutionRepository, execution: AgentExecution) -> uuid.UUID:
         if self._uses_async_session():
             async with get_async_db_context() as db:
@@ -1129,13 +1135,12 @@ class AppChatService:
         # Create the agent execution record (pending state, aligned with
         # workflow behavior)
         agent_exec_repo = AgentExecutionRepository(self.db)
-        app_obj = await self._db_get(App, config.app_id)
         agent_execution = AgentExecution(
             app_id=config.app_id,
             conversation_id=conversation_id,
             message_id=None,
             agent_config_id=config.id,
-            release_id=app_obj.current_release_id if app_obj else None,
+            release_id=await self._execution_release_id(config),
             triggered_by=None,
             steps=[],
             status="running",
@@ -1197,6 +1202,8 @@ class AppChatService:
                     ))
                 except Exception:
                     pass
+            if isinstance(e, ModelInvokeFailedError) and e.biz_code == BizCode.QUOTA_EXCEEDED:
+                raise BusinessException(failure_payload["msg"], BizCode.QUOTA_EXCEEDED) from e
             raise
 
 
@@ -1214,7 +1221,8 @@ class AppChatService:
         audio_url = await self.agent_service._generate_tts(
             features_config, result["content"],
             {"model_name": api_key_obj.model_name, "api_key": api_key_obj.api_key,
-             "api_base": api_key_obj.api_base, "provider": api_key_obj.provider},
+             "api_base": api_key_obj.api_base, "provider": api_key_obj.provider,
+             "model_config_id": api_key_obj.model_config_id, "channel_id": api_key_obj.channel_id},
             tenant_id=tenant_id, workspace_id=workspace_id
         )
 
@@ -1273,13 +1281,15 @@ class AppChatService:
                 user_rag_memory_id=user_rag_memory_id or "",
             )
             if used_context_engine:
-                _ctx_kwargs = dict(
-                    features=features_config,
-                    conversation_id=conversation_id,
-                    current_provider=api_key_obj.provider,
-                    legacy_max_history=current_settings().agent_max_history,
-                    model_config_id=config.default_model_config_id,
-                )
+                _ctx_kwargs: dict[str, Any] = {
+                    "features": {"context_engine": {"enabled": True}},
+                    "tenant_id": tenant_id,
+                    "workspace_id": workspace_id,
+                    "conversation_id": conversation_id,
+                    "current_provider": api_key_obj.provider,
+                    "legacy_max_history": current_settings().agent_max_history,
+                    "model_config_id": config.default_model_config_id,
+                }
                 async def _run_after_turn(kwargs=_ctx_kwargs):
                     async with get_async_db_context() as db2:
                         await ContextEngineManager(db2).after_app_turn(**kwargs)
@@ -1708,8 +1718,7 @@ class AppChatService:
             _api_key_provider = api_key_obj.provider
             # Pre-read _release_id so no DB connection is re-acquired after the
             # LLM inference finishes
-            _app_obj = await self._db_get(App, config.app_id)
-            _release_id = _app_obj.current_release_id if _app_obj else None
+            _release_id = await self._execution_release_id(config)
             # The shared session is no longer needed during inference — hand
             # the underlying connection back to the pool early.
             await self._release_db_connection()
@@ -1725,6 +1734,8 @@ class AppChatService:
             api_key_config = {
                 "model_name": api_key_obj.model_name,
                 "api_key": api_key_obj.api_key,
+                "model_config_id": api_key_obj.model_config_id,
+                "channel_id": api_key_obj.channel_id,
                 "api_base": api_key_obj.api_base,
                 "provider": api_key_obj.provider,
             }
@@ -1848,17 +1859,7 @@ class AppChatService:
                 )
                 end_data["suggested_questions"] = suggested_questions
             end_data["audio_url"] = stream_audio_url
-            # Check whether TTS already finished (non-blocking, no cancel)
-            audio_status = "pending"
-            if tts_task is not None and tts_task.done():
-                # Task finished — check for an exception
-                try:
-                    tts_task.result()
-                    audio_status = "completed"
-                except Exception as e:
-                    logger.warning(f"TTS任务异常: {e}")
-                    audio_status = "failed"
-            end_data["audio_status"] = audio_status if stream_audio_url else None
+            end_data["audio_status"] = self.agent_service._tts_status(tts_task) if stream_audio_url else None
             # Filter citations (single call)
             filtered_citations = self.agent_service._filter_citations(features_config, citations_collector)
             end_data["citations"] = filtered_citations
@@ -1930,7 +1931,7 @@ class AppChatService:
                 _result.suggested_questions = suggested_questions
                 _result.citations = filtered_citations
                 _result.audio_url = stream_audio_url
-                _result.audio_status = audio_status if stream_audio_url else None
+                _result.audio_status = end_data["audio_status"]
                 _result.history_files = human_meta.get("history_files")
                 _result.assistant_meta = assistant_meta
                 persist_args["result"] = _result
@@ -1977,7 +1978,9 @@ class AppChatService:
                         task_type="after_turn",
                         args={
                             "conversation_id": str(conversation_id),
-                            "features_config": features_config,
+                            "features_config": {"context_engine": {"enabled": True}},
+                            "tenant_id": str(tenant_id) if tenant_id is not None else None,
+                            "workspace_id": str(workspace_id) if workspace_id is not None else None,
                             "api_key_provider": _api_key_provider,
                             "model_config_id": str(config.default_model_config_id) if config.default_model_config_id else None,
                         },

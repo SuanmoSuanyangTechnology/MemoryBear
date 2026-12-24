@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal
 from urllib.parse import quote_plus
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, Json, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 
@@ -61,6 +61,22 @@ class ModelServiceSettings(BaseSettings):
         default=SecretStr(""),
         validation_alias="MODEL_CREDENTIALS_KEY",
     )
+    model_speech_internal_token: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias="MODEL_SPEECH_INTERNAL_TOKEN",
+        repr=False,
+        exclude=True,
+    )
+    speedbear_inference_api_key: SecretStr = Field(
+        default=SecretStr(""), validation_alias="SPEEDBEAR_INFERENCE_API_KEY",
+        repr=False, exclude=True,
+    )
+    ops_service_base_url: str = Field(default="", validation_alias="OPS_SERVICE_BASE_URL")
+    model_service_issuer_kid: str = Field(default="", validation_alias="MODEL_SERVICE_ISSUER_KID")
+    model_service_issuer_private_key: SecretStr = Field(
+        default=SecretStr(""), validation_alias="MODEL_SERVICE_ISSUER_PRIVATE_KEY",
+        repr=False, exclude=True,
+    )
     speedbear_base_url: str = Field(
         default="https://testspeedbear.redbearai.com",
         validation_alias="SPEEDBEAR_BASE_URL",
@@ -102,6 +118,9 @@ class ModelServiceSettings(BaseSettings):
         validation_alias="EMBEDDING_MAX_WORKERS",
     )
     model_concurrency: int = Field(default=5, ge=1, validation_alias="MODEL_CONCURRENCY")
+    model_custom_private_targets: Json[tuple[str, ...]] | tuple[str, ...] = Field(
+        default=(), validation_alias="MODEL_CUSTOM_PRIVATE_TARGETS"
+    )
     model_http_max_connections: int = Field(
         default=300,
         ge=1,

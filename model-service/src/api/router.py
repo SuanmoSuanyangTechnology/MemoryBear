@@ -16,6 +16,7 @@ from .routes.model_supply import (
 from .routes.models import router as models_router
 from .routes.platform_channels import router as platform_channels_router
 from .routes.platform_models import router as platform_models_router
+from .routes.speech import router as speech_router
 from .routes.workspace_model_options import router as workspace_model_options_router
 from .routes.workspace_model_selection import router as workspace_model_selection_router
 
@@ -23,6 +24,7 @@ internal_v1_router = APIRouter(prefix="/internal/v1")
 internal_v1_router.include_router(health_router)
 internal_v1_router.include_router(billing_router)
 internal_v1_router.include_router(invoke_router)
+internal_v1_router.include_router(speech_router)
 internal_v1_router.include_router(models_router)
 internal_v1_router.include_router(workspace_default_router)
 internal_v1_router.include_router(workspace_model_selection_router)

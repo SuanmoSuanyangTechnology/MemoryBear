@@ -6,6 +6,7 @@ import logging
 import math
 from collections.abc import Sequence
 from enum import StrEnum
+from functools import cached_property
 from typing import Literal
 from uuid import UUID
 
@@ -79,6 +80,11 @@ class CompositeMember(BaseModel):
     """组合模型成员声明（config JSON members[] 的序列化形状，spec §10.3）。"""
     provider: str
     model_name: str
+    model_config_id: UUID | None = Field(None, exclude_if=lambda value: value is None)
+
+    @property
+    def key(self) -> UUID | tuple[str, str]:
+        return self.model_config_id or (self.provider, self.model_name)
 
 
 # deprecated（2a–2d 兼容窗口，2e 随 ModelCapability 删）：feature ↔ 旧 capability 双向换算表
@@ -405,16 +411,42 @@ class ModelRuntimeOptions(ContractModel):
     http_max_connections: int = Field(default=300, ge=1)
     http_max_keepalive_connections: int = Field(default=50, ge=0)
     http_trust_env: bool = True
+    custom_private_targets: tuple[str, ...] = ()
     bedrock_max_pool_connections: int = Field(default=50, ge=1)
     bedrock_max_retries: int = Field(default=2, ge=0)
     embedding_batch_size: int = Field(default=10, ge=1)
 
 
+def protected_embedding(config: dict | None) -> bool:
+    """分组已有建库依据或声明过按 ID 绑定的自备成员。"""
+    if not isinstance(config, dict):
+        return False
+    if "embedding_space" in config or config.get("embedding_space_pending") is True:
+        return True
+    members = config.get("members")
+    return isinstance(members, list) and any(
+        isinstance(item, dict) and item.get("model_config_id") is not None for item in members
+    )
+
+
+def requires_bound_routing(provider: str, channel_id: UUID | None, config: dict | None) -> bool:
+    """自备配置和含显式成员或建库依据的组，须按配置 ID 选路。"""
+    return channel_id is not None or (
+        provider == ModelProvider.COMPOSITE and protected_embedding(config)
+    )
+
+
 class ModelConfigSnapshot(ContractModel):
+    platform_model_id: str | int | None = Field(default=None, exclude=True)
+    embedding_space: dict | None = Field(default=None, exclude=True)
+    embedding_space_pending: bool = Field(default=False, exclude=True)
+    custom_channel_id: UUID | None = None
     model_config_id: UUID
     tenant_id: UUID
     provider: ModelProvider
-    name: str = Field(min_length=1)  # 解析锚点名：非组合 config 的 name 即真实调用名（组合模型调用名在 members 声明）
+    name: str = Field(
+        min_length=1
+    )  # 解析锚点名：非组合 config 的 name 即真实调用名（组合模型调用名在 members 声明）
     is_active: bool
     is_public: bool
     is_deprecated: bool = False  # 模型下线（model_bases.is_deprecated 派生）：解析期拒止，见 D15⑥
@@ -422,8 +454,18 @@ class ModelConfigSnapshot(ContractModel):
     profile: ModelProfile
     config: dict[str, JsonValue] = Field(default_factory=dict)
 
+    @property
+    def bound_group(self) -> bool:
+        return self.provider is ModelProvider.COMPOSITE and (
+            self.embedding_space_pending
+            or self.embedding_space is not None
+            or any(m.model_config_id is not None for m in self.profile.members)
+        )
+
 
 class ResolvedModelConfig(ContractModel):
+    custom_protocol: str | None = None
+    text_embeddings: bool = False
     model_config_id: UUID
     key_id: UUID | None  # v1 遗留：旧 usage 回写用，M3 渠道化后废弃
     channel_id: UUID | None = None  # v2：命中渠道 id（usage 事件 / 编排追踪）
@@ -442,6 +484,7 @@ class ResolvedModelConfig(ContractModel):
 
 class ChannelSource:
     """渠道来源（中性措辞，不带企业概念）：租户自管 / 平台代管。"""
+    CUSTOM = "custom"
     MANUAL = "manual"
     PLATFORM = "platform"
 
@@ -449,7 +492,7 @@ class ChannelSource:
 class ChannelSnapshot(ContractModel):
     """渠道登记快照（registry/resolver 用；密文信封原样传递，解密收敛在 resolver 取凭据处）。
 
-    model_names == ()  = provider 级默认渠道，覆盖该 provider 全部未点名模型；
+    专用渠道空清单零匹配。旧渠道空清单为 provider 级默认渠道；
     非空 = 点名渠道，仅匹配列出的模型名。点名态只看 model_names，与 api_base 无关。
     """
     id: UUID
@@ -464,13 +507,22 @@ class ChannelSnapshot(ContractModel):
     priority: int = 0
     cooldown_until_ms: int | None = None  # 熔断预留（阶段一恒空）
     source: str = ChannelSource.MANUAL
+    custom_protocol: str | None = None
     extra: dict[str, JsonValue] = Field(default_factory=dict)
     created_at_ms: int
     updated_at_ms: int
 
     @property
     def is_provider_level(self) -> bool:
-        return not self.model_names
+        return self.source != ChannelSource.CUSTOM and not self.model_names
+
+    @cached_property
+    def _covered_names(self) -> frozenset[str]:
+        return frozenset(self.model_names)
 
     def covers(self, model_name: str) -> bool:
-        return self.is_provider_level or model_name in self.model_names
+        return self.is_provider_level or model_name in self._covered_names
+
+    @property
+    def text_embeddings(self) -> bool:
+        return self.source == ChannelSource.CUSTOM and self.extra.get("embedding_input") == "text"

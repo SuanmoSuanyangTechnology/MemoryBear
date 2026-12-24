@@ -852,9 +852,13 @@ async def apply_knowledge_update(
     ):
         from .knowledge_commands import stage_reparse
 
-        await switch_embedding_index(db, knowledge, update_fields["embedding_id"])
-        snapshots, missing_sources = await stage_reparse(db, knowledge.id)
-        knowledge.chunk_num = 0
+        if await switch_embedding_index(
+            db, knowledge, update_fields["embedding_id"], tenant_id=principal.tenant_id
+        ):
+            del update_fields["embedding_id"]
+        else:
+            snapshots, missing_sources = await stage_reparse(db, knowledge.id)
+            knowledge.chunk_num = 0
     for field, value in update_fields.items():
         if field != "parser_config" and hasattr(knowledge, field):
             setattr(knowledge, field, value)

@@ -1,0 +1,422 @@
+"""SpeedBear 推理的协议转换。先读取原始用量，再裁剪调用方响应。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import re
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+import httpx
+from langchain_core.messages import (
+    AIMessageChunk,
+    BaseMessage,
+    convert_to_messages,
+    convert_to_openai_messages,
+)
+from langchain_core.messages.tool import tool_call_chunk
+from langchain_core.utils.function_calling import convert_to_openai_tool
+from redbear_model import ModelFeature
+from redbear_model.contracts import ModelConfigSnapshot
+from redbear_model.providers.openai import _reasoning_effort
+from redbear_model.runtime import normalize_runtime_flags
+from redbear_model.runtime.remote import _normalize_tool_choice, parse_sse_events_async
+
+from ..schemas.invoke_schema import EmbeddingParams, LLMParams, RerankParams
+from .invoke_runner import upstream_finished
+from .invoke_service import _embedding_data, _tool_calls_dump
+
+PlatformParams = LLMParams | EmbeddingParams | RerankParams
+UsageMode = Literal["cumulative", "delta"]
+
+
+def chat_request(
+    base: httpx.URL,
+    entry: ModelConfigSnapshot,
+    params: LLMParams,
+    messages: list[BaseMessage],
+    *,
+    stream: bool,
+) -> httpx.Request:
+    body = params.model_dump(
+        exclude_none=True,
+        include={
+            "temperature",
+            "top_p",
+            "max_tokens",
+            "stop",
+            "seed",
+            "frequency_penalty",
+            "presence_penalty",
+            "response_format",
+        },
+    )
+    body.update(model=entry.name, stream=stream, messages=convert_to_openai_messages(messages))
+    if stream:
+        body["stream_options"] = {"include_usage": True}
+    if params.tools:
+        body["tools"] = [convert_to_openai_tool(tool) for tool in params.tools]
+        if params.tool_choice is not None:
+            names = [tool["function"]["name"] for tool in body["tools"]]
+            body["tool_choice"] = _normalize_tool_choice(params.tool_choice, names)
+    deep, budget, json_output = normalize_runtime_flags(
+        entry.profile.features,
+        bool(params.deep_thinking),
+        params.thinking_budget_tokens,
+        bool(params.json_output),
+        entry.name,
+    )
+    if ModelFeature.THINKING in entry.profile.features:
+        body["reasoning_effort"] = (_reasoning_effort(budget) or "minimal") if deep else "none"
+    if deep and ModelFeature.THINKING in entry.profile.features:
+        body.pop("response_format", None)
+    elif json_output:
+        body.setdefault("response_format", {"type": "json_object"})
+    return httpx.Request("POST", str(base).rstrip("/") + "/api/v1/chat/completions", json=body)
+
+
+class UpstreamStatus(Exception):
+    """只保留分类所需的机器字段，不传递响应正文和鉴权头。"""
+
+    def __init__(self, status: int, body: object) -> None:
+        super().__init__(status)
+        self.status_code = status
+        error = body.get("error") if isinstance(body, dict) else None
+        code = error.get("error_code") if isinstance(error, dict) else None
+        self.error_code = code.strip() if isinstance(code, str) else None
+
+
+@dataclass
+class InferenceResult:
+    data: dict[str, Any] | None = None
+    error_type: str | None = None
+    error: Exception | None = None
+    started: bool = False
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    receipt: dict[str, str | int] = field(default_factory=dict)
+
+    def keep_request_id(self, request_id: object, key: str) -> None:
+        if (
+            isinstance(request_id, str)
+            and re.fullmatch(r"[\w.-]{1,128}", request_id, re.ASCII)
+            and key not in request_id
+        ):
+            self.receipt["request_id"] = request_id
+
+
+def _known(tokens: dict[str, Any], *names: str) -> int | None:
+    values = [tokens[name] for name in names if name in tokens]
+    if not values or any(type(v) is not int or not 0 <= v < 2**63 for v in values):
+        return None
+    return values[0] if len(set(values)) == 1 else None
+
+
+def _read_usage(result: InferenceResult, tokens: object) -> dict[str, int] | None:
+    if not isinstance(tokens, dict):
+        tokens = {}
+    incoming = result.input_tokens = _known(tokens, "prompt_tokens", "input_tokens")
+    outgoing = result.output_tokens = _known(tokens, "completion_tokens", "output_tokens")
+    counts = None
+    if tokens.get("unit", "token") != "token":
+        result.receipt["reason"] = "unknown_unit"
+    elif incoming is None or outgoing is None:
+        result.receipt["reason"] = "missing_or_invalid_usage"
+    elif "total_tokens" in tokens and _known(tokens, "total_tokens") != incoming + outgoing:
+        result.receipt["reason"] = "conflicting_total"
+    else:
+        counts = {
+            "input_tokens": incoming,
+            "output_tokens": outgoing,
+            "total_tokens": incoming + outgoing,
+        }
+    if "reason" in result.receipt:
+        for name in (
+            "prompt_tokens",
+            "input_tokens",
+            "completion_tokens",
+            "output_tokens",
+            "total_tokens",
+        ):
+            value = _known(tokens, name)
+            if value is not None:
+                result.receipt[name] = value
+    return counts
+
+
+def _input_usage(result: InferenceResult, tokens: object, fields: frozenset[str]) -> None:
+    if not isinstance(tokens, dict):
+        tokens = {}
+    names: tuple[str, ...] = ("prompt_tokens", "input_tokens")
+    if "total_tokens" in fields:
+        names += ("total_tokens",)
+    # 同义字段必须一致，至少有一个已核实的字段出现。
+    if not fields:
+        result.receipt["reason"] = "unverified_usage"
+    elif tokens.get("unit", "token") != "token":
+        result.receipt["reason"] = "unknown_unit"
+    elif any(name in fields and name in tokens for name in names):
+        result.input_tokens = _known(tokens, *names)
+    if result.input_tokens is None:
+        result.receipt.setdefault("reason", "missing_or_invalid_usage")
+        for name in ("prompt_tokens", "input_tokens", "total_tokens"):
+            value = _known(tokens, name)
+            if value is not None:
+                result.receipt[name] = value
+
+
+def _number(value: object) -> bool:
+    return isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _vectors(rows: object, count: int) -> dict[str, Any] | None:
+    if not isinstance(rows, list) or len(rows) != count or not rows:
+        return None
+    vectors: list[list[float] | None] = [None] * count
+    dimension = None
+    for row in rows:
+        index = row["index"]
+        vector = row["embedding"]
+        if (
+            type(index) is not int
+            or not 0 <= index < count
+            or vectors[index] is not None
+            or not isinstance(vector, list)
+            or not vector
+            or not all(map(_number, vector))
+            or (dimension is not None and dimension != len(vector))
+        ):
+            return None
+        dimension = len(vector)
+        vectors[index] = vector
+    return _embedding_data(vectors)
+
+
+def _ranked(rows: object, count: int) -> dict[str, Any] | None:
+    if not isinstance(rows, list):
+        return None
+    results = []
+    seen = set()
+    for row in rows:
+        index, score = row["index"], row["relevance_score"]
+        if type(index) is not int or not 0 <= index < count or index in seen or not _number(score):
+            return None
+        seen.add(index)
+        results.append({"index": index, "relevance_score": score})
+    return {"results": results}
+
+
+def inference_result(
+    response: httpx.Response, key: str, params: PlatformParams, fields: frozenset[str]
+) -> InferenceResult:
+    result = InferenceResult(error_type="InvalidProviderResponseError")
+    if not response.is_success:
+        result.error_type = (
+            "ChannelSwitchExhaustedError"
+            if response.status_code in (401, 403, 429) or response.is_server_error
+            else "HTTPStatusError"
+        )
+    try:
+        raw = response.json()
+    except ValueError:
+        raw = {}
+    if not response.is_success:
+        result.error = UpstreamStatus(response.status_code, raw)
+    if not isinstance(raw, dict):
+        raw = {}
+    result.keep_request_id(response.headers.get("x-request-id") or raw.get("id"), key)
+    if not isinstance(params, LLMParams):
+        _input_usage(result, raw.get("usage"), fields)
+        if response.is_success and raw.get("error") is None:
+            try:
+                if isinstance(params, EmbeddingParams):
+                    result.data = _vectors(raw["data"], len(params.input or []))
+                else:
+                    result.data = _ranked(raw["results"], len(params.documents or []))
+            except (KeyError, TypeError, OverflowError):
+                return result
+            if result.data is not None:
+                result.error_type = None
+        return result
+    counts = _read_usage(result, raw.get("usage"))
+    if not response.is_success or raw.get("error") is not None:
+        return result
+    try:
+        choice = raw["choices"][0]
+        message = choice["message"]
+        if message.get("role") != "assistant" or (
+            message.get("content") is None and not message.get("tool_calls")
+        ):
+            return result
+        parsed = convert_to_messages(
+            [
+                {
+                    "role": "assistant",
+                    "content": message.get("content"),
+                    "tool_calls": message.get("tool_calls", []),
+                }
+            ]
+        )[0]
+        extra = {}
+        if isinstance(message.get("reasoning_content"), str):
+            extra["reasoning_content"] = message["reasoning_content"]
+        data = {
+            "content": parsed.content,
+            "tool_calls": _tool_calls_dump(parsed),
+            "additional_kwargs": extra,
+            "response_metadata": {"finish_reason": choice.get("finish_reason")},
+            "usage_metadata": counts,
+        }
+        if json.dumps(key, ensure_ascii=False)[1:-1] in json.dumps(
+            data, ensure_ascii=False, allow_nan=False
+        ):
+            return result
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+        return result
+    result.data, result.error_type = data, None
+    return result
+
+
+def _stream_usage(result: InferenceResult, tokens: object, mode: UsageMode | None) -> None:
+    frame = InferenceResult()
+    complete = _read_usage(frame, tokens) is not None
+    if mode == "delta":
+        for name in ("input_tokens", "output_tokens"):
+            value = getattr(frame, name)
+            if value is None:
+                continue
+            previous = getattr(result, name)
+            total = value if previous is None else previous + value
+            if total >= 2**63:
+                result.receipt["reason"] = "conflicting_total"
+            else:
+                setattr(result, name, total)
+    else:
+        # 一帧内的两个累计值才是一份完整证据，不拼接不同时点的残缺值。
+        if complete and (
+            (
+                result.input_tokens is not None
+                and frame.input_tokens is not None
+                and result.input_tokens > frame.input_tokens
+            )
+            or (
+                result.output_tokens is not None
+                and frame.output_tokens is not None
+                and result.output_tokens > frame.output_tokens
+            )
+        ):
+            result.receipt["reason"] = "conflicting_usage"
+            return
+        if complete or result.input_tokens is None:
+            result.input_tokens = frame.input_tokens
+        if complete or result.output_tokens is None:
+            result.output_tokens = frame.output_tokens
+    result.receipt.update(frame.receipt)
+    if mode not in ("cumulative", "delta"):
+        result.receipt["reason"] = "unknown_usage_mode"
+
+
+def _chunk(choice: dict[str, Any]) -> dict[str, Any]:
+    delta = choice["delta"]
+    extra = {}
+    if isinstance(delta.get("reasoning_content"), str):
+        extra["reasoning_content"] = delta["reasoning_content"]
+    tools = [
+        tool_call_chunk(
+            index=tool["index"],
+            id=tool.get("id"),
+            name=tool["function"].get("name"),
+            args=tool["function"].get("arguments"),
+        )
+        for tool in delta.get("tool_calls") or ()
+    ]
+    reason = choice.get("finish_reason")
+    return AIMessageChunk(
+        content=delta.get("content") or "",
+        additional_kwargs=extra,
+        tool_call_chunks=tools,
+        response_metadata={"finish_reason": reason} if reason else {},
+    ).model_dump(mode="json")
+
+
+async def read_stream(
+    response: httpx.Response,
+    key: str,
+    result: InferenceResult,
+    sink: asyncio.Queue[dict[str, Any]],
+    first: asyncio.Timeout,
+    idle_s: float | None,
+    mode: UsageMode | None,
+) -> None:
+    """首块后只计块间空闲。中途退出也保留已看到的原始实耗。"""
+    events = parse_sse_events_async(response.aiter_lines())
+    result.keep_request_id(response.headers.get("x-request-id"), key)
+    tails: dict[str, str] = {}
+    pending_usage = False
+
+    def check_piece(field: str, piece: str | None) -> None:
+        if not piece:
+            return
+        text = tails.get(field, "") + piece
+        if key in text:
+            raise ValueError("invalid stream")
+        tails[field] = text[-len(key) :]
+
+    while True:
+        async with asyncio.timeout(idle_s if result.started else None):
+            event, data = await anext(events)
+        if data.strip() == "[DONE]":
+            if not result.started:
+                raise ValueError("empty stream")
+            incoming, outgoing = result.input_tokens, result.output_tokens
+            if pending_usage or incoming is None or outgoing is None:
+                result.receipt.setdefault("reason", "missing_or_invalid_usage")
+            elif "reason" not in result.receipt:
+                # LangChain 调用方只消费消息块。仅交付一次最终用量，避免累计值重复相加。
+                final = AIMessageChunk(
+                    content="",
+                    usage_metadata={
+                        "input_tokens": incoming,
+                        "output_tokens": outgoing,
+                        "total_tokens": incoming + outgoing,
+                    },
+                )
+                await sink.put(final.model_dump(mode="json"))
+            result.data = {}
+            return
+        raw = json.loads(data)
+        if not isinstance(raw, dict):
+            raise ValueError("invalid stream")
+        if "request_id" not in result.receipt:
+            result.keep_request_id(raw.get("id"), key)
+        if raw.get("usage") is not None:
+            _stream_usage(result, raw["usage"], mode)
+            # 后续累计值可覆盖前面的正文，增量帧无法补回缺失的那一帧。
+            if mode != "delta":
+                pending_usage = False
+        if event == "error" or raw.get("error") is not None:
+            raise ValueError("provider stream error")
+        # 部分网关的尾帧只有 usage，未返回实耗时也可能发送空占位。
+        if "usage" in raw and raw.get("choices") in (None, []):
+            continue
+        message = _chunk(raw["choices"][0])
+        content = message["content"]
+        reasoning = message["additional_kwargs"].get("reasoning_content")
+        tools = message["tool_call_chunks"]
+        if raw.get("usage") is None and (content or reasoning or tools):
+            pending_usage = True
+        if isinstance(content, str):
+            check_piece("content", content)
+        check_piece("reasoning", reasoning)
+        for tool in tools:
+            for part in ("args", "name", "id"):
+                check_piece(f"{tool['index']}.{part}", tool.get(part))
+        if json.dumps(key)[1:-1] in json.dumps(message, allow_nan=False):
+            raise ValueError("invalid stream")
+        if not result.started:
+            result.started = True
+            first.reschedule(None)
+            upstream_finished()
+        await sink.put(message)

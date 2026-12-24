@@ -1,9 +1,11 @@
 import uuid
+from datetime import datetime
 from enum import StrEnum
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
@@ -15,7 +17,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSON, JSONB, UUID
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, synonym
 
 from ..utils.datetime_utils import utcnow_naive
 from .base import ServiceBase
@@ -24,10 +26,10 @@ from .base import ServiceBase
 class BaseModel(ServiceBase):
     """基础模型（抽象类，提取公共字段）"""
     __abstract__ = True  # 标记为抽象类，不生成表
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     created_at = Column(DateTime, default=utcnow_naive, comment="创建时间")
-    updated_at = Column(DateTime, default=utcnow_naive, onupdate=utcnow_naive, comment="更新时间")
-    is_active = Column(Boolean, default=True, nullable=False, comment="是否激活")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=True, default=utcnow_naive, onupdate=utcnow_naive, comment="更新时间")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, comment="是否激活")
 
 
 class ModelType(StrEnum):
@@ -122,13 +124,29 @@ class LoadBalanceStrategy(StrEnum):
 class ModelConfig(BaseModel):
     """模型配置表"""
     __tablename__ = "model_configs"
+    __table_args__ = (
+        Index(
+            "uq_custom_channel_model",
+            "tenant_id",
+            "channel_id",
+            text("lower(btrim(name))"),
+            unique=True,
+            postgresql_where=text("channel_id IS NOT NULL AND custom_removed_at IS NULL"),
+        ),
+    )
+
+    custom_removed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # 仅新建成员可确认从未交付建库向量。存量 NULL 表示历史未知。
+    custom_indexed: Mapped[bool | None] = mapped_column(Boolean)
 
     model_id = Column(UUID(as_uuid=True), ForeignKey("model_bases.id"), nullable=True, index=True, comment="基础模型ID")
     channel_id = Column(UUID(as_uuid=True), nullable=True, index=True, comment="Custom model connection ID; null for platform configs")
+    # 自定义连接和模型广场共用同一个归属字段。
+    custom_channel_id = synonym("channel_id")
     tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False, index=True, comment="租户ID")
     logo = Column(String(255), nullable=True, comment="模型logo图片URL")
     name = Column(String, nullable=False, comment="模型显示名称")
-    display_name = Column(String(255), nullable=True, comment="模型展示名称（空则回退 name）")
+    display_name: Mapped[str | None] = mapped_column(String(255), nullable=True, comment="模型展示名称（空则回退 name）")
     provider = Column(String, nullable=False, comment="供应商", server_default=ModelProvider.COMPOSITE)
     type = Column(String, nullable=False, index=True, comment="模型类型")
     is_composite = Column(Boolean, default=False, server_default="false", nullable=False, comment="是否为组合模型")
@@ -144,7 +162,7 @@ class ModelConfig(BaseModel):
                                comment="输出模态（如['text','image','audio']）")
     features = Column(ARRAY(String), default=list, nullable=False, server_default=text("'{}'::varchar[]"),
                       comment="能力特征（如['thinking','json_output','function_call']）")
-    config = Column(JSON, comment="模型配置参数")
+    config: Mapped[dict | None] = mapped_column(JSON, comment="模型配置参数")
     # - temperature : 控制生成文本的随机性。值越高，输出越随机、越有创造性；值越低，输出越确定、越保守。
     # - top_p : 一种替代 temperature 的采样方法，控制模型从概率最高的词中选择的范围。
     # - presence_penalty : 对新出现的主题进行惩罚，鼓励模型谈论已经提到过的话题。
@@ -181,7 +199,7 @@ class ModelBase(ServiceBase):
     is_deprecated = Column(Boolean, default=False, nullable=False, comment="是否弃用")
     is_official = Column(Boolean, default=True, comment="是否供应商官方模型（区分自定义）")
     tags = Column(ARRAY(String), default=list, nullable=False, comment="模型标签（如['聊天', '创作']）")
-    add_count = Column(Integer, default=0, nullable=False, comment="模型被用户添加的次数")
+    add_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False, comment="模型被用户添加的次数")
     created_at = Column(DateTime, default=utcnow_naive, comment="创建时间", )
     updated_at = Column(DateTime, default=utcnow_naive, onupdate=utcnow_naive, comment="Local modification timestamp")
     capability = Column(ARRAY(String), default=list, nullable=False, server_default=text("'{}'::varchar[]"),
@@ -228,24 +246,53 @@ class ModelChannel(BaseModel):
     """
     __tablename__ = "model_channels"
 
-    tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False, comment="凭据归属租户")
-    provider = Column(String(50), nullable=False, comment="供应商（不允许 composite）")
-    model_names = Column(JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"), comment="覆盖模型集；[]=provider 级默认渠道")
-    api_base = Column(String(512), nullable=True, comment="执行端点；空=provider 默认 base_url（不参与覆盖匹配）")
-    credential_encrypted = Column(Text, nullable=False, comment="信封 v{ver}:iv:tag:ct")
-    credential_sha256 = Column(String(64), nullable=False, comment="凭据指纹（幂等合并键）")
-    credential_masked = Column(String(255), nullable=False, comment="展示用掩码 sk-****abcd")
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False, comment="凭据归属租户"
+    )
+    provider: Mapped[str] = mapped_column(
+        String(50), nullable=False, comment="供应商（不允许 composite）"
+    )
+    model_names: Mapped[list[str]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+        comment="覆盖模型集；专用渠道空清单不匹配",
+    )
+    api_base: Mapped[str | None] = mapped_column(String(512), nullable=True, comment="执行端点；空=provider 默认 base_url（不参与覆盖匹配）")
+    credential_encrypted: Mapped[str] = mapped_column(Text, nullable=False, comment="信封 v{ver}:iv:tag:ct")
+    credential_sha256: Mapped[str] = mapped_column(String(64), nullable=False, comment="凭据指纹（幂等合并键）")
+    credential_masked: Mapped[str] = mapped_column(String(255), nullable=False, comment="展示用掩码 sk-****abcd")
     priority = Column(Integer, nullable=False, default=0, server_default="0", comment="同精确度主备权重")
     cooldown_until_ms = Column(BigInteger, nullable=True, comment="熔断预留（阶段一恒空）")
-    source = Column(String(20), nullable=False, default="manual", server_default="manual", comment="manual|platform")
-    extra = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"), comment="speedbear 等企业语义")
+    source = Column(
+        String(20),
+        nullable=False,
+        default="manual",
+        server_default="manual",
+        comment="manual|platform|custom",
+    )
+    @property
+    def effective_api_base(self) -> str | None:
+        # 旧通用渠道的 NULL 参与唯一性语义，迁后只在读侧使用核验过的实际地址。
+        if self.source == "custom" and not self.api_base:
+            return self.extra.get("verified_api_base")
+        return self.api_base
+
+    custom_protocol: Mapped[str | None] = mapped_column(String(32))
+    extra: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"), comment="speedbear 等企业语义")
     remark = Column(Text, nullable=True)
     created_by = Column(UUID(as_uuid=True), nullable=True, comment="登记人弱引用（不建 FK）")
 
     __table_args__ = (
+        CheckConstraint(
+            "(source = 'custom') = (custom_protocol IS NOT NULL)", name="ck_channel_custom_protocol"
+        ),
         UniqueConstraint("provider", "tenant_id", "api_base", "credential_sha256",
                          name="uq_channel_credential", postgresql_nulls_not_distinct=True),
         Index("ix_channel_tenant_provider", "tenant_id", "provider"),
+        Index("uq_speedbear_platform_tenant", "tenant_id", unique=True,
+              postgresql_where=text("provider = 'speedbear' AND source = 'platform'")),
     )
 
     def __repr__(self):

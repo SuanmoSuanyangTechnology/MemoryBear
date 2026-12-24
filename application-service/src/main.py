@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from observability_core.middleware import TraceIdMiddleware
 from observability_core.request_logging import RequestLoggingFastAPI
+from redbear_model.bindings.api import install as install_model_references
 
 from .permission_runtime import _validate_permission_routes, configure_permission_runtime
 
@@ -190,6 +191,9 @@ def create_app(settings: AppServiceSettings | None = None) -> FastAPI:
     # Enterprise-only surfaces (community market write entry, whole-package
     # approve orchestration). Community builds register nothing → no routes.
     mount_registered_routers()
+    install_model_references(
+        application, "application", lambda request: request.app.state.runtime.database.async_session()
+    )
     application.include_router(internal_v1_router)
 
     register_error_handlers(application)

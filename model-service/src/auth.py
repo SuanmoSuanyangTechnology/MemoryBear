@@ -27,8 +27,9 @@ from fastapi import HTTPException, Request
 from observability_core.request_logging import log_request_failure, safe_failure_detail
 from observability_core.trace import TRACE_ID_HEADER
 from pydantic import ValidationError
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import JSONResponse
+from redbear_model.bindings.api import authorized as reference_authorized
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.responses import JSONResponse, Response
 
 from .api.dependencies import (
     InvokePrincipal,
@@ -57,9 +58,10 @@ _PUBLIC_PATHS = frozenset(
 )
 
 # 运行面（invoke）放行无用户身份的调用方（Celery worker / 后台任务）；管理面 actor 一律必填。
-# validate 为只读探测（不落库、无用量归属），宿主 SSO 等外部签名调用方没有用户身份，同组放行；
-# 该路径后续若引入写路径，须移出本集合重新收紧。
-_ACTOR_OPTIONAL_PATHS = frozenset({"/internal/v1/invoke", "/internal/v1/models/validate"})
+# 宿主 SSO、记忆任务可无 actor。真实试调仍需可信租户，独立巡检另验专用身份。
+_ACTOR_OPTIONAL_PATHS = frozenset(
+    {"/internal/v1/invoke", "/internal/v1/speech", "/internal/v1/models/validate"}
+)
 
 
 def _parse_principal(request: Request) -> Principal | InvokePrincipal:
@@ -165,7 +167,9 @@ class ModelAuthMiddleware(BaseHTTPMiddleware):
         if self._gateway is None and model_auth.auth_mode == "gateway":
             self._gateway = _load_gateway_auth(model_auth)
 
-    async def dispatch(self, request: Request, call_next):
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        if reference_authorized(request):
+            return await call_next(request)
         if is_public_path(request.url.path, request.method):
             return await call_next(request)
         if self._gateway is not None:

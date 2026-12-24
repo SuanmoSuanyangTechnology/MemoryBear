@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from redbear_model import ChannelSwitchExhaustedError, NoAvailableChannelError
+from redbear_model.bindings.api import register_errors as register_model_reference_errors
 
 # 管理端 API (JWT 认证)
 from app.controllers import manager_router
@@ -197,6 +198,8 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+register_model_reference_errors(app)
 
 # Enable CORS for frontend access with environment-extendable origins
 default_origins = [

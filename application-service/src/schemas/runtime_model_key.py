@@ -14,7 +14,7 @@ class RuntimeModelKey:
     id: uuid.UUID | None = None
     model_name: str = ""
     provider: str = ""
-    api_key: str = ""
+    api_key: str | None = ""
     api_base: str | None = None
     capability: list[str] = field(default_factory=list)
     is_omni: bool = False

@@ -13,6 +13,9 @@ from .model_parameters import ModelParameters
 class AgentConfig(Base):
     __tablename__ = "agent_configs"
 
+    # 发布快照的来源版本，仅在运行时使用，不映射数据库列。
+    release_id = None
+
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
 
     # One-to-one association to App

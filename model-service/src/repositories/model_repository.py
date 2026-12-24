@@ -3,11 +3,14 @@ import uuid
 from collections.abc import Sequence
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import and_, case, or_, select, tuple_
+from redbear_model.binding_writes import check_model_write
+from sqlalchemy import and_, case, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, joinedload
 
+from ..errors import BizCode, BusinessException
 from ..models.models_model import (
+    LEGACY_CHAT_TYPE,
     LLM_FAMILY_TYPES,
     ModelBase,
     ModelConfig,
@@ -57,6 +60,19 @@ def _model_config_display_order():
     )
 
 
+_VISIBLE_CONFIG = and_(
+    ModelConfig.custom_removed_at.is_(None),
+    or_(ModelConfig.custom_channel_id.is_(None), ModelConfig.type != ""),
+)
+
+
+def _type_filter(types: Sequence[str]):
+    match = ModelConfig.type.in_(types)
+    if ModelType.LLM in types:
+        return or_(match, and_(ModelConfig.custom_channel_id.is_not(None), ModelConfig.type == LEGACY_CHAT_TYPE))
+    return match
+
+
 class ModelConfigRepository:
     """模型配置Repository"""
 
@@ -69,7 +85,7 @@ class ModelConfigRepository:
             # model_base supplies the derived is_deprecated flag.
             query = db.query(ModelConfig).options(
                 joinedload(ModelConfig.model_base),
-            ).filter(ModelConfig.id == model_id)
+            ).filter(ModelConfig.id == model_id, _VISIBLE_CONFIG)
 
             # 添加租户过滤
             if tenant_id:
@@ -99,7 +115,7 @@ class ModelConfigRepository:
             # model_base supplies the derived is_deprecated flag.
             query = select(ModelConfig).options(
                 joinedload(ModelConfig.model_base),
-            ).filter(ModelConfig.id == model_id)
+            ).filter(ModelConfig.id == model_id, _VISIBLE_CONFIG)
 
             if tenant_id:
                 query = query.filter(
@@ -127,7 +143,9 @@ class ModelConfigRepository:
         db_logger.debug(f"根据名称查询模型配置: name={name}, provider={provider}, tenant_id={tenant_id}")
         
         try:
-            query = db.query(ModelConfig).filter(ModelConfig.name == name)
+            query = db.query(ModelConfig).filter(
+                ModelConfig.name == name, ModelConfig.custom_channel_id.is_(None), _VISIBLE_CONFIG
+            )
             
             # 添加供应商过滤
             if provider:
@@ -163,7 +181,7 @@ class ModelConfigRepository:
         """
         db_logger.debug(f"按名称模糊查询模型配置: name~{name}, tenant_id={tenant_id}, limit={limit}")
         try:
-            query = db.query(ModelConfig).filter(ModelConfig.name.ilike(f"%{name}%"))
+            query = db.query(ModelConfig).filter(ModelConfig.name.ilike(f"%{name}%"), _VISIBLE_CONFIG)
             
             # 添加租户过滤
             if tenant_id:
@@ -197,6 +215,7 @@ class ModelConfigRepository:
                 .options(joinedload(ModelConfig.model_base))
                 .where(
                     ModelConfig.provider == provider,
+                    ModelConfig.custom_channel_id.is_(None),
                     ModelConfig.provider != ModelProvider.COMPOSITE,
                     or_(
                         ModelConfig.tenant_id == tenant_id,
@@ -218,7 +237,7 @@ class ModelConfigRepository:
 
         try:
             # 构建查询条件
-            filters = []
+            filters = [_VISIBLE_CONFIG]
 
             # 添加租户过滤（查询本租户的模型或公开模型）
             if tenant_id:
@@ -229,9 +248,8 @@ class ModelConfigRepository:
                     )
                 )
 
-            # 支持多个 type 值（使用 IN 查询；13.2 归一后精确匹配，不再 chat↔llm 扩张）
             if query.type:
-                filters.append(ModelConfig.type.in_(list(query.type)))
+                filters.append(_type_filter(query.type))
 
             if query.is_active is not None:
                 filters.append(ModelConfig.is_active == query.is_active)
@@ -276,7 +294,7 @@ class ModelConfigRepository:
         
         try:
             # 构建查询条件
-            filters = []
+            filters = [_VISIBLE_CONFIG]
             
             # 添加租户过滤（查询本租户的模型或公开模型）
             if tenant_id:
@@ -287,9 +305,8 @@ class ModelConfigRepository:
                     )
                 )
             
-            # 支持多个 type 值（使用 IN 查询；13.2 归一后精确匹配，不再 chat↔llm 扩张）
             if query.type:
-                filters.append(ModelConfig.type.in_(list(query.type)))
+                filters.append(_type_filter(query.type))
             
             if query.is_active is not None:
                 filters.append(ModelConfig.is_active == query.is_active)
@@ -328,7 +345,7 @@ class ModelConfigRepository:
             provider_groups: Dict[str, List[ModelConfig]] = {}
             seen_keys: set = set()
             for model_config in query_results:
-                key = (model_config.provider, model_config.name)
+                key = (model_config.provider, model_config.name, model_config.custom_channel_id)
                 if key in seen_keys:
                     continue
                 seen_keys.add(key)
@@ -354,7 +371,7 @@ class ModelConfigRepository:
         try:
             query = db.query(ModelConfig).options(
                 joinedload(ModelConfig.model_base),
-            ).filter(ModelConfig.type.in_(type_values))
+            ).filter(_VISIBLE_CONFIG, _type_filter(type_values))
 
             if tenant_id:
                 query = query.filter(
@@ -398,9 +415,11 @@ class ModelConfigRepository:
                 .where(
                     ModelConfig.tenant_id == tenant_id,
                     ModelConfig.provider != ModelProvider.COMPOSITE,
+                    ModelConfig.custom_removed_at.is_(None),
                     tuple_(ModelConfig.provider, ModelConfig.name).in_(list(provider_names)),
                 )
                 .order_by(
+                    ModelConfig.custom_channel_id.is_(None).desc(),
                     ModelConfig.is_active.desc(),
                     ModelConfig.created_at.desc().nullslast(),
                 )
@@ -583,22 +602,31 @@ class ModelBaseRepository:
 
     @staticmethod
     def update(db: Session, model_base_id: uuid.UUID, data: dict) -> Optional['ModelBase']:
-        model_base = db.query(ModelBase).filter(ModelBase.id == model_base_id).first()
+        model_base = db.get(ModelBase, model_base_id, with_for_update=True, populate_existing=True)
         if not model_base:
             return None
+        if "name" in data and data["name"] != model_base.name:
+            bound = db.query(ModelConfig.id).filter(
+                ModelConfig.model_id == model_base_id,
+                ModelConfig.custom_channel_id.isnot(None),
+                ModelConfig.custom_removed_at.is_(None),
+            ).first()
+            if bound is not None:
+                raise BusinessException("模型已绑定专用连接，不能修改调用名称", BizCode.RESOURCE_IN_USE)
         for key, value in data.items():
             setattr(model_base, key, value)
         
         # 同步更新绑定的非组合模型配置
         if any(k in data for k in ['name', 'description', 'logo']):
-            db.query(ModelConfig).filter(
-                ModelConfig.model_id == model_base_id,
-                ModelConfig.provider != ModelProvider.COMPOSITE
-            ).update({
-                k: v for k, v in data.items() 
-                if k in ['name', 'description', 'logo']
-            }, synchronize_session=False)
-        
+            values = {k: v for k, v in data.items() if k in ("name", "description", "logo")}
+            ids = db.scalars(
+                update(ModelConfig).where(
+                    ModelConfig.model_id == model_base_id,
+                    ModelConfig.provider != ModelProvider.COMPOSITE,
+                ).values(**values).returning(ModelConfig.id).execution_options(synchronize_session=False)
+            ).all()
+            check_model_write(db, "model_configs", ids)
+
         return model_base
 
     @staticmethod
@@ -621,7 +649,8 @@ class ModelBaseRepository:
     def check_added_by_tenant(db: Session, model_base_id: uuid.UUID, tenant_id: uuid.UUID) -> bool:
         return db.query(ModelConfig).filter(
             ModelConfig.model_id == model_base_id,
-            ModelConfig.tenant_id == tenant_id
+            ModelConfig.tenant_id == tenant_id,
+            ModelConfig.custom_removed_at.is_(None),
         ).first() is not None
 
     @staticmethod
@@ -633,6 +662,7 @@ class ModelBaseRepository:
             return set()
         rows = db.query(ModelConfig.model_id).filter(
             ModelConfig.tenant_id == tenant_id,
-            ModelConfig.model_id.in_(model_base_ids)
+            ModelConfig.model_id.in_(model_base_ids),
+            ModelConfig.custom_removed_at.is_(None),
         ).distinct().all()
         return {row[0] for row in rows}

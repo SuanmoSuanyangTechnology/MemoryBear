@@ -61,9 +61,10 @@ def agent_config_4_app_release(release: Any) -> AgentConfig:
 
     return AgentConfig(
         app_id=release.app_id,
+        release_id=release.id,
         system_prompt=config_dict.get("system_prompt"),
         default_model_config_id=release.default_model_config_id,
-        model_parameters=config_dict.get("model_parameters"),
+        model_parameters=dict(config_dict.get("model_parameters") or {}),
         knowledge_retrieval=config_dict.get("knowledge_retrieval"),
         memory=config_dict.get("memory"),
         variables=config_dict.get("variables", []),

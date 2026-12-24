@@ -475,6 +475,12 @@ class AppServiceSettings(BaseSettings):
     memory_enterprise_write_timeout_seconds: float = Field(
         default=30.0, gt=0, validation_alias="MEMORY_ENTERPRISE_WRITE_TIMEOUT_SECONDS"
     )
+    model_speech_internal_token: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias="MODEL_SPEECH_INTERNAL_TOKEN",
+        repr=False,
+        exclude=True,
+    )
     # East-west direct dependency on model-service (annotation embeddings),
     # never routed through the gateway; same env name as the monolith's
     # outbound knob. Unset or unreachable degrades annotation writes to a

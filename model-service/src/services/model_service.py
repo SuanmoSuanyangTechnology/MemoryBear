@@ -26,10 +26,13 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence,
 from urllib.parse import urlparse
 
 from pydantic import SecretStr
+from redbear_model.bindings.client import Rejected, Unavailable
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from redbear_model import (
+    ChannelSnapshot,
     CredentialDecryptError,
     FailoverPlan,
     ModelConfigDeprecatedError,
@@ -39,6 +42,10 @@ from redbear_model import (
     SpeedbearChannelMissingError,
 )
 
+from redbear_model.contracts import protected_embedding, requires_bound_routing
+from redbear_model.runtime.client_pool import ModelClientPool
+
+from ..api.dependencies import Principal
 from ..config import current_settings
 from ..errors import BizCode, BusinessException
 from ..infrastructure.model_provider_config import (
@@ -76,16 +83,26 @@ from ..schemas.model_schema import (
     ModelInfo,
 )
 from ..sensitive import SensitiveDataFilter
+from ..utils.datetime_utils import utcnow_naive
 from .channel_registry import (
+    notify_channel_change,
+    public_target,
     candidate_channels_batch_sync,
     candidate_channels_sync,
     resolve_composite_plan_async,
     resolve_composite_plan_sync,
     resolve_config_plan_async,
     resolve_config_plan_sync,
+    to_profile,
 )
 from .channel_service import ChannelService
+from .composite_members import management_views, resolve_new_members
+from .custom_references import check_references
+from .custom_connection import bind_catalog_model
+from .tenant_migration import require_legacy_entry
+from .embedding_space import has_prior_use
 from .model_impact_service import collect_model_impact
+from .platform_probe import TEST_DOCUMENTS, ProbeContext
 from .model_profile_view import (
     normalize_type,
     wire_model_base,
@@ -318,7 +335,7 @@ def _load_stored_config_row(
     db: Session,
     model_config_id: uuid.UUID,
     tenant_id: uuid.UUID | None,
-) -> Optional[ModelConfig]:
+) -> ModelConfig:
     """既有配置行读取（租户过滤 = 本租户或公开，与 invoke 门面同口径）。"""
     if tenant_id is None:
         raise BusinessException("缺少租户上下文", BizCode.INVALID_PARAMETER)
@@ -330,26 +347,72 @@ def _load_stored_config_row(
     return row
 
 
+def _embedding_result(vectors: list, test_message: str, start_time: float) -> dict[str, Any]:
+    elapsed_time = time.time() - start_time
+
+    return {
+        "valid": True,
+        "message": "Embedding 模型配置验证成功",
+        "response": f"成功生成 {len(vectors)} 个向量，维度: {len(vectors[0]) if vectors else 0}",
+        "elapsed_time": elapsed_time,
+        "usage": {
+            "input_tokens": len(test_message),
+            "vector_count": len(vectors),
+            "vector_dimension": len(vectors[0]) if vectors else 0
+        },
+        "error": None
+    }
+
+
+def _rerank_result(results: list, query: str, start_time: float) -> dict[str, Any]:
+    documents = TEST_DOCUMENTS
+    elapsed_time = time.time() - start_time
+
+    return {
+        "valid": True,
+        "message": "Rerank 模型配置验证成功",
+        "response": f"成功对 {len(documents)} 个文档进行重排序，返回 top {len(results) if results else 0} 结果",
+        "elapsed_time": elapsed_time,
+        "usage": {
+            "query_length": len(query),
+            "document_count": len(documents),
+            "result_count": len(results) if results else 0
+        },
+        "error": None
+    }
+
+
 def _resolve_stored_probe_inputs(
     db: Session,
-    model_config_id: uuid.UUID,
+    row: ModelConfig,
     tenant_id: uuid.UUID,
+    context: ProbeContext | None,
 ) -> Dict[str, Any]:
     """既有配置 → 探活入参（凭据与能力列一律取服务内存储值，明文不出宿主边界）。
 
     失败按 HTTP 错误码分档（无可用凭据 4012 / 解密失败 4014 / SpeedBear 缺绑 4013
     原样抛出），供宿主校验类路径按码映射为 `no_api_key` / `verify_failed`。
 
-    async-over-sync 先例同 `_validate_provider_key`：解析期间 sync 连接跨网络调用持有，
-    随阶段二服务化 sync→async 统一整改（设计 §2.3）。
     """
+    if normalize_type(row.type) in ("llm", "embedding", "rerank") and (
+        row.provider == ModelProvider.SPEEDBEAR
+        or (
+            row.provider == ModelProvider.COMPOSITE
+            and any(m.provider == ModelProvider.SPEEDBEAR for m in to_profile(row).members)
+        )
+    ):
+        if context is None or context.principal.tenant_id != tenant_id:
+            raise BusinessException("缺少可信试调主体", BizCode.FORBIDDEN)
+        return {"probe": context, "config_id": row.id, "provider": row.provider}
     # 渠道解析（解密/选路）在服务内完成；4013/4014 由 helper 内部抛出透传
-    key = ModelApiKeyService.get_available_api_key(db, model_config_id, tenant_id)
+    key = ModelApiKeyService.get_available_api_key(db, row.id, tenant_id)
     if key is None:
         raise BusinessException(
             "模型配置当前无可用渠道凭据", BizCode.NO_AVAILABLE_CHANNEL
         )
+    plan = key.failover_plan
     return {
+        "custom_channel": plan.candidates[0].channel if plan and plan.candidates[0].channel.custom_protocol else None,
         "model_name": key.model_name,
         "provider": key.provider,
         "api_key": key.api_key,
@@ -744,6 +807,24 @@ def _config_update_payload(model_data: ModelConfigUpdate, existing_model: ModelC
     return payload
 
 
+def _has_custom_members(config: dict) -> bool:
+    return any(
+        isinstance(item, dict) and item.get("model_config_id") is not None
+        for item in config.get("members") or ()
+    )
+
+
+def _commit_group(db: Session) -> None:
+    try:
+        db.commit()
+    except Unavailable as exc:
+        db.rollback()
+        raise BusinessException("引用服务不可用，请稍后重试", BizCode.SERVICE_UNAVAILABLE) from exc
+    except Rejected as exc:
+        db.rollback()
+        raise BusinessException("成员已变更或不满足引用要求，请刷新", BizCode.STATE_CONFLICT) from exc
+
+
 class ModelConfigService:
     """模型配置服务"""
 
@@ -928,35 +1009,55 @@ class ModelConfigService:
         ]
 
     @staticmethod
+    def get_composite_list(
+        db: Session, tenant_id: uuid.UUID, search: str | None = None
+    ) -> list[dict]:
+        """按分组返回有序成员摘要，保留停用分组和暂不可用的成员。"""
+        query = ModelConfigQuery(provider=ModelProvider.COMPOSITE, search=search)
+        groups = ModelConfigRepository.get_list(db, query, tenant_id=tenant_id)
+        if not groups:
+            return []
+
+        views = management_views(db, tenant_id, groups)
+        return [
+            {
+                "id": view["id"],
+                "name": view["name"],
+                "type": view["type"],
+                "routing_strategy": model_schema.COMPOSITE_ROUTING_STRATEGY,
+                "is_active": view["is_active"],
+                "is_available": view["is_available"],
+                "members": view["members"],
+            }
+            for view in views.values()
+        ]
+
+    @staticmethod
     def get_model_list_new(db: Session, query: ModelConfigQueryNew, tenant_id: uuid.UUID | None = None) -> List[dict]:
         """获取模型配置列表（按 provider 分组，含渠道可用性）"""
         provider_groups, total = ModelConfigRepository.get_list_new(db, query, tenant_id=tenant_id)
         _ = total
 
         rows = [model for models in provider_groups.values() for model in models]
-        availability = _probe_availability(db, rows, tenant_id)
-
+        if tenant_id is None:
+            views = {row.id: _with_availability(row, {}).model_dump(mode="json") for row in rows}
+        else:
+            views = management_views(
+                db, tenant_id, rows, candidates=query.is_composite is False and query.is_available is True
+            )
         items = []
         for provider, models in provider_groups.items():
-            # `is_available` 置位时按派生可用性过滤（与 /models 同规则）；过滤空的分组整体移除
-            if query.is_available is not None:
-                models = [
-                    model for model in models
-                    if _derived_available(model, availability) is query.is_available
-                ]
-                if not models:
-                    continue
-            # 验证每个模型并封装分组信息
-            validated_models = [_with_availability(model, availability) for model in models]
-            tags = list({model.type for model in validated_models})
-            group_item = {
-                "provider": provider,  # 服务商名称
-                "logo": validated_models[0].logo,
-                "tags": tags,
-                "models": validated_models  # 该服务商下的所有模型
-            }
-            items.append(group_item)
-
+            visible = [
+                views[model.id] for model in models
+                if query.is_available is None or views[model.id]["is_available"] is query.is_available
+            ]
+            if visible:
+                items.append({
+                    "provider": provider,
+                    "logo": visible[0]["logo"],
+                    "tags": list(dict.fromkeys(m["type"] for m in visible)),
+                    "models": visible,
+                })
         return items
 
     @staticmethod
@@ -979,9 +1080,14 @@ class ModelConfigService:
         db: Session,
         model_config_id: uuid.UUID,
         tenant_id: uuid.UUID,
+        *,
+        row: ModelConfig | None = None,
+        context: ProbeContext | None = None,
     ) -> Dict[str, Any]:
         """既有配置 → 探活入参（同步取数，供去重后的并发探活编排先行解析）。"""
-        return _resolve_stored_probe_inputs(db, model_config_id, tenant_id)
+        if row is None:
+            row = _load_stored_config_row(db, model_config_id, tenant_id)
+        return _resolve_stored_probe_inputs(db, row, tenant_id, context)
 
     @staticmethod
     async def validate_model_config(
@@ -998,6 +1104,8 @@ class ModelConfigService:
         features: Optional[list] = None,
         model_config_id: Optional[uuid.UUID] = None,
         tenant_id: Optional[uuid.UUID] = None,
+        client_pool: ModelClientPool | None = None,
+        context: ProbeContext | None = None,
     ) -> Dict[str, Any]:
         """验证模型配置是否有效（二选一形态）
 
@@ -1020,9 +1128,13 @@ class ModelConfigService:
             Dict: 验证结果
         """
         if model_config_id is not None:
-            row = _load_stored_config_row(db, model_config_id, tenant_id)
+            row = await run_in_threadpool(_load_stored_config_row, db, model_config_id, tenant_id)
             if model_type is None:
                 model_type = _enum_value(row.type)
+            elif requires_bound_routing(
+                str(row.provider), row.custom_channel_id, row.config
+            ) and normalize_type(model_type) != normalize_type(row.type):
+                raise BusinessException("模型类型与声明不一致", BizCode.INVALID_PARAMETER)
         if model_type is None:
             model_type = "llm"
         if is_asr_model(model_type):
@@ -1036,16 +1148,17 @@ class ModelConfigService:
                 "error_type": "MediaValidationUnsupported",
             }
         if model_config_id is not None:
-            stored = ModelConfigService.resolve_stored_probe_inputs(
-                db, model_config_id, tenant_id
+            stored = await run_in_threadpool(
+                ModelConfigService.resolve_stored_probe_inputs,
+                db, model_config_id, tenant_id, row=row, context=context,
             )
-            model_name = stored["model_name"]
-            provider = stored["provider"]
-            api_key = stored["api_key"]
-            api_base = stored["api_base"]
-            input_modalities = stored["input_modalities"]
-            output_modalities = stored["output_modalities"]
-            features = stored["features"]
+            if "probe" in stored:
+                if normalize_type(model_type) != normalize_type(row.type):
+                    raise BusinessException("模型类型与声明不一致", BizCode.INVALID_PARAMETER)
+                await run_in_threadpool(db.rollback)
+            return await ModelConfigService.validate_resolved_config(
+                **stored, model_type=model_type, test_message=test_message, client_pool=client_pool
+            )
         return await ModelConfigService.validate_resolved_config(
             model_name=model_name,
             provider=provider,
@@ -1061,6 +1174,10 @@ class ModelConfigService:
     @staticmethod
     async def validate_resolved_config(
         *,
+        custom_channel: ChannelSnapshot | None = None,
+        probe: ProbeContext | None = None,
+        config_id: uuid.UUID | None = None,
+        client_pool: ModelClientPool | None = None,
         model_name: Optional[str] = None,
         provider: Optional[str] = None,
         api_key: Optional[str] = None,
@@ -1071,7 +1188,7 @@ class ModelConfigService:
         output_modalities: Optional[list] = None,
         features: Optional[list] = None,
     ) -> Dict[str, Any]:
-        """供应商真实探活（纯异步，不触库；入参已解析）。"""
+        """供应商真实探活。平台配置在实际派发时按调用租户重新核验。"""
         import traceback
 
         model_type_lower = _enum_value(model_type)
@@ -1085,6 +1202,22 @@ class ModelConfigService:
         )
         try:
             start_time = time.time()
+
+            if probe is not None:
+                assert config_id is not None
+                result = await probe.run(config_id, model_type_lower, test_message)
+                if model_type_lower == "embedding":
+                    return _embedding_result(result["vectors"], test_message, start_time)
+                if model_type_lower == "rerank":
+                    return _rerank_result(result["results"], test_message, start_time)
+                return {
+                    "valid": True,
+                    "message": f"{model_type_lower.upper()} 模型配置验证成功",
+                    "response": result["content"],
+                    "elapsed_time": time.time() - start_time,
+                    "usage": result.get("usage_metadata"),
+                    "error": None,
+                }
 
             if is_qwen3_vl_request:
                 from redbear_model import is_qwen3_vl_embedding, is_qwen3_vl_reranker
@@ -1125,13 +1258,28 @@ class ModelConfigService:
                 features=features,
             )
 
+            pool = client_pool if custom_channel is not None else None
+            if custom_channel is not None:
+                settings = current_settings()
+                shared_config = shared_config.model_copy(update={
+                    "custom_protocol": custom_channel.custom_protocol,
+                    "text_embeddings": custom_channel.text_embeddings,
+                    "runtime": shared_config.runtime.model_copy(update={
+                        "custom_private_targets": settings.model_custom_private_targets,
+                        "embedding_batch_size": settings.embedding_batch_size,
+                    }),
+                })
+
             # 根据模型类型选择不同的验证方式（含存量 "chat" 归一口径）
             if model_type_lower in LLM_FAMILY_TYPES:
                 # LLM 族模型验证 - 统一使用字符串输入
                 from redbear_model.runtime import RedBearLLM
 
-                llm = RedBearLLM(shared_config)
-                response = await llm.ainvoke(test_message)
+                llm = RedBearLLM(shared_config, client_pool=pool)
+                try:
+                    response = await llm.ainvoke(test_message)
+                finally:
+                    await llm.aclose()
                 elapsed_time = time.time() - start_time
 
                 content = response.content if hasattr(response, 'content') else str(response)
@@ -1157,11 +1305,14 @@ class ModelConfigService:
                 # 统一使用 RedBearEmbeddings（自动支持火山引擎多模态）
                 from redbear_model.runtime import RedBearEmbeddings
 
-                embedding = RedBearEmbeddings(shared_config)
-                test_texts = [test_message, "测试文本"]
+                embedding = RedBearEmbeddings(shared_config, client_pool=pool)
+                test_texts = [test_message] if shared_config.text_embeddings else [test_message, "测试文本"]
 
                 try:
-                    vectors = await asyncio.to_thread(embedding.embed_documents, test_texts)
+                    if custom_channel is not None:
+                        vectors = await embedding.aembed_documents(test_texts)
+                    else:
+                        vectors = await asyncio.to_thread(embedding.embed_documents, test_texts)
                 finally:
                     await embedding.aclose()
                 if (
@@ -1171,20 +1322,7 @@ class ModelConfigService:
                 ):
                     raise RuntimeError("Embedding response does not match the request")
 
-                elapsed_time = time.time() - start_time
-
-                return {
-                    "valid": True,
-                    "message": "Embedding 模型配置验证成功",
-                    "response": f"成功生成 {len(vectors)} 个向量，维度: {len(vectors[0]) if vectors else 0}",
-                    "elapsed_time": elapsed_time,
-                    "usage": {
-                        "input_tokens": len(test_message),
-                        "vector_count": len(vectors),
-                        "vector_dimension": len(vectors[0]) if vectors else 0
-                    },
-                    "error": None
-                }
+                return _embedding_result(vectors, test_message, start_time)
 
             elif model_type_lower == "rerank":
                 # Rerank 模型验证（在线程中运行同步方法）
@@ -1192,27 +1330,14 @@ class ModelConfigService:
 
                 rerank = RedBearRerank(shared_config)
                 query = test_message
-                documents = ["这是第一个文档", "这是第二个文档", "这是第三个文档"]
+                documents = list(TEST_DOCUMENTS)
                 try:
                     results = await asyncio.to_thread(
                         rerank.rerank, query=query, documents=documents, top_n=3
                     )
                 finally:
                     await rerank.aclose()
-                elapsed_time = time.time() - start_time
-
-                return {
-                    "valid": True,
-                    "message": "Rerank 模型配置验证成功",
-                    "response": f"成功对 {len(documents)} 个文档进行重排序，返回 top {len(results) if results else 0} 结果",
-                    "elapsed_time": elapsed_time,
-                    "usage": {
-                        "query_length": len(query),
-                        "document_count": len(documents),
-                        "result_count": len(results) if results else 0
-                    },
-                    "error": None
-                }
+                return _rerank_result(results, query, start_time)
 
             elif model_type_lower == "image":
                 # 图片生成模型验证
@@ -1286,7 +1411,7 @@ class ModelConfigService:
             error_type = type(e).__name__
             failure_reason: str | None = None
             # 特殊处理常见的错误类型
-            if _is_quota_failure(e):
+            if getattr(e, "code", None) == BizCode.QUOTA_EXCEEDED or _is_quota_failure(e):
                 # Provider quota/arrears: keep it distinct from parameter errors so
                 # the host can surface 402/3018 instead of an invalid-parameter 400.
                 # Must precede the rate-limit branch: OpenAI reports quota exhaustion
@@ -1367,8 +1492,9 @@ class ModelConfigService:
             # 记录详细错误日志（原始异常文本脱敏后仅落服务端日志，不回显客户端）
             logger.error("模型验证失败 - 类型: %s, 模型: %s, 提供商: %s", error_type, model_name, provider)
             logger.error("错误详情: %s", error_message)
-            logger.error("上游原始异常: %s", SensitiveDataFilter.filter_string(raw_error_message)[:500])
-            logger.debug("完整堆栈: %s", traceback.format_exc())
+            if custom_channel is None:
+                logger.error("上游原始异常: %s", SensitiveDataFilter.filter_string(raw_error_message)[:500])
+                logger.debug("完整堆栈: %s", traceback.format_exc())
 
             return {
                 "valid": False,
@@ -1469,21 +1595,24 @@ class ModelConfigService:
         所有模型均在网络验证通过后写入：ASR 走提交探针（submit 受理即通过，
         不轮询结果）；其他模型走完整活体验证。
         """
+        if model_data.provider == ModelProvider.COMPOSITE:
+            raise BusinessException("请通过组合模型接口创建分组", BizCode.INVALID_PARAMETER)
+        await asyncio.to_thread(require_legacy_entry, db, tenant_id)
         # 广场已收录（同 name/provider/type 且未下线）→ 引导走广场添加，不再落重复自定义行
-        _assert_plaza_entry_absent(
-            db, name=model_data.name, provider=model_data.provider, model_type=model_data.type
+        await run_in_threadpool(
+            _assert_plaza_entry_absent, db, name=model_data.name, provider=model_data.provider, model_type=model_data.type
         )
         # Before any network probe: a combination with no runtime adapter can only
         # fail, and letting it reach the probe surfaced "未知错误: 调用模型服务失败".
         require_provider_supports_model_type(model_data.provider, model_data.type)
         if is_asr_model(model_data.type):
-            snapshot, credential = ModelConfigService._prepare_asr_model(
-                db, model_data, tenant_id
+            snapshot, credential = await run_in_threadpool(
+                ModelConfigService._prepare_asr_model, db, model_data, tenant_id
             )
             # End the read transaction before the probe: holding it would pin a
             # pool connection for the whole provider round-trip. The duplicate
             # check is repeated inside _save_asr_model's write transaction.
-            db.rollback()
+            await run_in_threadpool(db.rollback)
             await _probe_asr_submission(
                 model_name=snapshot["name"],
                 provider=snapshot["provider"],
@@ -1493,11 +1622,14 @@ class ModelConfigService:
                 output_modalities=snapshot["output_modalities"],
                 features=snapshot["features"],
             )
-            return ModelConfigService._save_asr_model(
-                db, snapshot, credential, tenant_id, created_by
+            return await run_in_threadpool(
+                ModelConfigService._save_asr_model, db, snapshot, credential, tenant_id, created_by
             )
         # 检查名称是否已存在（同租户内；先于任何网络调用）
-        if ModelConfigRepository.get_by_name(db, model_data.name, provider=model_data.provider, tenant_id=tenant_id):
+        if await run_in_threadpool(
+            ModelConfigRepository.get_by_name, db, model_data.name,
+            provider=model_data.provider, tenant_id=tenant_id,
+        ):
             raise BusinessException("模型名称已存在", BizCode.DUPLICATE_NAME)
 
         provider = model_data.provider
@@ -1509,7 +1641,7 @@ class ModelConfigService:
 
         # End the read transaction before the provider round-trip (see the ASR
         # branch); duplicate/plaza checks are repeated inside the write txn.
-        db.rollback()
+        await run_in_threadpool(db.rollback)
         validation_result = await ModelConfigService.validate_model_config(
             db=db,
             model_name=model_data.name,
@@ -1527,6 +1659,16 @@ class ModelConfigService:
                 f"模型配置验证失败: {validation_result['error']}", BizCode.INVALID_PARAMETER
             )
 
+        return await run_in_threadpool(
+            ModelConfigService._save_model, db, model_data, tenant_id, created_by
+        )
+
+    @staticmethod
+    def _save_model(
+        db: Session, model_data: ModelConfigCreate, tenant_id: uuid.UUID, created_by: uuid.UUID | None,
+    ) -> ModelConfig:
+        provider = model_data.provider
+        credential = model_data.credential
         model_config_data = model_data.model_dump(
             exclude={
                 "credential",
@@ -1578,12 +1720,32 @@ class ModelConfigService:
         return model
 
     @staticmethod
+    def get_editable_model(
+        db: Session, model_id: uuid.UUID, tenant_id: uuid.UUID | None,
+    ) -> ModelConfig:
+        model = ModelConfigRepository.get_by_id(db, model_id, tenant_id=tenant_id)
+        if model is None:
+            raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
+        if model.tenant_id != tenant_id and tenant_id is not None:
+            raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
+        if model.custom_channel_id is not None:
+            raise BusinessException("请通过自定义连接管理模型", BizCode.FORBIDDEN)
+        if model.provider == ModelProvider.COMPOSITE:
+            db.refresh(model, with_for_update={"of": ModelConfig})
+            if model.custom_removed_at is not None or model.tenant_id != tenant_id:
+                raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
+        return model
+
+    @staticmethod
+    def check_group_references(db: Session, principal: Principal, group: ModelConfig) -> None:
+        """纯平台组也可能被知识库或应用草稿使用。"""
+        check_references(db, principal, [group.id])
+
+    @staticmethod
     def update_model(db: Session, model_id: uuid.UUID, model_data: ModelConfigUpdate,
                      tenant_id: uuid.UUID | None = None) -> ModelConfig:
         """更新模型配置"""
-        existing_model = ModelConfigRepository.get_by_id(db, model_id, tenant_id=tenant_id)
-        if not existing_model:
-            raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
+        existing_model = ModelConfigService.get_editable_model(db, model_id, tenant_id)
         old_cache_state = _model_option_cache_state(existing_model)
 
         if model_data.name and model_data.name != existing_model.name:
@@ -1594,6 +1756,14 @@ class ModelConfigService:
         # 标识三元组（name/provider/type）变化时才校验广场收录，避免误伤存量行与
         # 广场来源行的普通编辑（改描述、切启用态等）
         fields_set = model_data.model_fields_set
+        if existing_model.provider == ModelProvider.COMPOSITE and "config" in fields_set:
+            raise BusinessException("请通过组合模型接口编辑成员和配置", BizCode.INVALID_PARAMETER)
+        if (
+            (existing_model.provider == ModelProvider.COMPOSITE or model_data.provider == ModelProvider.COMPOSITE)
+            and (protected_embedding(existing_model.config) or protected_embedding(model_data.config))
+            and fields_set.intersection({"config", "provider", "type", "is_public", "is_active"})
+        ):
+            raise BusinessException("请通过组合模型接口编辑成员和配置", BizCode.INVALID_PARAMETER)
         new_triple = (
             model_data.name if "name" in fields_set else existing_model.name,
             model_data.provider if "provider" in fields_set else existing_model.provider,
@@ -1623,81 +1793,39 @@ class ModelConfigService:
         return model
 
     @staticmethod
-    def _resolve_composite_members(
-        model_data: model_schema.CompositeModelCreate,
-    ) -> List[Tuple[str, str]]:
-        """成员声明 members[]（(provider, model_name)）去重保序；成员 config 可选、缺失不阻塞。"""
-        members: List[Tuple[str, str]] = []
-        seen: set[Tuple[str, str]] = set()
-        for item in model_data.members or []:
-            pair = (item.provider, item.model_name)
-            if pair in seen:
-                continue
-            seen.add(pair)
-            members.append(pair)
-        return members
-
-    @staticmethod
-    def _validate_composite_members(
-        db: Session,
-        tenant_id: uuid.UUID,
-        members: List[Tuple[str, str]],
-        model_type,
-    ) -> None:
-        """成员校验（§10.3）：拒绝嵌套组合；同租户存在普通 config 时校验类型兼容（llm↔chat）。
-
-        组合 name 是别名，真实调用名在成员声明（association 绑定 key 行的 provider/model_name）；
-        成员 config 为可选增强——缺失不阻塞（运行期按声明合成快照），存在时类型须兼容。
-        不看 `config.is_active`：启用/禁用是 config 自身状态位，不是成员资格闸门。
-        """
-        if not members:
-            return
-
-        rows = ModelConfigRepository.get_members_by_provider_names(db, tenant_id, members)
-        request_type = str(model_type)
-        compatible_types = LLM_FAMILY_TYPES
-        for provider, model_name in members:
-            if provider == ModelProvider.COMPOSITE.value:
-                raise BusinessException(
-                    f"组合成员 {provider}/{model_name} 不允许嵌套组合模型",
-                    BizCode.INVALID_PARAMETER
-                )
-            member = rows.get((provider, model_name))
-            if member is None:
-                continue
-            config_type = str(member.type)
-            if not (config_type == request_type or
-                    (config_type in compatible_types and request_type in compatible_types)):
-                raise BusinessException(
-                    f"组合成员 {provider}/{model_name} 的模型类型 ({member.type}) 与组合模型类型 ({request_type}) 不匹配",
-                    BizCode.INVALID_PARAMETER
-                )
-
-    @staticmethod
     def _composite_config(
-        config: Dict[str, Any] | None, members: List[Tuple[str, str]]
+        config: Dict[str, Any] | None,
+        members: list[model_schema.CompositeMemberSpec],
     ) -> Dict[str, Any]:
-        """合并写 config["members"]（保留其余 config 键）。"""
-        merged = dict(config or {})
-        merged["members"] = [
-            {"provider": provider, "model_name": model_name}
-            for provider, model_name in members
-        ]
-        return merged
+        return {
+            **(config or {}),
+            "members": [m.model_dump(mode="json", exclude_none=True) for m in members],
+        }
 
     @staticmethod
-    async def create_composite_model(db: Session, model_data: model_schema.CompositeModelCreate,
-                                     tenant_id: uuid.UUID) -> ModelConfig:
+    def create_composite_model(
+        db: Session, model_data: model_schema.CompositeModelCreate, tenant_id: uuid.UUID
+    ) -> ModelConfig:
         """创建组合模型"""
         _reject_asr_composite(model_data.type)
         if ModelConfigRepository.get_by_name(db, model_data.name, provider=ModelProvider.COMPOSITE,
                                              tenant_id=tenant_id):
             raise BusinessException("模型名称已存在", BizCode.DUPLICATE_NAME)
 
-        members = ModelConfigService._resolve_composite_members(model_data)
-        ModelConfigService._validate_composite_members(db, tenant_id, members, model_data.type)
+        if model_data.type is None:
+            raise BusinessException("请选择组合模型类型", BizCode.INVALID_PARAMETER)
+        members = resolve_new_members(
+            db, tenant_id, model_data.type, model_data.members, is_public=model_data.is_public,
+        )
 
-        # 创建组合模型（空成员不得悬于启用态）；别名容器不虚报能力（三列固定最小集）
+        config = ModelConfigService._composite_config(model_data.config, members)
+        if model_data.type == ModelType.EMBEDDING and not model_data.is_public and (
+            protected_embedding(config) or any(m.provider == ModelProvider.SPEEDBEAR for m in members)
+        ):
+            # 新建平台组也要记录首次建库来源，日后加入自备成员时不能反推原始服务。
+            config["embedding_space_pending"] = True
+
+        # 别名容器不虚报能力（三列固定最小集）
         model_config_data = {
             "tenant_id": tenant_id,
             "name": model_data.name,
@@ -1705,8 +1833,8 @@ class ModelConfigService:
             "logo": model_data.logo,
             "description": model_data.description,
             "provider": ModelProvider.COMPOSITE,
-            "config": ModelConfigService._composite_config(model_data.config, members),
-            "is_active": model_data.is_active and bool(members),
+            "config": config,
+            "is_active": model_data.is_active,
             "is_public": model_data.is_public,
             "input_modalities": ["text"],
             "output_modalities": ["text"],
@@ -1717,50 +1845,83 @@ class ModelConfigService:
 
         model = ModelConfigRepository.create(db, model_config_data)
 
-        db.commit()
+        _commit_group(db)
         db.refresh(model)
         _invalidate_model_option_states(_model_option_cache_state(model))
         return model
 
     @staticmethod
-    async def update_composite_model(db: Session, model_id: uuid.UUID, model_data: model_schema.CompositeModelCreate,
-                                     tenant_id: uuid.UUID) -> ModelConfig:
+    def update_composite_model(
+        db: Session, model_id: uuid.UUID, model_data: model_schema.CompositeModelCreate,
+        principal: Principal,
+    ) -> ModelConfig:
         """更新组合模型"""
-        existing_model = ModelConfigRepository.get_by_id(db, model_id, tenant_id=tenant_id)
-        if not existing_model:
-            raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
+        tenant_id = principal.tenant_id
+        existing_model = ModelConfigService.get_editable_model(db, model_id, tenant_id)
 
         _reject_asr_composite(existing_model.type)
-        old_cache_state = _model_option_cache_state(existing_model)
-
-        if model_data.name and model_data.name != existing_model.name:
-            if ModelConfigRepository.get_by_name(db, model_data.name, provider=existing_model.provider,
-                                                 tenant_id=tenant_id):
-                raise BusinessException("模型名称已存在", BizCode.DUPLICATE_NAME)
-
         if existing_model.provider != ModelProvider.COMPOSITE:
-            raise BusinessException("该模型不是组合模型", BizCode.INVALID_PARAMETER)
+            raise BusinessException("该模型不是本租户组合模型", BizCode.INVALID_PARAMETER)
 
-        members = ModelConfigService._resolve_composite_members(model_data)
-        # 组合类型不可变更（controller 已拒 type），校验锚定既有 type
-        ModelConfigService._validate_composite_members(db, tenant_id, members, existing_model.type)
+        original = existing_model.config or {}
+        fields = model_data.model_fields_set
+        old_cache_state = _model_option_cache_state(existing_model)
+        if model_data.name != existing_model.name and ModelConfigRepository.get_by_name(
+            db, model_data.name, provider=existing_model.provider, tenant_id=tenant_id
+        ):
+            raise BusinessException("模型名称已存在", BizCode.DUPLICATE_NAME)
 
-        # 更新基本信息（空成员不得悬于启用态）
+        active = model_data.is_active if "is_active" in fields else existing_model.is_active
+        public = model_data.is_public if "is_public" in fields else existing_model.is_public
+        disabling = existing_model.is_active and not active
+        if disabling or ("members" in fields and not model_data.members):
+            ModelConfigService.check_group_references(db, principal, existing_model)
+        if disabling and not _has_custom_members(original):
+            impact = collect_model_impact(db, [model_id])
+            if impact["total"]:
+                raise BusinessException("组合模型仍被引用，无法停用", BizCode.RESOURCE_IN_USE)
+
+        # 未提交成员时原样保留旧声明，包括当前失效的成员及其顺序。
+        config = dict(original)
+        if "config" in fields:
+            config = {**(model_data.config or {}), "members": original.get("members", [])}
+        if "members" in fields:
+            members = resolve_new_members(
+                db, tenant_id, existing_model.type, model_data.members,
+                is_public=public, previous=model_schema.parse_member_specs(original),
+            )
+            config = ModelConfigService._composite_config(config, members)
+        elif active and not existing_model.is_active and not model_schema.parse_member_specs(original):
+            raise BusinessException("组合模型至少需要一个成员", BizCode.INVALID_PARAMETER)
+        if public and _has_custom_members(config):
+            raise BusinessException("自定义模型仅限本租户使用", BizCode.INVALID_PARAMETER)
+
+        if "members" not in fields and "config" not in fields and public == existing_model.is_public:
+            config = original
+        elif existing_model.type == ModelType.EMBEDDING and (
+            protected_embedding(original) or protected_embedding(config)
+        ):
+            if existing_model.is_public or public:
+                raise BusinessException("无法核实公开组的索引来源", BizCode.RESOURCE_IN_USE)
+            if "embedding_space" in original:
+                config["embedding_space"] = original["embedding_space"]
+                existing_model.config = config
+                with db.no_autoflush:
+                    if not candidate_channels_sync(db, existing_model, tenant_id):
+                        raise BusinessException("无兼容的建库成员，请另建分组重建索引", BizCode.RESOURCE_IN_USE)
+            elif not original.get("embedding_space_pending") and has_prior_use(tenant_id, model_id):
+                raise BusinessException("旧索引缺少建库依据", BizCode.RESOURCE_IN_USE)
+            elif original.get("embedding_space_pending") or protected_embedding(config):
+                config["embedding_space_pending"] = True
+        existing_model.config = config
         existing_model.name = model_data.name
-        # existing_model.type = model_data.type
-        # 别名容器三列固定最小集（与创建同口径；不回读 members 能力）
-        existing_model.input_modalities = ["text"]
-        existing_model.output_modalities = ["text"]
-        existing_model.features = []
-        existing_model.logo = model_data.logo
-        existing_model.description = model_data.description
-        existing_model.config = ModelConfigService._composite_config(model_data.config, members)
-        existing_model.is_active = model_data.is_active and bool(members)
-        existing_model.is_public = model_data.is_public
-        if "load_balance_strategy" in model_data.model_fields_set:
-            existing_model.load_balance_strategy = model_data.load_balance_strategy
+        existing_model.is_active = active
+        existing_model.is_public = public
+        for field in ("logo", "description", "load_balance_strategy"):
+            if field in fields:
+                setattr(existing_model, field, getattr(model_data, field))
 
-        db.commit()
+        _commit_group(db)
         db.refresh(existing_model)
         invalidate_runtime_model_info(model_id)
         _invalidate_model_option_states(
@@ -1770,32 +1931,58 @@ class ModelConfigService:
         return existing_model
 
     @staticmethod
-    def delete_model(db: Session, model_id: uuid.UUID, tenant_id: uuid.UUID | None = None) -> bool:
+    def delete_model(
+        db: Session, model_id: uuid.UUID, principal: Principal, *, composite_only: bool = False,
+    ) -> bool:
         """删除模型配置（软删）；仍被业务引用时 409，清单在 ``context["impact"]``。
 
         组合模型同一路径；引用面见 model_impact_service（含组合被工作空间/应用引用）。
         """
-        existing_model = ModelConfigRepository.get_by_id(db, model_id, tenant_id=tenant_id)
-        if not existing_model:
-            raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
-        if tenant_id is not None and getattr(existing_model, "model_id", None) is not None:
+        tenant_id = principal.tenant_id
+        existing_model = ModelConfigService.get_editable_model(db, model_id, tenant_id)
+        old_cache_state = _model_option_cache_state(existing_model)
+        is_group = existing_model.provider == ModelProvider.COMPOSITE
+        if composite_only and not is_group:
+            raise BusinessException("该模型不是本租户组合模型", BizCode.INVALID_PARAMETER)
+        if (
+            existing_model.provider == ModelProvider.SPEEDBEAR
+            and not existing_model.is_public
+            and existing_model.model_id is not None
+            and existing_model.custom_channel_id is None
+        ):
             from .model_plaza_service import ModelPlazaService
 
             ModelPlazaService.cancel_added_model(
                 db, tenant_id=tenant_id, model_config_id=model_id
             )
+            invalidate_runtime_model_info(model_id)
             return True
-        impact = collect_model_impact(db, [model_id])
-        if impact["total"] > 0:
-            raise BusinessException(
-                f"模型正被 {impact['total']} 处业务引用，无法删除",
-                BizCode.RESOURCE_IN_USE,
-                context={"impact": impact},
-            )
-        old_cache_state = _model_option_cache_state(existing_model)
-
-        success = ModelConfigRepository.delete(db, model_id, tenant_id=tenant_id)
-        db.commit()
+        config = existing_model.config or {}
+        if is_group:
+            ModelConfigService.check_group_references(db, principal, existing_model)
+        if is_group and _has_custom_members(config):
+            # 明确删除时释放按 ID 绑定的自备成员。停用保留全部成员以便恢复。
+            remaining = [
+                m for m in config["members"]
+                if not (isinstance(m, dict) and m.get("model_config_id"))
+            ]
+            existing_model.config = {**config, "members": remaining}
+        else:
+            impact = collect_model_impact(db, [model_id])
+            if impact["total"] > 0:
+                raise BusinessException(
+                    f"模型正被 {impact['total']} 处业务引用，无法删除",
+                    BizCode.RESOURCE_IN_USE,
+                    context={"impact": impact},
+                )
+        if is_group:
+            # 与解绑、停用同一事务。历史仅停用的分组仍可恢复。
+            existing_model.custom_removed_at = utcnow_naive()
+            existing_model.is_active = False
+            _commit_group(db)
+            success = True
+        else:
+            success = ModelConfigRepository.delete(db, model_id, tenant_id=tenant_id)
         invalidate_runtime_model_info(model_id)
         _invalidate_model_option_states(old_cache_state)
         return success
@@ -1927,6 +2114,7 @@ class ModelApiKeyService:
             if model_config.provider == ModelProvider.COMPOSITE:
                 outcome = await resolve_composite_plan_async(db, model_config, tenant_id=tenant_id)
             else:
+                model_config = await public_target(db, model_config, tenant_id)
                 outcome = await resolve_config_plan_async(
                     db, model_config.id, tenant_id=tenant_id, config_row=model_config
                 )
@@ -2085,9 +2273,14 @@ class ModelBaseService:
         return impact
 
     @staticmethod
-    def add_model_from_plaza(db: Session, model_base_id: uuid.UUID, tenant_id: uuid.UUID) -> ModelConfig:
-        """广场添加基础模型；已下线（is_deprecated）拦截（G5，与前端置灰同口径）。"""
-        model_base = ModelBaseRepository.get_by_id(db, model_base_id)
+    def add_model_from_plaza(
+        db: Session, model_base_id: uuid.UUID, tenant_id: uuid.UUID,
+        connection_id: uuid.UUID | None = None,
+    ) -> ModelConfig:
+        """未选择专用连接时保留旧广场入口和原有维护限制。"""
+        if connection_id is None:
+            require_legacy_entry(db, tenant_id)
+        model_base = db.get(ModelBase, model_base_id, with_for_update=True, populate_existing=True)
         if not model_base:
             raise BusinessException("基础模型不存在", BizCode.MODEL_NOT_FOUND)
 
@@ -2120,9 +2313,15 @@ class ModelBaseService:
             )
         )
         model_config = ModelConfigRepository.create(db, model_config_data)
+        if connection_id is not None:
+            with db.no_autoflush:
+                bind_catalog_model(db, model_config, connection_id)
         ModelBaseRepository.increment_add_count(db, model_base_id)
         db.commit()
         db.refresh(model_config)
+        if connection_id is not None:
+            notify_channel_change(tenant_id, model_config.provider)
+            invalidate_workspace_model_options([tenant_id])
         return model_config
 
 

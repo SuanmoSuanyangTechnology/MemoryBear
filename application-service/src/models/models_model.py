@@ -15,7 +15,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSON, JSONB, UUID
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..utils.datetime_utils import utcnow_naive
 from .cross_domain_base import CrossDomainBase as Base
@@ -123,6 +123,7 @@ class ModelConfig(BaseModel):
     """Model config table."""
     __tablename__ = "model_configs"
 
+    custom_channel_id: Mapped[uuid.UUID | None] = mapped_column("channel_id", UUID(as_uuid=True))
     model_id = Column(UUID(as_uuid=True), ForeignKey("model_bases.id"), nullable=True, index=True, comment="基础模型ID")
     tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False, index=True, comment="租户ID")
     logo = Column(String(255), nullable=True, comment="模型logo图片URL")

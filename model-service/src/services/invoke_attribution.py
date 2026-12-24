@@ -18,6 +18,7 @@ def attribution_from_headers(
     *,
     source: str | None,
     trace_id: str | None,
+    workspace_id: UUID | None = None,
 ) -> InvokeAttribution:
     """Source is required; resource ids must be UUIDs; the trace id rides along."""
     resolved_source = (source or "").strip()
@@ -39,6 +40,7 @@ def attribution_from_headers(
     return InvokeAttribution(
         source_service=resolved_source,
         request_id=trace_id,
+        workspace_id=workspace_id,
         resource_type=resource_type,
         resource_id=resource_id,
     )

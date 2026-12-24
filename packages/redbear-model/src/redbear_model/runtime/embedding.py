@@ -17,7 +17,7 @@ from redbear_model.contracts import (
     ResolvedModelConfig,
     TextEmbeddingContent,
 )
-from redbear_model.errors import UnsupportedModelProviderError
+from redbear_model.errors import InvalidProviderResponseError, UnsupportedModelProviderError
 from redbear_model.providers.bedrock import (
     build_bedrock_params,
     embed_bedrock_nova,
@@ -36,6 +36,7 @@ from redbear_model.providers.ollama import (
     load_ollama_embedding_class,
 )
 from redbear_model.providers.openai import (
+    OPENAI_EMBEDDING_PROVIDERS,
     build_openai_embedding_params,
     load_openai_embedding_class,
 )
@@ -94,16 +95,9 @@ class RedBearEmbeddings(Embeddings):
             self._owns_provider_client = self._client is not None
 
     def _create_model(self, config: ResolvedModelConfig):
-        if config.provider in {
-            ModelProvider.OPENAI,
-            ModelProvider.XINFERENCE,
-            ModelProvider.GPUSTACK,
-            ModelProvider.SPEEDBEAR,
-        }:
-            params = build_openai_embedding_params(
-                config,
-                self._client_pool.get_http_clients(),
-            )
+        if config.provider in OPENAI_EMBEDDING_PROVIDERS:
+            clients = self._client_pool.get_http_clients(custom_protocol=config.custom_protocol)
+            params = build_openai_embedding_params(config, clients)
             params["chunk_size"] = config.runtime.embedding_batch_size
             return load_openai_embedding_class()(**params)
         if config.provider is ModelProvider.DASHSCOPE:
@@ -181,7 +175,25 @@ class RedBearEmbeddings(Embeddings):
             return result[0] if result else []
         return self._observe("embed_query", lambda: self._model.embed_query(text))
 
+    async def aembed_text_batch(self, texts: list[str]) -> tuple[list[list[float]], int]:
+        """LangChain 展平后会丢弃 index 与实耗，在原始文本批次上核对。"""
+        if self._model is None:
+            raise UnsupportedModelProviderError(self._config.provider.value)
+        result = await self._model.async_client.create(
+            input=texts,
+            model=self._config.model_name,
+            encoding_format="float",
+        )
+        rows = sorted(result.data, key=lambda row: row.index)
+        if [row.index for row in rows] != list(range(len(texts))):
+            raise InvalidProviderResponseError("embedding", "invalid vector indices")
+        tokens = getattr(result.usage, "prompt_tokens", None)
+        return [row.embedding for row in rows], tokens if type(tokens) is int and tokens > 0 else 0
+
     async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+        if self._config.text_embeddings:
+            vectors, _ = await self.aembed_text_batch(texts)
+            return vectors
         if self._is_qwen3_vl or self._is_volcano:
             return await asyncio.to_thread(self.embed_documents, texts)
         return await self._observe_async(

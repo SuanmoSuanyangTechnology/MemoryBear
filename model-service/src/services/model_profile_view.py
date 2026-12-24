@@ -27,7 +27,6 @@ from ..errors import BizCode, BusinessException
 from ..models.models_model import LEGACY_CHAT_TYPE
 from ..models.models_model import ModelType as HostModelType
 from ..schemas import model_schema
-from .channel_registry import parse_members
 
 
 def normalize_type(value) -> str | None:
@@ -54,10 +53,7 @@ def profile_of(row: Any) -> ModelProfile:
     config = getattr(row, "config", None)
     members: tuple[CompositeMember, ...] = ()
     if isinstance(config, dict) and getattr(row, "provider", None) == "composite":
-        members = tuple(
-            CompositeMember(provider=member_provider, model_name=model_name)
-            for member_provider, model_name in parse_members(config)
-        )
+        members = tuple(model_schema.parse_member_specs(config))
     return ModelProfile.from_stored_fields(
         model_id=getattr(row, "id", None),
         tenant_id=getattr(row, "tenant_id", None),
@@ -176,9 +172,21 @@ def write_columns(
     }
 
 
+def custom_outputs(row: Any) -> list[str]:
+    """固定输出只用于展示，不把向量或分数伪装成运行时文本模态。"""
+    if row.type == "embedding":
+        return ["vector"]
+    if row.type == "rerank":
+        return ["score"]
+    return _row_list(row, "output_modalities")
+
+
 def wire_model_config(row: Any) -> model_schema.ModelConfig:
     """ModelConfig 行 → 响应 schema：三新列由 profile 派生（2e-1 起旧字段已从 wire 下线）。"""
     item = model_schema.ModelConfig.model_validate(row)
+    if getattr(row, "custom_channel_id", None) is not None:
+        item.output_modalities = custom_outputs(row)
+        return item
     profile = profile_of(row)
     item.input_modalities = _enum_str(profile.input_modalities)
     item.output_modalities = _enum_str(profile.output_modalities)

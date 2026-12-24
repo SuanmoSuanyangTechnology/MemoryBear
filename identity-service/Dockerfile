@@ -22,6 +22,7 @@ RUN if [ "$NEED_MIRROR" = "1" ]; then \
 # alembic.ini + migrations 一并拷入（prepend_sys_path=src），供 pod 内执行迁移
 COPY packages/auth-sdk /app/packages/auth-sdk
 COPY packages/error-core /app/packages/error-core
+COPY packages/redbear-model /app/packages/redbear-model
 COPY packages/observability-core /app/packages/observability-core
 COPY packages/permission-core /app/packages/permission-core
 # migrations 单独 COPY：多源 COPY 到以 / 结尾的目标会平铺目录内容，
@@ -30,7 +31,7 @@ COPY identity-service/pyproject.toml identity-service/alembic.ini /app/identity-
 COPY identity-service/migrations /app/identity-service/migrations
 COPY identity-service/src /app/identity-service/src
 WORKDIR /app/identity-service
-RUN pip install --no-cache-dir -e /app/packages/auth-sdk && pip install --no-cache-dir -e /app/packages/error-core && pip install --no-cache-dir -e /app/packages/observability-core && pip install --no-cache-dir -e /app/packages/permission-core && pip install --no-cache-dir .
+RUN pip install --no-cache-dir -e /app/packages/auth-sdk && pip install --no-cache-dir -e /app/packages/error-core && pip install --no-cache-dir -e /app/packages/redbear-model && pip install --no-cache-dir -e /app/packages/observability-core && pip install --no-cache-dir -e /app/packages/permission-core && pip install --no-cache-dir .
 
 EXPOSE 8001
 

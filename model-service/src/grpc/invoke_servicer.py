@@ -10,7 +10,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncGenerator, AsyncIterator, Iterable
+from contextlib import aclosing
 from typing import Any
 
 from error_core.codes import code_name, coerce_code
@@ -46,6 +47,7 @@ from ..services.invoke_emitter import (
     EVENT_USAGE,
     InvokeEvent,
     chunk_events,
+    failure_envelope,
     internal_error_event,
     result_events,
     stream_events,
@@ -141,14 +143,14 @@ async def _abort_silent(context) -> None:
     await context.abort(grpc.StatusCode.CANCELLED, "")
 
 
-async def _emit(events: Iterable[InvokeEvent]) -> AsyncIterator[InvokeEvent]:
+async def _emit(events: Iterable[InvokeEvent]) -> AsyncGenerator[InvokeEvent, None]:
     for event in events:
         yield event
 
 
 async def _frames(
-    events: AsyncIterator[InvokeEvent],
-) -> AsyncIterator[invoke_pb2.InvokeFrame]:
+    events: AsyncGenerator[InvokeEvent, None],
+) -> AsyncGenerator[invoke_pb2.InvokeFrame, None]:
     """Global, gap-free seq starting at zero; closing this closes the event source.
 
     Frame encoding sits outside the event-source guard, so a facade contract
@@ -179,12 +181,13 @@ class InvokeServicer(invoke_pb2_grpc.ModelInvokeServiceServicer):
         self._runtime = runtime
 
     async def Invoke(
-        self, request: invoke_pb2.InvokeRequest, context
+        self, request: invoke_pb2.InvokeRequest, context: grpc.aio.ServicerContext
     ) -> AsyncIterator[invoke_pb2.InvokeFrame]:
         token = bind_upstream_remaining(context.time_remaining())
         try:
+            headers = context.invocation_metadata() or ()
             view = MetadataRequest(
-                context.invocation_metadata(),
+                headers,
                 method=INVOKE_ACL_METHOD,
                 path=INVOKE_ACL_PATH,
             )
@@ -195,7 +198,7 @@ class InvokeServicer(invoke_pb2_grpc.ModelInvokeServiceServicer):
             trace_token = set_trace_id(trace_id)
             traceparent_token = set_traceparent(traceparent) if traceparent else None
             try:
-                metadata = dict(context.invocation_metadata())
+                metadata = {name: value for name, value in headers if isinstance(value, str)}
                 previous_locale = get_current_locale()
                 set_current_locale(
                     resolve_locale(
@@ -215,6 +218,7 @@ class InvokeServicer(invoke_pb2_grpc.ModelInvokeServiceServicer):
                             error="missing principal",
                         ),
                     )
+                    return
                 try:
                     body = _decode_body(request)
                 except _BadRequestBody as exc:
@@ -234,25 +238,13 @@ class InvokeServicer(invoke_pb2_grpc.ModelInvokeServiceServicer):
                     attribution = attribution_from_headers(
                         view.headers,
                         source=principal.source,
+                        workspace_id=principal.workspace_id,
                         trace_id=trace_id,
                     )
                 except InvokeFailure as failure:
                     if failure.silent:
                         await _abort_silent(context)
-                    code = coerce_code(failure.code)
-                    if code is None:
-                        code = BizCode.INTERNAL_ERROR.value
-                    await _abort_with(
-                        context,
-                        failure.http_status,
-                        fail(
-                            code,
-                            failure.msg
-                            or user_message(code, get_current_locale())
-                            or failure.message,
-                            error=failure.detail or failure.message,
-                        ),
-                    )
+                    await _abort_with(context, failure.http_status, failure_envelope(failure))
                 async with self._runtime.database.async_session() as db:
                     plan = build_invoke_plan(
                         invoke,
@@ -264,8 +256,7 @@ class InvokeServicer(invoke_pb2_grpc.ModelInvokeServiceServicer):
                         runtime=self._runtime,
                     )
                     if plan.chunk_sink is not None:
-                        task = asyncio.ensure_future(plan.call())
-                        events = chunk_events(task, plan.chunk_sink)
+                        events = chunk_events(plan.call, plan.chunk_sink)
                     elif body.stream:
                         task = asyncio.ensure_future(
                             guarded(plan.call, timeout_s=plan.total_timeout_s)
@@ -279,25 +270,15 @@ class InvokeServicer(invoke_pb2_grpc.ModelInvokeServiceServicer):
                         except InvokeFailure as failure:
                             if failure.silent:
                                 await _abort_silent(context)
-                            code = coerce_code(failure.code)
-                            if code is None:
-                                code = BizCode.INTERNAL_ERROR.value
                             await _abort_with(
-                                context,
-                                failure.http_status,
-                                fail(
-                                    code,
-                                    failure.msg
-                                    or user_message(code, get_current_locale())
-                                    or failure.message,
-                                    error=failure.detail or failure.message,
-                                ),
+                                context, failure.http_status, failure_envelope(failure)
                             )
                         async for frame in _frames(_emit(result_events(outcome))):
                             yield frame
                         return
-                    async for frame in _frames(events):
-                        yield frame
+                    async with aclosing(_frames(events)) as frames:
+                        async for frame in frames:
+                            yield frame
             finally:
                 set_current_locale(previous_locale)
                 if traceparent_token is not None:

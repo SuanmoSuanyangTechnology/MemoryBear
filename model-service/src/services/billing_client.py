@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from typing import Literal
 from uuid import UUID
 
 import httpx
@@ -25,6 +26,13 @@ class DeductionConflict(RuntimeError):
 
 class DeductionUnconfirmed(RuntimeError):
     """Keep the detail pending and let the worker replay the same identifiers."""
+
+
+class CreditAdmission(BaseModel):
+    allowed: StrictBool
+    reason: Literal['CREDIT_INSUFFICIENT'] | None
+    ledger_mode: Literal['local']
+    cutover_version: StrictInt = Field(gt=0, le=2**63 - 1)
 
 
 class _Deduction(BaseModel, extra='forbid'):
@@ -56,6 +64,40 @@ def _validate_config(origin, issuer):
             or not callable(getattr(issuer, 'issue_internal_token', None))):
         raise LedgerConfigError('Missing or invalid ledger configuration')
     return url
+
+
+def credit_http_client(
+    base_url: str, issuer: LocalTokenIssuer, *, transport: httpx.AsyncBaseTransport | None = None
+) -> httpx.AsyncClient:
+    url = _validate_config(base_url, issuer)
+    return httpx.AsyncClient(
+        base_url=url, timeout=5, trust_env=False, follow_redirects=False, transport=transport
+    )
+
+
+async def check_admission(
+    tenant_id: UUID, *, client: httpx.AsyncClient, issuer: LocalTokenIssuer
+) -> CreditAdmission:
+    _validate_config(client.base_url, issuer)
+    identity = UserContext(user_id='model-service', tenant_id=str(tenant_id), workspace_id='')
+    async with asyncio.timeout(6):
+        token = await asyncio.to_thread(issuer.issue_internal_token, identity, 'ops-service')
+        if not token:
+            raise LedgerConfigError('Missing ledger identity')
+        response = await client.post(
+            '/internal/v1/credit/admission-check', json={'tenant_id': str(tenant_id)},
+            follow_redirects=False, headers={'Authorization': f'Bearer {token}'},
+        )
+    if response.status_code != 200:
+        raise ValueError('Ledger did not confirm admission')
+    envelope = response.json()
+    code = envelope['code']
+    if type(code) is not int or code != 0:
+        raise ValueError('Ledger did not confirm admission')
+    decision = CreditAdmission.model_validate(envelope['data'])
+    if decision.allowed != (decision.reason is None):
+        raise ValueError('Inconsistent ledger admission')
+    return decision
 
 
 @asynccontextmanager

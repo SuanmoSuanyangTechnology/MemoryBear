@@ -1,0 +1,508 @@
+"""按连接创建和批量读取租户自备模型。"""
+
+import asyncio
+from collections import defaultdict
+from datetime import datetime, timedelta
+from uuid import UUID
+
+import httpx
+from pydantic import ValidationError
+from redbear_model.binding_writes import check_model_write
+from redbear_model.bindings.model import groups as binding_groups
+from redbear_model.crypto import credential_sha256
+from redbear_model.runtime.custom_http import InvalidTarget
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session, defer
+
+from ..api.dependencies import Principal
+from ..config import current_settings
+from ..errors import BizCode, BusinessException
+from ..infrastructure.redis_cache import (
+    invalidate_runtime_model_info_batch,
+    invalidate_workspace_model_options,
+)
+from ..models.models_model import ModelChannel, ModelConfig
+from ..schemas.custom_connection import (
+    CreateConnection,
+    CustomModel,
+    DiscoverModels,
+    EditConnection,
+    EditModel,
+    ModelDeclaration,
+)
+from ..utils.datetime_utils import utcnow_naive
+from .channel_registry import notify_channel_change, supports_custom
+from .channel_service import ChannelService
+from .custom_references import check_references, check_vectors
+from .model_profile_view import custom_outputs, normalize_type
+from .tenant_migration import maintenance_mode
+
+
+def _view(channel: ModelChannel, models: list[ModelConfig]) -> dict:
+    names = channel.model_names
+    order = {name: i for i, name in enumerate(names)}
+    models.sort(key=lambda model: order.get(model.name, len(order)))
+    return {
+        "connection_id": channel.id,
+        "connection_name": channel.extra["connection_name"],
+        "api_base": channel.effective_api_base,
+        "provider": channel.provider,
+        "protocol": channel.custom_protocol,
+        "credential_masked": channel.credential_masked,
+        "version": channel.updated_at,
+        "is_active": channel.is_active,
+        "models": [
+            {
+                "model_config_id": model.id,
+                "model_id": model.model_id,
+                "upstream_model_id": model.name,
+                "display_name": model.display_name or model.name,
+                "logo": model.logo,
+                "description": model.description,
+                "type": normalize_type(model.type),
+                "input_modalities": model.input_modalities,
+                "output_modalities": custom_outputs(model),
+                "features": model.features,
+                "capability": model.capability,
+                "is_active": model.is_active,
+            }
+            for model in models
+        ],
+    }
+
+
+def list_connections(db: Session, tenant_id: UUID) -> dict:
+    # 停用的旧 Key 和私有配置也要维护。单行子查询让没有连接的租户也能取到标志。
+    legacy_keys = select(ModelChannel.id).where(
+        ModelChannel.tenant_id == tenant_id,
+        ModelChannel.source.not_in(("custom", "platform")),
+    )
+    legacy_models = select(ModelConfig.id).where(
+        ModelConfig.tenant_id == tenant_id,
+        ModelConfig.is_public.is_(False),
+        ModelConfig.custom_channel_id.is_(None),
+        ModelConfig.custom_removed_at.is_(None),
+        ModelConfig.provider != "composite",
+        (ModelConfig.provider != "speedbear")
+        | (
+            ModelConfig.model_id.is_(None)
+            & ModelConfig.config["upstream_model_id"].as_string().is_(None)
+        ),
+    )
+    inventory = select((legacy_keys.exists() | legacy_models.exists()).label("legacy")).subquery()
+    rows = db.execute(
+        select(inventory.c.legacy, ModelChannel)
+        .select_from(inventory)
+        .outerjoin(
+            ModelChannel, (ModelChannel.tenant_id == tenant_id) & (ModelChannel.source == "custom")
+        )
+        .options(
+            defer(ModelChannel.credential_encrypted),
+            defer(ModelChannel.credential_sha256),
+        )
+        .order_by(ModelChannel.created_at, ModelChannel.id)
+    ).all()
+    channels = [channel for _, channel in rows if channel is not None]
+    grouped = defaultdict(list)
+    models = db.scalars(
+        select(ModelConfig).where(
+            ModelConfig.tenant_id == tenant_id,
+            ModelConfig.custom_channel_id.in_([channel.id for channel in channels]),
+            ModelConfig.custom_removed_at.is_(None),
+        )
+    )
+    for model in models:
+        grouped[model.custom_channel_id].append(model)
+    return {
+        "maintenance_mode": maintenance_mode(db, tenant_id, rows[0].legacy),
+        "connection_count": len(channels),
+        "model_count": sum(map(len, grouped.values())),
+        "connections": [_view(channel, grouped[channel.id]) for channel in channels],
+    }
+
+
+def _insert_channel(
+    db: Session,
+    tenant_id: UUID,
+    actor_id: UUID,
+    body: CreateConnection,
+) -> ModelChannel:
+    provider = "openai"
+    service = ChannelService(db)
+    encrypted, fingerprint, masked = service.protect(
+        provider, tenant_id, body.api_key.get_secret_value()
+    )
+    statement = (
+        insert(ModelChannel)
+        .values(
+            tenant_id=tenant_id,
+            created_by=actor_id,
+            provider=provider,
+            source="custom",
+            custom_protocol=body.protocol,
+            api_base=body.api_base,
+            credential_encrypted=encrypted,
+            credential_sha256=fingerprint,
+            credential_masked=masked,
+            model_names=[],
+            extra={"connection_name": body.connection_name, "embedding_input": "text"},
+            is_active=body.is_active,
+        )
+        .on_conflict_do_nothing(constraint="uq_channel_credential")
+        .returning(ModelChannel)
+    )
+    channel = db.scalar(statement)
+    if channel is None:
+        existing = service.get_by_credential(
+            provider=provider,
+            tenant_id=tenant_id,
+            api_base=body.api_base,
+            credential_sha256=fingerprint,
+        )
+        raise BusinessException(
+            "该地址和凭据已有连接",
+            BizCode.RESOURCE_ALREADY_EXISTS,
+            context={"connection_id": str(existing.id)} if existing is not None else None,
+        )
+    check_model_write(db, "model_channels", [channel.id])
+    return channel
+
+
+def _lock_channel(
+    db: Session,
+    tenant_id: UUID,
+    target: UUID,
+    version: datetime | None,
+    *,
+    model: bool = False,
+) -> ModelChannel:
+    connection_id = (
+        select(ModelConfig.custom_channel_id)
+        .where(ModelConfig.id == target, ModelConfig.tenant_id == tenant_id)
+        .scalar_subquery()
+        if model
+        else target
+    )
+    channel = db.scalar(
+        select(ModelChannel)
+        .where(
+            ModelChannel.id == connection_id,
+            ModelChannel.tenant_id == tenant_id,
+            ModelChannel.source == "custom",
+            ModelChannel.custom_protocol == "openai",
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if channel is None:
+        raise BusinessException("连接不存在", BizCode.NOT_FOUND)
+    if version is not None and channel.updated_at != version:
+        raise BusinessException("连接已更新，请刷新后重试", BizCode.STATE_CONFLICT)
+    return channel
+
+
+def _advance_version(channel: ModelChannel) -> None:
+    # 在最后一次修改后统一赋值，避免中间 flush 后 ORM 的 onupdate 令版本倒退。
+    channel.updated_at = max(utcnow_naive(), channel.updated_at + timedelta(microseconds=1))
+
+
+def bind_catalog_model(db: Session, model: ModelConfig, connection_id: UUID) -> None:
+    """目录能力和初始启停由广场决定，仅追加到同租户、同供应商的兼容连接。"""
+    channel = _lock_channel(db, model.tenant_id, connection_id, None)
+    if (
+        not channel.is_active or "revoked" in (channel.extra or {})
+        or not channel.credential_encrypted
+        or not (channel.api_base or (channel.extra or {}).get("verified_api_base"))
+        or channel.provider != model.provider or not supports_custom(model.provider, model.type)
+        or "text" not in model.input_modalities
+        or (model.type != "embedding" and "text" not in model.output_modalities)
+    ):
+        raise BusinessException("连接不可用或不支持该目录模型", BizCode.INVALID_PARAMETER)
+    if model.name.strip().lower() in {name.strip().lower() for name in channel.model_names}:
+        raise BusinessException("连接已包含该模型", BizCode.DUPLICATE_NAME)
+    model.custom_channel_id = channel.id
+    model.custom_indexed = False
+    channel.model_names = [*channel.model_names, model.name]
+    _advance_version(channel)
+
+
+def _declaration(item: ModelDeclaration) -> dict:
+    return {
+        "type": item.type,
+        "is_active": item.is_active,
+        "input_modalities": list(dict.fromkeys(item.input_modalities)),
+        "output_modalities": []
+        if item.type in ("embedding", "rerank")
+        else list(dict.fromkeys(item.output_modalities)),
+        "features": list(dict.fromkeys(item.features)),
+        "capability": item.capability,
+    }
+
+
+def _add_models(db: Session, channel: ModelChannel, items: list[CustomModel]) -> list[ModelConfig]:
+    seen = {name.strip().lower() for name in channel.model_names}
+    models = []
+    for item in items:
+        key = item.upstream_model_id.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        models.append(
+            ModelConfig(
+                tenant_id=channel.tenant_id,
+                custom_channel_id=channel.id,
+                custom_indexed=False,
+                provider=channel.provider,
+                name=item.upstream_model_id,
+                display_name=item.display_name or item.upstream_name or item.upstream_model_id,
+                **_declaration(item),
+            )
+        )
+    channel.model_names = [*channel.model_names, *(str(m.name) for m in models)]
+    db.add_all(models)
+    return models
+
+
+def create_connection(db: Session, tenant_id: UUID, actor_id: UUID, body: CreateConnection) -> dict:
+    with db.begin():
+        channel = _insert_channel(db, tenant_id, actor_id, body)
+        models = _add_models(db, channel, body.models)
+        db.flush()
+        result = _view(channel, models)
+    invalidate_workspace_model_options([tenant_id])
+    notify_channel_change(tenant_id, "openai")
+    return result
+
+
+def _edit_model(db: Session, principal: Principal, model: ModelConfig, body: EditModel) -> None:
+    updates = body.model_dump(exclude_unset=True, exclude={"version"})
+    disabled = model.is_active and updates.get("is_active") is False
+    if updates.keys() - {"display_name", "is_active"}:
+        if model.model_id is not None:
+            raise BusinessException("目录模型不能修改能力声明", BizCode.INVALID_PARAMETER)
+        keys = ("input_modalities", "output_modalities", "features")
+        before = {key: getattr(model, key) for key in keys}
+        before.update(type=normalize_type(model.type), is_active=model.is_active)
+        # 迁入的只思考特性不在可写枚举中，校验可编辑部分后再合并。
+        hidden = "thinking_only" in before["features"]
+        if hidden:
+            before["features"] = [f for f in before["features"] if f != "thinking_only"]
+        try:
+            declaration = ModelDeclaration(**{**before, **updates})
+        except ValidationError as exc:
+            raise BusinessException("无法核实原模型声明", BizCode.STATE_CONFLICT) from exc
+        updates.update(_declaration(declaration))
+        if hidden:
+            updates["features"] = (
+                [*updates["features"], "thinking_only"]
+                if "features" in body.model_fields_set else model.features
+            )
+        if not disabled and (
+            declaration.type != before["type"]
+            or any(set(before[key]) - set(updates[key]) for key in keys)
+        ):
+            check_references(db, principal, [model.id], updates)
+    if disabled:
+        check_references(db, principal, [model.id])
+    for field, value in updates.items():
+        setattr(model, field, value)
+
+
+def _edit_connection(
+    db: Session,
+    principal: Principal,
+    channel: ModelChannel,
+    models: list[ModelConfig],
+    body: EditConnection,
+) -> list[ModelConfig]:
+    key = body.api_key.get_secret_value() if body.api_key is not None else None
+    if key is None and not channel.credential_encrypted:
+        raise BusinessException("请补录 API Key", BizCode.INVALID_PARAMETER)
+    rotate = key is not None and (
+        not channel.credential_encrypted or credential_sha256(key) != channel.credential_sha256
+    )
+    move = (
+        body.api_base is not None and body.api_base != str(channel.effective_api_base).rstrip("/")
+    )
+    if move and not rotate:
+        raise BusinessException("更换服务地址后请重新提供 API Key", BizCode.INVALID_PARAMETER)
+    wanted = {i.upstream_model_id.lower() for i in body.models} if body.models is not None else None
+    removed = [m for m in models if wanted is not None and m.name.strip().lower() not in wanted]
+    all_members = move or rotate or (channel.is_active and body.is_active is False)
+    check_references(db, principal, [m.id for m in (models if all_members else removed)])
+    if move:
+        check_vectors(db, models)
+        channel.api_base = body.api_base
+    if key is not None and rotate:
+        (channel.credential_encrypted, channel.credential_sha256, channel.credential_masked) = (
+            ChannelService(db).protect(channel.provider, principal.tenant_id, key)
+        )
+    if body.connection_name is not None:
+        channel.extra = {**channel.extra, "connection_name": body.connection_name}
+    if body.is_active is not None:
+        channel.is_active = body.is_active
+    return removed
+
+
+def maintain(
+    db: Session,
+    principal: Principal,
+    target: UUID,
+    body: EditModel | EditConnection,
+    *,
+    delete: bool = False,
+) -> dict:
+    tenant = principal.tenant_id
+    connection = body if isinstance(body, EditConnection) else None
+    try:
+        with db.begin():
+            channel = _lock_channel(db, tenant, target, body.version, model=connection is None)
+            provider = channel.provider
+            # 外键检查可能已持有 KEY SHARE。维护不改主键，NO KEY UPDATE 与引用端 SHARE 互斥。
+            models = list(
+                db.scalars(
+                    select(ModelConfig)
+                    .where(
+                        ModelConfig.tenant_id == tenant,
+                        ModelConfig.custom_channel_id == channel.id,
+                        ModelConfig.custom_removed_at.is_(None),
+                    )
+                    .order_by(ModelConfig.id)
+                    .with_for_update(key_share=True)
+                    .execution_options(populate_existing=True)
+                )
+            )
+            if isinstance(body, EditModel):
+                model = next((m for m in models if m.id == target), None)
+                if model is None:
+                    raise BusinessException("模型不存在", BizCode.NOT_FOUND)
+                if not delete:
+                    _edit_model(db, principal, model, body)
+                removed = [model] if delete else []
+            else:
+                removed = (
+                    models if delete else _edit_connection(db, principal, channel, models, body)
+                )
+            if delete:
+                check_references(db, principal, [m.id for m in removed])
+            _advance_version(channel)
+            for member in removed:
+                member.custom_removed_at = channel.updated_at
+                member.is_active = False
+            keep = [m for m in models if m.custom_removed_at is None]
+            affected = [m.id for m in models]
+            if delete and connection is not None:
+                db.delete(channel)
+                result = {}
+            else:
+                if removed:
+                    names = {m.name for m in removed}
+                    channel.model_names = [n for n in channel.model_names if n not in names]
+                if connection is not None and connection.models is not None:
+                    keep.extend(_add_models(db, channel, connection.models))
+                    by_name = {m.name.strip().lower(): str(m.name) for m in keep}
+                    channel.model_names = list(
+                        dict.fromkeys(
+                            by_name[item.upstream_model_id.lower()] for item in connection.models
+                        )
+                    )
+                db.flush()
+                result = _view(channel, keep)
+            changed = set(affected)
+            groups = [
+                gid for gid, members in binding_groups(db, tenant).items()
+                if any(member.model_id in changed for member in members)
+            ] if changed else []
+    except IntegrityError as exc:
+        if (
+            getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+            == "uq_channel_credential"
+        ):
+            raise BusinessException(
+                "该地址和凭据已有连接", BizCode.RESOURCE_ALREADY_EXISTS
+            ) from exc
+        raise
+    notify_channel_change(tenant, provider)
+    invalidate_workspace_model_options([tenant])
+    invalidate_runtime_model_info_batch([*affected, *groups], tenant)
+    return result
+
+
+async def discover_models(
+    db: AsyncSession,
+    tenant_id: UUID,
+    body: DiscoverModels,
+    client: httpx.AsyncClient,
+) -> dict:
+    key = body.api_key.get_secret_value() if body.api_key is not None else None
+    if body.connection_id is not None:
+        channel = await db.scalar(
+            select(ModelChannel).where(
+                ModelChannel.id == body.connection_id,
+                ModelChannel.tenant_id == tenant_id,
+                ModelChannel.source == "custom",
+                ModelChannel.custom_protocol == body.protocol,
+            )
+        )
+        if channel is None:
+            raise BusinessException("连接不存在", BizCode.NOT_FOUND)
+        if body.api_base == str(channel.effective_api_base).rstrip("/"):
+            if key is None:
+                key = ChannelService(db.sync_session).reveal(channel)
+        elif key is not None and credential_sha256(key) == channel.credential_sha256:
+            raise BusinessException("更改地址时请使用新凭据", BizCode.INVALID_PARAMETER)
+    if key is None:
+        raise BusinessException("新建或更改地址时请填写新的 API Key", BizCode.INVALID_PARAMETER)
+    await db.rollback()  # 释放权限和连接读取占用的会话，再访问上游
+    try:
+        async with asyncio.timeout(current_settings().model_validation_connect_timeout):
+            return await _read_pages(client, body.api_base, key)
+    except InvalidTarget as exc:
+        raise BusinessException("不允许的目标地址", BizCode.INVALID_PARAMETER) from exc
+    except (TimeoutError, httpx.TimeoutException):
+        return {"models": [], "reason": "timeout"}
+    except (httpx.HTTPError, ValueError):
+        return {"models": [], "reason": "upstream_error"}
+
+
+async def _read_pages(client: httpx.AsyncClient, base: str, key: str) -> dict:
+    models = {}
+    params = {}
+    for _ in range(10):
+        response = await client.get(
+            base + "/models",
+            params=params,
+            headers={"Authorization": "Bearer " + key},
+        )
+        if not response.is_success:
+            reasons = {401: "authentication_failed", 403: "forbidden"}
+            reason = (
+                "redirect"
+                if response.is_redirect
+                else reasons.get(response.status_code, "upstream_error")
+            )
+            return {"models": [], "reason": reason}
+        page = response.json()
+        if not isinstance(page, dict) or not isinstance(page.get("data"), list):
+            raise ValueError("Invalid model list")
+        for item in page["data"]:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                continue
+            name = item["id"].strip()
+            if not name or len(name) > 255 or key in name:
+                continue
+            candidate = {"upstream_model_id": name}
+            label = item.get("name") or item.get("display_name")
+            if isinstance(label, str) and 0 < len(label.strip()) <= 255 and key not in label:
+                candidate["upstream_name"] = label.strip()
+            models.setdefault(name.lower(), candidate)
+        if page.get("has_more") is not True:
+            return {"models": list(models.values()), "reason": None if models else "empty"}
+        cursor = page.get("last_id")
+        if not isinstance(cursor, str) or not cursor or len(cursor) > 255 or key in cursor:
+            raise ValueError("Missing cursor")
+        params = {"after": cursor}
+    return {"models": [], "reason": "page_limit"}

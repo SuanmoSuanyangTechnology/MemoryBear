@@ -191,6 +191,8 @@ def _resolve_plan_sync(
         return None
     effective_tenant = _normalize_tenant_id(tenant_id) or config.tenant_id
     channels = registry.get_active_channels(effective_tenant, provider=config.provider)
+    if not config.is_public:
+        channels = [ch for ch in channels if ch.source != "platform"]
     loads = channel_loads_sync(registry.db, effective_tenant)
     resolved, chain = resolve_and_chain_from_pool(
         config,
@@ -549,11 +551,14 @@ def resolve_composite_plan_sync(
     db: Session,
     config_row: ModelConfig,
     tenant_id: uuid.UUID | None = None,
+    *,
+    pairs: Sequence[tuple[str, str]] | None = None,
 ) -> ResolvedWithPlan:
     """组合解析 + 换渠道计划（sync）：取首个可解密候选，计划链自该位切片。"""
     effective_tenant = _normalize_tenant_id(tenant_id) or config_row.tenant_id
     composite = SOURCE.config_snapshot(config_row)
-    pairs = _member_pairs(composite)
+    if pairs is None:
+        pairs = _member_pairs(composite)
     if not pairs:
         raise _composite_unresolvable(composite, "composite config declares no members")
     members = _composite_members(
@@ -566,6 +571,11 @@ def resolve_composite_plan_sync(
     channels = SyncSQLChannelRegistry(db, SOURCE, cache=_shared_cache).get_active_channels(
         effective_tenant, provider=None
     )
+    # 平台成员只能由模型服务执行。自备候选为空时不初始化凭据解密器。
+    providers = {provider for provider, _ in pairs}
+    channels = [ch for ch in channels if ch.source != "platform" and ch.provider in providers]
+    if not channels:
+        raise _composite_unresolvable(composite, "no available composite member channel")
     resolved, chain = resolve_composite_head(
         composite,
         members,

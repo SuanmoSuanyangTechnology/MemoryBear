@@ -7,8 +7,11 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timedelta
 
-from sqlalchemy import delete, func, or_, select, text, update
+from redbear_model import ChannelSource
+from redbear_model.binding_writes import check_model_write
+from sqlalchemy import ColumnElement, case, delete, func, literal, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from app.core.utils.datetime_utils import utcnow_naive
@@ -16,6 +19,16 @@ from app.models.models_model import ModelChannel
 
 # update_attributes 中 api_base 的哨兵：显式传 None 表示"改为 NULL"，传 _UNSET 表示"不改"
 _UNSET = object()
+
+
+def channel_updated_at() -> ColumnElement[datetime]:
+    """仅平台行的版本需要严格推进，防止同微秒写入或时钟回拨。"""
+    now = utcnow_naive()
+    return case(
+        (ModelChannel.source == ChannelSource.PLATFORM,
+         func.greatest(now, ModelChannel.updated_at + timedelta(microseconds=1))),
+        else_=now,
+    )
 
 
 class ModelChannelRepository:
@@ -147,6 +160,8 @@ class ModelChannelRepository:
                 updated_at=utcnow_naive(),
             )
         )
+        if result.rowcount > 0:
+            check_model_write(self.db, "model_channels", [channel_id])
         return result.rowcount > 0
 
     def promote_to_provider_level(self, channel_id: uuid.UUID) -> bool:
@@ -162,6 +177,8 @@ class ModelChannelRepository:
             )
             .values(model_names=[], updated_at=utcnow_naive())
         )
+        if result.rowcount > 0:
+            check_model_write(self.db, "model_channels", [channel_id])
         return result.rowcount > 0
 
     def unbind_model_name(self, channel_id: uuid.UUID, model_name: str) -> bool:
@@ -188,10 +205,12 @@ class ModelChannelRepository:
         if result.rowcount > 0:
             # text SQL 绕过 ORM 不同步 identity map，需过期已加载实例防 stale 读
             self.db.expire_all()
+            check_model_write(self.db, "model_channels", [channel_id])
         return result.rowcount > 0
 
     def delete_if_empty(self, channel_id: uuid.UUID) -> bool:
         """点名渠道清空后删行；'[]' 守卫防并发并集（并集先提交则本语句 no-op）。"""
+        check_model_write(self.db, "model_channels", [channel_id], deleting=True)
         result = self.db.execute(
             delete(ModelChannel).where(
                 ModelChannel.id == channel_id,
@@ -225,12 +244,21 @@ class ModelChannelRepository:
         if is_active is not _UNSET:
             values["is_active"] = is_active
         if extra is not _UNSET:
-            values["extra"] = extra if extra is not None else {}
+            # 旧账修补只能补缺失字段，保留并发提交的撤销标记及凭据来源。
+            patch = {
+                k: v for k, v in (extra or {}).items() if k not in ("revoked", "local_credential")
+            }
+            merged = literal(patch, type_=ModelChannel.extra.type).op("||")(ModelChannel.extra)
+            values["extra"] = case(
+                (ModelChannel.source == ChannelSource.PLATFORM, merged),
+                else_=literal(extra or {}, type_=ModelChannel.extra.type),
+            )
         if values:
-            values["updated_at"] = utcnow_naive()
+            values["updated_at"] = channel_updated_at()
             self.db.execute(
                 update(ModelChannel).where(ModelChannel.id == channel_id).values(**values)
             )
+            check_model_write(self.db, "model_channels", [channel_id])
         row = self.get(channel_id)
         if row is None:
             raise LookupError(f"model channel {channel_id} not found")
@@ -254,6 +282,7 @@ class ModelChannelRepository:
                 updated_at=utcnow_naive(),
             )
         )
+        check_model_write(self.db, "model_channels", [channel_id])
         row = self.get(channel_id)
         if row is None:
             raise LookupError(f"model channel {channel_id} not found")

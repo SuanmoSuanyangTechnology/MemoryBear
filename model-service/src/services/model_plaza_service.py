@@ -175,6 +175,7 @@ class ModelPlazaService:
                 ModelConfig.tenant_id == tenant_id,
                 ModelConfig.model_id == ModelBase.id,
                 ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
+                ModelConfig.channel_id.is_(None),
             )
             .exists()
         )
@@ -252,6 +253,7 @@ class ModelPlazaService:
                 ModelConfig.tenant_id == tenant_id,
                 ModelConfig.model_id.in_(model_ids),
                 ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
+                ModelConfig.channel_id.is_(None),
             )
             .order_by(
                 ModelConfig.is_active.desc(), ModelConfig.created_at.asc(), ModelConfig.id.asc()
@@ -303,6 +305,7 @@ class ModelPlazaService:
                 ModelConfig.tenant_id == tenant_id,
                 ModelConfig.model_id == model.id,
                 ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
+                ModelConfig.channel_id.is_(None),
             )
             .first()
         )
@@ -322,6 +325,7 @@ class ModelPlazaService:
                     ModelConfig.tenant_id == tenant_id,
                     ModelConfig.model_id == model.id,
                     ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
+                    ModelConfig.channel_id.is_(None),
                 )
                 .first()
             )
@@ -452,6 +456,7 @@ class ModelPlazaService:
             .filter(
                 ModelConfig.id == model_config_id,
                 ModelConfig.tenant_id == tenant_id,
+                ModelConfig.channel_id.is_(None),
             )
             .with_for_update(of=ModelConfig)
             .first()
@@ -465,6 +470,7 @@ class ModelPlazaService:
             db,
             [model_config.id],
             base_pairs={(model_config.provider, model_config.name)},
+            tenant_id=tenant_id,
         )
         if impact["total"] > 0:
             total = impact["total"]

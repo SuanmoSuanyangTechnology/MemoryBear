@@ -42,6 +42,7 @@ from ..integrations.file_service import get_file_service_client
 from ..integrations.knowledge.context_factory import build_app_knowledge_context
 from ..integrations.knowledge.contracts import KnowledgeRetrievalSource
 from ..integrations.knowledge.runtime import get_knowledge_retriever
+from ..integrations.model.runtime import get_model_service_client
 from ..integrations.model.errors import ModelInvokeCancelledError, ModelInvokeFailedError
 from ..schemas.chunk_schema import RetrieveType
 from ..schemas.knowledge_retrieval_schema import KnowledgeRetrievalRequest
@@ -51,7 +52,7 @@ from ..models.agent_execution_model import AgentExecution
 from ..models.annotation_model import AppAnnotation, AppAnnotationHitLog, AppAnnotationSetting
 from ..models.appshare_model import AppShare
 from ..models.knowledgeshare_model import KnowledgeShare
-from ..models.models_model import Modality, ModelFeature, ModelType
+from ..models.models_model import Modality, ModelFeature, ModelProvider, ModelType
 from ..repositories.tool_repository import ToolRepository
 from ..schemas.app_schema import FileInput, Citation, FileType, TransferMethod
 from ..schemas.model_schema import ModelInfo
@@ -2118,13 +2119,15 @@ class AgentRunService:
                     workspace_id=workspace_id,
                 )
                 if used_context_engine and not skip_save:
-                    _ctx_kwargs = dict(
-                        features=features_config,
-                        conversation_id=uuid.UUID(conversation_id),
-                        current_provider=api_key_config.get("provider"),
-                        legacy_max_history=current_settings().agent_max_history,
-                        model_config_id=model_config.id,
-                    )
+                    _ctx_kwargs: dict[str, Any] = {
+                        "features": {"context_engine": {"enabled": True}},
+                        "tenant_id": tenant_id,
+                        "workspace_id": workspace_id,
+                        "conversation_id": uuid.UUID(conversation_id),
+                        "current_provider": api_key_config.get("provider"),
+                        "legacy_max_history": current_settings().agent_max_history,
+                        "model_config_id": model_config.id,
+                    }
                     async def _run_after_turn(kwargs=_ctx_kwargs):
                         async with get_async_db_context() as db2:
                             await ContextEngineManager(db2).after_app_turn(**kwargs)
@@ -2909,13 +2912,15 @@ class AgentRunService:
                     workspace_id=workspace_id,
                 )
                 if used_context_engine and not skip_save:
-                    _ctx_kwargs = dict(
-                        features=features_config,
-                        conversation_id=uuid.UUID(conversation_id),
-                        current_provider=api_key_config.get("provider"),
-                        legacy_max_history=current_settings().agent_max_history,
-                        model_config_id=_model_config_id,
-                    )
+                    _ctx_kwargs: dict[str, Any] = {
+                        "features": {"context_engine": {"enabled": True}},
+                        "tenant_id": tenant_id,
+                        "workspace_id": workspace_id,
+                        "conversation_id": uuid.UUID(conversation_id),
+                        "current_provider": api_key_config.get("provider"),
+                        "legacy_max_history": current_settings().agent_max_history,
+                        "model_config_id": _model_config_id,
+                    }
                     async def _run_after_turn(kwargs=_ctx_kwargs):
                         async with get_async_db_context() as db2:
                             await ContextEngineManager(db2).after_app_turn(**kwargs)
@@ -3005,17 +3010,7 @@ class AgentRunService:
             if not sub_agent:
                 end_data["suggested_questions"] = suggested_questions
                 end_data["audio_url"] = stream_audio_url
-                # Check whether TTS has finished (non-blocking; does not cancel the task)
-                audio_status = "pending"
-                if tts_task is not None and tts_task.done():
-                    # Task already done; check for an exception
-                    try:
-                        tts_task.result()
-                        audio_status = "completed"
-                    except Exception as e:
-                        logger.warning(f"TTS任务异常: {e}")
-                        audio_status = "failed"
-                end_data["audio_status"] = audio_status if stream_audio_url else None
+                end_data["audio_status"] = self._tts_status(tts_task) if stream_audio_url else None
             yield self._format_sse_event("end", end_data)
 
             logger.info(
@@ -3793,6 +3788,24 @@ class AgentRunService:
             logger.warning(f"生成建议问题失败: {e}")
             return []
 
+    @staticmethod
+    def _tts_config(features: dict[str, Any], reference: dict[str, Any]) -> dict[str, Any] | None:
+        config = features.get("text_to_speech")
+        if not isinstance(config, dict) or not config.get("enabled"):
+            return None
+        # 新自备连接只提供对话引用，不能因缺少明文 Key 而发起平台合成。
+        if reference.get("api_key") is None and reference.get("provider") != ModelProvider.SPEEDBEAR:
+            return None
+        return config
+
+    @staticmethod
+    def _tts_status(task: asyncio.Task | None) -> str:
+        if task is None or not task.done():
+            return "pending"
+        if task.cancelled() or task.exception() is not None or task.result() is False:
+            return "failed"
+        return "completed"
+
     async def _generate_tts(
             self,
             features_config: Dict[str, Any],
@@ -3802,8 +3815,8 @@ class AgentRunService:
             workspace_id: Optional[uuid.UUID] = None,
     ) -> Optional[str]:
         """Register a pending record and return audio_url first; stream the audio content to storage in the background."""
-        tts_config = features_config.get("text_to_speech", {})
-        if not isinstance(tts_config, dict) or not tts_config.get("enabled"):
+        tts_config = self._tts_config(features_config, api_key_config)
+        if tts_config is None:
             return None
         if not text or not text.strip():
             return None
@@ -3814,7 +3827,6 @@ class AgentRunService:
             )
 
         provider = api_key_config.get("provider", "openai")
-        api_key = api_key_config.get("api_key")
         api_base = api_key_config.get("api_base")
         voice = tts_config.get("voice")
         file_ext, content_type = ".mp3", "audio/mpeg"
@@ -3847,7 +3859,12 @@ class AgentRunService:
         # Background task: stream-generate and write to storage, then mark the record completed
         async def _stream_to_storage():
             try:
-                if is_dashscope:
+                api_key = api_key_config.get("api_key")
+                if api_key is None:
+                    stream = get_model_service_client().speech(
+                        api_key_config, text, voice or "alloy", tenant_id, workspace_id
+                    )
+                elif is_dashscope:
                     stream = self._tts_dashscope_stream(
                         api_key=api_key,
                         text=text,
@@ -3872,7 +3889,7 @@ class AgentRunService:
                 )
                 logger.debug(f"TTS 流式写入完成，provider={provider}, file_key={file_key}")
             except Exception as e:
-                logger.warning(f"TTS 流式写入失败: {e}")
+                logger.warning("TTS 流式写入失败: %s", type(e).__name__)
                 try:
                     await file_client.fail(
                         tenant_id=tenant_id,
@@ -3881,7 +3898,7 @@ class AgentRunService:
                         file_id=pending.file_id,
                     )
                 except Exception as fail_exc:
-                    logger.warning(f"TTS 文件状态更新失败: {fail_exc}")
+                    logger.warning("TTS 文件状态更新失败: %s", type(fail_exc).__name__)
 
         asyncio.create_task(_stream_to_storage())
         return audio_url
@@ -3900,8 +3917,8 @@ class AgentRunService:
         The caller puts text chunks into text_queue and puts None when finished.
         The frontend can poll GET /storage/files/{file_id}/status to check whether the audio is ready.
         """
-        tts_config = features_config.get("text_to_speech", {})
-        if not isinstance(tts_config, dict) or not tts_config.get("enabled"):
+        tts_config = self._tts_config(features_config, api_key_config)
+        if tts_config is None:
             return None, None
         if tenant_id is None:
             raise BusinessException(
@@ -3910,7 +3927,6 @@ class AgentRunService:
             )
 
         provider = api_key_config.get("provider", "openai")
-        api_key = api_key_config.get("api_key")
         api_base = api_key_config.get("api_base")
         voice = tts_config.get("voice")
         file_ext, content_type = ".mp3", "audio/mpeg"
@@ -3942,7 +3958,12 @@ class AgentRunService:
 
         async def _run():
             try:
-                if is_dashscope:
+                api_key = api_key_config.get("api_key")
+                if api_key is None:
+                    audio_stream = get_model_service_client().speech(
+                        api_key_config, text_queue, voice or "alloy", tenant_id, workspace_id
+                    )
+                elif is_dashscope:
                     audio_stream = self._tts_dashscope_stream_from_queue(
                         api_key=api_key,
                         voice=voice or "longxiaochun",
@@ -3966,7 +3987,7 @@ class AgentRunService:
                 )
                 logger.debug(f"TTS 流式合成完成，provider={provider}, file_key={file_key}")
             except Exception as e:
-                logger.warning(f"TTS 流式合成失败: {e}")
+                logger.warning("TTS 流式合成失败: %s", type(e).__name__)
                 try:
                     await file_client.fail(
                         tenant_id=tenant_id,
@@ -3975,7 +3996,8 @@ class AgentRunService:
                         file_id=pending.file_id,
                     )
                 except Exception as fail_exc:
-                    logger.warning(f"TTS 文件状态更新失败: {fail_exc}")
+                    logger.warning("TTS 文件状态更新失败: %s", type(fail_exc).__name__)
+                return False
 
         task = asyncio.create_task(_run())
         return audio_url, task

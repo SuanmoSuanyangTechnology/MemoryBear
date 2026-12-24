@@ -6,6 +6,7 @@ import logging
 import uuid
 from typing import Any
 
+from redbear_model.binding_writes import check_model_write
 from sqlalchemy import delete, func, null, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -301,6 +302,7 @@ async def delete_knowledge_by_id_async(
     knowledge_id: uuid.UUID,
 ) -> int:
     try:
+        await db.run_sync(check_model_write, "knowledges", [knowledge_id], deleting=True)
         result = await db.execute(delete(Knowledge).where(Knowledge.id == knowledge_id))
         await db.commit()
         return result.rowcount or 0
