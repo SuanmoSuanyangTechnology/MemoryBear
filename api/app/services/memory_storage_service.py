@@ -233,7 +233,7 @@ class DataConfigService:  # 数据配置服务类（PostgreSQL）
 
         # 将 ORM 对象转换为字典列表，时间字段统一转为 UTC 毫秒时间戳
         data_list = []
-        for config, scene_name in results:
+        for config in results:
             # 安全地转换 user_id 为 int
             config_id_old = None
             if config.config_id_old:
@@ -250,11 +250,6 @@ class DataConfigService:  # 数据配置服务类（PostgreSQL）
                 "end_user_id": config.end_user_id,
                 "config_id_old": config_id_old,
                 "apply_id": config.apply_id,
-                # read_all_config is not in the announced removal list. Preserve the
-                # legacy response keys, but never query or write the retired ontology.
-                # 在v0.5.11实现这些契约变更和字段收缩。
-                "scene_id": str(config.scene_id) if config.scene_id else None,
-                "scene_name": None,
                 "is_system_default": config.is_default,  # 是否为系统默认配置
                 "llm_id": config.llm_id,
                 "embedding_id": config.embedding_id,
@@ -268,9 +263,6 @@ class DataConfigService:  # 数据配置服务类（PostgreSQL）
                 "state": config.state,
                 "chunker_strategy": config.chunker_strategy,
                 "pruning_enabled": config.pruning_enabled,
-                # Compatibility-only response value; do not derive it from a retired scene.
-                # 在v0.5.11实现这些契约变更和字段收缩。
-                "pruning_scene": "",
                 "pruning_threshold": config.pruning_threshold,
                 "enable_self_reflexion": config.enable_self_reflexion,
                 "iteration_period": config.iteration_period,

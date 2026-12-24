@@ -3879,12 +3879,6 @@
                 "default": null,
                 "required": true
               },
-              "pruning_scene": {
-                "annotation": "str | None",
-                "constraints": [],
-                "default": null,
-                "required": true
-              },
               "pruning_threshold": {
                 "annotation": "float | None",
                 "constraints": [],
@@ -3898,18 +3892,6 @@
                 "required": true
               },
               "rerank_id": {
-                "annotation": "str | None",
-                "constraints": [],
-                "default": null,
-                "required": true
-              },
-              "scene_id": {
-                "annotation": "str | None",
-                "constraints": [],
-                "default": null,
-                "required": true
-              },
-              "scene_name": {
                 "annotation": "str | None",
                 "constraints": [],
                 "default": null,
@@ -4163,12 +4145,6 @@
               },
               "pruning_enabled": {
                 "annotation": "bool | None",
-                "constraints": [],
-                "default": null,
-                "required": true
-              },
-              "pruning_scene": {
-                "annotation": "str | None",
                 "constraints": [],
                 "default": null,
                 "required": true
@@ -6170,12 +6146,6 @@
               "constraints": [],
               "default": null,
               "required": false
-            },
-            "scene_id": {
-              "annotation": "uuid.UUID | None",
-              "constraints": [],
-              "default": null,
-              "required": false
             }
           },
           "in": "body",
@@ -6389,12 +6359,6 @@
             },
             "pruning_enabled": {
               "annotation": "bool | None",
-              "constraints": [],
-              "default": null,
-              "required": false
-            },
-            "pruning_scene": {
-              "annotation": "str | None",
               "constraints": [],
               "default": null,
               "required": false

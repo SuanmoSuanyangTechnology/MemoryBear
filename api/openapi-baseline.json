@@ -5396,7 +5396,7 @@
           "V1 - Memory Config API"
         ],
         "summary": "Update Memory Config",
-        "description": "Update memory config basic info (name, description, scene).\n\nRequires API Key with 'memory' scope\nOnly configs belonging to the authorized workspace can be updated.",
+        "description": "Update memory config basic info (name, description).\n\nRequires API Key with 'memory' scope\nOnly configs belonging to the authorized workspace can be updated.",
         "operationId": "update_memory_config_v1_memory_config_update_config_put",
         "requestBody": {
           "content": {
@@ -10590,31 +10590,6 @@
             "title": "Workspace Id",
             "description": "工作空间ID（UUID）"
           },
-          "scene_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Scene Id",
-            "description": "兼容字段；本版本不再生效"
-          },
-          "pruning_scene": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Pruning Scene",
-            "description": "兼容字段；本版本不再生效"
-          },
           "llm_id": {
             "anyOf": [
               {
@@ -10755,19 +10730,6 @@
             ],
             "title": "Config Desc",
             "description": "配置描述（字符串）"
-          },
-          "scene_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Scene Id",
-            "description": "兼容字段；本版本不再生效"
           }
         },
         "type": "object",
@@ -10940,18 +10902,6 @@
             ],
             "title": "Pruning Enabled",
             "description": "是否启动智能语义剪枝"
-          },
-          "pruning_scene": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Pruning Scene",
-            "description": "兼容字段；本版本不再生效"
           },
           "pruning_threshold": {
             "anyOf": [

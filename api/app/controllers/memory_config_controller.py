@@ -522,14 +522,10 @@ async def update_config(
         api_logger.warning(f"用户 {current_user.username} 尝试更新配置但未选择工作空间")
         return fail(BizCode.INVALID_PARAMETER, "请先切换到一个工作空间", "current_workspace_id is None")
 
-    # scene_id remains an accepted compatibility field, although the retired ontology
-    # association is no longer written. A scene_id-only request therefore stays a
-    # successful no-op instead of becoming a new validation error for existing callers.
-    # 在v0.5.11实现这些契约变更和字段收缩。
-    if payload.config_name is None and payload.config_desc is None and payload.scene_id is None:
+    if payload.config_name is None and payload.config_desc is None:
         api_logger.warning(f"用户 {current_user.username} 尝试更新配置但未提供任何更新字段")
         return fail(BizCode.INVALID_PARAMETER, "请至少提供一个需要更新的字段",
-                    "config_name, config_desc, scene_id 均为空")
+                    "config_name, config_desc 均为空")
 
     async with get_async_db_context() as db:
         payload.config_id = await resolve_config_id_async(payload.config_id, db)
@@ -558,6 +554,9 @@ async def update_config_extracted(
     if workspace_id is None:
         api_logger.warning(f"用户 {current_user.username} 尝试更新提取配置但未选择工作空间")
         return fail(BizCode.INVALID_PARAMETER, "请先切换到一个工作空间", "current_workspace_id is None")
+
+    if payload.model_fields_set <= {"config_id"}:
+        return fail(BizCode.INVALID_PARAMETER, "请至少提供一个需要更新的字段", "未提供提取配置参数")
 
     async with get_async_db_context() as db:
         payload.config_id = await resolve_config_id_async(payload.config_id, db)
