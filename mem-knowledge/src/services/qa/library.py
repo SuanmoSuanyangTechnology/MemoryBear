@@ -20,7 +20,7 @@ from ..knowledge_model_validation import (
 from . import builds
 
 
-def _validate_fields(fields):
+def validate_fields(fields):
     for name in ("name", "description", "avatar", "external_id"):
         value = fields.get(name)
         if value is not None:
@@ -52,8 +52,13 @@ async def resolve_models(db, principal, values, runtime, *, create=False):
                     status_code=422,
                     diagnostic=f"{field} 空间默认模型 ID 无效",
                 ) from exc
-    if "embedding_id" in models and not models["embedding_id"]:
-        raise KnowledgeError.from_code("KB_WORKSPACE_EMBEDDING_MODEL_NOT_CONFIGURED")
+    for field, code in (
+        ("embedding_id", "KB_WORKSPACE_EMBEDDING_MODEL_NOT_CONFIGURED"),
+        ("reranker_id", "KB_WORKSPACE_RERANK_MODEL_NOT_CONFIGURED"),
+        ("llm_id", "KB_WORKSPACE_LLM_MODEL_NOT_CONFIGURED"),
+    ):
+        if field in models and not models[field]:
+            raise KnowledgeError.from_code(code)
     await validate_requested_knowledge_models(db, models, principal.tenant_id)
     # 远程可用性检查前结束只读事务，不占用连接等待模型服务。
     await db.commit()
@@ -66,7 +71,7 @@ async def create(db, values, principal, runtime, configuration):
     from ..knowledge import _prepare_knowledge_create
 
     fields = dict(values)
-    _validate_fields(fields)
+    validate_fields(fields)
     config = fields.pop("qa_config")
     fields.update(await resolve_models(db, principal, fields, runtime, create=True))
     fields.update(type="QA", permission_id=PermissionType.Private)
@@ -106,7 +111,7 @@ async def patch(db, owner, values, principal, runtime):
     if owner.permission_id != PermissionType.Private:
         raise KnowledgeError.from_code("KB_HTTP_FORBIDDEN")
     fields = dict(values)
-    _validate_fields(fields)
+    validate_fields(fields)
     if fields.pop("type", "qa") != "qa" or set(fields) - {
         "name",
         "description",
@@ -133,6 +138,10 @@ async def patch(db, owner, values, principal, runtime):
             diagnostic="问答库名称需为 1–50 字，描述最多 500 字",
         )
     kb_id = owner.id
+    # 首次编辑旧版未绑定三类模型的问答库时优先继承空间默认值。
+    for key in ("embedding_id", "reranker_id", "llm_id"):
+        if getattr(owner, key) is None:
+            fields.setdefault(key, None)
     fields.update(await resolve_models(db, principal, fields, runtime))
     if "parent_id" in fields:
         fields["parent_id"] = fields["parent_id"] or principal.workspace_id

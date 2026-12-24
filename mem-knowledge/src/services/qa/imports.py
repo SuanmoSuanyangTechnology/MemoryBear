@@ -5,12 +5,12 @@ import json
 from datetime import timedelta
 from uuid import uuid4
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from ...api.schemas.qa_entries import checked_text
 from ...errors import KnowledgeError
-from ...models.owned import QAJob, QASettings
+from ...models.owned import QAEntry, QAJob, QASettings
 from ...repositories import qa
 from ...utils.datetime_utils import to_timestamp_ms, utcnow_naive
 from ..knowledge_file_storage import KnowledgeFileStorage
@@ -27,6 +27,7 @@ def _encode(rows):
 async def preview(runtime, kb_id, principal, mode, filename, data):
     async with runtime.database.async_session() as db:
         lib = await qa.library(db, kb_id, principal, write=True)
+        current_count = await db.scalar(select(func.count(QAEntry.id)).where(lib.active))
     try:
         filename = checked_text(filename.replace("\\", "/").rsplit("/", 1)[-1])
     except ValueError as exc:
@@ -36,6 +37,7 @@ async def preview(runtime, kb_id, principal, mode, filename, data):
         preview_id=None,
         mode=mode,
         base_version=lib.version,
+        current_count=current_count,
         expires_at=None,
         can_import=not invalid,
         total=len(rows) + invalid,

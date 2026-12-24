@@ -1,11 +1,9 @@
-"""问答型知识库的管理端输入。手工录入与导入使用相同的内容校验。"""
+"""问答型知识库的管理端输入。手填标准问限制 200 字，导入按文件字段校验。"""
 
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
-
-from ...rag.faq.contracts import FAQContent
 
 
 class QAInput(BaseModel):
@@ -34,29 +32,38 @@ def checked_text(value: str) -> str:
     return value
 
 
-class QAContent(QAInput):
-    standard_question: Question
+class QARecord(QAInput):
+    standard_question: RequiredText
     standard_answer: RequiredText
     similar_questions: list[RequiredText] = Field(default_factory=list)
     negative_questions: list[RequiredText] = Field(default_factory=list)
     is_enabled: StrictBool = True
 
     @model_validator(mode="after")
-    def relationships(self) -> Self:
-        FAQContent(
-            standard_question=checked_text(self.standard_question),
-            answers=[checked_text(self.standard_answer)],
-            similar_questions=[checked_text(q) for q in self.similar_questions],
-            negative_questions=[checked_text(q) for q in self.negative_questions],
-        )
+    def normalize_phrases(self) -> Self:
+        checked_text(self.standard_question)
+        checked_text(self.standard_answer)
+        # 标签在组内去重。相似问和反例分别维护，允许两组出现相同内容。
+        self.similar_questions = list(dict.fromkeys(map(checked_text, self.similar_questions)))
+        self.negative_questions = list(dict.fromkeys(map(checked_text, self.negative_questions)))
         return self
 
 
-class ExpectedVersion(QAInput):
-    expected_row_version: Version
+class QAContent(QARecord):
+    standard_question: Question
 
 
-class QAEdit(ExpectedVersion):
+class EntryChange(QAInput):
+    @model_validator(mode="before")
+    @classmethod
+    def legacy_fields(cls, value):
+        # 滚动发布时兼容仍携带旧字段的页面，新契约不再要求版本。
+        if isinstance(value, dict) and "expected_row_version" in value:
+            return {k: v for k, v in value.items() if k != "expected_row_version"}
+        return value
+
+
+class QAEdit(EntryChange):
     standard_question: Question | None = None
     standard_answer: RequiredText | None = None
     similar_questions: list[RequiredText] | None = None
@@ -65,13 +72,14 @@ class QAEdit(ExpectedVersion):
 
     @model_validator(mode="after")
     def require_change(self) -> Self:
-        keys = self.model_fields_set - {"expected_row_version"}
-        if not keys or any(getattr(self, key) is None for key in keys):
+        if not self.model_fields_set or any(
+            getattr(self, k) is None for k in self.model_fields_set
+        ):
             raise ValueError("至少提交一个有效字段，清空问法请传 []")
         return self
 
 
-class QAEnabled(ExpectedVersion):
+class QAEnabled(EntryChange):
     is_enabled: StrictBool
 
 

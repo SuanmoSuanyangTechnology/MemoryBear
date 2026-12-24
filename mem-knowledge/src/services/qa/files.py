@@ -10,7 +10,7 @@ from pathlib import Path
 import openpyxl
 from pydantic import ValidationError
 
-from ...api.schemas.qa_entries import QAContent, normalized
+from ...api.schemas.qa_entries import QARecord
 from ...errors import KnowledgeError
 
 COLUMNS = ("问题", "答案", "相似问", "反例", "状态", "来源", "更新时间")
@@ -18,14 +18,16 @@ FIELDS = {
     "问题": "standard_question",
     "标准问": "standard_question",
     "question": "standard_question",
+    "q": "standard_question",
     "答案": "standard_answer",
     "标准答案": "standard_answer",
     "answer": "standard_answer",
+    "a": "standard_answer",
     "相似问": "similar_questions",
     "反例": "negative_questions",
     "negative_examples": "negative_questions",
-    "状态": "is_enabled",
-    "enabled": "is_enabled",
+    "negativeexamples": "negative_questions",
+    "similarquestions": "similar_questions",
 }
 PHRASE_SEPARATOR = "#"
 MAX_ROWS = 10000
@@ -40,14 +42,14 @@ def issue(position, field, message):
 
 def _strings(value):
     if isinstance(value, list):
-        return value
+        return [x for x in value if not isinstance(x, str) or x.strip()]
     if not isinstance(value, str):
         return value
     if value.strip().startswith("["):
         try:
             parsed = json.loads(value)
             if isinstance(parsed, list):
-                return parsed
+                return _strings(parsed)
         except ValueError:
             pass
     return [q.strip() for q in value.split(PHRASE_SEPARATOR) if q.strip()]
@@ -69,7 +71,7 @@ def _table(rows):
             header = [_key(cell) for cell in row]
             if not {"standard_question", "standard_answer"}.issubset(header):
                 raise ValueError("缺少问题或答案列")
-            for field in QAContent.model_fields:
+            for field in QARecord.model_fields:
                 if header.count(field) > 1:
                     raise ValueError("列名重复")
             continue
@@ -78,7 +80,7 @@ def _table(rows):
             continue
         source = {}
         for name, value in zip(header, row, strict=False):
-            if name in QAContent.model_fields and value is not None and value != "":
+            if name in QARecord.model_fields and value is not None and value != "":
                 text = str(value)
                 if text.startswith("'") and text[1:2] in ("=", "+", "-", "@", "'"):
                     text = text[1:]
@@ -131,24 +133,18 @@ def _parse(row):
             raise ValueError("字段重复")
         if key in {"similar_questions", "negative_questions"}:
             v = _strings(v)
-        if key == "is_enabled" and isinstance(v, str):
-            v = {
-                "已启用": True,
-                "已禁用": False,
-                "true": True,
-                "false": False,
-                "1": True,
-                "0": False,
-            }.get(v.strip().lower(), v)
+        # 原型按新增条目处理，忽略导出表中的启停状态和审计字段。
+        if key not in QARecord.model_fields or key == "is_enabled":
+            continue
         fields[key] = v
-    return QAContent.model_validate(fields)
+    return QARecord.model_validate(fields)
 
 
 def parse_file(filename, data):
     ext = Path(filename).suffix.lower()
     if ext not in {".csv", ".xlsx", ".json"}:
         raise KnowledgeError.from_code("KB_QA_IMPORT_FILE_TYPE_UNSUPPORTED", status_code=415)
-    rows, errors, seen = [], [], {}
+    rows, errors = [], []
     invalid = 0
     try:
         for index, (pos, raw) in enumerate(_rows(ext, data), 1):
@@ -156,14 +152,7 @@ def parse_file(filename, data):
                 raise KnowledgeError.from_code("KB_HTTP_TOO_LARGE")
             try:
                 content = _parse(raw)
-                key = normalized(content.standard_question)
-                if key in seen and seen[key] != content:
-                    raise ValueError("同一标准问存在不同内容")
-                if key in seen:
-                    rows.append({"position": pos, "duplicate": True})
-                else:
-                    seen[key] = content
-                    rows.append({"position": pos, "content": content.model_dump()})
+                rows.append({"position": pos, "content": content.model_dump()})
             except (ValidationError, ValueError) as exc:
                 invalid += 1
                 if len(errors) >= MAX_ERRORS:
@@ -172,13 +161,24 @@ def parse_file(filename, data):
                     err = exc.errors(include_input=False, include_url=False)[0]
                     field = ".".join(map(str, err["loc"])) or "row"
                     msg = {
-                        "standard_question": "标准问必填且最多 200 字",
+                        "standard_question": "问题为必填项",
                         "standard_answer": "答案为必填项",
-                        "is_enabled": "状态应为已启用或已禁用",
-                    }.get(field, "字段类型错误或正反问法冲突")
+                    }.get(field, "字段格式错误")
                 else:
                     field, msg = "row", str(exc)
-                errors.append(issue(pos, field, msg))
+                failed = issue(pos, field, msg)
+                if isinstance(raw, dict):
+                    question = next(
+                        (v for k, v in raw.items() if _key(k) == "standard_question"), ""
+                    )
+                    failed["question"] = (
+                        str(question or "")
+                        .strip()[:200]
+                        .replace("\x00", "")
+                        .encode("utf-8", "replace")
+                        .decode()
+                    )
+                errors.append(failed)
     except KnowledgeError:
         raise
     except (

@@ -9,7 +9,7 @@ from uuid import UUID, uuid5
 
 from sqlalchemy import func, select, update
 
-from ...api.schemas.qa_entries import QAContent
+from ...api.schemas.qa_entries import QARecord
 from ...errors import KnowledgeError
 from ...errors.model_errors import ModelRole
 from ...integrations.model.errors import ModelInvokeFailedError
@@ -42,7 +42,7 @@ def projection(row):
     return {
         "id": row.id,
         "row_version": row.row_version,
-        **{k: getattr(row, k) for k in QAContent.model_fields},
+        **{k: getattr(row, k) for k in QARecord.model_fields},
     }
 
 
@@ -92,39 +92,11 @@ async def rebuild(runtime, lib, target, model, job=None):
     await _check_index(runtime, target)
 
 
-async def _existing(db, lib, rows):
-    keys = [row.question_key for _, row in rows]
-    if not keys:
-        return {}
-    return {
-        r.question_key: r
-        for r in await db.scalars(select(QAEntry).where(lib.active, QAEntry.question_key.in_(keys)))
-    }
-
-
-def _failure(progress, pos, field, message, *, conflict=False):
-    progress["conflict_count" if conflict else "failed_count"] += 1
+def _failure(progress, pos, row):
+    progress["failed_count"] += 1
     if len(progress["errors"]) < MAX_ERRORS:
-        progress["errors"].append(issue(pos, field, message))
-
-
-def _skip_existing(rows, existing, progress):
-    create = []
-    for pos, row in rows:
-        stored = existing.get(row.question_key)
-        if stored is None:
-            create.append((pos, row))
-        elif all(getattr(stored, key) == getattr(row, key) for key in QAContent.model_fields):
-            progress["skipped_count"] += 1
-        else:
-            _failure(
-                progress,
-                pos,
-                "standard_question",
-                "同一标准问已有其他内容或状态，已保留原条目",
-                conflict=True,
-            )
-    return create
+        error = issue(pos, "row", "导入失败，请检查内容和模型后重试")
+        progress["errors"].append({**error, "question": row.standard_question[:200]})
 
 
 async def _write_batch(runtime, job, target, model, candidates, progress):
@@ -143,7 +115,7 @@ async def _write_batch(runtime, job, target, model, candidates, progress):
         # 追加时隔离坏行，避免整批成功的答案被同一批的一条超长文本挡住。
         if len(candidates) == 1:
             pos, row = candidates[0]
-            _failure(progress, pos, "row", "导入失败，请检查内容和模型后重试")
+            _failure(progress, pos, row)
             return []
         mid = len(candidates) // 2
         left = await _write_batch(runtime, job, target, model, candidates[:mid], progress)
@@ -172,23 +144,16 @@ async def _import(runtime, job, lib, target, model):
             row = qa.new_entry(
                 target,
                 job.actor_id,
-                QAContent.model_validate(item["content"]),
+                QARecord.model_validate(item["content"]),
                 source=job.args["source"],
                 entry_id=uuid5(job.id, str(pos)),
             )
             candidates.append((pos, row))
-        if append:
-            async with runtime.database.async_session() as db:
-                candidates = _skip_existing(
-                    candidates, await _existing(db, lib, candidates), progress
-                )
         ready = await _write_batch(runtime, job, target, model, candidates, progress)
         async with runtime.database.async_session() as db, db.begin():
             _guard(await qa.load_library(db, job.kb_id), job)
             if append and ready:
                 await qa.advance(db, lib)
-                # 写入时再次比对，保护向量化期间新建的同名条目。
-                ready = _skip_existing(ready, await _existing(db, lib, ready), progress)
                 progress["success_count"] += len(ready)
             db.add_all(row for _, row in ready)
             await db.flush()

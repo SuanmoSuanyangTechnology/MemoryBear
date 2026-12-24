@@ -266,7 +266,7 @@ class KnowledgeRetrievalPreparation:
         local_selections = [
             cls._resolve_local_selection(request, ref.config, target_count) for ref in refs
         ]
-        # 手工问答无需强制配置重排模型。未指定模型策略时允许回退至加权。
+        # 兼容早期未绑定重排模型的存量问答库。
         for i, ref in enumerate(refs):
             if (
                 ref.qa
@@ -486,7 +486,7 @@ class KnowledgeRetrievalPreparation:
             if ref.knowledge.is_qa:
                 from .qa.retrieval import validate
 
-                validate(request, cls._resolve_retrieve_type(request, ref.config), ref.config)
+                validate(request, cls._resolve_retrieve_type(request, ref.config))
                 lib = await qa.load_library(db, ref.knowledge.id, active_only=True)
                 if lib is not None and lib.tenant_id == principal.tenant_id:
                     prepared.append(replace(ref, qa=lib))

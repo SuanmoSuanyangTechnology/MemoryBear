@@ -20,7 +20,6 @@ from ..knowledge_capacity import check_workspace_capacity
 from ..permission_dependencies import KNOWLEDGE_READ, qa_import_guard, require_knowledge_action
 from ..schemas.common import SuccessEnvelope, success
 from ..schemas.qa_entries import (
-    ExpectedVersion,
     ImportMode,
     QAConfirmImport,
     QAContent,
@@ -184,8 +183,7 @@ async def edit_entry(
                 kb_id,
                 principal,
                 qa_id,
-                body.expected_row_version,
-                changes=body.model_dump(exclude_unset=True, exclude={"expected_row_version"}),
+                changes=body.model_dump(exclude_unset=True),
             )
         )
 
@@ -202,7 +200,6 @@ async def enable_entry(
                 kb_id,
                 principal,
                 qa_id,
-                body.expected_row_version,
                 changes={"is_enabled": body.is_enabled},
             )
         )
@@ -210,14 +207,10 @@ async def enable_entry(
 
 @router.post("/{qa_id}/index/retry", deprecated=True, dependencies=Write)
 async def retry_index(
-    kb_id: UUID, qa_id: UUID, body: ExpectedVersion, principal: User, runtime: Runtime
+    kb_id: UUID, qa_id: UUID, principal: User, runtime: Runtime
 ) -> SuccessEnvelope[dict]:
     async with runtime.database.async_session() as db:
-        return success(
-            await entries.mutate(
-                runtime, db, kb_id, principal, qa_id, body.expected_row_version, retry=True
-            )
-        )
+        return success(await entries.mutate(runtime, db, kb_id, principal, qa_id, retry=True))
 
 
 @router.delete("/{qa_id}", dependencies=[Depends(require_knowledge_action("delete"))])
@@ -226,11 +219,6 @@ async def delete_entry(
     qa_id: UUID,
     principal: User,
     runtime: Runtime,
-    expected_row_version: int = Query(..., ge=1, le=2**63 - 1),
 ) -> SuccessEnvelope[dict]:
     async with runtime.database.async_session() as db:
-        return success(
-            await entries.mutate(
-                runtime, db, kb_id, principal, qa_id, expected_row_version, delete=True
-            )
-        )
+        return success(await entries.mutate(runtime, db, kb_id, principal, qa_id, delete=True))

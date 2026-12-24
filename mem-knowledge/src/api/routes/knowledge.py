@@ -28,6 +28,7 @@ from ...rag.knowledge_graph.config import (
     resolve_graph_pipeline,
 )
 from ...rag.knowledge_graph.elasticsearch_store import GraphElasticsearchStore
+from ...repositories import knowledge as knowledge_repository
 from ...repositories.chunk_reads import deleting_sources
 from ...repositories.file import visible_file
 from ...repositories.model_registry import AsyncSQLModelRegistry
@@ -342,6 +343,14 @@ async def copy_knowledge(
 ) -> SuccessEnvelope[dict[str, Any]]:
     await check_workspace_capacity(request, runtime, principal)
     async with runtime.database.async_session() as db:
+        source = await knowledge_repository.get_knowledge_by_id_in_workspace_async(
+            db, knowledge_id, principal.workspace_id
+        )
+        if source is not None and source.is_qa:
+            from ...services.qa.copy import copy_library
+
+            data = await copy_library(db, source, principal, runtime, name)
+            return _success(request, data, "Knowledge base copied")
         data = await knowledge_copy_service.copy_knowledge_configuration(
             db,
             knowledge_id,

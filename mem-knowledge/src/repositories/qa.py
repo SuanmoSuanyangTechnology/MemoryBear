@@ -8,7 +8,7 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.dependencies import Principal
-from ..api.schemas.qa_entries import QAContent, normalized
+from ..api.schemas.qa_entries import QARecord, normalized
 from ..errors import KnowledgeError
 from ..models.owned import Knowledge, KnowledgeShare, PermissionType, QAEntry, QAJob, QASettings
 from ..models.references import Workspace
@@ -234,6 +234,7 @@ def readable_entries(lib, keyword, is_enabled):
             or_(
                 QAEntry.standard_question.icontains(term, autoescape=True),
                 QAEntry.standard_answer.icontains(term, autoescape=True),
+                QAEntry.source.icontains(term, autoescape=True),
                 contains_item(QAEntry.similar_questions),
                 contains_item(QAEntry.negative_questions),
             )
@@ -252,12 +253,10 @@ def serialize(row, kb_id):
     return {
         "id": row.id,
         "kb_id": kb_id,
-        **{k: getattr(row, k) for k in QAContent.model_fields},
+        **{k: getattr(row, k) for k in QARecord.model_fields},
         "source": row.source,
         "created_at": to_timestamp_ms(row.created_at),
         "updated_at": to_timestamp_ms(row.updated_at),
-        "row_version": row.row_version,
-        "content_revision": row.content_revision,
         "indexing": {
             "status": row.index_status,
             "retryable": row.index_status == "failed",

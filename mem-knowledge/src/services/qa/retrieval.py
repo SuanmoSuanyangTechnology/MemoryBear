@@ -13,7 +13,7 @@ from ...errors import KnowledgeError
 from ...errors.mapping import map_text_embedding_error
 from ...models.owned import QAEntry
 from ...rag.models.chunk import DocumentChunk
-from ...rag.qa.index import embed_query, exact_key, projection_text
+from ...rag.qa.index import embed_query, projection_text
 from ...rag.retrieval.elasticsearch_queries import (
     build_vector_script_query,
     full_text_hits_to_chunks,
@@ -27,7 +27,7 @@ MAX_DEPTH = 500
 MAX_ROUNDS = 5
 
 
-def validate(request, kind, config):
+def validate(request, kind):
     if isinstance(request.normalized_query, ImageRetrievalQuery):
         raise KnowledgeError.from_code("KB_FAQ_IMAGE_QUERY_UNSUPPORTED")
     if request.file_names_filter:
@@ -40,9 +40,7 @@ def validate(request, kind, config):
             and not request.metadata_filters_resolved
         ):
             raise KnowledgeError.from_code("KB_FAQ_AUTO_METADATA_UNSUPPORTED")
-    if kind not in {RetrieveType.HYBRID, RetrieveType.SEMANTIC, RetrieveType.PARTICIPLE} or (
-        kind is RetrieveType.HYBRID and request.graph_retrieval_mix_enabled_for(config)
-    ):
+    if kind not in {RetrieveType.HYBRID, RetrieveType.SEMANTIC, RetrieveType.PARTICIPLE}:
         raise KnowledgeError.from_code("KB_VALIDATION_ERROR", diagnostic="问答库仅支持文本检索")
 
 
@@ -65,7 +63,7 @@ async def _eligible(db, lib, ids, text):
     }
 
 
-def _candidates(lib, rows, channels, text):
+def _candidates(lib, rows, channels):
     # 每条取各通道最佳分，不因重复命中积累额外权重。
     by_id = {}
     for channel, hits in channels:
@@ -82,21 +80,15 @@ def _candidates(lib, rows, channels, text):
                 lib, questions, row.standard_answer, position
             ):
                 continue
-            if channel == "exact":
-                position = next(
-                    (n for n, q in enumerate(questions) if normalized(q) == normalized(text)), None
-                )
-                if position is None:
-                    continue
-            elif lib.question_index_mode == "combined":
+            if lib.question_index_mode == "combined":
                 position = None
-            score = 1.0 if channel == "exact" else min(1.0, meta["score"])
+            score = min(1.0, meta["score"])
             old = by_id.get(identity)
             semantic = old.semantic_score if old else None
             keyword = old.participle_score if old else None
-            if channel in ("semantic", "exact"):
+            if channel == "semantic":
                 semantic = max(score, semantic or 0)
-            if channel in ("keyword", "exact"):
+            if channel == "keyword":
                 keyword = max(score, keyword or 0)
             chunk = old.chunk if old else None
             if chunk is None or chunk.metadata["score"] < score:
@@ -148,8 +140,7 @@ async def search(runtime, client, target, request, ranker):
             )
 
         try:
-            exact = await query({"term": {"exact": exact_key(text)}})
-            channels = [("exact", full_text_hits_to_chunks(exact, None))]
+            channels = []
             if params.retrieve_type != RetrieveType.SEMANTIC:
                 keyword = await query({"match": {"page_content": text}})
                 channels.append(
@@ -173,7 +164,7 @@ async def search(runtime, client, target, request, ranker):
         ids = {UUID(hit.metadata["doc_id"]) for _, hits in channels for hit in hits}
         async with runtime.database.async_session() as db:
             rows = await _eligible(db, lib, ids, text)
-            candidates = _candidates(lib, rows, channels, text)
+            candidates = _candidates(lib, rows, channels)
         if (
             len(candidates) >= params.top_k
             or depth >= MAX_DEPTH
@@ -182,24 +173,13 @@ async def search(runtime, client, target, request, ranker):
             break
         depth = min(MAX_DEPTH, 2 * depth)
     if params.retrieve_type == RetrieveType.HYBRID and candidates:
-        exact = [
-            c
-            for c in candidates
-            if normalized(c.chunk.metadata["matched_question"] or "") == normalized(text)
-        ]
-        exact_ids = {c.chunk.metadata["qa_id"] for c in exact}
-        others = [c for c in candidates if c.chunk.metadata["qa_id"] not in exact_ids]
-        slots = params.top_k - len(exact)
-        ranked = []
-        if slots > 0 and others:
-            ranked = await RerankEngine(model_ranker=ranker).rank(
-                query=text,
-                candidates=others,
-                plan=params.local_rerank,
-                top_k=slots,
-                score_threshold=params.rerank_score_threshold,
-            )
-        candidates = exact + ranked
+        candidates = await RerankEngine(model_ranker=ranker).rank(
+            query=text,
+            candidates=candidates,
+            plan=params.local_rerank,
+            top_k=params.top_k,
+            score_threshold=params.rerank_score_threshold,
+        )
     return TargetRetrievalResult(
         candidates=tuple(candidates[: params.top_k]), query_vector=tuple(vector) if vector else None
     )

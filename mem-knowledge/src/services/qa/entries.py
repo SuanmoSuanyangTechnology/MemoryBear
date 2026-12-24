@@ -6,9 +6,8 @@ from uuid import UUID, uuid4
 
 from pydantic import ValidationError
 from sqlalchemy import func, select, update
-from sqlalchemy.exc import IntegrityError
 
-from ...api.schemas.qa_entries import QAContent, normalized
+from ...api.schemas.qa_entries import QARecord, normalized
 from ...errors import KnowledgeError
 from ...models.owned import QAEntry
 from ...rag.qa import index
@@ -21,13 +20,16 @@ logger = logging.getLogger(__name__)
 
 async def listing(db, kb_id, principal, keyword, enabled, page, pagesize):
     lib = await qa.library(db, kb_id, principal)
-    stmt = qa.readable_entries(lib, keyword, enabled)
+    matches = qa.readable_entries(lib, keyword, None)
     total, active = (
         await db.execute(
-            select(func.count(), func.count().filter(QAEntry.is_enabled)).where(lib.active)
+            matches.with_only_columns(
+                func.count(), func.count().filter(QAEntry.is_enabled)
+            ).order_by(None)
         )
     ).one()
-    count = await db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery()))
+    count = total if enabled is None else active if enabled else total - active
+    stmt = matches if enabled is None else matches.where(QAEntry.is_enabled == enabled)
     items = await db.scalars(stmt.offset((page - 1) * pagesize).limit(pagesize))
     return {
         "items": [qa.serialize(row, kb_id) for row in items],
@@ -57,7 +59,7 @@ async def _save(db, lib, row, values):
         .execution_options(populate_existing=True, synchronize_session=False)
     )
     if current is None:
-        raise qa.conflict("expected_row_version 已过期")
+        raise qa.conflict("问答已变更，请重试")
     return current
 
 
@@ -139,14 +141,12 @@ async def _publish(runtime, db, lib, actor, row, values=None):
             current = await _save(db, lib, row, values)
             result = qa.serialize(current, lib.kb_id)
             committing = True
-    except (Exception, asyncio.CancelledError) as exc:
+    except (Exception, asyncio.CancelledError):
         # 提交回执丢失时，PG 可能已经生效，不能误删正在服务的候选。
         if enabled and not committing:
             await _cleanup(runtime, lib, actor, rollback)
         elif not enabled:
             await _restore_if_current(runtime, lib, identity, revision - 1, originals)
-        if isinstance(exc, IntegrityError) and getattr(exc.orig, "sqlstate", None) == "23505":
-            raise qa.conflict("标准问已存在") from exc
         raise
     if enabled and revision > 1:
         await _cleanup(runtime, lib, actor, scope | {"before": revision})
@@ -156,10 +156,6 @@ async def _publish(runtime, db, lib, actor, row, values=None):
 async def create(runtime, db, kb_id, principal, body):
     lib = await qa.library(db, kb_id, principal, write=True)
     row = qa.new_entry(lib, principal.actor_id, body)
-    if await db.scalar(
-        select(QAEntry.id).where(lib.active, QAEntry.question_key == row.question_key)
-    ):
-        raise qa.conflict("标准问已存在")
     return await _publish(runtime, db, lib, principal.actor_id, row)
 
 
@@ -169,7 +165,6 @@ async def mutate(
     kb_id: UUID,
     principal,
     entry_id,
-    version,
     *,
     changes=None,
     delete=False,
@@ -177,14 +172,12 @@ async def mutate(
 ):
     lib = await qa.library(db, kb_id, principal, write=True)
     row = await qa.get_entry(db, lib, entry_id)
-    if version != row.row_version:
-        raise qa.conflict("expected_row_version 已过期")
-    before = {key: getattr(row, key) for key in QAContent.model_fields}
+    before = {key: getattr(row, key) for key in QARecord.model_fields}
     try:
-        content = QAContent.model_validate(before | (changes or {}))
+        content = QARecord.model_validate(before | (changes or {}))
     except ValidationError as exc:
         raise KnowledgeError.from_code(
-            "KB_VALIDATION_ERROR", status_code=422, diagnostic="标准问、相似问或反例重复或冲突"
+            "KB_VALIDATION_ERROR", status_code=422, diagnostic="问答内容无效"
         ) from exc
     if retry and (not row.is_enabled or row.index_status != "failed"):
         raise qa.conflict("仅可重试旧版未成功的启用条目")
@@ -194,7 +187,7 @@ async def mutate(
     changed = any(value != before[key] for key, value in values.items() if key != "is_enabled")
     values.update(
         question_key=normalized(content.standard_question),
-        row_version=version + 1,
+        row_version=row.row_version + 1,
         content_revision=row.content_revision + int(changed),
         updated_at=utcnow_naive(),
         updated_by=principal.actor_id,

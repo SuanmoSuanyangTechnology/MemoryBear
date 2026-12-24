@@ -1,6 +1,5 @@
 """索引只保存召回文本和定位信息。问法在同一修订内编号，旧索引不覆盖新修订。"""
 
-import hashlib
 import math
 from itertools import batched
 from uuid import UUID
@@ -9,16 +8,10 @@ from elasticsearch import BadRequestError, NotFoundError
 from elasticsearch.helpers import async_bulk, async_scan
 from redbear_model import EmbeddingPurpose, EmbeddingRequest, TextEmbeddingContent
 
-from ...api.schemas.qa_entries import normalized
 from ...integrations.model.views import is_qwen3_vl_embedding_view
 from ..faq.index import FAQTarget, embedding_for, query_vector
 from ..retrieval.async_elasticsearch import AsyncChunkStore
 from ..vdb.vector_policy import dense_vector_mapping, es_version
-
-
-def exact_key(text):
-    # 避免较长相似问超过 ES keyword 长度限制。
-    return hashlib.sha256(normalized(text).encode()).hexdigest()
 
 
 def projection_text(lib, questions, answer, position):
@@ -36,14 +29,12 @@ def projections(lib, row, attempt=None):
     revision = row["row_version"]
     combined = lib.question_index_mode == "combined"
     for position in range(1 if combined else len(questions)):
-        question = questions[position]
         text = projection_text(lib, questions, row["standard_answer"], position)
         yield {
             "_index": lib.index_name,
             "_id": _key(row["id"], revision, position, attempt),
             "_source": {
                 "page_content": text,
-                "exact": [exact_key(q) for q in questions] if combined else [exact_key(question)],
                 "metadata": {
                     "doc_id": str(row["id"]),
                     "row_version": revision,
@@ -98,7 +89,6 @@ async def _ensure(client, index, dimensions, multimodal):
                 "dynamic": "strict",
                 "properties": {
                     "page_content": {"type": "text", "similarity": "BM25"},
-                    "exact": {"type": "keyword"},
                     "vector": vector,
                     "metadata": {
                         "properties": {

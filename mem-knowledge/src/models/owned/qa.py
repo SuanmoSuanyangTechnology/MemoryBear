@@ -41,14 +41,6 @@ class QAEntry(KnowledgeBase):
     __tablename__ = "qa_entries"
     __table_args__ = (
         Index(
-            "uq_qa_question",
-            "kb_id",
-            "dataset_id",
-            "question_key",
-            unique=True,
-            postgresql_where=text("deleted_at IS NULL"),
-        ),
-        Index(
             "ix_qa_list",
             "kb_id",
             "dataset_id",
@@ -67,7 +59,7 @@ class QAEntry(KnowledgeBase):
     kb_id: Mapped[UUID] = mapped_column(ForeignKey("qa_settings.kb_id", ondelete="CASCADE"))
     dataset_id: Mapped[UUID]
     question_key: Mapped[str] = mapped_column(Text)
-    standard_question: Mapped[str] = mapped_column(String(200))
+    standard_question: Mapped[str] = mapped_column(Text)
     standard_answer: Mapped[str] = mapped_column(Text)
     similar_questions: Mapped[list[str]] = mapped_column(JSONB)
     negative_questions: Mapped[list[str]] = mapped_column(JSONB)
