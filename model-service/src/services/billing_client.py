@@ -92,7 +92,8 @@ async def check_admission(
         )
     if response.status_code != 200:
         raise ValueError('Ledger did not confirm admission')
-    envelope = response.json()
+    # Decode JSON numbers directly, without rounding across the admission thresholds.
+    envelope = response.json(parse_float=Decimal)
     code = envelope['code']
     if type(code) is not int or code != 0:
         raise ValueError('Ledger did not confirm admission')

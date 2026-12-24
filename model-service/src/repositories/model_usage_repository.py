@@ -161,7 +161,7 @@ async def reserve(
     return 0
 
 
-async def authorize_dispatch(db: AsyncSession, attempt: Attempt, version: int) -> bool:
+async def authorize_dispatch(db: AsyncSession, attempt: Attempt, version: int, binding: Binding) -> bool:
     """绑定本次准入返回的账本版本，禁止把已释放的登记重新放行。"""
     event = attempt.event
     stmt = update(Record).where(
@@ -169,7 +169,11 @@ async def authorize_dispatch(db: AsyncSession, attempt: Attempt, version: int) -
         Record.invocation_id == attempt.invocation_id, Record.channel_id == event.channel_id,
         Record.metering_state == 'pending',
         Record.metering_detail['ledger_mode'].as_string() == 'awaiting_admission',
-        _authorized(event.tenant_id).where(ModelChannel.id == event.channel_id).exists(),
+        _authorized(event.tenant_id).where(
+            ModelChannel.id == event.channel_id,
+            ModelChannel.id == binding.channel_id,
+            ModelChannel.updated_at.is_not_distinct_from(binding.updated_at),
+        ).with_for_update(read=True).exists(),
     ).values(metering_detail=Record.metering_detail.concat(
         {'ledger_mode': 'local', 'cutover_version': version}
     )).returning(Record.id).execution_options(synchronize_session=False)

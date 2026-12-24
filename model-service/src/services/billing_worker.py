@@ -18,9 +18,17 @@ logger = logging.getLogger(__name__)
 
 class Leases(Protocol):
     """Adapter for the shared usage repository. Every operation must fence by current lease owner."""
+    async def scan_overdue(self, limit: int, *, max_retries: int) -> int: ...
+    async def claim_pending(self, owner: str, limit: int) -> list[Usage]: ...
     async def claim(self, owner: str, limit: int) -> list[Usage]: ...
     async def renew(self, usage: Usage, owner: str) -> bool: ...
     async def mark_settled(self, session: AsyncSession, usage: Usage, owner: str) -> bool: ...
+
+
+def validate_leases(leases: Leases) -> None:
+    for name in ('claim', 'claim_pending', 'scan_overdue', 'renew', 'mark_settled'):
+        if not callable(getattr(leases, name, None)):
+            raise ValueError(f'Missing billing lease method: {name}')
 
 
 class LostLease(Exception):
@@ -31,6 +39,7 @@ class BillingWorker:
     def __init__(self, sessions, leases: Leases, locked_quote, *, deduct, max_retries=5):
         if leases is None or not callable(locked_quote) or not callable(deduct) or max_retries < 0:
             raise ValueError('billing adapters or retry policy missing')
+        validate_leases(leases)
         self.sessions, self.leases, self.price = sessions, leases, locked_quote
         self.deduct, self.max_retries = deduct, max_retries
 
@@ -173,39 +182,46 @@ class BillingWorker:
             raise ValueError('invalid billing batch size')
         # Use separate bounded scans: backlog in one lane must not bury the other two.
         total = 0
-        overdue = getattr(self.leases, 'scan_overdue', None)
-        if overdue is not None:
-            try:
-                total += await overdue(limit)
-            except Exception as exc:
-                logger.error('Overdue billing scan failed error=%s', type(exc).__name__)
-        for lane in ('claim_pending', 'claim'):
-            claim = getattr(self.leases, lane, None)
-            if claim is None:
-                continue
+        failed = []
+        try:
+            total += await self.leases.scan_overdue(limit, max_retries=self.max_retries)
+        except Exception as exc:
+            failed.append(f'scan_overdue:{type(exc).__name__}')
+        for lane, claim in (('claim_pending', self.leases.claim_pending), ('claim', self.leases.claim)):
             try:
                 total += await self._drain(claim, limit)
             except Exception as exc:
-                logger.error('Billing scan failed lane=%s error=%s', lane, type(exc).__name__)
+                failed.append(f'{lane}:{type(exc).__name__}')
+        if failed:
+            logger.error('Billing scans failed: %s', ', '.join(failed))
+            raise RuntimeError('Billing scans incomplete')
         return total
 
     async def _drain(self, claim, limit):
         owner = str(uuid4())
         rows = await claim(owner, limit)
+        progressed = 0
         for usage in rows:
             try:
-                await self.process(usage, owner)
+                result = await self.process(usage, owner)
+                if result in ('billed', 'not_charged', 'open', 'retrying'):
+                    progressed += 1
             except Exception as exc:
                 # A failed confirmation transaction leaves pending and unsettled for replay.
                 logger.error('Billing transaction interrupted usage=%s error=%s', usage.usage_record_id,
                              type(exc).__name__)
-        return len(rows)
+        return progressed
 
     async def run(self, poll_seconds: float = 1):
+        failures = 0
         while True:
             try:
-                if await self.run_once():
-                    continue
+                progressed = await self.run_once()
             except Exception as exc:
+                failures = min(failures + 1, 5)
                 logger.error('Billing claim failed error=%s', type(exc).__name__)
-            await asyncio.sleep(poll_seconds)
+                await asyncio.sleep(poll_seconds * 2 ** failures)
+                continue
+            failures = 0
+            if not progressed:
+                await asyncio.sleep(poll_seconds)

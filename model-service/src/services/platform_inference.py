@@ -105,7 +105,12 @@ def _catalog_price(
     db: Session, model_id: str, name: str, capability: str, at: datetime, unit: str
 ) -> PriceVersion:
     """复用生效售价接口的版本查询，只将版本和时间边界交给派发端。"""
-    billing_type = "usage" if capability == "llm" else capability
+    billing_types = {
+        'llm': ('usage', 'omni'), 'omni': ('omni',), 'image': ('per_call',), 'video': ('per_call',),
+        'asr': ('asr',), 'tts': ('tts',), 'embedding': ('embedding',), 'rerank': ('rerank',),
+    }.get(capability)
+    if not billing_types:
+        raise ValueError('未知计量能力')
     model = db.scalar(
         select(ModelBase)
         .where(
@@ -113,7 +118,7 @@ def _catalog_price(
             ModelBase.name == name,
             ModelBase.provider == ModelProvider.SPEEDBEAR,
             ModelBase.type == capability,
-            ModelBase.billing_type == billing_type,
+            ModelBase.billing_type.in_(billing_types),
             ModelBase.listing_status == "listed",
             ModelBase.is_deprecated.is_(False),
             ModelBase.upstream_missing_at.is_(None),
@@ -122,6 +127,7 @@ def _catalog_price(
     )
     if model is None:
         raise ValueError("模型与受管目录不匹配")
+    billing_type = model.billing_type
     metadata = model.upstream_metadata
     if metadata is not None and not isinstance(metadata, dict):
         raise ValueError("目录元数据无效")
@@ -164,8 +170,17 @@ def _catalog_price(
     # 明确提供单位时，禁止把未知单位按计费类型兜底成百万 Token。
     raw_unit = row.cost_prices.get("unit")
     expected = unit_bases_for(row.cost_prices, billing_type if raw_unit is None else None)
-    # 项目对话必须同时能计输入和输出。普通向量、重排请求只产生输入量。
-    dimensions = ("input", "output") if capability == "llm" else ("input",)
+    dimensions = {
+        'usage': ('input', 'output'), 'asr': ('audio_input',), 'per_call': ('per_call',),
+        'omni': ('omni_text_input', 'omni_audio_input', 'omni_image_video_input',
+                 'omni_text_only_output', 'omni_multimodal_output', 'omni_audio_output'),
+    }.get(billing_type, ('input',))
+    if billing_type in ('per_call', 'asr'):
+        units = {'image': ('image', 'call'), 'video': ('second', 'call'), 'asr': ('second',)}
+        basis = row.unit_bases.get(dimensions[0])
+        if not isinstance(basis, dict) or basis.get('unit') not in units[capability] or row.sale_prices.get('variants'):
+            raise ValueError('售价单位或规格不匹配')
+        unit = basis['unit']
     for key in dimensions:
         basis = row.unit_bases.get(key)
         if (
@@ -192,7 +207,10 @@ async def protected_write[T](work: Coroutine[Any, Any, T]) -> T:
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
-        await task
+        try:
+            await task
+        except Exception as exc:
+            logger.error('platform final write failed during cancellation error=%s', type(exc).__name__)
         raise
 
 
@@ -749,6 +767,7 @@ class PlatformInference:
             if not count:
                 raise _unavailable("平台用量预写失败")
             dispatched = False
+            retry_expired = False
             try:
                 admission = await self._authorize(call.tenant_id, event_id)
                 version = admission.cutover_version
@@ -756,7 +775,7 @@ class PlatformInference:
                     raise _unavailable("平台准入暂不可用")
                 if count > admission.unsettled_limit:
                     raise InvokeFailure(code=BizCode.RATE_LIMITED, message="租户未结算调用已达上限", retryable=False)
-                if not await usage.authorize_dispatch(call.db, attempt, version):
+                if not await usage.authorize_dispatch(call.db, attempt, version, binding):
                     raise _unavailable("平台用量状态未确认")
                 now = datetime.now(UTC)
                 task = asyncio.current_task()
@@ -765,17 +784,25 @@ class PlatformInference:
                 if all(t is None or t > now for t in (price.valid_until, admission.expires_at)):
                     dispatched = True
                     return attempt, key
+                retry_expired = True
             except (SQLAlchemyError, OSError, TimeoutError) as exc:
                 raise _unavailable("平台用量状态未确认") from exc
             finally:
                 if not dispatched:
-                    recorded = await protected_write(usage.finish(
-                        call.db, attempt, status='failed', state='not_applicable',
-                        input_tokens=None, output_tokens=None, latency_ms=0, error_type=None,
-                        receipt={'reason': 'not_sent'}, completed_at=None,
-                    ))
+                    try:
+                        recorded = await protected_write(usage.finish(
+                            call.db, attempt, status='failed', state='not_applicable',
+                            input_tokens=None, output_tokens=None, latency_ms=0, error_type=None,
+                            receipt={'reason': 'not_sent'}, completed_at=None,
+                        ))
+                    except Exception as exc:
+                        logger.error('platform release failed event=%s error=%s', event_id, type(exc).__name__)
+                        recorded = False
                     if not recorded:
-                        raise _unavailable("平台用量状态未确认")
+                        logger.error('platform release unconfirmed event=%s', event_id)
+                        # Only raise when there is no original error/cancellation to propagate.
+                        if retry_expired:
+                            raise _unavailable("平台用量状态未确认")
         raise _unavailable("平台准入或价格版本已过期")
 
     async def _send(

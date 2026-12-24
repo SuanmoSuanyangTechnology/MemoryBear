@@ -83,9 +83,9 @@ def create_app(
     if billing_worker is not None:
         callbacks = (getattr(billing_worker, name, None) for name in ('run', 'price', 'deduct'))
         leases = getattr(billing_worker, 'leases', None)
-        if not all(map(callable, callbacks)) or not all(
-            callable(getattr(leases, name, None)) for name in ('claim', 'renew', 'mark_settled')
-        ):
+        from .services.billing_worker import validate_leases
+        validate_leases(leases)
+        if not all(map(callable, callbacks)):
             raise ValueError('Incomplete billing worker configuration')
 
     load_catalogs()

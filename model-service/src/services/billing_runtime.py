@@ -4,7 +4,7 @@ from uuid import UUID
 from datetime import datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import String, cast, or_, select
+from sqlalchemy import String, case, cast, or_, select
 from sqlalchemy.orm import aliased
 
 from sqlalchemy.dialects.postgresql import insert
@@ -13,8 +13,8 @@ from ..models.billing import ModelBillingDetail as Detail, ModelBillingException
 from ..models.model_supply import ModelPriceVersion as Price
 from ..models.model_usage_record import ModelUsageRecord as Record
 from ..utils.datetime_utils import utcnow_naive
-from .billing import BillingError, Quote, Rate, Usage
-from .billing_reader import PROJECTION_FIELDS, _project, price_version_uuid
+from .billing import BillingError, Quote, Rate, Usage, _decimal
+from .billing_reader import PROJECTION_FIELDS, _meter, _project, price_version_uuid
 
 
 @dataclass(frozen=True)
@@ -65,20 +65,27 @@ def _adapt(row, price, terminal):
 def _resume(row, terminal, detail):
     # Rebuild the original quote, never reprice an unconfirmed transaction.
     # _prepare verifies the full reconstructed snapshot before replaying it.
-    evidence = detail.usage_details
     try:
-        if (row.status == 'failed' or row.metering_state != 'ready'
-                or row.tenant_id != detail.tenant_id or row.event_id != detail.event_id
-                or type(row.metering_detail.get('cutover_version')) is not int
-                or terminal not in ('success', 'ok', 'fallback_succeeded', 'user_stopped')):
+        evidence = detail.usage_details
+        if (row.tenant_id != detail.tenant_id or row.event_id != detail.event_id
+                or detail.currency != 'CNY' or not detail.price_version_id
+                or detail.price_version_id != _version(row) or not isinstance(evidence, dict)
+                or not isinstance(detail.unit_prices, dict)):
             raise ValueError('inconsistent pending charge')
+        fields = {name: getattr(row, name) for name in PROJECTION_FIELDS}
+        unit, dimensions, measured = _meter(fields, detail.billing_type, terminal)
+        if set(detail.unit_prices) != set(dimensions):
+            raise ValueError('changed dimensions')
         model_id = UUID(evidence['model_base_id'])
-        rates = {k: Rate(v['unit'], v['base'], Decimal(v['price'])) for k, v in detail.unit_prices.items()}
-        quantities = {k: evidence[k] for k in rates}
-        for key in ('input_tokens', 'output_tokens'):
-            if key in quantities and getattr(row, key) != Decimal(quantities[key]):
-                raise ValueError('changed usage')
-    except (KeyError, TypeError, AttributeError, ValueError, ArithmeticError):
+        rates, quantities = {}, {}
+        for key, rate in detail.unit_prices.items():
+            if (not isinstance(rate, dict) or rate['unit'] != unit or type(rate['base']) is not int
+                    or not 0 < rate['base'] < 2**63 or not isinstance(rate['price'], str)
+                    or not isinstance(evidence[key], str) or _decimal(evidence[key]) != measured[key]):
+                raise ValueError('changed usage or invalid frozen rate')
+            rates[key] = Rate(unit, rate['base'], _decimal(rate['price']))
+            quantities[key] = evidence[key]
+    except (BillingError, KeyError, TypeError, AttributeError, ValueError, ArithmeticError):
         return replace(_adapt(row, None, terminal), status='review', problem='snapshot_conflict')
     quote = Quote(detail.price_version_id, model_id, detail.billing_type, detail.currency, rates, row.created_at)
     return _Claim(row.id, row.tenant_id, row.event_id, row.config_id, row.channel_id,
@@ -103,33 +110,51 @@ class BillingLeases:
     def __init__(self, sessions):
         self.sessions = sessions
 
-    async def scan_overdue(self, limit: int, *, grace=timedelta(minutes=15)) -> int:
+    async def scan_overdue(self, limit: int, *, max_retries=5, grace=timedelta(minutes=15)) -> int:
         """Flag stale attempts, including completed batches without a logical outcome.
 
         Do not infer failure, modify the receipt or dispatch inference. Late terminal
         evidence can still arrive; normal confirmation closes the open issue.
         """
-        if not 1 <= limit <= 100 or grace <= timedelta(0):
+        if not 1 <= limit <= 100 or grace <= timedelta(0) or max_retries < 0:
             raise ValueError('invalid overdue scan')
         terminal = aliased(Record)
         has_terminal = select(terminal.id).where(
             terminal.tenant_id == Record.tenant_id, terminal.invocation_id == Record.invocation_id,
             terminal.call_status.is_not(None), terminal.call_completed_at.is_not(None)).exists()
+        now = utcnow_naive()
+        stale = (*_scope(('pending', 'ready', 'review')), Record.created_at < now - grace,
+                 or_(Record.metering_state == 'pending', ~has_terminal))
+        # Filter before LIMIT so a cooling-down issue cannot starve later records.
+        cutoff = case(*[(Issue.retry_count == n, now - timedelta(seconds=2 ** n))
+                        for n in range(8)], else_=now - timedelta(seconds=256))
+        retries = (select(Issue).join(Record, Record.id == Issue.usage_record_id)
+                   .where(*stale, Issue.reason == 'missing_terminal', Issue.status.in_(['open', 'retrying']),
+                          Issue.tenant_id == Record.tenant_id, Issue.event_id == Record.event_id,
+                          Issue.updated_at <= cutoff)
+                   .order_by(Issue.updated_at, Issue.id).limit(limit)
+                   .with_for_update(of=(Record, Issue), skip_locked=True))
         query = (select(Record.id, Record.tenant_id, Record.event_id)
-                 .where(*_scope(('pending', 'ready', 'review')), Record.created_at < utcnow_naive() - grace,
-                        or_(Record.metering_state == 'pending', ~has_terminal),
+                 .where(*stale,
                         ~select(Issue.id).where(Issue.usage_record_id == Record.id,
                                                 Issue.status != 'resolved').exists())
                  .order_by(Record.created_at, Record.id).limit(limit)
                  .with_for_update(of=Record, skip_locked=True))
         async with self.sessions.begin() as db:
+            due = (await db.scalars(retries)).all()
+            for issue in due:
+                issue.retry_count += 1
+                issue.updated_at = now
+                issue.status = 'manual' if issue.retry_count >= max_retries else 'retrying'
             rows = (await db.execute(query)).all()
-            if rows:
-                await db.execute(insert(Issue).values([
-                    dict(usage_record_id=row.id, tenant_id=row.tenant_id, event_id=row.event_id,
-                         reason='missing_terminal', last_error='missing_terminal', status='open')
-                    for row in rows]).on_conflict_do_nothing())
-            return len(rows)
+            if not rows:
+                return len(due)
+            inserted = await db.execute(insert(Issue).values([
+                dict(usage_record_id=row.id, tenant_id=row.tenant_id, event_id=row.event_id,
+                     reason='missing_terminal', last_error='missing_terminal', updated_at=now,
+                     status='open' if max_retries else 'manual')
+                for row in rows]).on_conflict_do_nothing().returning(Issue.id))
+            return len(due) + len(inserted.all())
 
     async def claim(self, owner: str, limit: int) -> list[Usage]:
         return await self._claim(owner, limit, pending=False)
