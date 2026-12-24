@@ -2,9 +2,9 @@
 
 The sweep is a producer, not an executor: it reads the host's conversation and
 message tables, claims the conversation cursor, and admits one graph-write unit
-per pending user message through the dispatch admission. The admitted unit keeps
-the API's own task name and queue, so the API worker runs the same pipeline it
-ran before; only the scheduling moved here.
+per pending user message through the dispatch admission. The admitted unit runs
+the memory-jobs graph-write task (``memory_jobs.write.graph``); only the
+scanning moved here from the API.
 
 Every collaborator is behind a protocol so the ported policy is testable without
 a database or a broker.

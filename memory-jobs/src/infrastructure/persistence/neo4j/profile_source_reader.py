@@ -77,7 +77,8 @@ class Neo4jProfileSourceReader:
 
         query = (
             "MATCH (e:ExtractedEntity) "
-            "WHERE e.end_user_id = $id AND e.entity_type <> '生命体' "
+            "WHERE e.end_user_id = $id AND e.delete_at IS NULL "
+            "AND e.entity_type <> '生命体' "
             "AND e.name IS NOT NULL AND NOT e.name IN $names_to_exclude "
             "RETURN e.name AS name, count(e) AS frequency "
             "ORDER BY frequency DESC "

@@ -748,7 +748,7 @@ async def export_knowledge_qa_csv(
 
 @router.post(
     "/{kb_id}/batch-download",
-    dependencies=[Depends(require_knowledge_action("download"))],
+    dependencies=[Depends(require_knowledge_action("export"))],
 )
 async def kb_batch_download(
     kb_id: uuid.UUID,

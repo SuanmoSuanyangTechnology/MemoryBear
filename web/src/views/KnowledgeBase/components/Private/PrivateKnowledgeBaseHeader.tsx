@@ -34,6 +34,7 @@ const PrivateKnowledgeBaseHeader: FC<PrivateKnowledgeBaseHeaderProps> = ({
 }) => {
   const { t } = useTranslation();
   const { hasAction } = usePermission();
+  const canSaveConfig = hasAction('business.knowledge:save_config');
   const [enabled, setEnabled] = useState(knowledgeBase.status === 1);
 
   useEffect(() => {
@@ -41,13 +42,14 @@ const PrivateKnowledgeBaseHeader: FC<PrivateKnowledgeBaseHeaderProps> = ({
   }, [knowledgeBase.status]);
 
   const handleStatusToggle = () => {
+    if (!canSaveConfig) return;
     const nextEnabled = !enabled;
     setEnabled(nextEnabled);
     onKnowledgeBaseStatusChange(nextEnabled);
   };
 
   const operationItems: NonNullable<MenuProps['items']> = [
-    ...(hasAction('business.knowledge:save_config') ? [{
+    ...(canSaveConfig ? [{
       key: 'settings',
       icon: <div className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/knowledgeBase/setting.svg')]" />,
       label: `${t('knowledgeBase.knowledgeBase')}${t('knowledgeBase.setting')}`,
@@ -85,14 +87,14 @@ const PrivateKnowledgeBaseHeader: FC<PrivateKnowledgeBaseHeaderProps> = ({
       onClick: onExportKnowledgeBaseQa,
     }] : []),
     { type: 'divider' as const },
-    {
+    ...(canSaveConfig ? [{
       key: 'toggleStatus',
       icon: enabled
         ? <StopOutlined className="rb:text-[16px]" />
         : <PlayCircleOutlined className="rb:text-[16px]" />,
       label: t(enabled ? 'knowledgeBase.disableKnowledgeBase' : 'knowledgeBase.enableKnowledgeBase'),
       onClick: handleStatusToggle,
-    },
+    }] : []),
   ].filter((item, index, array) => {
     if (!item || (item as { type?: string }).type !== 'divider') return true;
     const prev = array[index - 1];

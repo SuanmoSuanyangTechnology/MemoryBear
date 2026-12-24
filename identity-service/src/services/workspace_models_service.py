@@ -69,6 +69,33 @@ def _build_workspace_models_response(
     }
 
 
+def _model_slot_fields(
+    db: Session, values: dict[str, Any], *, tenant_id: uuid.UUID
+) -> dict[str, Any]:
+    """Per-slot model names and deprecation flags read from the reference tables."""
+
+    details = workspace_repository.get_model_config_details(
+        db,
+        [values.get(slot) for slot in WORKSPACE_MODEL_SLOTS],
+        tenant_id=tenant_id,
+    )
+    fields: dict[str, Any] = {}
+    for slot in WORKSPACE_MODEL_SLOTS:
+        raw = values.get(slot)
+        detail = None
+        if raw:
+            try:
+                detail = details.get(uuid.UUID(str(raw)))
+            except (TypeError, ValueError):
+                detail = None
+        if detail is None:
+            fields[f"{slot}_name"] = None
+        else:
+            fields[f"{slot}_name"] = detail.display_name or detail.name
+        fields[f"{slot}_deprecated"] = detail.is_deprecated if detail else False
+    return fields
+
+
 def _resolve_update_target(
     db: Session,
     workspace: Workspace,
@@ -163,15 +190,17 @@ def get_workspace_models(
     """Workspace slots + active reembed job id (job lookup degrades to None)."""
 
     workspace = _workspace_or_not_found(db, workspace_id)
+    values = {slot: getattr(workspace, slot) for slot in WORKSPACE_MODEL_SLOTS}
     response = _build_workspace_models_response(
         {
-            **{slot: getattr(workspace, slot) for slot in WORKSPACE_MODEL_SLOTS},
+            **values,
             "is_default_config": workspace.is_default_config,
             "default_model_notice_pending": workspace.default_model_notice_pending,
         },
         locale=locale,
     )
     tenant_id = workspace.tenant_id
+    response.update(_model_slot_fields(db, values, tenant_id=tenant_id))
     actor_id = actor.id
     # Close the read transaction before the outbound call: the lookup can
     # take its full read timeout and must not hold a pooled connection open.

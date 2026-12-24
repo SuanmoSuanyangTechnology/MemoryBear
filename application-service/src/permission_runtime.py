@@ -26,6 +26,7 @@ from mem_permission import runtime
 from mem_permission.enforcement import (
     collect_declarations,
     find_unregistered_routes,
+    require_tenant_read,
     validate_declarations,
 )
 from mem_permission.providers import DatabaseGrantsProvider, configure_provider
@@ -129,15 +130,17 @@ async def _app_of(request: Request, db: AsyncSession) -> App | None:
     return await db.get(App, app_uuid)
 
 
-async def application_read_guard(request: Request, user: PermissionUser, db: AsyncSession) -> bool:
+async def application_read_guard(
+    request: Request, user: PermissionUser, db: AsyncSession, *, shared_only: bool = False
+) -> bool:
     """本空间自有应用可读；共享进来的应用交给业务层的共享判定。"""
 
     if user.current_workspace_id is None:
         raise _denied()
     app = await _app_of(request, db)
-    if app is None:
-        return True
-    if app.workspace_id == user.current_workspace_id:
+    if app is None or app.workspace_id == user.current_workspace_id:
+        if shared_only:
+            raise _denied()
         return True
     from .services.asset_release_resolver import AsyncAssetReleaseResolver
 
@@ -146,6 +149,27 @@ async def application_read_guard(request: Request, user: PermissionUser, db: Asy
     ):
         return True
     raise _denied()
+
+
+def config_read_permission():
+    """编排可读；仅命中 Agent 菜单时，只允许共享到当前空间的应用。"""
+    check = require_tenant_read(
+        ("business.application", "orchestration", None),
+        ("business.application", None, None),
+    )
+
+    async def authorize(
+        request: Request,
+        db: PermissionDb,
+        user: PermissionUser = Depends(get_permission_user),
+        matched: tuple = Depends(check),
+    ):
+        try:
+            return await application_read_guard(request, user, db, shared_only=matched[1] is None)
+        finally:
+            await db.rollback()
+
+    return authorize
 
 
 async def application_write_guard(request: Request, user: PermissionUser, db: AsyncSession) -> bool:

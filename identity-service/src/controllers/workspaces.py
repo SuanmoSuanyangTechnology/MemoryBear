@@ -40,7 +40,7 @@ from src.db import get_db
 from src.i18n import get_default_locale, get_translator
 from src.models.tenant_model import Tenants
 from src.models.user_model import User
-from src.models.workspace_model import InviteStatus, WorkspaceMember
+from src.models.workspace_model import InviteStatus, Workspace, WorkspaceMember
 from src.schemas.response_schema import ApiResponse
 from src.schemas.workspace_schema import (
     WorkspaceCreate,
@@ -49,7 +49,7 @@ from src.schemas.workspace_schema import (
     WorkspaceMemberItem,
     WorkspaceMemberUpdate,
     WorkspaceModelOptionsResponse,
-    WorkspaceModelsResponse,
+    WorkspaceModelsDetailResponse,
     WorkspaceModelsUpdate,
     WorkspaceModelsValidationResponse,
     WorkspaceResponse,
@@ -113,16 +113,15 @@ _KNOWLEDGE_UPLOAD = ("business.knowledge", None, "upload")
 @router.get(
     "",
     response_model=ApiResponse,
-    dependencies=[
-        Depends(require_tenant_read(
-            _SPACE_MENU,
-            ("tenant.settings_users", None, None),
-            ("business.resources", "app", None),
-            ("business.knowledge", None, None),
-        ))
-    ],
 )
 def get_workspaces(
+    matched: tuple | None = Depends(require_tenant_read(
+        _SPACE_MENU,
+        ("tenant.settings_users", None, None),
+        ("business.resources", "app", None),
+        ("business.knowledge", None, None),
+        allow_authenticated=True,
+    )),
     include_current: bool = Query(True, description="是否包含当前工作空间"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -137,6 +136,20 @@ def get_workspaces(
         current_tenant.name,
         include_current,
     )
+
+    if matched is None:
+        query = db.query(Workspace.id, Workspace.name, Workspace.storage_type).join(
+            WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id
+        ).filter(
+            Workspace.tenant_id == current_tenant.id,
+            Workspace.is_active.is_(True),
+            WorkspaceMember.user_id == current_user.id,
+            WorkspaceMember.is_active.is_(True),
+        )
+        if not include_current and current_user.current_workspace_id:
+            query = query.filter(Workspace.id != current_user.current_workspace_id)
+        rows = query.order_by(Workspace.updated_at.desc(), Workspace.id).all()
+        return success(data=[dict(row._mapping) for row in rows], msg=t("workspace.list_retrieved"))
 
     workspaces = [
         w for w in workspace_service.get_user_workspaces(db, current_user)
@@ -657,7 +670,12 @@ def get_workspace_model_options(
     "/workspace_models",
     response_model=ApiResponse,
     dependencies=[
-        Depends(require_tenant_read(_MODEL_TAB, _KNOWLEDGE_UPLOAD, resource_guard="current_workspace"))
+        Depends(require_tenant_read(
+            _MODEL_TAB, _KNOWLEDGE_UPLOAD,
+            ("business.memory", None, None),
+            ("business.prompt_tuning", None, None),
+            resource_guard="current_workspace",
+        ))
     ],
 )
 @cur_workspace_access_guard()
@@ -685,7 +703,7 @@ def workspace_models_configs(
         configs.get("rerank"),
         configs.get("reembed_job_id"),
     )
-    data = WorkspaceModelsResponse.model_validate(configs)
+    data = WorkspaceModelsDetailResponse.model_validate(configs)
     return success(data=data, msg=t("workspace.models.config_retrieved"))
 
 
