@@ -1,5 +1,6 @@
 """Count undeleted RAG messages for the dashboard workspace snapshot."""
 
+from elasticsearch import Elasticsearch
 from memory_storage_schema import MemoryNodeType, get_index_name
 
 from src.infrastructure.elasticsearch import ElasticsearchManager
@@ -10,6 +11,9 @@ from src.infrastructure.elasticsearch import ElasticsearchManager
 # worker thread can be left running after a timeout.
 _REQUEST_TIMEOUT_SECONDS = 20
 _MAX_RETRIES = 2
+# Keep each terms filter and aggregation well below Elasticsearch's
+# index.max_terms_count / search.max_buckets limits.
+_USER_BATCH_SIZE = 1000
 
 
 class RagMemoryCounts:
@@ -22,6 +26,15 @@ class RagMemoryCounts:
             max_retries=_MAX_RETRIES,
             retry_on_timeout=False,
         )
+        counts: dict[str, int] = {}
+        for start in range(0, len(user_ids), _USER_BATCH_SIZE):
+            batch = user_ids[start : start + _USER_BATCH_SIZE]
+            for user_id, count in self._aggregate(client, batch).items():
+                counts[user_id] = counts.get(user_id, 0) + count
+        return counts
+
+    @staticmethod
+    def _aggregate(client: Elasticsearch, user_ids: list[str]) -> dict[str, int]:
         result = client.search(
             index=get_index_name(MemoryNodeType.RAG_MEMORY),
             size=0,
