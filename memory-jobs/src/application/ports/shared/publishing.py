@@ -37,6 +37,8 @@ class UnitPublisher(Protocol):
         self, *, end_user_id: str, inflight_token: str
     ) -> None: ...
 
+    def publish_draft_data_clean(self, *, end_user_id: str) -> None: ...
+
     def publish_profile_cache(
         self,
         *,

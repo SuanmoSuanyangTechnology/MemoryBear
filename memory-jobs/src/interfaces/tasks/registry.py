@@ -39,6 +39,7 @@ from src.application.jobs import (
 from src.application.jobs.automatic_forgetting import RunAutomaticForgettingJob
 from src.application.jobs.background import ScanBackgroundJob
 from src.application.jobs.conversation_detail_generate import GenerateConversationDetailJob
+from src.application.jobs.draft_data import CleanDraftDataJob
 from src.application.jobs.emotion_suggestions_generate import GenerateEmotionSuggestionsJob
 from src.application.jobs.expired_end_user import DeleteExpiredEndUserJob
 from src.application.jobs.forgetting_trigger import TriggerForgettingJob
@@ -243,6 +244,23 @@ JOBS: tuple[JobRegistration, ...] = (
         spec=DeleteExpiredEndUserJob.spec,
         build=lambda: DeleteExpiredEndUserJob(_container().expired_end_user),
         bind_payload=DeleteExpiredEndUserJob.bind_payload,
+    ),
+    JobRegistration(
+        name=TaskName.DRAFT_DATA_SCAN.value,
+        spec=ScanBackgroundJob.spec,
+        build=lambda: ScanBackgroundJob(_container().draft_data.scan),
+        time_limit=600,
+        soft_time_limit=540,
+        retry_policy=TaskRetryPolicy((), 0),
+    ),
+    JobRegistration(
+        name=TaskName.DRAFT_DATA_CLEAN.value,
+        spec=CleanDraftDataJob.spec,
+        build=lambda: CleanDraftDataJob(_container().draft_data),
+        bind_payload=CleanDraftDataJob.bind_payload,
+        time_limit=3600,
+        soft_time_limit=3000,
+        retry_policy=TaskRetryPolicy((), 0),
     ),
     JobRegistration(
         name=TaskName.PROFILE_CACHE_GENERATE.value,

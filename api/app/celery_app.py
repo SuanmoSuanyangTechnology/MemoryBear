@@ -398,11 +398,14 @@ beat_schedule_config = {
         "schedule": 60.0,
         "options": {"queue": "workflow_trigger_tasks", "expires": 55},
     },
-    "draft-data-clean": {
-        "task": "app.tasks.draft_data_clean",
-        "schedule": draft_data_clean_schedule,
-        "args": (),
-    },
+    # 已迁移至 memory-jobs Beat（memory_jobs.draft_data.scan 派发
+    # memory_jobs.draft_data.clean）；旧任务 app.tasks.draft_data_clean、路由和
+    # DRAFT_DATA_CLEAN_HOUR 配置保留，便于回滚和消费迁移前已在队列中的消息。
+    # "draft-data-clean": {
+    #     "task": "app.tasks.draft_data_clean",
+    #     "schedule": draft_data_clean_schedule,
+    #     "args": (),
+    # },
     "scan-emotion-stats": {
         # 每天北京时间凌晨 1:00（UTC 17:00）增量同步昨日情绪明细（用户任务按 PG 判断 24h/48h 窗口）
         "task": "app.tasks.scan_emotion_stats",

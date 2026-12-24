@@ -89,6 +89,13 @@ class CeleryUnitPublisher(UnitPublisher):
             priority=int(TaskPriority.BACKGROUND),
         )
 
+    def publish_draft_data_clean(self, *, end_user_id: str) -> None:
+        self._sender().send_task(
+            TaskName.DRAFT_DATA_CLEAN.value,
+            kwargs={"end_user_id": end_user_id},
+            priority=int(TaskPriority.BACKGROUND),
+        )
+
     def publish_profile_cache(
         self,
         *,
