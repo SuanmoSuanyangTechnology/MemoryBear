@@ -366,12 +366,10 @@ class MemoryConfigRepository:
                 db_logger.warning(f"记忆配置不存在: config_id={update.config_id}")
                 return None
             #TODO：部分更新没有用patch请求，是在Repository层中用先查再部分更新的方式实现的，后续可以考虑改成patch请求更符合RESTful设计原则
-            update_data = update.model_dump(exclude_unset=True)
-            update_data.pop("config_id", None)
-            # pruning_scene remains accepted for unannounced callers, but must not
-            # reintroduce writes derived from the retired ontology project.
-            # 在v0.5.11实现这些契约变更和字段收缩。
-            update_data.pop("pruning_scene", None)
+            # 仅取显式传入的字段并排除 config_id；若排除后为空则不再执行无意义的 commit/refresh
+            update_data = update.model_dump(exclude_unset=True, exclude={"config_id"})
+            if not update_data:
+                raise ValueError("No fields to update")
 
             for field, value in update_data.items():
                 setattr(db_config, field, value)
@@ -396,12 +394,10 @@ class MemoryConfigRepository:
             if not db_config:
                 db_logger.warning(f"记忆配置不存在: config_id={update.config_id}")
                 return None
-            update_data = update.model_dump(exclude_unset=True)
-            update_data.pop("config_id", None)
-            # Compatibility-only field; accepting it must not restore writes to
-            # legacy ontology-derived configuration.
-            # 在v0.5.11实现这些契约变更和字段收缩。
-            update_data.pop("pruning_scene", None)
+            # 仅取显式传入的字段并排除 config_id；若排除后为空则不再执行无意义的 commit/refresh
+            update_data = update.model_dump(exclude_unset=True, exclude={"config_id"})
+            if not update_data:
+                raise ValueError("No fields to update")
             for field, value in update_data.items():
                 setattr(db_config, field, value)
             await self.db.commit()
@@ -483,10 +479,6 @@ class MemoryConfigRepository:
                 "include_dialogue_context": db_config.include_dialogue_context,
                 "max_context": db_config.max_context,
                 "pruning_enabled": db_config.pruning_enabled,
-                # read_config_extracted was not listed in the compatibility notice.
-                # Preserve its response key without querying the retired ontology.
-                # 在v0.5.11实现这些契约变更和字段收缩。
-                "pruning_scene": "",
                 "pruning_threshold": db_config.pruning_threshold,
                 "enable_self_reflexion": db_config.enable_self_reflexion,
                 "iteration_period": db_config.iteration_period,
@@ -903,15 +895,7 @@ class MemoryConfigRepository:
             db_logger.error(f"Failed to query memory config and workspace: config_id={config_id} - {str(e)}")
             raise
 
-    def get_all(self, workspace_id: Optional[uuid.UUID] = None) -> List[Tuple[MemoryConfig, Optional[str]]]:
-        """获取所有配置参数，包含关联的场景名称
-
-        Args:
-            workspace_id: 工作空间ID，用于过滤查询结果
-
-        Returns:
-            List[Tuple[MemoryConfig, Optional[str]]]: 配置列表，每项为 (配置对象, 场景名称)
-        """
+    def get_all(self, workspace_id: Optional[uuid.UUID] = None) -> List[MemoryConfig]:
         db_logger.debug(f"查询所有配置: workspace_id={workspace_id}")
 
         try:
@@ -920,8 +904,8 @@ class MemoryConfigRepository:
             if workspace_id:
                 query = query.filter(MemoryConfig.workspace_id == workspace_id)
 
-            configs = query.order_by(desc(MemoryConfig.updated_at)).all()
-            results = [(config, None) for config in configs]
+            # 本体场景已下线，scene_name 恒为 None，直接返回配置对象列表，不再包装 (config, scene_name) 二元组
+            results = query.order_by(desc(MemoryConfig.updated_at)).all()
 
             db_logger.debug(f"配置列表查询成功: 数量={len(results)}")
             return results
@@ -930,7 +914,7 @@ class MemoryConfigRepository:
             db_logger.error(f"查询所有配置失败: workspace_id={workspace_id} - {str(e)}")
             raise
 
-    async def get_all_async(self, workspace_id: Optional[uuid.UUID] = None) -> List[Tuple[MemoryConfig, Optional[str]]]:
+    async def get_all_async(self, workspace_id: Optional[uuid.UUID] = None) -> List[MemoryConfig]:
         db_logger.debug(f"查询所有配置(异步): workspace_id={workspace_id}")
         try:
             stmt = select(MemoryConfig)
@@ -938,7 +922,8 @@ class MemoryConfigRepository:
                 stmt = stmt.where(MemoryConfig.workspace_id == workspace_id)
             stmt = stmt.order_by(desc(MemoryConfig.updated_at))
             result = await self.db.execute(stmt)
-            results = [(config, None) for config in result.scalars().all()]
+            # 与 get_all 一致：直接返回配置对象列表，不再包装已废弃的 scene_name
+            results = list(result.scalars())
             db_logger.debug(f"配置列表查询成功(异步): 数量={len(results)}")
             return results
         except Exception as e:
