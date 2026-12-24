@@ -9,22 +9,7 @@ METADATA_MIGRATION_CIRCUIT_BREAKER_KEY_FMT = (
     "metadata_migration:circuit_breaker:{workspace_id}"
 )
 LEGACY_INPUT_FIELDS = ("core_facts", "relations", "beliefs_or_stances", "anchors", "events")
-#: Ignored legacy keys stay in ``KNOWN_METADATA_FIELDS`` so they are neither
-#: migrated nor reported as unknown, and are never copied to ``meta_data_new``.
-#: Unknown/non-whitelist fields are ignored by migration as well.
-IGNORED_LEGACY_FIELDS = ("traits", "goals", "interests")
-#: Compatibility surface: no legacy field blocks migration anymore.
-UNSUPPORTED_LEGACY_FIELDS: tuple[str, ...] = ()
-LEGACY_METADATA_FIELDS = (
-    "core_facts",
-    *IGNORED_LEGACY_FIELDS,
-    "relations",
-    "beliefs_or_stances",
-    "anchors",
-    "events",
-)
 NEW_FIELDS = ("identity_background", "relationships", "domain_specific_info")
-KNOWN_METADATA_FIELDS = frozenset((*LEGACY_METADATA_FIELDS, *NEW_FIELDS))
 
 
 def metadata_migration_circuit_breaker_key(workspace_id: str) -> str:
@@ -55,37 +40,6 @@ def apply_migration_response_operations(
 def metadata_has_payload(metadata: object) -> bool:
     """Return whether the legacy column holds a non-empty metadata object."""
     return isinstance(metadata, Mapping) and bool(metadata)
-
-
-def metadata_has_legacy_input(metadata: object) -> bool:
-    """Return whether the migration prompt has populated legacy fields."""
-    return bool(legacy_metadata_input(metadata))
-
-
-def metadata_has_unsupported_legacy(metadata: object) -> bool:
-    """Compatibility check retained for migration consumers.
-
-    All fields outside the migratable legacy set are ignored instead of
-    blocking migration, so this compatibility check never reports a blocker.
-    """
-    if metadata is None:
-        return False
-    if not isinstance(metadata, Mapping):
-        raise ValueError("metadata must be an object")
-    return any(metadata.get(field) for field in UNSUPPORTED_LEGACY_FIELDS)
-
-
-def metadata_unknown_fields(metadata: object) -> tuple[str, ...]:
-    """Return populated keys outside the known schema for diagnostics only."""
-    if metadata is None:
-        return ()
-    if not isinstance(metadata, Mapping):
-        raise ValueError("metadata must be an object")
-    return tuple(
-        str(key)
-        for key, value in metadata.items()
-        if key not in KNOWN_METADATA_FIELDS and value not in (None, "", [], {})
-    )
 
 
 def metadata_write_column(meta_data: object, meta_data_new: object) -> str:
