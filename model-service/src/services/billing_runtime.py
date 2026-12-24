@@ -1,4 +1,5 @@
 """Tenant-scoped platform settlement. No unversioned records are backfilled."""
+import logging
 from dataclasses import dataclass, replace
 from uuid import UUID
 from datetime import datetime, timedelta
@@ -141,18 +142,23 @@ class BillingLeases:
                  .order_by(Record.created_at, Record.id).limit(limit)
                  .with_for_update(of=Record, skip_locked=True))
         async with self.sessions.begin() as db:
+            if hasattr(db, 'get_bind') and db.get_bind().dialect.name == 'postgresql':
+                from ..repositories.model_usage_repository import reclaim_unsent
+                await reclaim_unsent(db, limit)
             due = (await db.scalars(retries)).all()
             for issue in due:
                 issue.retry_count += 1
                 issue.updated_at = now
-                issue.status = 'manual' if issue.retry_count >= max_retries else 'retrying'
+                issue.status = 'retrying'
+                if issue.retry_count == max_retries:
+                    logging.getLogger(__name__).error('Billing missing terminal usage=%s', issue.usage_record_id)
             rows = (await db.execute(query)).all()
             if not rows:
                 return len(due)
             inserted = await db.execute(insert(Issue).values([
                 dict(usage_record_id=row.id, tenant_id=row.tenant_id, event_id=row.event_id,
                      reason='missing_terminal', last_error='missing_terminal', updated_at=now,
-                     status='open' if max_retries else 'manual')
+                     status='open')
                 for row in rows]).on_conflict_do_nothing().returning(Issue.id))
             return len(due) + len(inserted.all())
 
@@ -162,19 +168,34 @@ class BillingLeases:
     async def claim_pending(self, owner: str, limit: int) -> list[Usage]:
         return await self._claim(owner, limit, pending=True)
 
-    async def _claim(self, owner: str, limit: int, *, pending: bool) -> list[Usage]:
-        if not owner or not 1 <= limit <= 100:
+    async def claim_events(self, owner, invocations, limit=200):
+        return await self._claim(owner, limit, pending=False, invocations=invocations)
+
+    async def _claim(self, owner: str, limit: int, *, pending: bool, invocations=None) -> list[Usage]:
+        if not owner or not 1 <= limit <= 200:
             raise ValueError('invalid billing claim')
         terminal = aliased(Record)
         expires = Record.metering_detail['lease_until'].as_string()
+        now = utcnow_naive()
+        cutoff = case(*[(Issue.retry_count == n, now - timedelta(seconds=2 ** n))
+                        for n in range(8)], else_=now - timedelta(seconds=256))
+        # A manual hold always requires explicit resolution.
+        recoverable = ['missing_terminal', 'price_unavailable', 'missing_price']
+        if pending:
+            recoverable.extend(['deduct_failed', 'ledger_config', 'batch_unconfirmed', 'invalid_receipt'])
+        blocked = select(Issue.id).where(Issue.usage_record_id == Record.id,
+            Issue.status != 'resolved', or_(Issue.tenant_id != Record.tenant_id, Issue.event_id != Record.event_id,
+                Issue.status == 'manual', Issue.reason.not_in(recoverable),
+                (Issue.reason != 'missing_terminal') & (Issue.updated_at > cutoff)))
         query = (select(Record, terminal.call_status)
                  .join(terminal, (terminal.tenant_id == Record.tenant_id)
                        & (terminal.invocation_id == Record.invocation_id)
                        & terminal.call_status.is_not(None) & terminal.call_completed_at.is_not(None))
                  .where(*_scope(), or_(expires.is_(None), expires <= utcnow_naive().isoformat()),
-                        ~select(Issue.id).where(Issue.usage_record_id == Record.id,
-                                                Issue.status == 'manual').exists())
+                        ~blocked.exists())
                  .limit(limit).with_for_update(of=Record, skip_locked=True))
+        if invocations is not None:
+            query = query.where(Record.invocation_id.in_(invocations))
         if pending:
             query = (query.join(Detail, Detail.usage_record_id == Record.id)
                      .where(Detail.status == 'pending').add_columns(Detail)
@@ -202,8 +223,34 @@ class BillingLeases:
             *_scope(), Record.id == usage.usage_record_id, Record.tenant_id == usage.tenant_id,
             Record.event_id == usage.event_id, Record.invocation_id == usage.invocation_id,
             Record.metering_detail['lease_owner'].as_string() == owner).with_for_update())
+        return self._apply(row, owner, settle)
+
+    async def renew_remaining(self, ids, owner):
+        # A fresh session per heartbeat. Completed or reclaimed rows no longer match.
+        async with self.sessions.begin() as db:
+            rows = await db.scalars(select(Record).where(*_scope(), Record.id.in_(ids),
+                Record.metering_detail['lease_owner'].as_string() == owner)
+                .order_by(Record.id).with_for_update(skip_locked=True))
+            for row in rows:
+                self._apply(row, owner, False)
+
+    async def fence_batch(self, db, usages, owner, *, settle):
+        by_id = {u.usage_record_id: u for u in usages}
+        rows = (await db.scalars(select(Record).where(*_scope(), Record.id.in_(by_id.keys()),
+            Record.metering_detail['lease_owner'].as_string() == owner)
+            .order_by(Record.id).with_for_update())).all()
+        if len(rows) != len(usages):
+            return False
+        for row in rows:
+            u = by_id[row.id]
+            if ((row.tenant_id, row.event_id, row.invocation_id) != (u.tenant_id, u.event_id, u.invocation_id)
+                    or not self._apply(row, owner, settle)):
+                return False
+        return True
+
+    def _apply(self, row, owner, settle):
         now = utcnow_naive()
-        if not row or not isinstance(row.metering_detail, dict):
+        if not row or not isinstance(row.metering_detail, dict) or row.metering_detail.get('lease_owner') != owner:
             return False
         raw = row.metering_detail.get('lease_until')
         try:
@@ -228,3 +275,10 @@ class BillingLeases:
 
     async def mark_settled(self, session, usage: Usage, owner: str) -> bool:
         return await self._update(session, usage, owner, settle=True)
+
+    async def unsettled(self, invocations):
+        async with self.sessions() as db:
+            stmt = select(Record.invocation_id).distinct().where(
+                *_scope(('pending', 'ready', 'review')), Record.invocation_id.in_(invocations),
+                ~select(Issue.id).where(Issue.usage_record_id == Record.id, Issue.status == 'manual').exists())
+            return set((await db.scalars(stmt)).all())

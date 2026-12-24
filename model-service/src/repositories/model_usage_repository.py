@@ -10,13 +10,14 @@ from datetime import datetime
 from uuid import UUID
 
 from redbear_model import UsageEvent
-from sqlalchemy import RowMapping, Select, func, select, text, tuple_, update
+from sqlalchemy import RowMapping, Select, and_, func, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import ModelChannel
 from ..models import ModelUsageRecord as Record
+from ..services.billing_stream import publish_terminal
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +90,32 @@ def _unsettled(tenant_id: UUID):
     ).limit(MAX_UNSETTLED)
 
 
+async def reclaim_unsent(db: AsyncSession, limit: int, *, tenant_id: UUID | None = None) -> int:
+    """Caller owns the transaction. Only reclaim attempts provably before the dispatch gate."""
+    if not 1 <= limit <= 200:
+        raise ValueError('invalid release batch')
+    meta = Record.metering_detail
+    proof = (
+        Record.metering_state == 'pending', Record.status == 'pending',
+        Record.call_status.is_(None), Record.call_completed_at.is_(None),
+        Record.input_tokens.is_(None), Record.output_tokens.is_(None),
+        Record.created_at < func.timezone('UTC', func.now()) - text("interval '1 minute'"),
+        meta['source'].as_string() == 'platform', meta['billing_version'].as_string() == '1',
+        ~meta.op('?')('receipt'), ~meta.op('?')('settled_at'),
+        or_(and_(meta['ledger_mode'].as_string() == 'awaiting_admission', ~meta.op('?')('dispatch_state')),
+            and_(meta['ledger_mode'].as_string() == 'local', meta['dispatch_state'].as_string() == 'unsent')),
+    )
+    candidates = select(Record.id).where(*proof)
+    if tenant_id is not None:
+        candidates = candidates.where(Record.tenant_id == tenant_id)
+    locked = candidates.order_by(Record.created_at, Record.id).limit(limit).with_for_update(skip_locked=True).cte()
+    result = await db.execute(update(Record).where(Record.id == locked.c.id, *proof)
+        .values(status='failed', metering_state='not_applicable', error_type='not_sent',
+                metering_detail=meta.concat({'receipt': {'reason': 'not_sent'}}))
+        .execution_options(synchronize_session=False))
+    return result.rowcount if result is not None else 0
+
+
 async def reserve(
     db: AsyncSession,
     binding: Binding,
@@ -134,15 +161,7 @@ async def reserve(
             # 先锁定该租户唯一平台渠道。下一条语句才看到等待期间其他副本提交的登记。
             if await db.scalar(authorized) is None:
                 return 0
-            # 仅回收未获出站权的登记；与 authorize_dispatch 的条件更新互斥。
-            expired = select(Record.id).where(
-                Record.tenant_id == event.tenant_id, Record.metering_state == 'pending',
-                Record.metering_detail['ledger_mode'].as_string() == 'awaiting_admission',
-                Record.created_at < func.timezone('UTC', func.now()) - text("interval '1 minute'"),
-            ).order_by(Record.created_at, Record.id).limit(MAX_UNSETTLED).with_for_update(skip_locked=True)
-            await db.execute(update(Record).where(Record.id.in_(expired))
-              .values(status='failed', metering_state='not_applicable', error_type='not_sent')
-              .execution_options(synchronize_session=False))
+            await reclaim_unsent(db, MAX_UNSETTLED, tenant_id=event.tenant_id)
             occupied = await db.scalar(select(func.count()).select_from(_unsettled(event.tenant_id).subquery()))
             if occupied < MAX_UNSETTLED:
                 detail['registration_count'] = occupied + 1
@@ -179,10 +198,27 @@ async def authorize_dispatch(db: AsyncSession, attempt: Attempt, version: int, b
             ModelChannel.updated_at.is_not_distinct_from(binding.updated_at),
         ).with_for_update(read=True).exists(),
     ).values(metering_detail=Record.metering_detail.concat(
-        {'ledger_mode': 'local', 'cutover_version': version}
+        {'ledger_mode': 'local', 'cutover_version': version, 'dispatch_state': 'unsent'}
     )).returning(Record.id).execution_options(synchronize_session=False)
     async with asyncio.timeout(2), db.begin():
         return await db.scalar(stmt) is not None
+
+
+async def begin_dispatch(db: AsyncSession, attempt: Attempt, version: int) -> bool:
+    """Only a successful commit grants permission to send. Ambiguous commits never replay."""
+    event = attempt.event
+    meta = Record.metering_detail
+    stmt = update(Record).where(
+        Record.tenant_id == event.tenant_id, Record.event_id == event.event_id,
+        Record.invocation_id == attempt.invocation_id, Record.channel_id == event.channel_id,
+        Record.price_version_id == attempt.price_version_id, Record.metering_state == 'pending',
+        Record.status == 'pending', Record.call_status.is_(None),
+        meta['source'].as_string() == 'platform', meta['ledger_mode'].as_string() == 'local',
+        meta['cutover_version'].as_string() == str(version), meta['dispatch_state'].as_string() == 'unsent',
+    ).values(metering_detail=meta.concat({'dispatch_state': 'may_have_sent'}))
+    async with asyncio.timeout(2), db.begin():
+        result = await db.execute(stmt.execution_options(synchronize_session=False))
+        return result.rowcount == 1
 
 
 async def finish(
@@ -237,7 +273,7 @@ async def _complete(
         update(Record)
         .filter_by(**identity)
         .where(
-            Record.metering_detail["source"].astext == "platform",
+            Record.metering_detail["source"].as_string() == "platform",
             Record.metering_state.in_(expected),
             Record.call_status.is_(None),
         )
@@ -269,6 +305,8 @@ async def _complete(
             async with asyncio.timeout(2), db.begin():
                 written = await db.scalar(statement)
             if written is not None:
+                if attempt.source == 'platform' and result.get('call_completed_at') is not None:
+                    await publish_terminal(attempt.invocation_id)
                 return True
         except (SQLAlchemyError, OSError, TimeoutError):
             await db.rollback()

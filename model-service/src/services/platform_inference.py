@@ -209,10 +209,17 @@ async def protected_write[T](work: Coroutine[Any, Any, T]) -> T:
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
-        try:
-            await task
-        except Exception as exc:
-            logger.error('platform final write failed during cancellation error=%s', type(exc).__name__)
+        # Repeated cancellation must not interrupt the bounded release or suppress
+        # the original cancellation signal while this session is still in use.
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logger.error('platform final write failed during cancellation error=%s', type(error).__name__)
         raise
 
 
@@ -789,9 +796,16 @@ class PlatformInference:
                 task = asyncio.current_task()
                 if task is not None and task.cancelling():
                     raise asyncio.CancelledError
-                if all(t is None or t > now for t in (price.valid_until, admission.expires_at)):
-                    dispatched = True
-                    return attempt, key
+                deadlines = (price.valid_until, admission.expires_at)
+                if all(t is None or t > now for t in deadlines):
+                    if not await usage.begin_dispatch(call.db, attempt, version):
+                        raise _unavailable("平台用量出站权未确认")
+                    if task is not None and task.cancelling():
+                        raise asyncio.CancelledError
+                    now = datetime.now(UTC)
+                    if all(t is None or t > now for t in deadlines):
+                        dispatched = True
+                        return attempt, key
                 retry_expired = True
             except (SQLAlchemyError, OSError, TimeoutError) as exc:
                 raise _unavailable("平台用量状态未确认") from exc

@@ -41,6 +41,7 @@ class ModelServiceSettings(BaseSettings):
     # (model:usage:<DB_NAME>, host alert bridge), acl:rules (identity-written)
     # and runtime_model_info invalidation keys are shared.
     redis_db: int = Field(default=0, ge=0, validation_alias="REDIS_DB")
+    redis_db_celery_broker: int = Field(default=3, ge=0, validation_alias="REDIS_DB_CELERY_BROKER")
     # Usage-event stream key. Leave empty to derive ``model:usage:<DB_NAME>`` so
     # deployments that share one Redis but own separate databases consume only
     # their own events; set explicitly only when those deployments share a

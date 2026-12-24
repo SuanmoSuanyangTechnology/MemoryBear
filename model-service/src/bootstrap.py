@@ -112,3 +112,16 @@ def clear_settings_cache() -> None:
     """Clear the process settings cache for tests and fork resets."""
 
     get_settings.cache_clear()
+
+
+def with_billing_key(settings: ModelServiceSettings) -> ModelServiceSettings:
+    key_file = settings.model_service_issuer_private_key_file
+    if not key_file or not settings.ops_service_base_url:
+        return settings
+    try:
+        pem = Path(key_file).read_text(encoding='utf-8-sig').strip()
+        if not pem or not pem.isascii():
+            raise ValueError
+    except (OSError, ValueError):
+        raise RuntimeError('Cannot load MODEL_SERVICE_ISSUER_PRIVATE_KEY_FILE') from None
+    return settings.model_copy(update={'model_service_issuer_private_key': SecretStr(pem)})
