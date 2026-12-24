@@ -91,7 +91,7 @@ def create_app(
     load_catalogs()
     service_settings = settings or get_settings()
     key_file = service_settings.model_service_issuer_private_key_file
-    if key_file and service_settings.ops_service_base_url and billing_worker is None and platform is None:
+    if key_file and service_settings.ops_service_base_url and platform is None:
         # Application construction precedes both the HTTP and gRPC runtime clients.
         try:
             pem = Path(key_file).read_text(encoding='utf-8-sig').strip()

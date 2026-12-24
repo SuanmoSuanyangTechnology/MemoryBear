@@ -9,6 +9,20 @@
     "验证": "保持标准 JSON，不写 // 注释或尾逗号。检查目录加载、三档预设展开和启动对账；验证授权与拒绝两种情况。涉及存量数据时在隔离环境验证首次播种、升级和重复播种。"
   },
   "schema_version": 1,
+  "removed_tabs": [
+    ["tenant.models", "model_plaza"],
+    ["tenant.models", "model_list"],
+    ["tenant.models", "composite"]
+  ],
+  "removed_actions": [
+    ["tenant.models", "model_plaza", "add_model"],
+    ["tenant.models", "model_list", "custom_model"],
+    ["tenant.models", "model_list", "update_model"],
+    ["tenant.models", "model_list", "create_connection"],
+    ["tenant.models", "model_list", "delete_connection"],
+    ["tenant.models", "composite", "create_composite"],
+    ["tenant.models", "composite", "update_composite"]
+  ],
   "description": "社区版租户菜单基础目录：只含租户分组、租户菜单与三档预设角色，不含平台菜单。",
   "menu_groups": [
     {
@@ -85,27 +99,15 @@
       "active_icon": "model-1-active",
       "sort": 20,
       "group": "工作台",
-      "tabs": [
-        {
-          "code": "model_plaza", "name": "模型广场", "sort": 10,
-          "actions": [["add_model", "添加模型"]]
-        },
-        {
-          "code": "model_list", "name": "模型列表", "sort": 20,
-          "actions": [
-            ["custom_model", "自定义模型"],
-            ["update_model", "编辑及启停模型"],
-            ["create_connection", "新建连接"],
-            ["delete_connection", "删除 API Key"]
-          ]
-        },
-        {
-          "code": "composite", "name": "模型组合", "sort": 30,
-          "actions": [
-            ["create_composite", "新建模型组合"],
-            ["update_composite", "编辑模型组合"]
-          ]
-        }
+      "actions": [
+        ["add_model", "添加模型"],
+        ["custom_model", "自定义模型"],
+        ["manage_group", "管理模型分组"],
+        ["create_connection", "新建连接"],
+        ["update_connection", "编辑连接"],
+        ["delete_connection", "删除连接"],
+        ["fetch_models", "获取模型"],
+        ["delete_model", "删除模型"]
       ]
     },
     {

@@ -108,8 +108,10 @@ class ModelAuthConfig:
         if self.auth_mode == 'direct' and self.ops_public_key_file and self.ops_kid:
             try:
                 self.ops_public_key = _ops_public_key(self.ops_public_key_file)
-            except (OSError, ValueError, TypeError):
-                logging.getLogger(__name__).error('Billing verification unavailable: invalid ops public key')
+            except (OSError, ValueError, TypeError, UnsupportedAlgorithm):
+                logging.getLogger(__name__).error(
+                    'billing_verification_degraded: invalid ops public key; billing reads return 503 until restart'
+                )
 
 
 def _ops_public_key(path: str) -> RSAPublicKey:
@@ -228,6 +230,8 @@ class ModelAuthMiddleware(BaseHTTPMiddleware):
             config = self._model_auth
             if config.auth_mode != 'direct' or not config.ops_public_key_file or not config.ops_kid:
                 return _auth_error(request, 403, 'Billing direct mode is unsupported without ops verification')
+            if config.ops_public_key is None:
+                return _auth_error(request, 503, 'Billing verification unavailable')
             scheme, _, token = request.headers.get('authorization', '').partition(' ')
             if scheme.lower() != 'bearer' or not token or len(token) > 8192:
                 return _auth_error(request, 401, 'Missing billing service token')

@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse
 from mem_permission.enforcement import (
     require_tenant_action,
     require_tenant_read,
-    require_tenant_tab,
+    require_tenant_menu,
 )
 from observability_core.trace import get_trace_id
 from pydantic import NaiveDatetime
@@ -103,8 +103,8 @@ def _model_in_use_response(exc: BusinessException) -> JSONResponse | None:
     return JSONResponse(status_code=409, content=fail(code, msg, error=error))
 
 
-_LIST = ('tenant.models', 'model_list', None)
-_GROUP = ('tenant.models', 'composite', None)
+_LIST = ('tenant.models', None, 'custom_model')
+_GROUP = ('tenant.models', None, 'manage_group')
 _ACCOUNT = ('tenant.account', None, None)
 _filter_read = require_tenant_read(_LIST, _GROUP)
 _base_read = require_tenant_read(_LIST, _GROUP, _ACCOUNT)
@@ -116,7 +116,7 @@ async def _grouped_models_read(
     request: Request, is_composite: Optional[bool] = Query(None),
     user=Depends(get_permission_user), db=Depends(get_async_db),
 ):
-    # 组合编辑器也需要普通模型候选；混合结果需两页签，账户中心独立授权。
+    # 分组编辑器需要普通模型候选；混合结果需两个入口，账户中心独立授权。
     if is_composite is False:
         return await _base_read(request, user, db)
     await _group_read(request, user, db)
@@ -124,16 +124,19 @@ async def _grouped_models_read(
         await _list_read(request, user, db)
 
 
-# 启动对账登记全部可能的读取目标；实际分支由查询参数决定。
 _grouped_models_read.__permission_spec__ = _base_read.__permission_spec__
-
-
-_custom_model = require_tenant_action("tenant.models", "custom_model", "model_list")
-_create_connection = require_tenant_action("tenant.models", "create_connection", "model_list")
-_update_model = require_tenant_action("tenant.models", "update_model", "model_list")
-_update_group = require_tenant_action("tenant.models", "update_composite", "composite")
+_plaza_read = require_tenant_menu('tenant.models')
+_add_model = require_tenant_action('tenant.models', 'add_model')
+_custom_model = require_tenant_action('tenant.models', 'custom_model')
+_create_connection = require_tenant_action('tenant.models', 'create_connection')
+_update_model = require_tenant_action('tenant.models', 'update_connection')
+_delete_model = require_tenant_action('tenant.models', 'delete_model')
+_update_group = require_tenant_action('tenant.models', 'manage_group')
 _custom_write = [Depends(_custom_model), Depends(_create_connection)]
 _custom_edit = [Depends(_custom_model), Depends(_update_model)]
+_custom_delete = [Depends(_custom_model), Depends(_delete_model)]
+_connection_delete = [Depends(_custom_model), Depends(require_tenant_action('tenant.models', 'delete_connection'))]
+_discover = [Depends(_custom_model), Depends(require_tenant_action('tenant.models', 'fetch_models'))]
 
 
 async def _plaza_connection(
@@ -148,52 +151,48 @@ async def _plaza_connection(
     return connection_id
 
 
-async def _discovery_target(
-    request: Request, body: DiscoverModels, user=Depends(get_permission_user),
-    db: AsyncSession = Depends(get_async_db),
-) -> DiscoverModels:
-    authorize = _create_connection if body.connection_id is None else _update_model
-    await authorize(request, user, db)
-    return body
+def _model_guard(*, deleting: bool):
+    custom = _delete_model if deleting else _update_model
+
+    async def guard(
+        request: Request, model_id: uuid.UUID, user=Depends(get_permission_user),
+        db: AsyncSession = Depends(get_async_db), principal: Principal = Depends(get_principal),
+    ) -> None:
+        # 与 delete_model 的取消添加判断保持一致：自带 SpeedBear Key 不是广场模型。
+        row = (await db.execute(select(ModelConfig.provider, ModelConfig.is_public,
+            ModelConfig.model_id, ModelConfig.channel_id).where(
+            ModelConfig.id == model_id, ModelConfig.tenant_id == principal.tenant_id,
+            ModelConfig.custom_removed_at.is_(None),
+        ))).one_or_none()
+        if row is not None and row.provider == ModelProvider.COMPOSITE:
+            return await _update_group(request, user, db)
+        if (deleting and row is not None and row.provider == ModelProvider.SPEEDBEAR
+                and not row.is_public and row.model_id is not None and row.channel_id is None):
+            return await _add_model(request, user, db)
+        await _custom_model(request, user, db)
+        await custom(request, user, db)
+
+    alternatives = (_GROUP, _LIST)
+    if deleting:
+        alternatives += (('tenant.models', None, 'add_model'),)
+    guard.__permission_spec__ = {**custom.__permission_spec__, 'alternatives': alternatives}
+    return guard
 
 
-async def _model_write(
-    request: Request, model_id: uuid.UUID, user=Depends(get_permission_user),
-    db: AsyncSession = Depends(get_async_db), principal: Principal = Depends(get_principal),
-) -> None:
-    """通用路径按已存对象授权，不能由请求体选择权限。"""
-    provider = await db.scalar(select(ModelConfig.provider).where(
-        ModelConfig.id == model_id, ModelConfig.tenant_id == principal.tenant_id,
-        ModelConfig.custom_removed_at.is_(None),
-    ))
-    if provider == ModelProvider.COMPOSITE:
-        await _update_group(request, user, db)
-    else:
-        await _update_model(request, user, db)
+_model_write = _model_guard(deleting=False)
+_model_delete = _model_guard(deleting=True)
 
 
-# 启动期登记两种可能的操作，实际授权始终取决于库中的对象类型。
-_model_write.__permission_spec__ = {
-    **_update_model.__permission_spec__,
-    "alternatives": (("tenant.models", "composite", "update_composite"),),
-}
-_discovery_target.__permission_spec__ = {
-    **_create_connection.__permission_spec__,
-    "alternatives": (("tenant.models", "model_list", "update_model"),),
-}
-
-
-@router.get("/custom", response_model=ApiResponse,
-            dependencies=[Depends(require_tenant_tab("tenant.models", "model_list"))])
+@router.get("/custom", response_model=ApiResponse, dependencies=[Depends(_custom_model)])
 def list_custom_connections(
     db: Session = Depends(get_sync_db), principal: Principal = Depends(get_principal),
 ) -> dict:
     return success(data=custom_connection.list_connections(db, principal.tenant_id))
 
 
-@router.post("/custom/discover", response_model=ApiResponse, dependencies=[Depends(_custom_model)])
+@router.post("/custom/discover", response_model=ApiResponse, dependencies=_discover)
 async def discover_custom_models(
-    body: DiscoverModels = Depends(_discovery_target), runtime: ProcessRuntime = Depends(get_runtime),
+    body: DiscoverModels, runtime: ProcessRuntime = Depends(get_runtime),
     db: AsyncSession = Depends(get_async_db),
     principal: Principal = Depends(get_principal),
 ) -> dict:
@@ -235,7 +234,7 @@ def edit_custom_model(
     return success(data=custom_connection.maintain(db, principal, config_id, body))
 
 
-@router.delete("/custom/models/{config_id}", response_model=ApiResponse, dependencies=_custom_edit)
+@router.delete("/custom/models/{config_id}", response_model=ApiResponse, dependencies=_custom_delete)
 def remove_custom_model(
     config_id: uuid.UUID, version: NaiveDatetime, db: Session = Depends(get_sync_db),
     principal: Principal = Depends(get_principal),
@@ -246,8 +245,7 @@ def remove_custom_model(
 
 
 @router.delete("/custom/connections/{connection_id}", response_model=ApiResponse,
-               dependencies=[Depends(_custom_model), Depends(require_tenant_action(
-                   "tenant.models", "delete_connection", "model_list"))])
+               dependencies=_connection_delete)
 def delete_custom_connection(
     connection_id: uuid.UUID, version: NaiveDatetime, db: Session = Depends(get_sync_db),
     principal: Principal = Depends(get_principal),
@@ -369,7 +367,7 @@ def get_model_list_new(
 
 
 @router.get("/model_plaza", response_model=ApiResponse,
-            dependencies=[Depends(require_tenant_tab("tenant.models", "model_plaza"))])
+            dependencies=[Depends(_plaza_read)])
 def get_model_plaza_list(
     type: Optional[ModelType] = Query(None, description="模型类型"),
     provider: Optional[ModelProvider] = Query(None, description="供应商"),
@@ -392,7 +390,7 @@ def get_model_plaza_list(
     return success(data=result, msg="模型广场列表获取成功")
 
 
-@router.get("/model_plaza/{model_base_id}", response_model=ApiResponse)
+@router.get("/model_plaza/{model_base_id}", response_model=ApiResponse, dependencies=[Depends(_plaza_read)])
 def get_model_base_by_id(
     model_base_id: uuid.UUID,
     db: Session = Depends(get_sync_db),
@@ -446,7 +444,7 @@ def delete_model_base(
 
 
 @router.post("/model_plaza/{model_base_id}/add", response_model=ApiResponse,
-             dependencies=[Depends(require_tenant_action("tenant.models", "add_model", "model_plaza"))])
+             dependencies=[Depends(_add_model)])
 def add_model_from_plaza(
     model_base_id: uuid.UUID,
     db: Session = Depends(get_sync_db),
@@ -463,7 +461,7 @@ def add_model_from_plaza(
 @router.get(
     "/plaza",
     response_model=ApiResponse,
-    dependencies=[Depends(require_tenant_tab("tenant.models", "model_plaza"))],
+    dependencies=[Depends(_plaza_read)],
 )
 def get_tenant_model_plaza(
     page: int = Query(1, ge=1, description="页码"),
@@ -491,7 +489,7 @@ def get_tenant_model_plaza(
 @router.post(
     "/plaza/{model_base_id}/add",
     response_model=ApiResponse,
-    dependencies=[Depends(require_tenant_action("tenant.models", "add_model", "model_plaza"))],
+    dependencies=[Depends(_add_model)],
 )
 def add_model_from_tenant_plaza(
     model_base_id: uuid.UUID,
@@ -544,7 +542,7 @@ def get_model_by_id(
 
 
 @router.post("", response_model=ApiResponse,
-             dependencies=[Depends(require_tenant_action("tenant.models", "custom_model", "model_list"))])
+             dependencies=_custom_write)
 async def create_model(
     model_data: model_schema.ModelConfigCreate,
     db: Session = Depends(get_sync_db),
@@ -576,7 +574,7 @@ async def create_model(
 
 
 @router.post("/composite", response_model=ApiResponse,
-             dependencies=[Depends(require_tenant_action("tenant.models", "create_composite", "composite"))])
+             dependencies=[Depends(_update_group)])
 @check_model_quota
 def create_composite_model(
     model_data: model_schema.CompositeModelCreate,
@@ -706,7 +704,7 @@ def update_model(
         raise
 
 
-@router.delete("/{model_id}", response_model=ApiResponse, dependencies=[Depends(_model_write)])
+@router.delete("/{model_id}", response_model=ApiResponse, dependencies=[Depends(_model_delete)])
 def delete_model(
     model_id: uuid.UUID,
     db: Session = Depends(get_sync_db),
@@ -734,8 +732,7 @@ def delete_model(
 
 
 # ---------- Provider 域凭据（provider 级公共渠道；声明必须先于 /{model_id}/apikeys） ----------
-@router.get("/provider/apikeys", response_model=ApiResponse,
-            dependencies=[Depends(require_tenant_tab("tenant.models", "model_list"))])
+@router.get("/provider/apikeys", response_model=ApiResponse, dependencies=[Depends(_custom_model)])
 def list_provider_api_keys(
     provider: Optional[str] = Query(None, description="供应商筛选"),
     is_active: Optional[bool] = Query(None, description="渠道启停筛选"),
@@ -764,8 +761,7 @@ def list_provider_api_keys(
         raise
 
 
-@router.post("/provider/apikeys", response_model=ApiResponse,
-             dependencies=[Depends(require_tenant_action("tenant.models", "create_connection", "model_list"))])
+@router.post("/provider/apikeys", response_model=ApiResponse, dependencies=_custom_write)
 async def create_provider_api_key(
     api_key_data: model_schema.ProviderApiKeyCreate,
     response: Response,
@@ -801,7 +797,7 @@ async def create_provider_api_key(
         raise
 
 
-@router.get("/provider/apikeys/{apikey_id}", response_model=ApiResponse)
+@router.get("/provider/apikeys/{apikey_id}", response_model=ApiResponse, dependencies=[Depends(_custom_model)])
 def get_provider_api_key(
     apikey_id: uuid.UUID,
     db: Session = Depends(get_sync_db),
@@ -820,7 +816,7 @@ def get_provider_api_key(
         raise
 
 
-@router.put("/provider/apikeys/{apikey_id}", response_model=ApiResponse)
+@router.put("/provider/apikeys/{apikey_id}", response_model=ApiResponse, dependencies=_custom_edit)
 async def update_provider_api_key(
     apikey_id: uuid.UUID,
     api_key_data: model_schema.ProviderApiKeyUpdate,
@@ -843,8 +839,7 @@ async def update_provider_api_key(
         raise
 
 
-@router.delete("/provider/apikeys/{apikey_id}", response_model=ApiResponse,
-               dependencies=[Depends(require_tenant_action("tenant.models", "delete_connection", "model_list"))])
+@router.delete("/provider/apikeys/{apikey_id}", response_model=ApiResponse, dependencies=_connection_delete)
 def delete_provider_api_key(
     apikey_id: uuid.UUID,
     db: Session = Depends(get_sync_db),
@@ -865,8 +860,7 @@ def delete_provider_api_key(
 
 
 # ---------- 模型域凭据（点名渠道列表 + 登记 + 解绑） ----------
-@router.get("/{model_id}/apikeys", response_model=ApiResponse,
-            dependencies=[Depends(require_tenant_tab("tenant.models", "model_list"))])
+@router.get("/{model_id}/apikeys", response_model=ApiResponse, dependencies=[Depends(_custom_model)])
 def get_model_api_keys(
     model_id: uuid.UUID,
     db: Session = Depends(get_sync_db),
@@ -892,7 +886,7 @@ def get_model_api_keys(
 
 
 @router.post("/{model_id}/apikeys", response_model=ApiResponse, status_code=status.HTTP_201_CREATED,
-             dependencies=[Depends(require_tenant_action("tenant.models", "create_connection", "model_list"))])
+             dependencies=_custom_write)
 async def create_model_api_key(
     model_id: uuid.UUID,
     api_key_data: model_schema.ApiKeyRegister,
@@ -928,7 +922,7 @@ async def create_model_api_key(
 
 
 @router.delete("/{model_id}/apikeys/{apikey_id}", response_model=ApiResponse,
-               dependencies=[Depends(require_tenant_action("tenant.models", "delete_connection", "model_list"))])
+               dependencies=_connection_delete)
 def unbind_model_api_key(
     model_id: uuid.UUID,
     apikey_id: uuid.UUID,
