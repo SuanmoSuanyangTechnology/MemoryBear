@@ -25,12 +25,7 @@ class PostgresImplicitEmotions(ImplicitEmotionsRepository):
         query = (
             select(EmotionStorage.end_user_id, EmotionStorage.updated_at)
             .join(EndUser, cast(EndUser.id, String) == EmotionStorage.end_user_id)
-            .join(Workspace, EndUser.workspace_id == Workspace.id)
-            .where(
-                EndUser.is_active.is_(True),
-                EndUser.memory_count > 0,
-                Workspace.storage_type.is_distinct_from("rag"),
-            )
+            .where(EndUser.is_active.is_(True), EndUser.memory_count > 0)
             .order_by(EmotionStorage.end_user_id)
             .limit(limit)
         )
@@ -42,14 +37,12 @@ class PostgresImplicitEmotions(ImplicitEmotionsRepository):
     def new_page(self, after_id: UUID | None, limit: int, today: datetime) -> list[UUID]:
         query = (
             select(EndUser.id)
-            .join(Workspace, EndUser.workspace_id == Workspace.id)
             .where(
                 EndUser.is_active.is_(True),
                 EndUser.memory_count > 0,
                 EndUser.created_at >= today,
                 EndUser.created_at < today + timedelta(days=1),
                 ~exists().where(EmotionStorage.end_user_id == cast(EndUser.id, String)),
-                Workspace.storage_type.is_distinct_from("rag"),
             )
             .order_by(EndUser.id)
             .limit(limit)
@@ -68,7 +61,6 @@ class PostgresImplicitEmotions(ImplicitEmotionsRepository):
                 EndUser.is_active.is_(True),
                 Workspace.is_active.is_(True),
                 Workspace.tenant_id.is_not(None),
-                Workspace.storage_type.is_distinct_from("rag"),
             )
         )
         if workspace is not None:

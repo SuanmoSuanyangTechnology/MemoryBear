@@ -3,11 +3,9 @@
 import logging
 from dataclasses import dataclass
 
-from sqlalchemy import select
 from task_bridge.mem_router import QueueName, TaskName, TaskPriority
 
 from src.middleware.auth import MemoryPrincipal
-from src.models.references import Workspace
 from src.runtime import ProfileRuntime
 
 logger = logging.getLogger(__name__)
@@ -47,13 +45,6 @@ _COMMUNITY = DashboardTask(
 async def publish_dashboard_tasks(
     runtime: ProfileRuntime, context: MemoryPrincipal, end_user_ids: list[str]
 ) -> None:
-    async with runtime.postgres.session() as session:
-        storage_type = await session.scalar(
-            select(Workspace.storage_type).where(Workspace.id == context.workspace_id)
-        )
-    if storage_type not in (None, "neo4j"):
-        return
-
     workspace_id = str(context.workspace_id)
     log_args = (context.trace_id, workspace_id, len(end_user_ids))
     page = {"workspace_id": workspace_id, "end_user_ids": end_user_ids}
