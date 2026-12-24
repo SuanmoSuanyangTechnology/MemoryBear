@@ -19,7 +19,7 @@
 
 import { Outlet } from 'react-router-dom';
 import { useEffect, type FC } from 'react';
-import { Layout, Flex } from 'antd';
+import { Layout, Flex, Spin } from 'antd';
 
 import useRouteGuard from '@/hooks/useRouteGuard';
 import { useNavigationBreadcrumbs } from '@/hooks/useNavigationBreadcrumbs';
@@ -41,7 +41,7 @@ const AuthSpaceLayout: FC = () => {
   const { getUserInfo, getStorageType } = useUser();
   
   // Use route guard hook to handle authentication and permission checks for space context
-  useRouteGuard('space');
+  const { isChecking } = useRouteGuard('space');
   
   // Automatically update breadcrumb navigation based on current route in space context
   useNavigationBreadcrumbs('space');
@@ -56,6 +56,10 @@ const AuthSpaceLayout: FC = () => {
       getStorageType() // Fetch storage type for knowledge base operations
     }
   }, []);
+
+  if (isChecking) {
+    return <Spin fullscreen />;
+  }
 
   return (
     <Layout className="rb:min-h-screen!">
