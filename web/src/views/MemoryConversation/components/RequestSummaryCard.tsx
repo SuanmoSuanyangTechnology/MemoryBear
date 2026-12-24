@@ -1,5 +1,5 @@
 import type { FC } from 'react'
-import { Flex } from 'antd'
+import { Flex, Tooltip } from 'antd'
 import { useTranslation } from 'react-i18next'
 
 import type { LogItem } from '../types'
@@ -42,11 +42,14 @@ const RequestSummaryCard: FC<RequestSummaryCardProps> = ({ log, query, searchSwi
   const mode = String(data.mode ?? MODE_BY_SEARCH_SWITCH[currentSearchSwitch] ?? currentSearchSwitch)
   const backend = formatBackend(data.backend)
   const limit = String(data.limit ?? 10)
+  const requestId = typeof data.request_id === 'string' ? data.request_id : undefined
+  const sessionId = typeof data.session_id === 'string' ? data.session_id : undefined
   const tags = [
     `mode=${mode}`,
+    `search_switch=${currentSearchSwitch}`,
     t('memoryConversation.requestSummary.syncResponse'),
     backend,
-    ...(currentSearchSwitch === '6' ? [] :[t('memoryConversation.requestSummary.defaultLimit', { limit })]),
+    ...(currentSearchSwitch === '6' ? [] : [t('memoryConversation.requestSummary.defaultLimit', { limit })]),
   ]
 
   return (
@@ -64,6 +67,30 @@ const RequestSummaryCard: FC<RequestSummaryCardProps> = ({ log, query, searchSwi
           </span>
         ))}
       </Flex>
+      {(requestId || sessionId) && (
+        <div className="rb:mt-2 rb:flex rb:flex-col rb:gap-1">
+          {requestId && (
+            <p className="rb:flex rb:items-center rb:gap-1 rb:text-[10px] rb:leading-4 rb:text-gray-500">
+              <span className="rb:shrink-0">{t('memoryConversation.requestSummary.requestId')}:</span>
+              <Tooltip title={requestId}>
+                <span className="rb:min-w-0 rb:truncate rb:font-mono rb:text-gray-700">
+                  {requestId}
+                </span>
+              </Tooltip>
+            </p>
+          )}
+          {sessionId && (
+            <p className="rb:flex rb:items-center rb:gap-1 rb:text-[10px] rb:leading-4 rb:text-gray-500">
+              <span className="rb:shrink-0">{t('memoryConversation.requestSummary.sessionId')}:</span>
+              <Tooltip title={sessionId}>
+                <span className="rb:min-w-0 rb:truncate rb:font-mono rb:text-gray-700">
+                  {sessionId}
+                </span>
+              </Tooltip>
+            </p>
+          )}
+        </div>
+      )}
     </div>
   )
 }

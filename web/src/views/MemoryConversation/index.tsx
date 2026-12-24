@@ -87,6 +87,39 @@ const MemoryConversation: FC = () => {
       ? requestInput.message
       : null
 
+  const agentContext = useMemo(() => {
+    if (!logs.length) return undefined
+    const startInput = logs[0]?.input && typeof logs[0].input === 'object' && !Array.isArray(logs[0].input)
+      ? logs[0].input as Record<string, unknown>
+      : {}
+    if (String(startInput.search_switch ?? search_switch) === '6') {
+      const evidenceIndex = stageKeys.indexOf('communityEvidencePacked')
+      const evidenceLog = evidenceIndex >= 0 ? logs[evidenceIndex] : undefined
+      const data = evidenceLog?.data && typeof evidenceLog.data === 'object' && !Array.isArray(evidenceLog.data)
+        ? evidenceLog.data as Record<string, unknown>
+        : {}
+      const items = (Array.isArray(data.items) ? data.items : []).flatMap(item => {
+        const record = item && typeof item === 'object' && !Array.isArray(item)
+          ? item as Record<string, unknown>
+          : {}
+        const title = typeof record.title === 'string' && record.title
+          ? record.title
+          : typeof record.topic_scope === 'string' && record.topic_scope
+            ? record.topic_scope
+            : String(record.id ?? '')
+        const content = typeof record.content === 'string' ? record.content : ''
+        return title || content ? [content ? `${title}\n${content}` : title] : []
+      })
+      return items.length ? items.join('\n\n') : undefined
+    }
+    const finalIndex = stageKeys.indexOf('finalAnswer')
+    const finalLog = finalIndex >= 0 ? logs[finalIndex] : undefined
+    const data = finalLog?.data && typeof finalLog.data === 'object' && !Array.isArray(finalLog.data)
+      ? finalLog.data as Record<string, unknown>
+      : {}
+    return typeof data.result === 'string' && data.result.trim() ? data.result : undefined
+  }, [logs, search_switch, stageKeys])
+
   const cancelCurrentRequest = () => {
     requestGenerationRef.current += 1
     abortRef.current?.()
@@ -434,6 +467,7 @@ const MemoryConversation: FC = () => {
                     } : logs[index]}
                     loading={loading}
                     expanded={expanded[index]}
+                    agentContext={stageKey === 'finalAnswer' ? agentContext : undefined}
                     onToggle={() => setExpanded(previous => ({ ...previous, [index]: !(previous[index] ?? Boolean(logs[index])) }))}
                   />
                 ))}
