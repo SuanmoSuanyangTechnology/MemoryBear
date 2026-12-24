@@ -11,17 +11,16 @@ from ...application.runtime import ProcessRuntime
 from ...errors import KnowledgeError
 from ...errors.mapping import map_storage_error
 from ...services import chunk as chunk_service
-from ...services import file as file_service
+from ...services import chunk_management
 from ...services.knowledge_file_storage import KnowledgeFileStorage
 from ...services.knowledge_retrieval import KnowledgeRetrievalService
 from ...services.knowledge_retrieval_preparation import KnowledgeRetrievalPreparation
 from ...services.qa_import import (
     dispatch_qa_import,
-    prepare_qa_import_resources,
     validate_qa_upload,
 )
 from ...tasks.dispatch import TaskDispatcher
-from ..dependencies import Principal, get_principal, get_runtime, get_source
+from ..dependencies import Principal, get_principal, get_runtime, get_source, is_manager_request
 from ..permission_dependencies import (
     KNOWLEDGE_READ,
     exempt,
@@ -133,58 +132,14 @@ async def get_chunks(
             document_id,
             principal,
         )
-        # Listing must resolve the embedding config so multimodal (unit) indexes
-        # are recognized and collapsed to chunk records; otherwise every unit of
-        # a chunk would surface as a duplicate row.
-        embedding_config = await chunk_service.resolve_embedding_config(
-            db,
-            snapshot,
-            principal,
-        )
-    store = chunk_service.build_chunk_store(
-        runtime,
-        await runtime.elasticsearch.client(),
-        snapshot,
-        embedding_config,
-        tenant_id=principal.tenant_id,
-        for_mutation=False,
+    result = await chunk_management.list_chunks(
+        runtime, snapshot, page=page, pagesize=pagesize, keywords=keywords, versioned=False,
     )
-    result = await chunk_service.list_chunks(
-        store,
-        snapshot,
-        page=page,
-        pagesize=pagesize,
-        keywords=keywords,
-    )
-    for chunk in result["items"]:
-        chunk.metadata["score"] = None
-        for child in chunk.children or []:
-            child.metadata["score"] = None
-    return _success(
-        request,
-        result,
-        "Query of document chunk list succeeded",
-    )
-
-
-async def _mutation_store(
-    runtime: ProcessRuntime,
-    snapshot: chunk_service.ChunkDocumentSnapshot,
-    principal: Principal,
-):
-    async with runtime.database.async_session() as db:
-        embedding_config = await chunk_service.resolve_embedding_config(
-            db,
-            snapshot,
-            principal,
-        )
-    return chunk_service.build_chunk_store(
-        runtime,
-        await runtime.elasticsearch.client(),
-        snapshot,
-        embedding_config,
-        tenant_id=principal.tenant_id,
-    )
+    # 旧版对外分块列表保留已发布的分页字段。
+    if not is_manager_request(request):
+        pagination = result["page"]
+        pagination["has_next"] = pagination.pop("hasnext")
+    return _success(request, result, "Query of document chunk list succeeded")
 
 
 @router.post(
@@ -199,6 +154,7 @@ async def create_chunk(
     create_data: ChunkCreate,
     principal: Annotated[Principal, Depends(get_principal)],
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
+    request_id: uuid.UUID | None = None,
 ) -> SuccessEnvelope[dict[str, Any]]:
     async with runtime.database.async_session() as db:
         snapshot = await chunk_service.get_chunk_document_snapshot(
@@ -207,29 +163,11 @@ async def create_chunk(
             document_id,
             principal,
         )
-    chunk_service.validate_chunk_create(snapshot.parent_child_mode, create_data)
-    store = await _mutation_store(runtime, snapshot, principal)
-    _, latest = await store.search_by_segment(
-        document_id=str(document_id),
-        pagesize=1,
-        page=1,
-        asc=False,
+    mutations = await chunk_management.mutate_chunks(
+        runtime, snapshot, items=[create_data], versioned=False,
+        create_identity=(principal.actor_id, request_id) if request_id else None,
     )
-    current_sort_id = int(latest[0].metadata.get("sort_id", 0)) if latest else 0
-    chunk = chunk_service.build_new_chunks(
-        snapshot,
-        [create_data],
-        current_sort_id=current_sort_id,
-    )[0]
-    await store.add_chunks([chunk])
-    async with runtime.database.async_session() as db:
-        await chunk_service.update_document_chunk_count(db, snapshot, 1)
-    await chunk_service.dispatch_graph_best_effort(snapshot)
-    return _success(
-        request,
-        chunk.model_dump(mode="json"),
-        "Document chunk creation successful",
-    )
+    return _success(request, mutations[0].chunk, "Document chunk creation successful")
 
 
 @router.post(
@@ -257,30 +195,11 @@ async def create_chunks_batch(
             document_id,
             principal,
         )
-    for item in batch_data.items:
-        chunk_service.validate_chunk_create(snapshot.parent_child_mode, item)
-    store = await _mutation_store(runtime, snapshot, principal)
-    _, latest = await store.search_by_segment(
-        document_id=str(document_id),
-        pagesize=1,
-        page=1,
-        asc=False,
+    mutations = await chunk_management.mutate_chunks(
+        runtime, snapshot, items=batch_data.items, versioned=False, batch=True,
     )
-    current_sort_id = int(latest[0].metadata.get("sort_id", 0)) if latest else 0
-    chunks = chunk_service.build_new_chunks(
-        snapshot,
-        batch_data.items,
-        current_sort_id=current_sort_id,
-    )
-    await store.add_chunks(chunks)
-    async with runtime.database.async_session() as db:
-        await chunk_service.update_document_chunk_count(db, snapshot, len(chunks))
-    await chunk_service.dispatch_graph_best_effort(snapshot)
-    return _success(
-        request,
-        [chunk.model_dump(mode="json") for chunk in chunks],
-        f"Batch created {len(chunks)} chunks successfully",
-    )
+    return _success(request, [item.chunk for item in mutations],
+                    f"Batch created {len(mutations)} chunks successfully")
 
 
 @router.get(
@@ -303,25 +222,8 @@ async def get_chunk(
             document_id,
             principal,
         )
-        embedding_config = await chunk_service.resolve_embedding_config(
-            db,
-            snapshot,
-            principal,
-        )
-    store = chunk_service.build_chunk_store(
-        runtime,
-        await runtime.elasticsearch.client(),
-        snapshot,
-        embedding_config,
-        tenant_id=principal.tenant_id,
-        for_mutation=False,
-    )
-    chunk = await chunk_service.require_owned_chunk(store, snapshot, doc_id)
-    return _success(
-        request,
-        chunk.model_dump(mode="json"),
-        "Document chunk query successful",
-    )
+    result = await chunk_management.get_chunk(runtime, snapshot, doc_id, versioned=False)
+    return _success(request, result, "Document chunk query successful")
 
 
 @router.put(
@@ -345,18 +247,10 @@ async def update_chunk(
             document_id,
             principal,
         )
-    store = await _mutation_store(runtime, snapshot, principal)
-    chunk = await chunk_service.require_owned_chunk(store, snapshot, doc_id)
-    chunk.page_content = update_data.chunk_content
-    if update_data.is_qa:
-        chunk.metadata.update(update_data.qa_metadata)
-    await store.update_chunk(chunk)
-    await chunk_service.dispatch_graph_best_effort(snapshot)
-    return _success(
-        request,
-        chunk.model_dump(mode="json"),
-        "The document chunk has been successfully updated",
+    mutations = await chunk_management.mutate_chunks(
+        runtime, snapshot, chunk_id=doc_id, payload=update_data, versioned=False,
     )
+    return _success(request, mutations[0].chunk, "The document chunk has been successfully updated")
 
 
 @router.delete(
@@ -380,21 +274,8 @@ async def delete_chunk(
             document_id,
             principal,
         )
-    store = chunk_service.build_chunk_store(
-        runtime,
-        await runtime.elasticsearch.client(),
-        snapshot,
-        tenant_id=principal.tenant_id,
-    )
-    await chunk_service.require_owned_chunk(store, snapshot, doc_id)
-    await store.delete_by_ids([doc_id], refresh=force_refresh)
-    async with runtime.database.async_session() as db:
-        await chunk_service.update_document_chunk_count(db, snapshot, -1)
-    await chunk_service.dispatch_graph_best_effort(snapshot)
-    return _success(
-        request,
-        msg="The document chunk has been successfully deleted",
-    )
+    await chunk_management.mutate_chunks(runtime, snapshot, chunk_id=doc_id, versioned=False)
+    return _success(request, msg="The document chunk has been successfully deleted")
 
 
 @router.get("/retrieve_type", response_model=SuccessEnvelope[list[str]])
@@ -486,56 +367,6 @@ async def retrieve_public_chunks(
 
 
 @router.post(
-    "/{kb_id}/import_qa",
-    response_model=SuccessEnvelope[dict[str, str]],
-    dependencies=[Depends(require_knowledge_action("upload"))],
-)
-async def import_qa_new_doc(
-    request: Request,
-    kb_id: uuid.UUID,
-    file: Annotated[UploadFile, File(description="CSV or Excel QA file")],
-    principal: Annotated[Principal, Depends(get_principal)],
-    runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
-    parent_id: Annotated[uuid.UUID | None, Query()] = None,
-) -> SuccessEnvelope[dict[str, str]]:
-    filename = file.filename or ""
-    content = await file.read()
-    validate_qa_upload(filename, content)
-    storage = KnowledgeFileStorage(runtime.storage)
-    async with runtime.database.async_session() as db:
-        plan = await prepare_qa_import_resources(
-            db,
-            storage,
-            kb_id=kb_id,
-            parent_id=parent_id,
-            filename=filename,
-            content=content,
-            content_type=file.content_type,
-            principal=principal,
-        )
-    resources = await file_service.save_upload(
-        runtime, storage, plan, principal, content, file.content_type
-    )
-    task_id = await dispatch_qa_import(
-        runtime,
-        TaskDispatcher(runtime=runtime),
-        kb_id,
-        resources.document_id,
-        filename,
-        file_key=plan.file_key,
-    )
-    return _success(
-        request,
-        {
-            "task_id": task_id,
-            "document_id": str(resources.document_id),
-            "file_id": str(resources.file_id),
-        },
-        "QA 导入任务已提交，后台处理中",
-    )
-
-
-@router.post(
     "/{kb_id}/{document_id}/import_qa",
     response_model=SuccessEnvelope[dict[str, str]],
     dependencies=[Depends(require_knowledge_action("upload"))],
@@ -558,6 +389,8 @@ async def import_qa_chunks(
             document_id,
             principal,
         )
+    if snapshot.parent_child_mode:
+        raise KnowledgeError.from_code("KB_PARENT_CHILD_CHUNK_TYPE_REQUIRED")
     task_id = await dispatch_qa_import(
         runtime,
         TaskDispatcher(runtime=runtime),

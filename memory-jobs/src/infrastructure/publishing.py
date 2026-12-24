@@ -8,6 +8,7 @@ reach Celery exactly as they would through ``apply_async``.
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Protocol
 
 from celery import current_app
@@ -15,6 +16,8 @@ from task_bridge.mem_router import TaskName, TaskPriority
 
 from src.application.ports.shared.publishing import Priority, UnitPublisher
 from src.infrastructure.stagger import stagger_delay
+
+logger = logging.getLogger(__name__)
 
 #: The application's semantic levels mapped onto the shared broker contract.
 _TRANSPORT_PRIORITY = {
@@ -74,6 +77,15 @@ class CeleryUnitPublisher(UnitPublisher):
                 "inflight_token": inflight_token,
             },
             countdown=stagger_delay(dispatch_index),
+            priority=int(TaskPriority.BACKGROUND),
+        )
+
+    def publish_expired_end_user_delete(
+        self, *, end_user_id: str, inflight_token: str
+    ) -> None:
+        self._sender().send_task(
+            TaskName.EXPIRED_END_USER_DELETE.value,
+            kwargs={"end_user_id": end_user_id, "inflight_token": inflight_token},
             priority=int(TaskPriority.BACKGROUND),
         )
 
@@ -192,3 +204,53 @@ class CeleryUnitPublisher(UnitPublisher):
         if not getattr(task, "id", None):
             raise RuntimeError("the broker returned no task id for scene summary")
         return str(task.id)
+
+    def publish_reembed_job(self, *, job_id: str) -> str | None:
+        """Enqueue the re-embed driver; ``None`` when the broker rejected it."""
+
+        try:
+            task = self._sender().send_task(
+                TaskName.REEMBED_RUN_JOB.value,
+                kwargs={"job_id": job_id},
+                priority=int(TaskPriority.NORMAL),
+                retry=True,
+            )
+        except (AttributeError, TypeError):
+            # Wrong executor/wiring is a bug, not a broker outage.
+            raise
+        except Exception as exc:  # noqa: BLE001 - reconciler owns the retry
+            logger.error(
+                "memory re-embed dispatch failed: job=%s error=%s",
+                job_id,
+                exc,
+                exc_info=True,
+            )
+            return None
+        task_id = getattr(task, "id", None)
+        return str(task_id) if task_id else None
+
+    def publish_reembed_end_user(
+        self, *, job_id: str, end_user_id: str
+    ) -> str | None:
+        """Enqueue one end_user unit; ``None`` when the broker rejected it."""
+
+        try:
+            task = self._sender().send_task(
+                TaskName.REEMBED_END_USER.value,
+                kwargs={"job_id": job_id, "end_user_id": end_user_id},
+                priority=int(TaskPriority.NORMAL),
+                retry=True,
+            )
+        except (AttributeError, TypeError):
+            raise
+        except Exception as exc:  # noqa: BLE001 - reconciler owns the retry
+            logger.error(
+                "memory re-embed end_user dispatch failed: job=%s end_user=%s error=%s",
+                job_id,
+                end_user_id,
+                exc,
+                exc_info=True,
+            )
+            return None
+        task_id = getattr(task, "id", None)
+        return str(task_id) if task_id else None

@@ -27,11 +27,7 @@ COPY --from=builder --chown=10001:10001 /app/.venv ./.venv
 COPY --from=builder --chown=10001:10001 /build/memory-profile/alembic.ini ./alembic.ini
 COPY --from=builder --chown=10001:10001 /build/memory-profile/migrations ./migrations
 COPY --from=builder --chown=10001:10001 /build/memory-profile/src ./src
-# mem_permission 经 PYTHONPATH 注入（与 enterprise 层同机制）：本服务锁
-# sqlalchemy==2.1.5 / fastapi==0.165.0，与包声明的 2.0.44/0.119.0 冲突，
-# 不能进 uv 依赖图；包只用两版共有的稳定 API。
-COPY --from=builder --chown=10001:10001 /build/packages/permission-core/src /opt/permission-core/src
-ENV PYTHONPATH=/opt/permission-core/src
+
 USER 10001:10001
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \

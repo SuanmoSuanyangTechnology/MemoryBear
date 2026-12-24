@@ -5,7 +5,7 @@ import logging
 from ...tasks.observability import current_parent_task_id
 from .config import WikiError, normalize_name, source_reference_key
 from .contracts import IdentityEvidenceReview, LocalIdentityDecision
-from .identity import merge_candidate
+from .identity import merge_candidate, normalize_topic_name, topic_names
 from .ontology import ONTOLOGY_VERSION
 
 logger = logging.getLogger(__name__)
@@ -147,19 +147,30 @@ def resolve_candidates(model, snapshot, topics):
 
 
 def resolve_against_pages(model, snapshot, topic, pages):
-    name = normalize_name(topic["name"])
-    names = names_of(topic)
-    exact = [page for page in pages if names & names_of(page)]
-    direct = [page for page in exact if normalize_name(page["name"]) == name]
-    typed = [page for page in exact if page.get("semantic_type") == topic["semantic_type"]]
-    direct_typed = [page for page in direct if page in typed]
+    original = normalize_name(topic["name"])
+    name = normalize_topic_name(topic["name"])
+    names = topic_names(topic)
+    typed = [page for page in pages if page.get("semantic_type") == topic["semantic_type"]
+             and names & topic_names(page)]
+    direct_typed = [page for page in typed if normalize_topic_name(page["name"]) == name]
     if len(direct_typed) == 1 or len(typed) == 1:
-        topic["existing_page_id"] = (direct_typed or typed)[0]["page_id"]
+        target = (direct_typed or typed)[0]
+        # 旧版未标注语义类型的精确同名页不能被另一种排版抢占，交给旧键消歧。
+        if direct_typed and normalize_name(target["name"]) != original and any(
+            not p.get("semantic_type") and p["kind"] == topic["kind"]
+            and normalize_name(p["name"]) == original for p in pages
+        ):
+            return False
+        topic["existing_page_id"] = target["page_id"]
         return True
     if len(direct_typed) > 1 or len(typed) > 1:
         # 现有多页歧义规则负责定位旧页，避免任取一页。
         return False
 
+    # 仅放宽同类型匹配。不同语义类型仍按原来的名称和证据消歧。
+    strict_names = names_of(topic)
+    exact = [page for page in pages if strict_names & names_of(page)]
+    direct = [page for page in exact if normalize_name(page["name"]) == original]
     for page in direct or exact:
         if not types_conflict(page, topic):
             continue

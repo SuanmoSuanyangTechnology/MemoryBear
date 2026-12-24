@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import AsyncIterator
 
 from fastapi import Depends, HTTPException, Request, status
 from mem_permission import runtime
+from mem_permission.enforcement import mark_permission_session
 from mem_permission.providers import DatabaseGrantsProvider, configure_provider
-from sqlalchemy import Boolean, Column, String, Uuid
-from sqlalchemy.orm import DeclarativeBase, Session
+from sqlalchemy import Boolean, Column, String, Uuid, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import DeclarativeBase
 
 from .api.dependencies import Principal, get_principal
 
@@ -34,26 +36,25 @@ class _Member(_IdentityRead):
     is_active = Column(Boolean)
 
 
-def get_sync_db(request: Request):
-    """请求级同步会话，供权限公共包查询目录与授权。"""
+async def get_permission_db(request: Request) -> AsyncIterator[AsyncSession]:
+    """复用业务异步引擎，权限查询使用独立会话。"""
 
     db_runtime = request.app.state.runtime
-    with db_runtime.database.sync_session() as session:
+    async with db_runtime.database.async_session() as session:
+        mark_permission_session(session)
         yield session
 
 
-def get_permission_user(
+async def get_permission_user(
     principal: Principal = Depends(get_principal),
-    db: Session = Depends(get_sync_db),
+    db: AsyncSession = Depends(get_permission_db),
 ) -> _User:
-    user = (
-        db.query(_User)
-        .filter_by(
+    user = await db.scalar(
+        select(_User).filter_by(
             id=principal.actor_id,
             tenant_id=principal.tenant_id,
             is_active=True,
         )
-        .first()
     )
     if user is None:
         raise HTTPException(
@@ -67,7 +68,7 @@ def get_permission_user(
 def configure_permission_runtime() -> None:
     provider = DatabaseGrantsProvider()
     runtime.configure(
-        get_db=get_sync_db,
+        get_db=get_permission_db,
         get_current_user=get_permission_user,
         workspace_member_model=_Member,
         service="mem-knowledge",
@@ -77,4 +78,4 @@ def configure_permission_runtime() -> None:
     configure_provider(provider)
 
 
-__all__ = ["configure_permission_runtime", "get_sync_db", "get_permission_user"]
+__all__ = ["configure_permission_runtime", "get_permission_db", "get_permission_user"]

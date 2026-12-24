@@ -40,6 +40,7 @@ class YuqueAPIClient:
         client_factory: Callable[..., Any] = httpx.AsyncClient,
     ):
         self.user_id = user_id
+        self.listing_complete = True
         self._token = token
         self.api_base_url = api_base_url
         self.timeout = timeout
@@ -79,8 +80,11 @@ class YuqueAPIClient:
             )
         body = response.json()
         result = []
-        for item in body.get("data", []):
+        if not isinstance(body.get("data"), list) or (body.get("meta") or {}).get("has_more"):
+            self.listing_complete = False
+        for item in body.get("data") or []:
             if not isinstance(item, dict) or not isinstance(item.get("id"), int):
+                self.listing_complete = False
                 continue
             result.append(
                 YuqueRepoInfo(
@@ -114,12 +118,17 @@ class YuqueAPIClient:
         if response.status_code != 200:
             raise YuqueAPIError("Yuque document list request failed", str(response.status_code))
         documents = []
-        for item in response.json().get("data", []):
-            if not isinstance(item, dict):
+        body = response.json()
+        if not isinstance(body.get("data"), list) or (body.get("meta") or {}).get("has_more"):
+            self.listing_complete = False
+        for item in body.get("data") or []:
+            if not isinstance(item, dict) or not item.get("slug"):
+                self.listing_complete = False
                 continue
             try:
                 documents.append(self._document_from_payload(item, include_body=False))
-            except (TypeError, ValueError):
+            except (KeyError, TypeError, ValueError):
+                self.listing_complete = False
                 continue
         return documents
 

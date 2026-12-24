@@ -145,6 +145,8 @@ class ChunkCreate(BaseModel):
                 "question": self.content.question,
                 "answer": self.content.answer,
             }
+        if self.chunk_type == ChunkType.QA:
+            return {"chunk_type": "qa", "question": self.content, "answer": ""}
         return {}
 
     @property
@@ -247,3 +249,47 @@ class ChunkRetrieve(_ChunkRetrieveBase):
 
 class ChunkBatchCreate(BaseModel):
     items: list[ChunkCreate] = Field(..., min_length=1)
+
+
+ChunkIndexStatus = Literal["pending", "indexing", "done", "failed", "not_required"]
+
+
+class ChunkView(BaseModel):
+    chunk_id: str
+    knowledge_id: uuid.UUID
+    document_id: uuid.UUID
+    content: str
+    sort_id: int
+    status: int
+    is_enabled: bool
+    chunk_type: str | None
+    block_type: str | None
+    parent_id: str | None
+    source_chunk_id: str | None
+    question: str | None
+    answer: str | None
+    asset_file_ids: list[str]
+    vision_text: str | None
+    heading: str | None
+    index_status: ChunkIndexStatus
+    page_content: str
+    vector: list[float] | None = None
+    metadata: dict
+    children: list["ChunkView"] | None = None
+
+
+class ChunkPageInfo(BaseModel):
+    page: int
+    pagesize: int
+    total: int
+    hasnext: bool
+
+
+class ChunkPage(BaseModel):
+    items: list[ChunkView]
+    page: ChunkPageInfo
+
+
+class ChunkDeleteResult(BaseModel):
+    chunk_id: str
+    index_status: ChunkIndexStatus

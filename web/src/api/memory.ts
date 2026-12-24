@@ -11,7 +11,7 @@ import type {
   ConfigForm as ExtractionConfigForm
 } from '@/views/MemoryExtractionEngine/types'
 import type {
-  ConfigForm as EmotionConfig
+  ConfigUpdateData as EmotionConfigUpdateData
 } from '@/views/EmotionEngine/types'
 import type {
   ConfigForm as SelfReflectionEngineConfig
@@ -148,13 +148,13 @@ export const getRagContentUrl = '/dashboard/rag_content'
 export const getRagContent = (end_user_id: string, page = 1, pagesize = 20) => {
   return request.get(getRagContentUrl, { end_user_id, page, pagesize })
 }
-// Emotion distribution analysis
+// Emotion distribution analysis (word cloud)
 export const getWordCloud = (end_user_id: string) => {
-  return request.post(`/memory/emotion-memory/wordcloud`, { end_user_id, limit: 20 })
+  return request.post(`/memory/emotion-memory/wordcloud`, { end_user_id })
 }
-// High-frequency emotion keywords
+// Emotion tags & distribution statistics
 export const getEmotionTags = (end_user_id: string) => {
-  return request.post(`/memory/emotion-memory/tags`, { end_user_id, limit: 20 })
+  return request.post(`/memory/emotion-memory/tags`, { end_user_id })
 }
 // Emotion health index
 export const getEmotionHealth = (end_user_id: string) => {
@@ -385,7 +385,7 @@ export const getMemoryEmotionConfig = (config_id: string | string) => {
   return request.get('/memory_config/read_config_emotion', { config_id: config_id })
 }
 // Emotion Engine - Update configuration
-export const updateMemoryEmotionConfig = (values: EmotionConfig) => {
+export const updateMemoryEmotionConfig = (values: EmotionConfigUpdateData) => {
   return request.post('/memory_config/update_config_emotion', values)
 }
 // Reflection Engine - Get configuration

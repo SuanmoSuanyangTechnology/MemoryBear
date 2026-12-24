@@ -57,6 +57,7 @@ DbSession = Annotated[Session, Depends(get_sync_db)]
 Caller = Annotated[Principal, Depends(get_principal)]
 CacheClient = Annotated[SyncRedis, Depends(get_sync_redis)]
 RuntimeDep = Annotated[ProcessRuntime, Depends(get_runtime)]
+_skill_read = require_tenant_tab("business.resources", "skill", resource_guard="resource_center_read")
 
 
 @router.get(
@@ -64,7 +65,7 @@ RuntimeDep = Annotated[ProcessRuntime, Depends(get_runtime)]
     summary="技能列表",
     response_model=ApiResponse,
     # 列表含租户技能的完整提示词与配置，不能按工作空间编排权限下发。
-    dependencies=[Depends(require_tenant_tab("business.resources", "skill", resource_guard="workspace_member"))],
+    dependencies=[Depends(_skill_read)],
 )
 def list_skills(
         db: DbSession,
@@ -127,9 +128,7 @@ def list_skills(
     "/statistics",
     summary="技能 Tab 数量统计",
     response_model=ApiResponse,
-    dependencies=[
-        Depends(require_tenant_tab("business.resources", "skill", resource_guard="workspace_member"))
-    ],
+    dependencies=[Depends(_skill_read)],
 )
 def get_skill_statistics(
         db: DbSession,
@@ -155,9 +154,7 @@ def get_skill_statistics(
     "/{skill_id}",
     summary="获取技能详情",
     response_model=ApiResponse,
-    dependencies=[
-        Depends(require_tenant_tab("business.resources", "skill", resource_guard="workspace_member"))
-    ],
+    dependencies=[Depends(_skill_read)],
 )
 def get_skill(
         skill_id: UUID,

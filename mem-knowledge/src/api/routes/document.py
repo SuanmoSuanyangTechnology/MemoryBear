@@ -6,6 +6,7 @@ import asyncio
 import logging
 import mimetypes
 import uuid
+from functools import partial
 from typing import Annotated, Any, cast
 from urllib.parse import quote
 
@@ -29,12 +30,12 @@ from ..dependencies import (
     get_source,
     is_manager_request,
 )
-from ..query_validation import localized_query_validation
 from ..permission_dependencies import (
     KNOWLEDGE_READ,
     require_knowledge_action,
     require_knowledge_optional_download,
 )
+from ..query_validation import localized_query_validation
 from ..schemas.chunk import KnowledgeRetrievalSource
 from ..schemas.common import SERVICE_UNAVAILABLE_RESPONSE, SuccessEnvelope, success
 from ..schemas.document import DocumentCreate, DocumentUpdate
@@ -185,10 +186,10 @@ async def update_document(
         )
     if plan.status_changed:
         await document_service.change_document_status(
-            await runtime.elasticsearch.client(),
+            runtime,
             plan.knowledge_id,
             plan.document_id,
-            plan.update_fields["status"],
+            int(plan.update_fields["status"]),
         )
     async with runtime.database.async_session() as db:
         document, wiki_pages, wiki_delivery, graph_config = (
@@ -226,51 +227,15 @@ async def delete_document(
     principal: Annotated[Principal, Depends(get_principal)],
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
 ) -> SuccessEnvelope[None]:
+    from ...services.chunk_document_deletion import request_deletion
+
     async with runtime.database.async_session() as db:
-        snapshot = await document_service.prepare_document_deletion(
-            db,
-            document_id,
-            principal,
-        )
-    redis = await runtime.redis.client()
-    search = await runtime.elasticsearch.client()
-
-    async def delete_search() -> None:
-        await document_service.delete_document_search_data(
-            search,
-            snapshot.knowledge_id,
-            snapshot.document_id,
-        )
-
-    async def refresh_assets() -> document_service.DocumentDeletionSnapshot:
-        async with runtime.database.async_session() as db:
-            return await document_service.prepare_document_deletion(db, document_id, principal)
-
-    async def delete_records(final_snapshot: document_service.DocumentDeletionSnapshot) -> None:
-        async with runtime.database.async_session() as db:
-            wiki_pages = await document_service.delete_document_records(db, final_snapshot)
-        from ...services.wiki.execution import publish_pages
-
-        try:
-            await asyncio.to_thread(publish_pages, runtime, final_snapshot.knowledge_id, wiki_pages)
-        except Exception as exc:
-            logger.error(
-                "Document deleted; Wiki cleanup dispatch failed kb_id=%s page_ids=%s error_type=%s",
-                final_snapshot.knowledge_id, wiki_pages, type(exc).__name__,
-            )
-
-    await document_service.delete_document_resources(
-        snapshot,
-        redis=redis,
-        dispatcher=TaskDispatcher(runtime=runtime),
-        storage=KnowledgeFileStorage(runtime.storage),
-        delete_search=delete_search,
-        delete_records=delete_records,
-        refresh_assets=refresh_assets,
-    )
+        async with db.begin():
+            kb_id = await document_service.prepare_document_deletion(db, document_id, principal)
+            await db.run_sync(request_deletion, kb_id, document_id)
     return _success(
         request,
-        msg="The document has been successfully deleted",
+        msg="Document removed from access. Cleanup accepted.",
     )
 
 
@@ -379,10 +344,17 @@ async def get_document_metadata(
     document_id: uuid.UUID,
     principal: Annotated[Principal, Depends(get_principal)],
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
+    include_unbound: Annotated[
+        bool,
+        Query(description="在 fields 中包含未绑定的知识库自定义字段，其 value 为 null"),
+        WrapValidator(partial(localized_query_validation, field="include_unbound")),
+    ] = False,
 ) -> SuccessEnvelope[dict[str, Any]]:
     async with runtime.database.async_session() as db:
         await _require_document(db, document_id, principal)
-        result = await KnowledgeMetadataService.get_document_metadata_async(db, document_id)
+        result = await KnowledgeMetadataService.get_document_metadata_async(
+            db, document_id, include_unbound=include_unbound,
+        )
     return _success(request, result, "获取文档元数据成功")
 
 

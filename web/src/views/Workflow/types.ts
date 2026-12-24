@@ -166,6 +166,8 @@ export interface UseWorkflowGraphProps {
   /** Application type */
   appType?: Application['type'];
   setRunOpen: Dispatch<SetStateAction<boolean>>;
+  /** Read-only mode: disable node/edge editing but keep zoom and pan */
+  readonly?: boolean;
 }
 
 /**

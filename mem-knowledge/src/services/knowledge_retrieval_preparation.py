@@ -36,7 +36,7 @@ from ..integrations.model.views import (
     is_qwen3_vl_embedding_view,
     is_qwen3_vl_rerank_view,
 )
-from ..models.owned import Knowledge, KnowledgeShare, PermissionType
+from ..models.owned import Chunk, Document, Knowledge, KnowledgeShare, PermissionType
 from ..parser_configuration import to_runtime
 from ..rag.knowledge_graph.config import (
     GraphPipeline,
@@ -418,13 +418,39 @@ class KnowledgeRetrievalPreparation:
 
         refs = await cls._resolve_retrievable_refs(db, request, principal, require_chunks=False)
         refs = cls._filter_rag_capable_refs(request, refs)
+        # 首批索引可能先于知识库汇总计数可用。只复核计数为零的普通检索目标。
+        uncounted = [
+            ref.knowledge.id for ref in refs
+            if not ref.knowledge.chunk_num
+            and cls._resolve_retrieve_type(request, ref.config) in {
+                RetrieveType.PARTICIPLE, RetrieveType.SEMANTIC, RetrieveType.HYBRID,
+            }
+        ]
+        indexed = set()
+        if uncounted:
+            indexed = set(await db.scalars(
+                select(Document.kb_id).distinct().where(
+                    Document.kb_id.in_(uncounted),
+                    Document.status == 1,
+                    Document.chunks_delete_requested_at.is_(None),
+                    select(Chunk.chunk_id).where(
+                        Chunk.document_id == Document.id,
+                        Chunk.knowledge_id == Document.kb_id,
+                        Chunk.deleted.is_(False),
+                        Chunk.status == 1,
+                        Chunk.is_enabled.is_(True),
+                        Chunk.index_status == "done",
+                        Chunk.indexed_revision == Chunk.revision,
+                    ).exists(),
+                )
+            ))
         prepared = []
         for ref in refs:
             if cls._resolve_retrieve_type(request, ref.config) is RetrieveType.WIKI_FAQ:
                 scope = await scope_for_target(db, ref.knowledge)
                 if await has_eligible(db, scope):
                     prepared.append(replace(ref, faq_scope=scope))
-            elif ref.knowledge.is_retrievable_leaf:
+            elif ref.knowledge.is_retrievable_leaf or ref.knowledge.id in indexed:
                 prepared.append(ref)
         return prepared
 
@@ -653,7 +679,8 @@ class KnowledgeRetrievalPreparation:
             knowledge_id=knowledge.id,
             workspace_id=knowledge.workspace_id,
             index_name=(
-                faq.index_name if faq is not None else collection_name_for_knowledge(knowledge.id)
+                faq.index_name if faq is not None
+                else knowledge.chunk_index_name or collection_name_for_knowledge(knowledge.id)
             ),
             params=params,
             embedding=embedding,

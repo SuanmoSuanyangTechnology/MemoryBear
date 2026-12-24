@@ -1,4 +1,4 @@
-"""Shared lock order and document progress settlement for Wiki transactions."""
+"""Wiki 事务的锁顺序、轮次进度和文档处理消息。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ from sqlalchemy import select
 from ...models.owned import Document, Knowledge, WikiDocumentPageTask, WikiDocumentState
 from ...models.references import Workspace
 from ...rag.wiki.config import WikiError, WikiSuperseded
-from ...utils.datetime_utils import to_iso_z, utcnow_naive
+from ...utils.progress import add_progress, revise_latest_progress, without_progress
+from ...utils.progress_errors import failure, update_retry
 
 
 def as_uuid(value) -> uuid.UUID:
@@ -87,6 +88,7 @@ def require_round(document, state, version, *, allow_inactive=False):
     if (
         state is None
         or state.requested_version != version
+        or document.chunks_delete_requested_at is not None
         or document.run == 2
         or state.status in {"cancelled", "failed"}
         or (not allow_inactive and document.status != 1)
@@ -95,10 +97,39 @@ def require_round(document, state, version, *, allow_inactive=False):
 
 
 def append_log(document, message):
-    document.progress_msg = (
-        document.progress_msg or ""
-    ) + f"{to_iso_z(utcnow_naive())} {message}\n"
-    document.updated_at = utcnow_naive()
+    current = document.progress_msg
+    if message == failure("Wiki 生成", retry=True):
+        document.progress_msg = update_retry(current, "Wiki 生成", retry=True)
+    else:
+        # 同一轮多个页面可能同时上报相同故障。只保留一条提示及最新汇总。
+        if message.startswith("Wiki ") and (
+            "未完成，" in message or "失败：" in message or "生成失败。" in message
+        ):
+            current = without_progress(current, message)
+            current = update_retry(current, "Wiki 生成", retry=False)
+        elif message.startswith((
+            "Wiki 内容提取完成", "已取消本次 Wiki", "Wiki 页面处理结束", "Wiki 整理完成",
+        )):
+            current = update_retry(current, "Wiki 生成", retry=False)
+        document.progress_msg = add_progress(current, message)
+
+
+def record_page_plan(document, state, planned):
+    """本轮只向用户展示生成或更新的页面，撤回仍由任务表跟踪。"""
+    progress = state.map_progress or {}
+    previous = progress.get("planned_pages")
+    if previous == planned:
+        return
+    state.map_progress = {**progress, "planned_pages": planned}
+    prefix = "已整理 Wiki 主题，计划处理 "
+    message = f"{prefix}{planned} 页" if planned else "本轮没有需要生成的 Wiki 页面"
+    if previous:
+        # 原文校验可能将本轮更新改为撤回，不能在日志中留下两份计划。
+        document.progress_msg = revise_latest_progress(
+            document.progress_msg, f"{prefix}{previous} 页", message
+        )
+    elif planned:
+        append_log(document, message)
 
 
 def current_tasks(session, state):
@@ -114,60 +145,49 @@ def current_tasks(session, state):
     )
 
 
-def settle_wiki_failure(document: Document, state: WikiDocumentState) -> None:
-    # 来源已经写入时，Wiki 失败只记录到 Wiki 轮次和处理日志。
-    document.run, document.progress = 0, 1.0 if state.source_ready else -1.0
-
-
 def settle_progress(session, document, state):
-    """The caller holds the document lock; results, progress and log commit together."""
+    """Wiki 进度只属于当前轮次。文档的状态和耗时由源批次结算。"""
     if document.run == 2 or state.status == "cancelled":
         return
-    started = getattr(document, "process_begin_at", None)
-    if started is not None:
-        document.process_duration = max(0.0, (utcnow_naive() - started).total_seconds())
     tasks = current_tasks(session, state)
     counts = Counter(task.status for task in tasks)
     finished = counts["succeeded"] + counts["failed"] + counts["skipped"]
     total = len(tasks)
     if state.status == "failed" and state.mapped_version != state.requested_version:
-        settle_wiki_failure(document, state)
+        state.last_progress = -1.0
         return
     if not state.plan_ready or state.mapped_version != state.requested_version:
         return
-    previous = (state.status, document.run, document.progress)
+    # 结算与进度条仍须等待撤回完成。页数只反映本轮生成或更新的目标。
+    pages = Counter(t.status for t in tasks if getattr(t, "operation", "upsert") == "upsert")
+    previous = (state.status, state.last_progress)
     if finished == total:
-        has_upserts = any(getattr(task, "operation", "upsert") == "upsert" for task in tasks)
         success_status = (
             "ready"
-            if has_upserts or getattr(state, "operation", "upsert") == "retract"
+            if pages or getattr(state, "operation", "upsert") == "retract"
             else "skipped"
         )
         state.status = "failed" if counts["failed"] else success_status
         state.stage = "complete"
-        if counts["failed"]:
-            settle_wiki_failure(document, state)
-        else:
-            document.run, document.progress = 0, 1.0
+        state.last_progress = -1.0 if counts["failed"] else 1.0
     else:
         base = 0.8 if state.processing_mode == "source" else 0.2
-        document.progress = max(state.last_progress, base + (0.99 - base) * finished / total)
-        document.run = 1
+        state.last_progress = max(state.last_progress, base + (0.99 - base) * finished / total)
         state.status, state.stage = "running", "reducing"
-    state.last_progress = document.progress
-    if previous != (state.status, document.run, document.progress):
-        if counts["failed"]:
-            outcome = "本次 Wiki 处理未完成。" if finished == total else "其余页面仍在处理中。"
-            append_log(document, f"Wiki 页面处理已结束 {finished}/{total} 个，其中 "
-                       f"{counts['failed']} 个失败。{outcome}")
+    if previous != (state.status, state.last_progress):
+        # 具体原因可能隔开两次计数，只替换过程行，保留独立的计划行和原因。
+        document.progress_msg = without_progress(document.progress_msg, "Wiki 页面处理中")
+        if finished < total:
+            processed = pages["succeeded"] + pages["failed"] + pages["skipped"]
+            message = f"Wiki 页面处理中，已处理 {processed} 页" if processed else "Wiki 页面处理中"
+        elif not pages and not counts["failed"]:
+            message = "Wiki 整理完成，本次没有需要更新的页面"
+        elif pages["succeeded"]:
+            message = f"Wiki 页面处理结束，成功 {pages['succeeded']} 页"
+        else:
+            # 已单独记录原因或跳过提示。
             return
-        append_log(
-            document,
-            f"Wiki pages: finished={finished}/{total}, "
-            f"succeeded={counts['succeeded']}, failed={counts['failed']}, "
-            f"skipped={counts['skipped']}; "
-            f"status={state.status}.",
-        )
+        append_log(document, message)
 
 
 def state_delivery(state):

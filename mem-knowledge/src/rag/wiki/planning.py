@@ -1,23 +1,37 @@
 """Reuse known page identities and plan one coherent directory before persistence."""
 
+import logging
 from collections import defaultdict
 from difflib import SequenceMatcher
 
 from .batching import batches, optional_items
-from .config import TAXONOMY_TYPE_LABELS, normalize_name
+from .config import TAXONOMY_TYPE_LABELS, WikiError, normalize_name
 from .contracts import FolderAssignments, IdentityMatches
-from .identity import same_name_target
+from .identity import normalize_topic_name, same_name_target, topic_names
 from .model import request_tokens, tokens
-from .pipeline import require_refs
 from .resolution import resolve_against_pages
+
+logger = logging.getLogger(__name__)
 
 IDENTITY_CANDIDATE_LIMIT = 5
 IDENTITY_SIMILARITY_THRESHOLD = 0.5
 
 
-def _names(topic):
-    return {normalize_name(topic.get("name") or topic.get("title")),
+def _similarity_names(topic):
+    # 只放宽精确身份匹配，模糊候选仍用原词界和阈值，避免扩大模型判断范围。
+    return {normalize_name(topic.get("name") or topic.get("title", "")),
             *(normalize_name(alias) for alias in topic.get("aliases", []))}
+
+
+def _planning_items(model, stage, data, schema, field):
+    """可选的匹配和导航决策缺失时沿用确定性结果，调用故障仍上抛。"""
+    try:
+        return model.call(stage, data, schema, repair_attempts=0)[field]
+    except WikiError as exc:
+        if exc.code not in {"WIKI_MODEL_OUTPUT_INVALID", "WIKI_MODEL_OUTPUT_TRUNCATED"}:
+            raise
+        logger.warning("Wiki 规划输出不可用 stage=%s reason=%s", stage, exc.code)
+        return []
 
 
 def reconcile(model, snapshot, topics, context, *, defer_legacy_reuse=False):
@@ -37,17 +51,19 @@ def reconcile(model, snapshot, topics, context, *, defer_legacy_reuse=False):
         if target is not None:
             topic["existing_page_id"] = target["page_id"]
             continue
-        names = _names(topic)
+        names = topic_names(topic)
         available = [p for p in compatible if p["kind"] == topic["kind"]]
-        exact = [p for p in available if names & _names(p)
+        exact = [p for p in available if names & topic_names(p)
                  and normalize_name(p["scope"]) == normalize_name(topic["scope"])]
         if len(exact) == 1:
             topic["existing_page_id"] = exact[0]["page_id"]
             continue
         scored = []
+        names = _similarity_names(topic)
         for page in available:
+            old_names = _similarity_names(page)
             score = max(SequenceMatcher(None, name, old).ratio()
-                        for name in names for old in _names(page))
+                        for name in names for old in old_names)
             if score >= IDENTITY_SIMILARITY_THRESHOLD:
                 scored.append((score, page))
         selected = [p for _, p in sorted(scored, key=lambda pair: -pair[0])[
@@ -69,21 +85,25 @@ def reconcile(model, snapshot, topics, context, *, defer_legacy_reuse=False):
                          schema=IdentityMatches, settings=model.settings) if cases else []:
         refs = {case["candidate_ref"] for case in group}
 
-        def validate(value, refs=refs):
-            actual = [match["candidate_ref"] for match in value["matches"]]
-            require_refs(actual, refs, complete=True)
-            if len(actual) != len(set(actual)):
-                raise ValueError("Duplicate identity decisions")
-            for match in value["matches"]:
-                if match["page_ref"] is not None:
-                    require_refs([match["page_ref"]], shortlists[match["candidate_ref"]])
-
-        result = model.call("wiki_identity_v2", build(group), IdentityMatches, validate)
-        for match in result["matches"]:
-            if match["page_ref"] is not None:
-                by_ref[match["candidate_ref"]]["existing_page_id"] = (
-                    shortlists[match["candidate_ref"]][match["page_ref"]]["page_id"]
-                )
+        matches = _planning_items(model, "wiki_identity_v2", build(group), IdentityMatches,
+                                  "matches")
+        decisions = defaultdict(set)
+        for match in matches:
+            ref = match["candidate_ref"]
+            if ref in refs:
+                decisions[ref].add(match["page_ref"])
+        for ref, targets in decisions.items():
+            # 同一候选的重复决定必须一致，冲突或越界时不采用模型合并。
+            if len(targets) > 1:
+                logger.warning("Wiki 已忽略冲突的页面匹配 candidate_ref=%s", ref)
+                continue
+            target = next(iter(targets))
+            if target is None:
+                continue
+            if target not in shortlists[ref]:
+                logger.warning("Wiki 已忽略越界的页面匹配 candidate_ref=%s", ref)
+                continue
+            by_ref[ref]["existing_page_id"] = shortlists[ref][target]["page_id"]
     if not defer_legacy_reuse:
         reuse_qualified_legacy_pages(topics, pages)
     return topics
@@ -100,18 +120,18 @@ def reuse_qualified_legacy_pages(topics, pages):
     for page in pages:
         if page.get("semantic_type"):
             continue
-        legacy_titles[page["kind"], normalize_name(page["name"])].append(page["page_id"])
+        legacy_titles[page["kind"], normalize_topic_name(page["name"])].append(page["page_id"])
         scope = normalize_name(page["scope"])
         if not scope:
             continue
-        for name in _names(page) - {""}:
+        for name in topic_names(page):
             by_identity[page["kind"], scope, name].add(page["page_id"])
 
     # 原标题精确命中旧页时优先绑定，防止另一个已区分的候选靠共用别名抢占同页。
     title_claims = defaultdict(list)
     for topic in pending:
         if "original_name" not in topic:
-            matches = legacy_titles[topic["kind"], normalize_name(topic["name"])]
+            matches = legacy_titles[topic["kind"], normalize_topic_name(topic["name"])]
             if len(matches) == 1:
                 title_claims[matches[0]].append(topic)
     for page_id, topics_for_title in title_claims.items():
@@ -125,7 +145,7 @@ def reuse_qualified_legacy_pages(topics, pages):
             continue
         scope = normalize_name(topic["scope"])
         matches = set()
-        for name in _names(topic):
+        for name in topic_names(topic):
             matches.update(by_identity.get((topic["kind"], scope, name), ()))
         for page_id in matches:
             claims[page_id].append((topic, len(matches)))
@@ -204,21 +224,19 @@ def taxonomy(model, snapshot, topics, context):
                              schema=FolderAssignments, settings=model.settings))
         refs = {item["topic_ref"] for item in group}
 
-        def validate(value, refs=refs):
-            actual = [item["topic_ref"] for item in value["assignments"]]
-            require_refs(actual, refs, complete=True)
-            if len(actual) != len(set(actual)):
-                raise ValueError("Duplicate category decisions")
-            for item in value["assignments"]:
-                try:
-                    validate_category_path(item["category_path"])
-                except ValueError as exc:
-                    raise ValueError(f"topic_ref={item['topic_ref']}: {exc}") from exc
-
-        result = model.call("wiki_taxonomy_v2", build(group), FolderAssignments, validate)
-        for item in result["assignments"]:
-            path = item["category_path"]
+        assignments = _planning_items(model, "wiki_taxonomy_v2", build(group),
+                                      FolderAssignments, "assignments")
+        selected = {}
+        for assignment in assignments:
+            ref = assignment["topic_ref"]
+            if ref in refs:
+                selected.setdefault(ref, assignment["category_path"])
+        if len(selected) < len(refs):
+            logger.warning("Wiki 目录缺少有效分类 fallback_count=%s", len(refs) - len(selected))
+        for item in group:
             topic = by_ref[item["topic_ref"]]
+            # 新主题回退根目录。显式重规划预览保留未能分类的旧目录。
+            path = selected.get(item["topic_ref"], topic.get("previous_path", []))
             topic["category_path"] = path
             # 优先保留本轮前批的决定，不能被大量历史参考挤出预算。
             references.insert(0, {**_taxonomy_subject(topic), "category_path": path})

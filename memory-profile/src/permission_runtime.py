@@ -8,8 +8,7 @@
 MemoryPrincipal 只有 actor/tenant/workspace 三个 UUID；公共包判定还需要
 ``users.is_superuser`` 与当前空间成员行，这里查库补齐成公共包要的 user 形态。
 
-数据库：公共包是同步 Session 协议（``db.query``），本服务主引擎是 asyncpg，
-权限读取单独走一个小池子的 psycopg 同步引擎，只读不写，不碰主池。
+请求判权复用主引擎的短生命周期异步会话；同步引擎仅用于启动对账。
 
 单一数据库路径：包内 DatabaseGrantsProvider 查六表；建表与播种由
 identity-service 单一 owner 负责，本服务只读，不建表不播种。
@@ -18,9 +17,11 @@ identity-service 单一 owner 负责，本服务只读，不建表不播种。
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Annotated
 
-from fastapi import HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, status
 from mem_permission import runtime
 from mem_permission.enforcement import (
     collect_declarations,
@@ -30,57 +31,55 @@ from mem_permission.enforcement import (
     validate_declarations,
 )
 from mem_permission.providers import DatabaseGrantsProvider, configure_provider
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import create_engine, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
 
 from src.bootstrap import get_settings
-from src.middleware.auth import SOURCE_INTERNAL
+from src.middleware.auth import SOURCE_EXTERNAL, SOURCE_INTERNAL
+from src.models.references.dashboard_model import DashboardApiKey
 from src.models.references.user_model import User
 from src.models.references.workspace_member_model import WorkspaceMember
 from src.models.references.workspace_model import Workspace
 
 logger = logging.getLogger(__name__)
 
-_SessionLocal = None
 
-
-def _session_factory():
-    """权限专用同步引擎：懒建、小池、只读用法（判定不写任何表）。"""
-    global _SessionLocal
-    if _SessionLocal is None:
-        url = get_settings().async_database_url.replace("+asyncpg", "+psycopg")
-        engine = create_engine(url, pool_pre_ping=True, pool_size=2, max_overflow=2)
-        _SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
-    return _SessionLocal
-
-
-def get_db():
-    db = _session_factory()()
-    try:
+async def get_db(request: Request):
+    async with request.app.state.runtime.postgres.session() as db:
         yield db
-    finally:
-        db.close()
 
 
 def _denied(detail: str = "无权访问该资源") -> HTTPException:
     return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
 
-def get_current_user(request: Request):
+async def get_current_user(request: Request, db: Annotated[AsyncSession, Depends(get_db)]):
     """把网关认证出的 MemoryPrincipal 补齐成公共包要的 user 形态。
 
-    只接受用户面（actor）；API Key 面走 scopes 契约，不进菜单权限。
+    Key 仅为资源守卫解析创建者，不替换业务层的 Key 身份。
     """
     context = getattr(request.state, "memory_context", None)
-    if context is None or context.source != SOURCE_INTERNAL or context.actor_kind != "actor":
+    if context is None:
         raise HTTPException(status_code=401, detail="user authentication required")
-    db = _session_factory()()
-    try:
-        user = db.get(User, context.actor_id)
-    finally:
-        db.close()
+    if context.source == SOURCE_EXTERNAL and context.actor_kind == "apikey":
+        now = datetime.now(UTC).replace(tzinfo=None)
+        user = await db.scalar(
+            select(User).join(DashboardApiKey, DashboardApiKey.created_by == User.id).where(
+                DashboardApiKey.id == context.actor_id,
+                DashboardApiKey.workspace_id == context.workspace_id,
+                DashboardApiKey.is_active.is_(True),
+                DashboardApiKey.expires_at.is_(None) | (DashboardApiKey.expires_at > now),
+            )
+        )
+    elif context.source == SOURCE_INTERNAL and context.actor_kind == "actor":
+        user = await db.get(User, context.actor_id)
+    else:
+        raise HTTPException(status_code=401, detail="user authentication required")
     if user is None or not user.is_active or user.tenant_id != context.tenant_id:
         raise _denied()
+    request.state.is_api_key = context.actor_kind == "apikey"
     return SimpleNamespace(
         id=user.id,
         tenant_id=user.tenant_id,
@@ -90,31 +89,27 @@ def get_current_user(request: Request):
     )
 
 
-def current_workspace_member_guard(request: Request, user, db) -> bool:
+async def current_workspace_member_guard(request: Request, user, db: AsyncSession) -> bool:
     """调用者必须是当前空间的有效成员（租户超管按同租户放行）。"""
-    # 权限专用同步会话不应占用连接直到异步业务处理或流式响应结束。
+    # 只释放权限事务；不能等到 SSE 响应结束才归还连接。
     try:
-        return _check_current_workspace(user, db)
+        return await _check_current_workspace(user, db)
     finally:
-        db.close()
+        await db.rollback()
 
 
-def _check_current_workspace(user, db) -> bool:
-    workspace = db.get(Workspace, user.current_workspace_id)
-    if workspace is None or workspace.is_active is False:
+async def _check_current_workspace(user, db: AsyncSession) -> bool:
+    workspace = await db.get(Workspace, user.current_workspace_id)
+    if workspace is None or workspace.is_active is False or workspace.tenant_id != user.tenant_id:
         raise _denied()
     if user.is_superuser:
-        if workspace.tenant_id != user.tenant_id:
-            raise _denied()
         return True
-    member = (
-        db.query(WorkspaceMember)
-        .filter(
+    member = await db.scalar(
+        select(WorkspaceMember).where(
             WorkspaceMember.user_id == user.id,
             WorkspaceMember.workspace_id == user.current_workspace_id,
             WorkspaceMember.is_active.is_(True),
-        )
-        .first()
+        ).limit(1)
     )
     if member is None:
         raise _denied()
@@ -135,11 +130,9 @@ configure_provider(DatabaseGrantsProvider())
 def validate_route_declarations(app) -> list[str]:
     """启动对账：本服务声明的编码必须能在目录里解析；不查其余路由的覆盖。"""
     collect_declarations(app, service="memory-profile")
-    db = _session_factory()()
-    try:
+    url = get_settings().async_database_url.replace("+asyncpg", "+psycopg")
+    with Session(create_engine(url, poolclass=NullPool)) as db:
         return validate_declarations(db)
-    finally:
-        db.close()
 
 
 __all__ = [

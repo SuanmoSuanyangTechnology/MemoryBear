@@ -27,6 +27,7 @@
 | `memory_admission_tasks` | 调度准入：唤醒工作单元、发布下一步工作、收尾 attempt、恢复扫描 | `memory-jobs-admission` | threads / 32 |
 | `memory_projection_tasks` | storage-outbox 投影与保留期清理（Neo4j → Elasticsearch） | `memory-jobs-projection` | threads / 8 |
 | `memory_sweep_tasks` | 轻量派发扫描：兜底写入扫描、GDS scan、场景社区 scan | `memory-jobs-sweep` | threads / 2 |
+| `memory_graph_tasks` | 图写入：消息 → 图谱抽取（LLM 萃取、嵌入、Neo4j 提交） | `memory-jobs-graph` | threads / 32 |
 | `metadata_migration_tasks` | 元数据迁移的实际执行单元（仅 `metadata_migration.do`） | 需单独部署（清单未包含） | threads |
 
 设计原则：**每个队列按职责拆开，各自的 worker 独立部署**，避免周期扫描或协调单元排在他们服务的任务后面。
@@ -60,6 +61,9 @@
 | `memory_jobs.working_memory.detail_generate` | 工作记忆的对话详情生成 |
 | `memory_jobs.scene_community.incremental` | 场景社区增量计算 |
 | `memory_jobs.metadata_migration.scan` | 元数据迁移扫描（真正执行单元 `do` 在专用队列） |
+| `memory_jobs.reembed.run_job` | 存量向量重算驱动：自检、维度探测、枚举 end_user 并扇出 |
+| `memory_jobs.reembed.end_user` | 单个 end_user 的存量向量重算（图侧或 RAG 侧） |
+| `memory_jobs.expired_end_user.delete` | 软删单个过期临时终端身份，由 `expired_end_user.scan` 派发 |
 
 特点：
 
@@ -69,6 +73,10 @@
 `memory_jobs_fast_tasks` 承载同一批 I/O 密集型单消息单元：`write.fast`（1 条消息 →
 1 个 Dialogue 节点）和 `write.rag`（1 条消息 → 1 个 ES 文档）。两者都由
 memory-profile 投递。
+
+图写 `write.graph` 已拆到专属的 `memory_graph_tasks`（见 2.6），不再与生成类任务共用
+线程池。
+
 - 队列内包含 LLM 等待型任务（缓存/兴趣/画像生成），所以默认 worker 用线程池
   `--pool=threads --concurrency=100`，让等待模型的时间可以重叠。
 
@@ -114,13 +122,15 @@ memory-profile 投递。
 | `memory_jobs.emotion_stats.scan` | 按 `write_time` 扫描 49 小时内活跃用户，派发 `emotion_stats.sync_for_user` |
 | `memory_jobs.gds_topology.scan` | 周期扫描需要做 GDS 拓扑计算的用户，派发 `gds_topology.compute` |
 | `memory_jobs.scene_community.scan_pending` | 每日扫描待处理的场景社区数据，派发 `scene_community.incremental` |
-| `memory_jobs.write.flush_conversation` | 兜底写入扫描：找出滑动窗口未填满的会话，通过 dispatch admission 准入其待写图数据（被准入的单元仍由 API worker 执行） |
+| `memory_jobs.write.flush_conversation` | 兜底写入扫描：找出滑动窗口未填满的会话，通过 dispatch admission 准入其待写图数据（被准入的单元由 `memory_jobs.write.graph` 在图写入 worker 执行） |
+| `memory_jobs.reembed.scan` | 重算对账：终结核验已跑完的 job，并重新派发扇出丢失或 worker 已死的 job |
+| `memory_jobs.expired_end_user.scan` | 每日扫描超过空间保留期与宽限期的临时终端身份，派发 `expired_end_user.delete` |
 
 特点：
 
 - 错过的扫描无需要重放：下一次运行会重新枚举同样的状态，因此 beat 条目带 `expires`，
   积压的旧消息可直接丢弃。
-- 三个条目都是 `BACKGROUND` 优先级。
+- 上述条目都是 `BACKGROUND` 优先级。
 
 ### 2.5 `metadata_migration_tasks` —— 元数据迁移执行队列
 
@@ -132,6 +142,25 @@ memory-profile 投递。
   `--queues=metadata_migration_tasks` 的 worker（`worker.yaml` 未包含该 Deployment）。
 - 没有任何 worker 消费时，被路由到该队列的消息只会在 broker 里堆积。
 
+### 2.6 `memory_graph_tasks` —— 图写入队列
+
+`write.graph`（`memory_jobs.write.graph`）是图写链路最重的单元：LLM 抽取、实体去重、
+嵌入与 Neo4j 提交。它单独占用一个队列与 worker，避免与用户同步等待的生成类任务互相抢线程。
+
+| 任务名 | 作用 |
+|--------|------|
+| `memory_jobs.write.graph` | 一条消息的图写入：抽取 → 去重/嵌入 → Neo4j 提交 → 投影事件 |
+
+- 派生方 memory-profile 通过 dispatch admission 投递，`WriteTaskRule` 显式携带
+  `memory_graph_tasks` 队列。
+- 优先级走 `NORMAL(5)`；队列同样以 `x-max-priority=9` 声明。
+- 未部署消费该队列的 worker 时，消息只会在 broker 中堆积；默认容器 CMD 只消费
+  `memory_jobs_tasks`，图写必须单独部署 `--queues=memory_graph_tasks` 的 worker。
+- **滚动升级顺序**：旧版 memory-jobs 的 admission worker 不认识 `memory_graph_tasks`，
+  派发时会自动声明成不带 `x-max-priority` 的队列，与新版 worker 带优先级的声明冲突
+  （`PRECONDITION_FAILED`）。因此先完成 memory-jobs（含图写 worker 与 admission worker）
+  的升级，再升级 memory-profile；如果新旧 admission worker 必然重叠，先暂停图写投递。
+
 ---
 
 ## 3. 任务到队列的完整路由
@@ -141,8 +170,9 @@ memory-profile 投递。
 ```text
 memory_admission_tasks   ← admission.dispatch, admission.recover
 memory_projection_tasks  ← outbox.projection, outbox.cleanup
-memory_sweep_tasks       ← emotion_stats.scan, scene_community.scan_pending, gds_topology.scan, write.flush_conversation
+memory_sweep_tasks       ← emotion_stats.scan, scene_community.scan_pending, gds_topology.scan, write.flush_conversation, reembed.scan, expired_end_user.scan
 memory_jobs_fast_tasks   ← write.fast, write.rag
+memory_graph_tasks       ← write.graph
 metadata_migration_tasks ← metadata_migration.do（显式覆盖）
 memory_jobs_tasks        ← 其余全部（默认）
 ```
@@ -153,8 +183,9 @@ memory_jobs_tasks        ← 其余全部（默认）
 在 handler 注册之前，生产方不应投递这些任务。
 
 `write.fast`、`write.rag` 与 `write.graph` 已注册：前两者按 `_FAST_TASKS` 路由到
-`memory_jobs_fast_tasks`，`write.graph` 走默认的 `memory_jobs_tasks`。图写是这条队列上
-最重的单元（LLM 萃取），如果它与生成类任务争线程，再按「每队列一职责」拆独立队列与 worker。
+`memory_jobs_fast_tasks`，`write.graph` 按 `_GRAPH_TASKS` 路由到 `memory_graph_tasks`。
+图写是整条写入链最重的单元（LLM 萃取），独立队列与 worker 保证它既不阻塞生成类任务，
+也不被生成类任务阻塞。
 
 ---
 
@@ -174,6 +205,8 @@ memory_jobs_tasks        ← 其余全部（默认）
 | `admission-recover` | `admission.recover` | `memory_admission_tasks` | 每 `JOBS_ADMISSION_RECOVER_INTERVAL_SECONDS`（默认 15 秒） |
 | `outbox-projection` | `outbox.projection` | `memory_projection_tasks` | 每 `OUTBOX_SCAN_INTERVAL_SECONDS`（默认 5 秒） |
 | `outbox-cleanup` | `outbox.cleanup` | `memory_projection_tasks` | 每日 `JOBS_OUTBOX_CLEANUP_HOUR`:00 |
+| `scan-reembed-jobs` | `reembed.scan` | `memory_sweep_tasks` | 每 5 分钟 |
+| `scan-expired-end-users` | `expired_end_user.scan` | `memory_sweep_tasks` | 每日 `EXPIRED_END_USER_SCAN_HOUR`:`EXPIRED_END_USER_SCAN_MINUTE`（默认 17:00 UTC） |
 
 beat 只负责发布消息，实际执行由对应队列上的 worker 完成。beat 必须**全局单副本**运行。
 
@@ -193,7 +226,7 @@ beat 只负责发布消息，实际执行由对应队列上的 worker 完成。b
 约定：
 
 - `memory_jobs_tasks`、`memory_admission_tasks`、`memory_projection_tasks`、
-  `memory_sweep_tasks`、`metadata_migration_tasks` 都由本服务以
+  `memory_sweep_tasks`、`memory_graph_tasks`、`metadata_migration_tasks` 都由本服务以
   `x-max-priority=JOBS_TASK_QUEUE_MAX_PRIORITY`（默认 9）显式声明。
 - memory-profile 与 API 在声明同一队列时必须传同样的值，否则 RabbitMQ 以
   `PRECONDITION_FAILED` 拒绝；完全不带参数则优先级被静默忽略。
@@ -204,8 +237,8 @@ beat 只负责发布消息，实际执行由对应队列上的 worker 完成。b
 
 ## 6. 部署要求
 
-1. **每个队列一个 worker**，用 `--queues=<queue>` 指定；`worker.yaml` 提供四个
-   （工作 / 准入 / 投影 / 扫描），`metadata_migration_tasks` 需另行部署。
+1. **每个队列一个 worker**，用 `--queues=<queue>` 指定；`worker.yaml` 提供五个
+   （工作 / 准入 / 投影 / 扫描 / 图写），`metadata_migration_tasks` 需另行部署。
 2. **带 `x-max-priority` 的队列必须由消费它的 worker 声明**；新增队列却没有 worker 消费时，
    消息只会在 broker 里堆积。
 3. `--pool=threads` 下 Celery 的 `time_limit` / `soft_time_limit` 不生效，实际超时由下游客户端控制。
@@ -218,5 +251,5 @@ beat 只负责发布消息，实际执行由对应队列上的 worker 完成。b
 `api/app/celery_app.py` 中还有一组历史队列名（`memory_tasks`、`memory_fast_tasks`、
 `memory_heavy_tasks`、`memory_projection`、`document_tasks`、`graphrag_tasks`、
 `periodic_tasks`、`reflection_tasks`、`workflow_trigger_tasks`）。
-部分任务（如兜底写入、outbox 扫描）在迁移期仍由 API worker 执行；
+部分任务（如 API 自己的反思任务）在迁移完成前仍由 API worker 执行；
 本服务只作为名称镜像记录，**不再向这些队列投递**。迁移完成后以本服务的五个队列为准。

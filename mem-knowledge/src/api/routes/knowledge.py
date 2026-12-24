@@ -28,7 +28,8 @@ from ...rag.knowledge_graph.config import (
     resolve_graph_pipeline,
 )
 from ...rag.knowledge_graph.elasticsearch_store import GraphElasticsearchStore
-from ...rag.retrieval.async_elasticsearch import collection_name_for_knowledge
+from ...repositories.chunk_reads import deleting_sources
+from ...repositories.file import visible_file
 from ...repositories.model_registry import AsyncSQLModelRegistry
 from ...repositories.parser_configuration import AsyncParserConfigurationRepository
 from ...services import file as file_service
@@ -40,7 +41,6 @@ from ...services.knowledge_commands import (
     dispatch_graph_transition,
     dispatch_reparse_snapshots,
     dispatch_sync,
-    load_reparse_snapshots,
 )
 from ...services.knowledge_file_storage import KnowledgeFileStorage
 from ...services.knowledge_model_validation import validate_requested_knowledge_model_availability
@@ -439,11 +439,6 @@ async def update_knowledge(
         await validate_requested_knowledge_model_availability(
             update_data.model_dump(exclude_unset=True), principal, runtime.model_runtime
         )
-        if plan.delete_vector_index and plan.write_input_error is None:
-            await (await runtime.elasticsearch.client()).indices.delete(
-                index=collection_name_for_knowledge(knowledge_id),
-                ignore_unavailable=True,
-            )
         outcome = await knowledge_service.apply_knowledge_update(
             db,
             plan,
@@ -470,9 +465,10 @@ async def dispatch_knowledge_update(
             runtime.redis,
             outcome.invalidate_workspace_id,
         )
-    dispatcher = TaskDispatcher(runtime=runtime)
+    dispatcher = TaskDispatcher(runtime=runtime, classify_preparation_errors=True)
     graph_dispatch_failed = False
-    reparse_dispatch_failed = False
+    reparse_ok = await dispatch_reparse_snapshots(runtime, dispatcher, outcome)
+    reparse_failed = not reparse_ok or outcome.missing_sources > 0
     if outcome.wiki_backfill_required:
         from ...rag.wiki.config import (
             BACKFILL_REGISTERED_HEADER,
@@ -536,47 +532,21 @@ async def dispatch_knowledge_update(
                 "Failed to dispatch graph transition knowledge_id=%s",
                 knowledge_id,
             )
-    if outcome.reparse_required:
-        try:
-            async with runtime.database.async_session() as db:
-                snapshots, skipped = await load_reparse_snapshots(db, knowledge_id)
-            await dispatch_reparse_snapshots(
-                await runtime.redis.client(),
-                dispatcher,
-                snapshots,
-                skipped=skipped,
-            )
-        except Exception:
-            reparse_dispatch_failed = True
-            logger.exception(
-                "Failed to dispatch reparse tasks knowledge_id=%s",
-                knowledge_id,
-            )
-    message = "The knowledge base information has been successfully updated"
-    if graph_dispatch_failed or reparse_dispatch_failed:
-        from ..error_handlers import request_locale
+    from ..error_handlers import request_locale
 
-        notices = {
-            (True, False): (
-                "配置已保存，图谱任务派发未完成，请查看文档处理状态。",
-                "The configuration was saved, but graph task dispatch was not completed. "
-                "Check document processing status.",
-            ),
-            (False, True): (
-                "配置已保存，文档重解析任务派发未完成，请查看文档处理状态。",
-                "The configuration was saved, but document reprocessing task dispatch was not "
-                "completed. Check document processing status.",
-            ),
-            (True, True): (
-                "配置已保存，图谱和文档重解析任务派发未完成，请查看文档处理状态。",
-                "The configuration was saved, but graph and document reprocessing task dispatch "
-                "was not completed. Check document processing status.",
-            ),
-        }
-        message = notices[(graph_dispatch_failed, reparse_dispatch_failed)][
-            1 if request_locale(request) == "en" else 0
-        ]
-    return message
+    en = request_locale(request) == "en"
+    if reparse_failed:
+        tasks = ("graph and " if graph_dispatch_failed else "") + "document reprocessing"
+        tasks_zh = "图谱和文档重解析" if graph_dispatch_failed else "文档重解析"
+        return (
+            f"The configuration was saved, but {tasks} task dispatch was not completed. "
+            "Check document processing status."
+            if en else f"配置已保存，{tasks_zh}任务派发未完成，请查看文档处理状态。"
+        )
+    if graph_dispatch_failed:
+        return ("Configuration saved. Graph dispatch failed." if en
+                else "配置已保存，图谱任务派发未完成，请查看文档处理状态。")
+    return "The knowledge base information has been successfully updated"
 
 
 @router.delete(
@@ -626,7 +596,10 @@ async def get_knowledge_graph(
     try:
         pipeline = resolve_graph_pipeline(snapshot.parser_config)
         store = (
-            GraphElasticsearchStore(await runtime.elasticsearch.client())
+            GraphElasticsearchStore(
+                await runtime.elasticsearch.client(),
+                excluded_documents=await deleting_sources(runtime, [knowledge_id]),
+            )
             if pipeline is GraphPipeline.EVIDENCE
             else None
         )
@@ -764,7 +737,7 @@ async def export_knowledge_qa_csv(
         if knowledge is None:
             raise knowledge_service._not_found()
         filename = make_qa_export_filename(knowledge.name)
-    path = await write_knowledge_csv(await runtime.elasticsearch.client(), kb_id)
+    path = await write_knowledge_csv(runtime, kb_id)
     return StreamingResponse(
         iter_export_file(path),
         media_type="text/csv; charset=utf-8",
@@ -794,6 +767,7 @@ async def kb_batch_download(
             select(File).where(
                 File.kb_id == kb_id,
                 File.file_role == FILE_ROLE_SOURCE,
+                visible_file(),
                 File.file_key.is_not(None),
                 File.file_key != "",
             )
@@ -804,13 +778,12 @@ async def kb_batch_download(
         specs = [await file_service.get_qa_export_spec(db, file) for file in files]
         snapshots = [file_service.stored_file_snapshot(file) for file in files]
         knowledge_name = knowledge.name
-    client = await runtime.elasticsearch.client()
     qa_exports = {}
     for file, spec in zip(snapshots, specs, strict=True):
         if spec is None:
             continue
         result = await write_document_export(
-            client,
+            runtime,
             spec.kb_id,
             spec.document_id,
             spec.file_ext,

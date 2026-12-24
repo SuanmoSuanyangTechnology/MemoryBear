@@ -22,8 +22,8 @@ import RbAlert from '@/components/RbAlert'
  */
 interface Suggestions {
   exists?: boolean;
-  health_summary: string;
-  suggestions: Array<{
+  health_summary?: string;
+  suggestions?: Array<{
     type: string;
     title: string;
     content: string;

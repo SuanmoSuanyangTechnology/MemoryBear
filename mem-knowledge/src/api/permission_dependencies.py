@@ -5,14 +5,15 @@ from __future__ import annotations
 from fastapi import Depends, Request
 from mem_permission.enforcement import (
     exempt,
+    release_permission_session,
     require_tenant_action,
     require_tenant_menu,
 )
 
 from ..permission_runtime import (
     configure_permission_runtime,
+    get_permission_db,
     get_permission_user,
-    get_sync_db,
 )
 from .dependencies import get_optional_principal, get_source
 from .schemas.chunk import KnowledgeRetrievalSource
@@ -37,7 +38,7 @@ def knowledge_update_guard(*, allow_share: bool):
     async def dependency(
         request: Request,
         identity=Depends(get_permission_user),
-        db=Depends(get_sync_db),
+        db=Depends(get_permission_db),
     ):
         async def authorize(plan=None):
             status = plan.shared_status if allow_share and plan is not None else None
@@ -74,10 +75,11 @@ async def require_knowledge_retrieval_policy(
     request: Request,
     source=Depends(get_source),
     identity=Depends(get_permission_user),
-    db=Depends(get_sync_db),
+    db=Depends(get_permission_db),
 ):
     """策略预加载只读；内部检索沿用原有来源规则。"""
     if source in _INTERNAL_RUNTIME_SOURCES:
+        await release_permission_session(db)
         return identity
     return await KNOWLEDGE_READ(request, current_identity=identity, db=db)
 
@@ -89,11 +91,12 @@ async def require_knowledge_retrieval(
     request: Request,
     source=Depends(get_source),
     identity=Depends(get_permission_user),
-    db=Depends(get_sync_db),
+    db=Depends(get_permission_db),
 ):
     """应用运行时内部检索不受知识库菜单约束；管理端召回测试校验 test 按钮。"""
 
     if source in _INTERNAL_RUNTIME_SOURCES:
+        await release_permission_session(db)
         return identity
     return await _retrieval_action(
         request,
@@ -113,13 +116,13 @@ async def require_knowledge_optional_download(
     request: Request,
     principal=Depends(get_optional_principal),
     source=Depends(get_source),
-    db=Depends(get_sync_db),
+    db=Depends(get_permission_db),
 ):
     """匿名能力 URL 保持公开；应用引用内部流式下载不校验；管理端下载校验 download 按钮。"""
 
     if principal is None or source in _INTERNAL_RUNTIME_SOURCES:
         return None
-    identity = get_permission_user(principal, db)
+    identity = await get_permission_user(principal, db)
     return await _download_action(
         request,
         current_identity=identity,

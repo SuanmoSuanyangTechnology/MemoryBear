@@ -953,6 +953,8 @@ class AppChatService:
         features = [str(item) for item in (api_key_obj.features or [])]
         orchestrator_node_executions = []
         use_agent_mode = ModelFeature.FUNCTION_CALL in features
+        if self._uses_async_session():
+            await end_read_transaction(self.db, "agent_chat.before_tool_orchestrator")
         if not use_agent_mode and tools:
             system_prompt, orchestrator_node_executions = await ToolOrchestrator.create_and_run(
                 tools=tools,
@@ -1012,6 +1014,9 @@ class AppChatService:
             },
         )
         agent_execution_id = await self._create_agent_execution(agent_exec_repo, agent_execution)
+        # Return the read connection to the pool before waiting on the model.
+        if self._uses_async_session():
+            await end_read_transaction(self.db, "agent_chat.before_llm")
 
         try:
             # 调用 Agent（支持多模态）
@@ -2084,6 +2089,8 @@ class AppChatService:
         opening_statement, opening_suggested_questions = await self._resolve_cluster_opening(
             orchestrator, conversation_id, variables
         )
+        if self._uses_async_session():
+            await end_read_transaction(self.db, "multi_agent_chat.prepare")
 
         # 3. 执行任务
         result = await orchestrator.execute(
@@ -2644,6 +2651,8 @@ class AppChatService:
             user_id=user_id,
             files=files
         )
+        if self._uses_async_session():
+            await end_read_transaction(self.db, "workflow_chat.before_run")
         return await self.workflow_service.run(
             app_id=app_id,
             payload=payload,

@@ -20,7 +20,7 @@ def build_automatic_forgetting_wiring(
     return AutomaticForgettingUseCases(
         graph=Neo4jAutomaticForgetting(runtime.neo4j),
         repository=PostgresAutomaticForgetting(sessions),
-        coordination=RedisAutomaticForgetting(runtime.redis, runtime.result_backend_redis),
+        coordination=RedisAutomaticForgetting(runtime.redis),
         quota=TenantAutomaticForgettingQuota(
             runtime.memory_enterprise, shared.settings.free_end_user_memory_limit
         ),

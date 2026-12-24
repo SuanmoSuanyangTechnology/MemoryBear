@@ -30,8 +30,10 @@ from ...rag.wiki.config import (
 from ...rag.wiki.identity import (
     TOPIC_IDENTITY_VERSION,
     TOPIC_MAP_VERSION,
+    normalize_topic_name,
     same_name_target,
     topic_identity,
+    topic_names,
 )
 from ...rag.wiki.ontology import ONTOLOGY_VERSION
 from ...rag.wiki.resolution import planned_ontology
@@ -45,6 +47,7 @@ from .common import (
     lock_document,
     lock_documents,
     lock_knowledge,
+    record_page_plan,
     require_round,
     settle_progress,
 )
@@ -93,8 +96,7 @@ def load_map(session, delivery, *, failure_limit=None):
     state.config_hash = config_hash
     state.status = "running"
     state.publish_confirmed = True
-    document.run = 1
-    document.progress = max(0.0, state.last_progress)
+    state.last_progress = max(0.0, state.last_progress)
     config = read_wiki_config(parser_config)
     return {
         **{k: str(v) for k, v in scope.items()},
@@ -179,12 +181,13 @@ def _page_for_candidate(session, scope, candidate, document_id, catalog: PageCat
     if page is None:
         key = fingerprint([
             TOPIC_IDENTITY_VERSION, *topic_identity(candidate["kind"], candidate["name"]),
+            candidate.get("semantic_type"),
         ])
         page = catalog.by_key.get(key)
         if page is None:
             page = WikiPage(
                 **scope, id=uuid4(), canonical_key=key, title=candidate["name"],
-                normalized_name=normalize_name(candidate["name"]),
+                normalized_name=normalize_topic_name(candidate["name"]),
                 topic_scope=candidate["scope"], page_type=candidate["kind"],
                 semantic_type=candidate.get("semantic_type"),
                 ontology_version=ONTOLOGY_VERSION if candidate.get("semantic_type") else None,
@@ -227,36 +230,36 @@ def fix_locked_plan(
     if _can_reuse_plan(state):
         plan = load_plan(session, state)
         mapping = {}
+        page_ids = {topic["page_id"] for topic in plan["topics"]}
         for candidate in candidates:
-            if candidate.get("page_id"):
-                fixed = [topic for topic in plan["topics"]
-                         if topic["page_id"] == candidate["page_id"]]
-                if len(fixed) != 1:
-                    raise WikiDeferred("WIKI_PLAN_CHANGED")
-                mapping[candidate["topic_ref"]] = fixed[0]["page_id"]
+            page_id = candidate.get("page_id") or candidate.get("existing_page_id")
+            if page_id in page_ids:
+                if candidate.get("topic_ref"):
+                    mapping[candidate["topic_ref"]] = page_id
                 continue
-            names = {normalize_name(candidate["name"]),
-                     *(normalize_name(alias) for alias in candidate["aliases"])}
-            matches = [topic for topic in plan["topics"]
-                       if topic["page_id"] == candidate.get("existing_page_id")]
-            if not matches:
-                target = same_name_target(
-                    candidate, plan["topics"], kb_id=str(knowledge.id),
-                    document_id=str(document.id),
-                )
-                if target is not None:
-                    matches = [target]
-            if not matches:
-                matches = [topic for topic in plan["topics"] if (
+            if candidate.get("page_id"):
+                raise WikiDeferred("WIKI_PLAN_CHANGED")
+            # 重投沿用明确的页面归属。按名称或别名找回时必须与首次登记的类型兼容。
+            semantic = candidate.get("semantic_type")
+            compatible = [
+                t for t in plan["topics"]
+                if not semantic or t.get("semantic_type") in (None, semantic)
+            ]
+            target = same_name_target(
+                candidate, compatible, kb_id=str(knowledge.id), document_id=str(document.id),
+            )
+            if target is None:
+                names = topic_names(candidate)
+                matches = [topic for topic in compatible if (
                     topic["kind"] == candidate["kind"]
                     and normalize_name(topic["scope"]) == normalize_name(candidate["scope"])
-                    and names & {normalize_name(topic["title"]),
-                                 *(normalize_name(alias) for alias in topic["aliases"])}
+                    and names & topic_names(topic)
                 )]
-            if len(matches) != 1:
-                raise WikiDeferred("WIKI_PLAN_CHANGED")
+                if len(matches) != 1:
+                    raise WikiDeferred("WIKI_PLAN_CHANGED")
+                target = matches[0]
             if candidate.get("topic_ref"):
-                mapping[candidate["topic_ref"]] = matches[0]["page_id"]
+                mapping[candidate["topic_ref"]] = target["page_id"]
         return {**plan, "topic_pages": mapping}
     if document.file_name != document_title:
         raise WikiDeferred("WIKI_SOURCE_CHANGED")
@@ -343,14 +346,13 @@ def fix_locked_plan(
                 planned_ontology=ontology_by_page.get(page_id),
             )
         )
-    progress = {"candidate_count": len(topics), "planned_pages": len(targets),
-                "identity_version": TOPIC_MAP_VERSION}
+    progress = {"candidate_count": len(topics), "identity_version": TOPIC_MAP_VERSION}
     if (state.map_progress or {}).get("explicit_page_rerun"):
         progress["explicit_page_rerun"] = True
     state.map_progress = progress
     state.plan_ready, state.input_hash = True, input_hash
     state.stage = "materials"
-    append_log(document, f"Wiki page plan ready: pages={len(targets)}.")
+    record_page_plan(document, state, len(new_ids))
     session.flush()
     return {**load_plan(session, state), "topic_pages": topic_pages}
 
@@ -457,10 +459,11 @@ def commit_map(
     dirty_pages(session, {t.page_id for t in tasks} - preserved)
     state.mapped_version = state.requested_version
     state.stage = "reducing"
-    append_log(document, "Wiki Map committed; page generation pending.")
+    record_page_plan(document, state, sum(t.operation == "upsert" for t in tasks))
+    append_log(document, "Wiki 内容提取完成")
     session.flush()
     settle_progress(session, document, state)
-    return pending_page_ids(session, state)
+    return _pending_ids(tasks)
 
 
 def _verified_previous_chunks(source, catalog):
@@ -507,7 +510,7 @@ def _settle_uncited_pages(session, document, state, tasks, page_ids, catalog):
             if verified is None:
                 by_page[page_id].operation = "retract"
                 append_log(document,
-                           f"Wiki 引用降级：主题 {page_id} 的旧证据已变化，按原流程撤回。")
+                           "部分 Wiki 引用的原文已变化，将移除失效引用")
                 continue
             old_version, old_hash = source.document_wiki_version, source.content_hash
             already_published = any(
@@ -549,17 +552,17 @@ def _settle_uncited_pages(session, document, state, tasks, page_ids, catalog):
             page.status = "ready" if page.version > 0 else "unavailable"
             page.error_code = "WIKI_TOPIC_WITHOUT_EVIDENCE"
         page.row_version += 1
-    append_log(document,
-               f"Wiki 引用降级：跳过 {skipped_count} 个已计划主题，保留已验证的历史正文。")
+    if skipped_count:
+        append_log(document, f"跳过 {skipped_count} 个 Wiki 主题，保留已核实的原有内容")
     return retained
 
 
+def _pending_ids(tasks):
+    return [str(t.page_id) for t in tasks if t.status not in TERMINAL_TASK_STATUSES]
+
+
 def pending_page_ids(session, state):
-    return [
-        str(t.page_id)
-        for t in current_tasks(session, state)
-        if t.status not in TERMINAL_TASK_STATUSES
-    ]
+    return _pending_ids(current_tasks(session, state))
 
 
 def confirm_reused_map(session, delivery, input_hash, config_hash, *, document_title):
@@ -581,10 +584,12 @@ def confirm_reused_map(session, delivery, input_hash, config_hash, *, document_t
     state.mapped_version = state.requested_version
     state.stage = "reducing"
     state.map_progress = {"reused": True, "identity_version": TOPIC_MAP_VERSION}
-    append_log(document, "Wiki Map reused after source and configuration verification.")
+    append_log(document, "原文和配置未变化，沿用上次提取的 Wiki 内容")
+    tasks = current_tasks(session, state)
+    record_page_plan(document, state, sum(t.operation == "upsert" for t in tasks))
     session.flush()
     settle_progress(session, document, state)
-    return pending_page_ids(session, state)
+    return _pending_ids(tasks)
 
 
 def _publication_type(session, page, sources, participants):
@@ -666,7 +671,8 @@ def load_reduce(session, kb_id, page_id, *, redelivered=False, failure_limit=Non
         if not state or task.requested_version != state.requested_version:
             task.status = "superseded"
             continue
-        if state.status == "cancelled" or document.run == 2:
+        if (state.status == "cancelled" or document.run == 2
+                or document.chunks_delete_requested_at is not None):
             task.status = "cancelled"
             continue
         if state.status == "failed":
@@ -714,6 +720,7 @@ def load_reduce(session, kb_id, page_id, *, redelivered=False, failure_limit=Non
         document, state = documents[source.document_id], states[source.document_id]
         if (
             document.status != 1
+            or document.chunks_delete_requested_at is not None
             or state is None
             or not state.source_ready
             or state.mapped_version != state.requested_version
@@ -845,6 +852,7 @@ def commit_reduce(session, snapshot, result):
         doc, state = documents[source["document_id"]], states[source["document_id"]]
         if (
             doc.status != 1
+            or doc.chunks_delete_requested_at is not None
             or not state
             or not state.source_ready
             or state.requested_version != source["version"]
@@ -858,6 +866,7 @@ def commit_reduce(session, snapshot, result):
             or state.requested_version != participant["requested_version"]
             or state.status == "cancelled"
             or doc.run == 2
+            or doc.chunks_delete_requested_at is not None
         ):
             raise WikiDeferred("WIKI_PARTICIPANT_CHANGED")
         task = session.get(WikiDocumentPageTask, as_uuid(participant["subtask_id"]))

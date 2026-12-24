@@ -7,14 +7,15 @@ import csv
 import os
 import tempfile
 import uuid
-from collections.abc import AsyncIterator, Mapping
-from typing import Any
+from collections.abc import AsyncIterator
 
 import aiofiles
+from sqlalchemy import select
 
-from ..rag.retrieval.elasticsearch_queries import build_chunk_record_filter
-from ..rag.vdb.field import Field
-from ..rag.vdb.pit_search import iter_async_search_after_hits
+from ..application.runtime import ProcessRuntime
+from ..models.owned import Chunk, Document
+from ..repositories import es_chunks
+from ..repositories.chunks import public_documents
 
 QA_EXPORT_COLUMNS = ("question", "answer")
 QA_CSV_MEDIA_TYPE = "text/csv"
@@ -30,75 +31,41 @@ def make_qa_export_filename(knowledge_name: str | None) -> str:
     return f"{safe_name}_qa_export.csv" if safe_name else "qa_export.csv"
 
 
-def _qa_query(kb_id: str, document_id: str | None = None) -> dict[str, Any]:
-    filters: list[dict[str, Any]] = [
-        {
-            "bool": {
-                "should": [
-                    {"term": {Field.CHUNK_TYPE.value: "qa"}},
-                    {"term": {f"{Field.METADATA_KEY.value}.{Field.CHUNK_TYPE.value}": "qa"}},
-                ],
-                "minimum_should_match": 1,
-            }
-        },
-        {"term": {Field.KNOWLEDGE_ID.value: kb_id}},
-        build_chunk_record_filter(),
-    ]
-    if document_id is None:
-        filters.append({"term": {"metadata.status": 1}})
-    else:
-        filters.append({"term": {Field.DOCUMENT_ID.value: document_id}})
-    return {"bool": {"filter": filters}}
-
-
-def _qa_sort() -> list[dict[str, Any]]:
-    return [
-        {Field.DOCUMENT_ID.value: {"order": "asc", "unmapped_type": "keyword", "missing": "_last"}},
-        {Field.SORT_ID.value: {"order": "asc", "unmapped_type": "long", "missing": "_last"}},
-        {Field.DOC_ID.value: {"order": "asc", "unmapped_type": "keyword", "missing": "_last"}},
-    ]
-
-
-def _pair(source: Mapping[str, Any]) -> dict[str, str]:
-    metadata = source.get(Field.METADATA_KEY.value) or {}
-    if not isinstance(metadata, Mapping):
-        metadata = {}
-    question = source.get(Field.QUESTION.value, metadata.get(Field.QUESTION.value))
-    answer = source.get(Field.ANSWER.value, metadata.get(Field.ANSWER.value))
-    return {
-        "question": "" if question is None else str(question),
-        "answer": "" if answer is None else str(answer),
-    }
-
-
 async def collect_qa_pairs(
-    client: Any,
-    kb_id: uuid.UUID | str,
-    document_id: uuid.UUID | str | None = None,
+    runtime: ProcessRuntime, kb_id: uuid.UUID | str, document_id: uuid.UUID | str | None = None,
+    *, require_complete_doc: bool = False,
 ) -> list[dict[str, str]]:
-    index = collection_name_for_knowledge(kb_id)
-    if not await client.indices.exists(index=index):
-        return []
-    pairs = []
-    async for hit in iter_async_search_after_hits(
-        client,
-        index=index,
-        query=_qa_query(str(kb_id), str(document_id) if document_id else None),
-        sort=_qa_sort(),
-        source_includes=[
-            Field.QUESTION.value,
-            Field.ANSWER.value,
-            f"{Field.METADATA_KEY.value}.{Field.QUESTION.value}",
-            f"{Field.METADATA_KEY.value}.{Field.ANSWER.value}",
-        ],
-    ):
-        pairs.append(_pair(hit.get("_source") or {}))
-    return pairs
+    kb = uuid.UUID(str(kb_id))
+    # 单文件按当前读源中可见的问答导出，不等待整篇处理完成。删除中的文档始终排除。
+    visibility = public_documents() if require_complete_doc else (
+        Document.chunks_delete_requested_at.is_(None),
+    )
+    if runtime.settings.kb_chunk_read_from_es:
+        scope = es_chunks.scope(kb, *visibility)
+        if document_id is not None:
+            scope = scope.where(Document.id == uuid.UUID(str(document_id)))
+        else:
+            scope = scope.where(Document.status == 1)
+        pairs = [
+            (doc.id, data.sort_id, data.chunk_id, data.question, data.answer)
+            async for doc, data, _, _ in es_chunks.scan(runtime, kb, scope, qa_only=True)
+            if data.chunk_type == "qa" and (document_id is not None or data.status == 1)
+        ]
+        return [{"question": q or "", "answer": a or ""} for _, _, _, q, a in sorted(pairs)]
+    query = select(Chunk.question, Chunk.answer).join(
+        Document, (Document.id == Chunk.document_id) & (Document.kb_id == Chunk.knowledge_id)
+    ).where(Chunk.knowledge_id == kb, Chunk.chunk_type == "qa", Chunk.deleted.is_(False),
+            *visibility).order_by(Chunk.document_id, Chunk.sort_id, Chunk.chunk_id)
+    if document_id is None:
+        query = query.where(Chunk.status == 1, Document.status == 1)
+    else:
+        query = query.where(Chunk.document_id == uuid.UUID(str(document_id)))
+    async with runtime.database.async_session() as db:
+        return [{"question": question or "", "answer": answer or ""}
+                for question, answer in (await db.execute(query)).all()]
 
 
-def _write_csv_file(pairs: list[dict[str, str]], *, require_rows: bool) -> str | None:
-    if require_rows and not pairs:
-        return None
+def _write_csv_file(pairs: list[dict[str, str]]) -> str:
     descriptor, path = tempfile.mkstemp(prefix="memorybear-qa-export-", suffix=".csv")
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8-sig", newline="") as output:
@@ -112,9 +79,7 @@ def _write_csv_file(pairs: list[dict[str, str]], *, require_rows: bool) -> str |
     return path
 
 
-def _write_xlsx_file(pairs: list[dict[str, str]]) -> str | None:
-    if not pairs:
-        return None
+def _write_xlsx_file(pairs: list[dict[str, str]]) -> str:
     import openpyxl
 
     descriptor, path = tempfile.mkstemp(prefix="memorybear-qa-export-", suffix=".xlsx")
@@ -134,25 +99,28 @@ def _write_xlsx_file(pairs: list[dict[str, str]]) -> str | None:
         workbook.close()
 
 
-async def write_knowledge_csv(client: Any, kb_id: uuid.UUID | str) -> str:
-    pairs = await collect_qa_pairs(client, kb_id)
-    path = await asyncio.to_thread(_write_csv_file, pairs, require_rows=False)
-    assert path is not None
-    return path
+async def write_knowledge_csv(runtime: ProcessRuntime, kb_id: uuid.UUID | str) -> str:
+    pairs = await collect_qa_pairs(runtime, kb_id)
+    return await asyncio.to_thread(_write_csv_file, pairs)
 
 
 async def write_document_export(
-    client: Any,
+    runtime: ProcessRuntime,
     kb_id: uuid.UUID | str,
     document_id: uuid.UUID | str,
     file_ext: str | None,
+    *,
+    export_available: bool = False,
 ) -> tuple[str, str] | None:
-    pairs = await collect_qa_pairs(client, kb_id, document_id)
+    pairs = await collect_qa_pairs(
+        runtime, kb_id, document_id, require_complete_doc=not export_available,
+    )
+    # 单文件即使没有问答也保留表头，ZIP 沿用原有空结果处理。
+    if not pairs and not export_available:
+        return None
     if (file_ext or "").lower() in {".xlsx", ".xls"}:
-        path = await asyncio.to_thread(_write_xlsx_file, pairs)
-        return (path, QA_XLSX_MEDIA_TYPE) if path else None
-    path = await asyncio.to_thread(_write_csv_file, pairs, require_rows=True)
-    return (path, QA_CSV_MEDIA_TYPE) if path else None
+        return await asyncio.to_thread(_write_xlsx_file, pairs), QA_XLSX_MEDIA_TYPE
+    return await asyncio.to_thread(_write_csv_file, pairs), QA_CSV_MEDIA_TYPE
 
 
 async def iter_export_file(path: str, chunk_size: int = 1024 * 1024) -> AsyncIterator[bytes]:

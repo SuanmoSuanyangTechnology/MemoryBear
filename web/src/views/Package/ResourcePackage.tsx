@@ -20,6 +20,7 @@ import {
   grantLabel,
   withinLimits,
 } from './billing'
+import { usePermission } from '@/hooks/usePermission'
 
 const PAGE_SIZE = 100
 
@@ -29,6 +30,8 @@ export default function ResourcePackage() {
   const en = i18n.language.startsWith('en')
   const [packs, setPacks] = useState<ResourcePack[]>([])
   const { message } = App.useApp()
+  const { hasAction } = usePermission()
+  const canCreateOrder = hasAction('business.pricing:create_order')
   const [usage, setUsage] = useState<Record<string, ResourceUsageItem>>({})
   const [usageFailed, setUsageFailed] = useState(false)
   const [usageRetry, setUsageRetry] = useState(0)
@@ -179,7 +182,7 @@ export default function ResourcePackage() {
                   className={clsx(
                     'rb:flex rb:w-full rb:cursor-pointer rb:items-center rb:gap-3 rb:rounded-lg rb:p-3 rb:text-left rb:transition-colors rb:focus-visible:outline-2 rb:focus-visible:outline-[#155EEF]',
                     active
-                      ? 'rb:border rb:border-[#171719] rb:bg-[#171719] rb:text-white'
+                      ? 'rb:border rb:border-gray-900 rb:bg-gray-900 rb:text-white'
                       : 'rb:border rb:border-[#E5E7EB] rb:bg-white rb:hover:border-[#155EEF]'
                   )}
                 >
@@ -321,6 +324,7 @@ export default function ResourcePackage() {
                   <Button
                     type="primary"
                     disabled={
+                      !canCreateOrder ||
                       !(Number(tier.unit_price) > 0) || (pack?.kind === 'credit' && !(Number(tier.credit_amount) > 0))
                     }
                     onClick={add}
@@ -343,7 +347,7 @@ export default function ResourcePackage() {
           type="button"
           disabled={!cart.length}
           aria-expanded={cartOpen}
-          className="rb:enabled:cursor-pointer rb:text-sm rb:text-[#5B6167] rb:focus-visible:outline-2"
+          className="rb:enabled:cursor-pointer rb:text-sm rb:text-gray-600 rb:focus-visible:outline-2"
           onClick={() => setCartOpen((value) => !value)}
         >
           {t('package.packsSelected', { count: cart.length, shares: t('package.packShares', { count: countPacks(cart) }) })} · {money(cartPrice(cart))}{' '}
@@ -362,7 +366,7 @@ export default function ResourcePackage() {
           >
             <Button disabled={!cart.length}>{t('package.clearCart')}</Button>
           </Popconfirm>
-          <Button type="primary" disabled={!cart.length || !withinLimits(cart)} onClick={go}>
+          <Button type="primary" disabled={!canCreateOrder || !cart.length || !withinLimits(cart)} onClick={go}>
             {t('package.goToOrder')}
           </Button>
         </Flex>

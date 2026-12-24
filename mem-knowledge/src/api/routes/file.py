@@ -7,9 +7,7 @@ import uuid
 from typing import Annotated, Any
 from urllib.parse import quote
 
-from error_core.knowledge_upload import UploadFailure
-from fastapi import APIRouter, Depends, Query, Request, UploadFile
-from fastapi import File as UploadBody
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from starlette.background import BackgroundTask
@@ -18,8 +16,9 @@ from ...application.runtime import ProcessRuntime
 from ...errors import KnowledgeError
 from ...infrastructure.streaming import ClosingStreamingResponse
 from ...models.owned import FILE_ROLE_SOURCE, File, Knowledge
+from ...repositories.file import visible_file
 from ...services import file as file_service
-from ...services.document_upload_policy import validate_document_upload_extension
+from ...services import file_cleanup
 from ...services.knowledge_file_storage import KnowledgeFileStorage
 from ...services.qa_export import cleanup_export_file, iter_export_file, write_document_export
 from ..dependencies import (
@@ -30,7 +29,6 @@ from ..dependencies import (
     get_source,
     is_manager_request,
 )
-from ..knowledge_capacity import check_workspace_capacity
 from ..permission_dependencies import (
     KNOWLEDGE_READ,
     require_knowledge_action,
@@ -58,50 +56,20 @@ def _success(
 async def _qa_export(
     runtime: ProcessRuntime,
     spec: file_service.QAExportSpec,
+    *,
+    export_available: bool = False,
 ) -> file_service.QAExportFile | None:
     result = await write_document_export(
-        await runtime.elasticsearch.client(),
+        runtime,
         spec.kb_id,
         spec.document_id,
         spec.file_ext,
+        export_available=export_available,
     )
     if result is None:
         return None
     path, media_type = result
     return file_service.QAExportFile(path, spec.file_name, media_type)
-
-
-async def _persist_upload(
-    runtime: ProcessRuntime,
-    principal: Principal,
-    *,
-    kb_id: uuid.UUID,
-    parent_id: uuid.UUID,
-    file_name: str,
-    file_ext: str,
-    content: bytes,
-    content_type: str | None,
-    inherit_parser_config: bool,
-    record_fingerprint: bool = False,
-) -> file_service.UploadOutcome:
-    storage = KnowledgeFileStorage(runtime.storage)
-    async with runtime.database.async_session() as db:
-        plan = await file_service.upload_content(
-            db,
-            storage,
-            kb_id=kb_id,
-            parent_id=parent_id,
-            file_name=file_name,
-            file_ext=file_ext,
-            content=content,
-            content_type=content_type,
-            principal=principal,
-            inherit_parser_config=inherit_parser_config,
-            record_fingerprint=record_fingerprint,
-        )
-    return await file_service.save_upload(
-        runtime, storage, plan, principal, content, content_type
-    )
 
 
 @router.get(
@@ -184,47 +152,6 @@ async def create_folder(
 
 
 @router.post(
-    "/file",
-    response_model=SuccessEnvelope[dict[str, Any]],
-    responses={415: {"description": "不支持的普通文件后缀", "model": UploadFailure}},
-    dependencies=[Depends(require_knowledge_action("upload"))],
-)
-async def upload_file(
-    request: Request,
-    principal: Annotated[Principal, Depends(get_principal)],
-    runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
-    kb_id: uuid.UUID,
-    parent_id: uuid.UUID,
-    file: Annotated[UploadFile, UploadBody(...)],
-) -> SuccessEnvelope[dict[str, Any]]:
-    await check_workspace_capacity(request, runtime, principal)
-    contents = await file.read()
-    if not contents:
-        raise KnowledgeError.from_code("KB_UPLOAD_FILE_EMPTY")
-    if len(contents) > runtime.settings.max_file_size:
-        raise KnowledgeError.from_code("KB_UPLOAD_FILE_SIZE_LIMIT")
-    file_name = file.filename or ""
-    file_ext = validate_document_upload_extension(file_name)
-    outcome = await _persist_upload(
-        runtime,
-        principal,
-        kb_id=kb_id,
-        parent_id=parent_id,
-        file_name=file_name,
-        file_ext=file_ext,
-        content=contents,
-        content_type=file.content_type,
-        inherit_parser_config=True,
-        record_fingerprint=True,
-    )
-    return _success(
-        request,
-        outcome.document_data,
-        "File upload successful",
-    )
-
-
-@router.post(
     "/customtext",
     response_model=SuccessEnvelope[dict[str, Any]],
     dependencies=[Depends(require_knowledge_action("upload"))],
@@ -242,16 +169,22 @@ async def custom_text(
         raise KnowledgeError.from_code("KB_UPLOAD_CONTENT_EMPTY")
     if len(content) > runtime.settings.max_file_size:
         raise KnowledgeError.from_code("KB_UPLOAD_CONTENT_SIZE_LIMIT")
-    outcome = await _persist_upload(
-        runtime,
-        principal,
-        kb_id=kb_id,
-        parent_id=parent_id,
-        file_name=f"{create_data.title}.txt",
-        file_ext=".txt",
-        content=content,
-        content_type="text/plain",
-        inherit_parser_config=False,
+    storage = KnowledgeFileStorage(runtime.storage)
+    async with runtime.database.async_session() as db:
+        plan = await file_service.upload_content(
+            db,
+            storage,
+            kb_id=kb_id,
+            parent_id=parent_id,
+            file_name=f"{create_data.title}.txt",
+            file_ext=".txt",
+            content=content,
+            content_type="text/plain",
+            principal=principal,
+            inherit_parser_config=False,
+        )
+    outcome = await file_service.save_upload(
+        runtime, storage, plan, principal, content, "text/plain"
     )
     return _success(
         request,
@@ -288,7 +221,7 @@ async def get_file(
         snapshot = (file.file_key, file.file_name)
         qa_spec = None if original else await file_service.get_qa_export_spec(db, file)
     if qa_spec is not None:
-        export = await _qa_export(runtime, qa_spec)
+        export = await _qa_export(runtime, qa_spec, export_available=True)
         if export is None:
             raise file_service._not_found("KB_QA_EXPORT_EMPTY")
         return StreamingResponse(
@@ -330,6 +263,7 @@ async def batch_download_files(
                 File.id.in_(requested_ids),
                 Knowledge.workspace_id == principal.workspace_id,
                 File.file_role == FILE_ROLE_SOURCE,
+                visible_file(),
             )
         )
         files = list(result.scalars().all())
@@ -396,10 +330,10 @@ async def delete_file(
     principal: Annotated[Principal, Depends(get_principal)],
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
 ) -> SuccessEnvelope[None]:
-    storage = KnowledgeFileStorage(runtime.storage)
-    async with runtime.database.async_session() as db:
-        plan = await file_service.prepare_file_deletion(db, file_id, principal)
-    await file_service.delete_file_storage(storage, plan)
-    async with runtime.database.async_session() as db:
-        await file_service.persist_file_deletion(db, plan)
+    async with runtime.database.async_session() as db, db.begin():
+        pending = await file_cleanup.request_file_deletion(db, file_id, principal.workspace_id)
+    if pending:
+        await file_cleanup.finish_file_deletion(
+            runtime, KnowledgeFileStorage(runtime.storage), file_id
+        )
     return _success(request, msg="File deleted successfully")

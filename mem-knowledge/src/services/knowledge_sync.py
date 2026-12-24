@@ -17,7 +17,6 @@ from sqlalchemy import select
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
 from ..models.owned import (
-    FILE_ROLE_DERIVED_IMAGE,
     FILE_ROLE_SOURCE,
     Document,
     File,
@@ -31,7 +30,7 @@ from ..rag.integrations.feishu.models import FileInfo
 from ..rag.integrations.web import WebCrawler
 from ..rag.integrations.yuque import YuqueAPIClient
 from ..rag.integrations.yuque.models import YuqueDocInfo
-from ..rag.vdb.vector_store import TaskVectorStore
+from ..repositories.file import bindable_file
 from ..repositories.parser_configuration import (
     ParserConfigurationRepository,
     knowledge_configuration,
@@ -92,7 +91,6 @@ class _DocumentSnapshot:
 class _StaleFileSnapshot:
     file: _FileSnapshot
     document_id: uuid.UUID | None
-    derived_files: tuple[_FileSnapshot, ...]
 
 
 @dataclass
@@ -294,7 +292,12 @@ def _create_document(
     configuration: KnowledgeConfiguration,
 ) -> _DocumentSnapshot:
     with runtime.database.sync_session() as session:
+        if session.get(Knowledge, knowledge.id) is None:
+            raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
+        if session.scalar(bindable_file(knowledge.id, file_record.id)) is None:
+            raise KnowledgeError.from_code("KB_FILE_NOT_FOUND")
         record = Document(
+            chunks_initialized=True,
             id=uuid.uuid4(),
             kb_id=knowledge.id,
             created_by=knowledge.created_by,
@@ -434,58 +437,39 @@ def _snapshot_stale_files(
         for record in files:
             if (
                 record.file_role != FILE_ROLE_SOURCE
-                or (record.file_url is None and current_urls)
+                or not record.file_url
                 or record.file_url in current_urls
             ):
                 continue
             document = _document_for_file(documents, kb_id, record.id)
-            derived = tuple(
-                _snapshot_file(candidate)
-                for candidate in files
-                if document is not None
-                and candidate.file_role == FILE_ROLE_DERIVED_IMAGE
-                and candidate.source_document_id == document.id
-            )
             stale.append(
                 _StaleFileSnapshot(
                     file=_snapshot_file(record),
                     document_id=document.id if document is not None else None,
-                    derived_files=derived,
                 )
             )
         return tuple(stale)
 
 
-def _delete_stale_records(
-    runtime: ProcessRuntime,
-    stale_files: tuple[_StaleFileSnapshot, ...],
-) -> None:
-    from ..repositories.wiki.state import withdraw
-    from .wiki.execution import publish_pages
+async def _delete_unbound_file(runtime: ProcessRuntime, snapshot: _FileSnapshot) -> bool:
+    from .file_cleanup import enqueue_locked, finish_file_deletion
 
-    cleanup: dict[str, list[str | dict[str, str]]] = {}
-    with runtime.database.sync_session() as session:
-        for stale in stale_files:
-            if stale.document_id is not None:
-                document = session.get(Document, stale.document_id)
-                if document is not None:
-                    pages = withdraw(session, document.kb_id, document.id, hard_delete=True)
-                    cleanup.setdefault(str(document.kb_id), []).extend(pages)
-                    session.delete(document)
-            for derived in stale.derived_files:
-                record = session.get(File, derived.id)
-                if record is not None:
-                    session.delete(record)
-            record = session.get(File, stale.file.id)
-            if record is not None:
-                session.delete(record)
-        session.commit()
-    for kb_id, page_ids in cleanup.items():
+    async with runtime.database.async_session() as db, db.begin():
+        if await db.get(Knowledge, snapshot.kb_id) is None:
+            return False
+        current = await db.get(File, snapshot.id, with_for_update=True)
+        # 从同步清单生成到真正清理之间可能出现新绑定、换源或目录变化。
+        if current is None or current.file_ext == "folder" or _snapshot_file(current) != snapshot:
+            return False
         try:
-            publish_pages(runtime, kb_id, page_ids)
-        except Exception as exc:
-            logger.error("Wiki cleanup dispatch failed kb_id=%s page_ids=%s error_type=%s",
-                         kb_id, sorted(page_ids), type(exc).__name__)
+            pending = await enqueue_locked(db, snapshot.id, snapshot.kb_id)
+        except KnowledgeError as exc:
+            if exc.code == "KB_FILE_IN_USE":
+                return False
+            raise
+    if pending:
+        await finish_file_deletion(runtime, KnowledgeFileStorage(runtime.storage), snapshot.id)
+    return True
 
 
 def _delete_stale_files(
@@ -496,25 +480,21 @@ def _delete_stale_files(
     stale_files = _snapshot_stale_files(runtime, kb_id, current_urls)
     if not stale_files:
         return 0
-    storage = KnowledgeFileStorage(runtime.storage)
-    vector_store = TaskVectorStore(runtime.elasticsearch.sync_client(), kb_id, None)
+    from .chunk_document_deletion import request_deletion
+
+    deleted = 0
+
+    with runtime.database.sync_session() as db, db.begin():
+        for stale in sorted(stale_files, key=lambda item: str(item.document_id)):
+            if stale.document_id is not None:
+                request_deletion(db, kb_id, stale.document_id)
+                deleted += 1
     for stale in stale_files:
         if stale.document_id is not None:
-            vector_store.delete_by_metadata_field(
-                "document_id",
-                str(stale.document_id),
-            )
-        for record in (*stale.derived_files, stale.file):
-            if record.file_key:
-                try:
-                    runtime.run_async(lambda key=record.file_key: storage.delete(key))
-                except Exception as exc:
-                    logger.warning(
-                        "Failed to delete synchronized storage object: "
-                        "file=%s error_type=%s",
-                        record.id,
-                        type(exc).__name__,
-                    )
+            continue
+        if not runtime.run_async(lambda f=stale.file: _delete_unbound_file(runtime, f)):
+            continue
+        deleted += 1
         parent_id = stale.file.parent_id or stale.file.kb_id
         legacy_path = _legacy_file_path(
             runtime,
@@ -525,8 +505,24 @@ def _delete_stale_files(
         )
         if legacy_path.exists():
             legacy_path.unlink()
-    _delete_stale_records(runtime, stale_files)
-    return len(stale_files)
+    return deleted
+
+
+def _same_web_source(
+    runtime: ProcessRuntime, record: _FileSnapshot, title: str, content: bytes,
+) -> bool:
+    """长度一样也可能改过正文。只比较当前文档的原件，缺少原件时按需恢复。"""
+    if not record.file_key or record.file_name != f"{title}.txt":
+        return False
+    storage = KnowledgeFileStorage(runtime.storage)
+    key = record.file_key
+
+    async def compare() -> bool:
+        if not await storage.exists(key):
+            return False
+        return await storage.download(key) == content
+
+    return runtime.run_async(compare)
 
 
 def _sync_web(
@@ -554,11 +550,13 @@ def _sync_web(
         counters.discovered += 1
         current_urls.add(crawled.url)
         if not crawled.content_length:
-            counters.unchanged += 1
+            counters.failed += 1
             continue
         has_content = True
         file_record = _find_source_file(runtime, knowledge.id, crawled.url)
-        if file_record is not None and file_record.file_size == crawled.content_length:
+        content = crawled.content.encode("utf-8")
+        if (file_record is not None and file_record.file_size == crawled.content_length
+                and _same_web_source(runtime, file_record, crawled.title, content)):
             counters.unchanged += 1
             continue
         is_new = file_record is None
@@ -575,7 +573,6 @@ def _sync_web(
         else:
             counters.updated += 1
         assert file_record is not None
-        content = crawled.content.encode("utf-8")
         _write_legacy_file(runtime, file_record, content, file_ext=".txt")
         file_key = _upload_content(runtime, file_record, content, file_ext=".txt")
         file_record, existing_document = _update_file(
@@ -608,14 +605,27 @@ def _sync_web(
             f"网页同步未提取到可入库正文，抓取失败 {summary.total_errors} 页，"
             f"跳过 {summary.total_skipped} 页"
         )
+    # 一页失败、被跳过或受页数上限影响时，未出现的 URL 不能视为已删除。
+    summary = crawler.get_summary()
+    if summary.total_errors or summary.total_skipped or crawler.url_queue or counters.failed:
+        counters.failed = max(1, counters.failed + summary.total_errors)
+        logger.warning(
+            "网页抓取不完整，保留未出现的文档 kb_id=%s errors=%d skipped=%d remaining=%d",
+            knowledge.id, summary.total_errors, summary.total_skipped, len(crawler.url_queue),
+        )
+        return
     counters.deleted += _delete_stale_files(runtime, knowledge.id, current_urls)
 
 
 async def _list_yuque_documents(client: YuqueAPIClient) -> list[YuqueDocInfo]:
+    client.listing_complete = True
     async with client as opened:
         documents = []
         for repository in await opened.get_user_repos():
-            documents.extend(await opened.get_repo_docs(repository.id))
+            records = await opened.get_repo_docs(repository.id)
+            if len(records) < repository.items_count:
+                opened.listing_complete = False
+            documents.extend(records)
         return documents
 
 
@@ -716,6 +726,10 @@ def _sync_yuque(
             detail="source_item_processed",
             counts=counters.as_dict(),
         )
+    if not client.listing_complete:
+        counters.failed += 1
+        logger.warning("语雀目录不完整，保留未出现的文档 kb_id=%s", knowledge.id)
+        return
     counters.deleted += _delete_stale_files(runtime, knowledge.id, current_urls)
 
 
@@ -723,6 +737,7 @@ async def _list_feishu_documents(
     client: FeishuAPIClient,
     folder_token: str,
 ) -> list[FileInfo]:
+    client.listing_complete = True
     async with client as opened:
         return await opened.list_all_folder_files(folder_token, recursive=True)
 
@@ -765,6 +780,9 @@ def _sync_feishu(
     counters.discovered += len(documents)
     current_urls: set[str] = set()
     for document in documents:
+        if not document.url.strip():
+            client.listing_complete = False
+            continue
         current_urls.add(document.url)
         file_record = _find_source_file(runtime, knowledge.id, document.url)
         if file_record is not None and file_record.created_at == document.modified_time:
@@ -830,6 +848,10 @@ def _sync_feishu(
             detail="source_item_processed",
             counts=counters.as_dict(),
         )
+    if not client.listing_complete:
+        counters.failed += 1
+        logger.warning("飞书目录不完整，保留未出现的文档 kb_id=%s", knowledge.id)
+        return
     counters.deleted += _delete_stale_files(runtime, knowledge.id, current_urls)
 
 

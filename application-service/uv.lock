@@ -1292,8 +1292,8 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "fastapi", specifier = "==0.119.0" },
-    { name = "sqlalchemy", extras = ["asyncio"], specifier = "==2.0.44" },
+    { name = "fastapi", specifier = ">=0.119,<1" },
+    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.44,<3" },
 ]
 
 [package.metadata.requires-dev]

@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-03 16:37:12 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-03-27 22:22:18
- */
 /**
  * Invite Register Page
  * Handles user registration via workspace invitation link
@@ -12,7 +6,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import { Button, Input, Form, Progress, App, Flex } from 'antd';
 import { ExclamationCircleFilled } from '@ant-design/icons';
 import type { FormProps } from 'antd';
@@ -38,10 +32,9 @@ const Extra = ({ children }: { children: React.ReactNode }) => (
  * Invite registration component
  */
 const InviteRegister: React.FC = () => {
-  const navigate = useNavigate();
   const { t } = useTranslation();
   const { token } = useParams();
-  const { clearUserInfo, updateLoginInfo } = useUser();
+  const { clearUserInfo, updateLoginInfo, getUserInfo } = useUser();
   const [loading, setLoading] = useState(false);
   const [form] = Form.useForm<LoginForm>();
   const { message } = App.useApp();
@@ -142,7 +135,8 @@ const InviteRegister: React.FC = () => {
     }).then((res) => {
       const response = res as LoginInfo;
       updateLoginInfo(response);
-      navigate('/', { replace: true });
+      // Mirror the login flow: load /menus permissions and jump to the first permitted menu.
+      getUserInfo(true);
     }).finally(() => {
       setLoading(false);
     });
@@ -234,6 +228,7 @@ const InviteRegister: React.FC = () => {
             ]}
           >
             <Input.Password
+               autoComplete="register-confirmPassword"
               placeholder={t('login.confirmPasswordPlaceholder')}
             />
           </Form.Item>
@@ -241,7 +236,7 @@ const InviteRegister: React.FC = () => {
             name="username"
             label={<>{t('login.name')}<span className="rb:text-[12px] rb:text-[#5B6167] rb:font-regular rb:leading-5"> {t('login.nameSubTitle')}</span></>}
           >
-            <Input placeholder={t('login.namePlaceholder')} />
+            <Input autoComplete="register-username" placeholder={t('login.namePlaceholder')} />
           </Form.Item>
           <Button
             type="primary"

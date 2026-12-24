@@ -56,6 +56,7 @@ class ModelInvokeFailedError(ModelInvokeClientError):
         *,
         remote_code: str | int | None,
         message: str,
+        user_message: str | None = None,
         attempts: int | None = None,
         channel_id: UUID | None = None,
         retryable: bool = False,
@@ -63,6 +64,7 @@ class ModelInvokeFailedError(ModelInvokeClientError):
     ):
         self.remote_code = remote_code
         self.message = message
+        self.user_message = user_message
         self.attempts = attempts
         self.channel_id = channel_id
         self.retryable = retryable
@@ -89,6 +91,7 @@ def to_invoke_error(exc: RemoteInvokeError) -> ModelInvokeClientError:
         error = ModelInvokeFailedError(
             remote_code=exc.code,
             message=exc.message,
+            user_message=exc.msg,
             attempts=exc.attempts,
             channel_id=exc.channel_id,
             retryable=exc.retryable,

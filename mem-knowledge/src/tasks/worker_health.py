@@ -28,6 +28,7 @@ WORKER_ROLES = frozenset(
         "wiki_map_worker",
         "wiki_reduce_worker",
         "faq_worker",
+        "chunk_indexer",
     }
 )
 STATE_FIELDS = frozenset(
@@ -437,7 +438,10 @@ def evaluate_probe(
         return _failed_probe(probe, "process_zombie", state=state)
     if final_start_ticks != state.process_start_ticks or final_start_ticks != first_start_ticks:
         return _failed_probe(probe, "process_identity_mismatch", state=state)
-    if not command_is_celery_worker(command):
+    if expected_role == "chunk_indexer":
+        if ("-m", "src.tasks.chunk_indexer") not in zip(command, command[1:], strict=False):
+            return _failed_probe(probe, "not_chunk_indexer", state=state)
+    elif not command_is_celery_worker(command):
         return _failed_probe(probe, "not_celery_worker", state=state)
 
     if probe == "startup" and state.phase is WorkerPhase.STOPPING:

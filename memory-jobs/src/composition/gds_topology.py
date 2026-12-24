@@ -1,4 +1,8 @@
-"""Lazy GDS wiring over the result-backend Redis, PostgreSQL and Neo4j."""
+"""Lazy GDS wiring.
+
+Inflight reservations and write locks use separate Redis clients (result-backend
+and business respectively); PostgreSQL and Neo4j provide storage.
+"""
 
 from __future__ import annotations
 
@@ -55,7 +59,7 @@ def build_gds_topology_wiring(
     return GdsTopologyWiring(
         settings=shared.settings,
         shared=shared,
-        coordination=RedisGdsCoordinationProvider(runtime.result_backend_redis),
+        coordination=RedisGdsCoordinationProvider(runtime.result_backend_redis, runtime.redis),
         candidates=PostgresGdsCandidateReader(sessions),
         graphs=Neo4jGdsGraphProvider(runtime.neo4j),
         outbox=EnqueueOutboxEventsUseCase(PostgresOutboxWriter(sessions)),

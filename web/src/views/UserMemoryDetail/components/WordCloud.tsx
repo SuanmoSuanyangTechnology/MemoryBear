@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router-dom'
 import ReactEcharts from 'echarts-for-react'
 import { Progress, Row, Col, Flex} from 'antd'
+import { DownOutlined } from '@ant-design/icons'
 
 import Empty from '@/components/Empty'
 import RbCard from '@/components/RbCard/Card'
@@ -13,14 +14,49 @@ import { getEmotionTags } from '@/api/memory'
  * @property {Array} tags - Emotion tags with statistics
  * @property {number} total_count - Total count of tags
  */
+interface EmotionTagItem {
+  emotion_type: string;
+  display_name: string;
+  count: number;
+  percentage: number;
+}
+
 interface WordCloud {
-  tags: Array<{
-    emotion_type: string;
-    count: number;
-    percentage: number;
-    avg_intensity: number;
-  }>;
+  tags: Array<EmotionTagItem & { children?: EmotionTagItem[] }>;
   total_count: number;
+  time_range?: string | null;
+}
+
+/** Wrap long radar indicator labels into multiple lines so they stay inside the canvas. */
+const wrapRadarLabel = (label: string, maxChars = 6): string => {
+  const normalized = (label || '').trim()
+  if (!normalized || Array.from(normalized).length <= maxChars) return normalized
+  const words = normalized.split(/\s+/)
+  const tokens: string[] = []
+  words.forEach((word) => {
+    const chars = Array.from(word)
+    if (chars.length <= maxChars) {
+      tokens.push(word)
+    } else {
+      for (let i = 0; i < chars.length; i += maxChars) {
+        tokens.push(chars.slice(i, i + maxChars).join(''))
+      }
+    }
+  })
+
+  const lines: string[] = []
+  let current = ''
+  tokens.forEach((token) => {
+    const next = current ? `${current} ${token}` : token
+    if (Array.from(next).length <= maxChars) {
+      current = next
+    } else {
+      if (current) lines.push(current)
+      current = token
+    }
+  })
+  if (current) lines.push(current)
+  return lines.join('\n')
 }
 
 /**
@@ -34,27 +70,40 @@ const WordCloudCard: FC = () => {
   const chartRef = useRef<ReactEcharts>(null);
   const resizeScheduledRef = useRef(false)
   const [wordCloud, setWordCloud] = useState<WordCloud | null>(null)
+  const [expandedTypes, setExpandedTypes] = useState<string[]>([])
+  const [chartSize, setChartSize] = useState({ width: 0, height: 0 })
 
   useEffect(() => {
     getWordCloudData()
   }, [id])
 
   useEffect(() => {
-    const handleResize = () => {
-      if (chartRef.current && !resizeScheduledRef.current) {
-        resizeScheduledRef.current = true
-        requestAnimationFrame(() => {
-          chartRef.current?.getEchartsInstance().resize();
-          resizeScheduledRef.current = false
-        });
-      }
+    const chartInstance = chartRef.current?.getEchartsInstance()
+    if (!chartInstance) return
+    // Measure the ECharts root element itself; its parent Col includes grid gutter padding and is wider than the canvas.
+    const chartElement = chartInstance.getDom()
+    if (!chartElement) return
+
+    const updateSize = () => {
+      const rect = chartElement.getBoundingClientRect()
+      const width = Math.round(rect.width)
+      const height = Math.round(rect.height)
+      setChartSize(prev => (prev.width === width && prev.height === height ? prev : { width, height }))
     }
 
-    const resizeObserver = new ResizeObserver(handleResize)
-    const chartElement = chartRef.current?.getEchartsInstance().getDom().parentElement
-    if (chartElement) {
-      resizeObserver.observe(chartElement)
+    const handleResize = () => {
+      if (resizeScheduledRef.current) return
+      resizeScheduledRef.current = true
+      requestAnimationFrame(() => {
+        chartInstance?.resize()
+        updateSize()
+        resizeScheduledRef.current = false
+      })
     }
+
+    updateSize()
+    const resizeObserver = new ResizeObserver(handleResize)
+    resizeObserver.observe(chartElement)
 
     return () => {
       resizeObserver.disconnect()
@@ -73,9 +122,8 @@ const WordCloudCard: FC = () => {
   const radarOption = useMemo(() => {
     if (!wordCloud?.tags.length) return {}
     
-    // Convert avg_intensity to 1-100 range
     const radarData = wordCloud.tags.map(item => ({
-      name: item.emotion_type,
+      name: item.display_name,
       value: item.percentage,
       count: item.count,
       percentage: item.percentage
@@ -87,12 +135,46 @@ const WordCloudCard: FC = () => {
     const maxPercentage = Math.max(...radarData.map(item => item.percentage))
     const outerMax = Math.min(Math.ceil((maxPercentage * 1.1) / 10) * 10, 100)
     const customValues = [1, 2, 3, 4, 5].map((step) => Math.round((outerMax / 5) * step))
-    
+
+    // Adapt label wrapping and radar radius to the actual chart size so labels
+    // on the left/right (and top/bottom) are never clipped on small screens.
+    const chartWidth = chartSize.width || 300
+    const chartHeight = chartSize.height || 320
+    const compact = chartWidth < 320
+    const fontSize = compact ? 10 : 12
+    const lineHeight = compact ? 13 : 15
+    const maxChars = chartWidth < 230 ? 4 : chartWidth < 320 ? 5 : 6
+    const axisNameGap = compact ? 12 : 16
+    const labelWidth = maxChars * fontSize + 4
+    const padding = 8
+    const wrappedLabels = radarData.map(item => wrapRadarLabel(item.name, maxChars))
+    const maxLines = Math.max(...wrappedLabels.map(label => label.split('\n').length), 1)
+    const centerYRatio = 0.52
+    const centerY = chartHeight * centerYRatio
+    const maxRadiusByWidth = chartWidth / 2 - labelWidth - axisNameGap - padding
+    const maxRadiusByHeight = Math.min(
+      centerY - maxLines * lineHeight - axisNameGap - padding,
+      chartHeight - centerY - maxLines * lineHeight - axisNameGap - padding,
+    )
+    const radarRadius = Math.max(16, Math.floor(Math.min(maxRadiusByWidth, maxRadiusByHeight, 180)))
+
     return {
       color: ['#155EEF'],
       radar: {
+        // Use a computed pixel radius so indicator labels stay inside the canvas on narrow screens.
+        radius: radarRadius,
+        center: ['50%', '52%'],
+        axisNameGap,
+        axisName: {
+          color: '#5B6167',
+          fontSize,
+          lineHeight,
+          width: labelWidth,
+          overflow: 'break',
+          formatter: (value: string) => wrapRadarLabel(value, maxChars),
+        },
         indicator: radarData.map(item => ({
-          name: t(`statementDetail.${item.name}`),
+          name: item.name,
           max: outerMax,
           min: 1,
           color: '#5B6167',
@@ -124,7 +206,7 @@ const WordCloudCard: FC = () => {
         }]
       }]
     }
-  }, [wordCloud, t])
+  }, [wordCloud, chartSize, t])
 
   return (
     <RbCard
@@ -148,19 +230,57 @@ const WordCloudCard: FC = () => {
             </div>
           </Col>
           <Col span={12} className="rb:h-full! rb:overflow-hidden!">
-            <Flex vertical gap={8} className="rb:pt-1! rb:h-full!">
-              {wordCloud.tags.map(item => (
-                <div key={item.emotion_type}>
-                  <Flex align="center" justify="space-between">
-                    <div>
-                      <span className="rb:font-medium rb:text-gray-800">{t(`statementDetail.${item.emotion_type}`)}</span>
-                      <span className="rb:font-regular rb:text-gray-600">({item.count} {t('statementDetail.pieces')})</span>
-                    </div>
-                    <div className="rb:font-medium">{item.percentage.toFixed(1)}%</div>
-                  </Flex>
-                  <Progress strokeColor="#155EEF" percent={item.percentage} showInfo={false} />
-                </div>
-              ))}
+            <Flex vertical gap={8} className="rb:pt-1! rb:h-full! rb:max-h-101.25! rb:overflow-y-auto!">
+              {wordCloud.tags.map(item => {
+                const hasChildren = Boolean(item.children && item.children.length > 0)
+                const expanded = expandedTypes.includes(item.emotion_type)
+                return (
+                  <div key={item.emotion_type}>
+                    <Flex
+                      align="center"
+                      justify="space-between"
+                      className={hasChildren ? 'rb:cursor-pointer' : undefined}
+                      onClick={() => {
+                        if (!hasChildren) return
+                        setExpandedTypes(prev =>
+                          prev.includes(item.emotion_type)
+                            ? prev.filter(type => type !== item.emotion_type)
+                            : [...prev, item.emotion_type]
+                        )
+                      }}
+                    >
+                      <div>
+                        <span className="rb:font-medium rb:text-gray-800">{item.display_name}</span>
+                        <span className="rb:font-regular rb:text-gray-600">({item.count} {t('statementDetail.pieces')})</span>
+                      </div>
+                      <Flex align="center" gap={4}>
+                        <div className="rb:font-medium">{item.percentage.toFixed(1)}%</div>
+                        {hasChildren && (
+                          <DownOutlined
+                            className={`rb:text-gray-400 rb:text-[10px] rb:transition-transform ${expanded ? '' : 'rb:-rotate-90'}`}
+                          />
+                        )}
+                      </Flex>
+                    </Flex>
+                    <Progress strokeColor="#155EEF" percent={item.percentage} showInfo={false} />
+                    {expanded && hasChildren && (
+                      <Flex vertical gap={4} className="rb:pl-5 rb:pt-2 rb:mt-1 rb:rounded-md rb:bg-[#FAFBFD] rb:px-2.5! rb:py-2!">
+                        {(item.children ?? []).map(child => (
+                          <div key={child.emotion_type}>
+                            <Flex align="center" justify="space-between" className="rb:text-[11px]">
+                              <div>
+                                <span className="rb:font-regular rb:text-gray-600">{child.display_name}</span>
+                              </div>
+                              <div className="rb:font-regular rb:text-gray-600">{child.count} {t('statementDetail.pieces')} · {child.percentage.toFixed(1)}%</div>
+                            </Flex>
+                            <Progress strokeColor="#155EEF" percent={child.percentage} showInfo={false} strokeWidth={3} className="" />
+                          </div>
+                        ))}
+                      </Flex>
+                    )}
+                  </div>
+                )
+              })}
             </Flex>
           </Col>
         </Row>

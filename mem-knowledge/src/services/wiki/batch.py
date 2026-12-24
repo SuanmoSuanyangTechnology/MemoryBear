@@ -14,7 +14,7 @@ from threading import BoundedSemaphore
 from ...integrations.model.usage_context import bind_usage_context
 from ...rag.wiki.config import BATCH_TASK, MAP_QUEUE, WikiDeferred, WikiError, WikiSuperseded
 from ...rag.wiki.diagnostics import diagnostic_json, exception_details
-from ...rag.wiki.identity import topic_identity
+from ...rag.wiki.identity import normalize_topic_name, topic_identity
 from ...rag.wiki.planning import reconcile, reuse_qualified_legacy_pages, taxonomy
 from ...rag.wiki.resolution import resolve_candidates
 from ...repositories.wiki import claims, deliveries, failures, pages
@@ -67,19 +67,19 @@ def _record(runtime, doc, exc):
 async def _read_batch(runtime, documents):
     slots = asyncio.Semaphore(runtime.settings.kb_wiki_parallelism)
 
-    async def read(doc, snapshot):
+    async def read(doc):
         async with slots:
             try:
                 return await execution.read_sources(
                     runtime,
                     doc["kb_id"],
                     doc["document_id"],
-                    expect_index=bool(snapshot["chunk_count"]),
+                    delivery=doc,
                 )
             except Exception as exc:
                 return exc
 
-    values = await asyncio.gather(*(read(doc, snapshot) for doc, snapshot in documents))
+    values = await asyncio.gather(*(read(doc) for doc, _ in documents))
     return {doc["document_id"]: value for (doc, _), value in zip(documents, values, strict=True)}
 
 
@@ -190,6 +190,12 @@ def _plan_topics(runtime, items, context, check_deadline):
     for topic in planned:
         for ref in [topic["topic_ref"], *topic.get("merged_topic_refs", [])]:
             for original in members[ref]:
+                # 批内沿用代表标题时，另一种原文写法仍须随该文档进入页面别名。
+                name = original["name"]
+                if name != topic["name"] and normalize_topic_name(name) == normalize_topic_name(
+                    topic["name"]
+                ):
+                    original["aliases"] = sorted({*original["aliases"], name})
                 for key in (
                     "name",
                     "title",

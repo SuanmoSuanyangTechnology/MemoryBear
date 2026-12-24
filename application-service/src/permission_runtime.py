@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Annotated, Any, AsyncIterator
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request, status
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from mem_permission import runtime
 from mem_permission.enforcement import (
@@ -29,7 +30,7 @@ from mem_permission.enforcement import (
 )
 from mem_permission.providers import DatabaseGrantsProvider, configure_provider
 
-from .api.dependencies import Principal, get_principal, get_sync_db
+from .api.dependencies import Principal, get_principal
 from .models.app_model import App
 from .models.workspace_model import WorkspaceMember, WorkspaceRole
 from .repositories import cross_domain_read
@@ -78,13 +79,23 @@ def _permission_user_from_row(row: Any, principal: Principal) -> PermissionUser:
     )
 
 
-def get_permission_user(
+async def get_permission_db(request: Request) -> AsyncIterator[AsyncSession]:
+    # 独立于业务事务，复用进程内异步引擎。
+    async with request.app.state.runtime.database.async_session() as session:
+        yield session
+
+
+PermissionDb = Annotated[AsyncSession, Depends(get_permission_db)]
+
+
+async def get_permission_user(
+    db: PermissionDb,
     principal: Principal = Depends(get_principal),
-    db: Session = Depends(get_sync_db),
 ) -> PermissionUser:
     """公共包的身份依赖：按 actor_id 读真实用户行，读不到即 401。"""
 
-    row = cross_domain_read.get_user(db, principal.actor_id)
+    users = cross_domain_read.users
+    row = (await db.execute(select(users).where(users.c.id == principal.actor_id))).first()
     if row is None or not row.is_active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -107,7 +118,7 @@ def _denied(detail: str = "无权访问该资源") -> HTTPException:
     return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
 
-def _app_of(request: Request, db: Session) -> App | None:
+async def _app_of(request: Request, db: AsyncSession) -> App | None:
     app_id = request.path_params.get("app_id")
     if app_id is None:
         return None
@@ -115,30 +126,32 @@ def _app_of(request: Request, db: Session) -> App | None:
         app_uuid = UUID(str(app_id))
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="应用不存在") from exc
-    return db.get(App, app_uuid)
+    return await db.get(App, app_uuid)
 
 
-def application_read_guard(request: Request, user: PermissionUser, db: Session) -> bool:
+async def application_read_guard(request: Request, user: PermissionUser, db: AsyncSession) -> bool:
     """本空间自有应用可读；共享进来的应用交给业务层的共享判定。"""
 
     if user.current_workspace_id is None:
         raise _denied()
-    app = _app_of(request, db)
+    app = await _app_of(request, db)
     if app is None:
         return True
     if app.workspace_id == user.current_workspace_id:
         return True
-    from .services.app_service import AppService
+    from .services.asset_release_resolver import AsyncAssetReleaseResolver
 
-    if AppService(db)._check_app_accessible(app, user.current_workspace_id):
+    if await AsyncAssetReleaseResolver(db).can_access(
+        app_id=app.id, workspace_id=user.current_workspace_id
+    ):
         return True
     raise _denied()
 
 
-def application_write_guard(request: Request, user: PermissionUser, db: Session) -> bool:
+async def application_write_guard(request: Request, user: PermissionUser, db: AsyncSession) -> bool:
     """只有本空间自有的应用可写；共享引用一律不可写。"""
 
-    app = _app_of(request, db)
+    app = await _app_of(request, db)
     if app is None:
         return True
     if user.current_workspace_id is None or app.workspace_id != user.current_workspace_id:
@@ -146,24 +159,48 @@ def application_write_guard(request: Request, user: PermissionUser, db: Session)
     return True
 
 
-def workspace_member_guard(request: Request, user: PermissionUser, db: Session) -> bool:
+async def workspace_member_guard(request: Request, user: PermissionUser, db: AsyncSession) -> bool:
     """无 app_id 的写接口（创建/导入）：调用者必须是当前空间有效成员。"""
 
     workspace_id = user.current_workspace_id
     if workspace_id is None:
         raise _denied("未选择工作空间")
     if user.is_superuser:
-        workspace = cross_domain_read.get_workspace(db, workspace_id)
+        workspaces = cross_domain_read.workspaces
+        workspace = (await db.execute(select(workspaces.c.tenant_id).where(
+            workspaces.c.id == workspace_id
+        ))).first()
         return workspace is not None and workspace.tenant_id == user.tenant_id
-    if not cross_domain_read.is_workspace_member(db, user.id, workspace_id):
+    members = cross_domain_read.workspace_members.c
+    member_id = await db.scalar(select(members.id).where(
+        members.user_id == user.id, members.workspace_id == workspace_id,
+        members.is_active.is_(True),
+    ).limit(1))
+    if member_id is None:
         raise _denied()
     return True
 
 
 def _register_guards() -> None:
-    runtime.register_resource_guard("application", application_read_guard)
-    runtime.register_resource_guard("application_write", application_write_guard)
-    runtime.register_resource_guard("workspace_member", workspace_member_guard)
+    # FastAPI 请求依赖可能在流式响应结束后才回收，守卫返回前先释放读连接。
+    def short_read(guard):
+        async def check(request, user, db):
+            try:
+                return await guard(request, user, db)
+            finally:
+                await db.rollback()
+        return check
+
+    async def resource_center_read(request, user, db):
+        # 租户页签不依赖当前空间；Key 仍须校验创建者的绑定空间权限。
+        if getattr(request.state, "is_api_key", False) is True:
+            return await workspace_member_guard(request, user, db)
+        return True
+
+    runtime.register_resource_guard("resource_center_read", short_read(resource_center_read))
+    runtime.register_resource_guard("application", short_read(application_read_guard))
+    runtime.register_resource_guard("application_write", short_read(application_write_guard))
+    runtime.register_resource_guard("workspace_member", short_read(workspace_member_guard))
 
 
 def configure_permission_runtime(settings: Any | None = None) -> str:
@@ -177,7 +214,7 @@ def configure_permission_runtime(settings: Any | None = None) -> str:
     provider = DatabaseGrantsProvider()
 
     runtime.configure(
-        get_db=get_sync_db,
+        get_db=get_permission_db,
         get_current_user=get_permission_user,
         workspace_member_model=WorkspaceMember,
         workspace_role=WorkspaceRole,

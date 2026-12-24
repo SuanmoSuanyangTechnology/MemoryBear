@@ -19,6 +19,7 @@ import SearchInput from '@/components/SearchInput';
 import MoreDropdown from '@/components/MoreDropdown';
 import switcherIcon from '@/assets/images/knowledgeBase/switcher.png';
 import type { V1FolderTreeNode } from '@/views/KnowledgeBase/typesV1';
+import { usePermission } from '@/hooks/usePermission';
 
 import './index.css';
 
@@ -110,6 +111,7 @@ const DirectorySidebar = ({
   autoExpandPath,
 }: DirectorySidebarProps) => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const [keyword, setKeyword] = useState('');
   const [treeData, setTreeData] = useState<FolderDataNode[]>(() => buildNodes(folders));
   const [expandedKeys, setExpandedKeys] = useState<React.Key[]>([]);
@@ -231,7 +233,7 @@ const DirectorySidebar = ({
         <span className="rb:size-4 rb:shrink-0 rb:bg-cover rb:bg-[url('@/assets/images/knowledgeBase/folder.svg')]" />
         <span className="rb:flex-1 rb:truncate rb:text-[13px]">{dataNode.folder.name}</span>
         <Flex align="center" gap={4} className="folder-actions rb:shrink-0">
-          {dataNode.level < 2 && (
+          {dataNode.level < 2 && hasAction('business.knowledge:create') && (
             <Button
               type="text"
               size="small"
@@ -247,19 +249,19 @@ const DirectorySidebar = ({
           <MoreDropdown
             iconClassName="rb:size-6!"
             items={[
-              {
+              ...(hasAction('business.knowledge:save_config') ? [{
                 key: 'edit',
                 icon: <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/common/edit_bold.svg')]" />,
                 label: t('common.edit'),
                 onClick: () => onEditFolder(dataNode.folder),
-              },
-              {
+              }] : []),
+              ...(hasAction('business.knowledge:delete') ? [{
                 key: 'delete',
                 danger: true,
                 icon: <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/common/delete_red_big.svg')]" />,
                 label: t('common.delete'),
                 onClick: () => onDeleteFolder(dataNode.folder),
-              },
+              }] : []),
             ]}
           />
         </Flex>
@@ -299,16 +301,18 @@ const DirectorySidebar = ({
         >
           <UnorderedListOutlined className="rb:text-gray-600" />
           <span className="rb:flex-1 rb:text-[13px]">{t('knowledgeBase.allKnowledgeBases')}</span>
-          <Button
-            type="text"
-            size="small"
-            icon={<PlusOutlined />}
-            aria-label={t('knowledgeBase.newFolder')}
-            onClick={(event) => {
-              event.stopPropagation();
-              onNewFolder();
-            }}
-          />
+          {hasAction('business.knowledge:create') && (
+            <Button
+              type="text"
+              size="small"
+              icon={<PlusOutlined />}
+              aria-label={t('knowledgeBase.newFolder')}
+              onClick={(event) => {
+                event.stopPropagation();
+                onNewFolder();
+              }}
+            />
+          )}
         </Flex>
         {treeData.length > 0 && (
           <Tree

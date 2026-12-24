@@ -9,6 +9,7 @@ from ...utils.datetime_utils import (
     normalize_progress_message_timestamps,
     to_timestamp_ms,
 )
+from ...utils.progress import without_graph_notices
 
 
 class DocumentBase(BaseModel):
@@ -28,7 +29,11 @@ class DocumentCreate(DocumentBase):
 
 
 class DocumentUpdate(BaseModel):
-    file_id: uuid.UUID | None = Field(None)
+    """兼容旧客户端回传的详情和扩展字段。进度、计数等系统字段仅供展示。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    file_id: uuid.UUID | None = Field(None, description="原件 ID，只允许回传当前值")
     file_name: str | None = Field(None)
     file_ext: str | None = Field(None)
     file_size: int | None = Field(None)
@@ -40,8 +45,8 @@ class DocumentUpdate(BaseModel):
     progress_msg: str | None = Field(None)
     process_begin_at: datetime.datetime | None = Field(None)
     process_duration: float | None = Field(None)
-    run: int | None = Field(None)
-    status: int | None = Field(None)
+    run: int | None = Field(None, description="仅传 2 时尝试取消任务，回传的 0 和 1 不改变任务状态")
+    status: int | None = Field(None, ge=0, le=1)
 
 
 class Document(DocumentBase):
@@ -65,4 +70,6 @@ class Document(DocumentBase):
 
     @field_serializer("progress_msg", when_used="json")
     def _serialize_progress_msg(self, value: str) -> str | None:
-        return normalize_progress_message_timestamps(value, self.process_begin_at)
+        return without_graph_notices(
+            normalize_progress_message_timestamps(value, self.process_begin_at)
+        )

@@ -8,6 +8,7 @@ import threading
 from elasticsearch import AsyncElasticsearch, Elasticsearch
 
 from ..application.config import KnowledgeSettings
+from ..rag.vdb.vector_policy import VectorSearchPolicy
 
 
 class ElasticsearchManager:
@@ -15,6 +16,9 @@ class ElasticsearchManager:
 
     def __init__(self, settings: KnowledgeSettings):
         self._settings = settings
+        self.vector_search = VectorSearchPolicy(
+            settings.elasticsearch_vector_search_mode, settings.elasticsearch_knn_num_candidates
+        )
         self._client: AsyncElasticsearch | None = None
         self._sync_client: Elasticsearch | None = None
         self._loop: asyncio.AbstractEventLoop | None = None

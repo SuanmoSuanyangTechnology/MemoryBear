@@ -22,6 +22,8 @@ from typing import Callable, Iterator, List, Optional, Tuple
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.routing import APIRoute
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from .constants import (
@@ -101,6 +103,23 @@ def resolve_tenant_role(db: Session, user) -> str:
         )
         .first()
     )
+    return _member_role(member)
+
+
+async def resolve_tenant_role_async(db: AsyncSession, user) -> str:
+    if getattr(user, 'is_superuser', False):
+        return TENANT_ROLE_TENANT_ADMIN
+    model = _workspace_member_model()
+    workspace = getattr(user, 'current_workspace_id', None)
+    if model is None or workspace is None:
+        return TENANT_ROLE_SPACE_MEMBER
+    member = await db.scalar(select(model).where(
+        model.user_id == user.id, model.workspace_id == workspace, model.is_active.is_(True),
+    ).limit(1))
+    return _member_role(member)
+
+
+def _member_role(member) -> str:
     if member is None:
         return TENANT_ROLE_SPACE_MEMBER
 
@@ -163,6 +182,25 @@ def _check(
 
     provider = get_provider()
     target = provider.resolve_target(db, menu_code)
+    _validate_target(target, role_scope, menu_code)
+    granted = provider.load(db, role_scope, role_key)
+    _match_grants(target, granted, role_scope, role_key, menu_code, tab_code, action_code)
+
+
+async def _check_async(db: AsyncSession, role_scope: str, role_key: str, menu_code: str,
+                       tab_code: Optional[str], action_code: Optional[str]) -> None:
+    from .providers import get_provider, PresetGrantsProvider
+
+    provider = get_provider()
+    if isinstance(provider, PresetGrantsProvider):
+        return _check(db, role_scope, role_key, menu_code, tab_code, action_code)
+    target = await provider.resolve_target_async(db, menu_code)
+    _validate_target(target, role_scope, menu_code)
+    granted = await provider.load_async(db, role_scope, role_key)
+    _match_grants(target, granted, role_scope, role_key, menu_code, tab_code, action_code)
+
+
+def _validate_target(target, role_scope, menu_code):
     allowed_scopes = (
         (SCOPE_PLATFORM,) if role_scope == ROLE_SCOPE_PLATFORM else TENANT_MENU_SCOPES
     )
@@ -171,7 +209,8 @@ def _check(
     if not target.usable:
         raise _forbidden(f"menu_unavailable:{menu_code}")
 
-    granted = provider.load(db, role_scope, role_key)
+
+def _match_grants(target, granted, role_scope, role_key, menu_code, tab_code, action_code):
     if not granted.has_menu(menu_code):
         raise _forbidden(f"menu_not_granted:{role_scope}:{role_key}:{menu_code}")
 
@@ -275,7 +314,46 @@ def _authorize(
         raise
 
 
+async def _authorize_async(
+    scope: str, db: AsyncSession, current_identity, menu_code: str,
+    tab_code: Optional[str], action_code: Optional[str], *,
+    target_tenant_role: Optional[str] = None,
+) -> None:
+    mode = _enforcement_mode(menu_code)
+    if mode == ENFORCEMENT_OFF:
+        return
+    try:
+        if scope == ROLE_SCOPE_PLATFORM:
+            role_key = _role_code_of(current_identity)
+            if not role_key:
+                raise _forbidden(f"platform_role_missing:{getattr(current_identity, 'username', '')}")
+        elif target_tenant_role is not None:
+            role_key = target_tenant_role
+        else:
+            role_key = await resolve_tenant_role_async(db, current_identity)
+        await _check_async(db, scope, role_key, menu_code, tab_code, action_code)
+    except HTTPException:
+        if mode != ENFORCEMENT_SHADOW:
+            raise
+        logger.warning(
+            '权限影子拒绝（shadow，本次不拦截）：scope=%s menu=%s tab=%s action=%s caller=%s',
+            scope, menu_code, tab_code, action_code, getattr(current_identity, 'username', None),
+        )
+
+
 ReadTarget = Tuple[str, Optional[str], Optional[str]]
+
+
+def mark_permission_session(db: AsyncSession) -> None:
+    """Opt in only for a dedicated read session; never mark a business session."""
+    db.info['mem_permission.read_only'] = True
+
+
+async def release_permission_session(db) -> None:
+    # close() detaches loaded identities before releasing the transaction, so a
+    # second gate can still read them. Unmarked, shared units of work stay intact.
+    if isinstance(db, AsyncSession) and getattr(db, 'info', {}).get('mem_permission.read_only') is True:
+        await db.close()
 
 
 def _build(
@@ -303,27 +381,41 @@ def _build(
             if scope == ROLE_SCOPE_PLATFORM
             else _current_user_dependency()
         ),
-        db: Optional[Session] = Depends(_get_db_dependency()),
+        db: Session | AsyncSession | None = Depends(_get_db_dependency()),
     ):
-        # API Key 面（网关在 `/v1/*` 请求上注入 `x-api-key-id`，并已从客户端
-        # 请求头中剔除该头，不可伪造）不走租户角色菜单权限：v1 接口由 API Key
-        # scopes + `api_key_paths` 白名单管控。对象守卫照常执行，保证 Key 创建
-        # 者仍在空间内、跨空间写仍被拦。
+        try:
+            return await _evaluate(request, current_identity, db)
+        finally:
+            await release_permission_session(db)
+
+    async def _evaluate(request, current_identity, db):
+        # Only the authenticated host can select the API Key face. Keep the
+        # creator identity for resource guards; never infer it from a URL/header.
         matched = (menu_code, tab_code, action_code)
-        if not (scope == ROLE_SCOPE_TENANT and request.headers.get("x-api-key-id")):
+        if not (scope == ROLE_SCOPE_TENANT and getattr(request.state, "is_api_key", False) is True):
             try:
-                _authorize(scope, db, current_identity, menu_code, tab_code, action_code)
+                if isinstance(db, AsyncSession):
+                    await _authorize_async(scope, db, current_identity, *matched)
+                else:
+                    _authorize(scope, db, current_identity, *matched)
             except PermissionDeniedError:
                 if not alternatives and not allow_authenticated:
                     raise
-                role = (_role_code_of(current_identity) if scope == ROLE_SCOPE_PLATFORM
-                        else resolve_tenant_role(db, current_identity))
+                if scope == ROLE_SCOPE_PLATFORM:
+                    role = _role_code_of(current_identity)
+                elif isinstance(db, AsyncSession):
+                    role = await resolve_tenant_role_async(db, current_identity)
+                else:
+                    role = resolve_tenant_role(db, current_identity)
                 if not role:
                     raise
                 # 备选权限必须真正命中，不能因其模块处于 shadow/off 而放行。
                 for target in alternatives:
                     try:
-                        _check(db, scope, role, *target)
+                        if isinstance(db, AsyncSession):
+                            await _check_async(db, scope, role, *target)
+                        else:
+                            _check(db, scope, role, *target)
                     except PermissionDeniedError:
                         continue
                     matched = target

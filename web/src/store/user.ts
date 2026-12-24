@@ -23,6 +23,8 @@ import type { User } from '@/views/UserManagement/types'
 import { getUsers, refreshToken, logout } from '@/api/user'
 import { getWorkspaceStorageType } from '@/api/workspaces';
 import { cookieUtils } from '@/utils/request'
+import { usePermissionStore } from '@/store/permission';
+import { resolveFirstAccessibleMenu } from '@/utils/firstMenu';
 
 /** Login information interface */
 export interface LoginInfo {
@@ -78,23 +80,44 @@ export const useUser = create<UserState>((set, get) => ({
       return
     }
     const { checkJump } = get()
-    const localUser = JSON.parse(localStorage.getItem('user') || '{}') as User;
-    if (localUser.id && !notNeedJump) {
-      checkJump()
-      return
-    }
-    getUsers()
-      .then((res) => {
-        const response = res as User;
-        set({ user: response })
-        if (flag) {
-          window.location.href = response.role && response.current_workspace_id ? '/#/' : '/#/index'
+    try {
+      /** Always refresh user info from the server so workspace data stays in sync across windows on page reload */
+      const res = await getUsers()
+      const response = res as User;
+      set({ user: response })
+      localStorage.setItem('user', JSON.stringify(response))
+      if (flag) {
+        /** Inside a space use the space menu, outside use the manage menu; navigate to the first permitted menu */
+        const isInside = !!(response.role && response.current_workspace_id);
+        const source = isInside ? 'space' : 'manage';
+        const fallback = isInside ? '/' : '/index';
+        let target = fallback;
+        try {
+          await usePermissionStore.getState().load(true);
+          const { hasMenu } = usePermissionStore.getState();
+          const firstAccessible = resolveFirstAccessibleMenu(source, hasMenu);
+          if (firstAccessible) {
+            target = firstAccessible;
+          } else if (isInside) {
+            // 空间层没有任何有权限的菜单：提示无权限
+            target = '/no-permission-space';
+          }
+        } catch (error) {
+          console.error('Failed to resolve first accessible menu:', error);
         }
-        localStorage.setItem('user', JSON.stringify(response))
-      })
-      .catch((err) => {
-        console.error('Failed to fetch user info:', err)
-      })
+        window.location.href = `/#${target.startsWith('/') ? target : `/${target}`}`;
+        return
+      }
+      if (!notNeedJump) {
+        checkJump()
+      }
+    } catch (err) {
+      console.error('Failed to fetch user info:', err);
+      /** Fall back to cached user info if the refresh request fails */
+      if (!flag && !notNeedJump) {
+        checkJump()
+      }
+    }
   },
   clearUserInfo: () => {
     set({ user: {} as User })

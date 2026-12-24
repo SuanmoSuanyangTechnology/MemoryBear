@@ -49,8 +49,10 @@ const createOntologyRequest = (): OntologyManagementRequest => ({
 
 const OntologyPage: FC = () => {
   const navigate = useNavigate()
-  const { user } = useUser()
+  const { user, storageType } = useUser()
   const ontologyRequest = useMemo(createOntologyRequest, [])
+
+  if (storageType !== 'neo4j') return null
 
   return (
     <PrivateWrap>

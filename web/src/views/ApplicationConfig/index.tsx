@@ -19,6 +19,18 @@ import TestChat from './TestChat'
 import type { WorkflowConfig } from '@/views/Workflow/types';
 import Logs from './Logs';
 import { useI18n } from '@/store/locale'
+import { usePermission } from '@/hooks/usePermission';
+
+/** Tab key → tab permission code (kept in sync with ConfigHeader; the sharing test tab has no code and always shows) */
+const tabPermissionCode: Record<string, string> = {
+  arrangement: 'business.application:orchestration',
+  api: 'business.application:api',
+  release: 'business.application:publish',
+  log: 'business.application:log_annotation',
+  statistics: 'business.application:data_stats',
+};
+const tabKeys = ['arrangement', 'api', 'release', 'log', 'statistics'];
+const sharingTabKeys = ['test', 'log', 'api'];
 
 /**
  * Application configuration page component
@@ -39,6 +51,8 @@ const ApplicationEditor: React.FC = () => {
   const location = useLocation();
   const { t } = useTranslation()
   const { language } = useI18n()
+  const { hasAction, hasTab } = usePermission()
+  const canEdit = hasAction('business.application:orchestration:save_config')
   
   // Refs for different application types
   const agentRef = useRef<AgentRef>(null)
@@ -60,6 +74,18 @@ const ApplicationEditor: React.FC = () => {
       setActiveTab('arrangement');
     }
   }, [source, location.state])
+
+  /** Tabs the current user has permission for (filtered by tabPermissionCode + hasTab) */
+  const availableTabs = (source === 'sharing' ? sharingTabKeys : tabKeys)
+    .filter((key) => !tabPermissionCode[key] || hasTab(tabPermissionCode[key]));
+  const availableTabKeys = availableTabs.join(',');
+
+  /** When the active tab lacks permission, switch to the first permitted tab */
+  useEffect(() => {
+    if (availableTabs.length > 0 && !availableTabs.includes(activeTab)) {
+      setActiveTab(availableTabs[0]);
+    }
+  }, [availableTabKeys, activeTab]);
 
   const [config, setConfig] = useState<Config | WorkflowConfig | null>(null)
   useEffect(() => {
@@ -89,7 +115,7 @@ const ApplicationEditor: React.FC = () => {
   const appRef = application?.type === 'agent' ? agentRef : application?.type === 'multi_agent' ? clusterRef : workflowRef
   const handleChangeTab = async (key: string) => {
     try {
-      if (activeTab === 'arrangement') await appRef.current?.handleSave(false)
+      if (activeTab === 'arrangement' && canEdit) await appRef.current?.handleSave(false)
       if (key === 'arrangement' && !await getApplicationInfo()) return
       setActiveTab(key)
     } catch {
@@ -147,19 +173,23 @@ const ApplicationEditor: React.FC = () => {
           appRef={appRef}
         />
         <div className={`rb:flex-1 rb:min-h-0 rb:overflow-auto ${activeTab === 'arrangement' && application?.type.includes('workflow') ? '' : 'rb:p-3'}`}>
-          {activeTab === 'arrangement' && application?.type === 'agent' && <Agent ref={agentRef} onFeaturesLoad={setFeatures} />}
-          {activeTab === 'arrangement' && application?.type === 'multi_agent' && <Cluster ref={clusterRef} onFeaturesLoad={setFeatures} />}
-          {activeTab === 'arrangement' && application?.type.includes('workflow') &&
-            <Workflow
-              ref={workflowRef}
-              appType={application?.type}
-            />
-          }
-          {activeTab === 'api' && <Api application={application} />}
-          {activeTab === 'release' && application && <ReleasePage data={application} refresh={getApplicationInfo} />}
-          {activeTab === 'statistics' && <Statistics application={application} />}
-          {activeTab === 'test' && <TestChat application={application} config={config} />}
-          {activeTab === 'log' && <Logs application={application as Application} />}
+          {availableTabs.includes(activeTab) && (
+            <>
+              {activeTab === 'arrangement' && application?.type === 'agent' && <Agent ref={agentRef} onFeaturesLoad={setFeatures} />}
+              {activeTab === 'arrangement' && application?.type === 'multi_agent' && <Cluster ref={clusterRef} onFeaturesLoad={setFeatures} />}
+              {activeTab === 'arrangement' && application?.type.includes('workflow') &&
+                <Workflow
+                  ref={workflowRef}
+                  appType={application?.type}
+                />
+              }
+              {activeTab === 'api' && <Api application={application} />}
+              {activeTab === 'release' && application && <ReleasePage data={application} refresh={getApplicationInfo} />}
+              {activeTab === 'statistics' && <Statistics application={application} />}
+              {activeTab === 'test' && <TestChat application={application} config={config} />}
+              {activeTab === 'log' && <Logs application={application as Application} />}
+            </>
+          )}
         </div>
       </Flex>
     </ConfigVersionContext.Provider>

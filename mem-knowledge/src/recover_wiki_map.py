@@ -9,7 +9,6 @@ from contextlib import ExitStack
 from pathlib import Path
 from uuid import UUID
 
-from elasticsearch import ApiError, TransportError
 from pydantic import ValidationError
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
@@ -18,7 +17,6 @@ from .application.bootstrap import get_settings
 from .application.runtime import ProcessRuntime
 from .errors import KnowledgeError
 from .integrations.model.usage_context import bind_usage_context
-from .rag.retrieval.async_elasticsearch import ElasticsearchResponseError
 from .rag.wiki.config import WikiError, fingerprint
 from .rag.wiki.input import segment_sources
 from .repositories.wiki.claims import batch_prefix
@@ -74,15 +72,14 @@ def _limit(settings, available, entries):
 
 
 def _source_proof(runtime, kb_id, document_id, context):
-    # 不在 PG 事务中访问 ES，不刷新索引，也不将分块或提示词写进命令输出。
+    # 按清单版本读取 PG 中的分块，恢复前再核对原文及引用证据。
     try:
         sources = runtime.run_async(
             lambda: execution.read_sources(
                 runtime,
                 str(kb_id),
                 str(document_id),
-                expect_index=True,
-                refresh=False,
+                delivery={"requested_version": context["version"]},
             )
         )
         if not sources:
@@ -90,7 +87,7 @@ def _source_proof(runtime, kb_id, document_id, context):
         if fingerprint({"title": context["title"], "sources": sources}) != context["input_hash"]:
             return {"result": "source_changed"}
         _, catalog, _ = segment_sources(sources, runtime.settings, context)
-    except (WikiError, OSError, ApiError, TransportError, ElasticsearchResponseError) as exc:
+    except (WikiError, OSError, SQLAlchemyError) as exc:
         code = exc.code if isinstance(exc, WikiError) else type(exc).__name__
         return {"result": "source_unavailable", "error_code": code}
     signatures = {key: chunk_signature(chunk) for key, chunk in catalog.items()}
