@@ -251,6 +251,7 @@ JOBS: tuple[JobRegistration, ...] = (
         build=lambda: ScanBackgroundJob(_container().draft_data.scan),
         time_limit=600,
         soft_time_limit=540,
+        bind_payload=ScanBackgroundJob.bind_payload,
         retry_policy=TaskRetryPolicy((), 0),
     ),
     JobRegistration(

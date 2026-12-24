@@ -16,10 +16,10 @@ class DraftDataRepository(Protocol):
         ...
 
     def deactivate_candidate(self, end_user_id: UUID) -> bool:
-        """Deactivate the user only if it is still an active draft end user.
+        """Deactivate the user only if it is still active.
 
-        The active and ``users`` predicates are part of the UPDATE itself, so
-        a concurrent cleanup or unlink cannot be overwritten by a stale check.
+        The UPDATE predicate matches the API's batch UPDATE (id + is_active);
+        host-user linkage is evaluated by the scan, not repeated here.
         Returns whether a row was updated.
         """
         ...

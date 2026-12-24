@@ -250,7 +250,7 @@ class Neo4jDraftDataGraphCleaner(DraftDataGraphCleaner):
                     [draft.id for draft in drafts], type(exc).__name__
                 ) from None
 
-        remaining_rows = self._run_write(
+        remaining_rows = self._neo4j.execute_query(
             END_USER_DELETE_REMAINING_COUNT, end_user_id=end_user_id
         )
         remaining = (

@@ -30,6 +30,12 @@ class DraftDataCleanUseCases:
         *,
         page_size: int = _PAGE_SIZE,
     ) -> None:
+        if (
+            not isinstance(page_size, int)
+            or isinstance(page_size, bool)
+            or page_size <= 0
+        ):
+            raise ValueError("page_size must be a positive integer")
         self._repository = repository
         self._graph = graph
         self._coordination = coordination
@@ -51,8 +57,6 @@ class DraftDataCleanUseCases:
                         "draft data clean dispatch failed end_user_id=%s",
                         end_user_id,
                     )
-            if len(page) < self._page_size:
-                break
             after = page[-1]
         report = BackgroundDispatchReport(candidates, dispatched, 0, failed)
         logger.info("Draft data clean scan completed report=%s", report)
@@ -63,10 +67,7 @@ class DraftDataCleanUseCases:
         # Preserve the legacy cleanup invariant: deactivate PostgreSQL first.
         # Graph cleanup is best effort afterwards, so a Neo4j or outbox failure
         # must never leave this user active again.
-        if not self._repository.deactivate_candidate(end_user_id):
-            return BackgroundWorkResult(
-                "skipped", {"end_user_id": uid, "reason": "not_candidate"}
-            )
+        deactivated = self._repository.deactivate_candidate(end_user_id)
         try:
             lock = self._coordination.write_lock(uid)
             if not lock.acquire():
@@ -91,7 +92,7 @@ class DraftDataCleanUseCases:
                 "FAILURE",
                 {
                     "end_user_id": uid,
-                    "pg_deleted": 1,
+                    "pg_deleted": int(deactivated),
                     "neo4j_deleted": 0,
                     "neo4j_deleted_nodes": 0,
                     "neo4j_failed": 1,
@@ -99,15 +100,16 @@ class DraftDataCleanUseCases:
                 },
             )
         logger.info(
-            "Draft data clean completed end_user_id=%s deleted_nodes=%s",
+            "Draft data clean completed end_user_id=%s pg_deleted=%s deleted_nodes=%s",
             uid,
+            deactivated,
             deleted_nodes,
         )
         return BackgroundWorkResult(
             "SUCCESS",
             {
                 "end_user_id": uid,
-                "pg_deleted": 1,
+                "pg_deleted": int(deactivated),
                 "neo4j_deleted": 1,
                 "neo4j_deleted_nodes": deleted_nodes,
                 "neo4j_failed": 0,

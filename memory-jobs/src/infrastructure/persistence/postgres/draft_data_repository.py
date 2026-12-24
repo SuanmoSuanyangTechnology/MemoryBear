@@ -41,9 +41,11 @@ class PostgresDraftDataRepository(DraftDataRepository):
             return list(session.execute(query).scalars())
 
     def deactivate_candidate(self, end_user_id: UUID) -> bool:
+        # API parity: the legacy batch UPDATE filtered only by id and
+        # is_active; candidate eligibility was settled by the initial scan.
         statement = (
             update(EndUser)
-            .where(EndUser.id == end_user_id, *_draft_conditions())
+            .where(EndUser.id == end_user_id, EndUser.is_active.is_(True))
             .values(is_active=False, memory_count=0)
             .execution_options(synchronize_session=False)
         )

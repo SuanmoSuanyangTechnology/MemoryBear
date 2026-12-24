@@ -523,10 +523,12 @@ key、字段与任务名）。
 
 扫描按 `end_users.id` keyset 500 条分页查询 `is_active=true` 且 `other_id` 匹配
 `users.id`（`CAST(users.id AS VARCHAR) = end_users.other_id`）的终端用户。清理单元沿用
-原语义：先用带完整候选条件的单条 UPDATE 置 `is_active=false`、`memory_count=0`，之后
-再尽力清理图数据；因此 Neo4j 或 outbox 失败不会让用户重新变为活跃。图清理在业务 Redis
+原语义：先用单条带 `is_active=true` 条件的 UPDATE 置 `is_active=false`、
+`memory_count=0`，之后再尽力清理图数据；即使并发清理已让 UPDATE 未命中，仍与 API 一样
+继续尝试图清理。因此 Neo4j 或 outbox 失败不会让用户重新变为活跃。图清理在业务 Redis
 （`runtime.redis`）的 `memory_write:{end_user_id}` 公平写锁内进行（1200 秒租期、60 秒
 等待、自动续期，与 API `get_thread_safe_sync_redis` 同库），无锁或锁失效按失败记录。
+清理单元沿用 API 的 `acks_late`，worker 丢失时消息可重新投递。
 
 图清理复用原 API 的批处理与校验：按 `elementId` 每批最多 1000 个节点 `DETACH DELETE`，
 事务内校验返回行的 elementId、label 与业务 id 唯一性；可投影节点（单一受支持记忆标签且

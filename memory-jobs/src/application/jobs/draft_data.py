@@ -19,7 +19,9 @@ def _end_user_id(payload: Mapping[str, Any]) -> UUID:
 
 
 class CleanDraftDataJob:
-    spec = JobSpec(resource_class=ResourceClass.BULK, acks_late=False)
+    # API parity: the legacy task inherited task_acks_late=True, and this unit
+    # is idempotent through its conditional UPDATE and empty-graph delete.
+    spec = JobSpec(resource_class=ResourceClass.BULK, acks_late=True)
 
     def __init__(self, use_cases: DraftDataCleanUseCases) -> None:
         self._use_cases = use_cases
