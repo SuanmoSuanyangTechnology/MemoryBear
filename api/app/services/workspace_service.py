@@ -26,6 +26,7 @@ from app.models.workspace_model import (
     WorkspaceMember,
     WorkspaceRole,
 )
+from app.plugins import get_plugin
 from app.repositories import workspace_repository
 from app.repositories.end_user_repository import EndUserRepository
 from app.repositories.workspace_invite_repository import WorkspaceInviteRepository
@@ -1341,6 +1342,12 @@ def update_workspace(
         # 更新工作空间
         business_logger.debug(f"执行工作空间更新: {db_workspace.name} (ID: {workspace_id})")
         update_data = workspace_in.model_dump(exclude_unset=True)
+        owner = get_plugin("memory.workspace_storage_writer")
+        if owner is not None:
+            owner.update(db, workspace=db_workspace, actor_id=user.id, changes=update_data)
+            db.refresh(db_workspace)
+            return db_workspace
+
         for field, value in update_data.items():
             setattr(db_workspace, field, value)
 

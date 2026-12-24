@@ -46,6 +46,10 @@ logger = logging.getLogger(__name__)
 METADATA_CHUNK_SIZE: int = 10
 
 
+class ReflectionSourceChanged(Exception):
+    """The workspace source or ontology references changed during reflection."""
+
+
 # ── 1. 数据库短会话辅助函数 ──
 
 def _fetch_special_domains(db: Any, end_user_id: str) -> Tuple[Dict[str, Any], Dict[str, str]]:
@@ -163,6 +167,9 @@ def _build_metadata_write_payload(model_metadata: Dict[str, Any]) -> Dict[str, A
 def _save_metadata_to_pg(
     end_user_id: str, model_metadata: Dict[str, Any], name_to_id_map: Dict[str, str],
     baseline: MetadataBaseline,
+    *,
+    source_owner: Any = None,
+    source_snapshot: Any = None,
 ) -> bool:
     """按模型调用前的基线路由 + CAS；老用户未补迁时绝不写新列。"""
     from app.db import get_db_context
@@ -185,6 +192,11 @@ def _save_metadata_to_pg(
         if not ensure_write_lock():
             return False
         with get_db_context() as db:
+            # The source owner holds the workspace lock through the profile write.
+            if source_owner is not None and not source_owner.validate_reflection(
+                db, end_user_id, source_snapshot,
+            ):
+                raise ReflectionSourceChanged()
             result = db.execute(text(f"""
                 UPDATE end_user_info AS info SET {assignment}, updated_at = NOW()
                 WHERE info.end_user_id = :end_user_id
@@ -202,6 +214,8 @@ def _save_metadata_to_pg(
             })
             db.commit()
             return bool(result.rowcount)
+    except ReflectionSourceChanged:
+        raise
     except Exception:
         logger.exception("[Metadata] 写入失败 end_user_id=%s column=%s", end_user_id, column)
         return False
@@ -287,6 +301,25 @@ async def extract_metadata_for_user(
     collect_trace: bool = False,
     **kwargs: Any,
 ) -> Dict[str, Any]:
+    for _ in range(2):
+        try:
+            return await _extract_metadata_for_user(
+                connector, llm_client, end_user_id, language, min_fragments, collect_trace, **kwargs,
+            )
+        except ReflectionSourceChanged:
+            logger.info("[Metadata] 丢弃过期反思结果 reason=storage_changed end_user_id=%s", end_user_id)
+    return {"status": "error", "reason": "storage_changed", "extracted": 0, "failed": 1, "details": []}
+
+
+async def _extract_metadata_for_user(
+    connector: Any,
+    llm_client: Any,
+    end_user_id: str,
+    language: str = "zh",
+    min_fragments: int = 5,
+    collect_trace: bool = False,
+    **kwargs: Any,
+) -> Dict[str, Any]:
     """对指定用户的 User 实体执行时序串行增量元数据提取并持久化到 PostgreSQL。
 
     流程：活动用户/信息行校验 → 原有碎片门控 → 读取路由列基线 →
@@ -298,6 +331,21 @@ async def extract_metadata_for_user(
     baseline = read_metadata_baseline(end_user_id)
     if baseline is None:
         return {"status": "skipped", "reason": "inactive_or_missing_info", "extracted": 0, "failed": 0, "details": []}
+
+    plugin = get_plugin("memory.ontology_query")
+    source_owner = plugin if callable(getattr(plugin, "capture_reflection", None)) else None
+    source_snapshot = None
+    if source_owner is not None:
+        from app.db import get_db_context
+
+        # Capture the source before reading fragments from Neo4j.
+        try:
+            with get_db_context() as db:
+                source_snapshot = source_owner.capture_reflection(db, end_user_id)
+        except Exception:
+            logger.exception("[Metadata] 无法获取反思存储来源 end_user_id=%s", end_user_id)
+        if source_snapshot is None:
+            return {"status": "error", "reason": "storage_unavailable", "extracted": 0, "failed": 1, "details": []}
 
     # ── Step 1. 扫描 Neo4j User 实体 ──
     try:
@@ -419,7 +467,10 @@ async def extract_metadata_for_user(
 
         # 独立短会话写入路由列，旧 8 字段不再生成或更新
         current_state = _build_metadata_write_payload(current_meta)
-        saved = _save_metadata_to_pg(end_user_id, current_state, name_to_id_map, baseline)
+        saved = _save_metadata_to_pg(
+            end_user_id, current_state, name_to_id_map, baseline,
+            source_owner=source_owner, source_snapshot=source_snapshot,
+        )
         if not saved:
             return {"status": "error", "extracted": 0, "failed": 1, "details": []}
 
@@ -461,6 +512,8 @@ async def extract_metadata_for_user(
             }
         return out
 
+    except ReflectionSourceChanged:
+        raise
     except ReflectionBusinessError as rbe:
         logger.error(
             f"[Metadata] 元数据提取失败 reason_code={rbe.reason_code.value} "
