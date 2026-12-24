@@ -555,6 +555,8 @@ async def update_config_extracted(
         api_logger.warning(f"用户 {current_user.username} 尝试更新提取配置但未选择工作空间")
         return fail(BizCode.INVALID_PARAMETER, "请先切换到一个工作空间", "current_workspace_id is None")
 
+    # 用 model_fields_set 判断是否显式传入更新字段（模型带默认值，不能靠 is None 判断）；
+    # 为空或只传 config_id 时直接返回参数错误，避免打开无意义的数据库会话
     if payload.model_fields_set <= {"config_id"}:
         return fail(BizCode.INVALID_PARAMETER, "请至少提供一个需要更新的字段", "未提供提取配置参数")
 
