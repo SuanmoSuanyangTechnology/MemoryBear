@@ -107,6 +107,17 @@ def _project(row, price, terminal):
     return snapshot(usage, Quote(price.id, price.model_base_id, kind, price.currency, rates, price.effective_at))
 
 
+def price_version_uuid(value: object) -> UUID | None:
+    if isinstance(value, UUID):
+        return value
+    if not isinstance(value, str):
+        return None
+    try:
+        return UUID(value)
+    except (ValueError, TypeError):
+        return None
+
+
 async def preview_page(db: AsyncSession, after_id: int = 0, limit: int = 100) -> list[Preview]:
     """Caller owns the session. Return one result per raw ID, including skipped attempts."""
     if not 0 <= after_id < 2**63 or not 1 <= limit <= 200:
@@ -114,10 +125,8 @@ async def preview_page(db: AsyncSession, after_id: int = 0, limit: int = 100) ->
     rows = await ready_page(db, after_id, limit)
     versions, pending = {}, set()
     for row in rows:
-        try:
-            versions[row['id']] = UUID(str(row['price_version_id']))
-        except ValueError:
-            pass
+        if (version := price_version_uuid(row['price_version_id'])) is not None:
+            versions[row['id']] = version
         if row['call_status'] is None and row['invocation_id']:
             pending.add(row['invocation_id'])
     terminals = {}

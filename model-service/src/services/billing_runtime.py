@@ -2,7 +2,6 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
-from uuid import UUID
 
 from sqlalchemy import String, cast, or_, select
 from sqlalchemy.orm import aliased
@@ -12,7 +11,7 @@ from ..models.model_supply import ModelPriceVersion as Price
 from ..models.model_usage_record import ModelUsageRecord as Record
 from ..utils.datetime_utils import utcnow_naive
 from .billing import BillingError, Quote, Rate, Usage
-from .billing_reader import PROJECTION_FIELDS, _project
+from .billing_reader import PROJECTION_FIELDS, _project, price_version_uuid
 
 
 @dataclass(frozen=True)
@@ -29,10 +28,7 @@ async def locked_quote(usage: _Claim) -> Quote:
 
 
 def _version(row):
-    try:
-        return UUID(str(row.price_version_id))
-    except ValueError:
-        return None
+    return price_version_uuid(row.price_version_id)
 
 
 def _adapt(row, price, terminal):
@@ -121,8 +117,8 @@ class BillingLeases:
             return False
         meta = row.metering_detail.copy()
         if settle:
-            meta.pop('lease_owner')
-            meta.pop('lease_until')
+            meta.pop('lease_owner', None)
+            meta.pop('lease_until', None)
             meta['settled_at'] = now.isoformat()
         else:
             meta['lease_until'] = (now + self.ttl).isoformat()
