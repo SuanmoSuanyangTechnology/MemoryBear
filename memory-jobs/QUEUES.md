@@ -119,7 +119,7 @@ memory-profile 投递。
 |--------|------|
 | `memory_jobs.gds_topology.scan` | 周期扫描需要做 GDS 拓扑计算的用户，派发 `gds_topology.compute` |
 | `memory_jobs.scene_community.scan_pending` | 每日扫描待处理的场景社区数据，派发 `scene_community.incremental` |
-| `memory_jobs.write.flush_conversation` | 兜底写入扫描：找出滑动窗口未填满的会话，通过 dispatch admission 准入其待写图数据（被准入的单元仍由 API worker 执行） |
+| `memory_jobs.write.flush_conversation` | 兜底写入扫描：找出滑动窗口未填满的会话，通过 dispatch admission 准入其待写图数据（被准入的单元由 `memory_jobs.write.graph` 在图写入 worker 执行） |
 | `memory_jobs.reembed.scan` | 重算对账：终结核验已跑完的 job，并重新派发扇出丢失或 worker 已死的 job |
 | `memory_jobs.expired_end_user.scan` | 每日扫描超过空间保留期与宽限期的临时终端身份，派发 `expired_end_user.delete` |
 
@@ -247,5 +247,5 @@ beat 只负责发布消息，实际执行由对应队列上的 worker 完成。b
 `api/app/celery_app.py` 中还有一组历史队列名（`memory_tasks`、`memory_fast_tasks`、
 `memory_heavy_tasks`、`memory_projection`、`document_tasks`、`graphrag_tasks`、
 `periodic_tasks`、`reflection_tasks`、`workflow_trigger_tasks`）。
-部分任务（如兜底写入、outbox 扫描）在迁移期仍由 API worker 执行；
+部分任务（如 API 自己的反思任务）在迁移完成前仍由 API worker 执行；
 本服务只作为名称镜像记录，**不再向这些队列投递**。迁移完成后以本服务的五个队列为准。
