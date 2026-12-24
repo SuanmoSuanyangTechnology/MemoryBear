@@ -1,4 +1,4 @@
-"""Internal routes retaining the API short interface contracts."""
+"""Short-term memory queries for the console and external API."""
 
 from typing import Annotated
 from uuid import UUID
@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import JSONResponse
 
+from src.common.external_api import external_api
 from src.middleware.auth import MemoryPrincipal
 from src.middleware.identity import require_memory_context
 from src.modules.short.handler import ShortMemoryHandler
@@ -25,6 +26,7 @@ def _handler(request: Request) -> ShortMemoryHandler:
 
 
 @router.get("/memos", response_model=ShortTermMemoResponse)
+@external_api
 async def list_short_term_memos(
     request: Request,
     context: Context,
@@ -46,6 +48,7 @@ async def list_short_term_memos(
 
 
 @router.get("/short_term", response_model=ShortTermResponse)
+@external_api
 async def short_term_configs(
     request: Request,
     context: Context,
