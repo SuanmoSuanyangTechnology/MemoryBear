@@ -4,7 +4,6 @@ from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 from uuid import UUID
 
-from ..utils.datetime_utils import as_utc_aware
 
 
 @dataclass(frozen=True)
@@ -78,6 +77,8 @@ def snapshot(u: Usage, quote: Quote | None) -> dict:
         raise BillingError('review')
     if not u.channel_id or not u.invocation_id or not isinstance(u.started_at, datetime) or u.cutover_version < 1:
         raise BillingError('usage_missing')
+    # datetime_utils imports the ORM, which itself imports datetime_utils during registration.
+    from ..utils.datetime_utils import as_utc_aware
     started = as_utc_aware(u.started_at)
     if (not quote or not quote.rates or quote.currency != 'CNY'
             or not isinstance(quote.effective_from, datetime)
@@ -116,6 +117,14 @@ def snapshot(u: Usage, quote: Quote | None) -> dict:
         amount = total.quantize(Decimal('1e-12'), rounding=ROUND_HALF_UP)
         if amount >= 10**18:
             raise BillingError('calc_error')
+    if u.billing_type == 'omni':
+        for side, names in (('input_tokens', ('omni_text_input', 'omni_audio_input', 'omni_image_video_input')),
+                            ('output_tokens', ('omni_text_only_output', 'omni_multimodal_output', 'omni_audio_output'))):
+            if any(not quantities.get(k, '').isdigit() for k in names):
+                raise BillingError('usage_missing')
+            tokens[side] = sum(int(quantities[k]) for k in names)
+            if tokens[side] >= 2**63:
+                raise BillingError('calc_error')
     return dict(usage_record_id=u.usage_record_id, tenant_id=u.tenant_id, event_id=u.event_id,
                 config_id=u.config_id, public_model_name=u.public_model_name, billing_type=u.billing_type,
                 business_source=u.business_source, price_version_id=u.price_version_id,

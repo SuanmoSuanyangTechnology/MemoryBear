@@ -10,7 +10,7 @@ from datetime import datetime
 from uuid import UUID
 
 from redbear_model import UsageEvent
-from sqlalchemy import RowMapping, Select, func, literal, select, text, tuple_, update
+from sqlalchemy import RowMapping, Select, func, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -70,16 +70,33 @@ async def _read(db: AsyncSession, event: UsageEvent) -> Record | None:
         )
 
 
+# Q5 压测起点，不预占金额；租约过期不释放未确认的调用。
+MAX_UNSETTLED = 20
+
+
+class AdmissionLimit(Exception):
+    """The tenant already has the maximum number of unsettled attempts."""
+
+
+def _unsettled(tenant_id: UUID):
+    meta = Record.metering_detail
+    return select(Record.id).where(
+        Record.tenant_id == tenant_id,
+        Record.metering_state.in_(['pending', 'ready', 'review']),
+        meta['source'].as_string() == 'platform',
+        meta['billing_version'].as_integer() == 1,
+        meta['settled_at'].as_string().is_(None),
+    ).limit(MAX_UNSETTLED)
+
+
 async def reserve(
     db: AsyncSession,
     binding: Binding,
     attempt: Attempt,
     *,
     capability: str,
-    ledger_mode: str,
-    cutover_version: int,
-) -> bool:
-    """仅原执行者成功插入、且提交结果明确时授权发送。"""
+) -> int:
+    """返回含本次登记的在途数，0 表示未获登记权。准入确认前禁止出站。"""
     event = attempt.event
     authorized = (
         _authorized(event.tenant_id)
@@ -87,14 +104,12 @@ async def reserve(
             ModelChannel.id == binding.channel_id,
             ModelChannel.updated_at.is_not_distinct_from(binding.updated_at),
         )
-        .with_for_update(read=True)
-        .cte("authorized")
+        .with_for_update()
     )
     detail: dict[str, str | int] = {
         "source": "platform",
         "billing_version": 1,
-        "ledger_mode": ledger_mode,
-        "cutover_version": cutover_version,
+        "ledger_mode": "awaiting_admission",
     }
     if attempt.workspace_id is not None:
         detail["workspace_id"] = str(attempt.workspace_id)
@@ -111,24 +126,30 @@ async def reserve(
         input_tokens=None,
         output_tokens=None,
     )
-    table = Record.metadata.tables[Record.__tablename__]
-    columns = [literal(value, type_=table.c[key].type) for key, value in values.items()]
-    statement = (
-        insert(table)
-        .from_select(
-            ["tenant_id", "channel_id", *values],
-            select(authorized.c.tenant_id, authorized.c.id, *columns),
-        )
-        .on_conflict_do_nothing(index_elements=["event_id"])
-        .returning(table.c.event_id)
-    )
+    table = Record.__table__
     try:
         async with asyncio.timeout(3), db.begin():
             await db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
             await db.execute(text("SET LOCAL lock_timeout = '1s'"))
+            # 先锁定该租户唯一平台渠道。下一条语句才看到等待期间其他副本提交的登记。
+            if await db.scalar(authorized) is None:
+                return 0
+            # 仅回收未获出站权的登记；与 authorize_dispatch 的条件更新互斥。
+            await db.execute(update(Record).where(
+                Record.tenant_id == event.tenant_id, Record.metering_state == 'pending',
+                Record.metering_detail['ledger_mode'].as_string() == 'awaiting_admission',
+                Record.created_at < func.timezone('UTC', func.now()) - text("interval '1 minute'"),
+            ).values(status='failed', metering_state='not_applicable', error_type='not_sent')
+              .execution_options(synchronize_session=False))
+            occupied = await db.scalar(select(func.count()).select_from(_unsettled(event.tenant_id).subquery()))
+            if occupied >= MAX_UNSETTLED:
+                raise AdmissionLimit
+            detail['registration_count'] = occupied + 1
+            statement = (insert(table).values(**values, tenant_id=event.tenant_id, channel_id=binding.channel_id)
+                         .on_conflict_do_nothing(index_elements=['event_id']).returning(table.c.event_id))
             inserted = await db.scalar(statement)
         if inserted == event.event_id:
-            return True
+            return occupied + 1
     except (SQLAlchemyError, OSError, TimeoutError):
         await db.rollback()
     try:
@@ -137,7 +158,23 @@ async def reserve(
     except (SQLAlchemyError, OSError, TimeoutError):
         reason = "unknown commit"
     logger.warning("platform usage denied event=%s reason=%s", event.event_id, reason)
-    return False
+    return 0
+
+
+async def authorize_dispatch(db: AsyncSession, attempt: Attempt, version: int) -> bool:
+    """绑定本次准入返回的账本版本，禁止把已释放的登记重新放行。"""
+    event = attempt.event
+    stmt = update(Record).where(
+        Record.tenant_id == event.tenant_id, Record.event_id == event.event_id,
+        Record.invocation_id == attempt.invocation_id, Record.channel_id == event.channel_id,
+        Record.metering_state == 'pending',
+        Record.metering_detail['ledger_mode'].as_string() == 'awaiting_admission',
+        _authorized(event.tenant_id).where(ModelChannel.id == event.channel_id).exists(),
+    ).values(metering_detail=Record.metering_detail.concat(
+        {'ledger_mode': 'local', 'cutover_version': version}
+    )).returning(Record.id).execution_options(synchronize_session=False)
+    async with asyncio.timeout(2), db.begin():
+        return await db.scalar(stmt) is not None
 
 
 async def finish(

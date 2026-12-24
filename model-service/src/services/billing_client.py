@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
@@ -30,6 +31,7 @@ class DeductionUnconfirmed(RuntimeError):
 
 class CreditAdmission(BaseModel):
     allowed: StrictBool
+    balance: Decimal | None = Field(default=None, allow_inf_nan=False)
     reason: Literal['CREDIT_INSUFFICIENT'] | None
     ledger_mode: Literal['local']
     cutover_version: StrictInt = Field(gt=0, le=2**63 - 1)

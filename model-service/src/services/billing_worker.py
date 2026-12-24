@@ -117,7 +117,7 @@ class BillingWorker:
                 if any(i.status == 'manual' for i in issues):
                     return 'manual'
                 if any(i.updated_at + timedelta(seconds=2 ** min(i.retry_count, 8)) > utcnow_naive()
-                       for i in issues):
+                       for i in issues if i.reason != 'missing_terminal'):
                     return 'deferred'
             if u.status == 'failed':
                 # Confirmed failures retain usage evidence only, never a zero-price invoice.
@@ -171,8 +171,27 @@ class BillingWorker:
     async def run_once(self, limit: int = 20):
         if not 1 <= limit <= 100:
             raise ValueError('invalid billing batch size')
+        # Use separate bounded scans: backlog in one lane must not bury the other two.
+        total = 0
+        overdue = getattr(self.leases, 'scan_overdue', None)
+        if overdue is not None:
+            try:
+                total += await overdue(limit)
+            except Exception as exc:
+                logger.error('Overdue billing scan failed error=%s', type(exc).__name__)
+        for lane in ('claim_pending', 'claim'):
+            claim = getattr(self.leases, lane, None)
+            if claim is None:
+                continue
+            try:
+                total += await self._drain(claim, limit)
+            except Exception as exc:
+                logger.error('Billing scan failed lane=%s error=%s', lane, type(exc).__name__)
+        return total
+
+    async def _drain(self, claim, limit):
         owner = str(uuid4())
-        rows = await self.leases.claim(owner, limit)
+        rows = await claim(owner, limit)
         for usage in rows:
             try:
                 await self.process(usage, owner)

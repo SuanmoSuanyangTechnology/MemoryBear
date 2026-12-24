@@ -1,5 +1,6 @@
 """Read-only pricing preview. A ready page is not a lease or proof of settlement."""
 from dataclasses import dataclass
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import select
@@ -66,7 +67,12 @@ def _project(row, price, terminal):
     version = meta.get('cutover_version')
     if not isinstance(receipt, dict) or 'reason' in receipt or type(version) is not int:
         raise BillingError('usage_missing')
-    kind = 'usage' if row['capability'] == 'llm' else row['capability']
+    capability = row['capability']
+    kind = 'usage' if capability == 'llm' else capability
+    if capability in ('image', 'video'):
+        kind = 'per_call'
+    elif capability == 'llm' and price and price.billing_type == 'omni':
+        kind = 'omni'
     if (price is None or price.finalized_at is None or price.billing_type != kind
             or not isinstance(price.sale_prices, dict) or not isinstance(price.unit_bases, dict)):
         raise BillingError('missing_price')
@@ -76,6 +82,33 @@ def _project(row, price, terminal):
         if kind == 'usage':
             dimensions['output_tokens'] = 'output'
         quantities = {name: row[name] for name in dimensions}
+    elif kind in ('per_call', 'asr'):
+        # A successful request alone proves neither the output count nor its duration.
+        unit = receipt.get('unit')
+        allowed = {'asr': ('second',), 'image': ('image', 'call'), 'video': ('second', 'call')}
+        if unit not in allowed.get(capability, ('call', 'second', 'image')):
+            raise BillingError('review')
+        if price.sale_prices.get('variants') or receipt.get('spec') is not None:
+            raise BillingError('review')
+        dimensions = {'quantity': 'audio_input' if kind == 'asr' else 'per_call'}
+        quantity = receipt.get('quantity')
+        if unit == 'second' and isinstance(quantity, str):
+            quantity = _decimal(quantity)
+        if unit == 'call' and (type(quantity) is not int or quantity != 1):
+            raise BillingError('usage_missing')
+        quantities = {'quantity': quantity}
+    elif kind == 'omni':
+        unit = 'token'
+        # Only explicit, disjoint meter readings are usable, never split aggregate tokens by guesswork.
+        keys = ('omni_text_input', 'omni_audio_input', 'omni_image_video_input',
+                'omni_text_only_output', 'omni_multimodal_output', 'omni_audio_output')
+        dimensions = {key: key for key in keys}
+        quantities = {key: receipt.get(key) for key in keys}
+        if any(type(n) is not int or n < 0 for n in quantities.values()):
+            raise BillingError('usage_missing')
+        if (receipt.get('unit') != unit or sum(quantities[k] for k in keys[:3]) != row['input_tokens']
+                or sum(quantities[k] for k in keys[3:]) != row['output_tokens']):
+            raise BillingError('review')
     elif kind == 'tts':
         unit = receipt.get('unit')
         if unit not in ('second', 'minute', 'token', 'character'):
@@ -84,7 +117,8 @@ def _project(row, price, terminal):
         quantities = {'quantity': receipt.get('quantity')}
     else:
         raise BillingError('review')
-    if any(type(n) is not int or n < 0 for n in quantities.values()):
+    if any(not (type(n) is int or (unit == 'second' and isinstance(n, Decimal))) or n < 0
+           for n in quantities.values()):
         raise BillingError('usage_missing')
     sale = price.sale_prices
     if sale.get('tiers') and 'input_tokens' not in quantities:
