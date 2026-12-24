@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from src.composition.outbox import OutboxWiring
     from src.composition.profile_cache import ProfileCacheWiring
     from src.composition.rag_write import RagWriteWiring
+    from src.composition.reembed import ReembedWiring
 
 
 class Container:
@@ -42,6 +43,7 @@ class Container:
         fast_write: FastWriteWiring
         rag_write: RagWriteWiring
         graph_write: GraphWriteWiring
+        reembed: ReembedWiring
 
     def __init__(self, runtime: JobsRuntime) -> None:
         shared = build_shared_dependencies(runtime)

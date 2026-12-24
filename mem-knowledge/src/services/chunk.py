@@ -40,7 +40,6 @@ from ..repositories.parser_configuration import (
     document_configuration,
 )
 from ..repositories.reference import ReferenceRepository
-from ..tasks.dispatch import TaskDispatcher
 from ..utils.datetime_utils import to_timestamp_ms
 from . import document as document_service
 from . import file as file_service
@@ -81,7 +80,6 @@ class ChunkDocumentSnapshot:
     audio2text_id: uuid.UUID | None = None
     video2text_id: uuid.UUID | None = None
     model_sources: dict[str, str | None] = field(default_factory=dict)
-    graph_parser_config: dict[str, Any] = field(default_factory=dict)
     file_key: str | None = None
     workspace_media_models: dict[str, ModelConfigSnapshot] = field(default_factory=dict)
 
@@ -146,7 +144,6 @@ async def get_chunk_document_snapshot(
         audio2text_id=models.audio,
         video2text_id=models.video,
         model_sources=models.sources,
-        graph_parser_config=to_runtime(configuration),
         file_key=file_key,
         workspace_media_models=workspace_models,
     )
@@ -637,29 +634,10 @@ def build_chunk_store(
     )
 
 
-async def dispatch_graph_best_effort(snapshot: ChunkDocumentSnapshot) -> None:
-    try:
-        await document_service.dispatch_document_graph_sync(
-            TaskDispatcher(),
-            snapshot.knowledge_id,
-            snapshot.document_id,
-            snapshot.graph_parser_config,
-            dispatch_legacy=False,
-        )
-    except Exception:
-        logger.error(
-            "Failed to dispatch graph sync after chunk mutation knowledge_id=%s "
-            "document_id=%s",
-            snapshot.knowledge_id,
-            snapshot.document_id,
-        )
-
-
 __all__ = [
     "ChunkDocumentSnapshot",
     "build_chunk_store",
     "build_new_chunks",
-    "dispatch_graph_best_effort",
     "get_chunk_document_snapshot",
     "list_chunks",
     "materialize_preview_chunks",

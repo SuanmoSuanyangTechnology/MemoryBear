@@ -110,27 +110,31 @@ def _parse_csv(contents: bytes) -> tuple[list[dict[str, str]], list[int]]:
     return pairs, failed_rows
 
 
+def _excel_cell_text(value: object) -> str:
+    if value is None:
+        return ""
+    # xlrd 将整数单元格读成浮点数，保留零值并与 XLSX 的整数表示一致。
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
 def _parse_excel(contents: bytes) -> tuple[list[dict[str, str]], list[int]]:
-    import openpyxl
+    from ..rag.chunk.spreadsheet import iter_excel_sheets
 
     pairs = []
     failed_rows = []
     try:
-        workbook = openpyxl.load_workbook(io.BytesIO(contents), read_only=True)
-        try:
-            for sheet in workbook.worksheets:
-                for index, row in enumerate(sheet.iter_rows(values_only=True)):
-                    if index == 0:
-                        continue
-                    if len(row) >= 2 and row[0]:
-                        question = str(row[0]).strip()
-                        answer = str(row[1]).strip() if row[1] else ""
-                        if question:
-                            pairs.append({"question": question, "answer": answer})
-                    elif len(row) >= 1 and row[0]:
-                        failed_rows.append(index + 1)
-        finally:
-            workbook.close()
+        for _, rows in iter_excel_sheets(contents, data_only=False):
+            next(rows, None)  # 每个工作表单独跳过表头。
+            for row_number, row in enumerate(rows, start=2):
+                question = _excel_cell_text(row[0]) if row else ""
+                if not question:
+                    continue
+                if len(row) < 2:
+                    failed_rows.append(row_number)
+                    continue
+                pairs.append({"question": question, "answer": _excel_cell_text(row[1])})
     except Exception:
         raise _SafeQAImportError("Excel parse failed") from None
     return pairs, failed_rows
@@ -140,9 +144,9 @@ def _parse_qa_file(
     filename: str,
     contents: bytes,
 ) -> tuple[list[dict[str, str]], list[int]]:
-    if filename.endswith(".csv"):
+    if filename.lower().endswith(".csv"):
         return _parse_csv(contents)
-    if filename.endswith(".xlsx") or filename.endswith(".xls"):
+    if filename.lower().endswith((".xlsx", ".xls")):
         return _parse_excel(contents)
     raise _SafeQAImportError(QA_UNSUPPORTED_FORMAT_ERROR)
 
@@ -227,7 +231,7 @@ def process_qa_import(
         summary = f"已识别 {len(pairs)} 组问答"
         if failed_rows:
             # 多工作表没有可靠的全局行号，只对 CSV 展示记录序号。
-            if filename.endswith(".csv"):
+            if filename.lower().endswith(".csv"):
                 rows = "、".join(map(str, failed_rows[:5]))
                 location = f"第 {rows} 行" if len(failed_rows) <= 5 else f"第 {rows} 行等"
             else:

@@ -24,6 +24,7 @@ from typing import Any
 from src.composition.admission import build_admission_wiring
 from src.composition.automatic_forgetting import build_automatic_forgetting_wiring
 from src.composition.emotion import build_emotion_wiring
+from src.composition.expired_end_user import build_expired_end_user_wiring
 from src.composition.fast_write import build_fast_write_wiring
 from src.composition.flush import build_flush_wiring
 from src.composition.forgetting import build_forgetting_wiring
@@ -37,6 +38,7 @@ from src.composition.outbox import build_outbox_wiring
 from src.composition.profile_cache import build_profile_cache_wiring
 from src.composition.rag_profile import build_rag_profile_wiring
 from src.composition.rag_write import build_rag_write_wiring
+from src.composition.reembed import build_reembed_wiring
 from src.composition.scene_community import build_scene_community_wiring
 from src.composition.scene_summary import build_scene_summary_wiring
 from src.composition.shared import SharedDependencies
@@ -63,6 +65,7 @@ MODULES: tuple[DomainModule, ...] = (
     DomainModule(name="forgetting", build=build_forgetting_wiring),
     DomainModule(name="gds_topology", build=build_gds_topology_wiring),
     DomainModule(name="user_tags", build=build_user_tags_wiring),
+    DomainModule(name="expired_end_user", build=build_expired_end_user_wiring),
     DomainModule(name="workspace_statistics", build=build_workspace_statistics_wiring),
     DomainModule(name="working_memory", build=build_working_memory_wiring),
     DomainModule(name="profile_cache", build=build_profile_cache_wiring),
@@ -78,6 +81,7 @@ MODULES: tuple[DomainModule, ...] = (
     DomainModule(name="flush", build=build_flush_wiring),
     DomainModule(name="scene_summary", build=build_scene_summary_wiring),
     DomainModule(name="scene_community", build=build_scene_community_wiring),
+    DomainModule(name="reembed", build=build_reembed_wiring),
 )
 
 

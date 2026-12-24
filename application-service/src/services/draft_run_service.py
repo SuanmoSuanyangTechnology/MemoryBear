@@ -45,7 +45,7 @@ from ..integrations.knowledge.runtime import get_knowledge_retriever
 from ..integrations.model.errors import ModelInvokeCancelledError, ModelInvokeFailedError
 from ..schemas.chunk_schema import RetrieveType
 from ..schemas.knowledge_retrieval_schema import KnowledgeRetrievalRequest
-from ..db import get_async_db_context
+from ..db import end_read_transaction, get_async_db_context
 from ..models import App, AgentConfig, ModelConfig, Message, Conversation, Knowledge
 from ..models.agent_execution_model import AgentExecution
 from ..models.annotation_model import AppAnnotation, AppAnnotationHitLog, AppAnnotationSetting
@@ -1973,6 +1973,8 @@ class AgentRunService:
             use_agent_mode = ModelFeature.FUNCTION_CALL in features
             orchestrator_node_executions = []
             executed_tool_names: list[str] = []
+            if self._uses_async_session():
+                await end_read_transaction(self.db, "agent_run.before_tool_orchestrator")
             if not use_agent_mode and tools:
                 # Weak models: drive multi-turn tool calls with a ReAct prompt and
                 # inject the trace into system_prompt
@@ -2054,6 +2056,9 @@ class AgentRunService:
                 )
 
             # 8. Invoke the Agent (multimodal supported)
+            # Return the read connection to the pool before waiting on the model.
+            if self._uses_async_session():
+                await end_read_transaction(self.db, "agent_run.before_llm")
             result = await agent.chat(
                 message=llm_message,
                 history=history,

@@ -33,6 +33,10 @@ class UnitPublisher(Protocol):
         self, *, end_user_id: str, workspace_id: str, inflight_token: str, dispatch_index: int
     ) -> None: ...
 
+    def publish_expired_end_user_delete(
+        self, *, end_user_id: str, inflight_token: str
+    ) -> None: ...
+
     def publish_profile_cache(
         self,
         *,
@@ -85,3 +89,9 @@ class UnitPublisher(Protocol):
     ) -> str: ...
 
     def publish_scene_summary(self, *, payload: dict[str, object], priority: Priority) -> str: ...
+
+    def publish_reembed_job(self, *, job_id: str) -> str | None: ...
+
+    def publish_reembed_end_user(
+        self, *, job_id: str, end_user_id: str
+    ) -> str | None: ...

@@ -238,6 +238,7 @@ class KbAuthMiddleware(BaseHTTPMiddleware):
         except ValidationError as exc:
             # sub 非用户 UUID（如 ak:* API Key token）：无法映射 kb 用户身份 → fail-closed
             return _auth_error(request, 401, "invalid token", exception=exc)
+        request.state.is_api_key = getattr(ctx, "auth_type", None) == "api_key" and bool(getattr(ctx, "api_key_id", None))
         return await call_next(request)
 
     def _kill_switch_active(self) -> bool:

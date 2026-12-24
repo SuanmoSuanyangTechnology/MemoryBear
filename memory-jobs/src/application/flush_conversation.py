@@ -5,9 +5,8 @@ That task found the conversations whose sliding window never filled (agent and
 workflow only — API/MCP rows have no conversation), built the same three-message
 window the sliding-window path uses, and pushed the graph write. This module is
 the same policy, with one change: the publish goes through the dispatch
-admission instead of the API's scheduler, and still names the API's
-``app.core.memory.agent.write_message`` task on ``memory_tasks`` so the same
-worker executes the same pipeline.
+admission instead of the API's scheduler, and names the memory-jobs graph-write
+task (``memory_jobs.write.graph``) so the same pipeline runs in this service.
 
 The behaviour is kept verbatim, because the cursor is the only thing that keeps
 two sweep runs from dispatching a message twice:
@@ -37,6 +36,8 @@ from datetime import UTC, datetime
 from itertools import groupby
 from typing import Any
 
+from task_bridge.mem_router import QueueName, TaskName
+
 from src.application.ports.flush import (
     ConversationSweepState,
     FlushStore,
@@ -47,11 +48,12 @@ from src.application.ports.flush import (
 
 logger = logging.getLogger(__name__)
 
-#: The worker the admitted unit keeps running on. Both values belong to the API:
-#: the task is registered in ``api/app/tasks.py`` and routed in
-#: ``api/app/celery_app.py``. They never change here alone.
-API_WRITE_TASK = "app.core.memory.agent.write_message"
-API_WRITE_QUEUE = "memory_tasks"
+#: The worker the admitted unit keeps running on. Both values come from the
+#: shared contract (``task_bridge.mem_router``), the same pairing the
+#: memory-jobs worker registers and memory-profile publishes, so this producer
+#: cannot drift from the graph worker on a rename.
+GRAPH_WRITE_TASK = TaskName.WRITE_GRAPH.value
+GRAPH_WRITE_QUEUE = QueueName.MEMORY_GRAPH.value
 
 #: The flush path always records the API's historical source for these writes.
 SOURCE_AGENT = "agent"
@@ -439,10 +441,10 @@ class FlushConversationsUseCase:
                     "source": str(payload.get("source") or SOURCE_AGENT),
                 }
                 self._submitter.submit(
-                    API_WRITE_TASK,
+                    GRAPH_WRITE_TASK,
                     user_id=end_user_id,
                     params=params,
-                    queue=API_WRITE_QUEUE,
+                    queue=GRAPH_WRITE_QUEUE,
                     priority=self._priority,
                     qps=qps,
                 )
@@ -565,9 +567,9 @@ def _undelivered_ids(
 
 
 __all__ = [
-    "API_WRITE_QUEUE",
-    "API_WRITE_TASK",
     "DEFAULT_LANGUAGE",
+    "GRAPH_WRITE_QUEUE",
+    "GRAPH_WRITE_TASK",
     "FlushConversationsUseCase",
     "FlushSweepReport",
     "SOURCE_AGENT",

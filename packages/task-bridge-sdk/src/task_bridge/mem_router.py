@@ -43,8 +43,16 @@ class TaskName(StrEnum):
     MEMORY_INCREMENT_WRITE_ALL_WORKSPACES = "memory_jobs.memory_increment.write_all_workspaces"
     WORKSPACE_STATISTICS_SCAN = "memory_jobs.workspace_statistics.scan"
     WORKSPACE_STATISTICS_SNAPSHOT = "memory_jobs.workspace_statistics.snapshot"
+    #: Re-embed jobs: reconcile driver, fan-out driver and per-user rebuild.
+    REEMBED_SCAN = "memory_jobs.reembed.scan"
+    REEMBED_RUN_JOB = "memory_jobs.reembed.run_job"
+    REEMBED_END_USER = "memory_jobs.reembed.end_user"
     USER_TAGS_SCAN = "memory_jobs.user_tags.scan"
     USER_TAGS_REFRESH = "memory_jobs.user_tags.refresh"
+    #: Periodic sweep dispatching soft deletion of expired temporary end users.
+    EXPIRED_END_USER_SCAN = "memory_jobs.expired_end_user.scan"
+    #: Soft-delete one expired temporary end user under the memory_write lock.
+    EXPIRED_END_USER_DELETE = "memory_jobs.expired_end_user.delete"
     GDS_TOPOLOGY_SCAN = "memory_jobs.gds_topology.scan"
     GDS_TOPOLOGY_COMPUTE = "memory_jobs.gds_topology.compute"
     METADATA_MIGRATION_SCAN = "memory_jobs.metadata_migration.scan"
@@ -152,6 +160,9 @@ class QueueName(StrEnum):
     #: dispatch other units (the fallback write sweep), so a small dedicated
     #: worker keeps them from waiting behind LLM-bound memory work.
     MEMORY_SWEEP = "memory_sweep_tasks"
+    #: Graph-write queue. Graph extraction is the heaviest LLM-bound unit and
+    #: must not share a thread pool with user-facing generation tasks.
+    MEMORY_GRAPH = "memory_graph_tasks"
 
 
 #: Highest priority number the queues are declared with (AMQP
@@ -210,12 +221,14 @@ _SWEEP_TASKS = frozenset(
     {
         TaskName.WORKSPACE_STATISTICS_SCAN.value,
         TaskName.USER_TAGS_SCAN.value,
+        TaskName.EXPIRED_END_USER_SCAN.value,
         TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
         TaskName.SCENE_SUMMARY_SCAN_IDLE.value,
         TaskName.FORGETTING_SCAN.value,
         TaskName.GDS_TOPOLOGY_SCAN.value,
         TaskName.IMPLICIT_EMOTIONS_SCAN.value,
         TaskName.FLUSH_CONVERSATION.value,
+        TaskName.REEMBED_SCAN.value,
     }
 )
 
@@ -227,6 +240,10 @@ _FAST_TASKS = frozenset(
     {TaskName.WRITE_FAST.value, TaskName.WRITE_RAG.value}
 )
 
+#: Graph writes get their own queue: extraction is the heaviest LLM-bound unit
+#: and must not share a pool with the generation tasks.
+_GRAPH_TASKS = frozenset({TaskName.WRITE_GRAPH.value})
+
 
 def _queue_for(task: TaskName) -> str:
     if task.value in _ADMISSION_TASKS:
@@ -237,6 +254,8 @@ def _queue_for(task: TaskName) -> str:
         return QueueName.MEMORY_SWEEP.value
     if task.value in _FAST_TASKS:
         return QueueName.MEMORY_FAST.value
+    if task.value in _GRAPH_TASKS:
+        return QueueName.MEMORY_GRAPH.value
     return QueueName.MEMORY_JOBS.value
 
 

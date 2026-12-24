@@ -111,6 +111,19 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             priority=TaskPriority.BACKGROUND,
         ),
         PeriodicTask(
+            key="scan-expired-end-users",
+            task=TaskName.EXPIRED_END_USER_SCAN.value,
+            schedule=crontab(
+                hour=settings.expired_end_user_scan_hour,
+                minute=settings.expired_end_user_scan_minute,
+            ),
+            enabled=settings.expired_end_user_scan_enabled,
+            # A stale daily sweep is superseded by the next run.
+            expires=3600,
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        PeriodicTask(
             key="write-all-workspaces-memory",
             task=TaskName.MEMORY_INCREMENT_WRITE_ALL_WORKSPACES.value,
             schedule=crontab(
@@ -182,8 +195,8 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
         # Fallback write sweep, taken over from the API's ``flush-conversation``
         # beat entry. It only enumerates conversations whose write cursor is
         # behind and admits their graph writes through the dispatch admission;
-        # the admitted units keep running on the API's worker, so this entry
-        # gets its own light queue instead of the LLM-bound work queue.
+        # the admitted units run the memory-jobs graph-write task, so this
+        # entry gets its own light queue instead of the LLM-bound graph queue.
         PeriodicTask(
             key="flush-conversation",
             task=TaskName.FLUSH_CONVERSATION.value,
@@ -222,6 +235,18 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             expires=3600,
             # Same dedicated projection worker as the scan.
             queue=QueueName.MEMORY_PROJECTION.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        # Re-embed reconciling, taken over from the API's ``scan-reembed-jobs``
+        # beat entry: finalize completed jobs and re-dispatch lost/dead ones.
+        # The 5-minute period stays below the heartbeat TTL so a dead driver is
+        # noticed promptly; a missed sweep is superseded by the next one.
+        PeriodicTask(
+            key="scan-reembed-jobs",
+            task=TaskName.REEMBED_SCAN.value,
+            schedule=timedelta(minutes=5),
+            expires=270,
+            queue=QueueName.MEMORY_SWEEP.value,
             priority=TaskPriority.BACKGROUND,
         ),
     )

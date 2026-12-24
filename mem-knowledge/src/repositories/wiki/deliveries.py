@@ -159,7 +159,9 @@ def read_attempt(session, message):
 
 def spend_compaction(session, message, limit):
     row = _owned(session, message, {"running"})
-    if row.compact_used >= limit or claims.db_now(session) >= row.deadline_at:
+    if claims.db_now(session) >= row.deadline_at:
+        raise WikiError("WIKI_PAGE_TIME_EXHAUSTED", retryable=False)
+    if row.compact_used >= limit:
         raise WikiError("WIKI_PAGE_BUDGET_EXHAUSTED", retryable=False)
     row.compact_used += 1
 

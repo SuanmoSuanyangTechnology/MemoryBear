@@ -56,12 +56,15 @@ def _success(
 async def _qa_export(
     runtime: ProcessRuntime,
     spec: file_service.QAExportSpec,
+    *,
+    export_available: bool = False,
 ) -> file_service.QAExportFile | None:
     result = await write_document_export(
         runtime,
         spec.kb_id,
         spec.document_id,
         spec.file_ext,
+        export_available=export_available,
     )
     if result is None:
         return None
@@ -218,7 +221,7 @@ async def get_file(
         snapshot = (file.file_key, file.file_name)
         qa_spec = None if original else await file_service.get_qa_export_spec(db, file)
     if qa_spec is not None:
-        export = await _qa_export(runtime, qa_spec)
+        export = await _qa_export(runtime, qa_spec, export_available=True)
         if export is None:
             raise file_service._not_found("KB_QA_EXPORT_EMPTY")
         return StreamingResponse(

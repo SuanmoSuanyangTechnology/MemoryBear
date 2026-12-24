@@ -389,12 +389,10 @@ def _build(
             await release_permission_session(db)
 
     async def _evaluate(request, current_identity, db):
-        # API Key 面（网关在 `/v1/*` 请求上注入 `x-api-key-id`，并已从客户端
-        # 请求头中剔除该头，不可伪造）不走租户角色菜单权限：v1 接口由 API Key
-        # scopes + `api_key_paths` 白名单管控。对象守卫照常执行，保证 Key 创建
-        # 者仍在空间内、跨空间写仍被拦。
+        # Only the authenticated host can select the API Key face. Keep the
+        # creator identity for resource guards; never infer it from a URL/header.
         matched = (menu_code, tab_code, action_code)
-        if not (scope == ROLE_SCOPE_TENANT and request.headers.get("x-api-key-id")):
+        if not (scope == ROLE_SCOPE_TENANT and getattr(request.state, "is_api_key", False) is True):
             try:
                 if isinstance(db, AsyncSession):
                     await _authorize_async(scope, db, current_identity, *matched)

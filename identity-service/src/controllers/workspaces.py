@@ -49,7 +49,7 @@ from src.schemas.workspace_schema import (
     WorkspaceMemberItem,
     WorkspaceMemberUpdate,
     WorkspaceModelOptionsResponse,
-    WorkspaceModelsResponse,
+    WorkspaceModelsDetailResponse,
     WorkspaceModelsUpdate,
     WorkspaceModelsValidationResponse,
     WorkspaceResponse,
@@ -579,10 +579,8 @@ def switch_workspace(
 @router.get(
     "/storage",
     response_model=ApiResponse,
-    dependencies=[
-        Depends(require_tenant_menu("tenant.space_config", resource_guard="current_workspace"))
-    ],
 )
+@exempt("页面初始化需要读取当前空间存储类型，由当前空间访问守卫校验，不要求空间配置菜单权限")
 @cur_workspace_access_guard()
 def get_workspace_storage_type(
     db: Session = Depends(get_db),
@@ -687,7 +685,7 @@ def workspace_models_configs(
         configs.get("rerank"),
         configs.get("reembed_job_id"),
     )
-    data = WorkspaceModelsResponse.model_validate(configs)
+    data = WorkspaceModelsDetailResponse.model_validate(configs)
     return success(data=data, msg=t("workspace.models.config_retrieved"))
 
 

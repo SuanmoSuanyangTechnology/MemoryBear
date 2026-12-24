@@ -47,6 +47,7 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
   const [form] = Form.useForm<ApplicationModalData>();
   const [loading, setLoading] = useState(false)
   const [editVo, setEditVo] = useState<Application | null>(null)
+  const showOntology = isNeo4j && Boolean(ONTOLOGY_LIST)
 
   const version = useContext(ConfigVersionContext)
 
@@ -60,7 +61,11 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
 
   /** Open modal with optional application data for editing */
   const handleOpen = (application?: Application) => {
-    if (isNeo4j) {
+    if (
+    
+    
+    
+    ) {
       getActiveMemoryConfig()
     } else {
       setActiveMemoryConfig(null)
@@ -177,7 +182,7 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
           />
         </FormItem>
 
-        {!editVo?.id && ONTOLOGY_LIST &&
+        {showOntology &&
           <PrivateWrap>
             {() => (
               <FormItem

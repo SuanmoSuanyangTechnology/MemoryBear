@@ -8,12 +8,16 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from src.core.datetime_utils import utcnow_naive
+from src.models.model_reference_model import ModelBase, ModelConfig
 from src.models.user_model import User
 from src.models.workspace_model import (
     InviteStatus,
@@ -191,6 +195,71 @@ def get_default_model_preset(db: Session) -> WorkspaceDefaultModelPreset | None:
         .scalars()
         .first()
     )
+
+
+@dataclass(frozen=True, slots=True)
+class ModelConfigDetails:
+    """Read-only view of a model config used by workspace model slots."""
+
+    name: str
+    display_name: str | None
+    is_deprecated: bool
+
+
+def get_model_config_details(
+    db: Session, model_config_ids: Iterable[Any], *, tenant_id: uuid.UUID
+) -> dict[uuid.UUID, ModelConfigDetails]:
+    """Read model names and ``model_bases.is_deprecated`` for config ids.
+
+    The model tables are mirror-mapped as read-only ORM models (model-service
+    owns their schema). Only configs visible to ``tenant_id`` are returned:
+    the tenant's own configs plus public SpeedBear configs, matching the
+    model-service accessible-model rule. Returns details keyed by canonical
+    ``uuid.UUID`` so callers share one key format; ids that are empty,
+    malformed, invisible or no longer present are omitted, so callers default
+    them to absent / not deprecated. A config with a NULL ``model_id`` (or no
+    matching base row) joins to ``NULL`` and is likewise treated as not
+    deprecated.
+    """
+
+    canonical_ids: set[uuid.UUID] = set()
+    for raw in model_config_ids:
+        if not raw:
+            continue
+        try:
+            canonical_ids.add(uuid.UUID(str(raw)))
+        except (TypeError, ValueError):
+            continue
+    if not canonical_ids:
+        return {}
+    rows = db.execute(
+        select(
+            ModelConfig.id,
+            ModelConfig.name,
+            ModelConfig.display_name,
+            ModelBase.is_deprecated,
+        )
+        .select_from(ModelConfig)
+        .outerjoin(ModelBase, ModelBase.id == ModelConfig.model_id)
+        .where(
+            ModelConfig.id.in_(sorted(canonical_ids)),
+            or_(
+                ModelConfig.tenant_id == tenant_id,
+                and_(
+                    ModelConfig.provider == "speedbear",
+                    ModelConfig.is_public.is_(True),
+                ),
+            ),
+        )
+    ).all()
+    return {
+        model_config_id: ModelConfigDetails(
+            name=model_name,
+            display_name=display_name,
+            is_deprecated=bool(is_deprecated),
+        )
+        for model_config_id, model_name, display_name, is_deprecated in rows
+    }
 
 
 def create_workspace(

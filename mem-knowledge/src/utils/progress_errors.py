@@ -17,7 +17,7 @@ def failure(stage: str, advice: str | None = None, *, retry: bool = False) -> st
         return f"{stage}暂未完成，{RETRY_SUFFIX}"
     if advice:
         return f"{stage}失败：{advice}"
-    if stage in {"Wiki 生成", "知识图谱更新", "问答入库", "问答向量化"}:
+    if stage in {"Wiki 生成", "问答入库", "问答向量化"}:
         return f"{stage}失败。如需帮助，请联系管理员"
     return f"{stage}失败，请稍后重试。如问题持续，请联系管理员"
 

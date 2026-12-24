@@ -117,6 +117,9 @@ const Menu: FC<{
     if (storageType !== 'neo4j') {
       list.push('brainMemory', 'memory');
     }
+    if (storageType !== 'neo4j') {
+      list.push('ontology');
+    }
     return list;
   }, [user, storageType]);
 

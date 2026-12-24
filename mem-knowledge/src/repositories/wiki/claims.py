@@ -65,7 +65,6 @@ def eligible(now):
         or_(
             state.error_code.is_distinct_from("WIKI_DISPATCH_FAILED"),
             state.error_stage == "dispatch_pending",
-            Document.run == 1,
         ),
         or_(state.next_retry_at.is_(None), state.next_retry_at <= now),
     )
