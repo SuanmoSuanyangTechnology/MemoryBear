@@ -5099,10 +5099,7 @@ class WorkflowService:
                 f"Storage type not set for workspace {workspace_id}, using default: neo4j"
             )
 
-        await set_json_async(cache_key, {
-            "storage_type": storage_type,
-            "user_rag_memory_id": "",
-        }, ttl=300)
+        await set_json_async(cache_key, {"storage_type": storage_type}, ttl=300)
         return storage_type, ""
 
     @staticmethod
