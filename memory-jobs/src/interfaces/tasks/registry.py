@@ -39,6 +39,7 @@ from src.application.jobs import (
 from src.application.jobs.automatic_forgetting import RunAutomaticForgettingJob
 from src.application.jobs.background import ScanBackgroundJob
 from src.application.jobs.conversation_detail_generate import GenerateConversationDetailJob
+from src.application.jobs.emotion_stats import ScanEmotionStatsJob, SyncEmotionStatsForUserJob
 from src.application.jobs.emotion_suggestions_generate import GenerateEmotionSuggestionsJob
 from src.application.jobs.forgetting_trigger import TriggerForgettingJob
 from src.application.jobs.gds_topology import ComputeGdsTopologyJob, ScanGdsTopologyJob
@@ -46,7 +47,7 @@ from src.application.jobs.implicit_emotions import (
     InitializeImplicitEmotionsJob,
     RefreshImplicitEmotionsJob,
 )
-from src.application.jobs.memory_increment import WriteAllWorkspacesMemoryJob
+from src.application.jobs.memory_increment import WriteAllWorkspacesMemoryJob, WriteTotalMemoryJob
 from src.application.jobs.rag_profile_generate import GenerateRAGProfileJob
 from src.application.jobs.scene_community import (
     RunSceneCommunityIncrementalJob,
@@ -67,8 +68,15 @@ from src.application.ports.write.memory_config import MemoryConfigRejected
 from src.application.write.rag.rag_job import RagWriteRejected
 from src.composition import get_container
 from src.extensions import extension_jobs, load_extensions
+from src.interfaces.tasks.emotion_stats import run_emotion_sync
+from src.interfaces.tasks.serialization import serialize
 from src.interfaces.tasks.workspace_statistics import run_snapshot
 from src.runtime import get_runtime
+
+
+def _run_write_total_memory(task: Any, handler: WriteTotalMemoryJob, payload: dict) -> dict:
+    # Dashboard already supplies task_id outside result. Keep the original result fields.
+    return serialize(handler.handle(payload, attempt_token=str(task.request.id or "")))
 
 
 def _keyword_payload(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -240,6 +248,16 @@ JOBS: tuple[JobRegistration, ...] = (
         build=lambda: ScanProfileCachesJob(_container().profile_cache.scan()),
     ),
     JobRegistration(
+        name=TaskName.MEMORY_INCREMENT_WRITE_TOTAL.value,
+        spec=WriteTotalMemoryJob.spec,
+        build=lambda: WriteTotalMemoryJob(_container().write_total_memory),
+        bind_payload=WriteTotalMemoryJob.bind_payload,
+        time_limit=3600,
+        soft_time_limit=3000,
+        retry_policy=TaskRetryPolicy((), 0),
+        run_attempt=_run_write_total_memory,
+    ),
+    JobRegistration(
         name=TaskName.MEMORY_INCREMENT_WRITE_ALL_WORKSPACES.value,
         spec=WriteAllWorkspacesMemoryJob.spec,
         build=lambda: WriteAllWorkspacesMemoryJob(_container().memory_increment),
@@ -258,6 +276,25 @@ JOBS: tuple[JobRegistration, ...] = (
         name=TaskName.METADATA_MIGRATION_DO.value,
         spec=DoMetadataMigrationJob.spec,
         build=lambda: DoMetadataMigrationJob(get_container().metadata_migration.do()),
+    ),
+    JobRegistration(
+        name=TaskName.EMOTION_STATS_SCAN.value,
+        spec=ScanEmotionStatsJob.spec,
+        build=lambda: ScanEmotionStatsJob(_container().emotion_stats),
+        bind_payload=ScanEmotionStatsJob.bind_payload,
+        time_limit=300,
+        soft_time_limit=270,
+        retry_policy=TaskRetryPolicy((), 0),
+    ),
+    JobRegistration(
+        name=TaskName.EMOTION_STATS_SYNC_FOR_USER.value,
+        spec=SyncEmotionStatsForUserJob.spec,
+        build=lambda: SyncEmotionStatsForUserJob(_container().emotion_stats),
+        bind_payload=SyncEmotionStatsForUserJob.bind_payload,
+        time_limit=300,
+        soft_time_limit=270,
+        retry_policy=TaskRetryPolicy((), 3),
+        run_attempt=run_emotion_sync,
     ),
     JobRegistration(
         name=TaskName.IMPLICIT_EMOTIONS_SCAN.value,

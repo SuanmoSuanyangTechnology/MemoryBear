@@ -40,6 +40,7 @@ class TaskName(StrEnum):
     INTEREST_DISTRIBUTION_INIT_FOR_USERS = "memory_jobs.interest_distribution.init_for_users"
     #: Periodic sweep that dispatches stale profile-cache units.
     PROFILE_CACHE_SCAN = "memory_jobs.profile_cache.scan"
+    MEMORY_INCREMENT_WRITE_TOTAL = "memory_jobs.memory_increment.write_total"
     MEMORY_INCREMENT_WRITE_ALL_WORKSPACES = "memory_jobs.memory_increment.write_all_workspaces"
     WORKSPACE_STATISTICS_SCAN = "memory_jobs.workspace_statistics.scan"
     WORKSPACE_STATISTICS_SNAPSHOT = "memory_jobs.workspace_statistics.snapshot"
@@ -50,6 +51,8 @@ class TaskName(StrEnum):
     METADATA_MIGRATION_SCAN = "memory_jobs.metadata_migration.scan"
     METADATA_MIGRATION_DO = "memory_jobs.metadata_migration.do"
     RAG_PROFILE_GENERATE = "memory_jobs.dashboard.rag_profile_generate"
+    EMOTION_STATS_SCAN = "memory_jobs.emotion_stats.scan"
+    EMOTION_STATS_SYNC_FOR_USER = "memory_jobs.emotion_stats.sync_for_user"
     IMPLICIT_EMOTIONS_SCAN = "memory_jobs.implicit_emotions.scan"
     IMPLICIT_EMOTIONS_REFRESH = "memory_jobs.implicit_emotions.refresh"
     IMPLICIT_EMOTIONS_INIT_FOR_USERS = "memory_jobs.implicit_emotions.init_for_users"
@@ -214,6 +217,7 @@ _SWEEP_TASKS = frozenset(
         TaskName.SCENE_SUMMARY_SCAN_IDLE.value,
         TaskName.FORGETTING_SCAN.value,
         TaskName.GDS_TOPOLOGY_SCAN.value,
+        TaskName.EMOTION_STATS_SCAN.value,
         TaskName.IMPLICIT_EMOTIONS_SCAN.value,
         TaskName.FLUSH_CONVERSATION.value,
     }

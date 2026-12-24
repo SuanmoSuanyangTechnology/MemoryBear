@@ -400,12 +400,13 @@ beat_schedule_config = {
         "schedule": draft_data_clean_schedule,
         "args": (),
     },
-    "scan-emotion-stats": {
-        # 每天北京时间凌晨 1:00（UTC 17:00）增量同步昨日情绪明细（用户任务按 PG 判断 24h/48h 窗口）
-        "task": "app.tasks.scan_emotion_stats",
-        "schedule": crontab(hour=17, minute=0),
-        "args": (),
-    },
+    # 已迁移至 memory-jobs Beat，保留原配置便于回滚。
+    # "scan-emotion-stats": {
+    #     # 每天北京时间凌晨 1:00（UTC 17:00）增量同步昨日情绪明细（用户任务按 PG 判断 24h/48h 窗口）
+    #     "task": "app.tasks.scan_emotion_stats",
+    #     "schedule": crontab(hour=17, minute=0),
+    #     "args": (),
+    # },
     "scan-reembed-jobs": {
         # 重算对账：终结已跑完的 job，并重新派发扇出丢失/worker 已死的 job。
         # 周期需短于 JOB_HEARTBEAT_TTL_SECONDS，否则死掉的 job 会被判定为"仍在推进"。
