@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from redbear_model.binding_writes import check_model_write
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -711,6 +712,7 @@ async def delete_document_records(
         job.completed_at = utcnow_naive()
         job.error_type = job.next_at = job.lease_token = job.lease_expires_at = None
         await db.execute(delete(Chunk).where(Chunk.document_id == snapshot.document_id))
+        await db.run_sync(check_model_write, "documents", [snapshot.document_id], deleting=True)
         await db.execute(delete(Document).where(Document.id == snapshot.document_id))
         await db.commit()
         return wiki_pages

@@ -151,7 +151,7 @@ class AnnotationService:
             workspace_id=workspace_id,
             actor_id=actor_id,
         )
-        return RedBearEmbeddings.for_invoke(invoke_ref).embed_query(question) or None
+        return RedBearEmbeddings.for_invoke(invoke_ref).embed_documents([question])[0] or None
 
     # ==================== Similarity Matching ====================
 

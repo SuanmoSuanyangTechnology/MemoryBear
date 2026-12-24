@@ -9,6 +9,7 @@ from datetime import timedelta
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import lazyload
 
+from ..errors.mapping import model_admission_denied
 from ..models.owned import Chunk, ChunkCleanup, ChunkIndexBuild, Document, Knowledge
 from ..models.owned.chunk_jobs import KNN_FORWARD, KNN_REVERSE, KnnStage
 from ..rag.vdb.snapshot import require_complete
@@ -32,7 +33,7 @@ from .chunk_projection_batch import (
 from .knn_vectors import check_search, compare_units, copied_operations, read_units, validate_units
 
 logger = logging.getLogger(__name__)
-WORKER_STAGES = ("pending", *KNN_FORWARD, *KNN_REVERSE)
+WORKER_STAGES = ("pending", "graph_pending", *KNN_FORWARD, *KNN_REVERSE)
 
 
 def _due():
@@ -56,7 +57,7 @@ def _claim(runtime):
         now = db.scalar(select(database_now()))
         job.lease_expires_at = now + timedelta(seconds=runtime.settings.kb_chunk_es_lease_seconds)
         job.next_at = None
-        return job.knowledge_id, job.lease_token
+        return (job.knowledge_id, job.lease_token), job.status
 
 
 def _owned(db, key):
@@ -164,15 +165,51 @@ def _switch(runtime, key, count, *, idle_legacy=frozenset()):
             job.status = KnnStage.READY
             _release(job, wait=True)
             return
+        rebuild_graph = job.status == "pending" and knowledge_configuration(kb).graph_enabled
         kb.embedding_id = job.target_embedding_id
         kb.chunk_index_name = _indexes(job)[1]
         kb.updated_at = database_now()
         job.status = {
-            "pending": "done",
+            "pending": "graph_pending" if rebuild_graph else "done",
             KnnStage.SWITCHING: KnnStage.WATCHING,
             KnnStage.REVERTING: KnnStage.REVERTED,
         }[job.status]
-        _release(job)
+        if rebuild_graph:
+            # 与索引切换一起持久化待派发状态。派发失败或进程中断仍能按租约重试。
+            job.attempts = 0
+        else:
+            _release(job)
+
+    if rebuild_graph:
+        _dispatch_graph(runtime, key)
+
+
+def _dispatch_graph(runtime, key):
+    from ..tasks.dispatch import TaskDispatcher
+
+    with runtime.database.sync_session() as db, db.begin():
+        job = _owned(db, key)
+        if job is None or job.status != "graph_pending":
+            return
+        kb = db.get(Knowledge, key[0])
+        if (
+            kb is None or kb.status == 2 or kb.embedding_id != job.target_embedding_id
+            or kb.chunk_index_name != job.target_index or not knowledge_configuration(kb).graph_enabled
+        ):
+            job.status = "done"
+            _release(job)
+            return
+        generation = job.generation
+
+    TaskDispatcher(runtime=runtime).send_sync(
+        "app.core.rag.tasks.rebuild_evidence_graph_knowledge",
+        args=[str(key[0])], task_id=str(generation),
+    )
+    with runtime.database.sync_session() as db, db.begin():
+        job = _owned(db, key)
+        if job is not None and job.generation == generation and job.status == "graph_pending":
+            job.status = "done"
+            _release(job)
 
 
 def _rows(db, key, claims, *, reserve=False, profiles=None, copied=None):
@@ -295,8 +332,8 @@ def _project_page(runtime, key):
         _, destination = _indexes(job)
         target = job.target_embedding_id, destination
         remaining = _remaining(job)
+        _check_active(db.get(Knowledge, job.knowledge_id), job)
         if copying:
-            _check_active(db.get(Knowledge, job.knowledge_id), job)
             # 只有活动索引已经完成本次修订，原向量才可复用。
             remaining = remaining.where(~outstanding())
         doc_id = db.scalar(remaining.with_only_columns(Chunk.document_id)
@@ -368,15 +405,17 @@ def _project_page(runtime, key):
 
 
 def rebuild_once(runtime):
-    key = _claim(runtime)
-    if key is None:
+    claim = _claim(runtime)
+    if claim is None:
         return False
+    key, stage = claim
     try:
         settings = runtime.settings
         interval = min(settings.kb_chunk_es_lease_renew_interval_seconds,
                        settings.kb_chunk_es_lease_seconds / 3)
         with ThreadPoolExecutor(1) as pool:
-            future = pool.submit(_project_page, runtime, key)
+            work = _dispatch_graph if stage == "graph_pending" else _project_page
+            future = pool.submit(work, runtime, key)
             while not wait([future], timeout=interval).done:
                 with runtime.database.sync_session() as db, db.begin():
                     job = _owned(db, key)
@@ -397,7 +436,12 @@ def rebuild_once(runtime):
                 job.attempts += 1
                 job.error_type = type(exc).__name__[:128]
                 job.lease_token = job.lease_expires_at = None
-                if job.attempts >= runtime.settings.kb_chunk_es_max_attempts:
+                if job.status == "graph_pending":
+                    job.next_at = database_now() + timedelta(seconds=min(300, 2 ** min(job.attempts, 9)))
+                elif (
+                    model_admission_denied(exc)
+                    or job.attempts >= runtime.settings.kb_chunk_es_max_attempts
+                ):
                     if job.status in KNN_REVERSE:
                         job.status = KnnStage.WATCH_FAILED
                     elif job.status in KNN_FORWARD:

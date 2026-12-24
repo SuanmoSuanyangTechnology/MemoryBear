@@ -7,14 +7,17 @@ from sqlalchemy import (
     Integer,
     SmallInteger,
     String,
+    Text,
     UniqueConstraint,
+    text,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.core.utils.datetime_utils import utcnow_naive
 from app.db import Base
 
 
+# DDL owner: model-service migrations; host keeps this mapping for legacy reads.
 class ModelUsageRecord(Base):
     """模型调用用量记录（spec §13.3）：计量 stream 消费落表，兼 least-used 选路状态真源。"""
 
@@ -32,8 +35,8 @@ class ModelUsageRecord(Base):
     model_name = Column(String(255), nullable=False)
     capability = Column(String(32), nullable=False)
     stream = Column(Boolean, nullable=False, default=False)
-    input_tokens = Column(BigInteger, nullable=False, default=0)
-    output_tokens = Column(BigInteger, nullable=False, default=0)
+    input_tokens = Column(BigInteger, nullable=True)
+    output_tokens = Column(BigInteger, nullable=True)
     images_count = Column(Integer, nullable=True)
     latency_ms = Column(Integer, nullable=False)
     status = Column(String(20), nullable=False)
@@ -42,7 +45,23 @@ class ModelUsageRecord(Base):
     request_id = Column(String(64), nullable=True)
     created_at = Column(DateTime, nullable=False, default=utcnow_naive)
 
+    price_version_id = Column(Text)
+    metering_state = Column(String(20))
+    metering_detail = Column(JSONB(none_as_null=True))
+    invocation_id = Column(UUID(as_uuid=True))
+    call_status = Column(String(20))
+    call_completed_at = Column(DateTime)
+
     __table_args__ = (
+        Index(
+            "uq_usage_one_call_result", "invocation_id", unique=True,
+            postgresql_where=text("invocation_id IS NOT NULL AND call_status IS NOT NULL"),
+        ),
+        Index("ix_usage_ready", "id", postgresql_where=text("metering_state = 'ready'")),
+        Index(
+            "ix_usage_pending", "created_at", "id",
+            postgresql_where=text("metering_state = 'pending'"),
+        ),
         UniqueConstraint("event_id", name="uq_model_usage_records_event_id"),
         Index("ix_usage_tenant_time", "tenant_id", created_at.desc()),
         Index("ix_usage_channel_time", "channel_id", created_at.desc()),

@@ -1265,7 +1265,9 @@ class AppDslService:
                 system_prompt=cfg.get("system_prompt"),
                 model_parameters=cfg.get("model_parameters"),
                 default_model_config_id=self._resolve_model(
-                    cfg.get("default_model_config_ref"), tenant_id, warnings
+                    cfg.get("default_model_config_ref"), tenant_id, warnings,
+                    allowed_types=LLM_FAMILY_TYPES,
+                    require_tools=bool(cfg.get("tools")) or cfg.get("inference_mode") == "function_calling",
                 ),
                 knowledge_retrieval=self._resolve_knowledge_retrieval(
                     cfg.get("knowledge_retrieval"), workspace_id, tenant_id, warnings
@@ -1302,7 +1304,10 @@ class AppDslService:
                 master_agent_name=cfg.get("master_agent_name"),
                 model_parameters=cfg.get("model_parameters"),
                 default_model_config_id=self._resolve_model(
-                    cfg.get("default_model_config_ref"), tenant_id, warnings
+                    cfg.get("default_model_config_ref"), tenant_id, warnings,
+                    allowed_types=LLM_FAMILY_TYPES,
+                    require_tools=bool(cfg.get("sub_agents"))
+                    and cfg.get("orchestration_mode", "supervisor_loop") == "supervisor_loop",
                 ),
                 master_agent_id=self._resolve_release(cfg.get("master_agent_ref"), warnings),
                 sub_agents=self._resolve_sub_agents(
@@ -1459,6 +1464,7 @@ class AppDslService:
         tenant_id: uuid.UUID,
         warnings: list,
         allowed_types: Collection[str] | None = None,
+        *, require_tools: bool = False,
     ) -> str | None:
         if not ref:
             return None
@@ -1466,7 +1472,9 @@ class AppDslService:
         if model_id:
             try:
                 model_uuid = uuid.UUID(str(model_id))
-                resolved = get_importable_model_id(self.db, model_uuid, tenant_id, allowed_types)
+                resolved = get_importable_model_id(
+                    self.db, model_uuid, tenant_id, allowed_types, require_tools=require_tools
+                )
                 if resolved:
                     return str(resolved)
             except (ValueError, AttributeError):
@@ -1480,6 +1488,7 @@ class AppDslService:
                 provider=ref.get("provider"),
                 ref_type=ref.get("type"),
                 allowed_types=allowed_types,
+                require_tools=require_tools,
             )
             if resolved:
                 return str(resolved)
@@ -1996,7 +2005,9 @@ class AppDslService:
                         except ValueError:
                             ref_dict = {"name": model_ref}
                     if ref_dict:
-                        resolved_model_id = self._resolve_model(ref_dict, tenant_id, warnings)
+                        resolved_model_id = self._resolve_model(
+                            ref_dict, tenant_id, warnings, allowed_types=LLM_FAMILY_TYPES
+                        )
                         if resolved_model_id:
                             config["model_id"] = resolved_model_id
                             if "model_ref" in config:

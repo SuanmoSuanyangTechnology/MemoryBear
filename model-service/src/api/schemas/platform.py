@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, NaiveDatetime
 
 from ...models.models_model import ModelType
 from ...schemas.model_schema import RejectLegacyModelFields, RejectUnknownModelColumns
@@ -30,11 +32,18 @@ class PlatformModelStatusRequest(BaseModel):
 
 
 class PlatformChannelProvisionRequest(BaseModel):
-    tenant_name: str = Field(..., min_length=1, description="上游 key 名称（租户名）")
-    quota_limit: float = Field(..., ge=0, description="网关额度（初始赠送金额）")
+    tenant_name: str = Field(..., min_length=1, description="租户名")
+    quota_limit: float = Field(..., ge=0, description="兼容旧请求字段，本地签发不处理额度")
+
+
+class PlatformChannelChangeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["enable", "disable", "rotate", "revoke", "reissue"]
+    expected_updated_at: NaiveDatetime | None = Field(..., description="原渠道 UTC 时间，保留微秒")
 
 
 __all__ = [
+    "PlatformChannelChangeRequest",
     "PlatformChannelProvisionRequest",
     "PlatformModelCreateRequest",
     "PlatformModelStatusRequest",

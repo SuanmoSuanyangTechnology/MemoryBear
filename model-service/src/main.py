@@ -7,11 +7,20 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from pydantic import SecretStr
+
+if TYPE_CHECKING:
+    from .services.billing_worker import BillingWorker
+    from .services.platform_inference import PlatformInference
 
 from fastapi import FastAPI
 from observability_core.logging import setup_logging
 from observability_core.middleware import TraceIdMiddleware
 from observability_core.request_logging import RequestLoggingFastAPI
+from redbear_model.bindings.api import install as install_model_references
 
 from .api.error_handlers import register_error_handlers
 from .api.router import internal_v1_router
@@ -64,11 +73,35 @@ def _sync_seed_models(runtime: ProcessRuntime, settings: ModelServiceSettings) -
         logger.warning("加载预定义模型时出错: %s", exc)
 
 
-def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
-    """Construct the internal API without connecting to dependencies."""
+def create_app(
+    settings: ModelServiceSettings | None = None,
+    *,
+    billing_worker: BillingWorker | None = None,
+    platform: PlatformInference | None = None,
+) -> FastAPI:
+    """平台推理由运行时关闭，扣款任务仅在宿主的 billing_client 上下文中运行。"""
+    if billing_worker is not None:
+        callbacks = (getattr(billing_worker, name, None) for name in ('run', 'price', 'deduct'))
+        leases = getattr(billing_worker, 'leases', None)
+        if not all(map(callable, callbacks)) or not all(
+            callable(getattr(leases, name, None)) for name in ('claim', 'renew', 'mark_settled')
+        ):
+            raise ValueError('Incomplete billing worker configuration')
 
     load_catalogs()
     service_settings = settings or get_settings()
+    key_file = service_settings.model_service_issuer_private_key_file
+    if key_file and service_settings.ops_service_base_url and platform is None:
+        # Application construction precedes both the HTTP and gRPC runtime clients.
+        try:
+            pem = Path(key_file).read_text(encoding='utf-8-sig').strip()
+            if not pem or not pem.isascii():
+                raise ValueError
+        except (OSError, ValueError):
+            raise RuntimeError('Cannot load MODEL_SERVICE_ISSUER_PRIVATE_KEY_FILE') from None
+        service_settings = service_settings.model_copy(update={
+            'model_service_issuer_private_key': SecretStr(pem),
+        })
     setup_logging(
         service_name="model-service",
         level=service_settings.model_service_log_level,
@@ -81,11 +114,14 @@ def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
     configure_i18n(service_settings.i18n_default_language)
     configure_settings(service_settings)
     runtime = ProcessRuntime(service_settings)
+    runtime.model_runtime.platform = platform
     # 迁入模块（channel_service / usage_publisher / redis_cache）经进程 runtime 取连接
     infrastructure_redis.configure(runtime.redis)
 
     model_auth_config = ModelAuthConfig(
         auth_mode=service_settings.model_service_auth_mode,
+        ops_public_key_file=service_settings.ops_service_issuer_public_key_file,
+        ops_kid=service_settings.ops_service_issuer_kid,
         service_name=service_settings.model_service_internal_name,
         jwks_url=service_settings.model_service_jwks_url,
         redis=runtime.redis.client,
@@ -137,16 +173,40 @@ def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
         usage_consumer = asyncio.create_task(
             run_usage_consumer(application.state.runtime.database.async_session)
         )
-        if grpc_server is not None:
-            await grpc_server.start()
+        tasks = [invalidation_listener, usage_consumer]
+        resources = contextlib.AsyncExitStack()
         try:
+            if grpc_server is not None:
+                await grpc_server.start()
+            worker = billing_worker
+            if (worker is None and platform is None and service_settings.ops_service_base_url
+                    and service_settings.model_service_issuer_private_key.get_secret_value().strip()
+                    and service_settings.model_service_issuer_kid.strip()):
+                from .services.billing_client import billing_client
+                from .services.billing_runtime import BillingLeases, locked_quote
+                from .services.billing_worker import BillingWorker as Worker
+
+                issuer = runtime.model_runtime.platform.credit_issuer
+                send = await resources.enter_async_context(
+                    billing_client(service_settings.ops_service_base_url, issuer)
+                )
+                sessions = runtime.database._get_async_session_factory()
+                worker = Worker(sessions, BillingLeases(sessions), locked_quote, deduct=send)
+            if worker is not None:
+                tasks.append(asyncio.create_task(worker.run(), name='billing-worker'))
+                logger.info('Billing worker started')
+            elif platform is not None:
+                logger.info('Billing worker disabled: injected platform requires an explicit billing_worker')
+            else:
+                logger.info('Billing worker disabled: no configured settlement client')
             yield
         finally:
             # 先停常驻任务再关连接池：任务取消期间仍可能持有会话/连接
-            for task in (invalidation_listener, usage_consumer):
+            for task in reversed(tasks):
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            await resources.aclose()
             if grpc_server is not None:
                 await grpc_server.stop(grace_s=service_settings.grpc_shutdown_grace_s)
             if gateway_auth is not None and hasattr(gateway_auth, "aclose"):
@@ -180,6 +240,9 @@ def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
     )
     # 语言解析最外层：401 等鉴权期响应也带正确 Content-Language（鉴权内部自取 lang 头）
     application.add_middleware(LanguageContextMiddleware)
+    install_model_references(
+        application, "model", lambda request: request.app.state.runtime.database.async_session()
+    )
     application.include_router(internal_v1_router)
 
     register_error_handlers(application)

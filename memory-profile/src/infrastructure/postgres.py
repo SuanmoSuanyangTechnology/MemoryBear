@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+from redbear_model.binding_writes import ModelBindingSession
 from sqlalchemy import event, select
 from sqlalchemy.exc import DisconnectionError
 from sqlalchemy.ext.asyncio import (
@@ -136,6 +137,7 @@ class PostgresManager:
                 self._session_factory = async_sessionmaker(
                     bind=engine,
                     class_=AsyncSession,
+                    sync_session_class=ModelBindingSession,
                     autoflush=False,
                     expire_on_commit=False,
                 )

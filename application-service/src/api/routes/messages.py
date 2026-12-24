@@ -88,6 +88,7 @@ from ...services.message_feedback_service import FavoriteService, FeedbackServic
 from ...services.message_report_service import ReportService
 from ...services.multi_agent_service import MultiAgentService
 from ...services.workflow_service import WorkflowService
+from ...services.workspace_service import get_workspace_storage_type_without_auth_async
 from ...utils.app_config_utils import agent_config_4_app_release
 from ...utils.datetime_utils import to_timestamp_ms
 from ...utils.sse_stream import sse_response
@@ -229,6 +230,10 @@ async def regenerate_message(
             )
         return success(data=WorkflowRegenerateResponse(**result))
 
+    # Resolve once before the stream starts for both Agent and supervisor prompts.
+    async with get_async_db_context() as adb:
+        storage_type = await get_workspace_storage_type_without_auth_async(adb, workspace_id)
+
     # ---- multi-agent cluster branch (MULTI_AGENT) ----
     # Reruns through the orchestrator (keeping supervisor routing / sub-agent
     # orchestration); version management aligns with Agent apps. Cluster messages
@@ -246,6 +251,7 @@ async def regenerate_message(
                             variables=payload.variables,
                             web_search=payload.web_search,
                             memory=payload.memory,
+                            storage_type=storage_type,
                             # Same as Agent: thinking is decided solely by the
                             # config's deep_thinking flag
                             thinking=True,
@@ -262,6 +268,7 @@ async def regenerate_message(
                 variables=payload.variables,
                 web_search=payload.web_search,
                 memory=payload.memory,
+                storage_type=storage_type,
                 thinking=True,
             )
         return success(data=RegenerateResponse(**result))
@@ -273,6 +280,7 @@ async def regenerate_message(
                 async for event in svc.regenerate_stream(
                         message_id=message_id,
                         agent_config=agent_cfg,
+                        storage_type=storage_type,
                         model_config=model_config,
                         workspace_id=workspace_id,
                         user_id=str(principal.actor_id),
@@ -286,6 +294,7 @@ async def regenerate_message(
         result = await AgentRunService(db).regenerate(
             message_id=message_id,
             agent_config=agent_cfg,
+            storage_type=storage_type,
             model_config=model_config,
             workspace_id=workspace_id,
             user_id=str(principal.actor_id),

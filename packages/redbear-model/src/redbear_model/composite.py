@@ -21,7 +21,7 @@ config JSON `members[]` 声明的成员模型：每个成员是一个普通 conf
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from uuid import UUID
 
 from pydantic import Field
@@ -38,6 +38,7 @@ from .errors import CredentialDecryptError, NoAvailableChannelError
 from .resolver import (
     build_resolved_from_channel,
     match_channel_candidates,
+    match_platform_speedbear_channels,
     order_channel_candidates,
 )
 
@@ -70,6 +71,7 @@ def composite_candidate_chain(
     *,
     tenant_id: UUID,
     loads: Mapping[UUID, int] | None = None,
+    accept: Callable[[ModelConfigSnapshot, ChannelSnapshot], bool] | None = None,
 ) -> list[CompositeCandidate]:
     """成员声明顺序 × 成员内有序渠道链展平（纯函数，无 I/O、不解密）。
 
@@ -77,19 +79,32 @@ def composite_candidate_chain(
     此处显式跳过以省一次匹配。
     """
     chain: list[CompositeCandidate] = []
+    by_id = {ch.id: ch for ch in channel_pool}
+    explicit = composite.bound_group
     for member in members:
         if not _member_accessible(member.config, tenant_id):
             continue
-        candidates = match_channel_candidates(
-            member.config,
-            channel_pool,
-            model_name=member.model_name,
-        )
+        config = member.config
+        if explicit and config.provider is ModelProvider.SPEEDBEAR and config.custom_channel_id is None:
+            candidates = match_platform_speedbear_channels(channel_pool)
+            # 前面的成员仍可先执行，不能跳过缺失、撤销或归属不明的平台绑定。
+            if len(candidates) != 1 or "revoked" in candidates[0].extra:
+                break
+        else:
+            pool = channel_pool
+            if config.custom_channel_id is not None:
+                bound = by_id.get(config.custom_channel_id)
+                if bound is None:
+                    continue
+                pool = [bound]
+            candidates = match_channel_candidates(config, pool, model_name=member.model_name)
         if not candidates:
             continue
         for channel in order_channel_candidates(
             candidates, model_name=member.model_name, loads=loads
         ):
+            if accept is not None and not accept(config, channel):
+                continue
             chain.append(
                 CompositeCandidate(
                     member=member.config,
@@ -115,6 +130,7 @@ def resolve_composite_head(
     tenant_id: UUID,
     cipher: CredentialCipher,
     loads: Mapping[UUID, int] | None = None,
+    accept: Callable[[ModelConfigSnapshot, ChannelSnapshot], bool] | None = None,
 ) -> tuple[ResolvedModelConfig, list[CompositeCandidate]]:
     """首个可解密候选及其后有序切片（failover plan 构建用）。
 
@@ -123,7 +139,7 @@ def resolve_composite_head(
     （warning）；全败 → NoAvailableChannelError。
     """
     chain = composite_candidate_chain(
-        composite, members, channel_pool, tenant_id=tenant_id, loads=loads
+        composite, members, channel_pool, tenant_id=tenant_id, loads=loads, accept=accept
     )
     for index, candidate in enumerate(chain):
         try:
@@ -135,6 +151,8 @@ def resolve_composite_head(
                 cipher=cipher,
             )
         except CredentialDecryptError as exc:
+            if candidate.channel.source == "platform" and composite.bound_group:
+                raise
             logger.warning(
                 "composite %s member %s channel %s credential decrypt failed: %s",
                 composite.model_config_id,

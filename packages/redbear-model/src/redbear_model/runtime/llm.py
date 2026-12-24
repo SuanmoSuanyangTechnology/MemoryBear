@@ -28,6 +28,7 @@ from redbear_model.providers.bedrock import (
 )
 from redbear_model.providers.ollama import build_ollama_params, load_ollama_llm_class
 from redbear_model.providers.openai import (
+    OPENAI_CHAT_PROVIDERS,
     CompatibleChatOpenAI,
     build_openai_compatible_params,
 )
@@ -174,18 +175,9 @@ def _create_provider_model(
     pool: ModelClientPool,
 ):
     provider = config.provider
-    if provider in {
-        ModelProvider.OPENAI,
-        ModelProvider.XINFERENCE,
-        ModelProvider.GPUSTACK,
-        ModelProvider.SPEEDBEAR,
-        ModelProvider.MINIMAX,
-        ModelProvider.VOLCANO,
-        ModelProvider.DASHSCOPE,
-    }:
-        return CompatibleChatOpenAI(
-            **build_openai_compatible_params(config, pool.get_http_clients())
-        )
+    if provider in OPENAI_CHAT_PROVIDERS:
+        clients = pool.get_http_clients(custom_protocol=config.custom_protocol)
+        return CompatibleChatOpenAI(**build_openai_compatible_params(config, clients))
     if provider is ModelProvider.OLLAMA:
         return load_ollama_llm_class()(**build_ollama_params(config))
     if provider is ModelProvider.BEDROCK:

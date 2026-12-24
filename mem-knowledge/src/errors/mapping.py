@@ -175,6 +175,15 @@ def _exception_chain(exc: BaseException | None) -> Iterator[BaseException]:
             pending.append(current.__cause__)
 
 
+def model_admission_denied(exc: BaseException) -> bool:
+    if not isinstance(exc, ModelInvokeFailedError):
+        return False
+    code = coerce_code(exc.remote_code)
+    return code in {BizCode.QUOTA_EXCEEDED, BizCode.FORBIDDEN} or (
+        code == BizCode.SERVICE_UNAVAILABLE and not exc.retryable
+    )
+
+
 def model_progress_reason(exc: BaseException) -> str | None:
     """进度只使用模型服务的用户文案或本地错误词表，禁止回显诊断详情。"""
     for cause in _exception_chain(exc):
@@ -290,13 +299,14 @@ def _with_public_error(
         None,
     )
     upstream_code = (coerce_code(remote.remote_code) or None) if remote else None
+    quota_exceeded = upstream_code == BizCode.QUOTA_EXCEEDED
     remote_status = _model_service_http_status(remote, upstream_code) if remote else None
     error = KnowledgeError.from_code(
         legacy.code,
         params=legacy.params,
-        status_code=legacy.status_code,
-        response_code=public.response_code,
-        http_status_override=remote_status or _model_http_status(public, cause),
+        status_code=402 if quota_exceeded else legacy.status_code,
+        response_code=upstream_code if quota_exceeded else public.response_code,
+        http_status_override=402 if quota_exceeded else remote_status or _model_http_status(public, cause),
         upstream_response_code=upstream_code,
     )
     error.__cause__ = cause
