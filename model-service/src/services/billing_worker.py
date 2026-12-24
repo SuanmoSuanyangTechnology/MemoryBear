@@ -43,7 +43,7 @@ class BillingWorker:
             await db.execute(insert(Detail).values(**values).on_conflict_do_nothing(
                 index_elements=[Detail.usage_record_id]))
             detail = await db.scalar(select(Detail).where(Detail.usage_record_id == u.usage_record_id))
-            if any(getattr(detail, k) != v for k, v in values.items()):
+            if detail is None or any(getattr(detail, k) != v for k, v in values.items()):
                 raise BillingError('snapshot_conflict')
             return detail.id, detail.status, detail.ledger_entry_id
 
