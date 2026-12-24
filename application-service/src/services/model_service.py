@@ -32,6 +32,8 @@ from ..errors import BusinessException
 from ..errors import BizCode
 from ..integrations.model.invoke_backend import RemoteInvokeRef
 
+from redbear_model.bindings import client as model_bindings
+from redbear_model.bindings.contracts import ModelCandidate
 from redbear_model import (
     CredentialDecryptError,
     FailoverPlan,
@@ -1002,23 +1004,37 @@ class ModelApiKeyService:
 
     @staticmethod
     def _channel_reference(
-        db: Session, model: ModelConfig, tenant_id: uuid.UUID, config_id: uuid.UUID
-    ) -> RuntimeModelKey:
+        model: ModelConfig | None, tenant_id: uuid.UUID, config_id: uuid.UUID,
+        *, platform_name: str | None = None,
+    ) -> RuntimeModelKey | None:
         """只预取渠道引用，发送时由模型服务重新核验绑定。"""
-        channel_id = model.custom_channel_id
+        channel_id = model.custom_channel_id if model is not None else None
+        member: ModelConfig | ModelCandidate | None = model
         if channel_id is None:
-            channel_id = ModelConfigRepository.platform_channel_id(db, tenant_id)
+            try:
+                refs = model_bindings.model_candidates(
+                    tenant_id, [], [platform_name] if platform_name is not None else [], platform=True,
+                )
+            except model_bindings.Unavailable as exc:
+                raise BusinessException("平台模型服务不可用", BizCode.SERVICE_UNAVAILABLE) from exc
+            channel_id = refs.platform_channel_id
+            if platform_name is not None and channel_id is not None:
+                if len(refs.models) != 1:
+                    return None
+                member = refs.models[0]
         if channel_id is None:
             raise BusinessException(
                 "当前租户未绑定 SpeedBear Key，请联系平台管理员初始化",
                 BizCode.SPEEDBEAR_CHANNEL_MISSING,
             )
-        profile = profile_of(model)
-        capabilities, is_omni = profile.legacy_capability_view(model.provider)
+        if member is None:
+            return None
+        profile = profile_of(member)
+        capabilities, is_omni = profile.legacy_capability_view(member.provider)
         key = RuntimeModelKey(
             id=channel_id,
-            model_name=model.name,
-            provider=model.provider,
+            model_name=member.name,
+            provider=member.provider,
             api_key=None,
             capability=[str(item) for item in capabilities],
             is_omni=is_omni,
@@ -1086,11 +1102,13 @@ class ModelApiKeyService:
             return None
         if model_config.custom_channel_id is not None and model_config.is_public:
             return None
-        if model_config.custom_channel_id is not None or (
-            model_config.provider == ModelProvider.SPEEDBEAR
-            and (model_config.is_public or model_config.model_id is not None)
+        # 回填的手动渠道继续按原供应商解析凭据，语音等本地调用仍需使用它。
+        if not model_config.is_legacy_channel and (
+            model_config.custom_channel_id is not None
+            or (model_config.provider == ModelProvider.SPEEDBEAR
+                and (model_config.is_public or model_config.model_id is not None))
         ):
-            return ModelApiKeyService._channel_reference(db, model_config, tenant_id, model_config_id)
+            return ModelApiKeyService._channel_reference(model_config, tenant_id, model_config_id)
 
         if model_config.provider == ModelProvider.COMPOSITE:
             # 仅旧成员在本地解析。遇到平台或指定连接时，保留分组 ID 交给模型服务选路。
@@ -1107,14 +1125,13 @@ class ModelApiKeyService:
                     else:
                         return ModelApiKeyService._runtime_api_key_from_resolved(head.resolved)
                 if spec.model_config_id is None:
-                    member = ModelConfigRepository.get_platform_member(db, spec.model_name, tenant_id)
-                else:
-                    member = ModelConfigRepository.get_by_id(
-                        db, spec.model_config_id, tenant_id=tenant_id
+                    return ModelApiKeyService._channel_reference(
+                        None, tenant_id, model_config_id, platform_name=spec.model_name,
                     )
+                member = ModelConfigRepository.get_by_id(db, spec.model_config_id, tenant_id=tenant_id)
                 if member is None:
                     return None
-                if spec.model_config_id is not None and (
+                if (
                     model_config.is_public
                     or member.custom_channel_id is None
                     or member.is_public
@@ -1123,7 +1140,7 @@ class ModelApiKeyService:
                     or (member.provider, member.name) != (spec.provider, spec.model_name)
                 ):
                     return None
-                return ModelApiKeyService._channel_reference(db, member, tenant_id, model_config_id)
+                return ModelApiKeyService._channel_reference(member, tenant_id, model_config_id)
 
         try:
             if model_config.provider == ModelProvider.COMPOSITE:

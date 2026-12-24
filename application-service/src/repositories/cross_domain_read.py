@@ -17,6 +17,9 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from redbear_model.bindings import client as model_bindings
+from redbear_model.bindings.contracts import ModelCandidate
+from redbear_model.bindings.source import binding_requirements
 from redbear_model.providers.openai import OPENAI_CHAT_PROVIDERS, OPENAI_EMBEDDING_PROVIDERS
 from redbear_model.usage.statistics import app_token_metrics
 from sqlalchemy import (
@@ -221,21 +224,6 @@ model_configs = Table(
 _VISIBLE_MODEL = model_configs.c.custom_removed_at.is_(None) & or_(
     model_configs.c.custom_channel_id.is_(None),
     model_configs.c.type != "",
-)
-
-
-model_channels = Table(
-    "model_channels",
-    cross_domain_metadata,
-    Column("id", PgUUID(as_uuid=True), primary_key=True),
-    Column("tenant_id", PgUUID(as_uuid=True)),
-    Column("provider", String),
-    Column("source", String),
-    Column("custom_protocol", String),
-    Column("api_base", String),
-    Column("extra", JSONB),
-    Column("is_active", Boolean),
-    Column("model_names", JSONB),
 )
 
 
@@ -736,99 +724,78 @@ def get_skill_row(db: Session, skill_id: UUID) -> Row | None:
     return db.execute(select(skills).where(skills.c.id == skill_id)).first()
 
 
-def _importable_model(tenant_id: UUID, require_tools: bool):
-    """按专用渠道归属检查自备配置，旧配置沿用租户及公开范围。"""
-    model, channel = model_configs.c, model_channels.c
-    available = exists().where(
-        channel.id == model.custom_channel_id,
-        channel.tenant_id == tenant_id,
-        channel.provider == model.provider,
-        channel.is_active.is_(True),
-        ~func.coalesce(channel.extra.has_key("revoked"), False),
-    )
-    legacy = available.where(
-        model.is_legacy_channel.is_(True),
-        channel.source == "manual",
-        (channel.model_names == []) | channel.model_names.has_key(model.name),
-    )
-    bound = available.where(
-        model.is_legacy_channel.is_(False),
-        channel.source == "custom",
-        channel.custom_protocol == "openai",
-        channel.api_base != "",
-        channel.model_names.has_key(model.name),
-    )
-    supported = or_(
-        model.type.in_(LLM_FAMILY_TYPES) & model.provider.in_(OPENAI_CHAT_PROVIDERS)
-        & model.output_modalities.any("text"),
-        (model.type == "embedding") & model.provider.in_(OPENAI_EMBEDDING_PROVIDERS),
-    )
+class ImportModels:
+    """按当前导入范围一次收集模型候选，保持模型服务返回的租户及创建时间顺序。"""
+
+    def __init__(self, tenant_id: UUID, refs: list[dict | str | UUID | None]) -> None:
+        self.by_id: dict[UUID, ModelCandidate] = {}
+        self.by_name: dict[str, list[ModelCandidate]] = {}
+        ids, names = set(), set()
+        for ref in refs:
+            value = ref.get("id") if isinstance(ref, dict) else ref
+            if value:
+                try:
+                    ids.add(UUID(str(value)))
+                except ValueError:
+                    if isinstance(ref, str):
+                        names.add(ref)
+            if isinstance(ref, dict) and ref.get("name"):
+                names.add(ref["name"])
+        model_ids, model_names = list(ids), list(names)
+        for start in range(0, max(len(ids), len(names)), 100):
+            batch = model_names[start:start + 100]
+            data = model_bindings.model_candidates(tenant_id, model_ids[start:start + 100], batch)
+            requested = set(batch)
+            for row in data.models:
+                self.by_id[row.id] = row
+                if row.name in requested:
+                    self.by_name.setdefault(row.name, []).append(row)
+
+
+def _importable_model(
+    row: ModelCandidate, allowed_types: Collection[str] | None, require_tools: bool, params: dict | None,
+) -> bool:
+    if allowed_types and row.type not in allowed_types:
+        return False
+    if not row.custom:
+        return True
+    if row.type in LLM_FAMILY_TYPES:
+        if row.provider not in OPENAI_CHAT_PROVIDERS or "text" not in row.output_modalities:
+            return False
+    elif row.type != "embedding" or row.provider not in OPENAI_EMBEDDING_PROVIDERS:
+        return False
+    modality, features = binding_requirements("llm", params)
     if require_tools:
-        supported &= model.features.any("function_call")
-    return (
-        model.is_active.is_(True)
-        & ~exists().where(model_bases.c.id == model.model_id, model_bases.c.is_deprecated.is_(True))
-        & or_(
-            model.custom_channel_id.is_(None)
-            & ((model.tenant_id == tenant_id) | model.is_public.is_(True)),
-            (model.tenant_id == tenant_id) & model.is_public.is_(False)
-            # 已核实的历史 SpeedBear 自备渠道也按上面的连接归属和来源校验。
-            & model.custom_removed_at.is_(None)
-            & (legacy | (model.input_modalities.any("text") & supported & bound)),
-        )
-    )
+        features.append("function_call")
+    return {"text", modality}.issubset(row.input_modalities) and set(features).issubset(row.features)
 
 
 def get_importable_model_id(
-    db: Session,
-    model_id: UUID,
-    tenant_id: UUID,
-    allowed_types: Collection[str] | None = None,
-    *, require_tools: bool = False,
+    db: Session, model_id: UUID, tenant_id: UUID, allowed_types: Collection[str] | None = None,
+    *, require_tools: bool = False, params: dict | None = None, candidates: ImportModels | None = None,
 ) -> UUID | None:
-    """Active model config by exact id admitted to the tenant (host
-    ``AppDslService._resolve_model`` id probe: the tenant's own configs plus
-    public ones, optionally narrowed to the allowed types)."""
-
-    filters = [_importable_model(tenant_id, require_tools), model_configs.c.id == model_id]
-    if allowed_types:
-        filters.append(model_configs.c.type.in_(allowed_types))
-    return db.execute(select(model_configs.c.id).where(*filters)).scalar_one_or_none()
+    row = (candidates or ImportModels(tenant_id, [model_id])).by_id.get(model_id)
+    if row is not None and _importable_model(row, allowed_types, require_tools, params):
+        return row.id
+    return None
 
 
 def find_importable_model_id_by_name(
-    db: Session,
-    tenant_id: UUID,
-    name: str,
-    provider: str | None = None,
-    ref_type: str | None = None,
-    allowed_types: Collection[str] | None = None,
-    *, require_tools: bool = False,
+    db: Session, tenant_id: UUID, name: str, provider: str | None = None, ref_type: str | None = None,
+    allowed_types: Collection[str] | None = None, *, require_tools: bool = False,
+    params: dict | None = None, candidates: ImportModels | None = None,
 ) -> UUID | None:
-    """Name match for imported model refs (host ``AppDslService._resolve_model``
-    name probe): newest active match first, tenant-owned rows preferred over
-    public ones. A legacy ``chat`` ref type is resolved as the llm family."""
-
-    filters = [_importable_model(tenant_id, require_tools), model_configs.c.name == name]
-    if allowed_types:
-        filters.append(model_configs.c.type.in_(allowed_types))
-    if provider:
-        filters.append(model_configs.c.provider == provider)
-    if isinstance(ref_type, str) and ref_type.lower() in LLM_FAMILY_TYPES:
-        filters.append(model_configs.c.type.in_(LLM_FAMILY_TYPES))
-    elif ref_type:
-        filters.append(model_configs.c.type == ref_type)
-
-    return db.scalar(
-        select(model_configs.c.id)
-        .where(*filters)
-        .order_by(
-            (model_configs.c.tenant_id == tenant_id).desc().nulls_last(),
-            model_configs.c.created_at.desc().nulls_last(),
-            model_configs.c.id.desc(),
-        )
-        .limit(1)
-    )
+    choices = candidates or ImportModels(tenant_id, [{"name": name}])
+    for row in choices.by_name.get(name, ()):
+        if provider and provider != row.provider:
+            continue
+        if ref_type and ref_type != row.type and not (
+            ref_type.lower() in LLM_FAMILY_TYPES and row.type in LLM_FAMILY_TYPES
+        ):
+            continue
+        if _importable_model(row, allowed_types, require_tools, params):
+            return row.id
+    return None
 
 
 def get_importable_tool_id(db: Session, tool_id: UUID, tenant_id: UUID) -> UUID | None:

@@ -14,6 +14,8 @@ from .contracts import (
     Checked,
     EmbeddingModels,
     EmbeddingSelection,
+    ModelCandidates,
+    ModelLookup,
     PlatformApps,
     PlatformModel,
     Query,
@@ -73,9 +75,13 @@ def _call(owner: str, action: str, body: BaseModel) -> object:
     return _post(owner, action, body)
 
 
-def workspace_scopes(ids: list[UUID]) -> dict[UUID, WorkspaceScope | None]:
+def workspace_scopes(
+    ids: list[UUID], *, embedding_tenant: UUID | None = None,
+) -> dict[UUID, WorkspaceScope | None]:
     try:
-        raw = _call("identity", "resolve", Resolve(workspace_ids=ids))
+        raw = _call("identity", "resolve", Resolve(
+            workspace_ids=ids, include_embedding=embedding_tenant is not None, tenant_id=embedding_tenant,
+        ))
         result = TypeAdapter(dict[UUID, WorkspaceScope | None]).validate_python(raw)
     except ValidationError as exc:
         raise Unavailable("空间归属响应无效") from exc
@@ -84,8 +90,8 @@ def workspace_scopes(ids: list[UUID]) -> dict[UUID, WorkspaceScope | None]:
     return result
 
 
-def resolve(ids: list[UUID]) -> dict[UUID, WorkspaceScope]:
-    scopes = workspace_scopes(ids)
+def resolve(ids: list[UUID], *, embedding_tenant: UUID | None = None) -> dict[UUID, WorkspaceScope]:
+    scopes = workspace_scopes(ids, embedding_tenant=embedding_tenant)
     if None in scopes.values():
         raise Unavailable("无法核实空间归属")
     return {wid: scope for wid, scope in scopes.items() if scope is not None}
@@ -122,15 +128,7 @@ async def embedding_switch(
     ids = list(dict.fromkeys(mid for mid in (old, new) if mid is not None))
     if not ids:
         return None, None, False
-    body = EmbeddingSelection(tenant_id=tenant_id, model_ids=ids)
-    try:
-        result = EmbeddingModels.model_validate(
-            await asyncio.to_thread(_post, "model", "embedding-models", body)
-        )
-    except ValidationError as exc:
-        raise Unavailable("切换模型响应无效") from exc
-    if result.tenant_id != tenant_id or result.models.keys() != set(ids):
-        raise Unavailable("切换模型响应范围不完整")
+    result = await _embedding_models(EmbeddingSelection(tenant_id=tenant_id, model_ids=ids))
 
     def name(mid: UUID | None) -> str | None:
         if mid is None or (omit_deprecated and result.models[mid].deprecated):
@@ -138,6 +136,29 @@ async def embedding_switch(
         return result.models[mid].name
 
     return name(old), name(new), any(row.protected for row in result.models.values())
+
+
+async def _embedding_models(body: EmbeddingSelection) -> EmbeddingModels:
+    try:
+        result = EmbeddingModels.model_validate(
+            await asyncio.to_thread(_post, "model", "embedding-models", body)
+        )
+    except ValidationError as exc:
+        raise Unavailable("切换模型响应无效") from exc
+    if result.tenant_id != body.tenant_id or result.models.keys() != set(body.model_ids):
+        raise Unavailable("切换模型响应范围不完整")
+    return result
+
+
+async def legacy_projections(tenant_id: UUID, ids: list[UUID]) -> set[UUID]:
+    """批量确认仍能读取原图谱投影的配置。未明确确认时保持按配置隔离。"""
+    eligible = set()
+    for start in range(0, len(ids), 100):
+        result = await _embedding_models(EmbeddingSelection(
+            tenant_id=tenant_id, model_ids=ids[start:start + 100], check_projections=True,
+        ))
+        eligible.update(mid for mid, info in result.models.items() if info.legacy_projection)
+    return eligible
 
 
 def validate(body: Validation) -> None:
@@ -203,4 +224,20 @@ def collect(query: Query) -> References:
         result.bindings.extend(data.bindings)
         result.prior.extend(data.prior)
         result.impacts.extend(data.impacts)
+    return result
+
+
+def model_candidates(
+    tenant_id: UUID, ids: list[UUID], names: list[str], *, platform: bool = False,
+) -> ModelCandidates:
+    """按批次取得导入候选或平台预取元数据，调用方不查询模型渠道表。"""
+    body = ModelLookup(tenant_id=tenant_id, model_ids=ids, names=names, platform=platform)
+    try:
+        result = ModelCandidates.model_validate(_call("model", "candidates", body))
+    except ValidationError as exc:
+        raise Unavailable("模型候选响应不完整") from exc
+    if result.tenant_id != body.tenant_id or any(
+        row.id not in ids and row.name not in names for row in result.models
+    ):
+        raise Unavailable("模型候选范围不一致")
     return result

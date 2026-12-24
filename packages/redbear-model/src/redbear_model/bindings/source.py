@@ -12,6 +12,35 @@ from .contracts import Binding, Owner, Query, References
 MODALITIES = {"vision": "image", "audio": "audio", "video": "video"}
 
 
+def binding_requirements(kind: str, params: dict | None) -> tuple[str, list[str]]:
+    """导入选型和写入复核使用一致的模态与能力要求。"""
+    params = params or {}
+    modality = MODALITIES.get(kind, "text")
+    if kind == "llm" and params.get("vision") is True:
+        modality = "image"
+    features = []
+    if kind == "llm" and (
+        params.get("tools")
+        or params.get("inference_mode") == "function_calling"
+        or (params.get("orchestration_mode") == "supervisor_loop" and params.get("sub_agents"))
+    ):
+        features.append("function_call")
+    nested = params.get("model_parameters") or {}
+    if (
+        nested.get("deep_thinking")
+        or nested.get("thinking_budget_tokens") is not None
+        or (params.get("thinking") or {}).get("enable") is True
+    ):
+        features.append("thinking")
+    if (
+        nested.get("json_output")
+        or params.get("json_output")
+        or params.get("structured_output")
+    ):
+        features.append("json_output")
+    return modality, features
+
+
 class Source:
     def __init__(
         self,
@@ -70,30 +99,7 @@ class Source:
             return
         if self.wanted is not None and mid not in self.wanted:
             return
-        params = params or {}
-        modality = MODALITIES.get(kind, "text")
-        if kind == "llm" and params.get("vision") is True:
-            modality = "image"
-        features = []
-        if kind == "llm" and (
-            params.get("tools")
-            or params.get("inference_mode") == "function_calling"
-            or (params.get("orchestration_mode") == "supervisor_loop" and params.get("sub_agents"))
-        ):
-            features.append("function_call")
-        nested = params.get("model_parameters") or {}
-        if (
-            nested.get("deep_thinking")
-            or nested.get("thinking_budget_tokens") is not None
-            or (params.get("thinking") or {}).get("enable") is True
-        ):
-            features.append("thinking")
-        if (
-            nested.get("json_output")
-            or params.get("json_output")
-            or params.get("structured_output")
-        ):
-            features.append("json_output")
+        modality, features = binding_requirements(kind, params)
         self.data.bindings.append(
             Binding(
                 model_id=mid,

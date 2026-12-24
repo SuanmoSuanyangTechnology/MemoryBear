@@ -151,6 +151,18 @@ class ModelBindingSession(Session):
                 state.attrs[key].history.has_changes() for key in fields if key in state.attrs
             ):
                 continue
+            # 失败收尾不新增或恢复引用。即使目标服务故障，也要能记录失败并释放租约。
+            if (
+                table == "chunk_index_builds"
+                and not state.attrs.target_embedding_id.history.has_changes()
+                and row.status in ("failed", "knn_failed", "knn_watch_failed")
+                and state.attrs.status.history.deleted
+                and state.attrs.status.history.deleted[0] in (
+                    "pending", "knn_building", "knn_ready", "knn_switching",
+                    "knn_watching", "knn_reverting",
+                )
+            ):
+                continue
             if (
                 table == "workspaces"
                 and state.attrs.is_active.history.has_changes()

@@ -36,6 +36,7 @@ from ..repositories.model_repository import ModelConfigRepository
 from ..schemas.invoke_schema import EmbeddingParams, RerankParams
 from ..utils.datetime_utils import to_timestamp_ms
 from .billing_client import check_admission, credit_http_client
+from .billing_reader import _tier
 from .channel_cooldown import CooldownTracker
 from .invoke_runner import upstream_finished
 from .invoke_service import (
@@ -167,7 +168,25 @@ def _catalog_price(
             or type(basis.get("unit_size")) is not int
         ):
             raise ValueError("售价单位不匹配")
-        parse_decimal(row.sale_prices.get(key), key)
+        if key in row.sale_prices:
+            parse_decimal(row.sale_prices[key], key)
+    costs, sales = row.cost_prices.get("tiers"), row.sale_prices.get("tiers", [])
+    if not isinstance(sales, list) or (not sales and any(key not in row.sale_prices for key in dimensions)):
+        raise ValueError("缺少生效的售价")
+    if sales:
+        # 结算优先采用阶梯。末档须覆盖上下文上限，未知上限须有无界档。
+        if capability == "tts" or not isinstance(costs, list) or not costs:
+            raise ValueError("阶梯价格不完整")
+        _tier(row.sale_prices, model.context_length if model.context_length is not None else 0)
+        if model.context_length is None and sales[-1]["max_tokens"] is not None:
+            raise ValueError("阶梯价格未覆盖全部输入")
+        for cost, sale in zip(costs, sales, strict=True):
+            if not isinstance(cost, dict) or "max_tokens" not in cost or cost["max_tokens"] != sale["max_tokens"]:
+                raise ValueError("阶梯价格区间不一致")
+            for key in dimensions:
+                if key not in cost:
+                    raise ValueError("阶梯价格维度不完整")
+                parse_decimal(sale.get(key), key)
     return PriceVersion(
         str(row.id),
         model_id,
@@ -291,8 +310,8 @@ class PlatformInference:
         self._catalog = catalog
         self._speech_models = speech_models or {}
         self._inspection = inspection
-        self._input_usage = input_usage if input_usage is not None else {}
-        self._stream_usage = stream_usage if stream_usage is not None else {}
+        self._input_usage = input_usage
+        self._stream_usage = stream_usage
         self._admit = admit
         self._credit_client: httpx.AsyncClient | None = None
         self._issuer = LocalTokenIssuer(
@@ -565,7 +584,15 @@ class PlatformInference:
         skip_if_cooled: bool,
     ) -> InvokeOutcome | None:
         base = self._gateway(entry, model_id)
-        fields = self._input_usage.get((entry.model_config_id, entry.profile.type), frozenset())
+        # SpeedBear 沿用末帧累计用量。向量和重排只采信明确的输入字段。
+        fields = (
+            frozenset({"prompt_tokens", "input_tokens"})
+            if self._input_usage is None
+            else self._input_usage.get((entry.model_config_id, entry.profile.type), frozenset())
+        )
+        mode: UsageMode | None = (
+            "cumulative" if self._stream_usage is None else self._stream_usage.get(entry.model_config_id)
+        )
         try:
             if isinstance(params, EmbeddingParams):
                 if params.input is None:
@@ -610,7 +637,7 @@ class PlatformInference:
                     outbound,
                     key,
                     timeout_s,
-                    self._stream_usage.get(entry.model_config_id),
+                    mode,
                     params,
                     fields,
                 )

@@ -12,13 +12,18 @@ from .source import Source
 SLOTS = ("llm", "embedding", "rerank", "vision", "audio", "video")
 
 
-def resolve_local(db: Session, ids: list[UUID]) -> dict[UUID, WorkspaceScope]:
+def resolve_local(
+    db: Session, ids: list[UUID], embedding_tenant: UUID | None = None
+) -> dict[UUID, WorkspaceScope]:
+    sql = "SELECT id, tenant_id, is_active, NULL AS embedding FROM workspaces WHERE id = ANY(:ids)"
+    if embedding_tenant is not None:
+        sql = "SELECT id, tenant_id, is_active, embedding FROM workspaces WHERE id = ANY(:ids) AND tenant_id=:tenant"
     return {
-        w.id: WorkspaceScope(tenant_id=w.tenant_id, active=w.is_active is True)
-        for w in db.execute(
-            text("SELECT id, tenant_id, is_active FROM workspaces WHERE id = ANY(:ids)"),
-            {"ids": ids},
+        w.id: WorkspaceScope(
+            tenant_id=w.tenant_id, active=w.is_active is True,
+            embedding=str(w.embedding) if w.embedding is not None else None,
         )
+        for w in db.execute(text(sql), {"ids": ids, "tenant": embedding_tenant})
     }
 
 

@@ -2,7 +2,7 @@
 
 import asyncio
 import secrets
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Literal
 from uuid import UUID
@@ -22,6 +22,9 @@ from .contracts import (
     Checked,
     EmbeddingModels,
     EmbeddingSelection,
+    EmbeddingSwitch,
+    ModelCandidates,
+    ModelLookup,
     Owner,
     PlatformApps,
     PlatformModel,
@@ -37,8 +40,10 @@ def authorized(request: Request) -> bool:
     if request.method != "POST" or get_route_path(request.scope) not in {
         client.PREFIX + "/query",
         client.PREFIX + "/resolve",
+        client.PREFIX + "/prepare-switch",
         client.PREFIX + "/validate",
         client.PREFIX + "/embedding-models",
+        client.PREFIX + "/candidates",
         client.PREFIX + "/platform-apps",
         client.PREFIX + "/app-spaces",
     }:
@@ -79,12 +84,19 @@ def install(
     app: FastAPI,
     domain: Owner | Literal["model"],
     session: Callable[[Request], AbstractAsyncContextManager[AsyncSession]],
+    *,
+    prepare_switch: Callable[[UUID, UUID], Awaitable[None]] | None = None,
 ) -> None:
     register_errors(app)
     routes = APIRouter(
         prefix=client.PREFIX, dependencies=[Depends(_require)], include_in_schema=False
     )
     if domain == "model":
+
+        @routes.post("/candidates")
+        async def candidates(body: ModelLookup, request: Request) -> ModelCandidates:
+            async with session(request) as db:
+                return await db.run_sync(model.candidates, body)
 
         @routes.post("/embedding-models")
         async def embedding_models(body: EmbeddingSelection, request: Request) -> EmbeddingModels:
@@ -119,12 +131,25 @@ def install(
                 names = await db.run_sync(application.platform_app_names, body.model_id)
             return PlatformApps(**body.model_dump(), complete=True, names=names)
 
+    if domain == "memory" and prepare_switch is not None:
+
+        @routes.post("/prepare-switch")
+        async def prepare_embedding_switch(body: EmbeddingSwitch) -> EmbeddingSwitch:
+            if await asyncio.to_thread(client.active_tenant, body.workspace_id) != body.tenant_id:
+                raise HTTPException(403, "Workspace scope mismatch")
+            await prepare_switch(body.workspace_id, body.model_id)
+            return body
+
     if domain == "identity":
 
         @routes.post("/resolve")
         async def resolve(body: Resolve, request: Request) -> dict[UUID, WorkspaceScope | None]:
+            if body.include_embedding and body.tenant_id is None:
+                raise HTTPException(403, "Tenant scope required")
             async with session(request) as db:
-                scopes = await db.run_sync(identity.resolve_local, body.workspace_ids)
+                scopes = await db.run_sync(
+                    identity.resolve_local, body.workspace_ids, body.tenant_id if body.include_embedding else None
+                )
                 return {wid: scopes.get(wid) for wid in body.workspace_ids}
 
     @routes.post("/query")

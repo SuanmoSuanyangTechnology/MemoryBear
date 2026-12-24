@@ -380,7 +380,10 @@ class ReadPipeline:
                     raise CommunityRetrievalError("empty_query")
                 if cfg is None or not cfg.workspace_id or not cfg.embedding_model_id:
                     raise CommunityRetrievalError("missing_model_configuration")
-                not_ready = await self._config_port.semantic_rebuild_pending(
+                switching = self._degrade_cache is not None and await self._degrade_cache.switching(
+                    cfg.workspace_id, cfg.embedding_model_id
+                )
+                not_ready = switching or await self._config_port.semantic_rebuild_pending(
                     workspace_id=cfg.workspace_id,
                     end_user_id=self.ctx.end_user_id,
                     embedding_model_id=cfg.embedding_model_id,

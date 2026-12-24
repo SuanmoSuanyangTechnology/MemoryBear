@@ -35,6 +35,10 @@ def downgrade() -> None:
     ):
         raise RuntimeError("仍有自定义渠道或模型归属，请先核对并保留连接数据")
     _drop_usage()
+    op.execute("""
+        UPDATE model_channels SET extra = extra - 'legacy_embedding_origins'
+        WHERE source='manual' AND extra ? 'legacy_embedding_origins'
+    """)
     op.execute("UPDATE model_configs SET channel_id = NULL WHERE is_legacy_channel")
     _drop_connections()
     _drop_platform_index()
@@ -261,9 +265,26 @@ def _backfill_owners() -> None:
             SELECT DISTINCT ON (model_id) model_id, channel_id
             FROM candidates JOIN coverage USING (channel_id)
             ORDER BY model_id, generic DESC, priority DESC, enabled DESC, created_at NULLS LAST, channel_id
+        ), assigned AS (
+            UPDATE model_configs m
+            SET channel_id = o.channel_id, is_legacy_channel = true
+            FROM owners o
+            WHERE m.id = o.model_id AND m.channel_id IS NULL
+            RETURNING m.id, m.channel_id, m.type, m.provider, m.name, m.config, m.model_id
+        ), origins AS (
+            -- 只记录回填时无歧义的原向量配置，避免后续停用或删除候选改变判定。
+            SELECT a.channel_id, jsonb_object_agg(a.id::text, encode(sha256(convert_to(
+                jsonb_build_array(a.provider,a.name,a.model_id,c.api_base,a.config::jsonb)::text, 'UTF8'
+            )), 'hex')) AS fingerprints
+            FROM assigned a JOIN model_channels c ON c.id=a.channel_id
+            WHERE a.type='embedding' AND NOT EXISTS (
+                SELECT 1 FROM candidates alt
+                WHERE alt.model_id=a.id AND alt.channel_id<>a.channel_id
+            )
+            GROUP BY a.channel_id
         )
-        UPDATE model_configs m
-        SET channel_id = o.channel_id, is_legacy_channel = true
-        FROM owners o
-        WHERE m.id = o.model_id AND m.channel_id IS NULL
+        UPDATE model_channels c
+        SET extra = jsonb_set(c.extra, '{legacy_embedding_origins}',
+            COALESCE(c.extra->'legacy_embedding_origins', '{}'::jsonb) || o.fingerprints)
+        FROM origins o WHERE c.id=o.channel_id
     """)
