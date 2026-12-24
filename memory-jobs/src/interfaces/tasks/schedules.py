@@ -195,8 +195,8 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
         # Fallback write sweep, taken over from the API's ``flush-conversation``
         # beat entry. It only enumerates conversations whose write cursor is
         # behind and admits their graph writes through the dispatch admission;
-        # the admitted units keep running on the API's worker, so this entry
-        # gets its own light queue instead of the LLM-bound work queue.
+        # the admitted units run the memory-jobs graph-write task, so this
+        # entry gets its own light queue instead of the LLM-bound graph queue.
         PeriodicTask(
             key="flush-conversation",
             task=TaskName.FLUSH_CONVERSATION.value,

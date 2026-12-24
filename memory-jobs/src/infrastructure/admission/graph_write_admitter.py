@@ -1,26 +1,18 @@
-"""Admit a unit whose work task belongs to another service.
+"""Admit the graph-write units produced by the fallback write sweep.
 
-The fallback write sweep publishes the API's own
-``app.core.memory.agent.write_message`` task: the pipeline still runs on the
-API's worker, only the admission moved here. Two details matter:
+The sweep is a producer: each pending user message becomes one admitted graph
+write, published by the admission worker to memory-jobs' own
+``memory_jobs.write.graph`` task on ``memory_graph_tasks``. Two details matter:
 
-* the request names its queue. The admission dispatcher otherwise routes by
-  the shared ``TASK_ROUTES`` table, which does not know the API's task, and a
-  message carrying a queue is published without the extra
-  ``_admission_msg_id`` kwarg (the API's fixed task signature would reject it);
-* the completion of such a unit is finalized from the Celery result backend by
-  the recovery sweep, because the API task cannot publish a completion advance.
+* the request names its queue explicitly (``memory_graph_tasks``), matching
+  memory-profile's write admission;
+* the admitted message carries ``ADMISSION_MSG_ID_KEY``, which the registered
+  graph-write job reports back through ``JobTask.after_return``, so the attempt
+  finishes and the unit advances without relying on the API's result backend.
 
-The unit key is ``task_name:user_id``, the same one memory-profile's write
-faces use, so a flush-originated write and a profile-originated write for one
-end user share a single serialization unit.
-
-Completion of such a unit is finalized from the Celery result backend by the
-recovery sweep, so the API worker's result backend must be the same Redis
-instance/DB as this service's ``CELERY_RESULT_BACKEND``: the API stores the
-result (``task_ignore_result=False``) under ``celery-task-meta-<task_id>``.
-Without that shared backend the attempt is only released by the recovery
-timeout, and the unit's next message waits that long.
+The unit key is ``memory_jobs.write.graph:<end_user_id>``, the same one
+memory-profile's graph-write face uses, so a flush-originated write and a
+profile-originated write for one end user share a single serialization unit.
 """
 
 from __future__ import annotations
@@ -39,8 +31,8 @@ from src.infrastructure.admission.celery_dispatcher import CeleryJobDispatcher
 logger = logging.getLogger(__name__)
 
 
-class ApiWriteAdmitter(GraphWriteSubmitter):
-    """Admit one foreign work task through the shared dispatch admission."""
+class GraphWriteAdmitter(GraphWriteSubmitter):
+    """Admit one graph-write unit through the shared dispatch admission."""
 
     def __init__(
         self,
@@ -143,4 +135,4 @@ def _finite_qps(value: float) -> float:
     return rate
 
 
-__all__ = ["ApiWriteAdmitter"]
+__all__ = ["GraphWriteAdmitter"]
