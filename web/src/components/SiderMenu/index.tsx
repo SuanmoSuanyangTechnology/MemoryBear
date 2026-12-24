@@ -91,7 +91,7 @@ const Menu: FC<{
   const { t, i18n } = useTranslation();
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const { allMenus, collapsed, loadMenus, toggleSider } = useMenu()
-  const { hasMenu, groups } = usePermission()
+  const { hasMenu, groups, menuCodes, enforced } = usePermission()
   const [menus, setMenus] = useState<MenuItem[]>([])
   const { user, storageType } = useUser()
   const subscriptionDetailRef = useRef<SubscriptionDetailModalRef>(null)
@@ -148,13 +148,13 @@ const Menu: FC<{
         return { ...menu, subs: filteredSubs };
       })
       .filter((menu): menu is NonNullable<typeof menu> => Boolean(menu));
-  }, [hasMenu, noAuthList]);
+  }, [hasMenu, noAuthList, menuCodes, enforced]);
 
   /** Sidebar menu: /menus permission payload is the single source of truth; filter by menu permission code only (legacy role/permissions/package privatization filtering removed) */
   useEffect(() => {
     if (!user) return
     setMenus(filterByMenuPermission(allMenus[source] || []))
-  }, [source, allMenus, user, hasMenu, filterByMenuPermission])
+  }, [source, allMenus, user, hasMenu, filterByMenuPermission, menuCodes, enforced])
   
   /** Handle menu item click and navigate to path */
   const handleMenuClick: MenuProps['onClick'] = (e) => {

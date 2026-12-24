@@ -18,7 +18,7 @@
 
 import { Outlet } from 'react-router-dom';
 import { useEffect, type FC } from 'react';
-import { Layout, Flex } from 'antd';
+import { Layout, Flex, Spin } from 'antd';
 
 import useRouteGuard from '@/hooks/useRouteGuard';
 import { useNavigationBreadcrumbs } from '@/hooks/useNavigationBreadcrumbs';
@@ -40,7 +40,7 @@ const AuthLayout: FC = () => {
   const { getUserInfo } = useUser();
   
   // Use route guard hook to handle authentication and permission checks
-  useRouteGuard('manage');
+  const { isChecking } = useRouteGuard('manage');
   
   // Automatically update breadcrumb navigation based on current route
   useNavigationBreadcrumbs('manage');
@@ -54,6 +54,10 @@ const AuthLayout: FC = () => {
       getUserInfo()
     }
   }, []);
+
+  if (isChecking) {
+    return <Spin fullscreen />;
+  }
 
   return (
     <Layout className="rb:min-h-screen!">

@@ -18,7 +18,7 @@ import { isPublicRoute, resolveRoutePermission } from '@/routes/permissionMap';
 export const useRouteGuard = (source?: 'space' | 'manage') => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { data, loading, enforced, load, hasMenu } = usePermission();
+  const { data, loading, enforced, load, hasMenu, isChecking } = usePermission();
 
   /** Ensure the permission snapshot is loaded on mount */
   useEffect(() => {
@@ -56,7 +56,7 @@ export const useRouteGuard = (source?: 'space' | 'manage') => {
     currentPath: location.pathname,
     search: location.search,
     hash: location.hash,
-    isChecking: loading || !data,
+    isChecking,
   };
 };
 
