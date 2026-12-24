@@ -178,7 +178,13 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
       <Input allowClear prefix={<SearchOutlined />} placeholder={t('knowledgeBase.qaLibrary.search')}
         className={styles.search} value={state.input} onChange={e => state.setInput(e.target.value)} />
       <span className={styles.spacer} />
-      {canImport && <ImportPanel kb={kb} canReplace={canDelete} onFinished={refresh} />}
+      {(canImport || canEdit) && <ImportPanel kb={kb} canImport={canImport} canReplace={canDelete}
+        rebuildId={library.qa_rebuild?.status === 'failed' ? undefined : library.qa_rebuild?.task_id}
+        getCount={async () => (await reload()).qa_count ?? 0}
+        onFinished={(changed, reembedding) => {
+          if (reembedding) void reload().catch(() => setReloadError(true));
+          else refresh(changed);
+        }} />}
       {canExport && <Tooltip title={t('knowledgeBase.qaLibrary.exportFilter')}>
         <Button icon={<DownloadOutlined />} loading={exporting} disabled={!data?.page.total || state.loading || state.input.trim() !== (state.criteria.keyword ?? '')}
           onClick={() => void exportItems(false)}>{t('knowledgeBase.qaLibrary.export')}</Button>

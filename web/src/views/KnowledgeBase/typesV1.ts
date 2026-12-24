@@ -125,6 +125,7 @@ export interface V1KnowledgeListItem {
   index_strategy: V1IndexStrategy | 'qa' | null;
   qa_count?: number;
   qa_enabled_count?: number;
+  qa_rebuild?: { task_id: string; status: 'pending' | 'running' | 'failed' } | null;
   qa_config?: QaConfig;
   /**
    * Whether this is a shared reference received by the current space.

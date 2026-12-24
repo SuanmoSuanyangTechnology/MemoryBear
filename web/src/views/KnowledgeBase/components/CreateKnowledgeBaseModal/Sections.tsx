@@ -353,7 +353,11 @@ export const QaSection = ({ active }: SectionProps) => {
   );
 };
 
-const ModelsSection = ({ active, customModels, onEmbeddingChange }: SectionProps & { customModels: KnowledgeModelOptions; onEmbeddingChange?: (value?: string) => void }) => {
+const ModelsSection = ({ active, customModels, onEmbeddingChange, embeddingDisabledReason }: SectionProps & {
+  customModels: KnowledgeModelOptions;
+  onEmbeddingChange?: (value?: string) => void;
+  embeddingDisabledReason?: string;
+}) => {
   const { t } = useTranslation();
   return (
     <section aria-label={t('knowledgeBase.createModal.modelsConfig')} hidden={!active}>
@@ -367,6 +371,7 @@ const ModelsSection = ({ active, customModels, onEmbeddingChange }: SectionProps
           title={t(item.title)}
           options={customModels[item.type]}
           required={item.required}
+          disabledReason={item.name === 'embedding' ? embeddingDisabledReason : undefined}
           onChange={item.name === 'embedding' ? onEmbeddingChange : undefined}
         />
       ))}

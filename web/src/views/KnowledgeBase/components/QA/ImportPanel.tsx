@@ -3,15 +3,19 @@ import { Alert, App, Button, Drawer, Dropdown, Flex, Pagination, Progress, Radio
 import { DownloadOutlined, InboxOutlined, UploadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { isAxiosError } from 'axios';
-import { getActiveQaImport, getQaProgress, previewQaImport, submitQaImport } from '@/api/qaEntries';
-import type { ImportIssue, ImportMode, QaPreview, QaProgress } from '../../qaTypes';
+import { getActiveQaImport, getQaProgress, submitQaImport } from '@/api/qaEntries';
+import type { ImportIssue, ImportMode, QaProgress } from '../../qaTypes';
+import { parseQaImportFile, type LocalImport } from './importFile';
 import { downloadTemplate } from './templates';
 import styles from './qa.module.css';
 
 interface Props {
   kb: string;
+  canImport: boolean;
   canReplace: boolean;
-  onFinished: (changed: boolean) => void;
+  rebuildId?: string;
+  getCount: () => Promise<number>;
+  onFinished: (changed: boolean, reembedding: boolean) => void;
 }
 
 const active = (job: QaProgress) => job.status === 'pending' || job.status === 'running';
@@ -59,6 +63,10 @@ function ImportNotice({ result, dismiss }: { result: ImportResult; dismiss: (id:
     const timer = window.setTimeout(() => dismiss(job.task_id), 4000);
     return () => window.clearTimeout(timer);
   }, [job.status, job.task_id, dismiss]);
+  if (job.is_reembedding) return <Alert showIcon closable onClose={() => dismiss(job.task_id)}
+    type={job.status === 'succeeded' ? 'success' : 'error'}
+    message={t(job.status === 'succeeded' ? 'knowledgeBase.qaLibrary.switched' : 'knowledgeBase.qaLibrary.switchFailed')}
+    description={job.message} />;
   return <Alert showIcon closable onClose={() => dismiss(job.task_id)}
     type={job.status === 'succeeded' ? 'success' : job.status === 'failed' ? 'error' : 'warning'}
     message={t('knowledgeBase.qaLibrary.summary', {
@@ -70,18 +78,18 @@ function ImportNotice({ result, dismiss }: { result: ImportResult; dismiss: (id:
     </>} />;
 }
 
-export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
+export default function ImportPanel({ kb, canImport, canReplace, rebuildId, getCount, onFinished }: Props) {
   const { t } = useTranslation();
   const { modal } = App.useApp();
   const [opened, setOpened] = useState(false);
   const [mode, setMode] = useState<ImportMode>('append');
   const [file, setFile] = useState<File>();
-  const [preview, setPreview] = useState<QaPreview>();
-  const [expired, setExpired] = useState(false);
+  const [preview, setPreview] = useState<LocalImport>();
   const [checking, setChecking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [failure, setFailure] = useState('');
   const [task, setTask] = useState<string>();
+  const [reembedding, setReembedding] = useState(false);
   const [progress, setProgress] = useState<QaProgress>();
   const [results, setResults] = useState<ImportResult[]>([]);
   const [hiddenIssues, setHiddenIssues] = useState(0);
@@ -91,26 +99,28 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
   const [pollError, setPollError] = useState(false);
   const [iteration, setIteration] = useState(0);
   const [resuming, setResuming] = useState(true);
-  const previewController = useRef<AbortController>();
+  const fileController = useRef<AbortController>();
   const submittedJson = useRef<boolean>();
   const idempotency = useRef('');
   const storageKey = `kb-qa-import:${kb}`;
   const lastRefresh = useRef(onFinished);
   lastRefresh.current = onFinished;
 
-  useEffect(() => () => previewController.current?.abort(), []);
+  useEffect(() => () => fileController.current?.abort(), []);
 
   useEffect(() => {
     const controller = new AbortController();
-    getActiveQaImport(kb, controller.signal).then(({ task_id }) => {
-      if (!controller.signal.aborted) setTask(task_id ?? sessionStorage.getItem(storageKey) ?? undefined);
+    getActiveQaImport(kb, controller.signal).then(({ task_id, is_reembedding }) => {
+      if (controller.signal.aborted) return;
+      setReembedding(task_id ? is_reembedding : !!rebuildId);
+      setTask(task_id ?? rebuildId ?? sessionStorage.getItem(storageKey) ?? undefined);
     }).catch(() => {
-      if (!controller.signal.aborted) setTask(sessionStorage.getItem(storageKey) ?? undefined);
+      if (!controller.signal.aborted) setTask(rebuildId ?? sessionStorage.getItem(storageKey) ?? undefined);
     }).finally(() => {
       if (!controller.signal.aborted) setResuming(false);
     });
     return () => controller.abort();
-  }, [kb, storageKey]);
+  }, [kb, storageKey, rebuildId]);
 
   useEffect(() => {
     if (!task) return;
@@ -130,7 +140,7 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
           setProgress(undefined);
           const finished = { job: result, json: submittedJson.current };
           setResults(list => [finished, ...list.filter(item => item.job.task_id !== result.task_id)]);
-          lastRefresh.current(result.status !== 'failed');
+          lastRefresh.current(result.status !== 'failed', result.is_reembedding);
         }
       } catch (err) {
         if (controller.signal.aborted) return;
@@ -148,26 +158,16 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
     };
   }, [kb, task, iteration, storageKey]);
 
-  useEffect(() => {
-    if (!preview?.expires_at) return;
-    const remaining = preview.expires_at - Date.now();
-    // Mock 返回远期时间，避免浏览器对超长定时器溢出后立即判定过期。
-    if (remaining > 2_147_483_647) return;
-    const timer = window.setTimeout(() => setExpired(true), Math.max(remaining, 0));
-    return () => clearTimeout(timer);
-  }, [preview]);
-
-  const validate = async (next: File, nextMode: ImportMode) => {
-    previewController.current?.abort();
+  const validate = async (next: File) => {
+    fileController.current?.abort();
     const controller = new AbortController();
-    previewController.current = controller;
+    fileController.current = controller;
     setFile(next);
     setFailure('');
     setPreview(undefined);
     setChecking(true);
-    setExpired(false);
     try {
-      const checked = await previewQaImport(kb, next, nextMode, controller.signal);
+      const checked = await parseQaImportFile(next, t);
       if (controller.signal.aborted) return;
       idempotency.current = requestKey();
       setPreview(checked);
@@ -178,7 +178,8 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
     }
   };
 
-  const track = (id: string) => {
+  const track = (id: string, embedding = false) => {
+    setReembedding(embedding);
     sessionStorage.setItem(storageKey, id);
     submittedJson.current = file?.name.toLowerCase().endsWith('.json');
     setHiddenIssues(0);
@@ -189,23 +190,18 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
   };
 
   const submit = async () => {
-    if (!preview?.can_import || !preview.preview_id || checking || submitting) return;
-    if (!preview.expires_at || Date.now() >= preview.expires_at) {
-      setExpired(true);
-      return;
-    }
+    if (!file || !preview || preview.invalid || checking || submitting || task) return;
     setSubmitting(true);
     setFailure('');
     try {
       const accepted = await submitQaImport(kb, {
-        mode: preview.mode, preview_id: preview.preview_id,
-        base_version: preview.base_version, idempotency_key: idempotency.current,
+        mode, file_name: file.name, items: preview.items, idempotency_key: idempotency.current,
       });
       track(accepted.task_id);
     } catch (error) {
       const current = await getActiveQaImport(kb).catch(() => null);
-      if (current?.task_id) track(current.task_id);
-      else if (isAxiosError(error) && error.response?.status === 409) setExpired(true);
+      if (current?.task_id) track(current.task_id, current.is_reembedding);
+      else if (isAxiosError(error) && error.response?.status === 409) setFailure(t('knowledgeBase.qaLibrary.taskConflict'));
       else setFailure(t('knowledgeBase.qaLibrary.submitFailed'));
     } finally {
       setSubmitting(false);
@@ -217,17 +213,26 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
     setPreview(undefined);
     setMode('append');
     setFailure('');
-    setExpired(false);
     setChecking(false);
     setOpened(true);
   };
 
-  const confirm = () => {
+  const confirm = async () => {
     if (mode === 'append') return void submit();
-    if (!canReplace || !preview) return;
+    if (!canReplace || !preview || submitting) return;
+    setSubmitting(true);
+    let current: number;
+    try {
+      current = await getCount();
+    } catch {
+      setFailure(t('knowledgeBase.qaLibrary.loadFailed'));
+      return;
+    } finally {
+      setSubmitting(false);
+    }
     modal.confirm({
       title: t('knowledgeBase.qaLibrary.replaceTitle'),
-      content: t('knowledgeBase.qaLibrary.replaceHint', { count: preview.total, current: preview.current_count }),
+      content: t('knowledgeBase.qaLibrary.replaceHint', { count: preview.total, current }),
       okText: t('knowledgeBase.qaLibrary.replaceOk'),
       okButtonProps: { danger: true },
       onOk: submit,
@@ -235,21 +240,22 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
   };
 
   return <>
-    <Button icon={<UploadOutlined />} disabled={resuming || !!task} onClick={open}>
+    {canImport && <Button icon={<UploadOutlined />} disabled={resuming || !!task} onClick={open}>
       {t('knowledgeBase.qaLibrary.import')}
-    </Button>
+    </Button>}
     {(task || results.length > 0) && <div className={styles.task} role="status">
       {task && (pollError ? <Alert type="warning" showIcon message={t('knowledgeBase.qaLibrary.pollError')}
         action={<Button onClick={() => { setPollError(false); setIteration(i => i + 1); }} size="small">{t('knowledgeBase.qaLibrary.resume')}</Button>} />
         : <>
           <Flex align="center" gap={14}>
-            <span>{progress?.stage === 'committing'
+            <span>{progress && !progress.is_reembedding && progress.stage === 'committing'
               ? t('knowledgeBase.qaLibrary.finishing')
-              : t('knowledgeBase.qaLibrary.importing', { done: progress?.processed ?? 0, total: progress?.total ?? '…' })}</span>
+              : t((progress?.is_reembedding ?? reembedding) ? 'knowledgeBase.qaLibrary.reembedding' : 'knowledgeBase.qaLibrary.importing',
+                { done: progress?.processed ?? 0, total: progress?.total ?? '…' })}</span>
             <Progress className={styles.progress} size="small" showInfo={false}
               percent={progress?.total ? Math.min(99, (progress.processed / progress.total) * 100) : 0} />
           </Flex>
-          {progress && progress.errors.length > hiddenIssues && <Alert showIcon type="warning"
+          {progress && !progress.is_reembedding && progress.errors.length > hiddenIssues && <Alert showIcon type="warning"
             key={hiddenIssues} closable onClose={() => setHiddenIssues(progress.errors.length)}
             message={t('knowledgeBase.qaLibrary.issuesWhileRunning', { count: progress.failed_count })}
             description={<Issues errors={progress.errors} json={submittedJson.current} />} />}
@@ -257,16 +263,16 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
       {results.map(item => <ImportNotice key={item.job.task_id} result={item} dismiss={dismiss} />)}
     </div>}
     <Drawer title={t('knowledgeBase.qaLibrary.importTitle')} width={520} open={opened}
-      onClose={() => { if (!submitting) { previewController.current?.abort(); setOpened(false); } }}
+      onClose={() => { if (!submitting) { fileController.current?.abort(); setOpened(false); } }}
       closable={!submitting} maskClosable={false} keyboard={!submitting} destroyOnHidden
       footer={<Flex align="center" justify="space-between" gap={12}>
         <span className={styles.muted}>{!file ? t('knowledgeBase.qaLibrary.chooseFirst')
-          : preview && !preview.can_import && t('knowledgeBase.qaLibrary.blocked')}</span>
+          : preview && preview.invalid > 0 && t('knowledgeBase.qaLibrary.blocked')}</span>
         <Flex gap={10}>
-          <Button disabled={submitting} onClick={() => { previewController.current?.abort(); setOpened(false); }}>{t('common.cancel')}</Button>
-          {preview?.can_import && !expired && !checking && (mode !== 'replace' || canReplace) &&
+          <Button disabled={submitting} onClick={() => { fileController.current?.abort(); setOpened(false); }}>{t('common.cancel')}</Button>
+          {preview && !preview.invalid && !checking && !task && (mode !== 'replace' || canReplace) &&
             <Button type="primary" danger={mode === 'replace'} onClick={confirm} loading={submitting}>
-              {t('knowledgeBase.qaLibrary.confirm', { count: preview.valid_count })}
+              {t('knowledgeBase.qaLibrary.confirm', { count: preview.items.length })}
             </Button>}
         </Flex>
       </Flex>}>
@@ -274,7 +280,7 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
         <b>{t('knowledgeBase.qaLibrary.mode')}</b>
         <Radio.Group value={mode} disabled={submitting} onChange={e => {
           setMode(e.target.value);
-          if (file) void validate(file, e.target.value);
+          idempotency.current = requestKey();
         }}>
           <Radio value="append">{t('knowledgeBase.qaLibrary.append')}</Radio>
           {canReplace && <Radio value="replace">{t('knowledgeBase.qaLibrary.replace')}</Radio>}
@@ -290,18 +296,18 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
           </Dropdown>
         </Flex>
         <Upload.Dragger accept=".csv,.xlsx,.json" maxCount={1} showUploadList={false} disabled={submitting}
-          beforeUpload={next => { void validate(next, mode); return false; }}>
+          beforeUpload={next => { void validate(next); return false; }}>
           <InboxOutlined className={styles.dropIcon} />
           <p className={styles.filename}>{file?.name ?? t('knowledgeBase.qaLibrary.drop')}</p>
           <p className={styles.muted}>{t('knowledgeBase.qaLibrary.formats')}</p>
         </Upload.Dragger>
         {checking && <Flex align="center" gap={10}><Spin size="small" />{t('knowledgeBase.qaLibrary.checking')}</Flex>}
-        {preview && !expired && <Alert showIcon type={preview.can_import ? 'success' : 'error'}
-          message={t(preview.can_import ? 'knowledgeBase.qaLibrary.previewOk' : 'knowledgeBase.qaLibrary.previewInvalid',
-            { total: preview.total, invalid: preview.invalid_count })}
+        {preview && <Alert showIcon type={!preview.invalid ? 'success' : 'error'}
+          message={t(!preview.invalid ? 'knowledgeBase.qaLibrary.previewOk' : 'knowledgeBase.qaLibrary.previewInvalid',
+            { total: preview.total, invalid: preview.invalid })}
           description={<Issues key={file?.name} errors={preview.errors} json={!!file?.name.toLowerCase().endsWith('.json')} />} />}
-        {(failure || expired) && <Alert type="warning" showIcon message={expired ? t('knowledgeBase.qaLibrary.stalePreview') : failure}
-          action={file && (expired || !preview) ? <Button size="small" onClick={() => void validate(file, mode)}>{t('knowledgeBase.qaLibrary.recheck')}</Button> : undefined} />}
+        {failure && <Alert type="warning" showIcon message={failure}
+          action={file && !preview ? <Button size="small" onClick={() => void validate(file)}>{t('knowledgeBase.qaLibrary.recheck')}</Button> : undefined} />}
       </div>
     </Drawer>
   </>;

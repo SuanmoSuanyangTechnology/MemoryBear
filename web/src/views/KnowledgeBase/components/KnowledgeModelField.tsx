@@ -19,12 +19,13 @@ interface ModelFieldProps {
   title: string;
   options: KnowledgeModel[];
   required?: boolean;
+  disabledReason?: string;
   inheritedId?: string | null;
   onChange?: (value?: string) => void;
 }
 
 export default function KnowledgeModelField({
-  name, label, title, options, required, inheritedId, onChange,
+  name, label, title, options, required, inheritedId, onChange, disabledReason,
 }: ModelFieldProps) {
   const { t } = useTranslation();
   const value = Form.useWatch(name);
@@ -41,6 +42,7 @@ export default function KnowledgeModelField({
     <Form.Item
       name={name}
       label={label}
+      extra={disabledReason}
       className={`${horizontalClassNames} rb:max-lg:[&_.ant-form-item-row]:flex-col! rb:max-lg:[&_.ant-col]:max-w-full! rb:max-lg:[&_.ant-col]:flex-auto!`}
       rules={[
         { required: required && !inherited, message: options.length ? select : empty },
@@ -54,7 +56,7 @@ export default function KnowledgeModelField({
         className={inherited ? 'rb:[&_.ant-select-selection-placeholder]:text-gray-700!' : undefined}
         placeholder={placeholder}
         notFoundContent={empty}
-        disabled={!options.length && !value}
+        disabled={!!disabledReason || (!options.length && !value)}
         allowClear={!required || Boolean(inherited)}
         onChange={onChange}
         {...(unavailable ? { status: 'error', labelRender: () => invalid } : {})}

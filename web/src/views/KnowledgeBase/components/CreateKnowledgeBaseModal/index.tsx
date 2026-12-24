@@ -6,16 +6,17 @@
  * processing_configuration are written directly via Form.Item nested names, avoiding manual conversion between flat fields and the API structure.
  * Only content_type / rag_enabled / wiki_enabled / qa_enabled are UI helper fields, derived into API fields on submit.
  */
-import { forwardRef, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { defaultQaConfig, isQaLibrary } from '../../qaTypes';
+import { defaultQaConfig, isQaLibrary, type QaActiveTask } from '../../qaTypes';
 import { flushSync } from 'react-dom';
 import { App, Button, Flex, Form } from 'antd';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 
 import { getKnowledgeGraphEntityTypes, knowledgesChunkPolicy } from '@/api/knowledgeBase';
-import { createKnowledgeBaseV1, getKnowledgeConfigurationOptions, patchKnowledgeBaseV1 } from '@/api/knowledgeBaseV1';
+import { getActiveQaImport } from '@/api/qaEntries';
+import { createKnowledgeBaseV1, getKnowledgeBaseDetailV1, getKnowledgeConfigurationOptions, patchKnowledgeBaseV1 } from '@/api/knowledgeBaseV1';
 import { useKnowledgeOptions } from '../useKnowledgeOptions';
 import { OptionsLoading } from '../KnowledgeModelField';
 import RbModal from '@/components/RbModal';
@@ -197,10 +198,38 @@ const CreateKnowledgeBaseModal = forwardRef<
   const [activeSection, setActiveSection] = useState<SectionKey>('basic');
   const [editing, setEditing] = useState<V1KnowledgeListItem | null>(null);
   const [parentId, setParentId] = useState<string | undefined>();
+  const [qaTask, setQaTask] = useState<QaActiveTask | null>(null);
   const [isRebuildMode, setIsRebuildMode] = useState(false);
   const [configurationOptions, setConfigurationOptions] = useState<V1ConfigurationOptions | null>(null);
   const { models: customModels, load, failed, reset, retry } = useKnowledgeOptions();
   const [isParentChildMode, setIsParentChildMode] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    if (!editing || !qaTask?.task_id) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: number;
+    const check = async () => {
+      try {
+        const next = await getActiveQaImport(editing.id, signal);
+        if (signal.aborted) return;
+        if (qaTask.is_reembedding && !next.is_reembedding) {
+          const latest = await getKnowledgeBaseDetailV1(editing.id);
+          if (signal.aborted) return;
+          form.setFieldValue('embedding_id', latest.embedding_id);
+          setEditing(latest);
+        }
+        setQaTask(next);
+      } catch {
+        if (!signal.aborted) timer = window.setTimeout(check, 2000);
+      }
+    };
+    timer = window.setTimeout(check, 2000);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [editing, form, qaTask]);
 
   const sections = qa
     ? [...sectionList.filter(({ key }) => key === 'basic' || key === 'models'), { key: 'qa' as const, label: 'knowledgeBase.qaLibrary.config' }]
@@ -215,6 +244,7 @@ const CreateKnowledgeBaseModal = forwardRef<
     setShowEntityGenerate(false);
     setActiveSection('basic');
     setEditing(null);
+    setQaTask(null);
     setParentId(undefined);
     setIsRebuildMode(false);
     setConfigurationOptions(null)
@@ -276,8 +306,10 @@ const CreateKnowledgeBaseModal = forwardRef<
       () => Promise.all([
         getKnowledgeConfigurationOptions(),
         record?.id && !isQaLibrary(record.type) ? knowledgesChunkPolicy(record.id).catch(() => null) : null,
+        record?.id && isQaLibrary(record.type) ? getActiveQaImport(record.id) : null,
       ]),
-      ([options, policy], models) => {
+      ([options, policy, task], models) => {
+        setQaTask(task);
         form.resetFields();
         setConfigurationOptions(options);
         setIsParentChildMode(policy?.parent_child_mode ?? null);
@@ -338,7 +370,9 @@ const CreateKnowledgeBaseModal = forwardRef<
       if (values.content_type === 'qa') {
         const data = { ...fields, qa_config: values.qa_config ?? defaultQaConfig };
         return editing
-          ? patchKnowledgeBaseV1(editing.id, data)
+          ? patchKnowledgeBaseV1(editing.id, {
+              ...data, embedding_id: qaTask?.task_id || data.embedding_id === editing.embedding_id ? undefined : data.embedding_id,
+            })
           : createKnowledgeBaseV1({ ...data, type: 'qa', parent_id: parentId ?? null });
       }
       const source: V1Source = values.source ?? 'space';
@@ -358,7 +392,9 @@ const CreateKnowledgeBaseModal = forwardRef<
 
     payload()
       .then((saved) => {
-        messageApi.success(editing ? t('common.saveSuccess') : t('common.createSuccess'));
+        const switching = saved.qa_rebuild?.status === 'pending' || saved.qa_rebuild?.status === 'running';
+        messageApi.success(switching ? t('knowledgeBase.qaLibrary.switchQueued')
+          : editing ? t('common.saveSuccess') : t('common.createSuccess'));
         handleClose();
         if (!editing && values.content_type === 'qa') {
           navigate(`/knowledge-base/${saved.id}/private`);
@@ -498,7 +534,9 @@ const CreateKnowledgeBaseModal = forwardRef<
         <div className={clsx('rb:min-w-0 rb:overflow-auto rb:pl-4 rb:pr-2 rb:pb-6')}>
           {!customModels ? <OptionsLoading failed={failed} retry={retry} /> : (<>
             <BasicSection active={activeSection === 'basic'} editing={isEditing} />
-            <ModelsSection active={activeSection === 'models'} customModels={customModels} onEmbeddingChange={handleEmbeddingChange} />
+            <ModelsSection active={activeSection === 'models'} customModels={customModels} onEmbeddingChange={handleEmbeddingChange}
+              embeddingDisabledReason={qaTask?.task_id ? t(qaTask.is_reembedding
+                ? 'knowledgeBase.qaLibrary.switchBusy' : 'knowledgeBase.qaLibrary.importBusy') : undefined} />
             {qa ? <QaSection active={activeSection === 'qa'} /> : <>
             <ParsingSection active={activeSection === 'parsing'} />
             <ChunkSection active={activeSection === 'chunk'} isParentChildMode={isParentChildMode} onChunkMethodChange={handleChunkMethodChange} />

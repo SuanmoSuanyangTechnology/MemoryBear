@@ -1,6 +1,6 @@
 import { request } from '@/utils/request';
 import type {
-  ConfirmImport, ImportMode, QaContent, QaEntry, QaFilter, QaList, QaPreview, QaProgress,
+  QaActiveTask, QaContent, QaEntry, QaFilter, QaImportRequest, QaList, QaProgress,
 } from '@/views/KnowledgeBase/qaTypes';
 
 const base = (kb: string) => `/knowledges/${kb}/qa-entries`;
@@ -23,18 +23,11 @@ export const setQaEnabled = (kb: string, entry: QaEntry) =>
 export const deleteQaEntry = (kb: string, entry: QaEntry) =>
   request.delete<{ id: string; deleted: true }>(`${base(kb)}/${entry.id}`);
 
-export const previewQaImport = (kb: string, file: File, mode: ImportMode, signal: AbortSignal) => {
-  const form = new FormData();
-  form.append('mode', mode);
-  form.append('file', file);
-  return request.uploadFile<QaPreview>(`${base(kb)}/import/preview`, form, { signal, timeout: 120_000 });
-};
-
-export const submitQaImport = (kb: string, data: ConfirmImport) =>
-  request.post<{ task_id: string; status: 'pending' }>(`${base(kb)}/import`, data);
+export const submitQaImport = (kb: string, data: QaImportRequest) =>
+  request.post<{ task_id: string; status: QaProgress['status'] }>(`${base(kb)}/import`, data, { timeout: 120_000 });
 
 export const getActiveQaImport = (kb: string, signal?: AbortSignal) =>
-  request.get<{ task_id: string | null }>(`${base(kb)}/import`, {}, { signal });
+  request.get<QaActiveTask>(`${base(kb)}/import`, {}, { signal });
 
 export const getQaProgress = (kb: string, task: string, signal: AbortSignal) =>
   request.get<QaProgress>(`${base(kb)}/import/${task}`, {}, { signal });

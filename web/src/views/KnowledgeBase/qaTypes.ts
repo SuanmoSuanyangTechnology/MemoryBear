@@ -47,31 +47,34 @@ export interface QaList {
 
 export type ImportMode = 'append' | 'replace';
 export interface ImportIssue { position: number; question?: string; field: string; message: string }
-export interface QaPreview {
-  mode: ImportMode;
-  preview_id: string | null;
-  base_version: number;
-  current_count: number;
-  expires_at: number | null;
-  total: number;
-  valid_count: number;
-  invalid_count: number;
-  can_import: boolean;
-  errors: ImportIssue[];
+export interface QaImportItem extends Omit<QaContent, 'is_enabled'> {
+  source_position: number;
 }
-export interface ConfirmImport {
+export interface QaImportRequest {
   mode: ImportMode;
-  preview_id: string;
-  base_version: number;
+  file_name: string;
+  items: QaImportItem[];
   idempotency_key: string;
 }
-export interface QaProgress {
-  mode: ImportMode;
+export interface QaActiveTask {
+  task_id: string | null;
+  is_reembedding: boolean;
+}
+interface TaskProgress {
   task_id: string;
-  status: 'pending' | 'running' | 'succeeded' | 'partially_succeeded' | 'failed';
-  stage: 'queued' | 'validating' | 'indexing' | 'committing' | 'finished';
   total: number;
   processed: number;
+}
+export interface ReembeddingProgress extends TaskProgress {
+  is_reembedding: true;
+  status: 'pending' | 'running' | 'succeeded' | 'failed';
+  message: string | null;
+}
+export interface ImportProgress extends TaskProgress {
+  is_reembedding: false;
+  mode: ImportMode;
+  status: 'pending' | 'running' | 'succeeded' | 'partially_succeeded' | 'failed';
+  stage: 'queued' | 'indexing' | 'committing' | 'finished';
   success_count: number;
   skipped_count: number;
   conflict_count: number;
@@ -79,3 +82,4 @@ export interface QaProgress {
   errors: ImportIssue[];
   message: string;
 }
+export type QaProgress = ImportProgress | ReembeddingProgress;
