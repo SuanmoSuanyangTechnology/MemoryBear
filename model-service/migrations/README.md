@@ -19,6 +19,8 @@ uv run alembic current
 
 升级前核对目标库、当前版本和备份，确认模型链只有一个 head。遇到未知版本先核对部署记录和实际表结构，禁止用 `stamp head` 跳过迁移。模型表升级后，先部署兼容的模型服务和各业务读写端，再启用新路径。
 
+部署时由独立的一次性迁移任务执行 `alembic upgrade head`（镜像内已包含 `alembic.ini` 与 `migrations/`，Job 使用 `model-service-secrets`、单实例运行成功后退出），成功后再滚动 model-service Deployment；应用副本启动时不执行迁移。`-x custom_model=...` 租户操作不会自动执行，仍按下方手工命令处理。
+
 ### 结构升级的保护条件
 
 - 每个租户最多一条 `source=platform` 的 SpeedBear 渠道。停用或撤销仍占位。有重复绑定时，升级报告租户与渠道 ID 后中止。已有 `source=custom` 的旧试验库也须先核实来源。

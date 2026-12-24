@@ -20,11 +20,7 @@ RUN if [ "$NEED_MIRROR" = "1" ]; then \
 # auth-sdk / error-core 先于目标服务安装：identity pyproject 的 [tool.uv.sources]
 # 仅 uv 识别，pip 构建需 path 依赖已满足（均不在 PyPI，path 安装为唯一来源）
 # alembic.ini + migrations 一并拷入（prepend_sys_path=src），供 pod 内执行迁移
-COPY packages/auth-sdk /app/packages/auth-sdk
-COPY packages/error-core /app/packages/error-core
-COPY packages/redbear-model /app/packages/redbear-model
-COPY packages/observability-core /app/packages/observability-core
-COPY packages/permission-core /app/packages/permission-core
+COPY packages /app/packages
 # migrations 单独 COPY：多源 COPY 到以 / 结尾的目标会平铺目录内容，
 # 而 alembic.ini 的 script_location = migrations 需要 migrations/ 子目录
 COPY identity-service/pyproject.toml identity-service/alembic.ini /app/identity-service/
