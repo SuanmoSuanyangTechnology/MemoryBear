@@ -114,8 +114,8 @@ const Menu: FC<{
     if (!isPrivateAvailable) {
       list.push('brainMemory', 'ontology', 'communityMarket');
     }
-    if (storageType === 'rag') {
-      list.push('brainMemory');
+    if (storageType !== 'neo4j') {
+      list.push('brainMemory', 'memory');
     }
     if (storageType !== 'neo4j') {
       list.push('ontology');

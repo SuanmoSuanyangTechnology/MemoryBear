@@ -30,9 +30,11 @@ interface ModelSelectProps<T extends ModelOption = Model> extends SelectProps {
   isAutoFetch?: boolean;
   initialData?: T[];
   updateOptions?: (options: T[]) => void;
+  /** Hide deprecated models from the dropdown while keeping the selected value visible */
+  hideDeprecatedOptions?: boolean;
 }
 
-const ModelSelect = <T extends ModelOption = Model,>({ params, inputModality, placeholder, fontClassName, isAutoFetch = true, initialData = [], updateOptions, valueKey = 'id', disableDeprecated = true, ...props }: ModelSelectProps<T>) => {
+const ModelSelect = <T extends ModelOption = Model,>({ params, inputModality, placeholder, fontClassName, isAutoFetch = true, initialData = [], updateOptions, valueKey = 'id', disableDeprecated = true, hideDeprecatedOptions = true, ...props }: ModelSelectProps<T>) => {
   const { t } = useTranslation();
   const [options, setOptions] = useState<T[]>([]);
   const [optionsLoaded, setOptionsLoaded] = useState(!isAutoFetch);
@@ -46,13 +48,14 @@ const ModelSelect = <T extends ModelOption = Model,>({ params, inputModality, pl
   // Normalize the label field so antd filtering and tags use the display alias
   const selectOptions = useMemo(
     () => allOptions
+      .filter(item => !hideDeprecatedOptions || !item.is_deprecated)
       .filter(item => !inputModality || item.input_modalities?.some(value => value === inputModality))
       .map(item => ({
         ...item,
         display_name: getModelDisplayName(item),
         disabled: (item && typeof item.is_available !== 'undefined' && !item.is_available) || disableDeprecated && item.is_deprecated
       })),
-    [allOptions, inputModality, disableDeprecated]
+    [allOptions, inputModality, disableDeprecated, hideDeprecatedOptions]
   );
   // Fetch active models whenever params change; stringify for stable deep comparison
   useEffect(() => {

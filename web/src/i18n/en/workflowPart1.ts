@@ -465,6 +465,7 @@ export const workflowPart1 = {
           message: 'Query',
           max_iterations: 'Max Iterations',
           long_term_memory: 'Memory Configuration',
+          rag_long_term_memory: 'RAG Memory',
         },
         name: 'Key',
         type: 'Type',
