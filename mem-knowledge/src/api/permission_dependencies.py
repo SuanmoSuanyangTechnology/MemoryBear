@@ -161,7 +161,7 @@ async def qa_import_guard(
     identity: Annotated[Any, Depends(get_permission_user)],
     db: Annotated[Any, Depends(get_permission_db)],
 ):
-    """覆盖会撤下整个旧数据集，预览和确认时均另验删除权限。"""
+    """覆盖会撤下整个旧数据集，提交覆盖导入时另验删除权限。"""
 
     async def authorize(mode):
         await _qa_upload(request, current_identity=identity, db=db)

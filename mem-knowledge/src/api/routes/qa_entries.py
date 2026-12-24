@@ -5,26 +5,25 @@ from collections.abc import Awaitable, Callable
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Form, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import tuple_
 
 from ...application.runtime import ProcessRuntime
-from ...errors import KnowledgeError
 from ...models.owned import QAEntry
 from ...repositories import qa
 from ...services.qa import entries, imports
 from ...services.qa.files import csv_block
 from ..dependencies import Principal, get_runtime, manager_principal
+from ..import_payload import JSON_ENVELOPE_BYTES, read_import_payload
 from ..knowledge_capacity import check_workspace_capacity
 from ..permission_dependencies import KNOWLEDGE_READ, qa_import_guard, require_knowledge_action
 from ..schemas.common import SuccessEnvelope, success
 from ..schemas.qa_entries import (
-    ImportMode,
-    QAConfirmImport,
     QAContent,
     QAEdit,
     QAEnabled,
+    QAImportRequest,
 )
 
 router = APIRouter(prefix="/knowledges/{kb_id}/qa-entries", tags=["qa-entries"])
@@ -61,48 +60,46 @@ async def add_entry(
         return success(await entries.create(runtime, db, kb_id, principal, body))
 
 
-@router.post("/import/preview")
-async def preview_file(
+def _import_schema():
+    # 请求体是流式限长读取，OpenAPI 仍从同一个 Pydantic 模型生成。
+    schema = QAImportRequest.model_json_schema()
+    schema["properties"]["items"]["items"] = schema.pop("$defs")["QAImportItem"]
+    return schema
+
+
+@router.post(
+    "/import",
+    status_code=202,
+    summary="提交问答批量导入",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": _import_schema()}},
+        }
+    },
+)
+async def submit_import(
     request: Request,
     kb_id: UUID,
-    file: UploadFile,
-    mode: Annotated[ImportMode, Form()],
     principal: User,
     runtime: Runtime,
     authorize: CanImport,
 ) -> SuccessEnvelope[dict]:
-    await authorize(mode)
-    await check_workspace_capacity(request, runtime, principal)
-    data = await file.read(runtime.settings.max_file_size + 1)
-    if len(data) > runtime.settings.max_file_size:
-        raise KnowledgeError.from_code("KB_HTTP_TOO_LARGE")
-    return success(
-        await imports.preview(runtime, kb_id, principal, mode, file.filename or "", data)
+    body = await read_import_payload(
+        request, runtime.settings.max_file_size + JSON_ENVELOPE_BYTES, QAImportRequest
     )
-
-
-@router.post("/import", status_code=202)
-async def confirm_import(
-    request: Request,
-    kb_id: UUID,
-    body: QAConfirmImport,
-    principal: User,
-    runtime: Runtime,
-    authorize: CanImport,
-) -> SuccessEnvelope[dict]:
     await authorize(body.mode)
     await check_workspace_capacity(request, runtime, principal)
-    async with runtime.database.async_session() as db:
-        return success(await imports.submit(db, kb_id, principal, body))
+    return success(await imports.submit(runtime, kb_id, principal, body))
 
 
-@router.get("/import", dependencies=Read)
+@router.get("/import", dependencies=Read, summary="查询当前问答导入或重新 Embedding 任务")
 async def current_import(kb_id: UUID, principal: User, runtime: Runtime) -> SuccessEnvelope[dict]:
     async with runtime.database.async_session() as db:
         return success(await imports.status(db, kb_id, principal))
 
 
-@router.get("/import/{task_id}", dependencies=Read)
+@router.get("/import/{task_id}", dependencies=Read, summary="查询问答导入或重新 Embedding 进度")
 async def import_progress(
     kb_id: UUID, task_id: UUID, principal: User, runtime: Runtime
 ) -> SuccessEnvelope[dict]:

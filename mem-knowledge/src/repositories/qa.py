@@ -125,6 +125,26 @@ async def load_library(db, kb_id, *, active_only=False):
     return Library(*row) if row else None
 
 
+def active_operation(kb_id):
+    return select(QAJob).where(
+        QAJob.kb_id == kb_id,
+        QAJob.kind.in_(("import", "rebuild")),
+        QAJob.status.in_(("pending", "running")),
+    )
+
+
+def check_idle(kind):
+    if kind:
+        raise conflict(
+            "正在切换嵌入模型，请稍后重试" if kind == "rebuild" else "正在导入问答，请稍后重试"
+        )
+
+
+async def require_idle(db, kb_id):
+    """尽早返回具体提示。竞态由 qa_jobs 的活动任务唯一索引裁决。"""
+    check_idle(await db.scalar(active_operation(kb_id).with_only_columns(QAJob.kind)))
+
+
 async def summaries(db, ids):
     if not ids:
         return {}

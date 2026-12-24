@@ -1,7 +1,7 @@
-"""问答型知识库的管理端输入。手填标准问限制 200 字，导入按文件字段校验。"""
+"""问答型知识库的管理端输入。手填标准问限制 200 字，导入接收前端解析的条目。"""
 
 from typing import Annotated, Literal, Self
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
 
@@ -18,7 +18,6 @@ class QAConfig(QAInput):
 QA_DEFAULTS = QAConfig(index_mode="question_only", question_index_mode="separate")
 RequiredText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Question = Annotated[RequiredText, Field(max_length=200)]
-Version = Annotated[int, Field(ge=1, strict=True, le=2**63 - 1)]
 ImportMode = Literal["append", "replace"]
 
 
@@ -83,8 +82,16 @@ class QAEnabled(EntryChange):
     is_enabled: StrictBool
 
 
-class QAConfirmImport(QAInput):
-    preview_id: UUID
+class QAImportItem(QAInput):
+    source_position: int = Field(ge=1, strict=True, description="原文件行号或 JSON 条目序号")
+    standard_question: RequiredText
+    standard_answer: RequiredText
+    similar_questions: list[RequiredText] = Field(default_factory=list)
+    negative_questions: list[RequiredText] = Field(default_factory=list)
+
+
+class QAImportRequest(QAInput):
     mode: ImportMode
-    base_version: Version
-    idempotency_key: UUID
+    items: list[QAImportItem] = Field(min_length=1, max_length=10_000)
+    file_name: str = Field(default="批量导入", max_length=512)
+    idempotency_key: UUID = Field(default_factory=uuid4)

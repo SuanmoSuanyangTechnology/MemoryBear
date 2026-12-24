@@ -77,7 +77,7 @@ class QAEntry(KnowledgeBase):
 
 
 class QAJob(KnowledgeBase):
-    """每次确认只把一个预览提升为导入。执行令牌隔离超时后的迟到回执。"""
+    """同库只允许一个导入或模型切换任务。执行令牌隔离超时后的迟到回执。"""
 
     __tablename__ = "qa_jobs"
     __table_args__ = (
@@ -92,10 +92,12 @@ class QAJob(KnowledgeBase):
             postgresql_where=text("request_key IS NOT NULL"),
         ),
         Index(
-            "uq_qa_import",
+            "uq_qa_active_operation",
             "kb_id",
             unique=True,
-            postgresql_where=text("kind='import' AND status IN ('pending','running')"),
+            postgresql_where=text(
+                "kind IN ('import','rebuild') AND status IN ('pending','running')"
+            ),
         ),
         CheckConstraint(
             "kind IN ('preview','import','index','rebuild','cleanup')",

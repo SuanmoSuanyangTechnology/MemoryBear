@@ -20,7 +20,8 @@ from ...repositories.qa_jobs import record
 from ...utils.datetime_utils import utcnow_naive
 from ..knowledge_file_storage import KnowledgeFileStorage
 from ..knowledge_retrieval_preparation import KnowledgeRetrievalPreparation
-from .files import MAX_ERRORS, issue
+
+MAX_ERRORS = 200
 
 logger = logging.getLogger(__name__)
 PAGE_SIZE = 100
@@ -74,6 +75,7 @@ def _guard(lib, job):
 async def rebuild(runtime, lib, target, model, job=None):
     last = None
     count = 0
+    processed = 0
     while True:
         async with runtime.database.async_session() as db:
             stmt = select(QAEntry).where(target.active, QAEntry.is_enabled).order_by(QAEntry.id)
@@ -83,19 +85,28 @@ async def rebuild(runtime, lib, target, model, job=None):
         if not page:
             break
         count += await index.write(runtime, target, model, page)
+        processed += len(page)
         last = page[-1]["id"]
         async with runtime.database.async_session() as db, db.begin():
             if await qa.load_library(db, lib.kb_id) != lib:
                 raise qa.conflict("保存期间库内容已变化，请重新提交配置")
             if job is not None:
-                await record(db, job, progress={"indexed": count})
+                await record(
+                    db,
+                    job,
+                    progress={
+                        "processed": processed,
+                        "total": job.args.get("total", processed),
+                        "indexed": count,
+                    },
+                )
     await _check_index(runtime, target)
 
 
 def _failure(progress, pos, row):
     progress["failed_count"] += 1
     if len(progress["errors"]) < MAX_ERRORS:
-        error = issue(pos, "row", "导入失败，请检查内容和模型后重试")
+        error = {"position": pos, "field": "row", "message": "导入失败，请检查内容和模型后重试"}
         progress["errors"].append({**error, "question": row.standard_question[:200]})
 
 
@@ -136,7 +147,7 @@ async def _import(runtime, job, lib, target, model):
             await record(db, job, progress=progress)
     for page in batched(items[progress["processed"] :], PAGE_SIZE):
         candidates = []
-        for item in page:
+        for ordinal, item in enumerate(page, start=progress["processed"] + 1):
             if item.get("duplicate"):
                 progress["skipped_count"] += 1
                 continue
@@ -146,7 +157,8 @@ async def _import(runtime, job, lib, target, model):
                 job.actor_id,
                 QARecord.model_validate(item["content"]),
                 source=job.args["source"],
-                entry_id=uuid5(job.id, str(pos)),
+                # 行号仅用于报错，稳定序号保证重试幂等，也允许多条记录来自同一行。
+                entry_id=uuid5(job.id, str(ordinal if "fingerprint" in job.args else pos)),
             )
             candidates.append((pos, row))
         ready = await _write_batch(runtime, job, target, model, candidates, progress)
@@ -247,7 +259,7 @@ async def run(runtime, job):
         model = await embedding_snapshot(db, target)
     if job.kind == "rebuild":
         await rebuild(runtime, lib, target, model, job)
-        progress = {}
+        progress = {"processed": job.args.get("total", 0)}
     else:
         progress = await _import(runtime, job, lib, target, model)
         if target.generation != lib.generation:
@@ -284,7 +296,8 @@ async def abandon(db, job, exc):
         qa.stage(
             db, job.kb_id, job.actor_id, "cleanup", {"drop_generation": job.args["generation"]}
         )
-        return "failed", {"error": reason}
+        latest = await db.scalar(select(QAJob.progress).where(QAJob.id == job.id))
+        return "failed", {**latest, "error": reason}
     cleanup = {"key": job.args["key"]}
     if job.args["mode"] == "replace":
         cleanup.update(drop_dataset=str(job.id), drop_generation=str(job.id))

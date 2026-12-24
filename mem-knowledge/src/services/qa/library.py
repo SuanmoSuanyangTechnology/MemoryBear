@@ -3,11 +3,12 @@
 from dataclasses import replace
 from uuid import UUID, uuid4
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 
 from ...api.schemas.qa_entries import checked_text
 from ...errors import KnowledgeError
-from ...models.owned import Knowledge, PermissionType, QAJob, QASettings
+from ...models.owned import Knowledge, PermissionType, QAEntry, QASettings
 from ...repositories import knowledge as repo
 from ...repositories import qa
 from ...repositories.reference import ReferenceRepository
@@ -105,6 +106,33 @@ async def create(db, values, principal, runtime, configuration):
     return owner
 
 
+async def _queue_switch(db, lib, actor, embedding, config):
+    """仅提交切换意图。Worker 校验完成后再同时发布新模型、索引和配置。"""
+    total = await db.scalar(select(func.count()).where(lib.active, QAEntry.is_enabled))
+    job = qa.stage(
+        db,
+        lib.kb_id,
+        actor,
+        "rebuild",
+        {
+            "embedding_id": str(embedding),
+            "generation": str(uuid4()),
+            "dataset": str(lib.dataset_id),
+            "config": config,
+            "total": total,
+        },
+    )
+    job.progress = {"processed": 0, "total": total}
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        if getattr(exc.orig, "sqlstate", None) != "23505":
+            raise
+        raise qa.conflict("当前库正在导入或切换嵌入模型，请稍后再试") from exc
+    version = await qa.advance(db, lib, expected_version=True, rebuild_id=job.id)
+    job.args = {**job.args, "base_version": version}
+
+
 async def patch(db, owner, values, principal, runtime):
     from ..knowledge import _conflict
 
@@ -142,6 +170,8 @@ async def patch(db, owner, values, principal, runtime):
     for key in ("embedding_id", "reranker_id", "llm_id"):
         if getattr(owner, key) is None:
             fields.setdefault(key, None)
+    if fields.get("embedding_id") and str(fields["embedding_id"]) != str(owner.embedding_id):
+        await qa.require_idle(db, kb_id)
     fields.update(await resolve_models(db, principal, fields, runtime))
     if "parent_id" in fields:
         fields["parent_id"] = fields["parent_id"] or principal.workspace_id
@@ -165,15 +195,11 @@ async def patch(db, owner, values, principal, runtime):
     config = config or lib.config
     embedding = embedding or lib.embedding_id
     target = None
-    if config != lib.config or embedding != lib.embedding_id:
-        if await db.scalar(
-            select(QAJob.id).where(
-                QAJob.kb_id == kb_id,
-                QAJob.kind.in_(("import", "rebuild")),
-                QAJob.status.in_(("pending", "running")),
-            )
-        ):
-            raise qa.conflict("当前库有未完成的变更，请稍后保存配置")
+    switching = embedding != lib.embedding_id
+    if switching or config != lib.config:
+        await qa.require_idle(db, kb_id)
+    if not switching and config != lib.config:
+        # 只改问答索引选项保持同步保存，不对用户显示模型切换。
         target = replace(lib, generation=uuid4(), embedding_id=embedding, **config)
         model = await builds.embedding_snapshot(db, target)
         # 候选代次处于非活动状态。进程退出时也能回收，正常切换时同事务删除回收记录。
@@ -192,7 +218,6 @@ async def patch(db, owner, values, principal, runtime):
             raise
         except Exception as exc:
             raise KnowledgeError.from_code("KB_HTTP_UNAVAILABLE") from exc
-        fields["embedding_id"] = embedding
     # 与删除、重建提交采用相同顺序，先更新库，再变更配置指针。
     current = await db.scalar(
         update(Knowledge)
@@ -210,8 +235,11 @@ async def patch(db, owner, values, principal, runtime):
     )
     if current is None:
         raise qa.conflict("原库已变更，请刷新")
-    if target is not None:
-        await builds.activate(db, replace(lib, embedding_id=embedding), target, principal.actor_id)
+    if switching:
+        await _queue_switch(db, lib, principal.actor_id, embedding, config)
+    elif target is not None:
+        await qa.require_idle(db, kb_id)
+        await builds.activate(db, lib, target, principal.actor_id)
         await db.delete(cleanup)
     await db.commit()
     return current
