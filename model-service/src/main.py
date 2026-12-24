@@ -7,7 +7,10 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import TYPE_CHECKING
+
+from pydantic import SecretStr
 
 if TYPE_CHECKING:
     from .services.billing_worker import BillingWorker
@@ -87,6 +90,18 @@ def create_app(
 
     load_catalogs()
     service_settings = settings or get_settings()
+    key_file = service_settings.model_service_issuer_private_key_file
+    if key_file and service_settings.ops_service_base_url and billing_worker is None and platform is None:
+        # Application construction precedes both the HTTP and gRPC runtime clients.
+        try:
+            pem = Path(key_file).read_text(encoding='utf-8-sig').strip()
+            if not pem or not pem.isascii():
+                raise ValueError
+        except (OSError, ValueError):
+            raise RuntimeError('Cannot load MODEL_SERVICE_ISSUER_PRIVATE_KEY_FILE') from None
+        service_settings = service_settings.model_copy(update={
+            'model_service_issuer_private_key': SecretStr(pem),
+        })
     setup_logging(
         service_name="model-service",
         level=service_settings.model_service_log_level,
@@ -105,6 +120,8 @@ def create_app(
 
     model_auth_config = ModelAuthConfig(
         auth_mode=service_settings.model_service_auth_mode,
+        ops_public_key_file=service_settings.ops_service_issuer_public_key_file,
+        ops_kid=service_settings.ops_service_issuer_kid,
         service_name=service_settings.model_service_internal_name,
         jwks_url=service_settings.model_service_jwks_url,
         redis=runtime.redis.client,
@@ -157,11 +174,31 @@ def create_app(
             run_usage_consumer(application.state.runtime.database.async_session)
         )
         tasks = [invalidation_listener, usage_consumer]
+        resources = contextlib.AsyncExitStack()
         try:
             if grpc_server is not None:
                 await grpc_server.start()
-            if billing_worker is not None:
-                tasks.append(asyncio.create_task(billing_worker.run(), name='billing-worker'))
+            worker = billing_worker
+            if (worker is None and platform is None and service_settings.ops_service_base_url
+                    and service_settings.model_service_issuer_private_key.get_secret_value().strip()
+                    and service_settings.model_service_issuer_kid.strip()):
+                from .services.billing_client import billing_client
+                from .services.billing_runtime import BillingLeases, locked_quote
+                from .services.billing_worker import BillingWorker as Worker
+
+                issuer = runtime.model_runtime.platform.credit_issuer
+                send = await resources.enter_async_context(
+                    billing_client(service_settings.ops_service_base_url, issuer)
+                )
+                sessions = runtime.database._get_async_session_factory()
+                worker = Worker(sessions, BillingLeases(sessions), locked_quote, deduct=send)
+            if worker is not None:
+                tasks.append(asyncio.create_task(worker.run(), name='billing-worker'))
+                logger.info('Billing worker started')
+            elif platform is not None:
+                logger.info('Billing worker disabled: injected platform requires an explicit billing_worker')
+            else:
+                logger.info('Billing worker disabled: no configured settlement client')
             yield
         finally:
             # 先停常驻任务再关连接池：任务取消期间仍可能持有会话/连接
@@ -169,6 +206,7 @@ def create_app(
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            await resources.aclose()
             if grpc_server is not None:
                 await grpc_server.stop(grace_s=service_settings.grpc_shutdown_grace_s)
             if gateway_auth is not None and hasattr(gateway_auth, "aclose"):

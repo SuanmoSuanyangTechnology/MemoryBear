@@ -1,7 +1,8 @@
 """Model-service internal-plane auth: direct trusts the upstream-asserted
 identity; gateway delegates to the enterprise package.
 
-direct (community / standalone): the only path trusts the `X-Model-*` identity
+direct: billing requires a tenant-scoped ops JWT under its dedicated public key.
+Other direct routes trust the `X-Model-*` identity
 headers injected by the upstream (the gateway in split deployments after
 terminating credentials, the host proxy in legacy wiring). Credentials
 arriving here are neither verified nor consumed; the security boundary is the
@@ -19,8 +20,17 @@ rules come from the shared Redis `acl:rules` key (see ModelAuthConfig.redis).
 """
 from __future__ import annotations
 
+import asyncio
 import logging
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from uuid import UUID
+
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
+from cryptography.hazmat.primitives.serialization import load_pem_public_key
+from cryptography.exceptions import UnsupportedAlgorithm
+from jose import JWTError, jwt
 
 from auth_sdk.token import JwksUnavailableError
 from fastapi import HTTPException, Request
@@ -87,6 +97,47 @@ class ModelAuthConfig:
     # defaults match the legacy global names for direct construction in tests.
     acl_rules_key: str = "acl:rules"
     acl_rules_changed_channel: str = "acl:rules:changed"
+    ops_public_key_file: str = ""
+    ops_kid: str = "ops-billing-v1"
+
+
+    ops_public_key: RSAPublicKey | None = field(init=False, default=None, repr=False)
+
+    def __post_init__(self):
+        # One key snapshot per application. Rotate via rolling restart.
+        if self.auth_mode == 'direct' and self.ops_public_key_file and self.ops_kid:
+            try:
+                self.ops_public_key = _ops_public_key(self.ops_public_key_file)
+            except (OSError, ValueError, TypeError):
+                logging.getLogger(__name__).error('Billing verification unavailable: invalid ops public key')
+
+
+def _ops_public_key(path: str) -> RSAPublicKey:
+    # Only a deployment-configured PEM; never follow key locations from the JWT.
+    key = load_pem_public_key(Path(path).read_bytes())
+    if not isinstance(key, RSAPublicKey) or key.key_size < 2048:
+        raise ValueError('Invalid ops signing key')
+    return key
+
+
+def _billing_principal(token: str, config: ModelAuthConfig) -> Principal:
+    # Match the auth-sdk LocalTokenIssuer service identity, not a forwarded user.
+    header = jwt.get_unverified_header(token)
+    if not isinstance(header, dict) or header.get('kid') != config.ops_kid or header.get('alg') != 'RS256':
+        raise JWTError('Invalid billing key')
+    if config.ops_public_key is None:
+        raise OSError('Billing verification unavailable')
+    claims = jwt.decode(token, config.ops_public_key, algorithms=['RS256'],
+                        audience='model-service', issuer='ops-service', subject=str(UUID(int=0)),
+                        options={'require_exp': True, 'require_iat': True, 'require_jti': True,
+                                 'require_sub': True, 'require_aud': True, 'require_iss': True})
+    if (claims['aud'] != 'model-service' or claims.get('workspace_id') != ''
+            or claims.get('auth_type') is not None or 'api_key_id' in claims or claims.get('scopes')
+            or not claims['jti'] or not isinstance(claims.get('tenant_id'), str)
+            or type(claims['iat']) is not int or type(claims['exp']) is not int
+            or not claims['iat'] <= time.time() < claims['exp']):
+        raise JWTError('Invalid billing identity')
+    return Principal(actor_id=claims['sub'], actor_name=None, tenant_id=claims['tenant_id'], workspace_id=None)
 
 
 def is_public_path(path: str, method: str) -> bool:
@@ -158,8 +209,7 @@ class ModelAuthMiddleware(BaseHTTPMiddleware):
         super().__init__(app)
         self._model_auth = model_auth
         # gateway channel-1 verification/ACL assembly lives in the enterprise
-        # handler; direct needs no verifier — credentials are terminated
-        # upstream. main.py builds the handler once and shares the instance
+        # handler. main.py builds the handler once and shares the instance
         # with the lifespan (which owns its start/stop); without it the lazy
         # load below preserves the original construction timing, including the
         # fail-closed RuntimeError when the package is missing.
@@ -175,7 +225,21 @@ class ModelAuthMiddleware(BaseHTTPMiddleware):
         if self._gateway is not None:
             return await self._gateway_dispatch(request, call_next)
         if request.url.path.startswith('/internal/v1/billing/'):
-            return _auth_error(request, 403, 'Billing requires gateway service verification; direct mode is unsupported')
+            config = self._model_auth
+            if config.auth_mode != 'direct' or not config.ops_public_key_file or not config.ops_kid:
+                return _auth_error(request, 403, 'Billing direct mode is unsupported without ops verification')
+            scheme, _, token = request.headers.get('authorization', '').partition(' ')
+            if scheme.lower() != 'bearer' or not token or len(token) > 8192:
+                return _auth_error(request, 401, 'Missing billing service token')
+            try:
+                request.state.principal = await asyncio.to_thread(_billing_principal, token, config)
+            except (OSError, UnsupportedAlgorithm):
+                return _auth_error(request, 503, 'Billing verification unavailable')
+            except (JWTError, ValueError, TypeError, OverflowError):
+                return _auth_error(request, 401, 'Invalid billing service token')
+            request.state.verified_caller_service = 'ops-service'
+            request.state.verified_auth_type = 'service'
+            return await call_next(request)
         # direct: the only path trusts the X-Model-* identity headers injected
         # by the upstream (gateway after terminating credentials / host proxy
         # wiring). Credentials are neither verified nor consumed here — the

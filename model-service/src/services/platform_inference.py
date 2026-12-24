@@ -323,6 +323,10 @@ class PlatformInference:
         finally:
             await self._transport.aclose()
 
+    @property
+    def credit_issuer(self) -> LocalTokenIssuer:
+        return self._issuer
+
     async def _credit_admission(self, tenant_id: UUID) -> Admission:
         if self._credit_client is None:
             self._credit_client = credit_http_client(
@@ -544,7 +548,7 @@ class PlatformInference:
                             latency_ms=int((time.monotonic() - start) * 1000),
                             error_type=None if complete else "SpeechInterrupted",
                             receipt=receipt,
-                            completed_at=None,
+                            completed_at=datetime.now(UTC).replace(tzinfo=None),
                         )
                     )
 

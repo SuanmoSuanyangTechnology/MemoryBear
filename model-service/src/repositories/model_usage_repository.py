@@ -92,6 +92,7 @@ async def reserve(
     )
     detail: dict[str, str | int] = {
         "source": "platform",
+        "billing_version": 1,
         "ledger_mode": ledger_mode,
         "cutover_version": cutover_version,
     }

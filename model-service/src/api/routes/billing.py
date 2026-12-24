@@ -53,7 +53,7 @@ async def details(request: Request, tenant: Tenant, db: Database,
         raise HTTPException(400, 'Page parameters cannot be used for reconciliation')
     if after_usage_id is None and 'limit' in request.query_params:
         raise HTTPException(400, 'Limit requires after_usage_id')
-    if billed_only and (usage_record_id or after_usage_id is not None):
+    if billed_only and (usage_record_id or after_usage_id is not None or event_id is not None):
         raise HTTPException(400, 'Reconciliation requires all statuses')
     if after_usage_id is not None:
         if usage_record_id or event_id:

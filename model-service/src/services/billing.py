@@ -88,7 +88,7 @@ def snapshot(u: Usage, quote: Quote | None) -> dict:
         raise BillingError('missing_price')
     if u.billing_type == 'usage' and set(quote.rates) != {'input_tokens', 'output_tokens'}:
         raise BillingError('missing_price')
-    if u.billing_type not in {'usage', 'per_call', 'embedding', 'rerank', 'asr', 'omni'}:
+    if u.billing_type not in {'usage', 'per_call', 'embedding', 'rerank', 'asr', 'tts', 'omni'}:
         raise BillingError('calc_error')
     if set(quote.rates) - u.quantities.keys():
         raise BillingError('usage_missing')

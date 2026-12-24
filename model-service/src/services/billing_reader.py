@@ -1,0 +1,146 @@
+"""Read-only pricing preview. A ready page is not a lease or proof of settlement."""
+from dataclasses import dataclass
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..models.model_supply import ModelPriceVersion as Price
+from ..models.model_usage_record import ModelUsageRecord as Record
+from ..repositories.model_usage_repository import ready_page
+from .billing import BillingError, Quote, Rate, Usage, _decimal, snapshot
+
+
+@dataclass(frozen=True)
+class Preview:
+    usage_record_id: int
+    reason: str | None = None
+    detail: dict | None = None
+
+
+def _tier(sale, length):
+    tiers = sale.get('tiers', [])
+    if not isinstance(tiers, list):
+        raise BillingError('missing_price')
+    if not tiers:
+        return sale
+    if type(length) is not int or length < 0:
+        raise BillingError('usage_missing')
+    previous, selected = -1, None
+    for index, tier in enumerate(tiers):
+        if not isinstance(tier, dict) or 'max_tokens' not in tier:
+            raise BillingError('missing_price')
+        ceiling = tier['max_tokens']
+        if ceiling is None:
+            if index != len(tiers) - 1:
+                raise BillingError('missing_price')
+        elif type(ceiling) is not int or ceiling <= previous:
+            raise BillingError('missing_price')
+        if selected is None and (ceiling is None or length <= ceiling):
+            selected = tier
+        if ceiling is not None:
+            previous = ceiling
+    if selected is None:
+        raise BillingError('missing_price')
+    return selected
+
+
+PROJECTION_FIELDS = ('id', 'tenant_id', 'event_id', 'config_id', 'channel_id', 'invocation_id',
+                     'model_name', 'created_at', 'source_service', 'metering_state', 'metering_detail',
+                     'capability', 'status', 'input_tokens', 'output_tokens')
+
+
+def _project(row, price, terminal):
+    """Project the same explicitly loaded usage fields for preview and settlement."""
+    if any(key not in row for key in PROJECTION_FIELDS):
+        raise BillingError('usage_missing')
+    meta = row['metering_detail']
+    if not isinstance(meta, dict) or meta.get('source') != 'platform' or meta.get('ledger_mode') != 'local':
+        raise BillingError('ignored')
+    if row['status'] == 'failed' or terminal == 'failed':
+        raise BillingError('not_charged')
+    successful = ('ok', 'success', 'fallback_succeeded')
+    if row['status'] not in successful or terminal not in successful:
+        raise BillingError('review')
+    receipt = meta.get('receipt')
+    version = meta.get('cutover_version')
+    if not isinstance(receipt, dict) or 'reason' in receipt or type(version) is not int:
+        raise BillingError('usage_missing')
+    kind = 'usage' if row['capability'] == 'llm' else row['capability']
+    if (price is None or price.finalized_at is None or price.billing_type != kind
+            or not isinstance(price.sale_prices, dict) or not isinstance(price.unit_bases, dict)):
+        raise BillingError('missing_price')
+    if kind in ('usage', 'embedding', 'rerank'):
+        unit = 'token'
+        dimensions = {'input_tokens': 'input'}
+        if kind == 'usage':
+            dimensions['output_tokens'] = 'output'
+        quantities = {name: row[name] for name in dimensions}
+    elif kind == 'tts':
+        unit = receipt.get('unit')
+        if unit not in ('second', 'minute', 'token', 'character'):
+            raise BillingError('review')
+        dimensions = {'quantity': 'input'}
+        quantities = {'quantity': receipt.get('quantity')}
+    else:
+        raise BillingError('review')
+    if any(type(n) is not int or n < 0 for n in quantities.values()):
+        raise BillingError('usage_missing')
+    sale = price.sale_prices
+    if sale.get('tiers') and 'input_tokens' not in quantities:
+        raise BillingError('review')
+    selected = _tier(sale, quantities.get('input_tokens'))
+    # The current producer records aggregate tokens only. Never assume zero cache hits.
+    if any(not isinstance(key, str) or key.startswith('cache_') for key in sale.keys() | selected.keys()):
+        raise BillingError('review')
+    rates = {}
+    for name, key in dimensions.items():
+        basis = price.unit_bases.get(key)
+        if (not isinstance(basis, dict) or basis.get('unit') != unit or key not in selected
+                or type(basis.get('unit_size')) is not int or basis['unit_size'] < 1):
+            raise BillingError('missing_price')
+        rates[name] = Rate(unit, basis['unit_size'], _decimal(selected[key]))
+    usage = Usage(row['id'], row['tenant_id'], row['event_id'], row['config_id'], row['channel_id'],
+                  price.model_base_id, price.id, row['model_name'], kind, row['created_at'], version,
+                  meta['source'], meta['ledger_mode'], row['metering_state'], terminal, True,
+                  quantities, dict.fromkeys(quantities, unit), row['invocation_id'], row['source_service'])
+    return snapshot(usage, Quote(price.id, price.model_base_id, kind, price.currency, rates, price.effective_at))
+
+
+async def preview_page(db: AsyncSession, after_id: int = 0, limit: int = 100) -> list[Preview]:
+    """Caller owns the session. Return one result per raw ID, including skipped attempts."""
+    if not 0 <= after_id < 2**63 or not 1 <= limit <= 200:
+        raise ValueError('Invalid preview window')
+    rows = await ready_page(db, after_id, limit)
+    versions, pending = {}, set()
+    for row in rows:
+        try:
+            versions[row['id']] = UUID(str(row['price_version_id']))
+        except ValueError:
+            pass
+        if row['call_status'] is None and row['invocation_id']:
+            pending.add(row['invocation_id'])
+    terminals = {}
+    if pending:
+        result = await db.execute(select(Record.tenant_id, Record.invocation_id, Record.call_status).where(
+            Record.invocation_id.in_(pending), Record.call_status.is_not(None), Record.call_completed_at.is_not(None)))
+        terminals = {(tenant, invocation): status for tenant, invocation, status in result}
+    prices = {}
+    if versions:
+        result = await db.execute(select(Price.id, Price.model_base_id, Price.billing_type, Price.currency,
+            Price.sale_prices, Price.unit_bases, Price.effective_at, Price.finalized_at).where(
+            Price.id.in_(set(versions.values()))))
+        prices = {p.id: p for p in result}
+    previews = []
+    for row in rows:
+        uid = row['id']
+        terminal = row['call_status'] if row['call_completed_at'] else None
+        if row['call_status'] is None:
+            terminal = terminals.get((row['tenant_id'], row['invocation_id']))
+        try:
+            detail = _project(row, prices.get(versions.get(uid)), terminal)
+        except BillingError as exc:
+            previews.append(Preview(uid, reason=exc.reason))
+        else:
+            previews.append(Preview(uid, detail=detail))
+    return previews
