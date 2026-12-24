@@ -61,7 +61,7 @@
     "missing_config_id": "Missing required parameter: config_id",
     "invalid_parameter_with_error": "Invalid parameters: {error}",
     "no_fields_to_update": "Provide at least one field to update",
-    "no_fields_to_update_detail": "config_name, config_desc and scene_id are all empty",
+    "no_fields_to_update_detail": "Neither config_name nor config_desc was provided",
     "preview_case_invalid": "Invalid preview_case parameter",
     "preview_case_invalid_detail": "unsupported preview_case"
   },
