@@ -50,7 +50,6 @@ const KnowledgeConfigModal = forwardRef<KnowledgeConfigModalRef, KnowledgeConfig
       ...(data || {}),
       ...(data?.config || {}),
       ...(includesQa(data) ? {
-        enable_graph_retrieval: 0 as const,
         retrieve_type: data.config?.retrieve_type && ['hybrid', 'semantic', 'participle'].includes(data.config.retrieve_type)
           ? data.config.retrieve_type : 'hybrid' as const,
       } : {}),
@@ -73,7 +72,7 @@ const KnowledgeConfigModal = forwardRef<KnowledgeConfigModalRef, KnowledgeConfig
               enable_graph_retrieval: undefined,
             }
           : values;
-        refresh(textOnly ? { ...config, enable_graph_retrieval: 0 } : config, 'knowledgeConfig')
+        refresh(config, 'knowledgeConfig')
         handleClose()
       })
       .catch((err) => {
@@ -159,7 +158,7 @@ const KnowledgeConfigModal = forwardRef<KnowledgeConfigModalRef, KnowledgeConfig
               onChange={(value) => handleChangeMode(value)}
             />
           </Form.Item>
-          {!textOnly && values?.rerank_mode === 'reranking_model' &&
+          {values?.rerank_mode === 'reranking_model' &&
             <Form.Item
               name="enable_graph_retrieval"
               getValueProps={(value: 0 | 1 | undefined) => ({ checked: value === 1 })}

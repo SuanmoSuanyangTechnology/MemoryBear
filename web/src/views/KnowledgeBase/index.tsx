@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
 import { App, Button, Flex } from 'antd';
+import { PlayCircleOutlined, StopOutlined } from '@ant-design/icons';
 import type { MenuProps } from 'antd';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -16,6 +17,7 @@ import {
   getKnowledgeBaseDetailV1,
   getKnowledgeBaseFolderTreeV1,
   getKnowledgeBaseListV1Url,
+  patchKnowledgeBaseV1,
 } from '@/api/knowledgeBaseV1';
 import SearchInput from '@/components/SearchInput';
 import PageScrollList, { type PageScrollListRef } from '@/components/PageScrollList';
@@ -253,8 +255,7 @@ const KnowledgeBaseManagement: FC = () => {
       delete: 'business.knowledge:delete',
     };
     if (isQaLibrary(item.type) && item.is_shared) return [];
-    return (item.is_shared ? menuItems.filter(menu => menu.key === 'delete') : menuItems)
-      .filter(menu => !isQaLibrary(item.type) || menu.key !== 'copy')
+    const items: NonNullable<MenuProps['items']> = (item.is_shared ? menuItems.filter(menu => menu.key === 'delete') : menuItems)
       .filter((menu) => hasAction(permissionCodeOf[menu.key]))
       .map((menu) => ({
         ...menu,
@@ -266,6 +267,21 @@ const KnowledgeBaseManagement: FC = () => {
           if (menu.key === 'delete') handleDelete(item);
         },
       }));
+    if (isQaLibrary(item.type) && hasAction(permissionCodeOf.edit)) {
+      const enabled = item.status === 1;
+      const deleteIndex = items.findIndex(action => action?.key === 'delete');
+      items.splice(deleteIndex < 0 ? items.length : deleteIndex, 0, {
+        key: 'toggle',
+        label: t(enabled ? 'knowledgeBase.qaLibrary.disable' : 'common.enable'),
+        icon: enabled ? <StopOutlined /> : <PlayCircleOutlined />,
+        onClick: async () => {
+          await patchKnowledgeBaseV1(item.id, { status: enabled ? 0 : 1 });
+          messageApi.success(t('common.saveSuccess'));
+          refresh();
+        },
+      });
+    }
+    return items;
   }
 
   const locationTitle = selectedFolder?.name ?? (sharedMode ? t('knowledgeBase.sharedToMeKnowledgeBases') : t('knowledgeBase.allKnowledgeBases'));

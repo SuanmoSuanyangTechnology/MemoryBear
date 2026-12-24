@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, Tooltip, Typography } from 'antd';
+import { Button, Tooltip } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { formatDateTime } from '@/utils/format';
 import type { QaEntry } from '../../qaTypes';
@@ -19,9 +19,12 @@ interface Props {
 function Phrases({ values, negative = false }: { values: string[]; negative?: boolean }) {
   const { t } = useTranslation();
   const [showAll, setShowAll] = useState(false);
-  if (!values.length) return null;
+  const title = t(negative ? 'knowledgeBase.qaLibrary.negative_questions' : 'knowledgeBase.qaLibrary.similar_questions');
+  if (!values.length) return <div className={styles.phrases}>
+    <span>{title}</span><span className={styles.muted}>{t('knowledgeBase.qaLibrary.none', { title })}</span>
+  </div>;
   return <div className={styles.phrases}>
-    <span>{t(negative ? 'knowledgeBase.qaLibrary.negative_questions' : 'knowledgeBase.qaLibrary.similar_questions')} ({values.length})</span>
+    <span>{title} ({values.length})</span>
     <div className={negative ? styles.negative : styles.similar}>
       {(showAll ? values : values.slice(0, 3)).map(text =>
         <span key={text}>{text}</span>
@@ -36,6 +39,7 @@ function Phrases({ values, negative = false }: { values: string[]; negative?: bo
 export default function EntryCard({ entry, busy, pendingAction, canEdit, canDelete, act }: Props) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
+  const canExpand = entry.standard_answer.length > 96 || /[\r\n]/.test(entry.standard_answer);
   const source = entry.source === '手动创建' ? t('knowledgeBase.qaLibrary.manual') : entry.source;
   return (
     <article className={styles.card} aria-busy={!!pendingAction}>
@@ -48,14 +52,13 @@ export default function EntryCard({ entry, busy, pendingAction, canEdit, canDele
       </div>
       <div className={styles.answer}>
         <span className={styles.a}>A</span>
-        <Typography.Paragraph
-          className={styles.answerText}
-          ellipsis={{
-            rows: 3, expandable: 'collapsible', expanded,
-            symbol: isOpen => t(isOpen ? 'knowledgeBase.qaLibrary.collapse' : 'knowledgeBase.qaLibrary.expand'),
-            onExpand: (_, info) => setExpanded(info.expanded),
-          }}
-        >{entry.standard_answer}</Typography.Paragraph>
+        <div className={styles.answerText}>
+          <div className={canExpand && !expanded ? styles.collapsed : undefined}>{entry.standard_answer}</div>
+          {canExpand && <button type="button" className={styles.expand} aria-expanded={expanded}
+            onClick={() => setExpanded(open => !open)}>
+            {t(expanded ? 'knowledgeBase.qaLibrary.collapse' : 'knowledgeBase.qaLibrary.expand')}
+          </button>}
+        </div>
       </div>
       <div className={styles.groups}>
         <Phrases values={entry.similar_questions} />
@@ -70,7 +73,7 @@ export default function EntryCard({ entry, busy, pendingAction, canEdit, canDele
           {canEdit && <>
             <Button type="link" size="small" loading={pendingAction === 'edit'} disabled={busy} onClick={() => act(entry, 'edit')}>{t('common.edit')}</Button>
             <Button type="link" size="small" loading={pendingAction === 'toggle'} disabled={busy} onClick={() => act(entry, 'toggle')}>
-              {t(entry.is_enabled ? 'common.disable' : 'common.enable')}
+              {t(entry.is_enabled ? 'knowledgeBase.qaLibrary.disable' : 'common.enable')}
             </Button>
           </>}
           {canDelete && <Button type="link" size="small" danger loading={pendingAction === 'delete'} disabled={busy} onClick={() => act(entry, 'delete')}>{t('common.delete')}</Button>}

@@ -1,8 +1,7 @@
 import { useState, type KeyboardEvent } from 'react';
-import { Alert, App, Button, Drawer, Flex, Form, Input, Radio, Tag } from 'antd';
-import { isAxiosError } from 'axios';
+import { Alert, App, Button, Modal, Flex, Form, Input, Radio, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { createQaEntry, getQaEntry, updateQaEntry } from '@/api/qaEntries';
+import { createQaEntry, updateQaEntry } from '@/api/qaEntries';
 import type { QaContent, QaEntry } from '../../qaTypes';
 import styles from './qa.module.css';
 
@@ -21,19 +20,16 @@ const contentOf = (entry?: QaEntry): QaContent => ({
   is_enabled: entry?.is_enabled ?? true,
 });
 
-const normalize = (value: string) => value.trim().toLowerCase();
 const groupKeys = ['similar_questions', 'negative_questions'] as const;
 type Group = typeof groupKeys[number];
 
 export default function EntryEditor({ kb, entry, onClose, onSaved }: Props) {
   const { t } = useTranslation();
   const { modal, message } = App.useApp();
-  const [snapshot, setSnapshot] = useState(entry);
   const [draft, setDraft] = useState(() => contentOf(entry));
   const [inputs, setInputs] = useState({ similar_questions: '', negative_questions: '' });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [conflict, setConflict] = useState(false);
 
   const change = (fields: Partial<QaContent>) => {
     setDraft(prev => ({ ...prev, ...fields }));
@@ -42,7 +38,7 @@ export default function EntryEditor({ kb, entry, onClose, onSaved }: Props) {
 
   const close = () => {
     if (saving) return;
-    if (Object.values(inputs).some(v => v.trim()) || JSON.stringify(draft) !== JSON.stringify(contentOf(snapshot))) {
+    if (Object.values(inputs).some(v => v.trim()) || JSON.stringify(draft) !== JSON.stringify(contentOf(entry))) {
       modal.confirm({
         title: t('knowledgeBase.qaLibrary.discard'),
         content: t('knowledgeBase.qaLibrary.discardHint'),
@@ -54,46 +50,10 @@ export default function EntryEditor({ kb, entry, onClose, onSaved }: Props) {
     } else onClose();
   };
 
-  const refreshVersion = async () => {
-    if (!snapshot) return;
-    setSaving(true);
-    try {
-      const latest = await getQaEntry(kb, snapshot.id);
-      modal.confirm({
-        title: t('knowledgeBase.qaLibrary.latest'),
-        width: 560,
-        content: (
-          <div className={styles.compare}>
-            <strong>{latest.standard_question}</strong>
-            <p>{latest.standard_answer}</p>
-            {groupKeys.map(key => <p key={key}>{t(`knowledgeBase.qaLibrary.${key}`)} · {latest[key].join(' / ') || '—'}</p>)}
-            <p>{t(latest.is_enabled ? 'knowledgeBase.qaLibrary.enabled' : 'knowledgeBase.qaLibrary.disabled')}</p>
-            <p>{t('knowledgeBase.qaLibrary.rebaseHint')}</p>
-          </div>
-        ),
-        okText: t('knowledgeBase.qaLibrary.useDraft'),
-        onOk: () => {
-          setSnapshot(latest);
-          setConflict(false);
-          setError('');
-        },
-      });
-    } catch {
-      setError(t('knowledgeBase.qaLibrary.refreshFailed'));
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const add = (group: Group) => {
     const value = inputs[group].trim();
     if (!value) return;
-    const questions = [draft.standard_question, ...draft.similar_questions, ...draft.negative_questions];
-    if (questions.some(q => normalize(q) === normalize(value))) {
-      setError(t('knowledgeBase.qaLibrary.duplicate'));
-      return;
-    }
-    change({ [group]: [...draft[group], value] });
+    if (!draft[group].includes(value)) change({ [group]: [...draft[group], value] });
     setInputs(prev => ({ ...prev, [group]: '' }));
   };
 
@@ -104,7 +64,7 @@ export default function EntryEditor({ kb, entry, onClose, onSaved }: Props) {
   };
 
   const save = async () => {
-    if (saving || conflict) return;
+    if (saving) return;
     const data = {
       ...draft,
       standard_question: draft.standard_question.trim(),
@@ -117,54 +77,46 @@ export default function EntryEditor({ kb, entry, onClose, onSaved }: Props) {
     // 保存时也接收尚未按回车的最后一个问法。
     for (const key of groupKeys) {
       const value = inputs[key].trim();
-      if (value) data[key] = [...draft[key], value];
-    }
-    const questions = [data.standard_question, ...data.similar_questions, ...data.negative_questions];
-    if (new Set(questions.map(normalize)).size !== questions.length) {
-      setError(t('knowledgeBase.qaLibrary.duplicate'));
-      return;
+      if (value && !draft[key].includes(value)) data[key] = [...draft[key], value];
     }
     setSaving(true);
     try {
-      if (snapshot) await updateQaEntry(kb, snapshot, data);
-      else await createQaEntry(kb, data);
-      message.success(t(snapshot ? 'knowledgeBase.qaLibrary.updated' : 'knowledgeBase.qaLibrary.created'));
-      onSaved(!snapshot);
-    } catch (err) {
-      if (isAxiosError(err) && err.response?.status === 409) {
-        // 旧版本和重名都返回 409。以服务端行版本判断，避免依赖后端提示的语言。
-        const latest = snapshot ? await getQaEntry(kb, snapshot.id).catch(() => null) : null;
-        const stale = !!snapshot && latest?.row_version !== snapshot.row_version;
-        setConflict(stale);
-        setError(t(stale ? 'knowledgeBase.qaLibrary.stale' : 'knowledgeBase.qaLibrary.questionExists'));
-      } else setError(t('knowledgeBase.qaLibrary.saveFailed'));
+      if (entry) {
+        // 已导入的长问题在只改答案或问法时无需重新提交。
+        const { standard_question, ...rest } = data;
+        await updateQaEntry(kb, entry.id, standard_question === entry.standard_question ? rest : data);
+      } else await createQaEntry(kb, data);
+      message.success(t(entry ? 'knowledgeBase.qaLibrary.updated' : 'knowledgeBase.qaLibrary.created'));
+      onSaved(!entry);
+    } catch {
+      setError(t('knowledgeBase.qaLibrary.saveFailed'));
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <Drawer
-      open width={560} title={t(snapshot ? 'knowledgeBase.qaLibrary.edit' : 'knowledgeBase.qaLibrary.add')}
-      onClose={close} maskClosable={!saving} keyboard={!saving} closable={!saving}
-      footer={<Flex justify="flex-end" gap={12}>
-        <Button disabled={saving} onClick={close}>{t('common.cancel')}</Button>
-        <Button type="primary" loading={saving} disabled={conflict} onClick={save}>{t('common.save')}</Button>
-      </Flex>}
+    <Modal
+      open centered width={600} title={t(entry ? 'knowledgeBase.qaLibrary.edit' : 'knowledgeBase.qaLibrary.add')}
+      maskClosable={false} keyboard={!saving} closable={!saving} onCancel={close}
+      okText={t('common.save')} cancelText={t('common.cancel')}
+      onOk={save} confirmLoading={saving} cancelButtonProps={{ disabled: saving }}
+      styles={{ body: { maxHeight: 'calc(100dvh - 180px)', overflowY: 'auto', paddingRight: 4 } }}
     >
       <Form layout="vertical" disabled={saving} component="div">
+        {error && <Alert type="warning" showIcon message={error} />}
         <Form.Item required label={t('knowledgeBase.qaLibrary.question')} htmlFor="qa-question">
-          <Input id="qa-question" autoFocus showCount maxLength={200} value={draft.standard_question}
+          <Input id="qa-question" autoFocus maxLength={200} value={draft.standard_question}
             placeholder={t('knowledgeBase.qaLibrary.questionHintInput')}
             onChange={e => change({ standard_question: e.target.value })} />
         </Form.Item>
         <Form.Item required label={t('knowledgeBase.qaLibrary.answer')} htmlFor="qa-answer">
-          <Input.TextArea id="qa-answer" value={draft.standard_answer} autoSize={{ minRows: 5, maxRows: 12 }}
+          <Input.TextArea id="qa-answer" value={draft.standard_answer} rows={4}
             placeholder={t('knowledgeBase.qaLibrary.answerHint')}
             onChange={e => change({ standard_answer: e.target.value })} />
         </Form.Item>
         {groupKeys.map(group => (
-          <Form.Item key={group} label={t(`knowledgeBase.qaLibrary.${group}`)} htmlFor={group}>
+          <Form.Item key={group} label={t(`knowledgeBase.qaLibrary.${group}`) + t('knowledgeBase.qaLibrary.optional')} htmlFor={group}>
             <Flex gap={8}>
               <Input id={group} value={inputs[group]}
                 placeholder={t(`knowledgeBase.qaLibrary.${group}Hint`)}
@@ -186,12 +138,10 @@ export default function EntryEditor({ kb, entry, onClose, onSaved }: Props) {
         <Form.Item label={t('knowledgeBase.qaLibrary.status')}>
           <Radio.Group value={draft.is_enabled} onChange={e => change({ is_enabled: e.target.value })}>
             <Radio value={true}>{t('common.enable')}</Radio>
-            <Radio value={false}>{t('common.disable')}</Radio>
+            <Radio value={false}>{t('knowledgeBase.qaLibrary.disable')}</Radio>
           </Radio.Group>
         </Form.Item>
-        {(error || conflict) && <Alert type="warning" showIcon message={error || t('knowledgeBase.qaLibrary.stale')}
-          action={conflict ? <Button size="small" onClick={refreshVersion}>{t('knowledgeBase.qaLibrary.compare')}</Button> : undefined} />}
       </Form>
-    </Drawer>
+    </Modal>
   );
 }

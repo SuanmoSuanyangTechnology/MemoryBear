@@ -77,7 +77,7 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
       message.success(t(action === 'delete' ? 'common.deleteSuccess' : 'common.saveSuccess'));
       refresh();
     } catch (error) {
-      if (isAxiosError(error) && [404, 409].includes(error.response?.status ?? 0)) {
+      if (isAxiosError(error) && error.response?.status === 404) {
         message.warning(t('knowledgeBase.qaLibrary.changed'));
         refresh();
       }
@@ -119,7 +119,7 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
   }
   if (canExport) menu.push({
     key: 'export', icon: <DownloadOutlined />, label: t('knowledgeBase.exportQa'),
-    disabled: exporting || !data?.total_all, onClick: () => void exportItems(true),
+    disabled: exporting || (!state.criteria.keyword && !data?.total_all), onClick: () => void exportItems(true),
   });
   if (canEdit) {
     menu.push({ type: 'divider' }, {
@@ -143,6 +143,7 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
     { value: 'enabled', label: t('knowledgeBase.qaLibrary.enabled'), count: data?.total_enabled },
     { value: 'disabled', label: t('knowledgeBase.qaLibrary.disabled'), count: data?.total_disabled },
   ];
+  const filtered = !!state.criteria.keyword || state.filter !== 'all';
   const add = () => setEditor({});
   const retry = <Button size="small" onClick={() => refresh()}>{t('knowledgeBase.qaLibrary.resume')}</Button>;
 
@@ -192,8 +193,8 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
             canEdit={canEdit} canDelete={canDelete} busy={!!pending} pendingAction={pending?.id === entry.id ? pending.action : undefined} act={act} />)}
         </div>
         : <div className={styles.center}>
-          <Empty description={t(data?.total_all ? 'knowledgeBase.qaLibrary.noMatch' : 'knowledgeBase.qaLibrary.empty')}>
-            {data?.total_all ? <Button onClick={() => refresh(true)}>{t('knowledgeBase.qaLibrary.clear')}</Button>
+          <Empty description={t(filtered ? 'knowledgeBase.qaLibrary.noMatch' : 'knowledgeBase.qaLibrary.empty')}>
+            {filtered ? <Button onClick={() => refresh(true)}>{t('knowledgeBase.qaLibrary.clear')}</Button>
               : canEdit && <Button type="primary" onClick={add}>{t('knowledgeBase.qaLibrary.add')}</Button>}
           </Empty>
         </div>}

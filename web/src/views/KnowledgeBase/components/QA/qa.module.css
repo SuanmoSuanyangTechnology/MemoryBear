@@ -63,7 +63,7 @@
 .toolbar .search { flex: 0 1 306px; font-size: 13px; }
 .toolbar .search :global(.anticon) { color: #98a2b3; margin-right: 4px; }
 .spacer { flex: 1; }
-.task { width: 100%; order: 10; max-height: min(30vh, 290px); overflow: auto; font-size: 13px; }
+.task { display: grid; gap: 8px; width: 100%; order: 10; max-height: min(30vh, 290px); overflow: auto; font-size: 13px; }
 .progress { max-width: 280px; }
 .viewport { flex: 1; min-height: 0; overflow-y: auto; background: #f7f9fc; padding: 16px 20px; border-top: 1px solid #eff1f5; }
 .center { display: grid; place-items: center; min-height: 100%; }
@@ -111,7 +111,7 @@
 .enabled { background: #edf9ea; color: #247b1b; }
 .enabled::before, .disabled::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .answer { display: flex; align-items: flex-start; gap: 10px; padding: 12px; background: #f7f8fa; border-radius: 9px; }
-.answer .answerText, .compare { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+.answer .answerText { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
 .answer .answerText { flex: 1; min-width: 0; color: #344054; font-size: 14px; line-height: 22px; margin: 0; }
 .groups { display: flex; flex-direction: column; gap: 8px; }
 .groups:empty { display: none; }
@@ -131,8 +131,9 @@
 .workspace .pages { flex-shrink: 0; padding: 12px 20px; }
 .editTags { margin-top: 8px; flex-wrap: wrap; }
 .editTags :global(.ant-tag) { max-width: 100%; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.compare { max-height: 52vh; overflow: auto; }
-.compare p { margin-block: 8px; }
+.collapsed { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.expand { display: block; padding: 0; border: 0; background: none; color: #155eef; font-size: 13px; cursor: pointer; margin-top: 4px; }
+.expand:hover { text-decoration: underline; }
 .importBody { display: grid; gap: 16px; font-size: 14px; }
 .dropIcon { font-size: 34px; color: #155eef; margin-top: 14px; }
 .filename { font-weight: 500; margin: 10px 0 6px; overflow-wrap: anywhere; }
@@ -140,6 +141,7 @@
 .importBody .muted { padding: 0 12px 14px; }
 .errors { max-height: 30vh; overflow: auto; margin: 8px 0 0; list-style: none; padding: 0; }
 .errors li { padding: 4px 0; color: #b42318; font-size: 13px; overflow-wrap: anywhere; }
+.errors strong { color: #303741; }
 .errors b { margin-right: 8px; font-weight: 500; }
 .result { display: flex; flex-direction: column; gap: 12px; }
 .result .card { padding-bottom: 16px; }

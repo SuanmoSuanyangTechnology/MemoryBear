@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { Alert, App, Button, Drawer, Dropdown, Flex, Progress, Radio, Spin, Upload } from 'antd';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, App, Button, Drawer, Dropdown, Flex, Pagination, Progress, Radio, Spin, Upload } from 'antd';
 import { DownloadOutlined, InboxOutlined, UploadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { isAxiosError } from 'axios';
@@ -25,15 +25,49 @@ function requestKey() {
   return hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
 }
 
+const pageSize = 5;
+
 function Issues({ errors, json }: { errors: ImportIssue[]; json?: boolean }) {
   const { t } = useTranslation();
+  const [page, setPage] = useState(1);
   if (!errors.length) return null;
-  return <ul className={styles.errors}>
-    {errors.map((issue, index) => <li key={`${issue.position}-${index}`}>
-      <b>{t(json === false ? 'knowledgeBase.qaLibrary.rowPosition' : 'knowledgeBase.qaLibrary.jsonPosition', { position: issue.position })}</b>
-      {issue.message}
-    </li>)}
-  </ul>;
+  const first = (page - 1) * pageSize;
+  return <>
+    <ul className={styles.errors}>
+      {errors.slice(first, first + pageSize).map((issue, index) => <li key={first + index}>
+        {issue.question !== undefined && <strong>{issue.question || t('knowledgeBase.qaLibrary.missingQuestion')}</strong>}
+        <div><b>{t(json === false ? 'knowledgeBase.qaLibrary.rowPosition' : 'knowledgeBase.qaLibrary.jsonPosition', {
+          position: issue.position,
+        })}</b>{issue.message}</div>
+      </li>)}
+    </ul>
+    {errors.length > pageSize && <Pagination size="small" align="end" current={page} total={errors.length}
+      pageSize={pageSize} showSizeChanger={false} onChange={setPage} />}
+  </>;
+}
+
+interface ImportResult {
+  job: QaProgress;
+  json?: boolean;
+}
+
+function ImportNotice({ result, dismiss }: { result: ImportResult; dismiss: (id: string) => void }) {
+  const { t } = useTranslation();
+  const { job, json } = result;
+  useEffect(() => {
+    if (job.status !== 'succeeded') return;
+    const timer = window.setTimeout(() => dismiss(job.task_id), 4000);
+    return () => window.clearTimeout(timer);
+  }, [job.status, job.task_id, dismiss]);
+  return <Alert showIcon closable onClose={() => dismiss(job.task_id)}
+    type={job.status === 'succeeded' ? 'success' : job.status === 'failed' ? 'error' : 'warning'}
+    message={t('knowledgeBase.qaLibrary.summary', {
+      total: job.total, success: job.success_count, failed: job.failed_count + job.conflict_count,
+    })}
+    description={<>
+      {job.message}
+      <Issues errors={job.errors} json={json} />
+    </>} />;
 }
 
 export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
@@ -49,6 +83,11 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
   const [failure, setFailure] = useState('');
   const [task, setTask] = useState<string>();
   const [progress, setProgress] = useState<QaProgress>();
+  const [results, setResults] = useState<ImportResult[]>([]);
+  const [hiddenIssues, setHiddenIssues] = useState(0);
+  const dismiss = useCallback((id: string) => {
+    setResults(list => list.filter(item => item.job.task_id !== id));
+  }, []);
   const [pollError, setPollError] = useState(false);
   const [iteration, setIteration] = useState(0);
   const [resuming, setResuming] = useState(true);
@@ -88,7 +127,10 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
         } else {
           sessionStorage.removeItem(storageKey);
           setTask(undefined);
-          lastRefresh.current(result.success_count > 0);
+          setProgress(undefined);
+          const finished = { job: result, json: submittedJson.current };
+          setResults(list => [finished, ...list.filter(item => item.job.task_id !== result.task_id)]);
+          lastRefresh.current(result.status !== 'failed');
         }
       } catch (err) {
         if (controller.signal.aborted) return;
@@ -139,6 +181,7 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
   const track = (id: string) => {
     sessionStorage.setItem(storageKey, id);
     submittedJson.current = file?.name.toLowerCase().endsWith('.json');
+    setHiddenIssues(0);
     setTask(id);
     setProgress(undefined);
     setPollError(false);
@@ -181,10 +224,10 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
 
   const confirm = () => {
     if (mode === 'append') return void submit();
-    if (!canReplace) return;
+    if (!canReplace || !preview) return;
     modal.confirm({
       title: t('knowledgeBase.qaLibrary.replaceTitle'),
-      content: t('knowledgeBase.qaLibrary.replaceHint', { count: preview?.total }),
+      content: t('knowledgeBase.qaLibrary.replaceHint', { count: preview.total, current: preview.current_count }),
       okText: t('knowledgeBase.qaLibrary.replaceOk'),
       okButtonProps: { danger: true },
       onOk: submit,
@@ -195,43 +238,36 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
     <Button icon={<UploadOutlined />} disabled={resuming || !!task} onClick={open}>
       {t('knowledgeBase.qaLibrary.import')}
     </Button>
-    {(progress || task) && (
-      <div className={styles.task} role="status">
-        {pollError ? <Alert type="warning" showIcon message={t('knowledgeBase.qaLibrary.pollError')}
-          action={<Button onClick={() => { setPollError(false); setIteration(i => i + 1); }} size="small">{t('knowledgeBase.qaLibrary.resume')}</Button>} />
-          : task ? <Flex align="center" gap={14}>
+    {(task || results.length > 0) && <div className={styles.task} role="status">
+      {task && (pollError ? <Alert type="warning" showIcon message={t('knowledgeBase.qaLibrary.pollError')}
+        action={<Button onClick={() => { setPollError(false); setIteration(i => i + 1); }} size="small">{t('knowledgeBase.qaLibrary.resume')}</Button>} />
+        : <>
+          <Flex align="center" gap={14}>
             <span>{progress?.stage === 'committing'
               ? t('knowledgeBase.qaLibrary.finishing')
               : t('knowledgeBase.qaLibrary.importing', { done: progress?.processed ?? 0, total: progress?.total ?? '…' })}</span>
             <Progress className={styles.progress} size="small" showInfo={false}
               percent={progress?.total ? Math.min(99, (progress.processed / progress.total) * 100) : 0} />
           </Flex>
-          : progress && <Alert showIcon closable onClose={() => setProgress(undefined)}
-            type={progress.status === 'succeeded' ? 'success' : progress.status === 'failed' ? 'error' : 'warning'}
-            message={t('knowledgeBase.qaLibrary.summary', {
-              total: progress.total, success: progress.success_count, skipped: progress.skipped_count,
-              conflicts: progress.conflict_count, failed: progress.failed_count,
-            })}
-            description={<>
-              {progress.message}
-              <Issues errors={progress.errors} json={submittedJson.current} />
-            </>}
-          />}
-      </div>
-    )}
+          {progress && progress.errors.length > hiddenIssues && <Alert showIcon type="warning"
+            key={hiddenIssues} closable onClose={() => setHiddenIssues(progress.errors.length)}
+            message={t('knowledgeBase.qaLibrary.issuesWhileRunning', { count: progress.failed_count })}
+            description={<Issues errors={progress.errors} json={submittedJson.current} />} />}
+        </>)}
+      {results.map(item => <ImportNotice key={item.job.task_id} result={item} dismiss={dismiss} />)}
+    </div>}
     <Drawer title={t('knowledgeBase.qaLibrary.importTitle')} width={520} open={opened}
       onClose={() => { if (!submitting) { previewController.current?.abort(); setOpened(false); } }}
-      closable={!submitting} maskClosable={!submitting} keyboard={!submitting} destroyOnHidden
+      closable={!submitting} maskClosable={false} keyboard={!submitting} destroyOnHidden
       footer={<Flex align="center" justify="space-between" gap={12}>
-        <span className={styles.muted}>{!file && t('knowledgeBase.qaLibrary.chooseFirst')}</span>
+        <span className={styles.muted}>{!file ? t('knowledgeBase.qaLibrary.chooseFirst')
+          : preview && !preview.can_import && t('knowledgeBase.qaLibrary.blocked')}</span>
         <Flex gap={10}>
           <Button disabled={submitting} onClick={() => { previewController.current?.abort(); setOpened(false); }}>{t('common.cancel')}</Button>
-          <Button type="primary" danger={mode === 'replace'} onClick={confirm} loading={submitting}
-            disabled={!preview?.can_import || expired || checking || (mode === 'replace' && !canReplace)}>
-            {preview?.can_import && !expired
-              ? t('knowledgeBase.qaLibrary.confirm', { count: preview.valid_count })
-              : t('knowledgeBase.qaLibrary.confirmImport')}
-          </Button>
+          {preview?.can_import && !expired && !checking && (mode !== 'replace' || canReplace) &&
+            <Button type="primary" danger={mode === 'replace'} onClick={confirm} loading={submitting}>
+              {t('knowledgeBase.qaLibrary.confirm', { count: preview.valid_count })}
+            </Button>}
         </Flex>
       </Flex>}>
       <div className={styles.importBody}>
@@ -263,7 +299,7 @@ export default function ImportPanel({ kb, canReplace, onFinished }: Props) {
         {preview && !expired && <Alert showIcon type={preview.can_import ? 'success' : 'error'}
           message={t(preview.can_import ? 'knowledgeBase.qaLibrary.previewOk' : 'knowledgeBase.qaLibrary.previewInvalid',
             { total: preview.total, invalid: preview.invalid_count })}
-          description={<Issues errors={preview.errors} json={!!file?.name.toLowerCase().endsWith('.json')} />} />}
+          description={<Issues key={file?.name} errors={preview.errors} json={!!file?.name.toLowerCase().endsWith('.json')} />} />}
         {(failure || expired) && <Alert type="warning" showIcon message={expired ? t('knowledgeBase.qaLibrary.stalePreview') : failure}
           action={file && (expired || !preview) ? <Button size="small" onClick={() => void validate(file, mode)}>{t('knowledgeBase.qaLibrary.recheck')}</Button> : undefined} />}
       </div>

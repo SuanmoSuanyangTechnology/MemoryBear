@@ -210,7 +210,7 @@ const RecallTest = ({ qaLibrary }: { qaLibrary?: V1KnowledgeListItem }) => {
           // hybrid: values.retrieve_type !== hybrid ? true : false,
           retrieve_type,
           enable_graph_retrieval:
-            retrieve_type === 'hybrid' && !qa ? enable_graph_retrieval : undefined,
+            retrieve_type === 'hybrid' ? enable_graph_retrieval : undefined,
           ...(retrieve_type === 'hybrid' && rerank_mode
             ? {
                 rerank_mode,
@@ -404,7 +404,7 @@ const RecallTest = ({ qaLibrary }: { qaLibrary?: V1KnowledgeListItem }) => {
               </div>
             )}
 
-            {!qa && formValues.retrieve_type === 'hybrid' &&
+            {formValues.retrieve_type === 'hybrid' &&
               formValues.rerank_mode === 'reranking_model' && (
                 <div>
                   <Form.Item

@@ -14,20 +14,14 @@ export const getQaEntry = (kb: string, id: string, signal?: AbortSignal) =>
 export const createQaEntry = (kb: string, data: QaContent) =>
   request.post<QaEntry>(base(kb), data);
 
-export const updateQaEntry = (kb: string, entry: QaEntry, data: QaContent) =>
-  request.patch<QaEntry>(`${base(kb)}/${entry.id}`, {
-    ...data, expected_row_version: entry.row_version,
-  });
+export const updateQaEntry = (kb: string, id: string, data: Partial<QaContent>) =>
+  request.patch<QaEntry>(`${base(kb)}/${id}`, data);
 
 export const setQaEnabled = (kb: string, entry: QaEntry) =>
-  request.patch<QaEntry>(`${base(kb)}/${entry.id}/enabled`, {
-    expected_row_version: entry.row_version, is_enabled: !entry.is_enabled,
-  });
+  request.patch<QaEntry>(`${base(kb)}/${entry.id}/enabled`, { is_enabled: !entry.is_enabled });
 
 export const deleteQaEntry = (kb: string, entry: QaEntry) =>
-  request.delete<{ id: string; deleted: true }>(`${base(kb)}/${entry.id}`, {
-    params: { expected_row_version: entry.row_version },
-  });
+  request.delete<{ id: string; deleted: true }>(`${base(kb)}/${entry.id}`);
 
 export const previewQaImport = (kb: string, file: File, mode: ImportMode, signal: AbortSignal) => {
   const form = new FormData();

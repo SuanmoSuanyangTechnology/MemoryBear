@@ -6,7 +6,7 @@
  * processing_configuration are written directly via Form.Item nested names, avoiding manual conversion between flat fields and the API structure.
  * Only content_type / rag_enabled / wiki_enabled / qa_enabled are UI helper fields, derived into API fields on submit.
  */
-import { forwardRef, useImperativeHandle, useState } from 'react';
+import { forwardRef, useImperativeHandle, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { defaultQaConfig, isQaLibrary } from '../../qaTypes';
 import { flushSync } from 'react-dom';
@@ -188,6 +188,8 @@ const CreateKnowledgeBaseModal = forwardRef<
   const [form] = Form.useForm<CreateKbFormValues>();
   const navigate = useNavigate();
   const qa = Form.useWatch('content_type', form) === 'qa';
+  const initialSettings = useRef('');
+  const [dirty, setDirty] = useState(false);
   const [visible, setVisible] = useState(false);
   const [loading, setLoading] = useState(false);
   const [generatingEntityTypes, setGeneratingEntityTypes] = useState(false);
@@ -205,6 +207,8 @@ const CreateKnowledgeBaseModal = forwardRef<
     : sectionList;
 
   const handleClose = () => {
+    setDirty(false);
+    initialSettings.current = '';
     setVisible(false);
     setLoading(false);
     setGeneratingEntityTypes(false);
@@ -218,6 +222,23 @@ const CreateKnowledgeBaseModal = forwardRef<
     setIsParentChildMode(null)
     form.resetFields();
   };
+
+  const requestClose = () => {
+    if (qa && loading) return;
+    if (!qa || !dirty) return handleClose();
+    modal.confirm({
+      title: t('knowledgeBase.qaLibrary.unsaved'),
+      content: t('knowledgeBase.qaLibrary.unsavedHint'),
+      okText: t('knowledgeBase.qaLibrary.discardOk'),
+      cancelText: t('knowledgeBase.qaLibrary.keepEditing'),
+      okButtonProps: { danger: true },
+      onOk: handleClose,
+    });
+  };
+
+  const settingsKey = () => JSON.stringify(form.getFieldsValue([
+    'content_type', 'name', 'description', 'embedding_id', 'llm_id', 'reranker_id', 'qa_config',
+  ]));
 
   /** Initialize the form with the library upload presets + space default models returned by the API (create mode). */
   const fillCreateDefaults = (options: V1ConfigurationOptions, models: KnowledgeModelOptions) => {
@@ -269,6 +290,8 @@ const CreateKnowledgeBaseModal = forwardRef<
             qa_config: options.qa_defaults ?? defaultQaConfig,
           });
         }
+        initialSettings.current = settingsKey();
+        setDirty(false);
       },
     );
   };
@@ -301,7 +324,7 @@ const CreateKnowledgeBaseModal = forwardRef<
       .finally(() => setGeneratingEntityTypes(false));
   };
 
-  /** Save or create the knowledge base (invoked after the rebuild confirmation passes). */
+  /** 问答库直接保存，文档库沿用原图谱重建确认。 */
   const performSave = (values: CreateKbFormValues) => {
     setLoading(true);
     const fields = {
@@ -351,18 +374,6 @@ const CreateKnowledgeBaseModal = forwardRef<
     form
       .validateFields()
       .then((values) => {
-        if (editing && values.content_type === 'qa' && (
-          editing.embedding_id !== values.embedding_id ||
-          editing.qa_config?.index_mode !== values.qa_config?.index_mode ||
-          editing.qa_config?.question_index_mode !== values.qa_config?.question_index_mode
-        )) {
-          modal.confirm({
-            title: t('knowledgeBase.qaLibrary.rebuildTitle'),
-            content: t('knowledgeBase.qaLibrary.rebuildHint'),
-            onOk: () => performSave(values),
-          });
-          return;
-        }
         // Rebuild graph: ask for confirmation before submitting.
         const graphEnabled = Boolean(values.processing_configuration?.graph?.enabled);
         if (isRebuildMode && graphEnabled) {
@@ -434,13 +445,14 @@ const CreateKnowledgeBaseModal = forwardRef<
       className="kb-configuration-modal"
       title={isEditing ? t('knowledgeBase.editKnowledgeBase') : t('knowledgeBase.createModal.createTitle')}
       open={visible}
-      onCancel={handleClose}
+      onCancel={requestClose}
       closable={!savingQa}
       keyboard={!savingQa}
       width={860}
       destroyOnHidden
       footer={[
-        <Button key="cancel" disabled={savingQa} onClick={handleClose}>
+        qa && dirty && <span key="dirty" className="rb:float-left rb:leading-8 rb:text-gray-500 rb:text-xs">{t('knowledgeBase.qaLibrary.unsaved')}</span>,
+        <Button key="cancel" disabled={savingQa} onClick={requestClose}>
           {t('common.cancel')}
         </Button>,
         <Button key="submit" type="primary" disabled={!customModels} loading={loading} onClick={handleSubmit}>
@@ -451,6 +463,7 @@ const CreateKnowledgeBaseModal = forwardRef<
       <Form
         form={form}
         disabled={savingQa}
+        onValuesChange={() => setDirty(settingsKey() !== initialSettings.current)}
         labelAlign="left"
         labelCol={{span: 12}}
         labelWrap={true}
@@ -485,7 +498,7 @@ const CreateKnowledgeBaseModal = forwardRef<
         <div className={clsx('rb:min-w-0 rb:overflow-auto rb:pl-4 rb:pr-2 rb:pb-6')}>
           {!customModels ? <OptionsLoading failed={failed} retry={retry} /> : (<>
             <BasicSection active={activeSection === 'basic'} editing={isEditing} />
-            <ModelsSection qa={qa} active={activeSection === 'models'} customModels={customModels} onEmbeddingChange={handleEmbeddingChange} />
+            <ModelsSection active={activeSection === 'models'} customModels={customModels} onEmbeddingChange={handleEmbeddingChange} />
             {qa ? <QaSection active={activeSection === 'qa'} /> : <>
             <ParsingSection active={activeSection === 'parsing'} />
             <ChunkSection active={activeSection === 'chunk'} isParentChildMode={isParentChildMode} onChunkMethodChange={handleChunkMethodChange} />

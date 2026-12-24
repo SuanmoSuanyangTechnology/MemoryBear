@@ -30,8 +30,6 @@ export interface QaEntry extends QaContent {
   source: string;
   created_at: number;
   updated_at: number;
-  row_version: number;
-  content_revision: number;
 }
 
 export interface QaFilter {
@@ -48,11 +46,12 @@ export interface QaList {
 }
 
 export type ImportMode = 'append' | 'replace';
-export interface ImportIssue { position: number; field: string; message: string }
+export interface ImportIssue { position: number; question?: string; field: string; message: string }
 export interface QaPreview {
   mode: ImportMode;
   preview_id: string | null;
   base_version: number;
+  current_count: number;
   expires_at: number | null;
   total: number;
   valid_count: number;
