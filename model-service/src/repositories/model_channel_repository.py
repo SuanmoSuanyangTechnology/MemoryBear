@@ -10,7 +10,6 @@ import uuid
 from datetime import datetime, timedelta
 
 from redbear_model import ChannelSource
-from redbear_model.binding_writes import check_model_write
 from sqlalchemy import ColumnElement, case, delete, func, literal, or_, select, text, update
 from sqlalchemy.orm import Session
 
@@ -166,8 +165,6 @@ class ModelChannelRepository:
                 updated_at=utcnow_naive(),
             )
         )
-        if result.rowcount > 0:
-            check_model_write(self.db, "model_channels", [channel_id])
         return result.rowcount > 0
 
     def promote_to_provider_level(self, channel_id: uuid.UUID) -> bool:
@@ -183,8 +180,6 @@ class ModelChannelRepository:
             )
             .values(model_names=[], updated_at=utcnow_naive())
         )
-        if result.rowcount > 0:
-            check_model_write(self.db, "model_channels", [channel_id])
         return result.rowcount > 0
 
     def unbind_model_name(self, channel_id: uuid.UUID, model_name: str) -> bool:
@@ -211,12 +206,10 @@ class ModelChannelRepository:
         if result.rowcount > 0:
             # text SQL 绕过 ORM 不同步 identity map，需过期已加载实例防 stale 读
             self.db.expire_all()
-            check_model_write(self.db, "model_channels", [channel_id])
         return result.rowcount > 0
 
     def delete_if_empty(self, channel_id: uuid.UUID) -> bool:
         """点名渠道清空后删行；'[]' 守卫防并发并集（并集先提交则本语句 no-op）。"""
-        check_model_write(self.db, "model_channels", [channel_id], deleting=True)
         result = self.db.execute(
             delete(ModelChannel).where(
                 ModelChannel.id == channel_id,
@@ -231,8 +224,7 @@ class ModelChannelRepository:
             self.db.delete(row)
 
     def delete_tenant_channels(self, tenant_id: uuid.UUID) -> int:
-        """租户删除前先与模型切换互斥，再批量删除渠道并返回行数。"""
-        check_model_write(self.db, "tenant_channels", [tenant_id], deleting=True)
+        """批量删除租户渠道并返回行数。"""
         result = self.db.execute(
             delete(ModelChannel).where(ModelChannel.tenant_id == tenant_id)
         )
@@ -272,7 +264,6 @@ class ModelChannelRepository:
             self.db.execute(
                 update(ModelChannel).where(ModelChannel.id == channel_id).values(**values)
             )
-            check_model_write(self.db, "model_channels", [channel_id])
         row = self.get(channel_id)
         if row is None:
             raise LookupError(f"model channel {channel_id} not found")
@@ -296,7 +287,6 @@ class ModelChannelRepository:
                 updated_at=utcnow_naive(),
             )
         )
-        check_model_write(self.db, "model_channels", [channel_id])
         row = self.get(channel_id)
         if row is None:
             raise LookupError(f"model channel {channel_id} not found")

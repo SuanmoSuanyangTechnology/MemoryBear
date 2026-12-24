@@ -25,6 +25,7 @@ from redbear_model.providers.bedrock import (
     load_bedrock_embedding_class,
 )
 from redbear_model.providers.dashscope import (
+    DashScopeChannelClient,
     is_qwen3_vl_embedding,
     load_dashscope_embedding_class,
 )
@@ -101,7 +102,17 @@ class RedBearEmbeddings(Embeddings):
             params["chunk_size"] = config.runtime.embedding_batch_size
             return load_openai_embedding_class()(**params)
         if config.provider is ModelProvider.DASHSCOPE:
-            return load_dashscope_embedding_class()(
+            embeddings = load_dashscope_embedding_class()
+            if config.is_legacy_channel:
+                from dashscope import TextEmbedding
+
+                # 普通构造器会写 dashscope.api_key。复用原分批、重试和解析，仅注入请求客户端。
+                return embeddings.model_construct(
+                    model=config.model_name,
+                    client=DashScopeChannelClient(TextEmbedding, config),
+                    max_retries=config.runtime.max_retries,
+                )
+            return embeddings(
                 model=config.model_name,
                 dashscope_api_key=config.api_key.get_secret_value(),
                 max_retries=config.runtime.max_retries,

@@ -49,17 +49,17 @@ def read(src: Source) -> None:
         )
 
     wanted = {str(i) for i in src.wanted or ()}
-    if preset is not None and not q.preview and src.changed != "workspaces":
+    if preset is not None and src.changed != "workspaces":
         for slot in SLOTS:
             key = f"{slot}_model_config_id"
-            src.add(preset[key], "workspace_default_model_presets", preset.id, None, key, slot, "")
+            src.add(preset[key], "workspace_default_model_presets", preset.id, None, key, slot)
         if q.impact:
             _impact(src, preset, True, wanted)
     if src.changed == "workspace_default_model_presets":
         return
     for w in src.rows(
         """
-        SELECT id, name, is_active, is_default_config, memory_config, llm, embedding,
+        SELECT id, name, is_active, is_default_config, llm, embedding,
                rerank, vision, audio, video FROM workspaces WHERE (:public OR tenant_id=:tenant)
     """,
         "id",
@@ -77,23 +77,10 @@ def read(src: Source) -> None:
         if not w.is_active:
             continue
         data.workspace_ids.append(w.id)
-        if default and not q.preview:
+        if default:
             continue
         for slot in SLOTS:
-            value = preset[f"{slot}_model_config_id"] if default else w[slot]
-            src.add(
-                value,
-                "workspaces",
-                w.id,
-                w.id,
-                slot,
-                slot,
-                f"workspace:{w.id}:{slot}",
-                label=w.name,
-                index=[str(w.memory_config) if w.memory_config else None]
-                if slot == "embedding"
-                else None,
-            )
+            src.add(w[slot], "workspaces", w.id, w.id, slot, slot, label=w.name)
 
 
 def _impact(src: Source, row: object, preset: bool, wanted: set[str]) -> None:

@@ -21,7 +21,6 @@ M7 机械移植自老单体 ``app/services/model_channel_service.py``，服务�
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import math
 import uuid
@@ -48,7 +47,6 @@ from .channel_registry import (
     parse_members,
 )
 from .channel_service import ChannelService, describe_channel
-from .tenant_migration import require_legacy_entry
 from .model_profile_view import profile_columns
 from .model_service import (
     ModelConfigService,
@@ -322,6 +320,14 @@ class ChannelApiKeyService:
         model_config = ModelConfigRepository.get_by_id(db, model_id, tenant_id=tenant_id)
         if not model_config:
             raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
+        if model_config.is_legacy_channel:
+            row = ModelChannelRepository(db).get(model_config.channel_id)
+            if (
+                row is None or row.tenant_id != tenant_id or row.source != ChannelSource.MANUAL
+                or row.provider != model_config.provider or model_config.name not in row.model_names
+            ):
+                return []
+            return [model_schema.ApiKeyItem.model_validate(describe_channel(row))]
         if model_config.custom_channel_id is not None:
             return []
         rows = ChannelService(db).list_tenant(tenant_id=tenant_id)
@@ -562,7 +568,6 @@ class ChannelApiKeyService:
         失败 400 零落库；同幂等键命中同凭据点名行 → 原地升级为 provider 级
         （"upgraded"，覆盖集扩展为该供应商全部未点名模型）；已 provider 级 → merged。
         """
-        await asyncio.to_thread(require_legacy_entry, db, tenant_id)
         provider = _provider_value(data.provider)
         if provider == ModelProvider.COMPOSITE.value:
             raise BusinessException(

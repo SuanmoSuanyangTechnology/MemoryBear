@@ -184,7 +184,7 @@ def custom_outputs(row: Any) -> list[str]:
 def wire_model_config(row: Any) -> model_schema.ModelConfig:
     """ModelConfig 行 → 响应 schema：三新列由 profile 派生（2e-1 起旧字段已从 wire 下线）。"""
     item = model_schema.ModelConfig.model_validate(row)
-    if getattr(row, "custom_channel_id", None) is not None:
+    if getattr(row, "custom_channel_id", None) is not None and not row.is_legacy_channel:
         item.output_modalities = custom_outputs(row)
         return item
     profile = profile_of(row)

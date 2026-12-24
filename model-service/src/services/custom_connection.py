@@ -7,7 +7,6 @@ from uuid import UUID
 
 import httpx
 from pydantic import ValidationError
-from redbear_model.binding_writes import check_model_write
 from redbear_model.bindings.model import groups as binding_groups
 from redbear_model.crypto import credential_sha256
 from redbear_model.runtime.custom_http import InvalidTarget
@@ -38,7 +37,6 @@ from .channel_registry import notify_channel_change, supports_custom
 from .channel_service import ChannelService
 from .custom_references import check_references, check_vectors
 from .model_profile_view import custom_outputs, normalize_type
-from .tenant_migration import maintenance_mode
 
 
 def _view(channel: ModelChannel, models: list[ModelConfig]) -> dict:
@@ -47,10 +45,12 @@ def _view(channel: ModelChannel, models: list[ModelConfig]) -> dict:
     models.sort(key=lambda model: order.get(model.name, len(order)))
     return {
         "connection_id": channel.id,
-        "connection_name": channel.extra["connection_name"],
-        "api_base": channel.effective_api_base,
+        "connection_name": channel.connection_name,
+        "api_base": channel.api_base,
         "provider": channel.provider,
-        "protocol": channel.custom_protocol,
+        "source": channel.source,
+        # 旧连接只在列表上使用默认展示值。运行时仍按原供应商和实际地址调用。
+        "protocol": "openai" if channel.source == "manual" else channel.custom_protocol,
         "credential_masked": channel.credential_masked,
         "version": channel.updated_at,
         "is_active": channel.is_active,
@@ -93,11 +93,21 @@ def list_connections(db: Session, tenant_id: UUID) -> dict:
         ),
     )
     inventory = select((legacy_keys.exists() | legacy_models.exists()).label("legacy")).subquery()
+    migrated = select(ModelConfig.channel_id).where(
+        ModelConfig.tenant_id == tenant_id,
+        ModelConfig.is_legacy_channel,
+        ModelConfig.custom_removed_at.is_(None),
+    )
     rows = db.execute(
         select(inventory.c.legacy, ModelChannel)
         .select_from(inventory)
         .outerjoin(
-            ModelChannel, (ModelChannel.tenant_id == tenant_id) & (ModelChannel.source == "custom")
+            ModelChannel,
+            (ModelChannel.tenant_id == tenant_id)
+            & (
+                (ModelChannel.source == "custom")
+                | ((ModelChannel.source == "manual") & ModelChannel.id.in_(migrated))
+            ),
         )
         .options(
             defer(ModelChannel.credential_encrypted),
@@ -117,7 +127,7 @@ def list_connections(db: Session, tenant_id: UUID) -> dict:
     for model in models:
         grouped[model.custom_channel_id].append(model)
     return {
-        "maintenance_mode": maintenance_mode(db, tenant_id, rows[0].legacy),
+        "maintenance_mode": "legacy" if rows[0].legacy else "connection",
         "connection_count": len(channels),
         "model_count": sum(map(len, grouped.values())),
         "connections": [_view(channel, grouped[channel.id]) for channel in channels],
@@ -167,7 +177,6 @@ def _insert_channel(
             BizCode.RESOURCE_ALREADY_EXISTS,
             context={"connection_id": str(existing.id)} if existing is not None else None,
         )
-    check_model_write(db, "model_channels", [channel.id])
     return channel
 
 
@@ -215,7 +224,7 @@ def bind_catalog_model(db: Session, model: ModelConfig, connection_id: UUID) -> 
     if (
         not channel.is_active or "revoked" in (channel.extra or {})
         or not channel.credential_encrypted
-        or not (channel.api_base or (channel.extra or {}).get("verified_api_base"))
+        or not channel.api_base
         or channel.provider != model.provider or not supports_custom(model.provider, model.type)
         or "text" not in model.input_modalities
         or (model.type != "embedding" and "text" not in model.output_modalities)
@@ -325,7 +334,7 @@ def _edit_connection(
         not channel.credential_encrypted or credential_sha256(key) != channel.credential_sha256
     )
     move = (
-        body.api_base is not None and body.api_base != str(channel.effective_api_base).rstrip("/")
+        body.api_base is not None and body.api_base != str(channel.api_base).rstrip("/")
     )
     if move and not rotate:
         raise BusinessException("更换服务地址后请重新提供 API Key", BizCode.INVALID_PARAMETER)
@@ -449,7 +458,7 @@ async def discover_models(
         )
         if channel is None:
             raise BusinessException("连接不存在", BizCode.NOT_FOUND)
-        if body.api_base == str(channel.effective_api_base).rstrip("/"):
+        if body.api_base == str(channel.api_base).rstrip("/"):
             if key is None:
                 key = ChannelService(db.sync_session).reveal(channel)
         elif key is not None and credential_sha256(key) == channel.credential_sha256:

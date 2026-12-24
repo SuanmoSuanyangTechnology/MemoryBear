@@ -29,6 +29,13 @@ from .runtime.flags import normalize_runtime_flags
 
 logger = logging.getLogger(__name__)
 
+# 存量模型保留原供应商参数，凭据和端点只取绑定渠道。
+_CHANNEL_PARAMS = frozenset({
+    "api_key", "openai_api_key", "dashscope_api_key", "base_url", "api_base", "openai_api_base",
+    "base_address", "endpoint_url", "default_headers", "extra_headers", "client", "async_client",
+    "http_client", "http_async_client", "openai_proxy", "aws_access_key_id", "aws_secret_access_key",
+})
+
 
 def _validate_config_access(
     config: ModelConfigSnapshot,
@@ -62,6 +69,8 @@ def _build_resolved(
     runtime_options: ModelRuntimeOptions | None,
 ) -> ResolvedModelConfig:
     params = dict(config.config)
+    if config.is_legacy_channel:
+        params = {key: value for key, value in params.items() if key not in _CHANNEL_PARAMS}
     deep_thinking, thinking_budget, json_output = _runtime_flags(params)
     deep_thinking, thinking_budget, json_output = normalize_runtime_flags(
         config.profile.features,
@@ -75,6 +84,7 @@ def _build_resolved(
         key_id=None,
         channel_id=channel.id,
         custom_protocol=channel.custom_protocol,
+        is_legacy_channel=config.is_legacy_channel,
         text_embeddings=channel.text_embeddings,
         tenant_id=tenant_id,
         provider=config.provider,
@@ -104,14 +114,29 @@ def match_channel_candidates(
     channels 应为 registry 返回的该租户活跃渠道池（含全部 provider）；source=platform 渠道
     仅出现在 provider=speedbear 池（租户自持，无跨租户泄漏问题），普通匹配不做 source 排除。
     """
+    if config.is_legacy_channel and config.custom_channel_id is None:
+        return []
     if config.custom_channel_id is not None:
-        return [
-            ch for ch in channels
-            if ch.id == config.custom_channel_id and ch.tenant_id == config.tenant_id
-            and ch.source == ChannelSource.CUSTOM and ch.custom_protocol == "openai"
-            and ch.api_base and ch.provider == config.provider and ch.is_active
-            and config.is_active and not config.is_public and ch.covers(model_name)
-        ]
+        # 单模型启停由 _validate_config_access 检查。旧分组按名称使用成员时仍看渠道启停。
+        if config.is_public or (not config.is_legacy_channel and not config.is_active):
+            return []
+        for ch in channels:
+            if ch.id != config.custom_channel_id:
+                continue
+            if (
+                ch.tenant_id != config.tenant_id or ch.provider != config.provider
+                or not ch.is_active or not ch.covers(model_name) or "revoked" in ch.extra
+            ):
+                return []
+            if config.is_legacy_channel:
+                # 通用渠道的空地址沿用原供应商默认值，不选其他渠道补齐。
+                if ch.source == ChannelSource.MANUAL and ch.custom_protocol is None:
+                    return [ch]
+                return []
+            if ch.source == ChannelSource.CUSTOM and ch.custom_protocol == "openai" and ch.api_base:
+                return [ch]
+            return []
+        return []
     return [
         ch
         for ch in channels

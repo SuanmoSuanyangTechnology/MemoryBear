@@ -27,7 +27,6 @@ from redbear_model import (
     is_transient_channel_error,
     provider_http_status,
 )
-from redbear_model.binding_writes import check_model_write
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -145,7 +144,6 @@ async def mark_cooldowns(
 ) -> None:
     """守卫 UPDATE（SQL 级 max 防回拨）→ rowcount>0 才广播失效；best-effort 全吞。"""
     notified: set[tuple[uuid.UUID, str]] = set()
-    changed: list[uuid.UUID] = []
     try:
         async with sessionmaker() as session:
             for entry in entries:
@@ -162,10 +160,7 @@ async def mark_cooldowns(
                     )
                 )
                 if result.rowcount > 0:
-                    changed.append(entry.channel_id)
                     notified.add((entry.tenant_id, entry.provider))
-            if changed:
-                await session.run_sync(check_model_write, "model_channels", changed)
             await session.commit()
     except Exception:
         logger.warning("熔断冷却写入失败（best-effort，快照 TTL 兜底）", exc_info=True)

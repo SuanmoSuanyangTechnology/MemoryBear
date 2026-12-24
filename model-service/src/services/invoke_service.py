@@ -127,7 +127,6 @@ from .channel_registry import (
     confirm_embedding_space,
     platform_candidates,
     platform_model_id,
-    public_target,
     record_custom_index,
     resolve_composite_plan_async,
     resolve_config_plan_async,
@@ -1342,7 +1341,6 @@ async def invoke(
     )
     if row is None:
         raise _not_found(request.config_id)
-    row = await public_target(db, row, tenant_id)
     try:
         entry = SOURCE.config_snapshot(row)
     except NoAvailableChannelError as exc:
@@ -1368,7 +1366,7 @@ async def invoke(
         raise InvokeFailure(code=BizCode.INVALID_PARAMETER, message="模型已停用或请求类型不符")
     if entry.bound_group and (not entry.is_active or entry.profile.type != request.type):
         raise InvokeFailure(code=BizCode.INVALID_PARAMETER, message="分组已停用或请求类型不符")
-    if entry.custom_channel_id is not None:
+    if entry.custom_channel_id is not None and not entry.is_legacy_channel:
         _check_custom_request(entry.profile, request)
     protected = isinstance(request, EmbeddingInvokeRequest) and entry.bound_group and not probe
     if protected:
@@ -1377,7 +1375,10 @@ async def invoke(
         if entry.embedding_space is None and (
             request.params.purpose != "index"
             or "embedding_space" in (row.config or {})
-            or (not entry.embedding_space_pending and await asyncio.to_thread(has_prior_use, tenant_id, row.id))
+            or (
+                not entry.embedding_space_pending
+                and await asyncio.to_thread(has_prior_use, tenant_id, row.id)
+            )
         ):
             raise InvokeFailure(
                 code=BizCode.RESOURCE_IN_USE, http_status=409, message="缺少可核实的建库依据"
@@ -1650,7 +1651,7 @@ async def invoke(
 
         candidates = plan.candidates
         if not isinstance(request, EmbeddingInvokeRequest) or not (
-            protected or entry.custom_channel_id is not None
+            protected or (entry.custom_channel_id is not None and not entry.is_legacy_channel)
         ):
             return await dispatch(candidates, _call)
 

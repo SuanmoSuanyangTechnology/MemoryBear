@@ -18,6 +18,7 @@ from typing import Any
 from uuid import UUID
 
 from observability_core.trace import get_trace_id
+from redbear_model.bindings.client import Unavailable
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import ModelServiceSettings
@@ -31,7 +32,6 @@ from ..schemas.invoke_schema import (
 )
 from .invoke_diagnostics import DiagnosticCall, InvokeDiagnostics
 from .invoke_service import InvokeAttribution, InvokeFailure, InvokeOutcome
-from .tenant_migration import request_scope
 
 #: Bounded chunk queue: absorbs provider bursts without hiding a stalled
 #: consumer (``put`` back-pressure propagates to the upstream provider).
@@ -66,10 +66,13 @@ def invoke_timeout_tiers(
     return settings.invoke_first_result_timeout_s, settings.invoke_total_timeout_s
 
 
-async def _invoke(tenant: UUID, call: InvokeCall) -> InvokeOutcome:
+async def _invoke(call: InvokeCall) -> InvokeOutcome:
     try:
-        with request_scope(tenant):
-            return await call()
+        return await call()
+    except Unavailable as exc:
+        raise InvokeFailure(
+            code=BizCode.SERVICE_UNAVAILABLE, message="引用服务不可用，请稍后重试", http_status=503
+        ) from exc
     except BusinessException as exc:
         if exc.code != BizCode.SERVICE_UNAVAILABLE:
             raise
@@ -127,7 +130,7 @@ def build_invoke_plan(
         # 混合分组在首次查库前就开始计时，首块后仅由流式空闲档控制。
         stream_call = partial(guarded, call, timeout_s=total_timeout_s)
         return InvokePlan(
-            call=DiagnosticCall(partial(_invoke, tenant_id, stream_call), diagnostics),
+            call=DiagnosticCall(partial(_invoke, stream_call), diagnostics),
             total_timeout_s=total_timeout_s,
             chunk_sink=sink,
         )
@@ -145,7 +148,7 @@ def build_invoke_plan(
         media_poll_timeout_s=settings.invoke_media_poll_timeout_s,
     )
     return InvokePlan(
-        call=DiagnosticCall(partial(_invoke, tenant_id, call), diagnostics),
+        call=DiagnosticCall(partial(_invoke, call), diagnostics),
         total_timeout_s=total_timeout_s,
     )
 

@@ -10,13 +10,13 @@ from sqlalchemy.orm import Session
 
 from ...errors import BizCode, BusinessException
 from ...services.platform_channel_service import PlatformChannelService
-from ..dependencies import Principal, authenticated_principal, get_sync_db
+from ..dependencies import Principal, get_principal, get_sync_db
 from ..schemas.common import success
 from ..schemas.platform import PlatformChannelChangeRequest, PlatformChannelProvisionRequest
 from ..schemas.response_schema import ApiResponse
 
 
-def platform_caller(principal: Annotated[Principal, Depends(authenticated_principal)]) -> Principal:
+def platform_caller(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
     if principal.source != "platform_admin":
         raise BusinessException("仅平台内部调用", BizCode.FORBIDDEN)
     return principal

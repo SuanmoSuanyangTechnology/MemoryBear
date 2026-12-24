@@ -1,4 +1,4 @@
-"""模型服务内的分组展开、切换互斥和绑定校验。只访问模型服务自身的表。"""
+"""模型服务内的分组展开和绑定校验。只访问模型服务自身的表。"""
 
 from collections import defaultdict
 from collections.abc import Sequence
@@ -8,8 +8,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from . import client
 from ..contracts import requires_bound_routing
+from . import client
 from .contracts import Binding, EmbeddingModels, EmbeddingSelection, Query, References, Validation
 
 
@@ -62,27 +62,10 @@ def groups(db: Session, tenant: UUID) -> dict[UUID, list[Binding]]:
     return result
 
 
-def _aliases(db: Session, tenant: UUID) -> dict[UUID, UUID]:
-    rows = db.execute(
-        text("""
-        SELECT p.key, m.id FROM model_channels c
-        CROSS JOIN LATERAL jsonb_each_text(c.extra->'public_bindings') p
-        JOIN model_configs m ON m.id::text=p.value AND m.channel_id=c.id
-        WHERE c.tenant_id=:tenant AND m.tenant_id=:tenant AND c.source='custom'
-    """),
-        {"tenant": tenant},
-    )
-    return {UUID(public): local for public, local in rows}
-
-
-def _expand(
-    bindings: list[Binding], members: dict[UUID, list[Binding]], aliases: dict[UUID, UUID]
-) -> list[Binding]:
+def _expand(bindings: list[Binding], members: dict[UUID, list[Binding]]) -> list[Binding]:
     result = []
     for item in bindings:
         result.append(item)
-        if item.model_id in aliases:
-            result.append(item.model_copy(update={"model_id": aliases[item.model_id]}))
         for member in members.get(item.model_id, ()):
             result.append(
                 item.model_copy(update={"model_id": member.model_id, "via_group": item.model_id})
@@ -92,42 +75,16 @@ def _expand(
 
 def references(db: Session, query: Query) -> References:
     members = groups(db, query.tenant_id)
-    aliases = _aliases(db, query.tenant_id)
     wanted = set(query.model_ids or ())
     targets = wanted | {
         gid for gid, items in members.items() if any(b.model_id in wanted for b in items)
     }
-    targets.update(public for public, mid in aliases.items() if mid in wanted)
     data = client.collect(query.model_copy(update={"model_ids": list(targets)}))
-    expanded = _expand(data.bindings, members, aliases)
+    expanded = _expand(data.bindings, members)
     for items in members.values():
         expanded.extend(items)
     data.bindings = [b for b in expanded if b.model_id in wanted]
     return data
-
-
-def _cutover(db: Session, tenants: Sequence[UUID]) -> dict[UUID, bool]:
-    if not tenants:
-        return {}
-    if db.scalar(
-        text("""
-        SELECT EXISTS (SELECT FROM unnest(CAST(:ids AS uuid[])) t
-          WHERE NOT pg_try_advisory_xact_lock_shared(hashtextextended('custom-model:' || t, 0)))
-    """),
-        {"ids": list(tenants)},
-    ):
-        raise client.Rejected("租户模型切换中")
-    states = {}
-    for tid, migrated, pending in db.execute(
-        text("""
-        SELECT tenant_id,migrated,pending FROM custom_model_migrations WHERE tenant_id=ANY(:ids)
-    """),
-        {"ids": list(tenants)},
-    ):
-        if pending:
-            raise client.Rejected("租户模型切换中")
-        states[tid] = migrated
-    return states
 
 
 def _validate_local(db: Session, tenant: UUID, bindings: list[Binding]) -> None:
@@ -145,12 +102,16 @@ def _validate_local(db: Session, tenant: UUID, bindings: list[Binding]) -> None:
     rows = db.execute(
         text("""
         SELECT m.id, m.provider, m.type, m.input_modalities, m.output_modalities, m.features,
+               m.is_legacy_channel,
                (m.tenant_id=:tenant AND m.custom_removed_at IS NULL AND m.is_active AND NOT m.is_public
                AND base.is_deprecated IS NOT TRUE AND c.tenant_id=:tenant AND c.is_active
-               AND c.source='custom' AND c.custom_protocol='openai' AND c.provider=m.provider
-               AND COALESCE(NULLIF(c.api_base,''), NULLIF(c.extra->>'verified_api_base','')) IS NOT NULL
-               AND c.credential_encrypted <> '' AND c.model_names ? m.name
-               AND NOT (c.extra ? 'revoked')) AS available
+               AND c.provider=m.provider AND c.credential_encrypted <> ''
+               AND NOT (c.extra ? 'revoked')
+               AND CASE WHEN m.is_legacy_channel THEN
+                   c.source='manual' AND (c.model_names='[]'::jsonb OR c.model_names ? m.name)
+               ELSE c.source='custom' AND c.custom_protocol='openai' AND c.model_names ? m.name
+                   AND c.api_base <> ''
+               END) AS available
         FROM model_configs m LEFT JOIN model_channels c ON c.id=m.channel_id
         LEFT JOIN model_bases base ON base.id=m.model_id
         WHERE m.id=ANY(:ids) AND m.channel_id IS NOT NULL ORDER BY m.id FOR SHARE OF m NOWAIT
@@ -162,9 +123,12 @@ def _validate_local(db: Session, tenant: UUID, bindings: list[Binding]) -> None:
         model = models.get(ref.model_id)
         if model is None:
             continue
+        if not model.available:
+            raise client.Rejected("自定义模型已变化或不满足绑定条件")
+        if model.is_legacy_channel:
+            continue
         if (
-            not model.available
-            or ref.family not in ("llm", "embedding")
+            ref.family not in ("llm", "embedding")
             or ("llm" if model.type == "chat" else model.type) != ref.family
             or (
                 model.provider not in ("openai", "xinference", "gpustack", "speedbear")
@@ -192,7 +156,6 @@ def validate(db: Session, body: Validation) -> None:
         )
         if set(public) != set(body.public_model_ids):
             raise client.Rejected("无法确认公共模型归属")
-    _cutover(db, [tenant])
     refs = list(body.bindings)
     if body.restored:
         for part in client.children(Query(tenant_id=tenant, workspace_ids=body.restored)):
@@ -217,41 +180,28 @@ def validate(db: Session, body: Validation) -> None:
                 raise client.Rejected("模型分组不可用")
         if pending:
             raise client.Rejected("绑定模型不存在或已被删除")
-        _validate_local(db, tenant, _expand(refs, groups(db, tenant), _aliases(db, tenant)))
+        _validate_local(db, tenant, _expand(refs, groups(db, tenant)))
     except DBAPIError as exc:
         if getattr(exc.orig, "sqlstate", None) == "55P03":
             raise client.Rejected("模型正在维护，请稍后重试") from exc
         raise
 
 
-def check_write(
-    db: Session, table: str, ids: Sequence[UUID], deleting: bool, retained: dict[str, list[str]]
+def check_group_write(
+    db: Session, ids: Sequence[UUID], retained: dict[str, list[str]]
 ) -> None:
-    if not db.scalar(text("SELECT to_regclass('custom_model_migrations')")):
-        return
-    if table == "tenant_channels":
-        _cutover(db, ids)
-        return
-    if table == "model_channels":
-        sql = """SELECT tenant_id, id, source='manual' AS legacy, false AS composite, is_active
-                 FROM model_channels WHERE id=ANY(:ids) AND source <> 'platform'"""
-    else:
-        sql = """SELECT tenant_id, id,
-                 channel_id IS NULL AND NOT is_public AND provider <> 'composite'
-                   AND NOT (provider='speedbear' AND (
-                     model_id IS NOT NULL OR config->>'upstream_model_id' IS NOT NULL
-                   )) AS legacy,
-                 provider='composite' AS composite, is_active FROM model_configs WHERE id=ANY(:ids)"""
-    rows = db.execute(text(sql), {"ids": list(ids)}).all()
-    states = _cutover(db, list({row.tenant_id for row in rows}))
-    if deleting:
-        return
+    """提交前复核本次写入的分组，防止保存期间新增成员已失效。"""
+    rows = db.execute(
+        text("""
+            SELECT tenant_id, id, is_active FROM model_configs
+            WHERE id=ANY(:ids) AND provider='composite'
+        """),
+        {"ids": list(ids)},
+    )
     changed = defaultdict(dict)
     for row in rows:
-        if states.get(row.tenant_id) and row.legacy:
-            raise client.Rejected("请通过专用连接维护自备模型")
-        if row.composite:
-            changed[row.tenant_id][row.id] = row.is_active
+        changed[row.tenant_id][row.id] = row.is_active
+    unchanged = {key: set(values) for key, values in retained.items()}
     for tenant, group_states in changed.items():
         members = groups(db, tenant)
         local = [m for gid in group_states for m in members.get(gid, ())]
@@ -261,8 +211,7 @@ def check_write(
         for ref in used.bindings:
             if not group_states[ref.model_id]:
                 raise client.Rejected("分组仍被使用")
-        refs = local + [b for b in _expand(used.bindings, members, {}) if b.via_group]
-        unchanged = {key: set(values) for key, values in retained.items()}
+        refs = local + [b for b in _expand(used.bindings, members) if b.via_group]
         _validate_local(
             db,
             tenant,

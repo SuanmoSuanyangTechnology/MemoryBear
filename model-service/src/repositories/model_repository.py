@@ -3,7 +3,6 @@ import uuid
 from collections.abc import Sequence
 from typing import Any, Dict, List, Optional, Tuple
 
-from redbear_model.binding_writes import check_model_write
 from sqlalchemy import and_, case, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, joinedload
@@ -619,13 +618,12 @@ class ModelBaseRepository:
         # 同步更新绑定的非组合模型配置
         if any(k in data for k in ['name', 'description', 'logo']):
             values = {k: v for k, v in data.items() if k in ("name", "description", "logo")}
-            ids = db.scalars(
+            db.execute(
                 update(ModelConfig).where(
                     ModelConfig.model_id == model_base_id,
                     ModelConfig.provider != ModelProvider.COMPOSITE,
-                ).values(**values).returning(ModelConfig.id).execution_options(synchronize_session=False)
-            ).all()
-            check_model_write(db, "model_configs", ids)
+                ).values(**values).execution_options(synchronize_session=False)
+            )
 
         return model_base
 

@@ -57,29 +57,18 @@ class Source:
         space: UUID | None,
         slot: str,
         kind: str,
-        location: str,
         *,
         label: str | None = None,
         version: int | None = None,
         params: dict | None = None,
-        effective: bool = True,
-        index: list | None = None,
     ) -> None:
         if value is None or value == "":
             return
         try:
             mid = UUID(str(value).strip())
         except ValueError:
-            if self.query.preview:
-                self.data.invalid.append(location)
             return
         if self.wanted is not None and mid not in self.wanted:
-            return
-        if self.query.preview and location:
-            self.data.locations.setdefault(mid, []).append(location)
-            if index is not None:
-                self.data.indexes[location] = index
-        if not effective:
             return
         params = params or {}
         modality = MODALITIES.get(kind, "text")
