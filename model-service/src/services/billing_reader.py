@@ -24,6 +24,8 @@ def _tier(sale, length):
         raise BillingError('missing_price')
     if not tiers:
         return sale
+    if type(length) is not int or length < 0:
+        raise BillingError('usage_missing')
     previous, selected = -1, None
     for index, tier in enumerate(tiers):
         if not isinstance(tier, dict) or 'max_tokens' not in tier:
@@ -36,19 +38,29 @@ def _tier(sale, length):
             raise BillingError('missing_price')
         if selected is None and (ceiling is None or length <= ceiling):
             selected = tier
-        previous = ceiling
+        if ceiling is not None:
+            previous = ceiling
     if selected is None:
         raise BillingError('missing_price')
     return selected
 
 
+PROJECTION_FIELDS = ('id', 'tenant_id', 'event_id', 'config_id', 'channel_id', 'invocation_id',
+                     'model_name', 'created_at', 'source_service', 'metering_state', 'metering_detail',
+                     'capability', 'status', 'input_tokens', 'output_tokens')
+
+
 def _project(row, price, terminal):
+    """Project the same explicitly loaded usage fields for preview and settlement."""
+    if any(key not in row for key in PROJECTION_FIELDS):
+        raise BillingError('usage_missing')
     meta = row['metering_detail']
     if not isinstance(meta, dict) or meta.get('source') != 'platform' or meta.get('ledger_mode') != 'local':
         raise BillingError('ignored')
     if row['status'] == 'failed' or terminal == 'failed':
         raise BillingError('not_charged')
-    if row['status'] != 'ok' or terminal not in ('ok', 'fallback_succeeded'):
+    successful = ('ok', 'success', 'fallback_succeeded')
+    if row['status'] not in successful or terminal not in successful:
         raise BillingError('review')
     receipt = meta.get('receipt')
     version = meta.get('cutover_version')
@@ -66,7 +78,7 @@ def _project(row, price, terminal):
         quantities = {name: row[name] for name in dimensions}
     elif kind == 'tts':
         unit = receipt.get('unit')
-        if unit not in ('second', 'minute', 'token'):
+        if unit not in ('second', 'minute', 'token', 'character'):
             raise BillingError('review')
         dimensions = {'quantity': 'input'}
         quantities = {'quantity': receipt.get('quantity')}
@@ -79,7 +91,7 @@ def _project(row, price, terminal):
         raise BillingError('review')
     selected = _tier(sale, quantities.get('input_tokens'))
     # The current producer records aggregate tokens only. Never assume zero cache hits.
-    if any(key.startswith('cache_') for key in sale.keys() | selected.keys()):
+    if any(not isinstance(key, str) or key.startswith('cache_') for key in sale.keys() | selected.keys()):
         raise BillingError('review')
     rates = {}
     for name, key in dimensions.items():

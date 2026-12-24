@@ -93,8 +93,14 @@ def create_app(
     key_file = service_settings.model_service_issuer_private_key_file
     if key_file and service_settings.ops_service_base_url and billing_worker is None and platform is None:
         # Application construction precedes both the HTTP and gRPC runtime clients.
+        try:
+            pem = Path(key_file).read_text(encoding='utf-8-sig').strip()
+            if not pem or not pem.isascii():
+                raise ValueError
+        except (OSError, ValueError):
+            raise RuntimeError('Cannot load MODEL_SERVICE_ISSUER_PRIVATE_KEY_FILE') from None
         service_settings = service_settings.model_copy(update={
-            'model_service_issuer_private_key': SecretStr(Path(key_file).read_text(encoding='ascii')),
+            'model_service_issuer_private_key': SecretStr(pem),
         })
     setup_logging(
         service_name="model-service",
@@ -184,11 +190,13 @@ def create_app(
                 send = await resources.enter_async_context(
                     billing_client(service_settings.ops_service_base_url, issuer)
                 )
-                sessions = database._get_async_session_factory()
+                sessions = runtime.database._get_async_session_factory()
                 worker = Worker(sessions, BillingLeases(sessions), locked_quote, deduct=send)
             if worker is not None:
                 tasks.append(asyncio.create_task(worker.run(), name='billing-worker'))
                 logger.info('Billing worker started')
+            elif platform is not None:
+                logger.info('Billing worker disabled: injected platform requires an explicit billing_worker')
             else:
                 logger.info('Billing worker disabled: no configured settlement client')
             yield

@@ -23,8 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
-from functools import lru_cache
+from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import UUID
 
@@ -102,7 +101,17 @@ class ModelAuthConfig:
     ops_kid: str = "ops-billing-v1"
 
 
-@lru_cache(maxsize=1)
+    ops_public_key: RSAPublicKey | None = field(init=False, default=None, repr=False)
+
+    def __post_init__(self):
+        # One key snapshot per application. Rotate via rolling restart.
+        if self.auth_mode == 'direct' and self.ops_public_key_file and self.ops_kid:
+            try:
+                self.ops_public_key = _ops_public_key(self.ops_public_key_file)
+            except (OSError, ValueError, TypeError):
+                logging.getLogger(__name__).error('Billing verification unavailable: invalid ops public key')
+
+
 def _ops_public_key(path: str) -> RSAPublicKey:
     # Only a deployment-configured PEM; never follow key locations from the JWT.
     key = load_pem_public_key(Path(path).read_bytes())
@@ -116,7 +125,9 @@ def _billing_principal(token: str, config: ModelAuthConfig) -> Principal:
     header = jwt.get_unverified_header(token)
     if not isinstance(header, dict) or header.get('kid') != config.ops_kid or header.get('alg') != 'RS256':
         raise JWTError('Invalid billing key')
-    claims = jwt.decode(token, _ops_public_key(config.ops_public_key_file), algorithms=['RS256'],
+    if config.ops_public_key is None:
+        raise OSError('Billing verification unavailable')
+    claims = jwt.decode(token, config.ops_public_key, algorithms=['RS256'],
                         audience='model-service', issuer='ops-service', subject=str(UUID(int=0)),
                         options={'require_exp': True, 'require_iat': True, 'require_jti': True,
                                  'require_sub': True, 'require_aud': True, 'require_iss': True})

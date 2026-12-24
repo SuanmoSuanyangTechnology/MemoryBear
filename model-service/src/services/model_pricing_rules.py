@@ -190,6 +190,10 @@ def _normalized_unit(unit: str | None, billing_type: str | None) -> tuple[str, i
         return "token", 1_000
     if normalized in {"per_token", "token"}:
         return "token", 1
+    if normalized in {"character", "per_character"}:
+        return "character", 1
+    if normalized == "per_1k_characters":
+        return "character", 1_000
     if normalized in {"per_second", "second"}:
         return "second", 1
     if normalized in {"per_minute", "minute"}:

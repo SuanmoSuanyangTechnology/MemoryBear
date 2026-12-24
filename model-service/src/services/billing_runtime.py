@@ -1,10 +1,10 @@
 """Tenant-scoped platform settlement. No unversioned records are backfilled."""
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import or_, select
+from sqlalchemy import String, cast, or_, select
 from sqlalchemy.orm import aliased
 
 from ..models.billing import ModelBillingException as Issue
@@ -12,7 +12,7 @@ from ..models.model_supply import ModelPriceVersion as Price
 from ..models.model_usage_record import ModelUsageRecord as Record
 from ..utils.datetime_utils import utcnow_naive
 from .billing import BillingError, Quote, Rate, Usage
-from .billing_reader import _project
+from .billing_reader import PROJECTION_FIELDS, _project
 
 
 @dataclass(frozen=True)
@@ -36,7 +36,7 @@ def _version(row):
 
 
 def _adapt(row, price, terminal):
-    meta = row.metering_detail
+    meta = row.metering_detail if isinstance(row.metering_detail, dict) else {}
     kind = 'usage' if row.capability == 'llm' else row.capability
     denied = row.status == 'failed' or terminal == 'failed'
     quote = problem = None
@@ -46,7 +46,8 @@ def _adapt(row, price, terminal):
             if row.metering_state != 'ready':
                 raise BillingError('review')
             # Reuse preview's terminal, tier, dimension and receipt validation.
-            detail = _project(vars(row), price, terminal)
+            fields = {name: getattr(row, name) for name in PROJECTION_FIELDS}
+            detail = _project(fields, price, terminal)
             rates = {name: Rate(r['unit'], r['base'], Decimal(r['price']))
                      for name, r in detail['unit_prices'].items()}
             quantities = {k: detail['usage_details'][k] for k in rates}
@@ -64,7 +65,7 @@ def _adapt(row, price, terminal):
 def _scope():
     meta = Record.metering_detail
     return (Record.metering_state.in_(['ready', 'review']),
-            meta['billing_version'].as_integer() == 1,
+            cast(meta['billing_version'], String) == '1',
             meta['source'].as_string() == 'platform', meta['ledger_mode'].as_string() == 'local',
             meta['settled_at'].as_string().is_(None))
 
@@ -95,6 +96,8 @@ class BillingLeases:
             prices = {p.id: p for p in await db.scalars(select(Price).where(Price.id.in_(versions)))} if versions else {}
             result = []
             for row, outcome in rows:
+                if not isinstance(row.metering_detail, dict) or type(row.metering_detail.get('billing_version')) is not int:
+                    continue
                 item = _adapt(row, prices.get(_version(row)), outcome)
                 row.metering_detail = dict(row.metering_detail, lease_owner=owner,
                                            lease_until=(utcnow_naive() + self.ttl).isoformat())
@@ -107,7 +110,14 @@ class BillingLeases:
             Record.event_id == usage.event_id, Record.invocation_id == usage.invocation_id,
             Record.metering_detail['lease_owner'].as_string() == owner).with_for_update())
         now = utcnow_naive()
-        if not row or row.metering_detail.get('lease_until', '') <= now.isoformat():
+        if not row or not isinstance(row.metering_detail, dict):
+            return False
+        raw = row.metering_detail.get('lease_until')
+        try:
+            expiry = datetime.fromisoformat(raw)
+        except (ValueError, TypeError):
+            return False
+        if expiry.tzinfo is not None or expiry.isoformat() != raw or expiry <= now:
             return False
         meta = row.metering_detail.copy()
         if settle:

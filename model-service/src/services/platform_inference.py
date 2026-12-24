@@ -548,7 +548,7 @@ class PlatformInference:
                             latency_ms=int((time.monotonic() - start) * 1000),
                             error_type=None if complete else "SpeechInterrupted",
                             receipt=receipt,
-                            completed_at=None,
+                            completed_at=datetime.now(UTC).replace(tzinfo=None),
                         )
                     )
 
