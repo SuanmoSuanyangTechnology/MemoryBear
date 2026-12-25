@@ -12,6 +12,7 @@ interface EntryCardProps {
   busy: boolean;
   pendingAction?: EntryAction;
   canEdit: boolean;
+  canToggle: boolean;
   canDelete: boolean;
   act: (entry: QaEntry, action: EntryAction) => void;
 }
@@ -85,6 +86,7 @@ export default function EntryCard({
   busy,
   pendingAction,
   canEdit,
+  canToggle,
   canDelete,
   act,
 }: EntryCardProps) {
@@ -154,32 +156,32 @@ export default function EntryCard({
         <time className="rb:whitespace-nowrap rb:before:content-['·'] rb:before:mr-[7px]">
           {formatDateTime(entry.updated_at, 'YYYY-MM-DD HH:mm')}
         </time>
-        {(canEdit || canDelete) && (
+        {(canEdit || canToggle || canDelete) && (
           <Flex
             align="center"
             className="rb:ml-auto! rb:[&_.ant-btn]:px-1.5 rb:[&_.ant-btn]:text-[13px] rb:@max-[600px]:w-full! rb:@max-[600px]:justify-end!"
           >
             {canEdit && (
-              <>
-                <Button
-                  type="link"
-                  size="small"
-                  loading={pendingAction === 'edit'}
-                  disabled={busy}
-                  onClick={() => act(entry, 'edit')}
-                >
-                  {t('common.edit')}
-                </Button>
-                <Button
-                  type="link"
-                  size="small"
-                  loading={pendingAction === 'toggle'}
-                  disabled={busy}
-                  onClick={() => act(entry, 'toggle')}
-                >
-                  {t(entry.is_enabled ? 'knowledgeBase.qaLibrary.disable' : 'common.enable')}
-                </Button>
-              </>
+              <Button
+                type="link"
+                size="small"
+                loading={pendingAction === 'edit'}
+                disabled={busy}
+                onClick={() => act(entry, 'edit')}
+              >
+                {t('common.edit')}
+              </Button>
+            )}
+            {canToggle && (
+              <Button
+                type="link"
+                size="small"
+                loading={pendingAction === 'toggle'}
+                disabled={busy}
+                onClick={() => act(entry, 'toggle')}
+              >
+                {t(entry.is_enabled ? 'knowledgeBase.qaLibrary.disable' : 'common.enable')}
+              </Button>
             )}
             {canDelete && (
               <Button

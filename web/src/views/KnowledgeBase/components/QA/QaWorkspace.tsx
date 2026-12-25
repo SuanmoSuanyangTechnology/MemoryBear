@@ -43,11 +43,12 @@ export default function QaWorkspace({ initial }: QaWorkspaceProps) {
   const { hasAction } = usePermission();
   const [library, setLibrary] = useState(initial);
   const kb = library.id;
-  const readOnly = library.is_shared || library.permission_id === 'Share';
-  const canEdit = !readOnly && hasAction('business.knowledge:save_config');
-  const canDelete = !readOnly && hasAction('business.knowledge:delete');
-  const canExport = hasAction('business.knowledge:export');
-  const canImport = !readOnly && hasAction('business.knowledge:upload');
+  const canCreate = hasAction('business.knowledge:qa_create');
+  const canUpdate = hasAction('business.knowledge:qa_update');
+  const canToggle = hasAction('business.knowledge:qa_toggle');
+  const canDelete = hasAction('business.knowledge:qa_delete');
+  const canExport = hasAction('business.knowledge:qa_export');
+  const canImport = hasAction('business.knowledge:qa_import');
   const enabled = library.status === 1 && library.source_status !== 0;
   const [editor, setEditor] = useState<{ entry?: QaEntry }>();
   const [pending, setPending] = useState<{ id: string; action: EntryAction }>();
@@ -157,7 +158,6 @@ export default function QaWorkspace({ initial }: QaWorkspaceProps) {
       <KnowledgeBaseDetailHeader
         knowledgeBase={library}
         enabled={enabled}
-        readOnly={readOnly}
         operationsLoading={headerBusy}
         onCopyKnowledgeBaseId={copyKnowledgeBaseId}
         onOpenKnowledgeBaseSettings={openSettings}
@@ -199,11 +199,10 @@ export default function QaWorkspace({ initial }: QaWorkspaceProps) {
           className="rb:w-[306px]! rb:min-w-0 rb:flex-[0_1_306px] rb:text-[13px] rb:@max-[1040px]:w-[190px]! rb:@max-[1040px]:flex-[1_1_190px] rb:@max-[600px]:w-full!"
         />
         <span className="rb:flex-1 rb:@max-[1040px]:hidden" />
-        {(canImport || canEdit) && (
+        {canImport && (
           <ImportPanel
             kb={kb}
             canImport={canImport}
-            canReplace={canDelete}
             rebuildId={
               library.qa_rebuild?.status === 'failed' ? undefined : library.qa_rebuild?.task_id
             }
@@ -230,7 +229,7 @@ export default function QaWorkspace({ initial }: QaWorkspaceProps) {
             </Button>
           </Tooltip>
         )}
-        {canEdit && (
+        {canCreate && (
           <Button type="primary" icon={<PlusOutlined />} onClick={add}>
             {t('knowledgeBase.qaLibrary.add')}
           </Button>
@@ -258,7 +257,8 @@ export default function QaWorkspace({ initial }: QaWorkspaceProps) {
               <EntryCard
                 key={entry.id}
                 entry={entry}
-                canEdit={canEdit}
+                canEdit={canUpdate}
+                canToggle={canToggle}
                 canDelete={canDelete}
                 busy={!!pending}
                 pendingAction={pending?.id === entry.id ? pending.action : undefined}
@@ -277,7 +277,7 @@ export default function QaWorkspace({ initial }: QaWorkspaceProps) {
                 <Button onClick={() => refresh(true)}>
                   {t('knowledgeBase.qaLibrary.clear')}
                 </Button>
-              ) : canEdit && (
+              ) : canCreate && (
                 <Button type="primary" onClick={add}>
                   {t('knowledgeBase.qaLibrary.add')}
                 </Button>
@@ -298,10 +298,11 @@ export default function QaWorkspace({ initial }: QaWorkspaceProps) {
           onChange={state.setPage}
         />
       )}
-      {editor && canEdit && (
+      {editor && (editor.entry ? canUpdate : canCreate) && (
         <EntryEditor
           kb={kb}
           entry={editor.entry}
+          canToggle={canToggle}
           onClose={() => setEditor(undefined)}
           onSaved={created => {
             setEditor(undefined);
@@ -310,12 +311,8 @@ export default function QaWorkspace({ initial }: QaWorkspaceProps) {
         />
       )}
       <RecallTestDrawer ref={recallTest} qaLibrary={library} />
-      {!readOnly && (
-        <>
-          <ShareModal ref={share} />
-          <CreateKnowledgeBaseModal ref={settings} refreshTable={retryReload} />
-        </>
-      )}
+      <ShareModal ref={share} />
+      <CreateKnowledgeBaseModal ref={settings} refreshTable={retryReload} />
     </Flex>
   );
 }

@@ -23,7 +23,6 @@ import { ImportNotice, Issues, type ImportResult } from './ImportNotices';
 interface ImportPanelProps {
   kb: string;
   canImport: boolean;
-  canReplace: boolean;
   rebuildId?: string;
   getCount: () => Promise<number>;
   onFinished: (changed: boolean, reembedding: boolean) => void;
@@ -46,7 +45,6 @@ function requestKey() {
 export default function ImportPanel({
   kb,
   canImport,
-  canReplace,
   rebuildId,
   getCount,
   onFinished,
@@ -209,7 +207,7 @@ export default function ImportPanel({
 
   const confirm = () => {
     if (mode === 'append') return submit();
-    if (!canReplace || !preview || submitting) return;
+    if (!preview || submitting) return;
     setSubmitting(true);
     getCount()
       .then(current => {
@@ -236,8 +234,7 @@ export default function ImportPanel({
   const canSubmit = preview
     && !preview.invalid
     && !checking
-    && !task
-    && (mode !== 'replace' || canReplace);
+    && !task;
 
   return (
     <>
@@ -367,9 +364,7 @@ export default function ImportPanel({
             }}
           >
             <Radio value="append">{t('knowledgeBase.qaLibrary.append')}</Radio>
-            {canReplace && (
-              <Radio value="replace">{t('knowledgeBase.qaLibrary.replace')}</Radio>
-            )}
+            <Radio value="replace">{t('knowledgeBase.qaLibrary.replace')}</Radio>
           </Radio.Group>
           {mode === 'replace' && (
             <Alert

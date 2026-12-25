@@ -8,6 +8,7 @@ import type { QaContent, QaEntry } from '../../qaTypes';
 interface EntryEditorProps {
   kb: string;
   entry?: QaEntry;
+  canToggle?: boolean;
   onClose: () => void;
   onSaved: (created: boolean) => void;
 }
@@ -25,7 +26,7 @@ type Group = typeof groupKeys[number];
 const editTagsClass = 'rb:mt-2! rb:[&_.ant-tag]:max-w-full rb:[&_.ant-tag]:m-0 rb:[&_.ant-tag]:whitespace-pre-wrap rb:[&_.ant-tag]:[overflow-wrap:anywhere]';
 
 /** Q&A entry create/edit modal with phrase tags and unsaved-changes confirmation. */
-export default function EntryEditor({ kb, entry, onClose, onSaved }: EntryEditorProps) {
+export default function EntryEditor({ kb, entry, canToggle = true, onClose, onSaved }: EntryEditorProps) {
   const { t } = useTranslation();
   const { modal, message } = App.useApp();
   const [draft, setDraft] = useState(() => contentOf(entry));
@@ -86,11 +87,17 @@ export default function EntryEditor({ kb, entry, onClose, onSaved }: EntryEditor
       if (value && !draft[key].includes(value)) data[key] = [...draft[key], value];
     }
     setSaving(true);
-    // 已导入的长问题在只改答案或问法时无需重新提交。
+    // 已导入的长问题在只改答案或问法时无需重新提交；无权启停时不提交状态字段。
+    const stripStatus = <T extends object>(value: T): T => {
+      const copy = { ...value };
+      delete (copy as { is_enabled?: boolean }).is_enabled;
+      return copy;
+    };
     const { standard_question, ...rest } = data;
+    const body = entry && standard_question === entry.standard_question ? rest : data;
     const request = entry
-      ? updateQaEntry(kb, entry.id, standard_question === entry.standard_question ? rest : data)
-      : createQaEntry(kb, data);
+      ? updateQaEntry(kb, entry.id, canToggle ? body : stripStatus(body))
+      : createQaEntry(kb, canToggle ? data : stripStatus(data));
     request
       .then(() => {
         message.success(
@@ -190,6 +197,7 @@ export default function EntryEditor({ kb, entry, onClose, onSaved }: EntryEditor
         <Form.Item label={t('knowledgeBase.qaLibrary.status')}>
           <Radio.Group
             value={draft.is_enabled}
+            disabled={!canToggle}
             onChange={e => change({ is_enabled: e.target.value })}
           >
             <Radio value={true}>{t('common.enable')}</Radio>

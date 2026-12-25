@@ -17,7 +17,6 @@ export const qaLibrary = {
   finishing: "正在保存导入结果…",
   settings: "知识库设置",
   operations: "知识库操作",
-  readOnly: "共享只读",
   all: "全部",
   enabled: "已启用",
   disabled: "已禁用",

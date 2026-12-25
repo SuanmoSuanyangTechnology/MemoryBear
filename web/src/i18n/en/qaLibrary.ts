@@ -17,7 +17,6 @@ export const qaLibrary = {
   finishing: "Saving import results…",
   settings: "Knowledge base settings",
   operations: "Manage",
-  readOnly: "Shared · Read-only",
   all: "All",
   enabled: "Enabled",
   disabled: "Disabled",
