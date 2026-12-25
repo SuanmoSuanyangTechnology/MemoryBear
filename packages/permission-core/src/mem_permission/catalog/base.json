@@ -492,6 +492,30 @@
         [
           "unshare",
           "取消分享"
+        ],
+        [
+          "qa_import",
+          "批量导入问答"
+        ],
+        [
+          "qa_export",
+          "导出问答"
+        ],
+        [
+          "qa_create",
+          "新增问答"
+        ],
+        [
+          "qa_update",
+          "编辑问答"
+        ],
+        [
+          "qa_toggle",
+          "启用/禁用问答"
+        ],
+        [
+          "qa_delete",
+          "删除问答"
         ]
       ]
     },
@@ -756,7 +780,11 @@
         "save_config",
         "upload",
         "download",
-        "share"
+        "share",
+        "qa_import",
+        "qa_create",
+        "qa_update",
+        "qa_toggle"
       ],
       "business.prompt_tuning": [
         "create",

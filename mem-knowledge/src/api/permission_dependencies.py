@@ -142,36 +142,31 @@ require_knowledge_optional_download.__permission_spec__ = getattr(
     None,
 )
 
+
+def qa_additional_action(action: str):
+    """主操作在路由上必验，涉及覆盖或改变启停状态时再校验对应动作。"""
+    required = require_knowledge_action(action)
+
+    async def dependency(
+        request: Request,
+        identity: Annotated[Any, Depends(get_permission_user)],
+        db: Annotated[Any, Depends(get_permission_db)],
+    ):
+        async def authorize():
+            await required(request, current_identity=identity, db=db)
+
+        return authorize
+
+    dependency.__permission_spec__ = required.__permission_spec__
+    return dependency
+
+
 __all__ = [
     "KNOWLEDGE_MENU",
-    "qa_import_guard",
+    "qa_additional_action",
     "KNOWLEDGE_READ",
     "exempt",
     "require_knowledge_action",
     "require_knowledge_optional_download",
     "require_knowledge_retrieval",
 ]
-
-_qa_upload = require_knowledge_action("upload")
-_qa_replace = require_knowledge_action("delete")
-
-
-async def qa_import_guard(
-    request: Request,
-    identity: Annotated[Any, Depends(get_permission_user)],
-    db: Annotated[Any, Depends(get_permission_db)],
-):
-    """覆盖会撤下整个旧数据集，提交覆盖导入时另验删除权限。"""
-
-    async def authorize(mode):
-        await _qa_upload(request, current_identity=identity, db=db)
-        if mode == "replace":
-            await _qa_replace(request, current_identity=identity, db=db)
-
-    return authorize
-
-
-qa_import_guard.__permission_spec__ = {
-    **_qa_upload.__permission_spec__,
-    "alternatives": ((KNOWLEDGE_MENU, None, "delete"),),
-}
