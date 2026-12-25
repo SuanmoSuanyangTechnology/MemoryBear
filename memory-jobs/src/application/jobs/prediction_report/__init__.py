@@ -19,7 +19,7 @@ class PdfRequest(BaseModel):
     tenant_id: UUID
     workspace_id: UUID
     actor_id: UUID
-    deadline: float
+    deadline: float = Field(gt=0, allow_inf_nan=False)
     title: str = Field(max_length=500)
     paragraphs: list[
         tuple[

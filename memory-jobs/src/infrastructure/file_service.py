@@ -134,14 +134,6 @@ class FileServiceClient:
                 files={"file": (f"prediction-report-{run_id}.pdf", content, "application/pdf")},
             )
             response.raise_for_status()
-            payload = response.json()
-            if not isinstance(payload, Mapping) or payload.get("code") != 0:
-                raise FileServiceError("Prediction PDF upload failed", status_code=502)
-            data = payload.get("data")
-            file_id = data.get("file_id") if isinstance(data, Mapping) else None
-            if not isinstance(file_id, str):
-                raise ValueError("Missing prediction PDF file ID")
-            return str(uuid.UUID(file_id))
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
             raise FileServiceError(
@@ -150,10 +142,23 @@ class FileServiceClient:
             ) from None
         except httpx.HTTPError as exc:
             raise FileServiceError("File service is unavailable", status_code=503) from exc
+
+        try:
+            payload = response.json()
         except ValueError as exc:
             raise FileServiceError(
                 "File service returned an invalid response", status_code=502
             ) from exc
+        if not isinstance(payload, Mapping) or payload.get("code") != 0:
+            raise FileServiceError("Prediction PDF upload failed", status_code=502)
+        data = payload.get("data")
+        file_id = data.get("file_id") if isinstance(data, Mapping) else None
+        if not isinstance(file_id, str) or not file_id.strip():
+            raise FileServiceError("Missing prediction PDF file ID", status_code=502)
+        try:
+            return str(uuid.UUID(file_id))
+        except ValueError as exc:
+            raise FileServiceError("Invalid prediction PDF file ID", status_code=502) from exc
 
     @staticmethod
     def _parse_url(payload: Any) -> str:
