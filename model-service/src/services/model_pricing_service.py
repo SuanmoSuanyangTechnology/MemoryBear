@@ -74,6 +74,45 @@ def serialize_price_version(row: ModelPriceVersion) -> dict[str, Any]:
     }
 
 
+def _block_override(model: ModelBase) -> None:
+    metadata = model.upstream_metadata if isinstance(model.upstream_metadata, dict) else {}
+    model.upstream_metadata = {
+        **metadata,
+        "pricing_valid": False,
+        "pricing_error": "override_price_mismatch",
+    }
+
+
+def _clear_override_block(model: ModelBase) -> None:
+    metadata = model.upstream_metadata
+    if isinstance(metadata, dict) and metadata.get("pricing_error") == "override_price_mismatch":
+        model.upstream_metadata = {**metadata, "pricing_valid": True, "pricing_error": None}
+        model.updated_at = utcnow_naive()
+
+
+def _override_cost_change_sale_prices(
+    model: ModelBase, current_row: ModelPriceVersion
+) -> dict[str, Any]:
+    sale_prices = validate_override_sale_prices(
+        model.cost_prices or {}, model.billing_type, current_row.sale_prices
+    )
+    new_units = unit_bases_for(model.cost_prices, model.billing_type)
+    old_units = current_row.unit_bases if isinstance(current_row.unit_bases, dict) else {}
+
+    def shape(units: dict[str, Any]) -> dict[str, tuple[Any, Any]]:
+        return {
+            key: (value.get("unit"), value.get("unit_size"))
+            for key, value in units.items()
+            if isinstance(value, dict)
+        }
+
+    if shape(old_units) and shape(old_units) != shape(new_units):
+        raise BusinessException("售价单位与成本变化不匹配", BizCode.INVALID_PARAMETER)
+    if current_row.currency and currency_of(model.cost_prices, current_row.currency) != current_row.currency:
+        raise BusinessException("售价币种与成本变化不匹配", BizCode.INVALID_PARAMETER)
+    return sale_prices
+
+
 class ModelPricingService:
     @staticmethod
     def _get_model(db: Session, model_id: uuid.UUID, *, lock: bool = False) -> ModelBase:
@@ -156,6 +195,9 @@ class ModelPricingService:
                 changed = cls._finalize_row(row, model, current) or changed
             except BusinessException:
                 # Keep an invalid plan visible in history; it never becomes effective.
+                if row.pricing_mode == "override":
+                    _block_override(model)
+                    changed = True
                 continue
         if changed and commit:
             db.commit()
@@ -204,6 +246,9 @@ class ModelPricingService:
                 try:
                     finalised = cls._finalize_row(row, model, current) or finalised
                 except BusinessException:
+                    if row.pricing_mode == "override":
+                        _block_override(model)
+                        finalised = True
                     continue
             if row.finalized_at is not None:
                 result[row.model_base_id] = row
@@ -297,6 +342,7 @@ class ModelPricingService:
             remark=remark,
             **candidate,
         )
+        _clear_override_block(model)
         db.add(row)
         try:
             db.commit()
@@ -334,12 +380,17 @@ class ModelPricingService:
         effective_at = current
         if current_row.effective_at >= effective_at:
             effective_at = current_row.effective_at + timedelta(microseconds=1)
+        finalized_at = max(current, effective_at)
         version = cls._next_version(db, model.id)
         if current_row.pricing_mode == "markup":
             rate = Decimal(str(current_row.markup_rate))
             sale_prices = markup_sale_prices(model.cost_prices or {}, rate)
         else:
-            sale_prices = deepcopy(current_row.sale_prices)
+            try:
+                sale_prices = _override_cost_change_sale_prices(model, current_row)
+            except BusinessException:
+                _block_override(model)
+                return None
         row = ModelPriceVersion(
             model_base_id=model.id,
             version=version,
@@ -352,7 +403,7 @@ class ModelPricingService:
             unit_bases=unit_bases_for(model.cost_prices, model.billing_type),
             currency=currency_of(model.cost_prices, current_row.currency or "CNY"),
             effective_at=effective_at,
-            finalized_at=current,
+            finalized_at=finalized_at,
             created_by=None,
             remark="cost sync",
         )
@@ -387,11 +438,16 @@ class ModelPricingService:
             effective_at = current
             if current_row.effective_at >= effective_at:
                 effective_at = current_row.effective_at + timedelta(microseconds=1)
+            finalized_at = max(current, effective_at)
             if current_row.pricing_mode == "markup":
                 rate = Decimal(str(current_row.markup_rate))
                 sale_prices = markup_sale_prices(model.cost_prices, rate)
             else:
-                sale_prices = deepcopy(current_row.sale_prices)
+                try:
+                    sale_prices = _override_cost_change_sale_prices(model, current_row)
+                except BusinessException:
+                    _block_override(model)
+                    continue
             version = max_versions.get(model.id, 0) + 1
             row = ModelPriceVersion(
                 model_base_id=model.id,
@@ -405,7 +461,7 @@ class ModelPricingService:
                 unit_bases=unit_bases_for(model.cost_prices, model.billing_type),
                 currency=currency_of(model.cost_prices, current_row.currency or "CNY"),
                 effective_at=effective_at,
-                finalized_at=current,
+                finalized_at=finalized_at,
                 created_by=None,
                 remark="cost sync",
             )
@@ -448,6 +504,9 @@ class ModelPricingService:
         at_ms: int,
     ) -> dict[str, Any]:
         model = cls._get_model(db, model_id)
+        metadata = model.upstream_metadata if isinstance(model.upstream_metadata, dict) else {}
+        if metadata.get("pricing_valid") is False:
+            raise BusinessException("模型当前定价无效", BizCode.MODEL_CONFIG_INVALID)
         cls.finalize_due_for_models(db, [model], commit=True)
         at = timestamp_ms_to_utc(at_ms, "at")
         row = (

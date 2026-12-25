@@ -74,6 +74,17 @@ def _composite_member_items(
     return items
 
 
+def _end_read_transaction(db: Session) -> None:
+    rollback = getattr(db, "rollback", None)
+    if not callable(rollback):
+        return
+    if not getattr(db, "in_transaction", lambda: False)():
+        return
+    if getattr(db, "new", None) or getattr(db, "dirty", None) or getattr(db, "deleted", None):
+        return
+    rollback()
+
+
 def collect_model_impact(
     db: Session,
     config_ids: Iterable[uuid.UUID],
@@ -97,6 +108,7 @@ def collect_model_impact(
             scopes[tid, public].append(mid)
         if sum(map(len, scopes.values())) != len(ids):
             raise BusinessException("模型引用范围不完整", BizCode.SERVICE_UNAVAILABLE)
+        _end_read_transaction(db)
         try:
             for (tenant, public), members in scopes.items():
                 items.extend(

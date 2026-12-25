@@ -411,7 +411,7 @@ def _resolve_stored_probe_inputs(
     plan = key.failover_plan
     return {
         "is_legacy_channel": bool(plan and plan.candidates[0].config.is_legacy_channel),
-        "custom_channel": plan.candidates[0].channel if plan and plan.candidates[0].channel.custom_protocol else None,
+        "custom_channel": plan.candidates[0].channel if plan and plan.candidates[0].channel.protocol else None,
         "model_name": key.model_name,
         "provider": key.provider,
         "api_key": key.api_key,
@@ -1264,7 +1264,7 @@ class ModelConfigService:
             if custom_channel is not None:
                 settings = current_settings()
                 shared_config = shared_config.model_copy(update={
-                    "custom_protocol": custom_channel.custom_protocol,
+                    "protocol": custom_channel.protocol,
                     "text_embeddings": custom_channel.text_embeddings,
                     "runtime": shared_config.runtime.model_copy(update={
                         "custom_private_targets": settings.model_custom_private_targets,
@@ -2297,6 +2297,11 @@ class ModelBaseService:
                 f"模型 '{model_base.name}' 已下线，请选择其他模型",
                 BizCode.MODEL_DEPRECATED,
             )
+        if (
+            getattr(model_base, "upstream_catalog_id", None) is not None
+            and getattr(model_base, "listing_status", "not_listed") != "listed"
+        ):
+            raise BusinessException("模型未上架，不能添加", BizCode.STATE_CONFLICT)
 
         if ModelBaseRepository.check_added_by_tenant(db, model_base_id, tenant_id):
             raise BusinessException("模型已添加", BizCode.DUPLICATE_NAME)
@@ -2310,7 +2315,7 @@ class ModelBaseService:
             "type": normalize_type(model_base.type),
             "logo": model_base.logo,
             "description": model_base.description,
-            "is_active": False,
+            "is_active": True,
         }
         # 三新列从 base 复制（base 新列空则旧列派生；旧列停写）
         model_config_data.update(

@@ -8,7 +8,6 @@ from typing import Any
 from sqlalchemy.orm import Session, joinedload
 
 from ..errors import BizCode, BusinessException
-from ..infrastructure.redis_cache import invalidate_workspace_model_options
 from ..models.models_model import LLM_FAMILY_TYPES, ModelBase, ModelConfig, ModelProvider
 from ..models.references.workspace_model import WorkspaceDefaultModelPreset
 from ..utils.datetime_utils import to_timestamp_ms, utcnow_naive
@@ -44,11 +43,40 @@ def _base_ids_from_preset(
     if not legacy_config_ids:
         return result
     config_rows = (
-        db.query(ModelConfig.id, ModelConfig.model_id)
+        db.query(
+            ModelConfig.id,
+            ModelConfig.model_id,
+            ModelConfig.provider,
+            ModelConfig.config,
+        )
         .filter(ModelConfig.id.in_(legacy_config_ids))
         .all()
     )
-    config_to_base = {row[0]: row[1] for row in config_rows}
+    config_to_base: dict[uuid.UUID, uuid.UUID | None] = {}
+    upstream_refs: dict[uuid.UUID, uuid.UUID] = {}
+    for config_id, model_id, provider, config in config_rows:
+        if model_id is not None:
+            config_to_base[config_id] = model_id
+            continue
+        # Legacy shared SpeedBear configs keep the upstream catalog UUID in config.
+        if provider == ModelProvider.SPEEDBEAR.value and isinstance(config, dict):
+            raw = config.get("upstream_model_id")
+            try:
+                upstream_refs[config_id] = uuid.UUID(str(raw))
+            except (TypeError, ValueError, AttributeError):
+                pass
+    if upstream_refs:
+        base_rows = (
+            db.query(ModelBase.id, ModelBase.upstream_catalog_id)
+            .filter(
+                ModelBase.provider == ModelProvider.SPEEDBEAR.value,
+                ModelBase.upstream_catalog_id.in_(set(upstream_refs.values())),
+            )
+            .all()
+        )
+        by_upstream = {upstream_id: base_id for base_id, upstream_id in base_rows}
+        for config_id, upstream_id in upstream_refs.items():
+            config_to_base[config_id] = by_upstream.get(upstream_id)
     for slot in WORKSPACE_MODEL_SLOTS:
         if result[slot] is None:
             legacy_id = getattr(preset, f"{slot}_model_config_id", None)
@@ -273,39 +301,33 @@ def resolve_default_models_for_tenant(
 
     chosen_by_base: dict[uuid.UUID, ModelConfig] = {}
     inactive_slots: list[str] = []
+    missing_slots: list[str] = []
     for slot, base_id in template_base_ids.items():
         rows_for_base = configs_by_base.get(base_id, [])
-        if rows_for_base:
-            active = next((row for row in rows_for_base if row.is_active), None)
-            if active is None:
-                inactive_slots.append(slot)
-            else:
-                chosen_by_base[base_id] = active
+        if not rows_for_base:
+            missing_slots.append(slot)
+            continue
+        active = next((row for row in rows_for_base if row.is_active), None)
+        if active is None:
+            inactive_slots.append(slot)
+        else:
+            chosen_by_base[base_id] = active
     if inactive_slots:
         raise BusinessException(
             f"默认模型对应的租户配置已停用: {inactive_slots}", BizCode.STATE_CONFLICT
         )
-
-    created = False
-    for base_id in unique_base_ids:
-        if base_id in chosen_by_base:
-            continue
-        model = base_map[base_id]
-        config = _new_platform_config(model, tenant_id=tenant_id)
-        db.add(config)
-        chosen_by_base[base_id] = config
-        created = True
-    if created or any(config.id is None for config in chosen_by_base.values()):
-        db.flush()
+    if missing_slots:
+        # Resolution is read-only: missing tenant configs are created through an
+        # explicit add flow, never as a side effect of resolving defaults.
+        raise BusinessException(
+            f"默认模型尚未添加到租户: {missing_slots}", BizCode.CONFIG_MISSING
+        )
 
     result: dict[str, str] = {
         slot: str(explicit_configs[config_id].id) for slot, config_id in explicit.items()
     }
     for slot, base_id in template_base_ids.items():
         result[slot] = str(chosen_by_base[base_id].id)
-    db.commit()
-    if created:
-        invalidate_workspace_model_options((tenant_id,), public_catalog_changed=False)
     return result
 
 

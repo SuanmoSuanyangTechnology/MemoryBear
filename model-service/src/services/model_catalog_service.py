@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 from sqlalchemy import Text, and_, cast, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..errors import BizCode, BusinessException
@@ -169,11 +170,6 @@ def _validate_pricing(
     billing_type = item_billing_type or pricing_billing_type
     try:
         ensure_supported_dimensions(pricing, billing_type)
-        for key, value in pricing.items():
-            if key in {"tiers", "currency", "billing_type", "unit", "variants", "time_windows"}:
-                continue
-            if isinstance(value, (str, int, float)) and not isinstance(value, bool):
-                parse_decimal(value, key)
     except BusinessException as exc:
         return None, billing_type, exc.message
     return pricing, billing_type, None
@@ -522,23 +518,36 @@ class ModelCatalogService:
 
     @staticmethod
     def update_metadata(
-        db: Session, *, model_id: uuid.UUID, published_at_ms: int | None
+        db: Session,
+        *,
+        model_id: uuid.UUID,
+        published_at_ms: int | None,
+        expected_updated_at_ms: int | None = None,
     ) -> dict[str, Any]:
         model = db.query(ModelBase).filter(ModelBase.id == model_id).with_for_update().first()
         if not model:
             raise BusinessException("模型目录不存在", BizCode.MODEL_NOT_FOUND)
+        if (
+            expected_updated_at_ms is not None
+            and to_timestamp_ms(model.updated_at) != expected_updated_at_ms
+        ):
+            raise BusinessException("模型目录已更新，请刷新后重试", BizCode.STATE_CONFLICT)
         published_at = (
             timestamp_ms_to_utc(published_at_ms, "published_at")
             if published_at_ms is not None
             else None
         )
         model.published_at = published_at
-        model.updated_at = utcnow_naive()
+        now = utcnow_naive()
+        if model.updated_at is not None:
+            now = max(now, model.updated_at + timedelta(microseconds=1))
+        model.updated_at = now
         db.commit()
         db.refresh(model)
         return {
             "model_base_id": str(model.id),
             "published_at": to_timestamp_ms(model.published_at),
+            "updated_at": to_timestamp_ms(model.updated_at),
         }
 
     @staticmethod
@@ -577,6 +586,8 @@ class ModelCatalogService:
                 raise BusinessException(
                     "模型缺少有效成本价，不能上架", BizCode.MODEL_CONFIG_INVALID
                 )
+            if _metadata(model).get("pricing_valid") is False:
+                raise BusinessException("模型成本价无效，不能上架", BizCode.MODEL_CONFIG_INVALID)
             from .model_pricing_rules import ensure_supported_dimensions
 
             ensure_supported_dimensions(model.cost_prices, model.billing_type)
@@ -681,7 +692,26 @@ class ModelCatalogSyncService:
             counts={},
         )
         db.add(job)
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            active = (
+                db.query(ModelCatalogSyncJob)
+                .filter(or_(
+                    ModelCatalogSyncJob.status == "pending",
+                    and_(
+                        ModelCatalogSyncJob.status == "running",
+                        ModelCatalogSyncJob.lease_until.isnot(None),
+                        ModelCatalogSyncJob.lease_until > now,
+                    ),
+                ))
+                .order_by(ModelCatalogSyncJob.created_at.desc())
+                .first()
+            )
+            if active is not None:
+                return active
+            raise
         db.refresh(job)
         return job
 

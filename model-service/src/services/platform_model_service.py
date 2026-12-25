@@ -270,7 +270,12 @@ class PlatformModelService:
     def _fetch_upstream_models() -> list[dict[str, Any]]:
         semantics = get_platform_semantics()
         try:
-            return semantics.fetch_upstream_models()
+            # Supply reads the full catalog once; never call legacy upstream management APIs.
+            payload = semantics.fetch_catalog()
+            items = payload.get("items") if isinstance(payload, dict) else None
+            if not isinstance(items, list):
+                raise ValueError("SpeedBear 目录响应缺少 items")
+            return items
         except ValueError as exc:
             raise BusinessException(str(exc), BizCode.INVALID_PARAMETER) from exc
         except httpx.HTTPError as exc:

@@ -250,22 +250,13 @@ async def _get_default_model_preset_async(db: AsyncSession):
     return result.scalars().first()
 
 
-def _effective_workspace_models(workspace, preset) -> dict:
+def _effective_workspace_models(workspace, preset=None) -> dict:
     """Return the model IDs a workspace should resolve at runtime.
 
-    Default-config workspaces follow the singleton ``WorkspaceDefaultModelPreset``
-    (their own columns are only a copy). Other workspaces use their own columns.
-    Falls back to the workspace's own columns when the preset is missing.
+    Runtime always reads the workspace's frozen snapshot columns; the legacy
+    global preset is only a write-time template and is never re-resolved here.
     """
-    if workspace.is_default_config and preset is not None:
-        return {
-            "llm": preset.llm_model_config_id,
-            "embedding": preset.embedding_model_config_id,
-            "rerank": preset.rerank_model_config_id,
-            "vision": preset.vision_model_config_id,
-            "audio": preset.audio_model_config_id,
-            "video": preset.video_model_config_id,
-        }
+    _ = preset
     return {
         "llm": workspace.llm,
         "embedding": workspace.embedding,
@@ -781,8 +772,7 @@ class MemoryConfigService:
 
             memory_config, workspace = result
 
-            preset = _get_default_model_preset(self.db) if workspace.is_default_config else None
-            models = _effective_workspace_models(workspace, preset)
+            models = _effective_workspace_models(workspace)
 
             # Step 2: Validate workspace models
             embed_start = time.time()
@@ -903,8 +893,7 @@ class MemoryConfigService:
                 )
             memory_config_row, workspace = result
 
-            preset = await _get_default_model_preset_async(self.db) if workspace.is_default_config else None
-            models = _effective_workspace_models(workspace, preset)
+            models = _effective_workspace_models(workspace)
 
             v_start = time.time()
             model_results = await _validate_models_batch_async(

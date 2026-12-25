@@ -50,11 +50,22 @@ class ModelUsageRecord(ServiceBase):
     invocation_id = Column(UUID(as_uuid=True))
     call_status = Column(String(20))
     call_completed_at = Column(DateTime)
+    started_at = Column(DateTime)
+    batch_index = Column(Integer)
 
     __table_args__ = (
         Index(
             "uq_usage_one_call_result", "invocation_id", unique=True,
             postgresql_where=text("invocation_id IS NOT NULL AND call_status IS NOT NULL"),
+        ),
+        Index(
+            "uq_usage_invocation_batch_attempt",
+            "tenant_id",
+            "invocation_id",
+            "batch_index",
+            "attempts",
+            unique=True,
+            postgresql_where=text("invocation_id IS NOT NULL AND batch_index IS NOT NULL"),
         ),
         Index("ix_usage_ready", "id", postgresql_where=text("metering_state = 'ready'")),
         Index(

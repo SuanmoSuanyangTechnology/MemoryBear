@@ -166,7 +166,7 @@ def build_openai_compatible_params(
         "http_async_client": clients.async_client,
         **filtered,
     }
-    if config.custom_protocol == "openai":
+    if config.protocol == "openai":
         params.update(use_responses_api=False, max_retries=0)
     if clients.timeout is not None:
         params["timeout"] = clients.timeout
@@ -234,7 +234,7 @@ def build_openai_embedding_params(
         params["timeout"] = clients.timeout
     if config.provider is ModelProvider.OPENAI and not config.base_url:
         params["base_url"] = "https://api.openai.com/v1"
-    if config.custom_protocol:
+    if config.protocol:
         params["max_retries"] = 0
     if config.text_embeddings or config.provider in {
         ModelProvider.SPEEDBEAR,

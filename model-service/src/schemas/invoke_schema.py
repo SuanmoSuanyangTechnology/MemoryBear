@@ -243,6 +243,7 @@ class EmbeddingParams(BaseModel):
                 "embedding params 需要 input（文本批）与 contents（结构化）恰有其一"
             )
         if self.contents is None:
+            # purpose is also accepted in text mode (index/retrieval routing).
             return self
         if self.purpose is None:
             raise ValueError("结构化 contents 入参必须声明 purpose")
