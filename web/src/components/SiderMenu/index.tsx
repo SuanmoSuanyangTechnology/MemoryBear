@@ -25,6 +25,7 @@ import { usePermission } from '@/hooks/usePermission';
 import { resolveRoutePermission } from '@/routes/permissionMap';
 import { useUser } from '@/store/user';
 import { isPrivateAvailable } from '@/utils/private';
+import Icon from '@/components/Icon';
 import { buildMenuNameMap, buildGroupNameList, pickLocalizedMenuName } from '@/utils/menuName';
 import styles from './index.module.css';
 import SubscriptionDetailModal, { type SubscriptionDetailModalRef } from './SubscriptionDetailModal';
@@ -191,7 +192,7 @@ const Menu: FC<{
               </span>
             ),
             icon: iconKey
-              ? <div className={`rb:size-4 rb:bg-cover ${iconKey}`} />
+              ? <Icon name={iconKey} />
               : null,
           });
         }
@@ -210,7 +211,7 @@ const Menu: FC<{
           title: menuLabel,
           label: menuLabel,
           icon: iconKey
-            ? <div className={`rb:size-4 rb:bg-cover ${iconKey}`} />
+            ? <Icon name={iconKey} />
             : null,
           children,
         });
