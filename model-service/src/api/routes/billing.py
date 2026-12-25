@@ -91,7 +91,8 @@ async def details(request: Request, tenant: Tenant, db: Database,
 async def summary(tenant: Tenant, db: Database,
                   status: Literal['pending', 'billed', 'failed'] | None = None,
                   start_ms: int | None = Query(None, ge=0, lt=253402300800000),
-                  end_ms: int | None = Query(None, ge=0, lt=253402300800000)):
+                  end_ms: int | None = Query(None, ge=0, lt=253402300800000),
+                  group_by: Literal['day_model'] | None = None):
     """Diagnostic totals by currency and status, never a substitute for the ops ledger."""
     d = Detail
     stmt = select(d.currency, d.status, func.count().label('detail_count'),
@@ -107,7 +108,17 @@ async def summary(tenant: Tenant, db: Database,
         stmt = stmt.where(d.created_at >= epoch + timedelta(milliseconds=start_ms),
                           d.created_at < epoch + timedelta(milliseconds=end_ms))
         window = dict(scope='detail_period', start_ms=start_ms, end_ms=end_ms)
-    rows = (await db.execute(stmt.group_by(d.currency, d.status).order_by(d.currency, d.status))).mappings()
+    groups = [d.currency, d.status]
+    if group_by == 'day_model':
+        if status != 'billed' or start_ms is None or end_ms is None or end_ms - start_ms > 366 * 86400000:
+            raise HTTPException(400, 'Expected bounded settled billing period')
+        # Billing timestamps are naive UTC. Display calendar days in China Standard Time.
+        day = (func.date(d.created_at, '+8 hours') if db.get_bind().dialect.name == 'sqlite'
+               else func.date(d.created_at + timedelta(hours=8)))
+        stmt = stmt.add_columns(day.label('date'), d.public_model_name.label('model_name'))
+        groups.extend([day, d.public_model_name])
+        window['scope'] = 'day_model'
+    rows = (await db.execute(stmt.group_by(*groups).order_by(*groups))).mappings()
     return success(data={'tenant_id': str(tenant), **window,
                          'items': [dict(r, amount=format(r['amount'] or Decimal(0), 'f'),
                                         input_tokens=int(r['input_tokens'] or 0),
