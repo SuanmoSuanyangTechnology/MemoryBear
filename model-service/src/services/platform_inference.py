@@ -1,4 +1,4 @@
-"""受管 SpeedBear 推理。每次发送前向 ops-service 核验额度，再查目录生效售价。"""
+"""受管 SpeedBear 推理。先锁价登记，再向 ops-service 核验额度，确认版本后发送。"""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from decimal import Decimal
 from functools import partial
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -68,6 +69,13 @@ class Admission:
     expires_at: datetime | None = None
     ledger_mode: str | None = None
     cutover_version: int | None = None
+    balance: Decimal | None = None
+
+    @property
+    def unsettled_limit(self) -> int:
+        if self.balance is None or self.balance <= 0:
+            return 1
+        return 2 if self.balance < 1 else usage.MAX_UNSETTLED
 
 
 @dataclass(frozen=True)
@@ -98,7 +106,12 @@ def _catalog_price(
     db: Session, model_id: str, name: str, capability: str, at: datetime, unit: str
 ) -> PriceVersion:
     """复用生效售价接口的版本查询，只将版本和时间边界交给派发端。"""
-    billing_type = "usage" if capability == "llm" else capability
+    billing_types = {
+        'llm': ('usage', 'omni'), 'omni': ('omni',), 'image': ('per_call',), 'video': ('per_call',),
+        'asr': ('asr',), 'tts': ('tts',), 'embedding': ('embedding',), 'rerank': ('rerank',),
+    }.get(capability)
+    if not billing_types:
+        raise ValueError('未知计量能力')
     model = db.scalar(
         select(ModelBase)
         .where(
@@ -106,7 +119,7 @@ def _catalog_price(
             ModelBase.name == name,
             ModelBase.provider == ModelProvider.SPEEDBEAR,
             ModelBase.type == capability,
-            ModelBase.billing_type == billing_type,
+            ModelBase.billing_type.in_(billing_types),
             ModelBase.listing_status == "listed",
             ModelBase.is_deprecated.is_(False),
             ModelBase.upstream_missing_at.is_(None),
@@ -115,6 +128,7 @@ def _catalog_price(
     )
     if model is None:
         raise ValueError("模型与受管目录不匹配")
+    billing_type = model.billing_type
     metadata = model.upstream_metadata
     if metadata is not None and not isinstance(metadata, dict):
         raise ValueError("目录元数据无效")
@@ -157,8 +171,19 @@ def _catalog_price(
     # 明确提供单位时，禁止把未知单位按计费类型兜底成百万 Token。
     raw_unit = row.cost_prices.get("unit")
     expected = unit_bases_for(row.cost_prices, billing_type if raw_unit is None else None)
-    # 项目对话必须同时能计输入和输出。普通向量、重排请求只产生输入量。
-    dimensions = ("input", "output") if capability == "llm" else ("input",)
+    dimensions = {
+        'usage': ('input', 'output'), 'asr': ('audio_input',), 'per_call': ('per_call',),
+        'omni': ('omni_text_input', 'omni_audio_input', 'omni_image_video_input',
+                 'omni_text_only_output', 'omni_multimodal_output', 'omni_audio_output'),
+    }.get(billing_type, ('input',))
+    if billing_type in ('per_call', 'asr'):
+        units = {'image': ('image', 'call'), 'video': ('second', 'call'), 'asr': ('second',)}
+        basis = row.unit_bases.get(dimensions[0])
+        if (not isinstance(basis, dict)
+                or basis.get('unit') not in units.get(capability, ())
+                or row.sale_prices.get('variants')):
+            raise ValueError('售价单位或规格不匹配')
+        unit = basis['unit']
     for key in dimensions:
         basis = row.unit_bases.get(key)
         if (
@@ -203,7 +228,17 @@ async def protected_write[T](work: Coroutine[Any, Any, T]) -> T:
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
-        await task
+        # Repeated cancellation must not interrupt the bounded release or suppress
+        # the original cancellation signal while this session is still in use.
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logger.error('platform final write failed during cancellation error=%s', type(error).__name__)
         raise
 
 
@@ -357,6 +392,7 @@ class PlatformInference:
             "quota_exceeded" if result.reason == "CREDIT_INSUFFICIENT" else None,
             ledger_mode=result.ledger_mode,
             cutover_version=result.cutover_version,
+            balance=getattr(result, 'balance', None),
         )
 
     async def _authorize(self, tenant_id: UUID, event_id: UUID) -> Admission:
@@ -405,10 +441,16 @@ class PlatformInference:
             ]
             if len(active) == 1:
                 price = active[0]
+                allowed_units = {
+                    'image': {'image', 'call'},
+                    'video': {'second', 'call'},
+                    'asr': {'second'},
+                    'tts': {'second', 'minute', 'token', 'character'},
+                }.get(capability, {'token'})
                 if (
                     price.model_id == model_id
                     and price.capability == capability
-                    and price.unit == unit
+                    and price.unit in allowed_units
                     and isinstance(price.version_id, str)
                     and price.version_id.strip()
                 ):
@@ -724,7 +766,6 @@ class PlatformInference:
                 return None
             event_id = uuid4()
             inspection = call.probe == "inspection"
-            admission = None if inspection else await self._authorize(call.tenant_id, event_id)
             key = self._settings.speedbear_inference_api_key.get_secret_value()
             if not key or not key.isascii() or not key.isprintable() or " " in key:
                 raise _unavailable("平台推理配置不可用")
@@ -750,13 +791,6 @@ class PlatformInference:
             if inspection:
                 # 巡检没有租户价格版本。只在收尾时记录一次独立的非消费明细。
                 return usage.Attempt(event, call.invocation_id, None, at, None, source="probe"), key
-            assert admission is not None
-            if (
-                admission.ledger_mode != "local"
-                or type(admission.cutover_version) is not int
-                or admission.cutover_version < 1
-            ):
-                raise _unavailable("平台准入暂不可用")
             price = await self._price(
                 call.db,
                 model_id,
@@ -768,38 +802,56 @@ class PlatformInference:
             attempt = usage.Attempt(
                 event, call.invocation_id, price.version_id, at, call.workspace_id
             )
-            if not await usage.reserve(
-                call.db,
-                binding,
-                attempt,
-                capability=capability,
-                ledger_mode=admission.ledger_mode,
-                cutover_version=admission.cutover_version,
-            ):
+            try:
+                count = await usage.reserve(call.db, binding, attempt, capability=capability)
+            except usage.AdmissionLimit as exc:
+                raise InvokeFailure(code=BizCode.RATE_LIMITED, message="租户未结算调用已达上限", retryable=False) from exc
+            if not count:
                 raise _unavailable("平台用量预写失败")
-            now = datetime.now(UTC)
-            task = asyncio.current_task()
-            cancelled = task is not None and task.cancelling()
-            if not cancelled and all(
-                t is None or t > now for t in (price.valid_until, admission.expires_at)
-            ):
-                return attempt, key
-            recorded = await usage.finish(
-                call.db,
-                attempt,
-                status="failed",
-                state="not_applicable",
-                input_tokens=None,
-                output_tokens=None,
-                latency_ms=0,
-                error_type=None,
-                receipt={"reason": "not_sent"},
-                completed_at=None,
-            )
-            if cancelled:
-                raise asyncio.CancelledError
-            if not recorded:
-                raise _unavailable("平台用量状态未确认")
+            dispatched = False
+            retry_expired = False
+            try:
+                admission = await self._authorize(call.tenant_id, event_id)
+                version = admission.cutover_version
+                if admission.ledger_mode != 'local' or type(version) is not int or version < 1:
+                    raise _unavailable("平台准入暂不可用")
+                if count > admission.unsettled_limit:
+                    raise InvokeFailure(code=BizCode.RATE_LIMITED, message="租户未结算调用已达上限", retryable=False)
+                if not await usage.authorize_dispatch(call.db, attempt, version, binding):
+                    raise _unavailable("平台用量状态未确认")
+                now = datetime.now(UTC)
+                task = asyncio.current_task()
+                if task is not None and task.cancelling():
+                    raise asyncio.CancelledError
+                deadlines = (price.valid_until, admission.expires_at)
+                if all(t is None or t > now for t in deadlines):
+                    if not await usage.begin_dispatch(call.db, attempt, version):
+                        raise _unavailable("平台用量出站权未确认")
+                    if task is not None and task.cancelling():
+                        raise asyncio.CancelledError
+                    now = datetime.now(UTC)
+                    if all(t is None or t > now for t in deadlines):
+                        dispatched = True
+                        return attempt, key
+                retry_expired = True
+            except (SQLAlchemyError, OSError, TimeoutError) as exc:
+                raise _unavailable("平台用量状态未确认") from exc
+            finally:
+                if not dispatched:
+                    try:
+                        recorded = await protected_write(usage.finish(
+                            call.db, attempt, status='failed', state='not_applicable',
+                            input_tokens=None, output_tokens=None, latency_ms=0, error_type=None,
+                            receipt={'reason': 'not_sent'}, completed_at=None,
+                        ))
+                    except Exception as exc:
+                        logger.error('platform release failed event=%s error=%s', event_id, type(exc).__name__)
+                        recorded = False
+                    if not recorded:
+                        logger.error('platform release unconfirmed event=%s', event_id)
+                        # Only raise when there is no original error/cancellation to propagate.
+                        if retry_expired:
+                            raise _unavailable("平台用量状态未确认")
         raise _unavailable("平台准入或价格版本已过期")
 
     async def _send(

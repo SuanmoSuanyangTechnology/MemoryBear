@@ -10,13 +10,14 @@ from datetime import datetime
 from uuid import UUID
 
 from redbear_model import UsageEvent
-from sqlalchemy import RowMapping, Select, func, literal, select, text, tuple_, update
+from sqlalchemy import RowMapping, Select, String, and_, cast, func, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import ModelChannel
 from ..models import ModelUsageRecord as Record
+from ..services.billing_stream import publish_terminal
 
 logger = logging.getLogger(__name__)
 
@@ -70,16 +71,60 @@ async def _read(db: AsyncSession, event: UsageEvent) -> Record | None:
         )
 
 
+# Q5 压测起点，不预占金额；租约过期不释放未确认的调用。
+MAX_UNSETTLED = 20
+
+
+class AdmissionLimit(Exception):
+    """The tenant already has the maximum number of unsettled attempts."""
+
+
+def _unsettled(tenant_id: UUID):
+    meta = Record.metering_detail
+    return select(Record.id).where(
+        Record.tenant_id == tenant_id,
+        Record.metering_state.in_(['pending', 'ready', 'review']),
+        meta['source'].as_string() == 'platform',
+        # Match billing_runtime._scope: JSON number 1, not the quoted string "1".
+        cast(meta['billing_version'], String) == '1',
+        meta['settled_at'].as_string().is_(None),
+    ).limit(MAX_UNSETTLED)
+
+
+async def reclaim_unsent(db: AsyncSession, limit: int, *, tenant_id: UUID | None = None) -> int:
+    """Caller owns the transaction. Only reclaim attempts provably before the dispatch gate."""
+    if not 1 <= limit <= 200:
+        raise ValueError('invalid release batch')
+    meta = Record.metering_detail
+    proof = (
+        Record.metering_state == 'pending', Record.status == 'pending',
+        Record.call_status.is_(None), Record.call_completed_at.is_(None),
+        Record.input_tokens.is_(None), Record.output_tokens.is_(None),
+        Record.created_at < func.timezone('UTC', func.now()) - text("interval '1 minute'"),
+        meta['source'].as_string() == 'platform', cast(meta['billing_version'], String) == '1',
+        ~meta.op('?')('receipt'), ~meta.op('?')('settled_at'),
+        or_(and_(meta['ledger_mode'].as_string() == 'awaiting_admission', ~meta.op('?')('dispatch_state')),
+            and_(meta['ledger_mode'].as_string() == 'local', meta['dispatch_state'].as_string() == 'unsent')),
+    )
+    candidates = select(Record.id).where(*proof)
+    if tenant_id is not None:
+        candidates = candidates.where(Record.tenant_id == tenant_id)
+    locked = candidates.order_by(Record.created_at, Record.id).limit(limit).with_for_update(skip_locked=True).cte()
+    result = await db.execute(update(Record).where(Record.id == locked.c.id, *proof)
+        .values(status='failed', metering_state='not_applicable', error_type='not_sent',
+                metering_detail=meta.concat({'receipt': {'reason': 'not_sent'}}))
+        .execution_options(synchronize_session=False))
+    return result.rowcount if result is not None else 0
+
+
 async def reserve(
     db: AsyncSession,
     binding: Binding,
     attempt: Attempt,
     *,
     capability: str,
-    ledger_mode: str,
-    cutover_version: int,
-) -> bool:
-    """仅原执行者成功插入、且提交结果明确时授权发送。"""
+) -> int:
+    """返回含本次登记的在途数，0 表示未获登记权。准入确认前禁止出站。"""
     event = attempt.event
     authorized = (
         _authorized(event.tenant_id)
@@ -87,14 +132,12 @@ async def reserve(
             ModelChannel.id == binding.channel_id,
             ModelChannel.updated_at.is_not_distinct_from(binding.updated_at),
         )
-        .with_for_update(read=True)
-        .cte("authorized")
+        .with_for_update()
     )
     detail: dict[str, str | int] = {
         "source": "platform",
         "billing_version": 1,
-        "ledger_mode": ledger_mode,
-        "cutover_version": cutover_version,
+        "ledger_mode": "awaiting_admission",
     }
     if attempt.workspace_id is not None:
         detail["workspace_id"] = str(attempt.workspace_id)
@@ -111,24 +154,26 @@ async def reserve(
         input_tokens=None,
         output_tokens=None,
     )
-    table = Record.metadata.tables[Record.__tablename__]
-    columns = [literal(value, type_=table.c[key].type) for key, value in values.items()]
-    statement = (
-        insert(table)
-        .from_select(
-            ["tenant_id", "channel_id", *values],
-            select(authorized.c.tenant_id, authorized.c.id, *columns),
-        )
-        .on_conflict_do_nothing(index_elements=["event_id"])
-        .returning(table.c.event_id)
-    )
+    table = Record.__table__
     try:
         async with asyncio.timeout(3), db.begin():
             await db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
             await db.execute(text("SET LOCAL lock_timeout = '1s'"))
-            inserted = await db.scalar(statement)
+            # 先锁定该租户唯一平台渠道。下一条语句才看到等待期间其他副本提交的登记。
+            if await db.scalar(authorized) is None:
+                return 0
+            await reclaim_unsent(db, MAX_UNSETTLED, tenant_id=event.tenant_id)
+            occupied = await db.scalar(select(func.count()).select_from(_unsettled(event.tenant_id).subquery()))
+            if occupied < MAX_UNSETTLED:
+                detail['registration_count'] = occupied + 1
+                statement = (insert(table).values(**values, tenant_id=event.tenant_id, channel_id=binding.channel_id)
+                             .on_conflict_do_nothing(index_elements=['event_id']).returning(table.c.event_id))
+                inserted = await db.scalar(statement)
+        # Commit reclaimed slots even when the remaining backlog still blocks admission.
+        if occupied >= MAX_UNSETTLED:
+            raise AdmissionLimit
         if inserted == event.event_id:
-            return True
+            return occupied + 1
     except (SQLAlchemyError, OSError, TimeoutError):
         await db.rollback()
     try:
@@ -137,7 +182,44 @@ async def reserve(
     except (SQLAlchemyError, OSError, TimeoutError):
         reason = "unknown commit"
     logger.warning("platform usage denied event=%s reason=%s", event.event_id, reason)
-    return False
+    return 0
+
+
+async def authorize_dispatch(db: AsyncSession, attempt: Attempt, version: int, binding: Binding) -> bool:
+    """绑定本次准入返回的账本版本，禁止把已释放的登记重新放行。"""
+    event = attempt.event
+    stmt = update(Record).where(
+        Record.tenant_id == event.tenant_id, Record.event_id == event.event_id,
+        Record.invocation_id == attempt.invocation_id, Record.channel_id == event.channel_id,
+        Record.metering_state == 'pending',
+        Record.metering_detail['ledger_mode'].as_string() == 'awaiting_admission',
+        _authorized(event.tenant_id).where(
+            ModelChannel.id == event.channel_id,
+            ModelChannel.id == binding.channel_id,
+            ModelChannel.updated_at.is_not_distinct_from(binding.updated_at),
+        ).with_for_update(read=True).exists(),
+    ).values(metering_detail=Record.metering_detail.concat(
+        {'ledger_mode': 'local', 'cutover_version': version, 'dispatch_state': 'unsent'}
+    )).returning(Record.id).execution_options(synchronize_session=False)
+    async with asyncio.timeout(2), db.begin():
+        return await db.scalar(stmt) is not None
+
+
+async def begin_dispatch(db: AsyncSession, attempt: Attempt, version: int) -> bool:
+    """Only a successful commit grants permission to send. Ambiguous commits never replay."""
+    event = attempt.event
+    meta = Record.metering_detail
+    stmt = update(Record).where(
+        Record.tenant_id == event.tenant_id, Record.event_id == event.event_id,
+        Record.invocation_id == attempt.invocation_id, Record.channel_id == event.channel_id,
+        Record.price_version_id == attempt.price_version_id, Record.metering_state == 'pending',
+        Record.status == 'pending', Record.call_status.is_(None),
+        meta['source'].as_string() == 'platform', meta['ledger_mode'].as_string() == 'local',
+        meta['cutover_version'].as_string() == str(version), meta['dispatch_state'].as_string() == 'unsent',
+    ).values(metering_detail=meta.concat({'dispatch_state': 'may_have_sent'}))
+    async with asyncio.timeout(2), db.begin():
+        result = await db.execute(stmt.execution_options(synchronize_session=False))
+        return result.rowcount == 1
 
 
 async def finish(
@@ -192,7 +274,7 @@ async def _complete(
         update(Record)
         .filter_by(**identity)
         .where(
-            Record.metering_detail["source"].astext == "platform",
+            Record.metering_detail["source"].as_string() == "platform",
             Record.metering_state.in_(expected),
             Record.call_status.is_(None),
         )
@@ -224,6 +306,8 @@ async def _complete(
             async with asyncio.timeout(2), db.begin():
                 written = await db.scalar(statement)
             if written is not None:
+                if attempt.source == 'platform' and result.get('call_completed_at') is not None:
+                    await publish_terminal(attempt.invocation_id)
                 return True
         except (SQLAlchemyError, OSError, TimeoutError):
             await db.rollback()

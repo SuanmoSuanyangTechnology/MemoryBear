@@ -9,8 +9,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
+
 if TYPE_CHECKING:
-    from .services.billing_worker import BillingWorker
     from .services.platform_inference import PlatformInference
 
 from fastapi import FastAPI
@@ -22,6 +22,8 @@ from redbear_model.bindings.api import install as install_model_references
 from .api.error_handlers import register_error_handlers
 from .api.router import internal_v1_router
 from .api.schemas.response_schema import ApiResponse
+from .auth import ModelAuthConfig, ModelAuthMiddleware, _load_gateway_auth
+from .bootstrap import get_settings, with_billing_key
 from .auth import DirectBillingAuth, ModelAuthConfig, ModelAuthMiddleware, _load_gateway_auth
 from .bootstrap import get_settings
 from .config import ModelServiceSettings, configure_settings
@@ -73,20 +75,14 @@ def _sync_seed_models(runtime: ProcessRuntime, settings: ModelServiceSettings) -
 def create_app(
     settings: ModelServiceSettings | None = None,
     *,
-    billing_worker: BillingWorker | None = None,
     platform: PlatformInference | None = None,
 ) -> FastAPI:
-    """平台推理由运行时关闭，扣款任务仅在宿主的 billing_client 上下文中运行。"""
-    if billing_worker is not None:
-        callbacks = (getattr(billing_worker, name, None) for name in ('run', 'price', 'deduct'))
-        leases = getattr(billing_worker, 'leases', None)
-        if not all(map(callable, callbacks)) or not all(
-            callable(getattr(leases, name, None)) for name in ('claim', 'renew', 'mark_settled')
-        ):
-            raise ValueError('Incomplete billing worker configuration')
+    """平台推理由运行时关闭，结算仅由独立 Celery Worker 执行。"""
 
     load_catalogs()
     service_settings = settings or get_settings()
+    if platform is None:
+        service_settings = with_billing_key(service_settings)
     setup_logging(
         service_name="model-service",
         level=service_settings.model_service_log_level,
@@ -162,7 +158,6 @@ def create_app(
             run_usage_consumer(application.state.runtime.database.async_session)
         )
         tasks = [invalidation_listener, usage_consumer]
-        resources = contextlib.AsyncExitStack()
         try:
             if grpc_server is not None:
                 await grpc_server.start()
@@ -196,7 +191,6 @@ def create_app(
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
-            await resources.aclose()
             if grpc_server is not None:
                 await grpc_server.stop(grace_s=service_settings.grpc_shutdown_grace_s)
             if direct_billing is not None:

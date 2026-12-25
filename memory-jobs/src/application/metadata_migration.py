@@ -4,17 +4,13 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 from task_bridge.metadata_migration import (
     apply_migration_response_operations,
     legacy_metadata_input,
-    metadata_write_column,
-    new_metadata,
 )
 
 from src.application.dto import MetadataMigrationResult, MetadataMigrationScanReport
@@ -172,13 +168,6 @@ class MetadataMigrationUseCase:
             return MetadataMigrationResult(
                 status="already_migrated", end_user_id=str(user_id), workspace_id=str(workspace_id)
             )
-        if metadata_write_column(candidate.created_at, None) == "meta_data_new":
-            return MetadataMigrationResult(
-                status="skipped",
-                end_user_id=str(user_id),
-                workspace_id=str(workspace_id),
-                reason="new_user",
-            )
         if not candidate.has_info_row:
             return MetadataMigrationResult(
                 status="deferred",
@@ -186,16 +175,13 @@ class MetadataMigrationUseCase:
                 workspace_id=str(workspace_id),
                 reason="missing_info_row",
             )
-        if candidate.meta_data is not None and not isinstance(candidate.meta_data, Mapping):
-            raise ValueError("legacy metadata must be an object")
-        existing = candidate.meta_data if candidate.meta_data is not None else {}
-        legacy = legacy_metadata_input(existing)
+        legacy = legacy_metadata_input(candidate.meta_data)
         if not legacy:
             return self._commit(
                 user_id,
                 workspace_id,
                 candidate.meta_data,
-                new_metadata(existing),
+                {},
                 0,
                 0,
             )
@@ -222,7 +208,7 @@ class MetadataMigrationUseCase:
             input_json={"entity_id": str(user_id), **legacy},
         )
         raw = model.call_structured([{"role": "user", "content": prompt}], MigrationResponse)
-        merged, applied, rejected = apply_migration_response(existing, raw, str(user_id))
+        merged, applied, rejected = apply_migration_response(candidate.meta_data, raw, str(user_id))
         return self._commit(user_id, workspace_id, candidate.meta_data, merged, applied, rejected)
 
     def _commit(
@@ -308,13 +294,12 @@ class ScanMetadataMigrationUseCase:
         circuit_breaker: MetadataMigrationCircuitBreaker,
         publisher: UnitPublisher,
         page_size: int,
-        cutoff: datetime,
         enabled: bool = False,
     ) -> None:
         self._uow, self._lock, self._circuit_breaker, self._publisher = (
             uow, lock, circuit_breaker, publisher
         )
-        self._page_size, self._cutoff = page_size, cutoff
+        self._page_size = page_size
         self._enabled = enabled
 
     def execute(self) -> MetadataMigrationScanReport:
@@ -337,12 +322,11 @@ class ScanMetadataMigrationUseCase:
                 with self._uow.read() as repositories:
                     repository = repositories.metadata_migration
                     if page == 0:
-                        remaining = repository.remaining_count(cutoff=self._cutoff)
+                        remaining = repository.remaining_count()
                         if remaining == 0:
                             stop_reason = "complete"
                             break
                     candidates, cursor = repository.migration_candidates(
-                        cutoff=self._cutoff,
                         after=cursor,
                         limit=self._page_size,
                         excluded_workspaces=frozenset(excluded_workspaces),

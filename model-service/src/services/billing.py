@@ -4,7 +4,6 @@ from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 from uuid import UUID
 
-from ..utils.datetime_utils import as_utc_aware
 
 
 @dataclass(frozen=True)
@@ -73,11 +72,19 @@ def _decimal(value) -> Decimal:
     return result
 
 
+CHARGEABLE = ('success', 'ok', 'fallback_succeeded', 'user_stopped')
+OMNI_INPUT_KEYS = ('omni_text_input', 'omni_audio_input', 'omni_image_video_input')
+OMNI_OUTPUT_KEYS = ('omni_text_only_output', 'omni_multimodal_output', 'omni_audio_output')
+OMNI_KEYS = OMNI_INPUT_KEYS + OMNI_OUTPUT_KEYS
+
+
 def snapshot(u: Usage, quote: Quote | None) -> dict:
-    if not eligible(u) or u.status not in ('success', 'ok', 'fallback_succeeded', 'user_stopped') or u.delivered is not True:
+    if not eligible(u) or u.status not in CHARGEABLE or u.delivered is not True:
         raise BillingError('review')
     if not u.channel_id or not u.invocation_id or not isinstance(u.started_at, datetime) or u.cutover_version < 1:
         raise BillingError('usage_missing')
+    # datetime_utils imports the ORM, which itself imports datetime_utils during registration.
+    from ..utils.datetime_utils import as_utc_aware
     started = as_utc_aware(u.started_at)
     if (not quote or not quote.rates or quote.currency != 'CNY'
             or not isinstance(quote.effective_from, datetime)
@@ -94,6 +101,8 @@ def snapshot(u: Usage, quote: Quote | None) -> dict:
         raise BillingError('usage_missing')
     if set(u.quantities) != set(quote.rates):
         raise BillingError('missing_price')
+    if u.billing_type == 'omni' and set(quote.rates) != set(OMNI_KEYS):
+        raise BillingError('missing_price')
     quantities, prices, tokens = {}, {}, {}
     with localcontext() as ctx:
         ctx.prec = 100
@@ -105,10 +114,13 @@ def snapshot(u: Usage, quote: Quote | None) -> dict:
             if u.quantities[name] is None:
                 raise BillingError('usage_missing')
             value = _decimal(u.quantities[name])
-            if name in ('input_tokens', 'output_tokens'):
+            if name in ('input_tokens', 'output_tokens') or u.billing_type == 'omni':
                 if value != int(value) or value >= 2**63:
                     raise BillingError('calc_error')
-                tokens[name] = int(value)
+                side = ('input_tokens' if name in OMNI_INPUT_KEYS else 'output_tokens') if u.billing_type == 'omni' else name
+                tokens[side] = tokens.get(side, 0) + int(value)
+                if tokens[side] >= 2**63:
+                    raise BillingError('calc_error')
             price = _decimal(rate.price)
             total += value * price / rate.base
             quantities[name] = format(value, 'f')

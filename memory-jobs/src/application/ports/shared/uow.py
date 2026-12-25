@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Protocol
 
 from src.application.emotion.ports import EmotionSuggestionsRepository
@@ -35,12 +34,11 @@ from src.domain.workspace.repository import WorkspaceRepository
 
 
 class MetadataMigrationRepository(Protocol):
-    def remaining_count(self, *, cutoff: datetime) -> int: ...
+    def remaining_count(self) -> int: ...
 
     def migration_candidates(
         self,
         *,
-        cutoff: datetime,
         after: MetadataMigrationCursor | None,
         limit: int,
         excluded_workspaces: frozenset[WorkspaceId] = frozenset(),

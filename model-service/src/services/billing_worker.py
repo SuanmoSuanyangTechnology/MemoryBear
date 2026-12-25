@@ -15,12 +15,37 @@ from .billing import BillingError, Usage, eligible, snapshot
 
 logger = logging.getLogger(__name__)
 
+# Unknown failures require review. Never abandon a potentially completed debit.
+_LIMITED = frozenset({'price_unavailable', 'missing_price', 'ledger_config'})
+_RETRYABLE = _LIMITED | {'deduct_failed', 'batch_unconfirmed', 'invalid_receipt'}
+
 
 class Leases(Protocol):
     """Adapter for the shared usage repository. Every operation must fence by current lease owner."""
+    ttl: timedelta
+    async def renew_remaining(self, ids: list[int], owner: str) -> None: ...
+    async def fence_batch(self, db: AsyncSession, usages: list[Usage], owner: str, *, settle: bool) -> bool: ...
+    async def claim_events(self, owner: str, invocations: set[UUID], limit: int = 200) -> list[Usage]: ...
+    async def unsettled(self, invocations: set[UUID]) -> set[UUID]: ...
+    async def scan_overdue(self, limit: int, *, max_retries: int) -> int: ...
+    async def claim_pending(self, owner: str, limit: int) -> list[Usage]: ...
     async def claim(self, owner: str, limit: int) -> list[Usage]: ...
     async def renew(self, usage: Usage, owner: str) -> bool: ...
     async def mark_settled(self, session: AsyncSession, usage: Usage, owner: str) -> bool: ...
+
+
+def validate_leases(leases: Leases, *, stream=False, batch=False) -> None:
+    methods = ['claim', 'claim_pending', 'scan_overdue', 'renew', 'mark_settled']
+    if stream:
+        methods.extend(('claim_events', 'unsettled'))
+    if batch:
+        ttl = getattr(leases, 'ttl', None)
+        if not isinstance(ttl, timedelta) or ttl <= timedelta(0):
+            raise ValueError('Billing lease ttl must be a positive timedelta')
+        methods.extend(('renew_remaining', 'fence_batch'))
+    for name in methods:
+        if not callable(getattr(leases, name, None)):
+            raise ValueError(f'Missing billing lease method: {name}')
 
 
 class LostLease(Exception):
@@ -28,9 +53,16 @@ class LostLease(Exception):
 
 
 class BillingWorker:
-    def __init__(self, sessions, leases: Leases, locked_quote, *, deduct, max_retries=5):
+    def __init__(self, sessions, leases: Leases, locked_quote, *, deduct, max_retries=5, stream=None):
+        self.stream = stream
         if leases is None or not callable(locked_quote) or not callable(deduct) or max_retries < 0:
             raise ValueError('billing adapters or retry policy missing')
+        self.batch = callable(getattr(deduct, 'batch', None))
+        validate_leases(leases, stream=stream is not None, batch=self.batch)
+        if stream is not None:
+            for name in ('read', 'ack'):
+                if not callable(getattr(stream, name, None)):
+                    raise ValueError(f'Missing billing stream method: {name}')
         self.sessions, self.leases, self.price = sessions, leases, locked_quote
         self.deduct, self.max_retries = deduct, max_retries
 
@@ -69,8 +101,7 @@ class BillingWorker:
         # A stale network reply must not reopen another owner's settled charge.
         if not await self.leases.renew(u, owner):
             return 'lost_lease'
-        manual = reason in {'snapshot_conflict', 'deduct_conflict', 'review', 'invalid_receipt',
-                            'invalid_deduction', 'ledger_config'}
+        manual = reason not in _RETRYABLE
         async with self.sessions.begin() as db:
             # Match _confirm's lock order: detail first, then issue.
             detail = await db.scalar(select(Detail).where(
@@ -94,11 +125,15 @@ class BillingWorker:
             if issue.status == 'manual':
                 return 'manual'
             issue.retry_count += 1
-            if manual or issue.retry_count > self.max_retries:
+            exhausted = issue.retry_count > self.max_retries
+            if (manual or (reason == 'missing_price' and not u.price_version_id)
+                    or (exhausted and reason in _LIMITED)):
                 issue.status = 'manual'
                 logger.error('Billing requires review usage=%s reason=%s', u.usage_record_id, reason)
-            elif issue.retry_count > 1:
+            elif issue.retry_count > 1 or issue.retry_count > self.max_retries:
                 issue.status = 'retrying'
+                if issue.retry_count == self.max_retries + 1:
+                    logger.error('Billing slow recovery usage=%s reason=%s', u.usage_record_id, reason)
             if detail is not None and detail.status == 'pending':
                 if reason in ('deduct_conflict', 'deduct_failed'):
                     detail.retry_count += 1
@@ -114,10 +149,10 @@ class BillingWorker:
             async with self.sessions() as db:
                 issues = (await db.scalars(select(Issue).where(Issue.usage_record_id == u.usage_record_id,
                     Issue.status != 'resolved'))).all()
-                if any(i.status == 'manual' for i in issues):
+                if any(i.status == 'manual' or i.tenant_id != u.tenant_id or i.event_id != u.event_id for i in issues):
                     return 'manual'
                 if any(i.updated_at + timedelta(seconds=2 ** min(i.retry_count, 8)) > utcnow_naive()
-                       for i in issues):
+                       for i in issues if i.reason != 'missing_terminal'):
                     return 'deferred'
             if u.status == 'failed':
                 # Confirmed failures retain usage evidence only, never a zero-price invoice.
@@ -168,25 +203,84 @@ class BillingWorker:
         except BillingError as exc:
             return await self._record(u, owner, exc.reason)
 
-    async def run_once(self, limit: int = 20):
+    async def run_once(self, limit: int = 20, *, count_claimed=False):
         if not 1 <= limit <= 100:
             raise ValueError('invalid billing batch size')
+        # Use separate bounded scans: backlog in one lane must not bury the other two.
+        total = claimed = 0
+        failed = []
+        try:
+            total = claimed = await self.leases.scan_overdue(limit, max_retries=self.max_retries)
+        except Exception as exc:
+            failed.append(f'scan_overdue:{type(exc).__name__}')
+        for lane, claim in (('claim_pending', self.leases.claim_pending), ('claim', self.leases.claim)):
+            try:
+                received, progressed = await self._drain(claim, limit)
+                claimed += received
+                total += progressed
+            except Exception as exc:
+                failed.append(f'{lane}:{type(exc).__name__}')
+        if failed:
+            logger.error('Billing scans failed: %s', ', '.join(failed))
+            if not total:
+                raise RuntimeError('Billing scans incomplete')
+        # Catch-up scheduling uses queue depth, not successful settlements.
+        return claimed if count_claimed else total
+
+    async def _drain(self, claim, limit):
         owner = str(uuid4())
-        rows = await self.leases.claim(owner, limit)
+        rows = await claim(owner, limit)
+        return len(rows), await self._process_rows(rows, owner)
+
+    async def _process_rows(self, rows, owner):
+        if rows and self.batch:
+            from .billing_batch import settle_groups
+            return await settle_groups(self, rows, owner)
+        return await self._serial(rows, owner)
+
+    async def _serial(self, rows, owner):
+        progressed = failures = 0
         for usage in rows:
             try:
-                await self.process(usage, owner)
+                result = await self.process(usage, owner)
+                if result in ('billed', 'not_charged', 'open', 'retrying'):
+                    progressed += 1
             except Exception as exc:
+                failures += 1
                 # A failed confirmation transaction leaves pending and unsettled for replay.
                 logger.error('Billing transaction interrupted usage=%s error=%s', usage.usage_record_id,
                              type(exc).__name__)
-        return len(rows)
+        if failures and not progressed:
+            raise RuntimeError('Billing transactions failed')
+        return progressed
 
-    async def run(self, poll_seconds: float = 1):
-        while True:
+    async def consume_once(self):
+        if self.stream is None:
+            raise RuntimeError('Billing stream is not configured')
+        # Beat already provides the aggregation window. Never block waiting for new arrivals.
+        async with asyncio.timeout(3):
+            messages = await self.stream.read(200, wait=False)
+        await self._consume(messages)
+
+    async def _consume(self, messages):
+        if not messages:
+            return
+        owner = str(uuid4())
+        invocations = set(messages.values())
+        rows = await self.leases.claim_events(owner, invocations)
+        try:
+            await self._process_rows(rows, owner)
+        except Exception:
             try:
-                if await self.run_once():
-                    continue
+                await self._ack_confirmed(messages, invocations)
             except Exception as exc:
-                logger.error('Billing claim failed error=%s', type(exc).__name__)
-            await asyncio.sleep(poll_seconds)
+                logger.error('Billing recovery ACK failed error=%s', type(exc).__name__)
+            raise
+        await self._ack_confirmed(messages, invocations)
+
+    async def _ack_confirmed(self, messages, invocations):
+        # One invocation can span multiple rows and even multiple batches.
+        pending = await self.leases.unsettled(invocations)
+        confirmed = [key for key, inv in messages.items() if inv not in pending]
+        if confirmed:
+            await self.stream.ack(confirmed)
