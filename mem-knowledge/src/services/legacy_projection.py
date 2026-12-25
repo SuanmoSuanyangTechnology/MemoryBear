@@ -65,8 +65,10 @@ def project_knowledge(
         "video2text_id": knowledge.video2text_id,
         "doc_num": knowledge.doc_num,
         "chunk_num": knowledge.chunk_num,
-        "parser_id": knowledge.parser_id,
-        "parser_config": to_legacy(knowledge_configuration(knowledge)),
+        "parser_id": None if knowledge.is_qa else knowledge.parser_id,
+        "parser_config": (
+            None if knowledge.is_qa else to_legacy(knowledge_configuration(knowledge))
+        ),
         "external_id": knowledge.external_id,
         "status": knowledge.status,
         "created_at": knowledge.created_at,
