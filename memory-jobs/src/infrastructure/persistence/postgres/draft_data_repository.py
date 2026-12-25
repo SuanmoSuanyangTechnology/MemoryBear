@@ -33,10 +33,10 @@ class PostgresDraftDataRepository(DraftDataRepository):
             select(EndUser.id)
             .where(*_draft_conditions())
             .order_by(EndUser.id.asc())
-            .limit(limit)
         )
         if after is not None:
             query = query.where(EndUser.id > after)
+        query = query.limit(limit)
         with self._sessions() as session:
             return list(session.execute(query).scalars())
 

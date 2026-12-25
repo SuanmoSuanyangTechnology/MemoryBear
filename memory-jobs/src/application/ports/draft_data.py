@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Protocol
 from uuid import UUID
 
@@ -26,9 +27,16 @@ class DraftDataRepository(Protocol):
 
 
 class DraftDataGraphCleaner(Protocol):
-    def delete_end_user_nodes(self, end_user_id: str) -> int:
+    def delete_end_user_nodes(
+        self,
+        end_user_id: str,
+        *,
+        ensure_lock: Callable[[], None] | None = None,
+    ) -> int:
         """Delete every node owned by the end user and enqueue DELETE events.
 
+        ``ensure_lock`` is called before each batch and before the final
+        relationship cleanup so a lost write lock stops further deletion.
         Returns the number of deleted nodes. Raises when Neo4j validation,
         remaining-node verification or outbox enqueue fails; the caller treats
         graph cleanup as best effort after the PostgreSQL deactivation.

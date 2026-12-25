@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -197,6 +198,7 @@ class Neo4jDraftDataGraphCleaner(DraftDataGraphCleaner):
         end_user_id: str,
         *,
         batch_size: int = DEFAULT_DELETE_BATCH_SIZE,
+        ensure_lock: Callable[[], None] | None = None,
     ) -> int:
         if not isinstance(end_user_id, str) or not end_user_id.strip():
             raise ValueError("end_user_id must not be blank")
@@ -212,6 +214,8 @@ class Neo4jDraftDataGraphCleaner(DraftDataGraphCleaner):
         seen_identities: set[tuple[MemoryNodeType, str]] = set()
         supported_labels = [label.value for label in MemoryNodeType]
         while True:
+            if ensure_lock is not None:
+                ensure_lock()
             batch = self._delete_batch(
                 end_user_id,
                 batch_size=batch_size,
@@ -250,7 +254,9 @@ class Neo4jDraftDataGraphCleaner(DraftDataGraphCleaner):
                     [draft.id for draft in drafts], type(exc).__name__
                 ) from None
 
-        remaining_rows = self._neo4j.execute_query(
+        if ensure_lock is not None:
+            ensure_lock()
+        remaining_rows = self._run_write(
             END_USER_DELETE_REMAINING_COUNT, end_user_id=end_user_id
         )
         remaining = (
@@ -259,6 +265,12 @@ class Neo4jDraftDataGraphCleaner(DraftDataGraphCleaner):
             else 0
         )
         if remaining != 0:
+            logger.error(
+                "End-user graph changed during deletion: "
+                "remaining_nodes=%s end_user_id=%s",
+                remaining,
+                end_user_id,
+            )
             raise RuntimeError(
                 "End-user graph changed during deletion; memory nodes remain"
             )
@@ -266,6 +278,8 @@ class Neo4jDraftDataGraphCleaner(DraftDataGraphCleaner):
         # DETACH DELETE removes relationships attached to deleted nodes. Keep
         # legacy cleanup semantics for any relationship carrying this user ID
         # whose endpoints did not belong to the deleted node set.
+        if ensure_lock is not None:
+            ensure_lock()
         self._run_write(
             DELETE_END_USER_DANGLING_RELATIONSHIPS, end_user_id=end_user_id
         )

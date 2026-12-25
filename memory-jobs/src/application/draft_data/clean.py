@@ -74,7 +74,9 @@ class DraftDataCleanUseCases:
                 raise RuntimeError(f"Get redis lock timeout: memory_write:{uid}")
             try:
                 lock.ensure_valid()
-                deleted_nodes = self._graph.delete_end_user_nodes(uid)
+                deleted_nodes = self._graph.delete_end_user_nodes(
+                    uid, ensure_lock=lock.ensure_valid
+                )
             finally:
                 try:
                     lock.release()
