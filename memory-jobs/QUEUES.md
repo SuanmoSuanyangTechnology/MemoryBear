@@ -52,6 +52,8 @@
 | `memory_jobs.profile_cache.scan` | 周期扫描过期缓存并派发刷新单元（夜间 beat） |
 | `memory_jobs.interest_distribution.generate` | 单用户兴趣分布生成（有总预算，失败降级为空结果） |
 | `memory_jobs.interest_distribution.init_for_users` | dashboard 预热：为列表中尚无缓存的用户各排一个生成单元 |
+| `memory_jobs.memory_increment.write_total` | `POST /api/dashboard/total_memory` 触发，统计单个工作空间的记忆总量并追加到 `memory_increments` |
+| `memory_jobs.emotion_stats.sync_for_user` | 按北京日期同步单用户最近 24 或 48 小时的完整日情绪明细，写入 PG `dialogue_emotion_raw` |
 | `memory_jobs.gds_topology.compute` | 单用户的 GDS 拓扑计算 |
 | `memory_jobs.dashboard.rag_profile_generate` | dashboard 的 RAG 画像生成 |
 | `memory_jobs.emotion.suggestions_generate` | 情绪建议生成 |
@@ -117,6 +119,7 @@ memory-profile 投递。
 
 | 任务名 | 作用 |
 |--------|------|
+| `memory_jobs.emotion_stats.scan` | 按 `write_time` 扫描 49 小时内活跃用户，派发 `emotion_stats.sync_for_user` |
 | `memory_jobs.gds_topology.scan` | 周期扫描需要做 GDS 拓扑计算的用户，派发 `gds_topology.compute` |
 | `memory_jobs.scene_community.scan_pending` | 每日扫描待处理的场景社区数据，派发 `scene_community.incremental` |
 | `memory_jobs.write.flush_conversation` | 兜底写入扫描：找出滑动窗口未填满的会话，通过 dispatch admission 准入其待写图数据（被准入的单元由 `memory_jobs.write.graph` 在图写入 worker 执行） |
@@ -167,7 +170,7 @@ memory-profile 投递。
 ```text
 memory_admission_tasks   ← admission.dispatch, admission.recover
 memory_projection_tasks  ← outbox.projection, outbox.cleanup
-memory_sweep_tasks       ← scene_community.scan_pending, gds_topology.scan, write.flush_conversation, reembed.scan, expired_end_user.scan
+memory_sweep_tasks       ← emotion_stats.scan, scene_community.scan_pending, gds_topology.scan, write.flush_conversation, reembed.scan, expired_end_user.scan
 memory_jobs_fast_tasks   ← write.fast, write.rag
 memory_graph_tasks       ← write.graph
 metadata_migration_tasks ← metadata_migration.do（显式覆盖）
@@ -195,6 +198,7 @@ memory_jobs_tasks        ← 其余全部（默认）
 |----------|------|------|----------|
 | `profile-cache-scan` | `profile_cache.scan` | `memory_jobs_tasks`（默认） | 每日 18:00 UTC |
 | `metadata-migration-scan` | `metadata_migration.scan` | `memory_jobs_tasks`（默认） | 每 60 分钟 |
+| `scan-emotion-stats` | `emotion_stats.scan` | `memory_sweep_tasks` | 每日 17:00 UTC（北京时间次日 01:00） |
 | `run-gds-topology-score` | `gds_topology.scan` | `memory_sweep_tasks` | 每 60 分钟 |
 | `scene-community-scan-pending` | `scene_community.scan_pending` | `memory_sweep_tasks` | 每日 20:00 UTC |
 | `flush-conversation` | `write.flush_conversation` | `memory_sweep_tasks` | 每 60 秒 |

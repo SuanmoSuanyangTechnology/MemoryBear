@@ -152,6 +152,13 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             priority=TaskPriority.BACKGROUND,
         ),
         PeriodicTask(
+            key="scan-emotion-stats",
+            task=TaskName.EMOTION_STATS_SCAN.value,
+            schedule=crontab(hour=17, minute=0),  # 01:00 Beijing time
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        PeriodicTask(
             key="scan-implicit-emotions-storage",
             task=TaskName.IMPLICIT_EMOTIONS_SCAN.value,
             schedule=crontab(
