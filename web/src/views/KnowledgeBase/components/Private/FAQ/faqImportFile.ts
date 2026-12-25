@@ -7,6 +7,7 @@ import * as XLSX from 'xlsx';
 
 import i18n from '@/i18n';
 import type { FaqImportItem } from './types';
+import { csvRecords, sheetRecords, type ImportRecord as FaqImportRawRecord } from '../../importRecords';
 
 export type FaqImportIssueCode =
   | 'unsupportedFormat'
@@ -40,11 +41,6 @@ export interface FaqImportParseResult {
 }
 
 export type FaqImportTemplateFormat = 'csv' | 'xlsx' | 'json';
-
-interface FaqImportRawRecord {
-  line: number;
-  cells: unknown[];
-}
 
 const SUPPORTED_FILE_NAME = /\.(csv|xlsx|json)$/i;
 const QUESTION_HEADERS = ['问题', 'question', 'q'];
@@ -96,77 +92,6 @@ function fromRecords(records: FaqImportRawRecord[]): FaqImportParseResult {
   return validate(records, false);
 }
 
-/** Parse CSV with comma/tab delimiters, escaped quotes and original line numbers. */
-function parseCsvText(input: string): FaqImportParseResult {
-  const text = input.replace(/^\uFEFF/, '');
-  let delimiter = ',';
-  let inQuote = false;
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    if (char === '"') {
-      if (inQuote && text[i + 1] === '"') i++;
-      else inQuote = !inQuote;
-    }
-    if (!inQuote && (char === ',' || char === '\t')) {
-      delimiter = char;
-      break;
-    }
-    if (!inQuote && (char === '\n' || char === '\r') && text.slice(0, i).trim()) break;
-  }
-
-  const records: FaqImportRawRecord[] = [];
-  let cells: unknown[] = [];
-  let field = '';
-  let mode: 'start' | 'plain' | 'quoted' | 'closed' = 'start';
-  let line = 1;
-  let startLine = 1;
-  let startOffset = 0;
-
-  const finish = (end: number) => {
-    cells.push(field);
-    if (text.slice(startOffset, end).trim()) records.push({ line: startLine, cells });
-    cells = [];
-    field = '';
-    mode = 'start';
-  };
-
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    const newline = char === '\n' || char === '\r';
-    if (mode === 'quoted') {
-      if (char === '"') {
-        if (text[i + 1] === '"') {
-          field += '"';
-          i++;
-        } else mode = 'closed';
-      } else if (newline) {
-        field += '\n';
-        if (char === '\r' && text[i + 1] === '\n') i++;
-        line++;
-      } else field += char;
-      continue;
-    }
-    if (newline) {
-      finish(i);
-      if (char === '\r' && text[i + 1] === '\n') i++;
-      line++;
-      startLine = line;
-      startOffset = i + 1;
-    } else if (char === delimiter) {
-      cells.push(field);
-      field = '';
-      mode = 'start';
-    } else if (char === '"' && mode === 'start') {
-      mode = 'quoted';
-    } else {
-      field += char;
-      mode = 'plain';
-    }
-  }
-  finish(text.length);
-  return fromRecords(records);
-}
-
 /** Parse a top-level JSON array; non-object items fail the required-field check. */
 function parseJsonText(input: string): FaqImportParseResult {
   let items: unknown;
@@ -196,17 +121,7 @@ function parseWorkbook(buffer: ArrayBuffer): FaqImportParseResult {
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
   if (!sheet) return fileImportError('noSheet');
   if (!sheet['!ref']) return fileImportError('emptySheet');
-  const data = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-    header: 1,
-    defval: '',
-    raw: false,
-    blankrows: true,
-    range: 0,
-  });
-  const records = data
-    .map<FaqImportRawRecord>((cells, index) => ({ line: index + 1, cells }))
-    .filter((record) => record.cells.some((value) => toText(value)));
-  return fromRecords(records);
+  return fromRecords(sheetRecords(sheet, XLSX.utils));
 }
 
 /** Parse a single file in the browser and map read failures to whole-file errors. */
@@ -220,7 +135,7 @@ export async function parseFaqImportFile(file: File): Promise<FaqImportParseResu
     }
     const text = await file.text();
     if (text.includes('\uFFFD') || text.includes('\0')) return fileImportError('encodingError');
-    return /\.json$/i.test(name) ? parseJsonText(text) : parseCsvText(text);
+    return /\.json$/i.test(name) ? parseJsonText(text) : fromRecords(csvRecords(text));
   } catch {
     return fileImportError('readFailed');
   }

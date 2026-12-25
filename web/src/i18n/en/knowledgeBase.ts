@@ -1,11 +1,23 @@
 import { privateWiki } from './privateWiki';
 import { faq } from './faq';
+import { qaLibrary } from './qaLibrary';
 
 export const knowledgeBase = {
     knowledgeBase: {
       privateWiki,
       faq,
+      modelsLoadFailed: 'Could not load models or processing settings. Please retry.',
+      retryOptions: 'Retry',
+      modelUnavailable: 'Saved model unavailable. Choose another.',
+      noModelOptions: 'No {{title}} available',
+      inheritedModel: 'Inherited · {{name}}',
+      enableMedia: 'Enable multimodal processing and select models for the audio or video files.',
+      configConflict: 'The document is processing or its settings have changed. Reload before retrying.',
+      reloadConfig: 'Reload',
+      mediaReparse: 'Review processing settings for “{{name}}”? Submitting will replace existing chunks.',
+      qaLibrary,
       managementTitle: 'Knowledge base management',
+      knowledgeBaseOperations: 'Manage',
       searchKnowledgeBases: 'Search knowledge bases',
       directory: 'Directory',
       searchFolders: 'Search folders',
@@ -141,9 +153,12 @@ export const knowledgeBase = {
         rerankerModelDesc: 'Used to rerank recall results to improve the relevance of retrieval results.',
         embeddingModel: 'Embedding Model',
         embeddingModelDesc: 'Vectorizes document content and builds the retrieval index.',
+        embeddingModelDescQa: 'Vectorizes Q&A content and builds the retrieval index.',
+        embeddingSwitchNotice: 'Changing the embedding model rebuilds the index. It cannot be changed while Q&A import or index building is in progress.',
+        embeddingIndexingLocked: 'This knowledge base has an unfinished indexing task, so the embedding model cannot be changed for now.',
         visionModel: 'Vision Model',
         visionModelDesc: 'Recognizes image content and generates text descriptions.',
-        audioModel: 'Audio Model',
+        audioModel: 'Speech-to-text model',
         audioModelDesc: 'Transcribes audio content into searchable text.',
         videoModel: 'Video Model',
         videoModelDesc: 'Understands video content and extracts key information.',
@@ -320,7 +335,7 @@ export const knowledgeBase = {
         multimodalDetailDesc: 'Image, audio and video parsing.',
         advancedDetailDesc: 'QA question generation.',
         entityGenerateTodo: 'Entity type generation is not available yet',
-        rechunkSuccess: 'Rechunking succeeded',
+        rechunkSuccess: 'Rechunking request submitted',
         dispatchIssue: 'Files saved, but parsing dispatch failed or is unverified. Refresh to check the status or rechunk.',
         rechunkMissingId: 'Document ID is missing; cannot rechunk.',
         importing: 'Importing {{done}}/{{total}}',

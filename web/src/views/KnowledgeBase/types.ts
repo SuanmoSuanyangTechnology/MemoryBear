@@ -80,6 +80,10 @@ export interface RecallTestMetadata {
   status?: number;
 
   chunk_type: string;
+  qa_id?: string;
+  matched_question?: string | null;
+  match_type?: 'standard' | 'similar' | 'combined';
+  source?: string | Record<string, unknown>;
   faq_id: string;
   wiki_page_id: string;
   question: string;

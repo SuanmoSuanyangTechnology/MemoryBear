@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FC, type ReactNode } from 'react';
-import { App, Flex, Tabs } from 'antd';
+import { Flex, Tabs } from 'antd';
 import { getKnowledgeWikiPageDetail } from '@/api/kbWiki';
 import FaqWorkspace from './FAQ/FaqWorkspace';
 import KnowledgeGraphCard from '../KnowledgeGraphCard';
@@ -10,7 +10,7 @@ import type { BreadcrumbPath } from '@/hooks/useBreadcrumbManager';
 import type { V1KnowledgeListItem } from '@/views/KnowledgeBase/typesV1';
 
 import PrivateDirectoryPanel from './PrivateDirectoryPanel';
-import PrivateKnowledgeBaseHeader from './PrivateKnowledgeBaseHeader';
+import KnowledgeBaseDetailHeader from '../KnowledgeBaseDetailHeader';
 import WikiGraph from './Wiki/WikiGraph';
 import WikiReader from './Wiki/WikiReader';
 import {
@@ -79,7 +79,6 @@ const PrivateKnowledgeBaseWorkspace: FC<PrivateKnowledgeBaseWorkspaceProps> = ({
 }) => {
   const { t } = useTranslation();
   const [mode, setMode] = useState<WikiWorkspaceMode>('files');
-  const { message } = App.useApp();
   const navigationRequest = useRef(0);
   const [openedPage, setOpenedPage] = useState<WikiPage>();
   const [openedDetail, setOpenedDetail] = useState<WikiPageDetail>();
@@ -187,16 +186,17 @@ const PrivateKnowledgeBaseWorkspace: FC<PrivateKnowledgeBaseWorkspaceProps> = ({
 
   return (
     <Flex vertical className="rb:h-full rb:min-w-0 rb:overflow-hidden rb:rounded-xl rb:bg-white">
-      <PrivateKnowledgeBaseHeader
+      <KnowledgeBaseDetailHeader
         knowledgeBase={knowledgeBase}
+        enabled={knowledgeBase.status === 1}
         onCopyKnowledgeBaseId={onCopyKnowledgeBaseId}
-        onKnowledgeBaseStatusChange={onKnowledgeBaseStatusChange}
+        onOpenKnowledgeBaseSettings={onOpenKnowledgeBaseSettings}
         onShareKnowledgeBase={onShareKnowledgeBase}
         onOpenRecallTest={onOpenRecallTest}
         onOpenMetadata={onOpenMetadata}
-        onOpenKnowledgeBaseSettings={onOpenKnowledgeBaseSettings}
         onBatchDownloadKnowledgeBase={onBatchDownloadKnowledgeBase}
         onExportKnowledgeBaseQa={onExportKnowledgeBaseQa}
+        onToggleStatus={onKnowledgeBaseStatusChange}
       />
       <Tabs
         className="rb:mx-4! rb:[&.ant-tabs-top>.ant-tabs-nav]:mb-0!"

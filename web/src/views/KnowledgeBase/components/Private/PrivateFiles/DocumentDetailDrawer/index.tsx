@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
-import { App, Button, Flex, Spin, Switch } from 'antd';
+import { Button, Flex, Spin, Switch } from 'antd';
 import { DownloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { usePermission } from '@/hooks/usePermission';
@@ -32,7 +32,6 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
   onStatusChange,
 }, ref) => {
   const { t } = useTranslation();
-  const { message } = App.useApp();
   const { hasAction } = usePermission();
   const canUpdateChunk = hasAction('business.knowledge:chunk_update');
   const canDownload = hasAction('business.knowledge:download');
@@ -78,7 +77,7 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
         setDetail(res as unknown as V1DocumentsItem)
         onStatusChange?.();
       })
-  }, [documentId, message, setDetail, onStatusChange, t]);
+  }, [documentId, setDetail, onStatusChange]);
 
   // Download original file: always return the original file (original=true).
   const handleDownload = () => {
@@ -196,6 +195,7 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
               )}
               {!detailLoading && fileUrl && (
                 <DocumentPreview
+                  key={fileUrl}
                   fileUrl={fileUrl}
                   fileName={currentDocument.file_name}
                   fileExt={currentDocument.file_ext}

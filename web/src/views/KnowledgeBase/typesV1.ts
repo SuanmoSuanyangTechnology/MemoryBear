@@ -1,7 +1,9 @@
 /** Knowledge base v1 API types (mapping to design docs / API docs / knowledge base) */
 
+import type { QaConfig } from './qaTypes';
+
 export type V1PermissionType = 'Private' | 'Share' | 'Memory';
-export type V1KnowledgeType = 'document' | 'Folder';
+export type V1KnowledgeType = 'document' | 'Folder' | 'qa' | 'QA';
 export type V1Source = 'space' | 'website' | 'third_party';
 export type V1IndexStrategy = 'rag' | 'wiki' | 'rag_wiki';
 
@@ -120,7 +122,11 @@ export interface V1KnowledgeListItem {
   /**
    * Effective index strategy; shared references read the source library, null for Folder.
    */
-  index_strategy: V1IndexStrategy | null;
+  index_strategy: V1IndexStrategy | 'qa' | null;
+  qa_count?: number;
+  qa_enabled_count?: number;
+  qa_rebuild?: { task_id: string; status: 'pending' | 'running' | 'failed' } | null;
+  qa_config?: QaConfig;
   /**
    * Whether this is a shared reference received by the current space.
    */
@@ -535,12 +541,20 @@ export interface V1FolderCreate {
   avatar?: string | null;
 }
 
+export interface V1QaCreate extends Pick<V1KnowledgeCreate,
+  'name' | 'parent_id' | 'description' | 'embedding_id' | 'reranker_id' | 'llm_id'
+> {
+  type: 'qa';
+  qa_config: QaConfig;
+}
+
 export type V1KnowledgePatch = Partial<Pick<
   V1KnowledgeListItem,
   | 'parent_id' | 'name' | 'description' | 'avatar' | 'permission_id'
   | 'embedding_id' | 'reranker_id' | 'llm_id' | 'parser_id'
 >> & {
   processing_configuration?: V1ProcessingConfiguration;
+  qa_config?: QaConfig;
 
   /**
    * 0 disabled, 1 enabled.
@@ -594,6 +608,7 @@ export interface V1ConfigurationConstraint {
 
 /** Response data of GET /knowledges/v1/configuration-options */
 export interface V1ConfigurationOptions {
+  qa_defaults?: QaConfig;
   /** Upload preset for creating a knowledge base (isomorphic with processing_configuration) */
   knowledge_defaults: V1ProcessingConfiguration;
   /** Document processing preset (isomorphic with the defaults group) */
