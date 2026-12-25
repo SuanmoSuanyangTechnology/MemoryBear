@@ -1,4 +1,5 @@
 """Internal M7 reads. Only the ledger knows the posting month, not the model clock."""
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
@@ -88,7 +89,9 @@ async def details(request: Request, tenant: Tenant, db: Database,
 
 @router.get('/summary')
 async def summary(tenant: Tenant, db: Database,
-                  status: Literal['pending', 'billed', 'failed'] | None = None):
+                  status: Literal['pending', 'billed', 'failed'] | None = None,
+                  start_ms: int | None = Query(None, ge=0, lt=253402300800000),
+                  end_ms: int | None = Query(None, ge=0, lt=253402300800000)):
     """Diagnostic totals by currency and status, never a substitute for the ops ledger."""
     d = Detail
     stmt = select(d.currency, d.status, func.count().label('detail_count'),
@@ -96,6 +99,16 @@ async def summary(tenant: Tenant, db: Database,
                   func.sum(d.output_tokens).label('output_tokens')).where(d.tenant_id == tenant)
     if status:
         stmt = stmt.where(d.status == status)
+    window = {'scope': 'all_periods'}
+    if start_ms is not None or end_ms is not None:
+        if start_ms is None or end_ms is None or start_ms >= end_ms:
+            raise HTTPException(400, 'Invalid billing summary period')
+        epoch = datetime(1970, 1, 1)
+        stmt = stmt.where(d.created_at >= epoch + timedelta(milliseconds=start_ms),
+                          d.created_at < epoch + timedelta(milliseconds=end_ms))
+        window = dict(scope='detail_period', start_ms=start_ms, end_ms=end_ms)
     rows = (await db.execute(stmt.group_by(d.currency, d.status).order_by(d.currency, d.status))).mappings()
-    return success(data={'tenant_id': str(tenant), 'scope': 'all_periods',
-                         'items': [dict(r, amount=format(r['amount'] or Decimal(0), 'f')) for r in rows]})
+    return success(data={'tenant_id': str(tenant), **window,
+                         'items': [dict(r, amount=format(r['amount'] or Decimal(0), 'f'),
+                                        input_tokens=int(r['input_tokens'] or 0),
+                                        output_tokens=int(r['output_tokens'] or 0)) for r in rows]})

@@ -1,5 +1,6 @@
 """Read-only pricing preview. A ready page is not a lease or proof of settlement."""
 from dataclasses import dataclass
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import select
@@ -8,7 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..models.model_supply import ModelPriceVersion as Price
 from ..models.model_usage_record import ModelUsageRecord as Record
 from ..repositories.model_usage_repository import ready_page
-from .billing import BillingError, Quote, Rate, Usage, _decimal, snapshot
+from .billing import (CHARGEABLE, OMNI_INPUT_KEYS, OMNI_KEYS, OMNI_OUTPUT_KEYS, BillingError, Quote, Rate,
+                      Usage, _decimal, snapshot)
 
 
 @dataclass(frozen=True)
@@ -50,7 +52,7 @@ PROJECTION_FIELDS = ('id', 'tenant_id', 'event_id', 'config_id', 'channel_id', '
                      'capability', 'status', 'input_tokens', 'output_tokens')
 
 
-def _project(row, price, terminal):
+def _meter(row, billing_type, terminal):
     """Project the same explicitly loaded usage fields for preview and settlement."""
     if any(key not in row for key in PROJECTION_FIELDS):
         raise BillingError('usage_missing')
@@ -59,16 +61,19 @@ def _project(row, price, terminal):
         raise BillingError('ignored')
     if row['status'] == 'failed' or terminal == 'failed':
         raise BillingError('not_charged')
-    successful = ('ok', 'success', 'fallback_succeeded')
-    if row['status'] not in successful or terminal not in successful:
+    if row['status'] not in CHARGEABLE or terminal not in CHARGEABLE or row['metering_state'] != 'ready':
         raise BillingError('review')
     receipt = meta.get('receipt')
     version = meta.get('cutover_version')
     if not isinstance(receipt, dict) or 'reason' in receipt or type(version) is not int:
         raise BillingError('usage_missing')
-    kind = 'usage' if row['capability'] == 'llm' else row['capability']
-    if (price is None or price.finalized_at is None or price.billing_type != kind
-            or not isinstance(price.sale_prices, dict) or not isinstance(price.unit_bases, dict)):
+    capability = row['capability']
+    kind = 'usage' if capability == 'llm' else capability
+    if capability in ('image', 'video'):
+        kind = 'per_call'
+    elif capability == 'llm' and billing_type == 'omni':
+        kind = 'omni'
+    if kind != billing_type:
         raise BillingError('missing_price')
     if kind in ('usage', 'embedding', 'rerank'):
         unit = 'token'
@@ -76,6 +81,33 @@ def _project(row, price, terminal):
         if kind == 'usage':
             dimensions['output_tokens'] = 'output'
         quantities = {name: row[name] for name in dimensions}
+    elif kind in ('per_call', 'asr'):
+        # A successful request alone proves neither the output count nor its duration.
+        unit = receipt.get('unit')
+        allowed = {'asr': ('second',), 'image': ('image', 'call'), 'video': ('second', 'call')}
+        allowed['per_call'] = ('call',)
+        if unit not in allowed.get(capability, ()) or receipt.get('spec') is not None:
+            raise BillingError('review')
+        dimensions = {'quantity': 'audio_input' if kind == 'asr' else 'per_call'}
+        quantity = receipt.get('quantity')
+        if unit == 'second' and isinstance(quantity, str):
+            quantity = _decimal(quantity)
+        if unit == 'call' and (type(quantity) is not int or quantity != 1):
+            raise BillingError('usage_missing')
+        if unit == 'image' and (type(quantity) is not int or quantity <= 0):
+            raise BillingError('usage_missing')
+        quantities = {'quantity': quantity}
+    elif kind == 'omni':
+        unit = 'token'
+        # Only explicit, disjoint meter readings are usable, never split aggregate tokens by guesswork.
+        keys = OMNI_KEYS
+        dimensions = {key: key for key in keys}
+        quantities = {key: receipt.get(key) for key in keys}
+        if any(type(n) is not int or n < 0 for n in quantities.values()):
+            raise BillingError('usage_missing')
+        if (receipt.get('unit') != unit or sum(quantities[k] for k in OMNI_INPUT_KEYS) != row['input_tokens']
+                or sum(quantities[k] for k in OMNI_OUTPUT_KEYS) != row['output_tokens']):
+            raise BillingError('review')
     elif kind == 'tts':
         unit = receipt.get('unit')
         if unit not in ('second', 'minute', 'token', 'character'):
@@ -84,9 +116,24 @@ def _project(row, price, terminal):
         quantities = {'quantity': receipt.get('quantity')}
     else:
         raise BillingError('review')
-    if any(type(n) is not int or n < 0 for n in quantities.values()):
+    if any(not (type(n) is int or (unit == 'second' and isinstance(n, Decimal))) or n < 0
+           for n in quantities.values()):
         raise BillingError('usage_missing')
+    return unit, dimensions, quantities
+
+
+def _project(row, price, terminal):
+    if price is None or price.finalized_at is None or not isinstance(price.sale_prices, dict):
+        raise BillingError('missing_price')
+    if not isinstance(price.unit_bases, dict):
+        raise BillingError('missing_price')
+    kind = price.billing_type
+    unit, dimensions, quantities = _meter(row, kind, terminal)
+    meta = row['metering_detail']
+    version = meta['cutover_version']
     sale = price.sale_prices
+    if kind in ('asr', 'per_call') and sale.get('variants'):
+        raise BillingError('review')
     if sale.get('tiers') and 'input_tokens' not in quantities:
         raise BillingError('review')
     selected = _tier(sale, quantities.get('input_tokens'))
