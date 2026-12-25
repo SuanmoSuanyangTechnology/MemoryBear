@@ -91,6 +91,7 @@ async def get_messages(
 ) -> ApiResponse[MessagesData] | JSONResponse:
     return await _handler(request).get_messages(
         context,
+        str(end_user_id),
         conversation_id,
         page,
         pagesize,

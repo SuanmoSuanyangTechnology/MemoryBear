@@ -2,9 +2,9 @@
 
 Every normalization rule mirrors the monolith's ``memory_working_controller``
 and the repositories it calls: same silent page clamp, same keyword stripping,
-same inclusive/exclusive timestamp window, same ``hasnext`` arithmetic.  No
-workspace or user-ownership validation is added beyond what the monolith
-already does.  Transport concerns (envelope, msg strings) stay in the module
+same inclusive/exclusive timestamp window, same ``hasnext`` arithmetic.
+All four reads resolve the active user within the caller's workspace.
+Transport concerns (envelope, msg strings) stay in the module
 handler; business validation failures raise :class:`ProfileError` carrying the
 monolith's exact code/message so the handler can reproduce the legacy
 ``fail(...)`` envelope.
@@ -33,6 +33,8 @@ from src.schemas.working_memory import (
     SourceMessagesData,
     SourceStatItem,
 )
+
+from src.services.end_user import EndUserService
 
 logger = logging.getLogger(__name__)
 
@@ -88,12 +90,23 @@ class WorkingMemoryService:
     def __init__(self, runtime: ProfileRuntime) -> None:
         self.runtime = runtime
         self.repo = WorkingMemoryRepository(runtime.postgres)
+        self.users = EndUserService.from_postgres(runtime.postgres)
+
+    async def _resolve_user(self, context: MemoryPrincipal, end_user_id: str) -> uuid.UUID:
+        uid = _coerce_uuid(end_user_id)
+        if uid is None:
+            raise ProfileError(BizCode.INVALID_PARAMETER, "无效用户 ID")
+        user = await self.users.resolve_in_workspace(uid, context.workspace_id)
+        if user is None:
+            raise ProfileError(BizCode.USER_NOT_FOUND, "用户不存在或不属于当前工作区")
+        return user.id
 
     # ── T01: conversations ───────────────────────────────────────────────────
 
     async def conversations_page(
         self,
         *,
+        context: MemoryPrincipal,
         end_user_id: str,
         page: int,
         pagesize: int,
@@ -102,8 +115,10 @@ class WorkingMemoryService:
         page = max(1, page)
         page_size = max(1, min(pagesize, 100))
 
+        uid = await self._resolve_user(context, end_user_id)
         items_raw, total = await self.repo.list_conversations_by_end_user(
-            end_user_id, page=page, page_size=page_size
+            uid, workspace_id=context.workspace_id, tenant_id=context.tenant_id,
+            page=page, page_size=page_size,
         )
         return ConversationsData(
             items=[ConversationItem(**item) for item in items_raw],
@@ -122,6 +137,7 @@ class WorkingMemoryService:
         self,
         *,
         context: MemoryPrincipal,
+        end_user_id: str,
         conversation_id: str,
         page: int,
         pagesize: int,
@@ -134,8 +150,12 @@ class WorkingMemoryService:
         end_at = epoch_ms_to_datetime(end_date)
         end_at_exclusive = end_at + timedelta(milliseconds=1) if end_at is not None else None
 
+        cid = _coerce_uuid(conversation_id)
+        if cid is None:
+            raise ProfileError(BizCode.INVALID_PARAMETER, "无效会话 ID")
+        uid = await self._resolve_user(context, end_user_id)
         items_raw, total = await self.repo.page_messages_by_conversation(
-            conversation_id,
+            cid, end_user_id=uid, workspace_id=context.workspace_id, tenant_id=context.tenant_id,
             page=page,
             pagesize=pagesize,
             keyword=_normalize_keyword(keyword),
@@ -253,8 +273,9 @@ class WorkingMemoryService:
     async def source_stats(
         self, *, context: MemoryPrincipal, end_user_id: str
     ) -> list[SourceStatItem]:
+        uid = await self._resolve_user(context, end_user_id)
         rows = await self.repo.working_memory_source_stats(
-            end_user_id, workspace_id=context.workspace_id, tenant_id=context.tenant_id
+            uid, workspace_id=context.workspace_id, tenant_id=context.tenant_id
         )
         return [
             SourceStatItem(
@@ -272,6 +293,7 @@ class WorkingMemoryService:
     async def source_messages_page(
         self,
         *,
+        context: MemoryPrincipal,
         end_user_id: str,
         source: str,
         page: int,
@@ -288,6 +310,7 @@ class WorkingMemoryService:
         """
 
         _validate_date_window(start_date, end_date)
+        uid = await self._resolve_user(context, end_user_id)
         if source not in API_MCP_SOURCES:
             return None
         start_at = epoch_ms_to_datetime(start_date)
@@ -295,8 +318,10 @@ class WorkingMemoryService:
         end_at_exclusive = end_at + timedelta(milliseconds=1) if end_at is not None else None
 
         items_raw, total = await self.repo.page_messages_by_source(
-            end_user_id,
+            uid,
             source,
+            workspace_id=context.workspace_id,
+            tenant_id=context.tenant_id,
             page=page,
             pagesize=pagesize,
             keyword=_normalize_keyword(keyword),

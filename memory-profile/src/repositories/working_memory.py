@@ -1,6 +1,6 @@
 """Read-only PostgreSQL repository for working-memory queries.
 
-Source statistics are scoped to the principal's workspace and tenant.
+All reads are scoped to the principal's workspace and tenant.
 The boundary script enforces that this file never issues writes.
 """
 
@@ -16,6 +16,7 @@ from src.infrastructure.postgres import PostgresManager
 from src.models.references import EndUser, Workspace
 from src.models.references.conversation_model import Conversation, Message
 from src.models.references.memory_statistics_model import MemoryMessage
+from src.repositories.end_user import scoped_end_user_select
 
 #: Sources accepted by T03/T04 — same set as the monolith's
 #: ``MemoryMessageRepository._API_MCP_SOURCES``.
@@ -24,6 +25,24 @@ API_MCP_SOURCES = frozenset({"service_api", "mcp"})
 #: Excluded app id used by the monolith's conversation listing query.
 #: Mirrors ``conversation_repository._EXCLUDED_APP_ID``.
 _EXCLUDED_APP_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+
+
+def _owner_in_scope(uid: uuid.UUID, workspace_id: uuid.UUID, tenant_id: uuid.UUID):
+    return (
+        scoped_end_user_select(EndUser.id, end_user_id=uid, workspace_id=workspace_id)
+        .where(Workspace.tenant_id == tenant_id)
+        .exists()
+    )
+
+
+def _source_filters(uid: uuid.UUID, workspace_id: uuid.UUID, tenant_id: uuid.UUID):
+    # Match both historical and canonical UUID spellings without casting the indexed column.
+    ids = (str(uid), uid.hex, str(uid).upper(), uid.hex.upper())
+    return (
+        _owner_in_scope(uid, workspace_id, tenant_id),
+        MemoryMessage.end_user_id.in_(ids),
+        MemoryMessage.conversation_id.is_(None),
+    )
 
 
 class WorkingMemoryRepository:
@@ -39,20 +58,19 @@ class WorkingMemoryRepository:
 
     async def list_conversations_by_end_user(
         self,
-        end_user_id: str,
+        end_user_id: uuid.UUID,
         *,
+        workspace_id: uuid.UUID,
+        tenant_id: uuid.UUID,
         page: int = 1,
         page_size: int = 20,
     ) -> tuple[list[dict[str, Any]], int]:
-        """Paginated conversation list for one end-user.
-
-        Mirrors ``ConversationRepository.get_conversation_by_user_id_async``
-        with ``workspace_id=None`` (no workspace filter) and
-        ``is_activate=True``.
-        """
+        """Paginated active conversations for one user in the current workspace."""
 
         base_filter = [
-            Conversation.user_id == end_user_id,
+            _owner_in_scope(end_user_id, workspace_id, tenant_id),
+            Conversation.workspace_id == workspace_id,
+            Conversation.user_id == str(end_user_id),
             Conversation.is_active.is_(True),
             Conversation.app_id != _EXCLUDED_APP_ID,
         ]
@@ -82,8 +100,11 @@ class WorkingMemoryRepository:
 
     async def page_messages_by_conversation(
         self,
-        conversation_id: str,
+        conversation_id: uuid.UUID,
         *,
+        end_user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        tenant_id: uuid.UUID,
         page: int = 1,
         pagesize: int = 20,
         keyword: str | None = None,
@@ -97,6 +118,13 @@ class WorkingMemoryRepository:
         """
 
         base_filter: list[Any] = [
+            _owner_in_scope(end_user_id, workspace_id, tenant_id),
+            select(Conversation.id).where(
+                Conversation.id == conversation_id,
+                Conversation.workspace_id == workspace_id,
+                Conversation.user_id == str(end_user_id),
+                Conversation.is_active.is_(True),
+            ).exists(),
             Message.conversation_id == conversation_id,
             Message.is_deleted.is_not(True),
             Message.is_current.is_not(False),
@@ -170,7 +198,7 @@ class WorkingMemoryRepository:
 
     async def working_memory_source_stats(
         self,
-        end_user_id: str,
+        end_user_id: uuid.UUID,
         *,
         workspace_id: uuid.UUID,
         tenant_id: uuid.UUID,
@@ -180,23 +208,6 @@ class WorkingMemoryRepository:
         Mirrors ``MemoryMessageRepository.get_working_memory_sources_async``.
         """
 
-        try:
-            uid = uuid.UUID(end_user_id)
-        except (ValueError, TypeError, AttributeError):
-            return []
-
-        owner_in_scope = (
-            select(EndUser.id)
-            .join(Workspace, Workspace.id == EndUser.workspace_id)
-            .where(
-                EndUser.id == uid,
-                EndUser.is_active.is_(True),
-                Workspace.id == workspace_id,
-                Workspace.tenant_id == tenant_id,
-                Workspace.is_active.is_(True),
-            )
-            .exists()
-        )
         async with self.postgres.session() as session:
             stmt = (
                 select(
@@ -205,9 +216,7 @@ class WorkingMemoryRepository:
                     func.max(MemoryMessage.created_at).label("latest_at"),
                 )
                 .where(
-                    owner_in_scope,
-                    MemoryMessage.end_user_id == str(uid),
-                    MemoryMessage.conversation_id.is_(None),
+                    *_source_filters(end_user_id, workspace_id, tenant_id),
                     MemoryMessage.source.in_(API_MCP_SOURCES),
                 )
                 .group_by(MemoryMessage.source)
@@ -226,9 +235,11 @@ class WorkingMemoryRepository:
 
     async def page_messages_by_source(
         self,
-        end_user_id: str,
+        end_user_id: uuid.UUID,
         source: str,
         *,
+        workspace_id: uuid.UUID,
+        tenant_id: uuid.UUID,
         page: int = 1,
         pagesize: int = 20,
         keyword: str | None = None,
@@ -242,8 +253,7 @@ class WorkingMemoryRepository:
         """
 
         base_filter: list[Any] = [
-            MemoryMessage.end_user_id == end_user_id,
-            MemoryMessage.conversation_id.is_(None),
+            *_source_filters(end_user_id, workspace_id, tenant_id),
             MemoryMessage.source == source,
         ]
         if keyword is not None:

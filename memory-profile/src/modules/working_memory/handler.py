@@ -67,7 +67,7 @@ class WorkingMemoryHandler:
         pagesize: int,
     ) -> ApiResponse[ConversationsData]:
         data = await self.service.conversations_page(
-            end_user_id=end_user_id, page=page, pagesize=pagesize
+            context=context, end_user_id=end_user_id, page=page, pagesize=pagesize
         )
         return ApiResponse[ConversationsData](
             data=data, msg="get conversations success"
@@ -76,6 +76,7 @@ class WorkingMemoryHandler:
     async def get_messages(
         self,
         context: MemoryPrincipal,
+        end_user_id: str,
         conversation_id: str,
         page: int,
         pagesize: int,
@@ -86,6 +87,7 @@ class WorkingMemoryHandler:
         try:
             data = await self.service.messages_page(
                 context=context,
+                end_user_id=end_user_id,
                 conversation_id=conversation_id,
                 page=page,
                 pagesize=pagesize,
@@ -120,6 +122,7 @@ class WorkingMemoryHandler:
     ) -> ApiResponse[SourceMessagesData] | JSONResponse:
         try:
             data = await self.service.source_messages_page(
+                context=context,
                 end_user_id=end_user_id,
                 source=source,
                 page=page,

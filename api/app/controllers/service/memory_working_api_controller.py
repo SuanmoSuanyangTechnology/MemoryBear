@@ -153,7 +153,7 @@ async def get_source_messages(
 
 
 async def _resolve_work_user(
-    request: Request, end_user_id: str, api_key_auth: ApiKeyAuth,
+    request: Request, end_user_id: UUID, api_key_auth: ApiKeyAuth,
 ) -> tuple[str, "CurrentUserSnapshot"]:
     language = await get_current_language(request)
     async with get_async_db_context() as db:
@@ -200,7 +200,7 @@ async def _forward_sources(request: Request, end_user_id: str, current_user: "Cu
 @require_api_key_self_db(scopes=["memory"])
 async def get_conversation_detail(
         request: Request,
-        end_user_id: str,
+        end_user_id: UUID,
         conversation_id: UUID = Query(..., description="会话 ID"),
         api_key_auth: ApiKeyAuth = None,
 ):
@@ -215,7 +215,7 @@ async def get_conversation_detail(
 @require_api_key_self_db(scopes=["memory"])
 async def get_sources(
         request: Request,
-        end_user_id: str,
+        end_user_id: UUID,
         api_key_auth: ApiKeyAuth = None,
 ):
     """获取终端用户的 API/MCP 消息来源统计。"""

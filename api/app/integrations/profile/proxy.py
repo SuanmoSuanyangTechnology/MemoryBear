@@ -279,9 +279,7 @@ def memory_profile_proxy(
             if callable(target_path):
                 try:
                     path = target_path(arguments)
-                except MemoryProfileConfigurationError:
-                    raise
-                except Exception as exc:
+                except (KeyError, ValueError) as exc:
                     raise MemoryProfileConfigurationError(
                         f"Cannot resolve target_path for {handler.__name__}"
                     ) from exc
