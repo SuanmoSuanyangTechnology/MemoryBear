@@ -426,6 +426,10 @@ def update_workspace_models(
     written_embedding = selection.get("embedding")
     marker = None
     if pre_image["embedding"] != written_embedding:
+        if written_embedding is not None and pre_image["embedding"] is not None:
+            memory_profile.prepare_embedding_switch(
+                tenant_id=tenant_id, workspace_id=workspace_id, model_id=written_embedding
+            )
         marker = workspace_switch_recovery.mark_switch(
             workspace_id=workspace_id,
             tenant_id=tenant_id,

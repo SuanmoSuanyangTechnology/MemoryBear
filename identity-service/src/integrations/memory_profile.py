@@ -22,6 +22,8 @@ from uuid import UUID
 
 import httpx
 from error_core.codes import BizCode
+from redbear_model.bindings import client as references
+from redbear_model.bindings.contracts import EmbeddingSwitch
 
 from src.config import settings
 from src.core.exceptions import BusinessException
@@ -64,6 +66,23 @@ def _headers(
     if trace_id:
         headers["X-Trace-Id"] = trace_id
     return headers
+
+
+def prepare_embedding_switch(*, tenant_id: UUID, workspace_id: UUID, model_id: str) -> None:
+    """在空间模型可见之前，确认记忆服务已保护新目标的语义读取。"""
+    body = EmbeddingSwitch(tenant_id=tenant_id, workspace_id=workspace_id, model_id=model_id)
+    token = references.internal_token()
+    if not token:
+        raise BusinessException("缺少内部服务凭据", code=BizCode.SERVICE_UNAVAILABLE)
+    url = settings.MEMORY_PROFILE_BASE_URL.rstrip("/") + references.PREFIX + "/prepare-switch"
+    try:
+        with httpx.Client(timeout=_timeout(), trust_env=False) as client:
+            response = client.post(url, json=body.model_dump(mode="json"), headers={"X-Internal-Token": token})
+            response.raise_for_status()
+            if EmbeddingSwitch.model_validate(response.json()) != body:
+                raise ValueError("切换保护回执不匹配")
+    except (httpx.HTTPError, ValueError) as exc:
+        raise BusinessException("记忆检索切换保护暂不可用", code=BizCode.SERVICE_UNAVAILABLE) from exc
 
 
 def register_reembed_job(

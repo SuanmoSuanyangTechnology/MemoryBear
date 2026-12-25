@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import secrets
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
+from redbear_model.bindings.client import internal_token
+from redbear_model.platform_access import SYSTEM, AccessBatch
 from sqlalchemy.orm import Session
 
 from ...errors import BizCode, BusinessException
 from ...services.platform_channel_service import PlatformChannelService
 from ..dependencies import Principal, get_principal, get_sync_db
 from ..schemas.common import success
-from ..schemas.platform import PlatformChannelChangeRequest, PlatformChannelProvisionRequest
+from ..schemas.platform import OpeningCleanup, PlatformChannelChangeRequest, PlatformChannelProvisionRequest
 from ..schemas.response_schema import ApiResponse
 
 
@@ -38,8 +41,38 @@ def provision_platform_channel(
     principal: Caller,
 ) -> dict:
     """保留旧请求体兼容调用方，仅按受信租户创建或复用本地渠道。"""
-    result = PlatformChannelService.provision(db, tenant_id=principal.tenant_id)
+    if body.opening_id is not None and principal.actor_id != SYSTEM:
+        raise BusinessException("仅系统开户可指定开通记录", BizCode.FORBIDDEN)
+    result = PlatformChannelService.provision(
+        db, tenant_id=principal.tenant_id, opening_id=body.opening_id
+    )
     return success(data=result, msg="租户渠道供给成功")
+
+
+def _require_provisioner(request: Request, principal: Principal) -> None:
+    tokens = request.headers.getlist("X-Internal-Token")
+    expected = internal_token()
+    if (principal.actor_id != SYSTEM or principal.workspace_id is not None or not expected
+            or len(tokens) != 1 or not secrets.compare_digest(expected.encode(), tokens[0].encode())):
+        raise BusinessException("需要内部开通服务身份", BizCode.FORBIDDEN)
+
+
+@router.post("/reconcile", response_model=ApiResponse)
+def reconcile_access(request: Request, body: AccessBatch, db: DbSession, principal: Caller) -> dict:
+    """限运营服务系统批次，不能借用单租户身份跨租户开通。"""
+    _require_provisioner(request, principal)
+    if principal.tenant_id != SYSTEM or SYSTEM in body.tenants:
+        raise BusinessException("平台补齐租户范围无效", BizCode.FORBIDDEN)
+    return success(data=PlatformChannelService.reconcile(db, body.tenants))
+
+
+@router.post("/abort-opening", response_model=ApiResponse)
+def abort_opening(request: Request, body: OpeningCleanup, db: DbSession, principal: Caller) -> dict:
+    _require_provisioner(request, principal)
+    if principal.tenant_id == SYSTEM:
+        raise BusinessException("不能清理系统租户", BizCode.FORBIDDEN)
+    deleted = PlatformChannelService.abort_opening(db, principal.tenant_id, body.opening_id)
+    return success(data={"tenant_id": str(principal.tenant_id), "deleted": deleted})
 
 
 @router.patch("/{channel_id}", response_model=ApiResponse)

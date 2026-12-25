@@ -263,6 +263,8 @@ class ChannelService:
             raise LookupError(f"model channel {channel_id} not found")
         if not row.model_names:
             return False, False
+        if self.repo.has_legacy_owner(channel_id, model_name):
+            raise BusinessException("该模型仍绑定此渠道，请保留原渠道", BizCode.RESOURCE_IN_USE)
         if not self.repo.unbind_model_name(channel_id, model_name):
             return False, False
         self.invalidate_runtime(
@@ -282,6 +284,8 @@ class ChannelService:
         row = self._legacy_channel(channel_id)
         if row is None:
             return False
+        if self.repo.has_legacy_owner(channel_id):
+            raise BusinessException("渠道仍绑定存量模型，请原地更新凭据", BizCode.RESOURCE_IN_USE)
         self.repo.delete(channel_id)
         self.db.flush()
         self.invalidate_runtime(

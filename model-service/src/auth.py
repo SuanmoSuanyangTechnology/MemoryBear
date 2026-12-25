@@ -1,7 +1,7 @@
 """Model-service internal-plane auth: direct trusts the upstream-asserted
 identity; gateway delegates to the enterprise package.
 
-direct: billing requires a tenant-scoped ops JWT under its dedicated public key.
+Both modes require a tenant-scoped ops JWT verified via JWKS and ACL for billing.
 Other direct routes trust the `X-Model-*` identity
 headers injected by the upstream (the gateway in split deployments after
 terminating credentials, the host proxy in legacy wiring). Credentials
@@ -20,19 +20,15 @@ rules come from the shared Redis `acl:rules` key (see ModelAuthConfig.redis).
 """
 from __future__ import annotations
 
-import asyncio
 import logging
-import time
-from dataclasses import dataclass, field
-from pathlib import Path
-from uuid import UUID
+from dataclasses import dataclass
 
-from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
-from cryptography.hazmat.primitives.serialization import load_pem_public_key
-from cryptography.exceptions import UnsupportedAlgorithm
-from jose import JWTError, jwt
-
-from auth_sdk.token import JwksUnavailableError
+import httpx
+from auth_sdk.acl_refresher import AclRefresher
+from auth_sdk.billing import ENDPOINTS
+from auth_sdk.http import InboundInterceptor
+from auth_sdk.schema import UserContext
+from auth_sdk.token import JwksUnavailableError, TokenVerifier
 from fastapi import HTTPException, Request
 from observability_core.request_logging import log_request_failure, safe_failure_detail
 from observability_core.trace import TRACE_ID_HEADER
@@ -88,58 +84,51 @@ class ModelAuthConfig:
     auth_mode: str = "direct"
     service_name: str = "model-service"
     jwks_url: str | None = None
-    # ACL rule source for gateway mode: a redis.asyncio client, or a zero-arg
+    # ACL rule source for gateway mode and direct billing: a redis.asyncio client, or a zero-arg
     # async callable returning one (main.py wires runtime.redis.client lazily so
     # no Redis connection is made at app build time). None -> no rules loaded
-    # (fail-safe: every request denied). Consumed by the gateway handler only.
+    # (fail-safe: every request denied).
     redis: object | None = None
     # Deployment-scoped ACL names; main.py passes DB_NAME-derived values. The
     # defaults match the legacy global names for direct construction in tests.
     acl_rules_key: str = "acl:rules"
     acl_rules_changed_channel: str = "acl:rules:changed"
-    ops_public_key_file: str = ""
-    ops_kid: str = "ops-billing-v1"
 
 
-    ops_public_key: RSAPublicKey | None = field(init=False, default=None, repr=False)
+class DirectBillingAuth:
+    """direct 模式只对计费接口启用 SDK 验签和 ACL，不依赖企业扩展。"""
 
-    def __post_init__(self):
-        # One key snapshot per application. Rotate via rolling restart.
-        if self.auth_mode == 'direct' and self.ops_public_key_file and self.ops_kid:
-            try:
-                self.ops_public_key = _ops_public_key(self.ops_public_key_file)
-            except (OSError, ValueError, TypeError, UnsupportedAlgorithm):
-                logging.getLogger(__name__).error(
-                    'billing_verification_degraded: invalid ops public key; billing reads return 503 until restart'
-                )
+    def __init__(self, config: ModelAuthConfig) -> None:
+        self.config = config
+        self.acl = AclRefresher(
+            self._redis, key=config.acl_rules_key, channel=config.acl_rules_changed_channel
+        )
+        self.interceptor = InboundInterceptor(
+            TokenVerifier(jwks_fetch=self._fetch_jwks), self.acl, config.service_name
+        )
 
+    async def _redis(self):
+        redis = self.config.redis
+        return await redis() if callable(redis) else redis
 
-def _ops_public_key(path: str) -> RSAPublicKey:
-    # Only a deployment-configured PEM; never follow key locations from the JWT.
-    key = load_pem_public_key(Path(path).read_bytes())
-    if not isinstance(key, RSAPublicKey) or key.key_size < 2048:
-        raise ValueError('Invalid ops signing key')
-    return key
+    async def _fetch_jwks(self) -> list[dict]:
+        if not self.config.jwks_url:
+            raise JwksUnavailableError("Missing model service JWKS URL")
+        try:
+            async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
+                response = await client.get(self.config.jwks_url)
+                response.raise_for_status()
+                data = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise JwksUnavailableError("Cannot fetch billing keys") from exc
+        keys = data.get("keys") if isinstance(data, dict) else None
+        if not isinstance(keys, list) or not all(isinstance(k, dict) for k in keys):
+            raise JwksUnavailableError("Malformed billing keys")
+        return keys
 
-
-def _billing_principal(token: str, config: ModelAuthConfig) -> Principal:
-    # Match the auth-sdk LocalTokenIssuer service identity, not a forwarded user.
-    header = jwt.get_unverified_header(token)
-    if not isinstance(header, dict) or header.get('kid') != config.ops_kid or header.get('alg') != 'RS256':
-        raise JWTError('Invalid billing key')
-    if config.ops_public_key is None:
-        raise OSError('Billing verification unavailable')
-    claims = jwt.decode(token, config.ops_public_key, algorithms=['RS256'],
-                        audience='model-service', issuer='ops-service', subject=str(UUID(int=0)),
-                        options={'require_exp': True, 'require_iat': True, 'require_jti': True,
-                                 'require_sub': True, 'require_aud': True, 'require_iss': True})
-    if (claims['aud'] != 'model-service' or claims.get('workspace_id') != ''
-            or claims.get('auth_type') is not None or 'api_key_id' in claims or claims.get('scopes')
-            or not claims['jti'] or not isinstance(claims.get('tenant_id'), str)
-            or type(claims['iat']) is not int or type(claims['exp']) is not int
-            or not claims['iat'] <= time.time() < claims['exp']):
-        raise JWTError('Invalid billing identity')
-    return Principal(actor_id=claims['sub'], actor_name=None, tenant_id=claims['tenant_id'], workspace_id=None)
+    async def authenticate(self, request: Request) -> UserContext:
+        await self.acl.ensure_loaded()
+        return await self.interceptor.authenticate(request)
 
 
 def is_public_path(path: str, method: str) -> bool:
@@ -207,9 +196,12 @@ def _auth_error(
 
 
 class ModelAuthMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app, model_auth: ModelAuthConfig, gateway=None) -> None:
+    def __init__(self, app, model_auth: ModelAuthConfig, gateway=None,
+                 direct_billing: DirectBillingAuth | None = None) -> None:
         super().__init__(app)
-        self._model_auth = model_auth
+        self._direct_billing = direct_billing
+        if model_auth.auth_mode == "direct" and self._direct_billing is None:
+            self._direct_billing = DirectBillingAuth(model_auth)
         # gateway channel-1 verification/ACL assembly lives in the enterprise
         # handler. main.py builds the handler once and shares the instance
         # with the lifespan (which owns its start/stop); without it the lazy
@@ -225,25 +217,11 @@ class ModelAuthMiddleware(BaseHTTPMiddleware):
         if is_public_path(request.url.path, request.method):
             return await call_next(request)
         if self._gateway is not None:
-            return await self._gateway_dispatch(request, call_next)
-        if request.url.path.startswith('/internal/v1/billing/'):
-            config = self._model_auth
-            if config.auth_mode != 'direct' or not config.ops_public_key_file or not config.ops_kid:
-                return _auth_error(request, 403, 'Billing direct mode is unsupported without ops verification')
-            if config.ops_public_key is None:
-                return _auth_error(request, 503, 'Billing verification unavailable')
-            scheme, _, token = request.headers.get('authorization', '').partition(' ')
-            if scheme.lower() != 'bearer' or not token or len(token) > 8192:
-                return _auth_error(request, 401, 'Missing billing service token')
-            try:
-                request.state.principal = await asyncio.to_thread(_billing_principal, token, config)
-            except (OSError, UnsupportedAlgorithm):
-                return _auth_error(request, 503, 'Billing verification unavailable')
-            except (JWTError, ValueError, TypeError, OverflowError):
-                return _auth_error(request, 401, 'Invalid billing service token')
-            request.state.verified_caller_service = 'ops-service'
-            request.state.verified_auth_type = 'service'
-            return await call_next(request)
+            return await self._verified_dispatch(request, call_next, self._gateway)
+        if f"{request.method} {request.url.path}" in ENDPOINTS["model-service"]:
+            if self._direct_billing is None:
+                return _auth_error(request, 403, "Billing verification unavailable")
+            return await self._verified_dispatch(request, call_next, self._direct_billing)
         # direct: the only path trusts the X-Model-* identity headers injected
         # by the upstream (gateway after terminating credentials / host proxy
         # wiring). Credentials are neither verified nor consumed here — the
@@ -262,11 +240,11 @@ class ModelAuthMiddleware(BaseHTTPMiddleware):
         request.state.principal = principal
         return await call_next(request)
 
-    async def _gateway_dispatch(self, request: Request, call_next):
-        """通道 1/2 判定委托企业处理器（enterprise_ext.model.ModelGatewayAuth）。"""
+    async def _verified_dispatch(self, request: Request, call_next, verifier):
+        """两种模式复用已验证的服务身份和租户。"""
 
         try:
-            ctx = await self._gateway.authenticate(request)
+            ctx = await verifier.authenticate(request)
         except HTTPException as exc:
             return _auth_error(request, exc.status_code, str(exc.detail), exception=exc)
         except JwksUnavailableError as exc:

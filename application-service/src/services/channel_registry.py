@@ -415,6 +415,7 @@ def _member_configs_sync(
         .where(
             ModelConfig.tenant_id == tenant_id,
             ModelConfig.provider != ModelProvider.COMPOSITE,
+            ModelConfig.custom_channel_id.is_(None) | ModelConfig.is_legacy_channel.is_(True),
             tuple_(ModelConfig.provider, ModelConfig.name).in_(list(pairs)),
         )
         .order_by(
@@ -441,6 +442,7 @@ async def _member_configs_async(
         .where(
             ModelConfig.tenant_id == tenant_id,
             ModelConfig.provider != ModelProvider.COMPOSITE,
+            ModelConfig.custom_channel_id.is_(None) | ModelConfig.is_legacy_channel.is_(True),
             tuple_(ModelConfig.provider, ModelConfig.name).in_(list(pairs)),
         )
         .order_by(

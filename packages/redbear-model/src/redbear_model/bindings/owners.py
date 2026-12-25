@@ -108,7 +108,9 @@ def query_local(db: Session, owner: Owner, query: Query) -> References:
     if owner != "identity" and not query.public:
         if not query.workspace_ids:
             raise client.Unavailable("缺少空间范围")
-        scopes = client.resolve(query.workspace_ids)
+        scopes = client.resolve(
+            query.workspace_ids, embedding_tenant=query.tenant_id if owner == "memory" and not query.history else None,
+        )
         if any(scope.tenant_id != query.tenant_id for scope in scopes.values()):
             raise client.Unavailable("空间与租户不匹配")
     elif owner == "identity" and query.workspace_ids:
@@ -118,7 +120,10 @@ def query_local(db: Session, owner: Owner, query: Query) -> References:
         model_ids=query.model_ids if query.public else (),
     )
     src = Source(db, owner, query)
-    _READ[owner](src)
+    if owner == "memory":
+        memory.read(src, scopes)
+    else:
+        _READ[owner](src)
     if src.data.invalid:
         raise client.Unavailable("存在无法解析的引用")
     return src.data

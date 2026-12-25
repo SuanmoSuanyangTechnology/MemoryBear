@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, NaiveDatetime
 
@@ -31,7 +32,13 @@ class PlatformModelStatusRequest(BaseModel):
     is_active: bool = Field(..., description="启用/停用")
 
 
+class OpeningCleanup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    opening_id: UUID
+
+
 class PlatformChannelProvisionRequest(BaseModel):
+    opening_id: UUID | None = None
     tenant_name: str = Field(..., min_length=1, description="租户名")
     quota_limit: float = Field(..., ge=0, description="兼容旧请求字段，本地签发不处理额度")
 

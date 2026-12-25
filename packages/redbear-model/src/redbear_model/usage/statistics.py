@@ -15,7 +15,12 @@ def channel_load_query(row: Any, tenant_id: UUID, since: datetime) -> Select:
             row.tenant_id == tenant_id,
             row.channel_id.is_not(None),
             (row.invocation_id.is_(None) & (row.created_at >= since))
-            | (row.call_status.is_not(None) & (row.call_completed_at >= since)),
+            # 平台语音单独结算，不参与推理渠道的负载选路。
+            | (
+                row.call_status.is_not(None)
+                & (row.call_completed_at >= since)
+                & (row.capability != "tts")
+            ),
         )
         .group_by(row.channel_id)
     )

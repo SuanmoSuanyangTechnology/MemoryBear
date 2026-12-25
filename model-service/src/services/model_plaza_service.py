@@ -370,6 +370,15 @@ class ModelPlazaService:
         created = 0
         for offset in range(0, len(tenant_ids), batch_size):
             batch = tenant_ids[offset : offset + batch_size]
+            # 与开户、存量补齐按相同次序锁渠道，再复核配置是否已存在。
+            batch = [row[0] for row in db.query(ModelChannel.tenant_id).filter(
+                ModelChannel.tenant_id.in_(batch),
+                ModelChannel.provider == ModelProvider.SPEEDBEAR.value,
+                ModelChannel.source == "platform",
+                ModelChannel.is_active.is_(True),
+                ModelChannel.api_base.is_(None),
+                ~ModelChannel.extra.op("?")("revoked"),
+            ).order_by(ModelChannel.tenant_id).with_for_update().all()]
             existing_ids = {
                 row[0]
                 for row in (
@@ -385,6 +394,7 @@ class ModelPlazaService:
             }
             missing = [tenant_id for tenant_id in batch if tenant_id not in existing_ids]
             if not missing:
+                db.commit()
                 continue
             db.add_all(
                 [_build_tenant_platform_config(model, tenant_id=tenant_id) for tenant_id in missing]
@@ -395,53 +405,55 @@ class ModelPlazaService:
         return created
 
     @staticmethod
-    def provision_official_models_for_tenant(
-        db: Session,
-        tenant_id: uuid.UUID,
-        *,
-        batch_size: int = 200,
+    def add_missing_official_models(
+        db: Session, tenant_ids: list[uuid.UUID], *, batch_size: int = 200
     ) -> int:
-        """Backfill all listed official models for a newly provisioned tenant."""
-        official_models = (
-            db.query(ModelBase)
-            .filter(
-                ModelBase.is_official.is_(True),
-                ModelBase.listing_status == "listed",
-                ModelBase.is_deprecated.is_(False),
-            )
-            .order_by(ModelBase.id.asc())
-            .all()
-        )
-        if not official_models:
+        """调用方已按租户顺序锁定有效平台渠道，配置与渠道在同一事务内提交。"""
+        if not tenant_ids:
             return 0
-        official_models = [model for model in official_models if _official_model_available(model)]
-        if not official_models:
-            return 0
+        models = db.query(ModelBase).filter(
+            ModelBase.is_official.is_(True),
+            ModelBase.listing_status == "listed",
+            ModelBase.is_deprecated.is_(False),
+        ).order_by(ModelBase.id).all()
+        models = [model for model in models if _official_model_available(model)]
         created = 0
-        for offset in range(0, len(official_models), batch_size):
-            batch = official_models[offset : offset + batch_size]
-            model_ids = [model.id for model in batch]
-            existing_ids = {
-                row[0]
-                for row in (
-                    db.query(ModelConfig.model_id)
-                    .filter(
-                        ModelConfig.tenant_id == tenant_id,
-                        ModelConfig.model_id.in_(model_ids),
-                        ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
-                        ModelConfig.channel_id.is_(None),
-                    )
-                    .all()
-                )
-            }
-            missing = [model for model in batch if model.id not in existing_ids]
-            if not missing:
-                continue
-            db.add_all(
-                [_build_tenant_platform_config(model, tenant_id=tenant_id) for model in missing]
+        for offset in range(0, len(models), batch_size):
+            batch = models[offset : offset + batch_size]
+            existing = set(
+                db.query(ModelConfig.tenant_id, ModelConfig.model_id).filter(
+                    ModelConfig.tenant_id.in_(tenant_ids),
+                    ModelConfig.model_id.in_([model.id for model in batch]),
+                    ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
+                    ModelConfig.channel_id.is_(None),
+                ).all()
             )
-            db.commit()
-            created += len(missing)
+            missing = [
+                _build_tenant_platform_config(model, tenant_id=tenant_id)
+                for tenant_id in tenant_ids
+                for model in batch
+                if (tenant_id, model.id) not in existing
+            ]
+            if missing:
+                db.bulk_save_objects(missing)
+                created += len(missing)
+        return created
+
+    @staticmethod
+    def provision_official_models_for_tenant(
+        db: Session, tenant_id: uuid.UUID, *, batch_size: int = 200
+    ) -> int:
+        """开通与上架共用渠道行锁，不重复写入，也不恢复已停用的配置。"""
+        from .platform_channel_service import _locked_channel
+
+        with db.begin():
+            channel = _locked_channel(db, tenant_id)
+            if (channel is None or not channel.is_active or "revoked" in channel.extra
+                    or channel.api_base is not None):
+                raise BusinessException("平台渠道不可用", BizCode.FORBIDDEN)
+            created = ModelPlazaService.add_missing_official_models(
+                db, [tenant_id], batch_size=batch_size
+            )
         if created:
             invalidate_workspace_model_options((tenant_id,), public_catalog_changed=False)
         return created
