@@ -1,15 +1,11 @@
 """Internal routes for working-memory read endpoints (T01–T04).
 
-The API-key face published only ``conversations``/``messages``/``source_messages``
-(the monolith's ``memory_working_api_controller``), so exactly those three are
-registered with ``@external_api``; ``sources`` and ``detail`` stay JWT-only. The
-monolith's
-``memory_profile_proxy`` forwards to these paths when
-``ENABLE_MEMORY_PROFILE`` is true at API startup.
+All five routes are available through the gateway's API-key allowlist and
+tracked with ``@external_api``.
 
 Response ``msg`` strings stay hardcoded on purpose: the monolith returns the
 same literals regardless of request language, so these endpoints do not
-consume the i18n middleware. The detail route is JWT-only and may await a jobs summary.
+consume the i18n middleware. The detail route may await a jobs summary.
 """
 
 from __future__ import annotations
@@ -50,6 +46,7 @@ def _handler(request: Request) -> WorkingMemoryHandler:
     response_model=ApiResponse[ConversationDetailData],
     dependencies=[_USER_MEMORY],
 )
+@external_api
 async def get_detail(
     request: Request,
     context: Context,
@@ -108,6 +105,7 @@ async def get_messages(
     response_model=ApiResponse[list[SourceStatItem]],
     dependencies=[_USER_MEMORY],
 )
+@external_api
 async def get_sources(
     request: Request,
     context: Context,
