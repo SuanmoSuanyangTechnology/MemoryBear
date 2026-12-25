@@ -35,7 +35,10 @@ import logging
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+from redbear_model.bindings import client as model_bindings
+
 from src.common.redis_cache import invalidate_cache
+from src.core.adapters.read.degrade_cache import RedisDegradeCache
 from src.infrastructure.idempotency import (
     DEFAULT_TTL_SECONDS,
     DERIVED_TTL_SECONDS,
@@ -48,7 +51,6 @@ from src.infrastructure.idempotency import (
 )
 from src.infrastructure.reembed_tasks import dispatch_reembed_job
 from src.repositories.memory_config import MemoryConfigReadRepository
-from src.repositories.model_config import ModelConfigRepository
 from src.repositories.reembed_status_mutation import (
     ACTIVE_JOB_EXISTS,
     CREATED,
@@ -79,7 +81,6 @@ class ReembedJobService:
     def __init__(self, runtime: ProfileRuntime) -> None:
         self.runtime = runtime
         self.repository = ReembedRetryMutationRepository(runtime.postgres)
-        self.models = ModelConfigRepository(runtime.postgres)
         self.configs = MemoryConfigReadRepository(runtime.postgres)
         # ``getattr`` keeps the unit-test fakes (partial runtimes) working; a
         # missing manager just means "no reservation" (see IdempotencyStore).
@@ -115,18 +116,7 @@ class ReembedJobService:
             None if old_embedding_config_id is None else str(old_embedding_config_id)
         )
 
-        old_model_name, new_model_name = await self._resolve_model_names(
-            tenant_id=tenant_id,
-            old_config_id=old_embedding_config_id,
-            new_config_id=new_embedding_config_id,
-        )
-
-        # The host registers a rebuild only when the embedding slot changed AND
-        # the two configs resolve to different underlying models. Equal names
-        # (including "both unresolved", exactly as the host compares them) mean
-        # the vector space did not change. A no-op is a success and still
-        # invalidates the cached memory configs, like the host, which runs that
-        # side effect regardless of whether a job was created.
+        # 同名自备配置或受保护的分组可能属于不同向量空间。旧配置仍按调用名比较。
         slot_unchanged = old_config is not None and old_config == new_config
         if slot_unchanged:
             # The host never enters the embedding branch, so it never guards.
@@ -141,11 +131,18 @@ class ReembedJobService:
         # compares model names: swapping between two configs of the same model
         # during a rebuild is refused too (409). The create path repeats this
         # check under the workspace lock in ``create_job``.
-        if old_model_name == new_model_name:
+        old_model_name, new_model_name, protected = await self._resolve_model_names(
+            tenant_id=tenant_id,
+            old_config_id=old_embedding_config_id,
+            new_config_id=new_embedding_config_id,
+        )
+
+        if old_model_name == new_model_name and not protected:
             if await self.repository.active_job_id(workspace_id) is not None:
                 raise ReembedJobCreateConflictError(
                     "该工作空间已有进行中的重算任务，不能重复登记"
                 )
+            await self._mark_registered(workspace_id, new_embedding_config_id)
             await self._invalidate_memory_config_caches(workspace_id)
             return {"job_id": None, "task_id": None, "created": False}
 
@@ -166,6 +163,7 @@ class ReembedJobService:
                     workspace_id,
                     key,
                 )
+                await self._mark_registered(workspace_id, new_embedding_config_id)
                 return dict(reservation.response)
             # "done" with no readable response: treat it as still running rather
             # than registering the job a second time.
@@ -193,11 +191,17 @@ class ReembedJobService:
             await self._abort(scope, key, fingerprint)
             raise
 
+        await self._mark_registered(workspace_id, new_embedding_config_id)
         await self._complete(scope, key, fingerprint, result, ttl_seconds)
         # The host invalidates after its commit, whether or not a job was
         # created; a broker-rejected dispatch still counts as created here.
         await self._invalidate_memory_config_caches(workspace_id)
         return result
+
+    async def _mark_registered(self, workspace_id: UUID, model_id: UUID) -> None:
+        redis = getattr(self.runtime, "redis", None)
+        if redis is not None:
+            await RedisDegradeCache(redis).registered(workspace_id, model_id)
 
     async def _register(
         self,
@@ -251,26 +255,9 @@ class ReembedJobService:
         tenant_id: UUID,
         old_config_id: UUID | None,
         new_config_id: UUID | None,
-    ) -> tuple[str | None, str | None]:
-        """``model_configs.name`` for both configs — the host's ``model_name``.
-
-        The host resolves through ``get_runtime_model_view_async`` and turns a
-        resolution failure into ``None``; the names are then compared for
-        equality. Same visibility rule here (the tenant's own rows plus public
-        ones). A lookup error is not a "model unchanged" verdict: the host lets
-        database errors fail the switch too.
-        """
-
-        ids = [model_id for model_id in (old_config_id, new_config_id) if model_id]
-        rows: dict[UUID, dict[str, Any]] = {}
-        if ids:
-            rows = await self.models.get_models(ids, tenant_id)
-
-        def _name(model_id: UUID | None) -> str | None:
-            row = rows.get(model_id) if model_id is not None else None
-            return None if row is None else row.get("name")
-
-        return _name(old_config_id), _name(new_config_id)
+    ) -> tuple[str | None, str | None, bool]:
+        """批量读取切换两侧的名称和向量空间约束。"""
+        return await model_bindings.embedding_switch(tenant_id, old_config_id, new_config_id)
 
     async def _invalidate_memory_config_caches(self, workspace_id: UUID) -> None:
         """Drop ``memory_config:{config_id}`` for the whole workspace.

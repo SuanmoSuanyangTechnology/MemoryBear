@@ -31,6 +31,7 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..models.models_model import ModelChannel
+from ..repositories.model_channel_repository import channel_updated_at
 from .channel_registry import notify_channel_change
 
 logger = logging.getLogger(__name__)
@@ -97,24 +98,30 @@ class CooldownTracker:
 
     def record(self, candidate: FailoverCandidate, exc: BaseException) -> None:
         """编排层放弃决策点回调（解密失败/瞬时耗尽/可换渠道三处触发）。"""
+        channel = candidate.channel
+        self.record_channel(channel.id, channel.tenant_id, channel.provider, exc)
+
+    def record_channel(
+        self, channel_id: uuid.UUID, tenant_id: uuid.UUID, provider: str, exc: BaseException
+    ) -> None:
+        """平台调用只需渠道身份，不能为冷却而加载渠道凭据。"""
         if not self._enabled:
             return
         reason = cooldown_trigger_reason(exc)
         if reason is None:
             return
-        channel = candidate.channel
         # 同渠道多次放弃取最新 until（单调推进）；快照已过冷却期的重复置冷无害（守卫拦截）
-        self._entries[channel.id] = CooldownEntry(
-            channel_id=channel.id,
-            tenant_id=channel.tenant_id,
-            provider=channel.provider,
+        self._entries[channel_id] = CooldownEntry(
+            channel_id=channel_id,
+            tenant_id=tenant_id,
+            provider=provider,
             until_ms=int(time.time() * 1000) + self._seconds * 1000,
         )
         logger.warning(
             "channel %s cooled for %ss (provider=%s, reason=%s)",
-            channel.id,
+            channel_id,
             self._seconds,
-            channel.provider,
+            provider,
             reason,
         )
 
@@ -147,7 +154,10 @@ async def mark_cooldowns(
                         (ModelChannel.cooldown_until_ms.is_(None))
                         | (ModelChannel.cooldown_until_ms < entry.until_ms),
                     )
-                    .values(cooldown_until_ms=entry.until_ms)
+                    .values(
+                        cooldown_until_ms=entry.until_ms,
+                        updated_at=channel_updated_at(),
+                    )
                 )
                 if result.rowcount > 0:
                     notified.add((entry.tenant_id, entry.provider))

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal
 from urllib.parse import quote_plus
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, Json, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 
@@ -41,6 +41,7 @@ class ModelServiceSettings(BaseSettings):
     # (model:usage:<DB_NAME>, host alert bridge), acl:rules (identity-written)
     # and runtime_model_info invalidation keys are shared.
     redis_db: int = Field(default=0, ge=0, validation_alias="REDIS_DB")
+    redis_db_celery_broker: int = Field(default=3, ge=0, validation_alias="REDIS_DB_CELERY_BROKER")
     # Usage-event stream key. Leave empty to derive ``model:usage:<DB_NAME>`` so
     # deployments that share one Redis but own separate databases consume only
     # their own events; set explicitly only when those deployments share a
@@ -60,6 +61,22 @@ class ModelServiceSettings(BaseSettings):
     model_credentials_key: SecretStr = Field(
         default=SecretStr(""),
         validation_alias="MODEL_CREDENTIALS_KEY",
+    )
+    model_speech_internal_token: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias="MODEL_SPEECH_INTERNAL_TOKEN",
+        repr=False,
+        exclude=True,
+    )
+    speedbear_inference_api_key: SecretStr = Field(
+        default=SecretStr(""), validation_alias="SPEEDBEAR_INFERENCE_API_KEY",
+        repr=False, exclude=True,
+    )
+    ops_service_base_url: str = Field(default="", validation_alias="OPS_SERVICE_BASE_URL")
+    identity_service_base_url: str = Field(default="", validation_alias="IDENTITY_SERVICE_BASE_URL")
+    model_service_billing_credential: SecretStr = Field(
+        default=SecretStr(""), validation_alias="MODEL_SERVICE_BILLING_CREDENTIAL",
+        repr=False, exclude=True,
     )
     speedbear_base_url: str = Field(
         default="https://testspeedbear.redbearai.com",
@@ -102,6 +119,9 @@ class ModelServiceSettings(BaseSettings):
         validation_alias="EMBEDDING_MAX_WORKERS",
     )
     model_concurrency: int = Field(default=5, ge=1, validation_alias="MODEL_CONCURRENCY")
+    model_custom_private_targets: Json[tuple[str, ...]] | tuple[str, ...] = Field(
+        default=(), validation_alias="MODEL_CUSTOM_PRIVATE_TARGETS"
+    )
     model_http_max_connections: int = Field(
         default=300,
         ge=1,

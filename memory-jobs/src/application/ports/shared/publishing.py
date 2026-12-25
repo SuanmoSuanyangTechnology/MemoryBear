@@ -37,6 +37,8 @@ class UnitPublisher(Protocol):
         self, *, end_user_id: str, inflight_token: str
     ) -> None: ...
 
+    def publish_draft_data_clean(self, *, end_user_id: str) -> None: ...
+
     def publish_profile_cache(
         self,
         *,
@@ -48,6 +50,8 @@ class UnitPublisher(Protocol):
         priority: Priority,
         dispatch_index: int,
     ) -> None: ...
+
+    def publish_emotion_stats(self, *, end_user_id: str, inflight_token: str) -> None: ...
 
     def publish_implicit_emotions(
         self,

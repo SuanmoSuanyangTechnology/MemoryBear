@@ -14,6 +14,7 @@ from ..knowledge_graph.config import GraphPipeline
 from ..models.chunk import DocumentChunk
 
 if TYPE_CHECKING:
+    from ...repositories.qa import Library
     from ..faq.index import FAQTarget
 
 
@@ -35,6 +36,7 @@ class ModelRuntimeSnapshot:
     provider: str
     profile: ModelProfile = field(repr=False)
     config_fingerprint: str | None = None
+    require_projection_id: bool = False
 
     @classmethod
     def from_view(cls, view: Any, tenant_id: uuid.UUID) -> ModelRuntimeSnapshot:
@@ -103,6 +105,7 @@ class RetrievalTarget:
     embedding: ModelRuntimeSnapshot
     reranker: ModelRuntimeSnapshot | None
     faq: FAQTarget | None = None
+    qa: Library | None = None
 
 
 @dataclass(frozen=True)

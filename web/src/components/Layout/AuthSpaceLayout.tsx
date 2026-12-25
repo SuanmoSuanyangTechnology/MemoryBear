@@ -19,7 +19,7 @@
 
 import { Outlet } from 'react-router-dom';
 import { useEffect, type FC } from 'react';
-import { Layout, Flex } from 'antd';
+import { Layout, Flex, Spin } from 'antd';
 
 import useRouteGuard from '@/hooks/useRouteGuard';
 import { useNavigationBreadcrumbs } from '@/hooks/useNavigationBreadcrumbs';
@@ -27,8 +27,10 @@ import AppHeader from '@/components/Header';
 import Sider from '@/components/SiderMenu';
 import ErrorBoundary from '@/components/ErrorBoundary'
 import { useUser } from '@/store/user';
+import { useWorkspaceModels } from '@/store/workspaceModels';
 import { cookieUtils } from '@/utils/request';
 import Banners from './Banner';
+import DeprecatedModelsNotice from './DeprecatedModelsNotice';
 
 
 const { Content } = Layout;
@@ -39,9 +41,11 @@ const { Content } = Layout;
  */
 const AuthSpaceLayout: FC = () => {
   const { getUserInfo, getStorageType } = useUser();
-  
-  // Use route guard hook to handle authentication and permission checks for space context
-  useRouteGuard('space');
+  const fetchWorkspaceModels = useWorkspaceModels((state) => state.fetch);
+  const clearWorkspaceModels = useWorkspaceModels((state) => state.clear);
+
+  // Use route guard hook to handle authentication, permission and storage type checks for space context
+  const { isBlocked } = useRouteGuard('space');
   
   // Automatically update breadcrumb navigation based on current route in space context
   useNavigationBreadcrumbs('space');
@@ -57,6 +61,19 @@ const AuthSpaceLayout: FC = () => {
     }
   }, []);
 
+  // Space-level global call: load workspace models to detect deprecated models
+  useEffect(() => {
+    if (!cookieUtils.get('authToken')) return;
+    fetchWorkspaceModels();
+  }, [fetchWorkspaceModels]);
+
+  // Reset cached config when leaving the space layout so re-entering refetches
+  useEffect(() => {
+    return () => {
+      clearWorkspaceModels();
+    };
+  }, [clearWorkspaceModels]);
+
   return (
     <Layout className="rb:min-h-screen!">
       {/* Sidebar navigation configured for space mode */}
@@ -68,10 +85,11 @@ const AuthSpaceLayout: FC = () => {
         <Content className="rb:px-3! rb:pb-3! rb:z-0! rb:flex-1! rb:overflow-y-auto!">
           <Flex vertical gap={0} className="rb:h-full!">
             <Banners />
+            <DeprecatedModelsNotice />
             <div className="rb:flex-1 rb:min-h-0! rb:overflow-hidden!">
               {/* Keep sidebar/header visible when a lazy route chunk fails to load */}
               <ErrorBoundary>
-                <Outlet />
+                {isBlocked ? null : <Outlet />}
               </ErrorBoundary>
             </div>
           </Flex>

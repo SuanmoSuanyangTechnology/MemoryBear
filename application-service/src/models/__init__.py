@@ -37,7 +37,6 @@ from .model_usage_record import ModelUsageRecord
 from .models_model import (
     LoadBalanceStrategy,
     Modality,
-    ModelApiKey,
     ModelBase,
     ModelCapability,
     ModelChannel,
@@ -134,7 +133,6 @@ __all__ = [
     "MessageReport",
     "MessageReportType",
     "Modality",
-    "ModelApiKey",
     "ModelBase",
     "ModelCapability",
     "ModelChannel",

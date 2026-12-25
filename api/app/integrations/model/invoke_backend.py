@@ -70,7 +70,9 @@ def ref_from_snapshot(snapshot: "ModelRuntimeSnapshot") -> RemoteInvokeRef:
     )
 
 
-def ref_from_model_info(info: "ModelInfo") -> RemoteInvokeRef:
+def ref_from_model_info(
+    info: ModelInfo, *, workspace_id: UUID | None = None
+) -> RemoteInvokeRef:
     """运行期模型视图（非解密 ``ModelInfo``）→ 引用：口径同 :func:`ref_from_snapshot`。
 
     视图缺归属（``model_config_id`` / ``tenant_id``）即无法归因，响亮拒止——按缺省租户
@@ -86,6 +88,7 @@ def ref_from_model_info(info: "ModelInfo") -> RemoteInvokeRef:
     return RemoteInvokeRef(
         config_id=UUID(str(config_id)),
         tenant_id=UUID(str(tenant_id)),
+        workspace_id=workspace_id,
     )
 
 
@@ -114,11 +117,11 @@ def _non_blank(texts: Sequence[str]) -> tuple[list[str], list[int]]:
     return kept, positions
 
 
-def _embedding_request(ref: RemoteInvokeRef, texts: Sequence[str]) -> InvokeRequest:
+def _embedding_request(ref: RemoteInvokeRef, texts: Sequence[str], purpose: str) -> InvokeRequest:
     return InvokeRequest(
         config_id=ref.config_id,
         type=ModelType.EMBEDDING,
-        params={"input": list(texts)},
+        params={"input": list(texts), "purpose": purpose},
         stream=False,
     )
 
@@ -176,25 +179,25 @@ def _ranked(data: Any, positions: Sequence[int]) -> list[dict[str, Any]]:
     return ranked
 
 
-async def acall_embedding(ref: RemoteInvokeRef, texts: Sequence[str]) -> list[list[float] | None]:
+async def acall_embedding(ref: RemoteInvokeRef, texts: Sequence[str], *, purpose: str = "index") -> list[list[float] | None]:
     """异步批量向量化：返回与入参等长的列表，空白位为 ``None``。"""
 
     kept, positions = _non_blank(texts)
     if not kept:
         return [None] * len(texts)
     client = get_model_invoke_client()
-    data = await client.call(_embedding_request(ref, kept), context_from_ref(ref))
+    data = await client.call(_embedding_request(ref, kept, purpose), context_from_ref(ref))
     return _scatter(_vectors(data, expected=len(kept)), positions, size=len(texts))
 
 
-def call_embedding_sync(ref: RemoteInvokeRef, texts: Sequence[str]) -> list[list[float] | None]:
+def call_embedding_sync(ref: RemoteInvokeRef, texts: Sequence[str], *, purpose: str = "index") -> list[list[float] | None]:
     """同步孪生（ES 向量链路的写/检索链路本身即同步）。"""
 
     kept, positions = _non_blank(texts)
     if not kept:
         return [None] * len(texts)
     client = get_model_invoke_sync_client()
-    data = client.call(_embedding_request(ref, kept), context_from_ref(ref))
+    data = client.call(_embedding_request(ref, kept, purpose), context_from_ref(ref))
     return _scatter(_vectors(data, expected=len(kept)), positions, size=len(texts))
 
 

@@ -15,6 +15,7 @@ from fastapi import FastAPI
 from observability_core.logging import setup_logging
 from observability_core.middleware import TraceIdMiddleware
 from observability_core.request_logging import RequestLoggingMiddleware
+from redbear_model.bindings.api import install as install_model_references
 
 from src import db
 from src import redis as iredis
@@ -27,6 +28,7 @@ configure_permission_runtime()
 from src.controllers import (
     acl,
     api_key_verify,
+    billing_token,
     jwks,
     sso_provisioning,
     tenant_admins,
@@ -121,7 +123,9 @@ register_identity_plugins()
 app.add_middleware(RequestLoggingMiddleware, service_name="identity-service")
 app.add_middleware(TraceIdMiddleware)
 app.add_middleware(LanguageContextMiddleware)
+install_model_references(app, "identity", lambda _: db.get_async_db_context())
 app.include_router(jwks.router)
+app.include_router(billing_token.router)
 app.include_router(user_snapshot.router)
 app.include_router(api_key_verify.router)
 app.include_router(acl.router)

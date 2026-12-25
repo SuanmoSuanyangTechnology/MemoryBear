@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timedelta
 
-from sqlalchemy import delete, func, or_, select, text, update
+from redbear_model import ChannelSource
+from sqlalchemy import ColumnElement, case, delete, func, literal, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from app.core.utils.datetime_utils import utcnow_naive
@@ -16,6 +18,16 @@ from app.models.models_model import ModelChannel
 
 # update_attributes 中 api_base 的哨兵：显式传 None 表示"改为 NULL"，传 _UNSET 表示"不改"
 _UNSET = object()
+
+
+def channel_updated_at() -> ColumnElement[datetime]:
+    """仅平台行的版本需要严格推进，防止同微秒写入或时钟回拨。"""
+    now = utcnow_naive()
+    return case(
+        (ModelChannel.source == ChannelSource.PLATFORM,
+         func.greatest(now, ModelChannel.updated_at + timedelta(microseconds=1))),
+        else_=now,
+    )
 
 
 class ModelChannelRepository:
@@ -225,9 +237,17 @@ class ModelChannelRepository:
         if is_active is not _UNSET:
             values["is_active"] = is_active
         if extra is not _UNSET:
-            values["extra"] = extra if extra is not None else {}
+            # 旧账修补只能补缺失字段，保留并发提交的撤销标记及凭据来源。
+            patch = {
+                k: v for k, v in (extra or {}).items() if k not in ("revoked", "local_credential")
+            }
+            merged = literal(patch, type_=ModelChannel.extra.type).op("||")(ModelChannel.extra)
+            values["extra"] = case(
+                (ModelChannel.source == ChannelSource.PLATFORM, merged),
+                else_=literal(extra or {}, type_=ModelChannel.extra.type),
+            )
         if values:
-            values["updated_at"] = utcnow_naive()
+            values["updated_at"] = channel_updated_at()
             self.db.execute(
                 update(ModelChannel).where(ModelChannel.id == channel_id).values(**values)
             )

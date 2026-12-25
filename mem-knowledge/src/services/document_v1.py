@@ -19,6 +19,7 @@ from ..parser_configuration.api import configuration_error
 from ..parser_configuration.entities import ConfigurationError, KnowledgeConfiguration
 from ..parser_configuration.legacy import validate_document_chunk_mode
 from ..repositories.parser_configuration import (
+    ParserConfigurationRepository,
     document_configuration,
     knowledge_configuration,
 )
@@ -28,6 +29,7 @@ from . import document as shared
 from . import file as file_service
 from . import knowledge as knowledge_service
 from .document_models import DOCUMENT_MEDIA_FIELDS, load_workspace_media_models_async
+from .document_processing import document_media_field
 from .document_upload_policy import validate_document_upload_extension
 from .knowledge_file_storage import generate_kb_file_key
 from .knowledge_model_validation import (
@@ -88,6 +90,7 @@ async def validate_models(
     knowledge: KnowledgeConfiguration,
     principal: Principal,
     runtime: ProcessRuntime,
+    filename: str,
 ) -> None:
     models = {
         field_name: getattr(configuration, f"{kind}_model_id") or (
@@ -96,16 +99,41 @@ async def validate_models(
         for kind, field_name in DOCUMENT_MEDIA_FIELDS.items()
     }
     await validate_requested_knowledge_models(db, models, principal.tenant_id)
-    if configuration.multimodal_enabled and any(model_id is None for model_id in models.values()):
+    # 空间回退不写入文档，只检查本文件实际使用的默认模型，避免无关的失效渠道阻塞上传。
+    field = document_media_field(filename)
+    if configuration.multimodal_enabled and models[field] is None:
         workspace = await ReferenceRepository.get_workspace(db, principal.workspace_id)
         if workspace is not None:
-            workspace_models = await load_workspace_media_models_async(
+            defaults = await load_workspace_media_models_async(
                 db, configuration, knowledge, workspace,
             )
-            models.update({
-                field_name: model.model_config_id for field_name, model in workspace_models.items()
-            })
+            if field in defaults:
+                models[field] = defaults[field].model_config_id
     await validate_requested_knowledge_model_availability(models, principal, runtime.model_runtime)
+
+
+async def patch_document_configuration(
+    db: AsyncSession, document_id: UUID, nested: dict[str, Any],
+    principal: Principal, runtime: ProcessRuntime,
+) -> Document:
+    document = await shared.get_document(db, document_id, principal)
+    if document is None:
+        raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
+    owner = await require_knowledge(db, cast(UUID, document.kb_id), principal)
+    knowledge = knowledge_configuration(owner)
+    current = document_configuration(document)
+    proposed = merge_configuration(current, nested, knowledge)
+    validate_document_chunk_mode(knowledge, proposed, current=current)
+    # 渠道检查可能访问模型服务，必须在文档条件更新之前完成。
+    await validate_models(db, proposed, knowledge, principal, runtime, document.file_name)
+    saved = await db.run_sync(
+        lambda session: ParserConfigurationRepository(session).update_document_configuration(
+            document, owner, current, knowledge, proposed,
+        )
+    )
+    if not saved:
+        raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="configuration changed")
+    return document
 
 
 async def prepare_rechunk(
@@ -191,7 +219,7 @@ async def prepare_upload(
     preset = knowledge_configuration(knowledge)
     configuration = merge_configuration(document_preset(preset), nested, preset)
     validate_document_chunk_mode(preset, configuration)
-    await validate_models(db, configuration, preset, principal, runtime)
+    await validate_models(db, configuration, preset, principal, runtime, filename)
     file_id = uuid4()
     return file_service.UploadPlan(
         file_id=file_id,

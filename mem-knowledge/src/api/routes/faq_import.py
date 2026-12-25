@@ -1,23 +1,20 @@
 """管理端 FAQ 异步导入入口。"""
 
-import asyncio
-import json
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
 from ...application.runtime import ProcessRuntime
-from ...errors import KnowledgeError
 from ...services import wiki_faq_import as service
-from ..dependencies import Principal, get_runtime
-from ..permission_dependencies import KNOWLEDGE_READ, require_knowledge_action
+from ..dependencies import Principal, get_runtime, manager_principal
+from ..import_payload import JSON_ENVELOPE_BYTES, read_import_payload
+from ..permission_dependencies import exempt
 from ..schemas.common import SuccessEnvelope, success
-from .wiki_faq import manager_principal, scope_for
+from .wiki_faq import scope_for
 
 router = APIRouter(prefix="/knowledges/{kb_id}/faqs/import", tags=["wiki-faq"])
-JSON_ENVELOPE_BYTES = 1024 * 1024
 
 
 class FAQImportItem(BaseModel):
@@ -38,26 +35,7 @@ class FAQImportActiveTask(BaseModel):
 
 
 async def read_payload(request: Request, max_bytes: int) -> FAQImportRequest:
-    media = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-    if media != "application/json":
-        raise KnowledgeError.from_code("KB_QA_IMPORT_FILE_TYPE_UNSUPPORTED", status_code=415)
-    body = bytearray()
-    async for chunk in request.stream():
-        if len(body) + len(chunk) > max_bytes:
-            raise KnowledgeError.from_code("KB_HTTP_TOO_LARGE", status_code=413)
-        body.extend(chunk)
-    try:
-        value = await asyncio.to_thread(json.loads, body)
-    except (ValueError, UnicodeDecodeError) as exc:
-        raise KnowledgeError.from_code("KB_VALIDATION_ERROR", status_code=400) from exc
-    try:
-        return await asyncio.to_thread(FAQImportRequest.model_validate, value)
-    except ValidationError as exc:
-        from fastapi.exceptions import RequestValidationError
-
-        raise RequestValidationError(
-            exc.errors(include_input=False, include_context=False)
-        ) from exc
+    return await read_import_payload(request, max_bytes, FAQImportRequest)
 
 
 @router.post(
@@ -86,8 +64,8 @@ async def read_payload(request: Request, max_bytes: int) -> FAQImportRequest:
             },
         }
     },
-    dependencies=[Depends(require_knowledge_action("upload"))],
 )
+@exempt("待确认")
 async def submit_import(
     request: Request,
     kb_id: UUID,
@@ -101,9 +79,11 @@ async def submit_import(
 
 
 @router.get(
-    "", response_model=SuccessEnvelope[FAQImportActiveTask], summary="查询当前 FAQ 导入任务",
-    dependencies=[Depends(KNOWLEDGE_READ)],
+    "",
+    response_model=SuccessEnvelope[FAQImportActiveTask],
+    summary="查询当前 FAQ 导入任务",
 )
+@exempt("待确认")
 async def import_active_task(
     kb_id: UUID,
     principal: Annotated[Principal, Depends(manager_principal)],
@@ -116,8 +96,8 @@ async def import_active_task(
 @router.get(
     "/{task_id}",
     response_model=SuccessEnvelope[dict],
-    dependencies=[Depends(KNOWLEDGE_READ)],
 )
+@exempt("待确认")
 async def import_progress(
     kb_id: UUID,
     task_id: UUID,

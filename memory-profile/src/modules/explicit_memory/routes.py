@@ -25,6 +25,7 @@ from src.common.responses import ApiResponse
 from src.middleware.auth import MemoryPrincipal
 from src.middleware.identity import require_memory_context
 from src.modules.explicit_memory.handler import ExplicitMemoryHandler
+from src.permission_runtime import require_tenant_menu
 from src.schemas.explicit_memory import (
     DetailsRequest,
     EpisodicListData,
@@ -36,6 +37,9 @@ from src.schemas.explicit_memory import (
 
 router = APIRouter(tags=["Explicit Memory"])
 Context = Annotated[MemoryPrincipal, Depends(require_memory_context)]
+_USER_MEMORY = Depends(
+    require_tenant_menu("business.user_memory", resource_guard="current_workspace")
+)
 
 
 def _handler(request: Request) -> ExplicitMemoryHandler:
@@ -45,6 +49,7 @@ def _handler(request: Request) -> ExplicitMemoryHandler:
 @router.post(
     "/memory/explicit-memory/overview",
     response_model=ApiResponse[OverviewData],
+    dependencies=[_USER_MEMORY],
 )
 async def get_explicit_memory_overview(
     request: Request,
@@ -57,6 +62,7 @@ async def get_explicit_memory_overview(
 @router.get(
     "/memory/explicit-memory/episodics",
     response_model=ApiResponse[EpisodicListData],
+    dependencies=[_USER_MEMORY],
 )
 async def get_episodic_memory_list(
     request: Request,

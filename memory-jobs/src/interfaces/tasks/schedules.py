@@ -123,6 +123,20 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             queue=QueueName.MEMORY_SWEEP.value,
             priority=TaskPriority.BACKGROUND,
         ),
+        # Draft end-user cleanup, taken over from the API's ``draft-data-clean``
+        # beat entry. The sweep only enumerates active end users linked to a
+        # hosting user and dispatches one unit per user; the unit deactivates
+        # PostgreSQL first and then deletes graph nodes best-effort.
+        PeriodicTask(
+            key="draft-data-clean",
+            task=TaskName.DRAFT_DATA_SCAN.value,
+            schedule=crontab(hour=settings.draft_data_clean_hour, minute=0),
+            enabled=settings.draft_data_clean_enabled,
+            # A stale daily sweep is superseded by the next run.
+            expires=3600,
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
         PeriodicTask(
             key="write-all-workspaces-memory",
             task=TaskName.MEMORY_INCREMENT_WRITE_ALL_WORKSPACES.value,
@@ -149,6 +163,13 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             enabled=settings.profile_cache_scan_enabled,
             expires=3600,
             # The sweep must never delay a user-triggered refresh.
+            priority=TaskPriority.BACKGROUND,
+        ),
+        PeriodicTask(
+            key="scan-emotion-stats",
+            task=TaskName.EMOTION_STATS_SCAN.value,
+            schedule=crontab(hour=17, minute=0),  # 01:00 Beijing time
+            queue=QueueName.MEMORY_SWEEP.value,
             priority=TaskPriority.BACKGROUND,
         ),
         PeriodicTask(
@@ -195,8 +216,8 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
         # Fallback write sweep, taken over from the API's ``flush-conversation``
         # beat entry. It only enumerates conversations whose write cursor is
         # behind and admits their graph writes through the dispatch admission;
-        # the admitted units keep running on the API's worker, so this entry
-        # gets its own light queue instead of the LLM-bound work queue.
+        # the admitted units run the memory-jobs graph-write task, so this
+        # entry gets its own light queue instead of the LLM-bound graph queue.
         PeriodicTask(
             key="flush-conversation",
             task=TaskName.FLUSH_CONVERSATION.value,

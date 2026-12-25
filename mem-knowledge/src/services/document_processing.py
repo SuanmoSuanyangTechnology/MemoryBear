@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 from pypdf import PdfReader
@@ -60,7 +61,7 @@ from .chunk_batches import batch_identity, fail_batch, persist_batch, start_batc
 from .document_models import load_workspace_media_models, resolve_document_models
 from .document_task_lifecycle import DocumentTaskAborted, ensure_document_active
 from .knowledge_file_storage import KnowledgeFileStorage
-from .knowledge_model_validation import matches_knowledge_model_field
+from .knowledge_model_validation import knowledge_model_accessible, matches_knowledge_model_field
 
 logger = logging.getLogger(__name__)
 
@@ -168,10 +169,6 @@ def _parser_message(message: str | None) -> str | None:
         if image[1] == "failed":
             return "部分图片未能识别，请检查图片内容和识别结果"
         return f"图片识别进度，已处理 {image[2]}/{image[3]} 张"
-    if message.startswith("Audio transcription failed:"):
-        return "音频转写失败，请检查音频内容和转写模型"
-    if message.startswith("Video transcription failed:"):
-        return "视频解析失败，请检查视频内容和视频模型"
     if message.startswith("Failed to chunk embed "):
         return "部分附件未能解析，正文将继续处理。请检查附件能否正常打开"
     return {
@@ -279,14 +276,27 @@ def _estimate_pages(file_name: str, file_binary: bytes) -> int | None:
 def _media_file_url(
     runtime: ProcessRuntime,
     file_key: str,
-    file_name: str,
+    snapshot: ParseDocumentSnapshot,
 ) -> str:
+    # 内网 MinIO 的签名地址对外不可达时，复用已配置的 HTTPS 文件网关。
+    if runtime.settings.storage_type == "minio":
+        prefix = runtime.settings.file_local_server_url.strip().rstrip("/")
+        try:
+            parts = urlsplit(prefix)
+            if (
+                parts.scheme == "https" and parts.hostname and parts.username is None
+                and (parts.port is None or parts.port > 0) and not any(c.isspace() for c in prefix)
+                and not parts.query and not parts.fragment
+            ):
+                return f"{prefix}/files/{snapshot.file_id}?original=true"
+        except ValueError:
+            logger.warning("文件网关地址无效，改用存储签名地址")
     storage = KnowledgeFileStorage(runtime.storage)
     url = runtime.run_async(
         lambda: storage.get_signed_url(
             file_key,
             expires=MEDIA_SIGNED_URL_EXPIRES_SECONDS,
-            file_name=file_name,
+            file_name=snapshot.source_file_name,
         )
     )
     if not url:
@@ -320,6 +330,8 @@ def build_document_vision_model(
             return None
     model_id = getattr(snapshot, field_name)
     if model_id is None:
+        if field_name != "image2text_id":
+            raise model_error(MODEL_FIELD_ROLES[field_name], ModelFailure.CONFIG_INVALID)
         return None
     config = snapshot.workspace_media_models.get(field_name)
     if config is None:
@@ -327,18 +339,20 @@ def build_document_vision_model(
             config = TaskModelFactory(runtime).resolve_view(model_id, snapshot.tenant_id)
         except Exception as exc:
             raise map_model_error(exc, model_role=MODEL_FIELD_ROLES[field_name]) from exc
+    if not knowledge_model_accessible(config, snapshot.tenant_id):
+        raise model_error(MODEL_FIELD_ROLES[field_name], ModelFailure.CONFIG_INVALID)
     if not matches_knowledge_model_field(field_name, config.profile, config.provider):
         raise model_error(MODEL_FIELD_ROLES[field_name], ModelFailure.CAPABILITY_MISMATCH)
     ref = ref_from_view(config, snapshot.tenant_id, workspace_id=snapshot.workspace_id)
     if field_name == "audio2text_id":
         return AudioTranscriptionChunkModel.for_invoke_sync_ref(
             ref, pool=runtime.model_runtime,
-            file_url=_media_file_url(runtime, file_key, snapshot.source_file_name),
+            file_url=_media_file_url(runtime, file_key, snapshot),
         )
     if field_name == "video2text_id":
         return VideoUnderstandingChunkModel.for_invoke_sync_ref(
             ref, pool=runtime.model_runtime,
-            video_url=_media_file_url(runtime, file_key, snapshot.source_file_name),
+            video_url=_media_file_url(runtime, file_key, snapshot),
             lang="Chinese",
         )
     return ImageQWenCV.for_invoke_sync_ref(ref, pool=runtime.model_runtime, lang="Chinese")
@@ -794,7 +808,7 @@ def process_document(
         def progress_callback(prog=None, msg=None):
             nonlocal parser_hint
             text = f"正在解析文档{pages}" if msg == "Start to parse." else _parser_message(msg)
-            if text and text.startswith(("音频转写失败", "视频解析失败", "Word 文档暂时无法解析")):
+            if text and text.startswith("Word 文档暂时无法解析"):
                 parser_hint = text
             display_message = progress_line(text) if text else None
             if display_message and msg != "Start to parse." and text != parser_hint:

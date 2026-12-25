@@ -3,7 +3,7 @@
 注意槽位语义差异：workspaces 六列是**字符串模型名**，presets 六列是 model_configs UUID。
 """
 
-from sqlalchemy import Boolean, Column, String
+from sqlalchemy import Boolean, Column, DateTime, String
 from sqlalchemy.dialects.postgresql import UUID
 
 from ..base import ReadOnlyBase
@@ -28,9 +28,20 @@ class WorkspaceDefaultModelPreset(ReadOnlyBase):
     __tablename__ = "workspace_default_model_presets"
 
     id = Column(UUID(as_uuid=True), primary_key=True)
-    llm_model_config_id = Column(UUID(as_uuid=True), nullable=False)
-    embedding_model_config_id = Column(UUID(as_uuid=True), nullable=False)
-    rerank_model_config_id = Column(UUID(as_uuid=True), nullable=False)
-    vision_model_config_id = Column(UUID(as_uuid=True), nullable=False)
-    audio_model_config_id = Column(UUID(as_uuid=True), nullable=False)
-    video_model_config_id = Column(UUID(as_uuid=True), nullable=False)
+    singleton_key = Column(String, nullable=False)
+    # Legacy config-id slots remain readable during the compatibility window.
+    llm_model_config_id = Column(UUID(as_uuid=True), nullable=True)
+    embedding_model_config_id = Column(UUID(as_uuid=True), nullable=True)
+    rerank_model_config_id = Column(UUID(as_uuid=True), nullable=True)
+    vision_model_config_id = Column(UUID(as_uuid=True), nullable=True)
+    audio_model_config_id = Column(UUID(as_uuid=True), nullable=True)
+    video_model_config_id = Column(UUID(as_uuid=True), nullable=True)
+    # Directory-id slots are the target write shape for new workspaces.
+    llm_model_base_id = Column(UUID(as_uuid=True), nullable=True)
+    embedding_model_base_id = Column(UUID(as_uuid=True), nullable=True)
+    rerank_model_base_id = Column(UUID(as_uuid=True), nullable=True)
+    vision_model_base_id = Column(UUID(as_uuid=True), nullable=True)
+    audio_model_base_id = Column(UUID(as_uuid=True), nullable=True)
+    video_model_base_id = Column(UUID(as_uuid=True), nullable=True)
+    created_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, nullable=True)

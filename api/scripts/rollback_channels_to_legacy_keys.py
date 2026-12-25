@@ -113,12 +113,8 @@ def _analyze(db) -> tuple[list[KeyPlan], dict]:
     from cryptography.exceptions import InvalidTag
     from sqlalchemy import select
 
-    from app.models.models_model import (
-        ModelApiKey,
-        ModelChannel,
-        ModelConfig,
-        model_config_api_key_association,
-    )
+    from _legacy_model_key_models import ModelApiKey, model_config_api_key_association
+    from app.models.models_model import ModelChannel, ModelConfig
     from app.services.channel_registry import parse_members
     from app.services.channel_service import ChannelService
     from app.services.model_profile_view import legacy_view
@@ -318,11 +314,8 @@ def _run_execute(db, plans: list[KeyPlan]) -> dict:
     from cryptography.exceptions import InvalidTag
     from sqlalchemy import func, select
 
-    from app.models.models_model import (
-        ModelApiKey,
-        ModelChannel,
-        model_config_api_key_association,
-    )
+    from _legacy_model_key_models import ModelApiKey, model_config_api_key_association
+    from app.models.models_model import ModelChannel
     from app.services.channel_service import ChannelService
 
     assoc_rows = db.execute(

@@ -3879,12 +3879,6 @@
                 "default": null,
                 "required": true
               },
-              "pruning_scene": {
-                "annotation": "str | None",
-                "constraints": [],
-                "default": null,
-                "required": true
-              },
               "pruning_threshold": {
                 "annotation": "float | None",
                 "constraints": [],
@@ -3898,18 +3892,6 @@
                 "required": true
               },
               "rerank_id": {
-                "annotation": "str | None",
-                "constraints": [],
-                "default": null,
-                "required": true
-              },
-              "scene_id": {
-                "annotation": "str | None",
-                "constraints": [],
-                "default": null,
-                "required": true
-              },
-              "scene_name": {
                 "annotation": "str | None",
                 "constraints": [],
                 "default": null,
@@ -4163,12 +4145,6 @@
               },
               "pruning_enabled": {
                 "annotation": "bool | None",
-                "constraints": [],
-                "default": null,
-                "required": true
-              },
-              "pruning_scene": {
-                "annotation": "str | None",
                 "constraints": [],
                 "default": null,
                 "required": true
@@ -6170,12 +6146,6 @@
               "constraints": [],
               "default": null,
               "required": false
-            },
-            "scene_id": {
-              "annotation": "uuid.UUID | None",
-              "constraints": [],
-              "default": null,
-              "required": false
             }
           },
           "in": "body",
@@ -6389,12 +6359,6 @@
             },
             "pruning_enabled": {
               "annotation": "bool | None",
-              "constraints": [],
-              "default": null,
-              "required": false
-            },
-            "pruning_scene": {
-              "annotation": "str | None",
               "constraints": [],
               "default": null,
               "required": false
@@ -9397,6 +9361,413 @@
           }
         },
         "model": "src.common.responses.ApiResponse[PermanentMemoryUnmarkResult]",
+        "status_code": 200
+      }
+    },
+    "GET /internal/v1/memory/short/memos": {
+      "endpoint": "list_short_term_memos",
+      "parameters": {
+        "query:date_type": {
+          "annotation": "Literal[all, dated, undated]",
+          "constraints": [],
+          "default": "all",
+          "in": "query",
+          "required": false
+        },
+        "query:end_user_id": {
+          "annotation": "uuid.UUID",
+          "constraints": [],
+          "default": null,
+          "in": "query",
+          "required": true
+        },
+        "query:page": {
+          "annotation": "int",
+          "constraints": [
+            "Ge(ge=1)"
+          ],
+          "default": 1,
+          "in": "query",
+          "required": false
+        },
+        "query:pagesize": {
+          "annotation": "int",
+          "constraints": [
+            "Ge(ge=1)",
+            "Le(le=100)"
+          ],
+          "default": 20,
+          "in": "query",
+          "required": false
+        },
+        "query:scope": {
+          "annotation": "Literal[current, ended]",
+          "constraints": [],
+          "default": "current",
+          "in": "query",
+          "required": false
+        }
+      },
+      "response": {
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "constraints": [],
+            "default": 0,
+            "required": false
+          },
+          "data": {
+            "annotation": "src.schemas.short_memory.ShortTermMemoList",
+            "constraints": [],
+            "default": null,
+            "fields": {
+              "counts": {
+                "annotation": "src.schemas.short_memory.ShortTermMemoCounts",
+                "constraints": [],
+                "default": null,
+                "fields": {
+                  "current": {
+                    "annotation": "src.schemas.short_memory.ShortTermMemoGroupCounts",
+                    "constraints": [],
+                    "default": null,
+                    "fields": {
+                      "dated": {
+                        "annotation": "int",
+                        "constraints": [
+                          "Ge(ge=0)"
+                        ],
+                        "default": null,
+                        "required": true
+                      },
+                      "total": {
+                        "annotation": "int",
+                        "constraints": [
+                          "Ge(ge=0)"
+                        ],
+                        "default": null,
+                        "required": true
+                      },
+                      "undated": {
+                        "annotation": "int",
+                        "constraints": [
+                          "Ge(ge=0)"
+                        ],
+                        "default": null,
+                        "required": true
+                      }
+                    },
+                    "required": true
+                  },
+                  "ended": {
+                    "annotation": "src.schemas.short_memory.ShortTermMemoGroupCounts",
+                    "constraints": [],
+                    "default": null,
+                    "fields": {
+                      "dated": {
+                        "annotation": "int",
+                        "constraints": [
+                          "Ge(ge=0)"
+                        ],
+                        "default": null,
+                        "required": true
+                      },
+                      "total": {
+                        "annotation": "int",
+                        "constraints": [
+                          "Ge(ge=0)"
+                        ],
+                        "default": null,
+                        "required": true
+                      },
+                      "undated": {
+                        "annotation": "int",
+                        "constraints": [
+                          "Ge(ge=0)"
+                        ],
+                        "default": null,
+                        "required": true
+                      }
+                    },
+                    "required": true
+                  },
+                  "total": {
+                    "annotation": "int",
+                    "constraints": [
+                      "Ge(ge=0)"
+                    ],
+                    "default": null,
+                    "required": true
+                  }
+                },
+                "required": true
+              },
+              "items": {
+                "annotation": "list[src.schemas.short_memory.ShortTermMemoItem]",
+                "constraints": [],
+                "default": null,
+                "fields": {
+                  "end_date": {
+                    "annotation": "int | None",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "id": {
+                    "annotation": "str",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "is_time_unspecified": {
+                    "annotation": "bool",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "relative_days": {
+                    "annotation": "int",
+                    "constraints": [
+                      "Ge(ge=0)"
+                    ],
+                    "default": null,
+                    "required": true
+                  },
+                  "retain_until": {
+                    "annotation": "int | None",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "start_date": {
+                    "annotation": "int | None",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "statement": {
+                    "annotation": "str",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "status": {
+                    "annotation": "Literal[pending, ongoing, ended]",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  }
+                },
+                "required": true
+              },
+              "page": {
+                "annotation": "src.common.pagination.PageMeta",
+                "config": {
+                  "extra": "forbid"
+                },
+                "constraints": [],
+                "default": null,
+                "fields": {
+                  "hasnext": {
+                    "annotation": "bool",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "page": {
+                    "annotation": "int",
+                    "constraints": [
+                      "Ge(ge=1)"
+                    ],
+                    "default": null,
+                    "required": true
+                  },
+                  "pagesize": {
+                    "annotation": "int",
+                    "constraints": [
+                      "Ge(ge=0)"
+                    ],
+                    "default": null,
+                    "required": true
+                  },
+                  "total": {
+                    "annotation": "int",
+                    "constraints": [
+                      "Ge(ge=0)"
+                    ],
+                    "default": null,
+                    "required": true
+                  }
+                },
+                "required": true
+              }
+            },
+            "required": true
+          },
+          "error": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "",
+            "required": false
+          },
+          "msg": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "OK",
+            "required": false
+          },
+          "time": {
+            "annotation": "int",
+            "constraints": [],
+            "default": null,
+            "required": true
+          }
+        },
+        "model": "src.schemas.short_memory.ShortTermMemoResponse",
+        "status_code": 200
+      }
+    },
+    "GET /internal/v1/memory/short/short_term": {
+      "endpoint": "short_term_configs",
+      "parameters": {
+        "header:language_type": {
+          "annotation": "str | None",
+          "constraints": [
+            "alias=X-Language-Type"
+          ],
+          "default": null,
+          "in": "header",
+          "required": false
+        },
+        "query:end_user_id": {
+          "annotation": "str",
+          "constraints": [],
+          "default": null,
+          "in": "query",
+          "required": true
+        }
+      },
+      "response": {
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "constraints": [],
+            "default": 0,
+            "required": false
+          },
+          "data": {
+            "annotation": "src.schemas.short_memory.ShortTermData",
+            "constraints": [],
+            "default": null,
+            "fields": {
+              "entity": {
+                "annotation": "int",
+                "constraints": [],
+                "default": null,
+                "required": true
+              },
+              "long_term": {
+                "annotation": "list[src.schemas.short_memory.LongTermItem]",
+                "constraints": [],
+                "default": null,
+                "fields": {
+                  "query": {
+                    "annotation": "str",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "retrieval": {
+                    "annotation": "str",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  }
+                },
+                "required": true
+              },
+              "long_term_number": {
+                "annotation": "int",
+                "constraints": [],
+                "default": null,
+                "required": true
+              },
+              "retrieval_number": {
+                "annotation": "int",
+                "constraints": [],
+                "default": null,
+                "required": true
+              },
+              "short_term": {
+                "annotation": "list[src.schemas.short_memory.ShortTermItem]",
+                "constraints": [],
+                "default": null,
+                "fields": {
+                  "answer": {
+                    "annotation": "str | None",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "message": {
+                    "annotation": "str",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "retrieval": {
+                    "annotation": "list[src.schemas.short_memory.ShortTermRetrievalItem]",
+                    "constraints": [],
+                    "default": null,
+                    "fields": {
+                      "query": {
+                        "annotation": "str",
+                        "constraints": [],
+                        "default": null,
+                        "required": true
+                      },
+                      "retrieval": {
+                        "annotation": "Any",
+                        "constraints": [],
+                        "default": null,
+                        "required": true
+                      },
+                      "source": {
+                        "annotation": "str",
+                        "constraints": [],
+                        "default": null,
+                        "required": true
+                      }
+                    },
+                    "required": true
+                  }
+                },
+                "required": true
+              }
+            },
+            "required": true
+          },
+          "error": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "",
+            "required": false
+          },
+          "msg": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "OK",
+            "required": false
+          },
+          "time": {
+            "annotation": "int",
+            "constraints": [],
+            "default": null,
+            "required": true
+          }
+        },
+        "model": "src.schemas.short_memory.ShortTermResponse",
         "status_code": 200
       }
     }

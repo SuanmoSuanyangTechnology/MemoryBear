@@ -15,7 +15,7 @@ import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from redbear_model.usage.statistics import channel_load_query
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -47,30 +47,14 @@ def _rows_to_loads(rows) -> dict[uuid.UUID, int]:
 
 
 def _aggregate_sync(db: Session, tenant_id: uuid.UUID, since: datetime) -> dict[uuid.UUID, int]:
-    stmt = (
-        select(ModelUsageRecord.channel_id, func.count())
-        .where(
-            ModelUsageRecord.tenant_id == tenant_id,
-            ModelUsageRecord.channel_id.isnot(None),
-            ModelUsageRecord.created_at >= since,
-        )
-        .group_by(ModelUsageRecord.channel_id)
-    )
+    stmt = channel_load_query(ModelUsageRecord, tenant_id, since)
     return _rows_to_loads(db.execute(stmt).all())
 
 
 async def _aggregate_async(
     db: AsyncSession, tenant_id: uuid.UUID, since: datetime
 ) -> dict[uuid.UUID, int]:
-    stmt = (
-        select(ModelUsageRecord.channel_id, func.count())
-        .where(
-            ModelUsageRecord.tenant_id == tenant_id,
-            ModelUsageRecord.channel_id.isnot(None),
-            ModelUsageRecord.created_at >= since,
-        )
-        .group_by(ModelUsageRecord.channel_id)
-    )
+    stmt = channel_load_query(ModelUsageRecord, tenant_id, since)
     result = await db.execute(stmt)
     return _rows_to_loads(result.all())
 

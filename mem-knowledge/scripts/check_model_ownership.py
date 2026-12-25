@@ -9,6 +9,9 @@ from pathlib import Path
 
 EXPECTED_OWNED_TABLES = {
     "chunks",
+    "qa_settings",
+    "qa_entries",
+    "qa_jobs",
     "chunk_document_cleanups",
     "chunk_index_builds",
     "knowledge_parser_configs",
@@ -26,7 +29,6 @@ EXPECTED_OWNED_TABLES = {
     "wiki_page_links",
     "wiki_document_states",
     "wiki_document_page_tasks",
-
     "knowledges",
     "files",
     "documents",
@@ -43,6 +45,9 @@ EXPECTED_REFERENCE_TABLES = {
 }
 
 OWNED_MODEL_NAMES = {
+    "QAEntry",
+    "QAJob",
+    "QASettings",
     "Chunk",
     "ChunkCleanup",
     "ChunkIndexBuild",
@@ -60,7 +65,6 @@ OWNED_MODEL_NAMES = {
     "WikiPageLink",
     "WikiDocumentState",
     "WikiDocumentPageTask",
-
     "Knowledge",
     "File",
     "Document",

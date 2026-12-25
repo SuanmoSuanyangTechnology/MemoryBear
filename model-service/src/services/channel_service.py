@@ -17,6 +17,7 @@ from redbear_model.crypto import AESGCMEnvCipher, credential_sha256
 from sqlalchemy.orm import Session
 
 from ..config import current_settings
+from ..errors import BizCode, BusinessException
 from ..infrastructure.redis_cache import invalidate_runtime_model_info_batch
 from ..models.models_model import ModelChannel
 from ..repositories.model_channel_repository import ModelChannelRepository
@@ -58,7 +59,7 @@ def describe_channel(row: ModelChannel) -> dict:
         "provider": row.provider,
         "tenant_id": str(row.tenant_id),
         "model_names": list(row.model_names or []),
-        "is_provider_level": not row.model_names,
+        "is_provider_level": row.source != "custom" and not row.model_names,
         "api_base": row.api_base,
         "credential_masked": row.credential_masked,
         "is_active": row.is_active,
@@ -83,10 +84,13 @@ class ChannelService:
     def __init__(self, db: Session):
         self.db = db
         self.repo = ModelChannelRepository(db)
-        self.cipher = cipher_from_env()
+
+    @property
+    def cipher(self) -> AESGCMEnvCipher:
+        return cipher_from_env()
 
     # ---- 加密 ----
-    def _protect(self, provider: str, tenant_id: uuid.UUID, api_key: str) -> tuple[str, str, str]:
+    def protect(self, provider: str, tenant_id: uuid.UUID, api_key: str) -> tuple[str, str, str]:
         return (
             self.cipher.encrypt(api_key, aad=_aad(provider, tenant_id)),
             credential_sha256(api_key),
@@ -100,7 +104,7 @@ class ChannelService:
         )
 
     # ---- 运行期缓存失效（写路径主动失效，不依赖 TTL 兜底）----
-    def _invalidate_runtime(
+    def invalidate_runtime(
         self,
         *,
         tenant_id: uuid.UUID,
@@ -159,16 +163,18 @@ class ChannelService:
             provider=provider, tenant_id=tenant_id, api_base=api_base, credential_sha256=sha
         )
         if exist is not None:
+            if exist.source == "custom":
+                raise BusinessException("该凭据已有自定义连接", BizCode.RESOURCE_ALREADY_EXISTS)
             # 守卫返回 False = 并发下已被升级/删除；按现状返回，失效由写方负责
             if exist.model_names and self.repo.promote_to_provider_level(exist.id):
                 # 同凭据点名行命中（唯一约束只允许单行）：Provider 域意图优先，原地升级
                 self.db.refresh(exist)
-                self._invalidate_runtime(
+                self.invalidate_runtime(
                     tenant_id=tenant_id, provider=provider, model_names=None
                 )
                 return exist, "upgraded"
             return exist, "merged"
-        encrypted, _, masked = self._protect(provider, tenant_id, api_key)
+        encrypted, _, masked = self.protect(provider, tenant_id, api_key)
         row = self.repo.create(
             tenant_id=tenant_id,
             provider=provider,
@@ -183,7 +189,7 @@ class ChannelService:
             priority=priority,
             extra=extra,
         )
-        self._invalidate_runtime(tenant_id=tenant_id, provider=provider, model_names=None)
+        self.invalidate_runtime(tenant_id=tenant_id, provider=provider, model_names=None)
         return row, "created"
 
     def register_for_model(
@@ -211,14 +217,16 @@ class ChannelService:
             provider=provider, tenant_id=tenant_id, api_base=api_base, credential_sha256=sha
         )
         if exist is not None:
+            if exist.source == "custom":
+                raise BusinessException("该地址和凭据已有自定义连接", BizCode.RESOURCE_ALREADY_EXISTS)
             if exist.model_names and model_name not in exist.model_names:
                 self.repo.union_model_name(exist.id, model_name)
                 self.db.refresh(exist)
-                self._invalidate_runtime(
+                self.invalidate_runtime(
                     tenant_id=tenant_id, provider=provider, model_names=[model_name]
                 )
             return exist, "merged"
-        encrypted, _, masked = self._protect(provider, tenant_id, api_key)
+        encrypted, _, masked = self.protect(provider, tenant_id, api_key)
         row = self.repo.create(
             tenant_id=tenant_id,
             provider=provider,
@@ -231,10 +239,16 @@ class ChannelService:
             created_by=created_by,
             priority=priority,
         )
-        self._invalidate_runtime(
+        self.invalidate_runtime(
             tenant_id=tenant_id, provider=provider, model_names=[model_name]
         )
         return row, "created"
+
+    def _legacy_channel(self, channel_id: uuid.UUID) -> ModelChannel | None:
+        row = self.repo.get(channel_id)
+        if row is not None and row.source == "custom":
+            raise BusinessException("请通过自定义连接管理凭据", BizCode.FORBIDDEN)
+        return row
 
     # ---- 解绑/删除 ----
     def unbind_model(self, channel_id: uuid.UUID, model_name: str) -> tuple[bool, bool]:
@@ -244,14 +258,16 @@ class ChannelService:
         deleted=True 表示点名渠道随之清空并已删行。provider 级渠道无点名可解 →
         (False, False)；行不存在 → LookupError。
         """
-        row = self.repo.get(channel_id)
+        row = self._legacy_channel(channel_id)
         if row is None:
             raise LookupError(f"model channel {channel_id} not found")
         if not row.model_names:
             return False, False
+        if self.repo.has_legacy_owner(channel_id, model_name):
+            raise BusinessException("该模型仍绑定此渠道，请保留原渠道", BizCode.RESOURCE_IN_USE)
         if not self.repo.unbind_model_name(channel_id, model_name):
             return False, False
-        self._invalidate_runtime(
+        self.invalidate_runtime(
             tenant_id=row.tenant_id, provider=row.provider, model_names=[model_name]
         )
         fresh = self.repo.get(channel_id)
@@ -265,12 +281,14 @@ class ChannelService:
 
         flush 让删除在同事务内立即可见（二次 delete → get 为空 → False）。
         """
-        row = self.repo.get(channel_id)
+        row = self._legacy_channel(channel_id)
         if row is None:
             return False
+        if self.repo.has_legacy_owner(channel_id):
+            raise BusinessException("渠道仍绑定存量模型，请原地更新凭据", BizCode.RESOURCE_IN_USE)
         self.repo.delete(channel_id)
         self.db.flush()
-        self._invalidate_runtime(
+        self.invalidate_runtime(
             tenant_id=row.tenant_id,
             provider=row.provider,
             model_names=None if not row.model_names else list(row.model_names),
@@ -287,7 +305,7 @@ class ChannelService:
         deleted = self.repo.delete_tenant_channels(tenant_id)
         self.db.flush()
         for provider in providers:
-            self._invalidate_runtime(
+            self.invalidate_runtime(
                 tenant_id=tenant_id, provider=provider, model_names=None
             )
         return deleted
@@ -320,7 +338,7 @@ class ChannelService:
                 kwargs[key] = val
         if not kwargs:
             raise ValueError("no attribute to update")
-        row = self.repo.get(channel_id)  # 失效上下文（覆盖集不随属性变更）
+        row = self._legacy_channel(channel_id)  # 失效上下文（覆盖集不随属性变更）
         if row is not None and not row.model_names and "api_base" in kwargs:
             value = kwargs["api_base"]
             if isinstance(value, str) and not value.strip():
@@ -329,7 +347,7 @@ class ChannelService:
                 raise ValueError("provider-level channel must not set api_base")
         updated = self.repo.update_attributes(channel_id, **kwargs)
         if row is not None:
-            self._invalidate_runtime(
+            self.invalidate_runtime(
                 tenant_id=row.tenant_id,
                 provider=row.provider,
                 model_names=None if not row.model_names else list(row.model_names),
@@ -341,17 +359,17 @@ class ChannelService:
 
         键（api_base/指纹）变化撞唯一约束由 DB 兜底（IntegrityError 上抛给调用方）。
         """
-        row = self.repo.get(channel_id)
+        row = self._legacy_channel(channel_id)
         if row is None:
             raise LookupError(f"model channel {channel_id} not found")
-        encrypted, sha, masked = self._protect(row.provider, row.tenant_id, api_key)
+        encrypted, sha, masked = self.protect(row.provider, row.tenant_id, api_key)
         updated = self.repo.update_credential(
             channel_id,
             credential_encrypted=encrypted,
             credential_sha256=sha,
             credential_masked=masked,
         )
-        self._invalidate_runtime(
+        self.invalidate_runtime(
             tenant_id=row.tenant_id,
             provider=row.provider,
             model_names=None if not row.model_names else list(row.model_names),

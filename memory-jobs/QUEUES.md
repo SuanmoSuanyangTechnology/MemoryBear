@@ -53,6 +53,8 @@
 | `memory_jobs.profile_cache.scan` | 周期扫描过期缓存并派发刷新单元（夜间 beat） |
 | `memory_jobs.interest_distribution.generate` | 单用户兴趣分布生成（有总预算，失败降级为空结果） |
 | `memory_jobs.interest_distribution.init_for_users` | dashboard 预热：为列表中尚无缓存的用户各排一个生成单元 |
+| `memory_jobs.memory_increment.write_total` | `POST /api/dashboard/total_memory` 触发，统计单个工作空间的记忆总量并追加到 `memory_increments` |
+| `memory_jobs.emotion_stats.sync_for_user` | 按北京日期同步单用户最近 24 或 48 小时的完整日情绪明细，写入 PG `dialogue_emotion_raw` |
 | `memory_jobs.gds_topology.compute` | 单用户的 GDS 拓扑计算 |
 | `memory_jobs.dashboard.rag_profile_generate` | dashboard 的 RAG 画像生成 |
 | `memory_jobs.emotion.suggestions_generate` | 情绪建议生成 |
@@ -63,6 +65,7 @@
 | `memory_jobs.reembed.run_job` | 存量向量重算驱动：自检、维度探测、枚举 end_user 并扇出 |
 | `memory_jobs.reembed.end_user` | 单个 end_user 的存量向量重算（图侧或 RAG 侧） |
 | `memory_jobs.expired_end_user.delete` | 软删单个过期临时终端身份，由 `expired_end_user.scan` 派发 |
+| `memory_jobs.draft_data.clean` | 清理单个草稿终端用户：先软删 PG，再删 Neo4j 节点并写 outbox delete，由 `draft_data.scan` 派发 |
 
 特点：
 
@@ -118,11 +121,13 @@ memory-profile 投递。
 
 | 任务名 | 作用 |
 |--------|------|
+| `memory_jobs.emotion_stats.scan` | 按 `write_time` 扫描 49 小时内活跃用户，派发 `emotion_stats.sync_for_user` |
 | `memory_jobs.gds_topology.scan` | 周期扫描需要做 GDS 拓扑计算的用户，派发 `gds_topology.compute` |
 | `memory_jobs.scene_community.scan_pending` | 每日扫描待处理的场景社区数据，派发 `scene_community.incremental` |
-| `memory_jobs.write.flush_conversation` | 兜底写入扫描：找出滑动窗口未填满的会话，通过 dispatch admission 准入其待写图数据（被准入的单元仍由 API worker 执行） |
+| `memory_jobs.write.flush_conversation` | 兜底写入扫描：找出滑动窗口未填满的会话，通过 dispatch admission 准入其待写图数据（被准入的单元由 `memory_jobs.write.graph` 在图写入 worker 执行） |
 | `memory_jobs.reembed.scan` | 重算对账：终结核验已跑完的 job，并重新派发扇出丢失或 worker 已死的 job |
 | `memory_jobs.expired_end_user.scan` | 每日扫描超过空间保留期与宽限期的临时终端身份，派发 `expired_end_user.delete` |
+| `memory_jobs.draft_data.scan` | 每日扫描关联宿主用户的活跃草稿终端用户，派发 `draft_data.clean` |
 
 特点：
 
@@ -168,7 +173,7 @@ memory-profile 投递。
 ```text
 memory_admission_tasks   ← admission.dispatch, admission.recover
 memory_projection_tasks  ← outbox.projection, outbox.cleanup
-memory_sweep_tasks       ← scene_community.scan_pending, gds_topology.scan, write.flush_conversation, reembed.scan, expired_end_user.scan
+memory_sweep_tasks       ← emotion_stats.scan, scene_community.scan_pending, gds_topology.scan, write.flush_conversation, reembed.scan, expired_end_user.scan, draft_data.scan
 memory_jobs_fast_tasks   ← write.fast, write.rag
 memory_graph_tasks       ← write.graph
 metadata_migration_tasks ← metadata_migration.do（显式覆盖）
@@ -196,6 +201,7 @@ memory_jobs_tasks        ← 其余全部（默认）
 |----------|------|------|----------|
 | `profile-cache-scan` | `profile_cache.scan` | `memory_jobs_tasks`（默认） | 每日 18:00 UTC |
 | `metadata-migration-scan` | `metadata_migration.scan` | `memory_jobs_tasks`（默认） | 每 60 分钟 |
+| `scan-emotion-stats` | `emotion_stats.scan` | `memory_sweep_tasks` | 每日 17:00 UTC（北京时间次日 01:00） |
 | `run-gds-topology-score` | `gds_topology.scan` | `memory_sweep_tasks` | 每 60 分钟 |
 | `scene-community-scan-pending` | `scene_community.scan_pending` | `memory_sweep_tasks` | 每日 20:00 UTC |
 | `flush-conversation` | `write.flush_conversation` | `memory_sweep_tasks` | 每 60 秒 |
@@ -204,6 +210,7 @@ memory_jobs_tasks        ← 其余全部（默认）
 | `outbox-cleanup` | `outbox.cleanup` | `memory_projection_tasks` | 每日 `JOBS_OUTBOX_CLEANUP_HOUR`:00 |
 | `scan-reembed-jobs` | `reembed.scan` | `memory_sweep_tasks` | 每 5 分钟 |
 | `scan-expired-end-users` | `expired_end_user.scan` | `memory_sweep_tasks` | 每日 `EXPIRED_END_USER_SCAN_HOUR`:`EXPIRED_END_USER_SCAN_MINUTE`（默认 17:00 UTC） |
+| `draft-data-clean` | `draft_data.scan` | `memory_sweep_tasks` | 每日 `DRAFT_DATA_CLEAN_HOUR`:00（默认 16:00 UTC） |
 
 beat 只负责发布消息，实际执行由对应队列上的 worker 完成。beat 必须**全局单副本**运行。
 
@@ -248,5 +255,5 @@ beat 只负责发布消息，实际执行由对应队列上的 worker 完成。b
 `api/app/celery_app.py` 中还有一组历史队列名（`memory_tasks`、`memory_fast_tasks`、
 `memory_heavy_tasks`、`memory_projection`、`document_tasks`、`graphrag_tasks`、
 `periodic_tasks`、`reflection_tasks`、`workflow_trigger_tasks`）。
-部分任务（如兜底写入、outbox 扫描）在迁移期仍由 API worker 执行；
+部分任务（如 API 自己的反思任务）在迁移完成前仍由 API worker 执行；
 本服务只作为名称镜像记录，**不再向这些队列投递**。迁移完成后以本服务的五个队列为准。

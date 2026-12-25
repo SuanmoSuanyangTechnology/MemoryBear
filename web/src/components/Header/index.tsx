@@ -16,6 +16,7 @@ import clsx from 'clsx';
 
 import { useUser } from '@/store/user';
 import { useMenu, type MenuItem } from '@/store/menu';
+import { resolveRoutePermission } from '@/routes/permissionMap';
 import styles from './index.module.css'
 import SettingModal, { type SettingModalRef } from './SettingModal'
 import UserInfoModal, { type UserInfoModalRef } from './UserInfoModal'
@@ -23,7 +24,6 @@ import { openHelpCenter } from '@/utils/help';
 import NotificationBell from '@/components/NotificationCenter';
 import PrivateWrap from '../PrivateWrap';
 import { usePermission } from '@/hooks/usePermission';
-import { resolveRoutePermission } from '@/routes/permissionMap';
 import { buildMenuNameMap, pickLocalizedMenuName } from '@/utils/menuName';
 
 const { Header } = Layout;
@@ -53,7 +53,7 @@ const AppHeader: FC<{ source?: 'space' | 'manage'; }> = ({ source = 'manage' }) 
   const settingModalRef = useRef<SettingModalRef>(null)
   const userInfoModalRef = useRef<UserInfoModalRef>(null)
 
-  const { user, logout } = useUser();
+  const { user, logout, storageType } = useUser();
   const { allBreadcrumbs } = useMenu();
   const { hasMenu, hasTab, groups } = usePermission();
 
@@ -197,11 +197,27 @@ const AppHeader: FC<{ source?: 'space' | 'manage'; }> = ({ source = 'manage' }) 
    * - Handles custom onClick events
    * - Disables navigation for the last breadcrumb item
    */
+  /** Graph-memory-only routes hidden outside Neo4j spaces */
+  const GRAPH_MEMORY_PATHS = [
+    '/memory',
+    '/memory-engine',
+    '/memory-extraction-engine',
+    '/forgetting-engine',
+    '/emotion-engine',
+    '/reflection-engine',
+    '/brain-memory',
+  ];
+  const isGraphMemoryPath = (path: string | null) => Boolean(
+    path && GRAPH_MEMORY_PATHS.some(prefix => path === prefix || path.startsWith(`${prefix}/`)),
+  );
+
   const formatBreadcrumbNames = () => {
     const filtered = breadcrumbs.filter((item) => {
       if (item.type === 'group') return false;
       const code = item.path ? resolveRoutePermission(item.path) : null;
-      return !code || hasMenu(code);
+      if (code && !hasMenu(code)) return false;
+      if (isGraphMemoryPath(item.path) && storageType !== 'neo4j') return false;
+      return true;
     });
     return filtered.map((menu, index) => {
       const label = resolveBreadcrumbName(menu);

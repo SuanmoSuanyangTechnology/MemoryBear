@@ -14,6 +14,7 @@ import uuid
 from datetime import datetime
 from uuid import UUID
 
+from redbear_model.binding_writes import check_model_write
 from sqlalchemy import and_, case, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
@@ -307,6 +308,7 @@ class PostgresReembedJobStore(ReembedJobStore):
                 # The job became terminal between snapshot and fan-out; do
                 # not inventory or dispatch units for it.
                 return []
+            check_model_write(session, "memory_reembed_jobs", [job_uuid])
         return [str(row[0]) for row in rows]
 
     def mark_job_failed(

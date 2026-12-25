@@ -16,6 +16,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 import httpx
+from redbear_model.bindings import client as references
 from sqlalchemy.orm import Session
 
 from ..errors import BizCode, BusinessException
@@ -26,12 +27,9 @@ from ..infrastructure.redis_cache import (
     invalidate_workspace_model_options,
 )
 from ..models.models_model import ModelConfig, ModelProvider, ModelType
-from ..models.references.agent_config_model import AgentConfig
-from ..models.references.app_model import App
-from ..models.references.app_release_model import AppRelease
-from ..models.references.multi_agent_config_model import MultiAgentConfig
 from ..repositories.model_repository import ModelConfigRepository
 from .enterprise_loader import get_platform_semantics
+from .model_impact_service import collect_model_impact
 from .model_profile_view import normalize_type, write_columns
 
 logger = logging.getLogger(__name__)
@@ -225,14 +223,20 @@ class PlatformModelService:
     ) -> None:
         """硬删系统公共模型；仍被应用引用时拒绝并给出应用名清单（400）。"""
         model = PlatformModelService._get_system_model(
-            db, tenant_id=tenant_id, model_id=model_id
+            db, tenant_id=tenant_id, model_id=model_id, lock=True
         )
-        names = PlatformModelService._referencing_app_names(db, model_id)
+        try:
+            names = references.platform_apps(tenant_id, model_id)
+        except references.Unavailable as exc:
+            raise BusinessException("应用引用检查未完成，请稍后重试", BizCode.SERVICE_UNAVAILABLE) from exc
         if names:
             raise BusinessException(
                 f"模型正在被以下应用使用，无法删除：{', '.join(names)}",
                 BizCode.RESOURCE_IN_USE,
             )
+        impact = collect_model_impact(db, [model_id], [(model.provider, model.name)])
+        if impact["total"]:
+            raise BusinessException("系统模型仍有引用，无法删除", BizCode.RESOURCE_IN_USE)
         state = _option_state(model)
         db.delete(model)
         try:
@@ -247,35 +251,20 @@ class PlatformModelService:
 
     @staticmethod
     def _get_system_model(
-        db: Session, *, tenant_id: uuid.UUID, model_id: uuid.UUID
+        db: Session, *, tenant_id: uuid.UUID, model_id: uuid.UUID, lock: bool = False,
     ) -> ModelConfig:
-        model = (
-            db.query(ModelConfig)
-            .filter(
-                ModelConfig.id == model_id,
-                ModelConfig.tenant_id == tenant_id,
-                ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
-                ModelConfig.is_public.is_(True),
-            )
-            .first()
+        query = db.query(ModelConfig).filter(
+            ModelConfig.id == model_id,
+            ModelConfig.tenant_id == tenant_id,
+            ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
+            ModelConfig.is_public.is_(True),
         )
+        if lock:
+            query = query.with_for_update().populate_existing()
+        model = query.first()
         if not model:
             raise BusinessException("系统模型不存在", BizCode.MODEL_NOT_FOUND)
         return model
-
-    @staticmethod
-    def _referencing_app_names(db: Session, model_id: uuid.UUID) -> list[str]:
-        """三处引用面批量查询（每表一条查询，无 N+1），返回去重排序后的应用名。"""
-        names: set[str] = set()
-        for config_model in (AgentConfig, MultiAgentConfig, AppRelease):
-            rows = (
-                db.query(App.name)
-                .join(config_model, config_model.app_id == App.id)
-                .filter(config_model.default_model_config_id == model_id)
-                .all()
-            )
-            names.update(name for (name,) in rows if name)
-        return sorted(names)
 
     @staticmethod
     def _fetch_upstream_models() -> list[dict[str, Any]]:

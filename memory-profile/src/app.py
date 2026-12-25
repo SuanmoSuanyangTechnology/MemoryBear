@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from redbear_model.bindings.api import install as install_model_references
 
 from src.bootstrap import get_settings
 from src.common.external_api import verify_external_api_contract
@@ -14,6 +15,7 @@ from src.common.observability import setup_logging
 from src.common.observability.runtime_metrics import start_tracemalloc
 from src.common.redis_cache import clear_redis_cache, configure_redis_cache
 from src.config import ProfileSettings
+from src.core.adapters.read.degrade_cache import RedisDegradeCache
 from src.core.composition import flush_read_side_effects
 from src.error_handlers import register_error_handlers
 from src.i18n import LanguageMiddleware, clear_i18n, configure_i18n
@@ -135,6 +137,10 @@ def create_app(
         application.add_middleware(RequestLoggingMiddleware)
 
     application.router.routes.append(mcp_route)
+    install_model_references(
+        application, "memory", lambda request: request.app.state.runtime.postgres.session(),
+        prepare_switch=RedisDegradeCache(process_runtime.redis).prepare_switch,
+    )
     application.include_router(modules_router)
     # The management face arrives with its /api prefix preserved by the gateway, so
     # its codes and denominators are decided by the route, not by a caller value.

@@ -7,16 +7,22 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
+
+
+if TYPE_CHECKING:
+    from .services.platform_inference import PlatformInference
 
 from fastapi import FastAPI
 from observability_core.logging import setup_logging
 from observability_core.middleware import TraceIdMiddleware
 from observability_core.request_logging import RequestLoggingFastAPI
+from redbear_model.bindings.api import install as install_model_references
 
 from .api.error_handlers import register_error_handlers
 from .api.router import internal_v1_router
 from .api.schemas.response_schema import ApiResponse
-from .auth import ModelAuthConfig, ModelAuthMiddleware, _load_gateway_auth
+from .auth import DirectBillingAuth, ModelAuthConfig, ModelAuthMiddleware, _load_gateway_auth
 from .bootstrap import get_settings
 from .config import ModelServiceSettings, configure_settings
 from .grpc.server import build_grpc_server
@@ -64,8 +70,12 @@ def _sync_seed_models(runtime: ProcessRuntime, settings: ModelServiceSettings) -
         logger.warning("加载预定义模型时出错: %s", exc)
 
 
-def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
-    """Construct the internal API without connecting to dependencies."""
+def create_app(
+    settings: ModelServiceSettings | None = None,
+    *,
+    platform: PlatformInference | None = None,
+) -> FastAPI:
+    """平台推理由运行时关闭，结算仅由独立 Celery Worker 执行。"""
 
     load_catalogs()
     service_settings = settings or get_settings()
@@ -81,6 +91,7 @@ def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
     configure_i18n(service_settings.i18n_default_language)
     configure_settings(service_settings)
     runtime = ProcessRuntime(service_settings)
+    runtime.model_runtime.platform = platform
     # 迁入模块（channel_service / usage_publisher / redis_cache）经进程 runtime 取连接
     infrastructure_redis.configure(runtime.redis)
 
@@ -92,6 +103,7 @@ def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
         acl_rules_key=service_settings.acl_rules_key_name,
         acl_rules_changed_channel=service_settings.acl_rules_changed_channel_name,
     )
+    direct_billing = None
     gateway_auth = None
     if model_auth_config.auth_mode == "gateway":
         try:
@@ -103,6 +115,8 @@ def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
             # build_middleware_stack() below re-raises through the middleware's
             # lazy fallback, so app construction still fails loudly.
             logger.exception("gateway auth handler unavailable")
+    elif model_auth_config.jwks_url:
+        direct_billing = DirectBillingAuth(model_auth_config)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -122,6 +136,8 @@ def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
         _sync_seed_models(application.state.runtime, service_settings)
         # A failed refresh start degrades hot reload only; channel-1 auth keeps
         # the rules loaded so far, so startup must not be blocked by it.
+        if direct_billing is not None:
+            await direct_billing.acl.start()
         if gateway_auth is not None and hasattr(gateway_auth, "start"):
             try:
                 await gateway_auth.start()
@@ -137,18 +153,21 @@ def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
         usage_consumer = asyncio.create_task(
             run_usage_consumer(application.state.runtime.database.async_session)
         )
-        if grpc_server is not None:
-            await grpc_server.start()
+        tasks = [invalidation_listener, usage_consumer]
         try:
+            if grpc_server is not None:
+                await grpc_server.start()
             yield
         finally:
             # 先停常驻任务再关连接池：任务取消期间仍可能持有会话/连接
-            for task in (invalidation_listener, usage_consumer):
+            for task in reversed(tasks):
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
             if grpc_server is not None:
                 await grpc_server.stop(grace_s=service_settings.grpc_shutdown_grace_s)
+            if direct_billing is not None:
+                await direct_billing.acl.aclose()
             if gateway_auth is not None and hasattr(gateway_auth, "aclose"):
                 await gateway_auth.aclose()
             await application.state.runtime.aclose()
@@ -176,10 +195,14 @@ def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
     application.add_middleware(
         ModelAuthMiddleware,
         model_auth=model_auth_config,
+        direct_billing=direct_billing,
         gateway=gateway_auth,
     )
     # 语言解析最外层：401 等鉴权期响应也带正确 Content-Language（鉴权内部自取 lang 头）
     application.add_middleware(LanguageContextMiddleware)
+    install_model_references(
+        application, "model", lambda request: request.app.state.runtime.database.async_session()
+    )
     application.include_router(internal_v1_router)
 
     register_error_handlers(application)

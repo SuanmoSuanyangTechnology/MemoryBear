@@ -24,6 +24,8 @@ class RedBearEmbeddings(Embeddings):
     the config reference).
     """
 
+    _remote: RemoteInvokeRef
+
     @classmethod
     def for_invoke(cls, ref: RemoteInvokeRef) -> "RedBearEmbeddings":
         """Remote mode: the host no longer holds credentials; calls carry only the config id and tenant."""
@@ -44,7 +46,7 @@ class RedBearEmbeddings(Embeddings):
 
     def embed_query(self, text: str) -> List[float]:
         """Single text embedding (LangChain standard interface)."""
-        result = call_embedding_sync(self._remote, [text])
+        result = call_embedding_sync(self._remote, [text], purpose="retrieval")
         return result[0] or []
 
     async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
@@ -53,7 +55,7 @@ class RedBearEmbeddings(Embeddings):
 
     async def aembed_query(self, text: str) -> List[float]:
         """Single text embedding (async)."""
-        result = await acall_embedding(self._remote, [text])
+        result = await acall_embedding(self._remote, [text], purpose="retrieval")
         return result[0] or []
 
     # ==================== Multimodal extension methods ====================

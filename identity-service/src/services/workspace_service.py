@@ -337,21 +337,29 @@ def _resolve_create_payload(
     locale: str,
 ) -> WorkspaceCreate:
     if workspace.is_default_config:
-        resolved = workspace.model_copy(update=_default_model_values(db))
-        # The preset lookup above autobegins a read-only transaction; end it before
-        # the model-service HTTP call so no pooled connection is held across the gate.
+        explicit_selection = {
+            slot: getattr(workspace, slot)
+            for slot in WORKSPACE_MODEL_SLOTS
+            if getattr(workspace, slot, None) is not None
+        }
+        # End the duplicate-name read transaction before calling model-service.
         db.rollback()
-        issues = _run_selection_gate(
+        values = model_service.resolve_default_workspace_models(
             tenant_id=tenant_id,
             actor_id=actor_id,
             actor_name=actor_name,
-            selection=_extract_model_values(resolved),
-            static_check=False,
-            probe_slots=WORKSPACE_MODEL_SLOTS,
+            selection=explicit_selection,
             language=locale,
         )
-        if issues:
-            _raise_model_config_error(issues, locale)
+        missing = [slot for slot in WORKSPACE_MODEL_SLOTS if not values.get(slot)]
+        if missing:
+            raise BusinessException(f"默认模型配置不完整: {missing}", code=BizCode.CONFIG_MISSING)
+        resolved = workspace.model_copy(
+            update={
+                **{slot: values[slot] for slot in WORKSPACE_MODEL_SLOTS},
+                "is_default_config": False,
+            }
+        )
         return resolved
 
     # The duplicate-name check autobegins a read-only transaction; end it before the
@@ -466,11 +474,13 @@ def create_workspace(
         db_workspace.memory_config = config_id
         db.flush()
         db.refresh(db_workspace)
+        workspace_id = db_workspace.id
+        initialize_presets = db_workspace.storage_type == "neo4j"
         db.commit()
-        logger.info("工作空间 %s 及相关资源创建完成并已提交", db_workspace.id)
-        # 工作空间已提交后再补齐预设本体副本：失败只记日志，不回滚工作空间
-        # （初始化接口幂等，稍后可用原 ID 重试）。
-        _initialize_workspace_ontology_presets(tenant_id, db_workspace.id)
+        logger.info("工作空间 %s 及相关资源创建完成并已提交", workspace_id)
+        # 仅 Neo4j 空间在提交后初始化本体；失败只记日志，不回滚工作空间。
+        if initialize_presets:
+            _initialize_workspace_ontology_presets(tenant_id, workspace_id)
         return db_workspace
     except Exception as exc:
         logger.error("工作空间创建失败: %s - %s", workspace.name, exc)

@@ -4,7 +4,8 @@ from collections.abc import Callable
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import inspect, select
+from redbear_model.binding_writes import check_model_write
+from sqlalchemy import inspect, or_, select, update
 from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -21,6 +22,7 @@ from ..parser_configuration.conversion import validate_values
 from ..parser_configuration.entities import Configuration, ConfigurationError
 from ..parser_configuration.fields import fields_for
 from ..parser_configuration.legacy import document_configuration_from_legacy
+from ..utils.datetime_utils import utcnow_naive
 
 KnowledgeChange = Callable[[KnowledgeConfiguration | None], KnowledgeConfiguration]
 DocumentChange = Callable[[DocumentConfiguration | None], DocumentConfiguration]
@@ -211,6 +213,43 @@ class ParserConfigurationRepository:
             self.session.rollback()
             raise
 
+    def update_document_configuration(
+        self, document: Document, owner: Knowledge,
+        current: DocumentConfiguration, knowledge: KnowledgeConfiguration,
+        proposed: DocumentConfiguration,
+    ) -> bool:
+        """只更新仍归属原库的空闲文档，失败批次允许换模型后重试。"""
+        try:
+            changed = self.session.scalar(
+                update(Document)
+                .where(
+                    Document.id == document.id,
+                    Document.kb_id == owner.id,
+                    Document.updated_at == document.updated_at,
+                    Document.chunks_delete_requested_at.is_(None),
+                    Document.run != 1,
+                    or_(Document.active_batch_id.is_(None), Document.progress < 0),
+                    select(Knowledge.id).where(
+                        Knowledge.id == owner.id,
+                        Knowledge.workspace_id == owner.workspace_id,
+                        Knowledge.status != 2,
+                    ).exists(),
+                )
+                .values(updated_at=utcnow_naive())
+                .returning(Document.id)
+            )
+            if changed is None:
+                return False
+            # 同步核对旧写入口更新的配置和库默认值，冲突时由调用方回滚。
+            self.session.refresh(owner)
+            if self.get_document(changed) != current or knowledge_configuration(owner) != knowledge:
+                return False
+            self._write(document, proposed, exists=True)
+            return True
+        except Exception as exc:
+            _hide_configuration_values(exc)
+            raise
+
     def write_document(
         self, knowledge_id: UUID, owner: Document | UUID, change: DocumentChange
     ) -> DocumentConfiguration:
@@ -234,8 +273,12 @@ class ParserConfigurationRepository:
                 if locked is None:
                     raise ConfigurationError("document_not_found")
                 current = self._read(owner_id, Scope.DOCUMENT)
+                slots = ("vision_model_id", "audio_model_id", "video_model_id")
+                previous = tuple(getattr(current, key, None) for key in slots)
                 config = change(current)
                 self._write(locked, config, current is not None)
+                if previous != tuple(getattr(config, key) for key in slots):
+                    check_model_write(self.session, "document_parser_configs", [owner_id])
                 return config
         except Exception as exc:
             _hide_configuration_values(exc)

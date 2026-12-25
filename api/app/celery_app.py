@@ -383,8 +383,8 @@ beat_schedule_config = {
     #     "options": {"queue": "periodic_tasks"},
     # },
     # 兜底写入扫描已迁移到 memory-jobs（memory_jobs.write.flush_conversation，
-    # 走 memory_sweep_tasks 专用队列，写入仍投递回本服务的
-    # app.core.memory.agent.write_message）。这里注释掉，避免两个服务同时扫描。
+    # 走 memory_sweep_tasks 专用队列，写入也由 memory-jobs 的
+    # memory_jobs.write.graph 执行）。这里注释掉，避免两个服务同时扫描。
     # 任务本体 app.tasks.flush_conversation 暂保留，便于回滚时直接恢复该条目。
     # "flush-conversation": {
     #     # 每分钟扫描空闲对话并派发兜底写入
@@ -398,17 +398,22 @@ beat_schedule_config = {
         "schedule": 60.0,
         "options": {"queue": "workflow_trigger_tasks", "expires": 55},
     },
-    "draft-data-clean": {
-        "task": "app.tasks.draft_data_clean",
-        "schedule": draft_data_clean_schedule,
-        "args": (),
-    },
-    "scan-emotion-stats": {
-        # 每天北京时间凌晨 1:00（UTC 17:00）增量同步昨日情绪明细（用户任务按 PG 判断 24h/48h 窗口）
-        "task": "app.tasks.scan_emotion_stats",
-        "schedule": crontab(hour=17, minute=0),
-        "args": (),
-    },
+    # 已迁移至 memory-jobs Beat（memory_jobs.draft_data.scan 派发
+    # memory_jobs.draft_data.clean）；旧任务 app.tasks.draft_data_clean、路由和
+    # DRAFT_DATA_CLEAN_HOUR 配置保留，便于回滚和消费迁移前已在队列中的消息。
+    # "draft-data-clean": {
+    #     "task": "app.tasks.draft_data_clean",
+    #     "schedule": draft_data_clean_schedule,
+    #     "args": (),
+    # },
+    # 已迁移至 memory-jobs Beat（memory_jobs.emotion_stats.scan，队列
+    # memory_sweep_tasks），保留原配置便于回滚。
+    # "scan-emotion-stats": {
+    #     # 每天北京时间凌晨 1:00（UTC 17:00）增量同步昨日情绪明细（用户任务按 PG 判断 24h/48h 窗口）
+    #     "task": "app.tasks.scan_emotion_stats",
+    #     "schedule": crontab(hour=17, minute=0),
+    #     "args": (),
+    # },
     # 已迁移至 memory-jobs Beat（memory_jobs.reembed.scan，队列
     # memory_sweep_tasks）；旧任务 app.tasks.scan_reembed_jobs 及其路由保留，
     # 便于回滚和消费迁移前已在队列中的消息。

@@ -14,6 +14,8 @@ from redbear_model import (
     ModelConfigInactiveError,
     ModelConfigNotFoundError,
 )
+from redbear_model.bindings import client as model_bindings
+from redbear_model.contracts import requires_bound_routing
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +24,7 @@ from ..api.schemas.chunk import (
     IMAGE_QUERY_TOP_N,
     ImageRetrievalQuery,
     KnowledgeBaseConfig,
+    KnowledgeRetrievalSource,
     RetrievalPolicy,
     RetrievalPolicyRequest,
     RetrieveType,
@@ -36,7 +39,8 @@ from ..integrations.model.views import (
     is_qwen3_vl_embedding_view,
     is_qwen3_vl_rerank_view,
 )
-from ..models.owned import Chunk, Document, Knowledge, KnowledgeShare, PermissionType
+from ..models.owned import ChunkIndexBuild, Chunk, Document, Knowledge, KnowledgeShare, PermissionType
+from ..models.owned.chunk_jobs import KnnStage
 from ..parser_configuration import to_runtime
 from ..rag.knowledge_graph.config import (
     GraphPipeline,
@@ -55,6 +59,7 @@ from ..rag.retrieval.models import (
     RetrievalPreparation,
     RetrievalTarget,
 )
+from ..repositories import qa
 from ..repositories.model_registry import AsyncSQLModelRegistry
 from ..repositories.parser_configuration import knowledge_configuration
 from .knowledge_metadata import KnowledgeMetadataService
@@ -67,6 +72,7 @@ class _KnowledgeRef:
     knowledge: Knowledge
     config: KnowledgeBaseConfig | None
     faq_scope: dict[str, Any] | None = None
+    qa: qa.Library | None = None
 
 
 @dataclass(frozen=True)
@@ -204,6 +210,8 @@ class KnowledgeRetrievalPreparation:
         db: AsyncSession,
         request: RetrievalPolicyRequest,
         principal: Principal,
+        *,
+        allow_qa: bool = True,
     ) -> RetrievalPolicy:
         refs = await cls._resolve_policy_refs(db, request, principal)
         refs = cls._filter_rag_capable_refs(request, refs)
@@ -211,6 +219,10 @@ class KnowledgeRetrievalPreparation:
             raise KnowledgeError.from_code(
                 "KB_RETRIEVAL_KNOWLEDGE_NOT_FOUND",
             )
+        if any(ref.knowledge.is_qa for ref in refs):
+            if not allow_qa:
+                raise KnowledgeError.from_code("KB_RETRIEVAL_KNOWLEDGE_NOT_FOUND")
+            return RetrievalPolicy()
         targets: list[RetrievalPolicyModelTarget] = []
         for ref in refs:
             knowledge = ref.knowledge
@@ -256,6 +268,16 @@ class KnowledgeRetrievalPreparation:
         local_selections = [
             cls._resolve_local_selection(request, ref.config, target_count) for ref in refs
         ]
+        # 兼容早期未绑定重排模型的存量问答库。
+        for i, ref in enumerate(refs):
+            if (
+                ref.qa
+                and not ref.knowledge.reranker_id
+                and not request.rerank_id
+                and not local_selections[i][2]
+                and cls._resolve_retrieve_type(request, ref.config) is RetrieveType.HYBRID
+            ):
+                local_selections[i] = (RerankMode.WEIGHTED_SCORE, cls._resolve_weights(None), False)
         single_retrieve_type = (
             cls._resolve_retrieve_type(request, refs[0].config) if target_count == 1 else None
         )
@@ -264,6 +286,15 @@ class KnowledgeRetrievalPreparation:
             target_count,
             single_retrieve_type,
         )
+        if (
+            refs
+            and global_selection
+            and refs[0].qa
+            and not refs[0].knowledge.reranker_id
+            and not request.rerank_id
+            and not global_selection[2]
+        ):
+            global_selection = RerankMode.WEIGHTED_SCORE, cls._resolve_weights(None), False
         global_mode = global_selection[0] if global_selection is not None else None
         cls._validate_weighted_selections(
             request,
@@ -293,7 +324,7 @@ class KnowledgeRetrievalPreparation:
                 )
             )
             for target in targets
-            if target.faq is None
+            if target.faq is None and target.qa is None
         }
         common_metadata_defs = cls._get_common_metadata_defs(metadata_defs_by_kb)
         metadata_llm = None
@@ -389,6 +420,9 @@ class KnowledgeRetrievalPreparation:
     ) -> list[_KnowledgeRef]:
         allowed = []
         for ref in refs:
+            if ref.knowledge.is_qa:
+                allowed.append(ref)
+                continue
             # Policy describes original-text modes and has no per-target retrieve_type.
             retrieve_type = (
                 RetrieveType.HYBRID if isinstance(request, RetrievalPolicyRequest)
@@ -420,10 +454,15 @@ class KnowledgeRetrievalPreparation:
         refs = cls._filter_rag_capable_refs(request, refs)
         # 首批索引可能先于知识库汇总计数可用。只复核计数为零的普通检索目标。
         uncounted = [
-            ref.knowledge.id for ref in refs
-            if not ref.knowledge.chunk_num
-            and cls._resolve_retrieve_type(request, ref.config) in {
-                RetrieveType.PARTICIPLE, RetrieveType.SEMANTIC, RetrieveType.HYBRID,
+            ref.knowledge.id
+            for ref in refs
+            if not ref.knowledge.is_qa
+            and not ref.knowledge.chunk_num
+            and cls._resolve_retrieve_type(request, ref.config)
+            in {
+                RetrieveType.PARTICIPLE,
+                RetrieveType.SEMANTIC,
+                RetrieveType.HYBRID,
             }
         ]
         indexed = set()
@@ -446,6 +485,14 @@ class KnowledgeRetrievalPreparation:
             ))
         prepared = []
         for ref in refs:
+            if ref.knowledge.is_qa:
+                from .qa.retrieval import validate
+
+                validate(request, cls._resolve_retrieve_type(request, ref.config))
+                lib = await qa.load_library(db, ref.knowledge.id, active_only=True)
+                if lib is not None and lib.tenant_id == principal.tenant_id:
+                    prepared.append(replace(ref, qa=lib))
+                continue
             if cls._resolve_retrieve_type(request, ref.config) is RetrieveType.WIKI_FAQ:
                 scope = await scope_for_target(db, ref.knowledge)
                 if await has_eligible(db, scope):
@@ -540,6 +587,8 @@ class KnowledgeRetrievalPreparation:
                     require_active=require_active,
                 )
             )
+        if getattr(request, "source", None) is KnowledgeRetrievalSource.EXTERNAL_API:
+            return [ref for ref in refs if not ref.knowledge.is_qa]
         return refs
 
     @classmethod
@@ -679,13 +728,17 @@ class KnowledgeRetrievalPreparation:
             knowledge_id=knowledge.id,
             workspace_id=knowledge.workspace_id,
             index_name=(
-                faq.index_name if faq is not None
+                ref.qa.index_name
+                if ref.qa is not None
+                else faq.index_name
+                if faq is not None
                 else knowledge.chunk_index_name or collection_name_for_knowledge(knowledge.id)
             ),
             params=params,
             embedding=embedding,
             reranker=reranker,
             faq=faq,
+            qa=ref.qa,
         )
 
     @classmethod
@@ -754,6 +807,49 @@ class KnowledgeRetrievalPreparation:
             raise KnowledgeError.from_code(
                 "KB_GRAPH_PIPELINE_MISMATCH",
             )
+        # 同模型 KNN 迁移与换模型重建共用索引命名，按所属知识库和活动代次核对。
+        original_indexes = {s.knowledge_id: collection_name_for_knowledge(s.knowledge_id) for s in snapshots}
+        builds = {s.knowledge_id for s in snapshots if s.chunk_index_name != original_indexes[s.knowledge_id]}
+        by_target = {}
+        if builds:
+            rows = await db.execute(
+                select(
+                    ChunkIndexBuild.knowledge_id, ChunkIndexBuild.target_index, ChunkIndexBuild.status,
+                    ChunkIndexBuild.source_index, ChunkIndexBuild.source_embedding_id, ChunkIndexBuild.target_embedding_id,
+                ).where(ChunkIndexBuild.knowledge_id.in_(builds))
+            )
+            by_target = {(r.knowledge_id, r.target_index): r for r in rows}
+
+        eligible = set()
+        candidates = set()
+        for s in snapshots:
+            if not s.embedding.require_projection_id or s.embedding.provider == "composite":
+                continue
+            mid = s.embedding.model_config_id
+            job = by_target.get((s.knowledge_id, s.chunk_index_name))
+            original = original_indexes[s.knowledge_id]
+            if s.chunk_index_name != original and not (
+                job is not None
+                and job.status in (KnnStage.WATCHING, KnnStage.FINISHED, KnnStage.WATCH_FAILED, KnnStage.REVERTING)
+                and job.source_embedding_id == job.target_embedding_id == mid
+                and job.source_index == original
+            ):
+                continue
+            eligible.add((s.knowledge_id, s.chunk_index_name))
+            candidates.add(mid)
+        compatible = set()
+        if candidates:
+            try:
+                compatible = await model_bindings.legacy_projections(principal.tenant_id, sorted(candidates))
+            except (model_bindings.Unavailable, model_bindings.Rejected):
+                logger.warning("无法核实旧图谱投影归属，仅检索与当前模型匹配的投影")
+        for i, s in enumerate(snapshots):
+            job = by_target.get((s.knowledge_id, s.chunk_index_name))
+            if (s.knowledge_id, s.chunk_index_name) in eligible and s.embedding.model_config_id in compatible:
+                snapshots[i] = replace(s, embedding=replace(s.embedding, require_projection_id=False))
+            elif job is not None and job.status in ("done", "graph_pending"):
+                # 从受保护组切回普通配置，也不得命中切换前的无标记向量。
+                snapshots[i] = replace(s, embedding=replace(s.embedding, require_projection_id=True))
         return GraphRetrievalSnapshot(query_text, snapshots[0].pipeline, tuple(snapshots))
 
     @staticmethod
@@ -789,6 +885,9 @@ class KnowledgeRetrievalPreparation:
             model_name=config.name,
             provider=config.provider.value,
             profile=config.profile,
+            require_projection_id=requires_bound_routing(
+                config.provider, config.custom_channel_id, config.config
+            ),
             config_fingerprint=hashlib.sha256(
                 json.dumps(config.config, sort_keys=True, default=str).encode()
             ).hexdigest(),

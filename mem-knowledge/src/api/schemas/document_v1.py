@@ -1,9 +1,17 @@
 """Shared processing responses for document upload and rechunk."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, RootModel
+from pydantic import BaseModel, ConfigDict, Field, RootModel
+
+
+class DocumentConfigurationPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    processing_configuration: dict[str, Any] = Field(
+        min_length=1, repr=False, description="只提交需调整的文档处理配置，未提交字段保持不变",
+    )
 
 
 class ProcessingError(BaseModel):

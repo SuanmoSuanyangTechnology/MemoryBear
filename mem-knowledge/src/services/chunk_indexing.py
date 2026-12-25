@@ -16,7 +16,11 @@ from sqlalchemy import select
 
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
-from ..errors.mapping import handle_chunk_embedding_length, model_progress_reason
+from ..errors.mapping import (
+    handle_chunk_embedding_length,
+    model_admission_denied,
+    model_progress_reason,
+)
 from ..integrations.model.embedding import RedBearEmbeddings
 from ..integrations.model.invoke_backend import ref_from_view
 from ..integrations.model.views import is_qwen3_vl_embedding_view
@@ -385,7 +389,7 @@ def record_failure(runtime: ProcessRuntime, claim: Claim, exc: Exception) -> Non
         getattr(exc, "request_id", None) or getattr(exc, "trace_id", None), detail,
         exc_info=not isinstance(exc, ProjectionError),
     )
-    acknowledge(runtime, claim, detail, terminal=invalid_length)
+    acknowledge(runtime, claim, detail, terminal=invalid_length or model_admission_denied(exc))
 
 
 def index_interactive(

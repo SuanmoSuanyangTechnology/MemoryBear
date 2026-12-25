@@ -31,6 +31,7 @@ export default function UserMemory() {
   const { t } = useTranslation();
   const navigate = useNavigate()
   const { storageType } = useUser()
+  const isNeo4j = storageType === 'neo4j'
   const { message } = App.useApp()
   const { hasAction } = usePermission();
 
@@ -95,11 +96,13 @@ export default function UserMemory() {
       <EmbeddingAlert source="user" />
       <Form form={form}>
         <Flex align="center" justify="space-between">
-          <PageTabs
-            value={activeTab}
-            options={formatTabItems}
-            onChange={handleChangeTab}
-          />
+          {isNeo4j &&
+            <PageTabs
+              value={activeTab}
+              options={formatTabItems}
+              onChange={handleChangeTab}
+            />
+          }
           <Flex gap={12} className="rb:mb-4">
             <Form.Item name="keyword" noStyle>
               <SearchInput
@@ -114,7 +117,7 @@ export default function UserMemory() {
         url={userMemoryListUrl}
         query={{
           keyword,
-          label: activeTab === 'all' ? undefined : activeTab
+          label: isNeo4j && activeTab !== 'all' ? activeTab : undefined
         }}
         column={3}
         renderItem={(item) => {
@@ -138,15 +141,15 @@ export default function UserMemory() {
                   </Flex>
                 : <MoreDropdown
                     items={[
-                      {
+                      ...(isNeo4j ? [{
                         key: 'detail',
                         icon: <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/common/eye.svg')]" />,
                         label: t('userMemory.memorySubject'),
-                        onClick: (info) => {
+                        onClick: (info: Parameters<NonNullable<MenuProps['onClick']>>[0]) => {
                           info.domEvent?.stopPropagation();
                           memorySubjectDetailModalRef.current?.handleOpen(item);
                         },
-                      },
+                      }] : []),
                       ...(hasAction('business.user_memory:delete') ? [{
                         key: 'delete',
                         danger: true,
@@ -181,20 +184,22 @@ export default function UserMemory() {
                     </Flex>
                   </Flex>
 
-                  {tags.length > 0
+                  {isNeo4j && (tags.length > 0
                     ? <OverflowTags
                       items={tags.map((tag: string) => <Tag key={tag} color="default">{tag}</Tag>)}
                     />
                     : <div className="rb:text-gray-600 rb:text-[12px] rb:leading-[22.5px]">{t('userMemory.noTags')}</div>
-                  }
+                  )}
                   <Row className="rb:mt-2!" gutter={[12, 12]}>
-                    <Col span={12}>
+                    <Col span={isNeo4j ? 12 : 24}>
                       <RbStatistic title={t('userMemory.capacity')} value={memory_num?.total || 0} suffix={t('userMemory.memoryNum')} />
                     </Col>
-                    <Col span={12}>
-                      <RbStatistic title={t('userMemory.memoryType')} value={end_user.label ? t(`userMemory.${end_user.label}TermMemory`) : '-'} />
-                    </Col>
-                    {isShort &&
+                    {isNeo4j &&
+                      <Col span={12}>
+                        <RbStatistic title={t('userMemory.memoryType')} value={end_user.label ? t(`userMemory.${end_user.label}TermMemory`) : '-'} />
+                      </Col>
+                    }
+                    {isNeo4j && isShort &&
                       <Col span={24}>
                         <RbStatistic title={t('userMemory.expireTime')} value={end_user.expire_time ? formatDateTime(end_user.expire_time) : t('userMemory.neverExpires')} />
                       </Col>
@@ -217,15 +222,17 @@ export default function UserMemory() {
                     status={quotaStatus}
                     percent={100 * memory_num?.active_count / memory_num?.memory_limit}
                   />
-                  <div className="rb:relative rb:z-2 rb:mt-3 rb:bg-gray-100 rb:rounded-lg rb:py-2 rb:px-3 rb:leading-5" onClick={handleViewMemoryConfig}>
-                    <Flex align="center" justify="space-between" className="rb:text-gray-600">
-                      {t('userMemory.memory_config_name')}
-                      <div
-                        className="rb:size-5 rb:cursor-pointer rb:bg-cover rb:bg-[url('@/assets/images/userMemory/arrow_right_dark.svg')]"
-                      ></div>
-                    </Flex>
-                    <div className="rb:font-medium rb:text-gray-800 rb:mt-1">{memory_config?.memory_config_name || '-'}</div>
-                  </div>
+                  {isNeo4j &&
+                    <div className="rb:relative rb:z-2 rb:mt-3 rb:bg-gray-100 rb:rounded-lg rb:py-2 rb:px-3 rb:leading-5" onClick={handleViewMemoryConfig}>
+                      <Flex align="center" justify="space-between" className="rb:text-gray-600">
+                        {t('userMemory.memory_config_name')}
+                        <div
+                          className="rb:size-5 rb:cursor-pointer rb:bg-cover rb:bg-[url('@/assets/images/userMemory/arrow_right_dark.svg')]"
+                        ></div>
+                      </Flex>
+                      <div className="rb:font-medium rb:text-gray-800 rb:mt-1">{memory_config?.memory_config_name || '-'}</div>
+                    </div>
+                  }
                 </>
               }
             </RbCard>
@@ -234,7 +241,9 @@ export default function UserMemory() {
         heightClass="rb:flex-1!"
       />
 
-      <MemorySubjectDetailModal ref={memorySubjectDetailModalRef} />
+      {isNeo4j &&
+        <MemorySubjectDetailModal ref={memorySubjectDetailModalRef} />
+      }
 
       {/* 删除确认弹窗 */}
       <DeleteConfirmModal

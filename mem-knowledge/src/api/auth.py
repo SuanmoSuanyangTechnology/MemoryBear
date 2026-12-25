@@ -27,11 +27,12 @@ from fastapi import HTTPException, Request
 from observability_core.request_logging import log_request_failure, safe_failure_detail
 from observability_core.trace import TRACE_ID_HEADER
 from pydantic import ValidationError
+from redbear_model.bindings.api import authorized as reference_authorized
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy.exc import OperationalError
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import JSONResponse
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.responses import JSONResponse, Response
 
 from ..errors import TRANSIENT_DEPENDENCY_HTTP_STATUSES, KnowledgeError
 from .dependencies import Principal, _principal_from_headers
@@ -162,7 +163,9 @@ class KbAuthMiddleware(BaseHTTPMiddleware):
         if self._gateway is None and kb_auth.auth_mode == "gateway":
             self._gateway = _load_gateway_auth(kb_auth)
 
-    async def dispatch(self, request: Request, call_next):
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        if reference_authorized(request):
+            return await call_next(request)
         request.state.kb_legacy_proxy_authenticated = False
         # 应急开关：文件存在即恢复无鉴权状态（仅灰度窗口期，评审稿 6.2）
         if self._kill_switch_active():

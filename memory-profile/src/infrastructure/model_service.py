@@ -255,7 +255,7 @@ class ModelServiceManager:
         )
 
     async def embed_texts(
-        self, config_id: UUID, tenant_id: UUID, texts: Sequence[str]
+        self, config_id: UUID, tenant_id: UUID, texts: Sequence[str], *, purpose: str = "index"
     ) -> list[list[float]]:
         """Embed a text batch through the embedding family.
 
@@ -268,7 +268,7 @@ class ModelServiceManager:
         request = InvokeRequest(
             config_id=config_id,
             type=ModelType.EMBEDDING,
-            params={"input": list(texts)},
+            params={"input": list(texts), "purpose": purpose},
             stream=False,
         )
         data = await (await self._transport()).call(

@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
 from observability_core.trace import get_trace_id
+from redbear_model.binding_writes import ModelBindingSession
 from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.exc import DisconnectionError
 from sqlalchemy.ext.asyncio import (
@@ -186,6 +187,7 @@ class DatabaseManager:
         with self._lock:
             if self._sync_session_factory is None:
                 self._sync_session_factory = sessionmaker(
+                    class_=ModelBindingSession,
                     bind=self._get_sync_engine(),
                     autoflush=False,
                     expire_on_commit=False,
@@ -198,6 +200,7 @@ class DatabaseManager:
                 self._async_session_factory = async_sessionmaker(
                     bind=self._get_async_engine(),
                     class_=CancelSafeAsyncSession,
+                    sync_session_class=ModelBindingSession,
                     autoflush=False,
                     expire_on_commit=False,
                 )

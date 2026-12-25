@@ -66,6 +66,7 @@ _RESOURCE_NOT_FOUND = {
     "update_knowledge": "KB_KNOWLEDGE_NOT_FOUND",
     "delete_knowledge": "KB_KNOWLEDGE_NOT_FOUND",
     "get_document": "KB_DOCUMENT_NOT_FOUND",
+    "patch_document_configuration": "KB_DOCUMENT_NOT_FOUND",
     "update_document": "KB_DOCUMENT_NOT_FOUND",
     "delete_document": "KB_DOCUMENT_NOT_FOUND",
     "get_file": "KB_FILE_NOT_FOUND",
@@ -334,8 +335,10 @@ def register_error_handlers(application: FastAPI) -> None:
         endpoint = request.scope.get("endpoint")
         identity = (getattr(endpoint, "__module__", ""), getattr(endpoint, "__name__", ""))
         if identity[0] in {
-            "src.api.routes.knowledge_v1", "src.api.routes.document_v1",
+            "src.api.routes.knowledge_v1",
+            "src.api.routes.document_v1",
             "src.api.routes.file_v1",
+            "src.api.routes.qa_entries",
         }:
             errors = [
                 {"loc": error["loc"][:-1] + ("<extra>",)

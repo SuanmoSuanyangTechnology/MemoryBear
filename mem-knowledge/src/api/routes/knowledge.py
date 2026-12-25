@@ -28,6 +28,7 @@ from ...rag.knowledge_graph.config import (
     resolve_graph_pipeline,
 )
 from ...rag.knowledge_graph.elasticsearch_store import GraphElasticsearchStore
+from ...repositories import knowledge as knowledge_repository
 from ...repositories.chunk_reads import deleting_sources
 from ...repositories.file import visible_file
 from ...repositories.model_registry import AsyncSQLModelRegistry
@@ -61,6 +62,7 @@ from ..dependencies import (
     get_principal,
     get_runtime,
     get_source,
+    is_manager_request,
     require_knowledge_copy_principal,
 )
 from ..error_handlers import render_error
@@ -124,7 +126,7 @@ def _success(
 async def get_knowledge_types(request: Request) -> SuccessEnvelope[list[str]]:
     return _success(
         request,
-        list(KnowledgeType),
+        [kind for kind in KnowledgeType if kind != KnowledgeType.QA],
         "Successfully obtained the knowledge type",
     )
 
@@ -341,12 +343,20 @@ async def copy_knowledge(
 ) -> SuccessEnvelope[dict[str, Any]]:
     await check_workspace_capacity(request, runtime, principal)
     async with runtime.database.async_session() as db:
-        data = await knowledge_copy_service.copy_knowledge_configuration(
-            db,
-            knowledge_id,
-            principal,
-            name=name,
+        source = await knowledge_repository.get_knowledge_by_id_in_workspace_async(
+            db, knowledge_id, principal.workspace_id
         )
+        if source is not None and source.is_qa:
+            from ...services.qa.copy import copy_library
+
+            data = await copy_library(db, source, principal, name)
+        else:
+            data = await knowledge_copy_service.copy_knowledge_configuration(
+                db,
+                knowledge_id,
+                principal,
+                name=name,
+            )
     return _success(
         request,
         data,
@@ -433,6 +443,7 @@ async def update_knowledge(
             knowledge_id,
             update_data,
             principal,
+            allow_qa_share=source is KnowledgeRetrievalSource.MANAGER_API,
             max_folder_depth=runtime.settings.kb_knowledge_folder_max_depth,
         )
         await authorize_update(plan)
@@ -565,6 +576,7 @@ async def delete_knowledge(
             db,
             knowledge_id,
             principal,
+            allow_qa=is_manager_request(request),
         )
     if outcome.invalidate_workspace_id is not None:
         await knowledge_service.invalidate_storage_type_cache(
@@ -748,7 +760,7 @@ async def export_knowledge_qa_csv(
 
 @router.post(
     "/{kb_id}/batch-download",
-    dependencies=[Depends(require_knowledge_action("download"))],
+    dependencies=[Depends(require_knowledge_action("export"))],
 )
 async def kb_batch_download(
     kb_id: uuid.UUID,

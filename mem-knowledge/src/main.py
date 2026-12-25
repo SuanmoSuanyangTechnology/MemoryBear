@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from observability_core.logging import setup_logging
 from observability_core.middleware import TraceIdMiddleware
 from observability_core.request_logging import RequestLoggingFastAPI
+from redbear_model.bindings.api import install as install_model_references
 
 from .api.error_handlers import register_error_handlers
 from .api.router import internal_v1_router, internal_v2_router
@@ -126,6 +127,9 @@ def create_app(settings: KnowledgeSettings | None = None) -> FastAPI:
         KbAuthMiddleware,
         kb_auth=kb_auth_config,
         gateway=gateway_auth,
+    )
+    install_model_references(
+        application, "knowledge", lambda request: request.app.state.runtime.database.async_session()
     )
     application.include_router(internal_v1_router)
     application.include_router(internal_v2_router)

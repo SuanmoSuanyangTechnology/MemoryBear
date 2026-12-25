@@ -27,7 +27,6 @@ import { formatDateTime } from '@/utils/format'
 import type { FaqItem, FaqStatus, AllFaqStatus, FaqListResponse } from './types';
 import { statusColors } from './constants';
 import Tag from '@/components/Tag';
-import { usePermission } from '@/hooks/usePermission';
 
 const statuses: AllFaqStatus[] = ['all', 'pending', 'approved', 'change_pending'];
 /** 「全部」用空字符串表示：Table 的 dealSo 与 request 的 paramFilter 都会剔除空值，从而不向接口传筛选参数 */
@@ -38,7 +37,6 @@ export default function FaqWorkspace({ knowledgeBaseId, onOpenWikiPage }: {
   onOpenWikiPage: (pageId: string) => void;
 }) {
   const { t } = useTranslation();
-  const { hasAction } = usePermission();
   const { message, modal } = App.useApp();
   const [form] = Form.useForm<{ keyword?: string; review_status?: FaqStatus | ''; is_enabled?: boolean | '' }>();
   const values = Form.useWatch([], form) ?? {};
@@ -245,14 +243,14 @@ export default function FaqWorkspace({ knowledgeBaseId, onOpenWikiPage }: {
               {t('knowledgeBase.faq.approve')}
             </Button>
           }
-          {hasAction('business.knowledge:save_config') && <Button type="link" onClick={() => faqDetailDrawerRef.current?.handleOpen(row, true)}>
+          <Button type="link" onClick={() => faqDetailDrawerRef.current?.handleOpen(row, true)}>
             {t('knowledgeBase.faq.edit')}
-          </Button>}
-          {hasAction('business.knowledge:delete') && <Button type="link" danger disabled={busy}
+          </Button>
+          <Button type="link" danger disabled={busy}
             onClick={() => handleDelete(row)}
           >
             {t('knowledgeBase.faq.delete')}
-          </Button>}
+          </Button>
         </Space>
       ),
     },
@@ -297,29 +295,23 @@ export default function FaqWorkspace({ knowledgeBaseId, onOpenWikiPage }: {
           </Form.Item>
         </Form>
         <Space size={12} className="rb:shrink-0">
-          {hasAction('business.knowledge:upload') && (
-            <Tooltip title={t('knowledgeBase.faq.importBatch.entry')}>
-              <Button className="rb:group/upload rb:px-2!" onClick={openImport}>
-                <div className={clsx(UPLOAD_ICON_SMALL_CLASS, "rb:group-hover/upload:bg-[url('@/assets/images/application/export_blue.svg')]")} />
-              </Button>
-            </Tooltip>
-          )}
-          {hasAction('business.knowledge:export') && (
-            <Tooltip title={t('knowledgeBase.faq.exportAll')}>
-              <Button
-                disabled={exporting || totalAll < 1 || busy}
-                className="rb:group/export rb:px-2!"
-                onClick={handleExportAll}
-              >
-                <div className={TEMPLATE_ICON_CLASS} />
-              </Button>
-            </Tooltip>
-          )}
-          {hasAction('business.knowledge:create') && (
-            <Button type="primary" onClick={() => editModalRef.current?.handleOpen()}>
-              {t('knowledgeBase.faq.add')}
+          <Tooltip title={t('knowledgeBase.faq.importBatch.entry')}>
+            <Button className="rb:group/upload rb:px-2!" onClick={openImport}>
+              <div className={clsx(UPLOAD_ICON_SMALL_CLASS, "rb:group-hover/upload:bg-[url('@/assets/images/application/export_blue.svg')]")} />
             </Button>
-          )}
+          </Tooltip>
+          <Tooltip title={t('knowledgeBase.faq.exportAll')}>
+            <Button
+              disabled={exporting || totalAll < 1 || busy}
+              className="rb:group/export rb:px-2!"
+              onClick={handleExportAll}
+            >
+              <div className={TEMPLATE_ICON_CLASS} />
+            </Button>
+          </Tooltip>
+          <Button type="primary" onClick={() => editModalRef.current?.handleOpen()}>
+            {t('knowledgeBase.faq.add')}
+          </Button>
         </Space>
       </Flex>
       <Flex vertical className="rb:flex-1!">

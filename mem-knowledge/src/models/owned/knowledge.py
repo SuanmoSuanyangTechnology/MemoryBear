@@ -16,6 +16,7 @@ from ..references.user import User
 
 
 class KnowledgeType(enum.StrEnum):
+    QA = "QA"
     General = "General"
     Web = "Web"
     ThirdParty = "Third-party"
@@ -146,6 +147,10 @@ class Knowledge(KnowledgeBase):
     configuration = relationship(
         "KnowledgeParserConfig", uselist=False, lazy="selectin", viewonly=True
     )
+
+    @property
+    def is_qa(self) -> bool:
+        return self.type == KnowledgeType.QA
 
     @property
     def is_folder(self) -> bool:
