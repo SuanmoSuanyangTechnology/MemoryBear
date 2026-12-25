@@ -84,6 +84,22 @@ def _upload_file_id(entry: object) -> uuid.UUID | None:
     return _coerce_uuid(entry.get("upload_file_id")) if isinstance(entry, dict) else None
 
 
+async def resolve_working_memory_user(
+    context: MemoryPrincipal,
+    end_user_id: str,
+    users: EndUserService,
+) -> uuid.UUID:
+    """Apply the shared user lookup and failure contract to working-memory reads."""
+
+    uid = _coerce_uuid(end_user_id)
+    if uid is None:
+        raise ProfileError(BizCode.INVALID_PARAMETER, "无效用户 ID")
+    user = await users.resolve_in_workspace(uid, context.workspace_id)
+    if user is None:
+        raise ProfileError(BizCode.USER_NOT_FOUND, "用户不存在或不属于当前工作区")
+    return user.id
+
+
 class WorkingMemoryService:
     """T01–T04 read use cases; holds data access, owns no transport detail."""
 
@@ -93,13 +109,7 @@ class WorkingMemoryService:
         self.users = EndUserService.from_postgres(runtime.postgres)
 
     async def _resolve_user(self, context: MemoryPrincipal, end_user_id: str) -> uuid.UUID:
-        uid = _coerce_uuid(end_user_id)
-        if uid is None:
-            raise ProfileError(BizCode.INVALID_PARAMETER, "无效用户 ID")
-        user = await self.users.resolve_in_workspace(uid, context.workspace_id)
-        if user is None:
-            raise ProfileError(BizCode.USER_NOT_FOUND, "用户不存在或不属于当前工作区")
-        return user.id
+        return await resolve_working_memory_user(context, end_user_id, self.users)
 
     # ── T01: conversations ───────────────────────────────────────────────────
 

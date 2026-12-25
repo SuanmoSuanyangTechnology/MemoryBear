@@ -15,6 +15,7 @@ from src.repositories.conversation_detail import ConversationDetailRepository
 from src.schemas.working_memory import ConversationDetailData
 from src.services.end_user import EndUserService
 from src.services.operations import WAIT_SECONDS
+from src.services.working_memory import resolve_working_memory_user
 
 logger = logging.getLogger(__name__)
 DETAIL_CACHE_TTL_SECONDS = 300
@@ -36,20 +37,22 @@ class ConversationDetailService:
     async def detail(
         self, context: MemoryPrincipal, end_user_id: str, conversation_id: str
     ) -> ConversationDetailData:
+        uid = await resolve_working_memory_user(context, end_user_id, self.users)
         try:
-            uid, cid = UUID(end_user_id), UUID(conversation_id)
-        except ValueError as exc:
-            raise ProfileError(BizCode.INVALID_PARAMETER, "无效用户或会话 ID") from exc
-        user = await self.users.resolve_in_workspace(uid, context.workspace_id)
-        if user is None:
-            raise ProfileError(BizCode.INVALID_CONVERSATION, "Conversation not found")
-        row = await self.repo.read(context.workspace_id, context.tenant_id, user.id, cid)
+            cid = UUID(conversation_id)
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ProfileError(BizCode.INVALID_PARAMETER, "无效会话 ID") from exc
+        row = await self.repo.read(context.workspace_id, context.tenant_id, uid, cid)
         if row is None:
             raise ProfileError(BizCode.INVALID_CONVERSATION, "Conversation not found")
         updated = row["updated_at"]
         if updated is not None:
             updated = updated.replace(tzinfo=UTC) if updated.tzinfo is None else updated
-        if row["detail_id"] and updated and datetime.now(UTC) - updated > timedelta(days=1):
+        # An existing detail is usable even when the legacy conversation row has
+        # no updated_at; do not send that state through the generation cache.
+        if row["detail_id"] is not None and (
+            updated is None or datetime.now(UTC) - updated > timedelta(days=1)
+        ):
             return ConversationDetailData.model_validate({
                 **row, "question": row["question"] or [], "summary": row["summary"] or "",
                 "theme": row["theme"] or "", "takeaways": row["takeaways"] or [],
@@ -59,7 +62,7 @@ class ConversationDetailService:
             workspace_id=context.workspace_id,
             tenant_id=context.tenant_id,
             actor_id=context.actor_id,
-            end_user_id=user.id,
+            end_user_id=uid,
             conversation_id=cid,
             # The cursor tracks writes; the timestamp covers conversation updates
             # that do not advance it. Neither is sent to the generation job.
