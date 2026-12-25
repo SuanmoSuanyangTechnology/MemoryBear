@@ -13,6 +13,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, Request, Response
 
+from app.core.config import settings
 from app.core.error_codes import BizCode
 from app.core.exceptions import BusinessException
 from app.dependencies import CurrentUserSnapshot, get_current_user_async
@@ -61,3 +62,8 @@ async def proxy_model_path(
     current_user: CurrentUserSnapshot = Depends(get_current_user_async),
 ) -> Response:
     return await _forward(request, current_user)
+
+
+if settings.MODEL_DEPLOYMENT_MODE == "community":
+    router.add_api_route("/custom/connections/{connection_id}", proxy_model_path, methods=["PATCH"])
+    router.add_api_route("/custom/models/{config_id}", proxy_model_path, methods=["PATCH"])

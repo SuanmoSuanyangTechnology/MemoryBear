@@ -11,12 +11,14 @@ from fastapi import FastAPI
 from observability_core.logging import setup_logging
 from observability_core.middleware import TraceIdMiddleware
 from observability_core.request_logging import RequestLoggingFastAPI
+from redbear_model.bindings import client as references
+from redbear_model.bindings import community
 from redbear_model.bindings.api import install as install_model_references
 
 from .api.error_handlers import register_error_handlers
 from .api.router import internal_v1_router, internal_v2_router
 from .api.schemas.common import ApiResponse
-from .application.bootstrap import get_settings
+from .application.bootstrap import get_settings, resolve_bootstrap_paths
 from .application.config import KnowledgeSettings
 from .application.runtime import ProcessRuntime
 from .errors.i18n import load_catalogs
@@ -70,6 +72,7 @@ def create_app(settings: KnowledgeSettings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        await references.activate(application.state.reference_host)
         # Built here, not in create_app: grpc.aio requires a running event loop,
         # and create_app() runs at module import before uvicorn starts the loop.
         grpc_server = build_grpc_server(
@@ -129,7 +132,12 @@ def create_app(settings: KnowledgeSettings | None = None) -> FastAPI:
         gateway=gateway_auth,
     )
     install_model_references(
-        application, "knowledge", lambda request: request.app.state.runtime.database.async_session()
+        application, "knowledge",
+        lambda request: request.app.state.runtime.database.async_session(),
+        host=community.load(
+            "knowledge", mode=service_settings.deployment_mode,
+            root=resolve_bootstrap_paths().repository_root,
+        ) if service_settings.kb_auth_mode == "direct" else None,
     )
     application.include_router(internal_v1_router)
     application.include_router(internal_v2_router)

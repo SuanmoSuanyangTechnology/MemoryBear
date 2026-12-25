@@ -1733,17 +1733,11 @@ def _app_meta(name: str | None, description: str | None, app_type: str) -> dict[
 
 
 def _model_ref_from_bindings(member: dict[str, Any]) -> dict[str, Any] | None:
-    """只传递可用于目标租户匹配的模型标识，兼容仅含名称的旧包。"""
+    """A model never crosses tenants: the binding only carries the name to re-match."""
 
     for binding in member.get("bindings") or []:
-        if binding.get("kind") != "model":
-            continue
-        ref = {key: binding[key] for key in ("name", "provider", "type") if binding.get(key)}
-        model_id = binding.get("id") or binding.get("ref")
-        if model_id:
-            ref["id"] = model_id
-        if model_id or ref.get("name"):
-            return ref
+        if binding.get("kind") == "model" and binding.get("name"):
+            return {"name": binding["name"]}
     return None
 
 

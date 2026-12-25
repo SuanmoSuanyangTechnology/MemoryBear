@@ -71,6 +71,11 @@ class Settings:
     # cloud: SaaS 云服务版（全功能，按量计费）
     # enterprise: 企业私有化版（License 控制）
     DEPLOYMENT_MODE: str = os.getenv("DEPLOYMENT_MODE", "community")
+    # 旧企业入口只传 EDITION。仅模型兼容逻辑使用此回退，保留其他业务原有默认值。
+    MODEL_DEPLOYMENT_MODE: str = (
+        "enterprise" if "DEPLOYMENT_MODE" not in os.environ and os.getenv("EDITION") == "enterprise"
+        else DEPLOYMENT_MODE
+    )
 
     # License 配置（企业版）
     LICENSE_FILE: str = os.getenv("LICENSE_FILE", "/etc/app/license.json")

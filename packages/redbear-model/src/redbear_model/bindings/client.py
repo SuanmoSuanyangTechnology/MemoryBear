@@ -1,19 +1,20 @@
-"""模型服务和业务写入共用的内部请求。缺少任一来源时不能推断引用为空。"""
+"""模型引用查询和选型的内部请求。缺少任一来源时不能推断引用为空。"""
 
 import asyncio
 import os
+from pathlib import Path
 from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from sqlalchemy.util.concurrency import await_only, in_greenlet
 
+from .community import DOMAIN_URLS, Host
+from .community import load as load_community_host
 from .contracts import (
     Apps,
     AppSpaces,
     Checked,
-    EmbeddingModels,
-    EmbeddingSelection,
     ModelCandidates,
     ModelLookup,
     PlatformApps,
@@ -27,10 +28,11 @@ from .contracts import (
 
 PREFIX = "/internal/v1/model-references"
 _HEADER = "X-Internal-Token"
+community_host: Host | None = None
 _URLS = {
-    "identity": ("IDENTITY_SERVICE_BASE_URL", "http://identity-service:8001"),
-    "application": ("APPLICATION_SERVICE_BASE_URL", "http://application-service:8080"),
-    "knowledge": ("MEM_KNOWLEDGE_BASE_URL", "http://mem-knowledge:8080"),
+    "identity": (DOMAIN_URLS["identity"], "http://identity-service:8001"),
+    "application": (DOMAIN_URLS["application"], "http://application-service:8080"),
+    "knowledge": (DOMAIN_URLS["knowledge"], "http://mem-knowledge:8080"),
     "memory": ("MEMORY_PROFILE_BASE_URL", "http://mem-profile:8080"),
     "model": ("MODEL_SERVICE_BASE_URL", "http://model-service:8080"),
 }
@@ -44,6 +46,26 @@ class Rejected(Exception):
     """模型已变化或不可用。"""
 
 
+async def activate(host: Host | None) -> None:
+    """启动时校验本进程的凭据，校验失败不能切换到共享令牌。"""
+    global community_host
+    if host is not None:
+        await asyncio.to_thread(host.initialize)
+    community_host = host
+
+
+def activate_worker(role: str, *, mode: str, root: Path, auth_mode: str = "direct") -> None:
+    """社区合并、混合部署的 Worker 只识别宿主，不加载引用凭据，避免回退到共享令牌。"""
+    global community_host
+    try:
+        community_host = (
+            load_community_host(role, mode=mode, root=root) if auth_mode == "direct" else None
+        )
+    except (OSError, RuntimeError) as exc:
+        # Celery 会吞掉信号中的普通异常，配置错误时必须阻止 Worker 消费。
+        raise SystemExit("模型引用部署配置无效") from exc
+
+
 def internal_token() -> str:
     """与 memory-enterprise 共用部署级服务凭据，兼容旧名称，不接受应用或语音专用令牌。"""
     return os.getenv("MEMORY_INTERNAL_TOKEN", "").strip() or os.getenv(
@@ -53,15 +75,24 @@ def internal_token() -> str:
 
 def _post(owner: str, action: str, body: BaseModel) -> object:
     key, default = _URLS[owner]
-    token = internal_token()
+    if community_host is None:
+        token = internal_token()
+    elif community_host.owner(owner) == "api":
+        key, default = "MODEL_REFERENCE_API_BASE_URL", "http://127.0.0.1:8000"
+        action = f"{owner}/{action}"
+        token = community_host.token("api")
+    else:
+        if owner == "memory":
+            default = "http://127.0.0.1:8083"
+        elif owner == "model":
+            default = "http://127.0.0.1:8080"
+        token = community_host.token(owner)
     if not token:
         raise Unavailable("未配置内部服务凭据")
     url = (os.getenv(key) or default).rstrip("/") + PREFIX + "/" + action
     try:
         with httpx.Client(timeout=5, trust_env=False, follow_redirects=False) as client:
             response = client.post(url, json=body.model_dump(mode="json"), headers={_HEADER: token})
-            if response.status_code == 409 and action in {"validate", "embedding-models"}:
-                raise Rejected("模型已变化或不可用，请刷新后重试")
             response.raise_for_status()
             return response.json()
     except (httpx.HTTPError, ValueError) as exc:
@@ -121,52 +152,14 @@ def verified_workspace(
     return actual if workspace_id is None or workspace_id == actual else None
 
 
-async def embedding_switch(
-    tenant_id: UUID, old: UUID | None, new: UUID | None, *, omit_deprecated: bool = False,
-) -> tuple[str | None, str | None, bool]:
-    """一次获取切换两侧的可见配置，响应缺项、串租或协议异常时阻止切换。"""
-    ids = list(dict.fromkeys(mid for mid in (old, new) if mid is not None))
-    if not ids:
-        return None, None, False
-    result = await _embedding_models(EmbeddingSelection(tenant_id=tenant_id, model_ids=ids))
-
-    def name(mid: UUID | None) -> str | None:
-        if mid is None or (omit_deprecated and result.models[mid].deprecated):
-            return None
-        return result.models[mid].name
-
-    return name(old), name(new), any(row.protected for row in result.models.values())
-
-
-async def _embedding_models(body: EmbeddingSelection) -> EmbeddingModels:
-    try:
-        result = EmbeddingModels.model_validate(
-            await asyncio.to_thread(_post, "model", "embedding-models", body)
-        )
-    except ValidationError as exc:
-        raise Unavailable("切换模型响应无效") from exc
-    if result.tenant_id != body.tenant_id or result.models.keys() != set(body.model_ids):
-        raise Unavailable("切换模型响应范围不完整")
-    return result
-
-
-async def legacy_projections(tenant_id: UUID, ids: list[UUID]) -> set[UUID]:
-    """批量确认仍能读取原图谱投影的配置。未明确确认时保持按配置隔离。"""
-    eligible = set()
-    for start in range(0, len(ids), 100):
-        result = await _embedding_models(EmbeddingSelection(
-            tenant_id=tenant_id, model_ids=ids[start:start + 100], check_projections=True,
-        ))
-        eligible.update(mid for mid, info in result.models.items() if info.legacy_projection)
-    return eligible
-
-
-def validate(body: Validation) -> None:
+def verify_public(tenant: UUID, ids: list[UUID]) -> None:
+    """放宽空间过滤前由模型服务核实整批模型的归属和公开状态。"""
+    body = Validation(tenant_id=tenant, public_model_ids=ids)
     try:
         result = Checked.model_validate(_call("model", "validate", body))
     except ValidationError as exc:
         raise Unavailable("模型校验未完成") from exc
-    if result.tenant_id != body.tenant_id:
+    if result.tenant_id != tenant:
         raise Unavailable("模型校验租户不一致")
 
 
@@ -208,21 +201,15 @@ def platform_apps(tenant_id: UUID, model_id: UUID) -> list[str]:
     return data.names
 
 
-def children(query: Query) -> list[References]:
-    if query.impact:
-        return [_read("application", query), _read("knowledge", query)]
-    owners = ("knowledge", "memory") if query.history else ("application", "knowledge", "memory")
-    return [_read(owner, query) for owner in owners]
-
-
 def collect(query: Query) -> References:
     result = _read("identity", query)
     if not result.workspace_ids and not (query.public and query.impact):
         return result
     scope = query.model_copy(update={"workspace_ids": result.workspace_ids})
-    for data in children(scope):
+    owners = ("application", "knowledge") if query.impact else ("application", "knowledge", "memory")
+    for owner in owners:
+        data = _read(owner, scope)
         result.bindings.extend(data.bindings)
-        result.prior.extend(data.prior)
         result.impacts.extend(data.impacts)
     return result
 

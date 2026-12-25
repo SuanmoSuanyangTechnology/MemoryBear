@@ -1,6 +1,8 @@
 import asyncio
 import os
 import subprocess
+from collections.abc import AsyncIterator
+from pathlib import Path
 from uuid import uuid4
 
 # 必须在导入任何使用 DashScope SDK 的模块之前应用补丁
@@ -16,7 +18,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from redbear_model import ChannelSwitchExhaustedError, NoAvailableChannelError
-from redbear_model.bindings.api import register_errors as register_model_reference_errors
+from redbear_model.bindings import api as reference_api
+from redbear_model.bindings import client as references
+from redbear_model.bindings import community
 
 # 管理端 API (JWT 认证)
 from app.controllers import manager_router
@@ -59,9 +63,9 @@ logger = get_logger(__name__)
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """使用 FastAPI lifespan 替代 on_event 处理启动/关闭事件"""
-    # 应用启动事件
+    await references.activate(app.state.reference_host)
 
     # 检查是否需要自动升级数据库
     if settings.DB_AUTO_UPGRADE:
@@ -199,7 +203,15 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-register_model_reference_errors(app)
+app.state.reference_host = community.load(
+    "api", mode=settings.MODEL_DEPLOYMENT_MODE, root=Path(__file__).resolve().parent.parent.parent,
+)
+if app.state.reference_host is not None:
+    from app.db import AsyncSessionLocal
+
+    reference_api.install_community(app, lambda _: AsyncSessionLocal(), app.state.reference_host)
+else:
+    reference_api.register_errors(app)
 
 # Enable CORS for frontend access with environment-extendable origins
 default_origins = [

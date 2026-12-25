@@ -17,6 +17,7 @@
       "file_operation_error": "文件操作失败"
     },
     "api": {
+      "manual_channel_credentials": "请在该模型绑定的原手动渠道中管理凭据",
       "quota_exceeded": "{resource} 配额已超限"
     },
     "validation": {

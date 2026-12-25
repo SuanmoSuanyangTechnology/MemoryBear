@@ -1321,10 +1321,6 @@ class GraphElasticsearchStore:
         min_similarity: float,
     ) -> Mapping[str, Any]:
         vector_field = f"q_{len(query_vector)}_vec"
-        # 共享图谱索引中的同维投影可能来自不同配置。仅旧库允许读取无标记的历史投影。
-        sources = [{"term": {"embedding_config_id": str(runtime.embedding.model_config_id)}}]
-        if not runtime.embedding.require_projection_id:
-            sources.append({"bool": {"must_not": [{"exists": {"field": "embedding_config_id"}}]}})
         result = await self._client.search(
             index=runtime.graph_index_name,
             size=top_n,
@@ -1334,10 +1330,7 @@ class GraphElasticsearchStore:
                     "query": self._graph_query(
                         runtime.knowledge_id,
                         projection_type,
-                        [
-                            {"exists": {"field": vector_field}},
-                            {"bool": {"should": sources, "minimum_should_match": 1}},
-                        ],
+                        [{"exists": {"field": vector_field}}],
                     ),
                     "script": {
                         "source": (

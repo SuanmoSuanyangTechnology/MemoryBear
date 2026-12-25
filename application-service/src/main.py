@@ -10,8 +10,11 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from observability_core.middleware import TraceIdMiddleware
 from observability_core.request_logging import RequestLoggingFastAPI
+from redbear_model.bindings import client as references
+from redbear_model.bindings import community
 from redbear_model.bindings.api import install as install_model_references
 
+from .bootstrap import resolve_bootstrap_paths
 from .permission_runtime import _validate_permission_routes, configure_permission_runtime
 
 # 权限装配必须先于路由模块 import：路由装饰期就要拿到身份与数据库依赖。
@@ -93,6 +96,7 @@ def create_app(settings: AppServiceSettings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        await references.activate(application.state.reference_host)
         try:
             problems = await asyncio.to_thread(
                 _validate_permission_routes, application, runtime.database
@@ -192,7 +196,12 @@ def create_app(settings: AppServiceSettings | None = None) -> FastAPI:
     # approve orchestration). Community builds register nothing → no routes.
     mount_registered_routers()
     install_model_references(
-        application, "application", lambda request: request.app.state.runtime.database.async_session()
+        application, "application",
+        lambda request: request.app.state.runtime.database.async_session(),
+        host=community.load(
+            "application", mode=service_settings.deployment_mode,
+            root=resolve_bootstrap_paths().repository_root,
+        ) if service_settings.application_service_auth_mode == "direct" else None,
     )
     application.include_router(internal_v1_router)
 

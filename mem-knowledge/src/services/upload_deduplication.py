@@ -6,7 +6,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 
 from redis.exceptions import RedisError
-from redbear_model.binding_writes import check_model_write
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -171,7 +170,6 @@ async def discard_unpublished_qa_upload(
 ) -> None:
     try:
         async with runtime.database.async_session() as db:
-            await db.run_sync(check_model_write, "documents", [outcome.document_id], deleting=True)
             await db.execute(delete(Document).where(
                 Document.id == outcome.document_id, Document.file_id == outcome.file_id,
             ))

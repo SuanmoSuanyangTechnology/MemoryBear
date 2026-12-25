@@ -21,7 +21,7 @@ config JSON `members[]` 声明的成员模型：每个成员是一个普通 conf
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from uuid import UUID
 
 from pydantic import Field
@@ -71,7 +71,6 @@ def composite_candidate_chain(
     *,
     tenant_id: UUID,
     loads: Mapping[UUID, int] | None = None,
-    accept: Callable[[ModelConfigSnapshot, ChannelSnapshot], bool] | None = None,
 ) -> list[CompositeCandidate]:
     """成员声明顺序 × 成员内有序渠道链展平（纯函数，无 I/O、不解密）。
 
@@ -103,8 +102,6 @@ def composite_candidate_chain(
         for channel in order_channel_candidates(
             candidates, model_name=member.model_name, loads=loads
         ):
-            if accept is not None and not accept(config, channel):
-                continue
             chain.append(
                 CompositeCandidate(
                     member=member.config,
@@ -130,7 +127,6 @@ def resolve_composite_head(
     tenant_id: UUID,
     cipher: CredentialCipher,
     loads: Mapping[UUID, int] | None = None,
-    accept: Callable[[ModelConfigSnapshot, ChannelSnapshot], bool] | None = None,
 ) -> tuple[ResolvedModelConfig, list[CompositeCandidate]]:
     """首个可解密候选及其后有序切片（failover plan 构建用）。
 
@@ -139,7 +135,7 @@ def resolve_composite_head(
     （warning）；全败 → NoAvailableChannelError。
     """
     chain = composite_candidate_chain(
-        composite, members, channel_pool, tenant_id=tenant_id, loads=loads, accept=accept
+        composite, members, channel_pool, tenant_id=tenant_id, loads=loads
     )
     for index, candidate in enumerate(chain):
         try:

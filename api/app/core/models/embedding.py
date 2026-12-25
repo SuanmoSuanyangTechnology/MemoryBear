@@ -27,8 +27,6 @@ class RedBearEmbeddings(Embeddings):
     （``embed_query`` / ``aembed_query``）不截断。
     """
 
-    _remote: RemoteInvokeRef
-
     @classmethod
     def for_invoke(cls, ref: RemoteInvokeRef) -> "RedBearEmbeddings":
         """远端模式：宿主不再持有凭据（设计 §2.2），调用只带配置 id 与租户。"""
@@ -51,7 +49,7 @@ class RedBearEmbeddings(Embeddings):
 
     def embed_query(self, text: str) -> List[float]:
         """单个文本向量化（LangChain 标准接口）"""
-        result = call_embedding_sync(self._remote, [text], purpose="retrieval")
+        result = call_embedding_sync(self._remote, [text])
         return result[0] or []
 
     async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
@@ -63,7 +61,7 @@ class RedBearEmbeddings(Embeddings):
 
     async def aembed_query(self, text: str) -> List[float]:
         """单个文本向量化（异步）"""
-        result = await acall_embedding(self._remote, [text], purpose="retrieval")
+        result = await acall_embedding(self._remote, [text])
         return result[0] or []
 
     # ==================== 多模态扩展方法 ====================

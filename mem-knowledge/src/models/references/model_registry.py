@@ -15,7 +15,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSON, UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import relationship
 
 from ...utils.datetime_utils import utcnow_naive
 from .base import ReferenceBase
@@ -132,7 +132,6 @@ class ModelConfig(ReferenceBase):
         server_default=text("'{}'::varchar[]"),
         comment="能力特征（如['thinking','json_output','function_call']）",
     )
-    custom_channel_id: Mapped[uuid.UUID | None] = mapped_column("channel_id", UUID(as_uuid=True))
     config = Column(JSON, comment="model configuration")
     is_public = Column(Boolean, default=False, nullable=False, comment="public model")
     load_balance_strategy = Column(

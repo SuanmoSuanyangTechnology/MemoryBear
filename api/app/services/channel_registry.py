@@ -60,6 +60,7 @@ from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, joinedload
 
+from app.core.config import settings
 from app.core.utils.datetime_utils import to_timestamp_ms
 from app.models.models_model import ModelBase, ModelChannel, ModelConfig
 from app.services.channel_service import cipher_from_env
@@ -166,6 +167,7 @@ def _channel_snapshot(row: ModelChannel) -> ChannelSnapshot:
         priority=row.priority,
         cooldown_until_ms=row.cooldown_until_ms,
         source=row.source,
+        protocol=row.protocol if settings.MODEL_DEPLOYMENT_MODE == "community" else None,
         extra=dict(row.extra or {}),
         created_at_ms=_created_ms(row.created_at),
         updated_at_ms=_created_ms(row.updated_at),

@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import uuid
 
-from redbear_model.binding_writes import check_model_write
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -154,7 +153,6 @@ async def delete_document_by_id_async(
     document_id: uuid.UUID,
 ) -> int:
     try:
-        await db.run_sync(check_model_write, "documents", [document_id], deleting=True)
         result = await db.execute(delete(Document).where(Document.id == document_id))
         await db.commit()
         return result.rowcount or 0

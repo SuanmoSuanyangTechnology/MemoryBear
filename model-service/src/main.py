@@ -17,13 +17,15 @@ from fastapi import FastAPI
 from observability_core.logging import setup_logging
 from observability_core.middleware import TraceIdMiddleware
 from observability_core.request_logging import RequestLoggingFastAPI
+from redbear_model.bindings import client as references
+from redbear_model.bindings import community
 from redbear_model.bindings.api import install as install_model_references
 
 from .api.error_handlers import register_error_handlers
 from .api.router import internal_v1_router
 from .api.schemas.response_schema import ApiResponse
 from .auth import DirectBillingAuth, ModelAuthConfig, ModelAuthMiddleware, _load_gateway_auth
-from .bootstrap import get_settings
+from .bootstrap import get_settings, resolve_bootstrap_paths
 from .config import ModelServiceSettings, configure_settings
 from .grpc.server import build_grpc_server
 from .i18n import LanguageContextMiddleware, load_catalogs
@@ -120,6 +122,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        await references.activate(application.state.reference_host)
         from .services.channel_registry import run_channel_invalidation_listener
         from .services.usage_consumer import run_usage_consumer
 
@@ -200,8 +203,17 @@ def create_app(
     )
     # 语言解析最外层：401 等鉴权期响应也带正确 Content-Language（鉴权内部自取 lang 头）
     application.add_middleware(LanguageContextMiddleware)
+    reference_host = (
+        community.load(
+            "model", mode=service_settings.deployment_mode,
+            root=resolve_bootstrap_paths().repository_root,
+        )
+        if service_settings.is_community_direct
+        else None
+    )
     install_model_references(
-        application, "model", lambda request: request.app.state.runtime.database.async_session()
+        application, "model", lambda request: request.app.state.runtime.database.async_session(),
+        host=reference_host,
     )
     application.include_router(internal_v1_router)
 
