@@ -54,9 +54,9 @@ def resolve_new_members(
     is_public: bool,
     previous: Sequence[CompositeMemberSpec] = (),
 ) -> list[CompositeMemberSpec]:
-    """新加入的成员必须当前可用。保留项须完整匹配旧声明，不允许借旧 ID 改名换源。"""
+    """普通名称声明仅核对已有配置的类型，自备 ID 和受管平台成员须确认来源。"""
     if not members:
-        raise BusinessException("组合模型至少需要一个成员", BizCode.INVALID_PARAMETER)
+        return []
     prior = {m.key: m for m in previous}
     unique: dict[MemberKey, CompositeMemberSpec] = {}
     for spec in members:
@@ -69,16 +69,24 @@ def resolve_new_members(
 
     added = unique.keys() - prior.keys()
     if added:
-        rows = management_members(db, tenant_id, added, lock=True)
-        channels = candidate_channels_batch_sync(
-            db, [row for row in rows.values() if row is not None], tenant_id, for_members=True
-        )
+        rows = management_members(db, tenant_id, added)
+        bound = {
+            key for key in added if isinstance(key, UUID) or key[0] == ModelProvider.SPEEDBEAR
+        }
+        channels = {}
+        if bound:
+            channels = candidate_channels_batch_sync(
+                db, [row for key, row in rows.items() if key in bound and row is not None],
+                tenant_id, for_members=True,
+            )
         for key in added:
             row = rows.get(key)
+            if row is None and key not in bound:
+                continue
             if (
                 row is None
                 or not _matches(row, unique[key], family)
-                or _reason(row, bool(channels[row.id]))
+                or (key in bound and _reason(row, bool(channels[row.id])))
             ):
                 raise BusinessException(
                     "成员不存在、类型不符或当前不可用", BizCode.INVALID_PARAMETER

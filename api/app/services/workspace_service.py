@@ -4,11 +4,11 @@ import uuid
 from typing import List, Optional
 
 from redbear_model import Modality, ModelProfile
-from redbear_model.bindings.client import embedding_switch
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, joinedload
 
+from app.core.config import settings
 from app.core.error_codes import BizCode
 from app.core.exceptions import BusinessException, PermissionDeniedException
 from app.core.logging_config import get_business_logger
@@ -114,13 +114,20 @@ def _drop_models_without_channel(
     return [row for row in rows if chains.get(row.id)]
 
 
+def _active_workspace_model_filter():
+    active = ModelConfig.is_active.is_(True)
+    if settings.MODEL_DEPLOYMENT_MODE == "community":
+        return active & (ModelConfig.type != "") & ModelConfig.custom_removed_at.is_(None)
+    return active
+
+
 def _get_accessible_workspace_models(
     db: Session, tenant_id: uuid.UUID, *, exclude_deprecated: bool = False
 ) -> list[ModelConfig]:
     query = (
         db.query(ModelConfig)
         .options(joinedload(ModelConfig.model_base))
-        .filter(ModelConfig.is_active.is_(True))
+        .filter(_active_workspace_model_filter())
         .filter(
             or_(
                 ModelConfig.tenant_id == tenant_id,
@@ -157,7 +164,7 @@ async def _get_accessible_workspace_models_async(
     result = await db.execute(
         select(ModelConfig)
         .options(joinedload(ModelConfig.model_base))
-        .where(ModelConfig.is_active.is_(True))
+        .where(_active_workspace_model_filter())
         .where(
             or_(
                 ModelConfig.tenant_id == tenant_id,
@@ -365,6 +372,40 @@ def _raise_model_config_error(
 def _serialize_provider(model: ModelConfig) -> str | None:
     provider = getattr(model, "provider", None)
     return getattr(provider, "value", provider)
+
+
+async def _resolve_embedding_model_names(
+    old_model_config_id: str | None,
+    new_model_config_id: str | None,
+    tenant_id: uuid.UUID,
+) -> tuple[str | None, str | None]:
+    """Resolve embedding model configs to their runtime call names via the non-decrypting view.
+
+    This path only needs the model name for the re-embed comparison — going through
+    the credential resolver would drag channel resolution (and, in rollback mode, the
+    legacy association fallback) into a normal admin request path. Async session keeps
+    the event loop free; a resolution failure yields ``None`` (caller treats the names
+    as different).
+    """
+    from app.db import get_async_db_context
+    from app.services.model_service import ModelConfigService
+
+    async def resolve_one(model_config_id: str | None) -> str | None:
+        if not model_config_id:
+            return None
+        try:
+            view = await ModelConfigService.get_runtime_model_view_async(
+                async_db, uuid.UUID(str(model_config_id)), tenant_id
+            )
+        except BusinessException:
+            return None
+        return view.model_name if view else None
+
+    async with get_async_db_context() as async_db:
+        return (
+            await resolve_one(old_model_config_id),
+            await resolve_one(new_model_config_id),
+        )
 
 
 def _diagnose_unavailable_model(
@@ -2270,13 +2311,12 @@ async def update_workspace_models_configs(
                     locale,
                     code=BizCode.STATE_CONFLICT,
                 )
-            old_embedding_name, new_embedding_name, protected = await embedding_switch(
+            old_embedding_name, new_embedding_name = await _resolve_embedding_model_names(
+                old_embedding_config_id,
+                new_embedding_config_id,
                 db_workspace.tenant_id,
-                uuid.UUID(str(old_embedding_config_id)) if old_embedding_config_id else None,
-                uuid.UUID(str(new_embedding_config_id)) if new_embedding_config_id else None,
-                omit_deprecated=True,
             )
-            if protected or old_embedding_name != new_embedding_name:
+            if old_embedding_name != new_embedding_name:
                 # 存量向量由旧模型生成，与新模型写入的向量不再可比（同维会混在一起，
                 # 异维会从向量召回里消失），因此登记一次重算任务。
                 # 与模型变更写在同一个事务里：要么都成立，要么都不成立。

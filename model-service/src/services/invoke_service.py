@@ -81,7 +81,7 @@ from redbear_model import (
     run_candidate_fallback_async,
     upstream_error_code,
 )
-from redbear_model.orchestration import FailoverCandidate, FallbackOutcome
+from redbear_model.orchestration import FallbackOutcome
 from redbear_model.providers.bedrock import is_bedrock_nova_embedding
 from redbear_model.runtime import (
     RedBearAudioTranscriber,
@@ -124,15 +124,12 @@ from .channel_registry import (
     LLM_MERGE_KEYS,
     SOURCE,
     PlatformMember,
-    confirm_embedding_space,
     platform_candidates,
     platform_model_id,
-    record_custom_index,
     resolve_composite_plan_async,
     resolve_config_plan_async,
 )
 from .channel_service import cipher_from_env
-from .embedding_space import compatible, evidence, has_prior_use
 from .invoke_diagnostics import current_diagnostics
 from .usage_publisher import usage_publisher
 
@@ -1369,21 +1366,6 @@ async def invoke(
         raise InvokeFailure(code=BizCode.INVALID_PARAMETER, message="分组已停用或请求类型不符")
     if entry.custom_channel_id is not None and not entry.is_legacy_channel:
         _check_custom_request(entry.profile, request)
-    protected = isinstance(request, EmbeddingInvokeRequest) and entry.bound_group and not probe
-    if protected:
-        if entry.is_public or entry.tenant_id != tenant_id or request.params.input is None:
-            raise InvokeFailure(code=BizCode.INVALID_PARAMETER, message="分组仅允许租户内文本向量")
-        if entry.embedding_space is None and (
-            request.params.purpose != "index"
-            or "embedding_space" in (row.config or {})
-            or (
-                not entry.embedding_space_pending
-                and await asyncio.to_thread(has_prior_use, tenant_id, row.id)
-            )
-        ):
-            raise InvokeFailure(
-                code=BizCode.RESOURCE_IN_USE, http_status=409, message="缺少可核实的建库依据"
-            )
     cooldown_settings = current_settings()
     tracker = CooldownTracker(
         sessionmaker=cooldown_sessionmaker,
@@ -1423,8 +1405,11 @@ async def invoke(
                     resolved,
                     batch,
                     client_pool=client_pool,
-                    platform_batch=protected and resolved.provider is ModelProvider.SPEEDBEAR
-                    and resolved.protocol is None,
+                    platform_batch=(
+                        entry.bound_group
+                        and resolved.provider is ModelProvider.SPEEDBEAR
+                        and resolved.protocol is None
+                    ),
                 )
             )
             if first_result_timeout_s is None:
@@ -1525,15 +1510,6 @@ async def invoke(
                 chunk_sink, idle_timeout_s, probe=probe,
             )
 
-            space = entry.embedding_space
-            # 调序后自备成员可能排在首位，仍须先核实原建库使用的平台绑定。
-            if (
-                protected and space is not None
-                and str(space.get("member_ref")).startswith("speedbear/")
-            ):
-                original = await call.check_binding()
-                if str(original.channel_id) != space.get("channel_id"):
-                    raise InvokeFailure(code=BizCode.FORBIDDEN, message="原建库平台渠道不可用")
             index = 0
 
             async def send(batch: EmbeddingParams | None = None) -> FallbackOutcome | InvokeOutcome:
@@ -1543,11 +1519,6 @@ async def invoke(
                 for index in range(start_at, len(routes)):
                     route = routes[index]
                     has_next = not probe and index + 1 < len(routes)
-                    if space is not None and route.config is not None and route.channel is not None:
-                        if not compatible(space, evidence(route.config, route.channel)):
-                            if isinstance(route, PlatformMember):
-                                await call.check_binding()
-                            continue
                     if isinstance(route, PlatformMember):
                         if (
                             route.config is None or platform is None
@@ -1580,10 +1551,6 @@ async def invoke(
                         else:
                             return replace(outcome, attempts=call.attempts, switched=call.switched)
                     call.switched = True
-                if space is not None:
-                    raise InvokeFailure(
-                        code=BizCode.RESOURCE_IN_USE, http_status=409, message="没有兼容的向量成员"
-                    )
                 raise _not_found(request.config_id)
 
             try:
@@ -1593,28 +1560,11 @@ async def invoke(
                 size = cooldown_settings.embedding_batch_size
                 vectors = []
                 for start in range(0, len(inputs), size):
-                    # 受保护分组要等建库依据复核完成才能确认业务成功。
-                    call.more_batches = protected or start + size < len(inputs)
+                    call.more_batches = start + size < len(inputs)
                     call.batch_index = start // size + 1
                     result = await send(EmbeddingParams(input=inputs[start : start + size]))
                     data = result.data if isinstance(result, InvokeOutcome) else result.result
                     rows = data["vectors"]
-                    if project_group:
-                        route = routes[index]
-                        assert route.config is not None and route.channel is not None
-                        if protected:
-                            space = await confirm_embedding_space(
-                                db, entry, FailoverCandidate(route.config, route.channel),
-                                len(rows[0]), indexing=request.params.purpose != "retrieval",
-                            )
-                            if space is None:
-                                raise InvokeFailure(
-                                    code=BizCode.RESOURCE_IN_USE, http_status=409,
-                                    message="分组建库依据已变化，拒绝交付向量",
-                                )
-                        elif space is None:
-                            space = evidence(route.config, route.channel)
-                            space["dimensions"] = len(rows[0])
                     if vectors and len(rows[0]) != len(vectors[0]):
                         raise InvokeFailure(
                             code=BizCode.SERVICE_UNAVAILABLE, message="向量维度不一致"
@@ -1652,8 +1602,13 @@ async def invoke(
         await _release_connection(db)
 
         candidates = plan.candidates
-        if not isinstance(request, EmbeddingInvokeRequest) or not (
-            protected or (entry.custom_channel_id is not None and not entry.is_legacy_channel)
+        if not (
+            isinstance(request, EmbeddingInvokeRequest)
+            and request.params.input is not None
+            and (
+                entry.bound_group
+                or (entry.custom_channel_id is not None and not entry.is_legacy_channel)
+            )
         ):
             return await dispatch(candidates, _call)
 
@@ -1672,44 +1627,16 @@ async def invoke(
             batch = EmbeddingParams(input=texts[start : start + size])
             outcome = await dispatch(candidates, partial(_call, batch=batch))
             rows = outcome.result["vectors"]
-            if protected:
-                # 每批平台调用独立计量，后续建库核对拒绝也不能丢失已产生的实耗。
+            if entry.bound_group and not probe:
                 metered = None
                 if (
                     outcome.resolved.provider is ModelProvider.SPEEDBEAR
                     and outcome.resolved.protocol is None
                 ):
                     metered = await record_success(outcome, outcome.result)
-                winner = next(
-                    c
-                    for c in candidates
-                    if c.channel.id == outcome.resolved.channel_id
-                    and c.anchor == outcome.resolved.model_name
-                )
-                space = await confirm_embedding_space(
-                    db, entry, winner, len(rows[0]), indexing=request.params.purpose != "retrieval"
-                )
-                if space is None:
-                    raise InvokeFailure(
-                        code=BizCode.RESOURCE_IN_USE,
-                        http_status=409,
-                        message="分组建库依据已变化，拒绝交付向量",
-                        usage_event=metered,
-                    )
-                candidates = tuple(
-                    c for c in candidates if compatible(space, evidence(c.config, c.channel))
-                )
             if vectors and len(rows[0]) != len(vectors[0]):
                 raise InvalidProviderResponseError("embedding", "inconsistent vector dimensions")
             vectors.extend(rows)
-        if not protected and request.params.purpose != "retrieval":
-            # 单模型只有一条专用渠道。全部拆批成功后才记一次建库历史。
-            if not await record_custom_index(db, candidates[0]):
-                raise InvokeFailure(
-                    code=BizCode.STATE_CONFLICT,
-                    http_status=409,
-                    message="建库模型已变更，请重新构建",
-                )
         return replace(
             outcome,
             attempts=attempts,

@@ -13,7 +13,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from redbear_model.binding_writes import check_model_write
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -286,13 +285,7 @@ def create_workspace(
     )
     db.add(new_workspace)
     db.flush()
-    check_workspace_bindings(db, new_workspace.id)
     return new_workspace
-
-
-def check_workspace_bindings(db: Session, workspace_id: uuid.UUID) -> None:
-    """创建、切换及补偿恢复都在当前空间事务内调用模型校验接口。"""
-    check_model_write(db, "workspaces", [workspace_id])
 
 
 def get_workspaces_by_name(

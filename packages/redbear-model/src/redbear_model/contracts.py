@@ -417,29 +417,20 @@ class ModelRuntimeOptions(ContractModel):
     embedding_batch_size: int = Field(default=10, ge=1)
 
 
-def protected_embedding(config: dict | None) -> bool:
-    """分组已有建库依据或声明过按 ID 绑定的自备成员。"""
-    if not isinstance(config, dict):
-        return False
-    if "embedding_space" in config or config.get("embedding_space_pending") is True:
+def requires_bound_routing(provider: str, channel_id: UUID | None, config: dict | None) -> bool:
+    """自备配置和含显式自备成员的分组按配置 ID 选路。"""
+    if channel_id is not None:
         return True
+    if provider != ModelProvider.COMPOSITE or not isinstance(config, dict):
+        return False
     members = config.get("members")
     return isinstance(members, list) and any(
         isinstance(item, dict) and item.get("model_config_id") is not None for item in members
     )
 
 
-def requires_bound_routing(provider: str, channel_id: UUID | None, config: dict | None) -> bool:
-    """自备配置和含显式成员或建库依据的组，须按配置 ID 选路。"""
-    return channel_id is not None or (
-        provider == ModelProvider.COMPOSITE and protected_embedding(config)
-    )
-
-
 class ModelConfigSnapshot(ContractModel):
     platform_model_id: str | int | None = Field(default=None, exclude=True)
-    embedding_space: dict | None = Field(default=None, exclude=True)
-    embedding_space_pending: bool = Field(default=False, exclude=True)
     custom_channel_id: UUID | None = None
     # 存量绑定也只用指定渠道，调用协议仍由原供应商决定。
     is_legacy_channel: bool = False
@@ -458,10 +449,8 @@ class ModelConfigSnapshot(ContractModel):
 
     @property
     def bound_group(self) -> bool:
-        return self.provider is ModelProvider.COMPOSITE and (
-            self.embedding_space_pending
-            or self.embedding_space is not None
-            or any(m.model_config_id is not None for m in self.profile.members)
+        return self.provider is ModelProvider.COMPOSITE and any(
+            m.model_config_id is not None for m in self.profile.members
         )
 
 

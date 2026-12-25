@@ -38,10 +38,6 @@ class RedisManager:
         self._lock = asyncio.Lock()
 
     @property
-    def database_name(self) -> str:
-        return self._settings.database_name
-
-    @property
     def initialized(self) -> bool:
         return self._client is not None
 

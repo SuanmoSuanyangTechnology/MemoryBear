@@ -145,7 +145,7 @@ class _EmbeddingAdapter(EmbeddingClient):
 
     async def aembed_query(self, text: str) -> list[float]:
         vectors = await self._service.embed_texts(
-            self._config_id, self._tenant_id, [text], purpose="retrieval"
+            self._config_id, self._tenant_id, [text]
         )
         return vectors[0] if vectors else []
 

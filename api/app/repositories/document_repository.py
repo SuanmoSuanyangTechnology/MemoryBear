@@ -1,6 +1,5 @@
 import uuid
 
-from redbear_model.binding_writes import check_model_write
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -323,7 +322,6 @@ async def delete_document_by_id_async(db: AsyncSession, document_id: uuid.UUID):
         document = await get_document_by_id_async(db, document_id)
         file_name = document.file_name if document else "unknown"
 
-        await db.run_sync(check_model_write, "documents", [document_id], deleting=True)
         result = await db.execute(delete(Document).where(Document.id == document_id))
         await db.commit()
 

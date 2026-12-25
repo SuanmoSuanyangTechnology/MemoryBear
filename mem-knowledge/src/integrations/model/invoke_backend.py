@@ -129,17 +129,17 @@ def _vectors(data: Any, *, expected: int) -> list[list[float]]:
     return [list(vector) for vector in vectors]
 
 
-def _embedding_request(ref: RemoteInvokeRef, texts: Sequence[str], purpose: str) -> InvokeRequest:
+def _embedding_request(ref: RemoteInvokeRef, texts: Sequence[str]) -> InvokeRequest:
     return InvokeRequest(
         config_id=ref.config_id,
         type=ModelType.EMBEDDING,
-        params={"input": list(texts), "purpose": purpose},
+        params={"input": list(texts)},
         stream=False,
     )
 
 
 async def acall_embedding(
-    pool: ModelInvokeRuntime, ref: RemoteInvokeRef, texts: Sequence[str], *, purpose: str = "index"
+    pool: ModelInvokeRuntime, ref: RemoteInvokeRef, texts: Sequence[str]
 ) -> list[list[float] | None]:
     """异步批量向量化：返回与入参等长的列表，空白位为 ``None``。"""
 
@@ -147,12 +147,12 @@ async def acall_embedding(
     if not kept:
         return [None] * len(texts)
     client = pool.invoke_client
-    data = await client.call(_embedding_request(ref, kept, purpose), context_from_ref(ref))
+    data = await client.call(_embedding_request(ref, kept), context_from_ref(ref))
     return _scatter(_vectors(data, expected=len(kept)), positions, size=len(texts))
 
 
 def call_embedding_sync(
-    pool: ModelInvokeRuntime, ref: RemoteInvokeRef, texts: Sequence[str], *, purpose: str = "index"
+    pool: ModelInvokeRuntime, ref: RemoteInvokeRef, texts: Sequence[str]
 ) -> list[list[float] | None]:
     """同步孪生（ES 向量链路的写/检索链路本身即同步）。"""
 
@@ -160,7 +160,7 @@ def call_embedding_sync(
     if not kept:
         return [None] * len(texts)
     client = pool.invoke_sync_client
-    data = client.call(_embedding_request(ref, kept, purpose), context_from_ref(ref))
+    data = client.call(_embedding_request(ref, kept), context_from_ref(ref))
     return _scatter(_vectors(data, expected=len(kept)), positions, size=len(texts))
 
 

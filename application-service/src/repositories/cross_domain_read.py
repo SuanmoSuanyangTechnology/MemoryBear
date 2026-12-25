@@ -17,10 +17,6 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from redbear_model.bindings import client as model_bindings
-from redbear_model.bindings.contracts import ModelCandidate
-from redbear_model.bindings.source import binding_requirements
-from redbear_model.providers.openai import OPENAI_CHAT_PROVIDERS, OPENAI_EMBEDDING_PROVIDERS
 from redbear_model.usage.statistics import app_token_metrics
 from sqlalchemy import (
     BigInteger,
@@ -39,7 +35,7 @@ from sqlalchemy import (
     or_,
     select,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -205,11 +201,7 @@ model_configs = Table(
     "model_configs",
     cross_domain_metadata,
     Column("channel_id", PgUUID(as_uuid=True), key="custom_channel_id"),
-    Column("is_legacy_channel", Boolean, nullable=False, server_default="false"),
     Column("custom_removed_at", DateTime),
-    Column("features", ARRAY(String)),
-    Column("input_modalities", ARRAY(String)),
-    Column("output_modalities", ARRAY(String)),
     Column("id", PgUUID(as_uuid=True), primary_key=True),
     Column("tenant_id", PgUUID(as_uuid=True)),
     Column("model_id", PgUUID(as_uuid=True)),
@@ -724,78 +716,70 @@ def get_skill_row(db: Session, skill_id: UUID) -> Row | None:
     return db.execute(select(skills).where(skills.c.id == skill_id)).first()
 
 
-class ImportModels:
-    """按当前导入范围一次收集模型候选，保持模型服务返回的租户及创建时间顺序。"""
-
-    def __init__(self, tenant_id: UUID, refs: list[dict | str | UUID | None]) -> None:
-        self.by_id: dict[UUID, ModelCandidate] = {}
-        self.by_name: dict[str, list[ModelCandidate]] = {}
-        ids, names = set(), set()
-        for ref in refs:
-            value = ref.get("id") if isinstance(ref, dict) else ref
-            if value:
-                try:
-                    ids.add(UUID(str(value)))
-                except ValueError:
-                    if isinstance(ref, str):
-                        names.add(ref)
-            if isinstance(ref, dict) and ref.get("name"):
-                names.add(ref["name"])
-        model_ids, model_names = list(ids), list(names)
-        for start in range(0, max(len(ids), len(names)), 100):
-            batch = model_names[start:start + 100]
-            data = model_bindings.model_candidates(tenant_id, model_ids[start:start + 100], batch)
-            requested = set(batch)
-            for row in data.models:
-                self.by_id[row.id] = row
-                if row.name in requested:
-                    self.by_name.setdefault(row.name, []).append(row)
-
-
-def _importable_model(
-    row: ModelCandidate, allowed_types: Collection[str] | None, require_tools: bool, params: dict | None,
-) -> bool:
-    if allowed_types and row.type not in allowed_types:
-        return False
-    if not row.custom:
-        return True
-    if row.type in LLM_FAMILY_TYPES:
-        if row.provider not in OPENAI_CHAT_PROVIDERS or "text" not in row.output_modalities:
-            return False
-    elif row.type != "embedding" or row.provider not in OPENAI_EMBEDDING_PROVIDERS:
-        return False
-    modality, features = binding_requirements("llm", params)
-    if require_tools:
-        features.append("function_call")
-    return {"text", modality}.issubset(row.input_modalities) and set(features).issubset(row.features)
-
-
 def get_importable_model_id(
-    db: Session, model_id: UUID, tenant_id: UUID, allowed_types: Collection[str] | None = None,
-    *, require_tools: bool = False, params: dict | None = None, candidates: ImportModels | None = None,
+    db: Session,
+    model_id: UUID,
+    tenant_id: UUID,
+    allowed_types: Collection[str] | None = None,
 ) -> UUID | None:
-    row = (candidates or ImportModels(tenant_id, [model_id])).by_id.get(model_id)
-    if row is not None and _importable_model(row, allowed_types, require_tools, params):
-        return row.id
-    return None
+    """Active model config by exact id admitted to the tenant (host
+    ``AppDslService._resolve_model`` id probe: the tenant's own configs plus
+    public ones, optionally narrowed to the allowed types)."""
+
+    filters = [
+        _VISIBLE_MODEL,
+        model_configs.c.id == model_id,
+        model_configs.c.is_active.is_(True),
+        or_(model_configs.c.tenant_id == tenant_id, model_configs.c.is_public.is_(True)),
+    ]
+    if allowed_types:
+        filters.append(model_configs.c.type.in_(allowed_types))
+    return db.execute(select(model_configs.c.id).where(*filters)).scalar_one_or_none()
 
 
 def find_importable_model_id_by_name(
-    db: Session, tenant_id: UUID, name: str, provider: str | None = None, ref_type: str | None = None,
-    allowed_types: Collection[str] | None = None, *, require_tools: bool = False,
-    params: dict | None = None, candidates: ImportModels | None = None,
+    db: Session,
+    tenant_id: UUID,
+    name: str,
+    provider: str | None = None,
+    ref_type: str | None = None,
+    allowed_types: Collection[str] | None = None,
 ) -> UUID | None:
-    choices = candidates or ImportModels(tenant_id, [{"name": name}])
-    for row in choices.by_name.get(name, ()):
-        if provider and provider != row.provider:
-            continue
-        if ref_type and ref_type != row.type and not (
-            ref_type.lower() in LLM_FAMILY_TYPES and row.type in LLM_FAMILY_TYPES
-        ):
-            continue
-        if _importable_model(row, allowed_types, require_tools, params):
-            return row.id
-    return None
+    """Name match for imported model refs (host ``AppDslService._resolve_model``
+    name probe): newest active match first, tenant-owned rows preferred over
+    public ones. A legacy ``chat`` ref type is resolved as the llm family."""
+
+    filters = [
+        _VISIBLE_MODEL,
+        or_(model_configs.c.tenant_id == tenant_id, model_configs.c.is_public.is_(True)),
+        model_configs.c.name == name,
+        model_configs.c.is_active.is_(True),
+    ]
+    if allowed_types:
+        filters.append(model_configs.c.type.in_(allowed_types))
+    if provider:
+        filters.append(model_configs.c.provider == provider)
+    if isinstance(ref_type, str) and ref_type.lower() in LLM_FAMILY_TYPES:
+        filters.append(model_configs.c.type.in_(LLM_FAMILY_TYPES))
+    elif ref_type:
+        filters.append(model_configs.c.type == ref_type)
+
+    order = (
+        model_configs.c.is_active.desc(),
+        model_configs.c.created_at.desc().nulls_last(),
+    )
+    row = db.execute(
+        select(model_configs.c.id)
+        .where(*filters, model_configs.c.tenant_id == tenant_id)
+        .order_by(*order)
+    ).first()
+    if row is None:
+        row = db.execute(
+            select(model_configs.c.id)
+            .where(*filters, model_configs.c.is_public.is_(True))
+            .order_by(*order)
+        ).first()
+    return row.id if row else None
 
 
 def get_importable_tool_id(db: Session, tool_id: UUID, tenant_id: UUID) -> UUID | None:

@@ -10,22 +10,25 @@ Parity notes (source: ``core/api/app/services/workspace_service.py``):
   bases excluded, then rows with an empty channel candidate chain dropped;
 - catalog cache: identical keys and TTL as the host so invalidation paths keep
   working across both processes;
-- preset items keep the legacy direct id lookup. Custom models additionally
-  require an accessible, callable connection.
+- preset items: direct id load with no deprecation/channel filtering, exactly
+  like ``_build_workspace_preset_response``.
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
+from collections import Counter
+from collections.abc import Iterator
 from typing import Any
 
-from redbear_model import ModelProfile
+from redbear_model import ChannelSnapshot, ModelProfile, NoAvailableChannelError
 from redbear_model.contracts import requires_bound_routing
 from redbear_model.knowledge import KNOWLEDGE_MODEL_FIELDS, matches_knowledge_model_field
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
+from ..config import current_settings
 from ..infrastructure.redis_cache import (
     CACHE_MISS,
     get_json,
@@ -97,13 +100,13 @@ def _accessible_models(db: Session, tenant_id: uuid.UUID) -> list[ModelConfig]:
     )
 
 
-def _drop_models_without_channel(
+def _models_with_channel(
     db: Session, rows: list[ModelConfig], tenant_id: uuid.UUID
-) -> list[ModelConfig]:
-    if not rows:
-        return rows
+) -> Iterator[tuple[ModelConfig, ChannelSnapshot]]:
     chains = candidate_channels_batch_sync(db, rows, tenant_id)
-    return [row for row in rows if chains.get(row.id)]
+    for row in rows:
+        if chain := chains.get(row.id):
+            yield row, chain[0]
 
 
 def _slot_matches(slot: str, model: ModelConfig) -> bool:
@@ -121,6 +124,34 @@ def _slot_matches(slot: str, model: ModelConfig) -> bool:
     return model_type in LLM_FAMILY_TYPES and modality in {
         str(item) for item in profile.input_modalities
     }
+
+
+def _distinguish_connections(
+    items: list[dict[str, Any]], connections: dict[str, ChannelSnapshot]
+) -> None:
+    labels = [item["display_name"] or item["name"] for item in items]
+    counts = Counter(labels)
+    duplicates = {}
+    for index, label in enumerate(labels):
+        channel = connections.get(items[index]["id"])
+        if counts[label] > 1 and channel is not None:
+            name = channel.extra.get("connection_name")
+            if not isinstance(name, str) or not name:
+                name = f"{channel.provider}-{str(channel.id)[:8]}"
+            duplicates[index] = (label, name)
+    pairs = Counter(duplicates.values())
+    for index, (label, name) in duplicates.items():
+        item = items[index]
+        base = f"{label}（{name}）"
+        if pairs[label, name] > 1 or base in counts:
+            base = f"{label}（{name} · {item['id'][:8]}）"
+        display = base
+        while display in counts:
+            counts[base] += 1
+            display = f"{base} · {counts[base]}"
+        counts[display] = 1
+        # 同一配置可能同时出现在多个槽位，仅替换当前槽位的展示项。
+        items[index] = {**item, "display_name": display}
 
 
 def _group_options(models: list[ModelConfig]) -> dict[str, list[dict[str, Any]]]:
@@ -155,6 +186,8 @@ def get_knowledge_model_options(
     for model in _accessible_models(db, tenant_id):
         try:
             profile = SOURCE.config_snapshot(model).profile
+        except NoAvailableChannelError:
+            continue
         except ValueError:
             logger.warning("跳过能力配置无效的模型 model_id=%s", model.id)
             continue
@@ -165,7 +198,7 @@ def get_knowledge_model_options(
         if slots:
             candidates.append(model)
             profiles[model.id] = (profile, slots)
-    for model in _drop_models_without_channel(db, candidates, tenant_id):
+    for model, _ in _models_with_channel(db, candidates, tenant_id):
         profile, slots = profiles[model.id]
         option = _serialize_option(model, profile)
         for slot in slots:
@@ -185,7 +218,16 @@ def get_workspace_model_options(
         return cached
 
     rows = _accessible_models(db, tenant_id)
-    result = _group_options(_drop_models_without_channel(db, rows, tenant_id))
+    community = current_settings().is_community_direct
+    available, connections = [], {}
+    for row, channel in _models_with_channel(db, rows, tenant_id):
+        available.append(row)
+        if community and row.custom_channel_id == channel.id and channel.source == "custom":
+            connections[str(row.id)] = channel
+    result = _group_options(available)
+    if connections:
+        for items in result.values():
+            _distinguish_connections(items, connections)
     set_json(cache_key, result, _CACHE_TTL_SECONDS)
     return result
 
@@ -217,21 +259,6 @@ def _load_models_by_ids(
     )
 
 
-def filter_custom_options(
-    db: Session,
-    rows: list[ModelConfig],
-    tenant_id: uuid.UUID,
-) -> list[ModelConfig]:
-    guarded = {
-        row.id: row
-        for row in rows
-        if requires_bound_routing(str(row.provider), row.custom_channel_id, row.config)
-    }
-    owned = [row for row in guarded.values() if row.tenant_id == tenant_id and row.is_active]
-    available = {row.id for row in _drop_models_without_channel(db, owned, tenant_id)}
-    return [row for row in rows if row.id not in guarded or row.id in available]
-
-
 def get_workspace_model_option_items(
     db: Session, *, tenant_id: uuid.UUID, raw_ids: list[str]
 ) -> list[dict[str, Any]]:
@@ -240,8 +267,12 @@ def get_workspace_model_option_items(
     model_ids = _parse_model_ids(raw_ids)
     if not model_ids:
         return []
-    rows = filter_custom_options(db, _load_models_by_ids(db, model_ids), tenant_id)
-    model_map = {model.id: model for model in rows}
+    model_map = {}
+    for row in _load_models_by_ids(db, model_ids):
+        if requires_bound_routing(str(row.provider), row.custom_channel_id, row.config):
+            if row.tenant_id != tenant_id or row.custom_removed_at is not None or not row.type:
+                continue
+        model_map[row.id] = row
     items = [
         _serialize_option(model_map[model_id])
         for model_id in model_ids

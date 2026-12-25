@@ -136,7 +136,7 @@ class WriteRagMemoryPayloadUseCase:
             )
         try:
             embedder = self._embedder_factory(embedding_model_id, tenant_id)
-            vector = embedder.embed_documents([self._truncate(content)])[0]
+            vector = embedder.embed_query(self._truncate(content))
             # Embedding takes long enough for auto-renewal to lose the lease.
             # The upsert must not land outside the exclusion that delete/merge
             # rely on, so re-check the lease before committing the write.

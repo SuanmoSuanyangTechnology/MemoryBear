@@ -32,10 +32,7 @@ class FAQTarget:
     score_threshold: float | None
 
     @property
-    def model_key(self) -> str:
-        # 受保护组的向量空间绑定到配置 ID，登记、调序或改名都不能让已有索引失联。
-        if self.embedding.require_projection_id and self.embedding.provider == "composite":
-            return hashlib.sha256(self.embedding.model_config_id.bytes).hexdigest()[:24]
+    def model_key(self):
         contract = {
             "id": str(self.embedding.model_config_id),
             "name": self.embedding.model_name,

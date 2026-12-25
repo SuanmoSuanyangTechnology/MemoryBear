@@ -2,10 +2,13 @@ import os
 import platform
 import re
 from datetime import timedelta
+from pathlib import Path
 from urllib.parse import quote
 
 from celery import Celery
 from celery.schedules import crontab, schedule
+from celery.signals import worker_init
+from redbear_model.bindings import client as references
 
 from app.core.config import settings
 from app.core.logging_config import get_logger
@@ -40,6 +43,15 @@ os.environ.pop("BROKER_URL", None)
 os.environ.pop("RESULT_BACKEND", None)
 os.environ.pop("CELERY_BROKER", None)
 os.environ.pop("CELERY_BACKEND", None)
+
+
+@worker_init.connect
+def _configure_model_references(**_: object) -> None:
+    references.activate_worker(
+        "api", mode=settings.MODEL_DEPLOYMENT_MODE,
+        root=Path(__file__).resolve().parent.parent.parent,
+    )
+
 
 celery_app = Celery(
     "redbear_tasks",

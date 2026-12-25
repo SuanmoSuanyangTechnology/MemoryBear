@@ -7,7 +7,6 @@ import threading
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 
-from redbear_model.binding_writes import ModelBindingSession
 from sqlalchemy import Connection, Engine, create_engine, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -87,7 +86,6 @@ class DatabaseManager:
         with self._lock:
             if self._sync_session_factory is None:
                 self._sync_session_factory = sessionmaker(
-                    class_=ModelBindingSession,
                     bind=self._get_sync_engine(),
                     autoflush=False,
                     expire_on_commit=False,
@@ -100,7 +98,6 @@ class DatabaseManager:
                 self._async_session_factory = async_sessionmaker(
                     bind=self._get_async_engine(),
                     class_=AsyncSession,
-                    sync_session_class=ModelBindingSession,
                     autoflush=False,
                     expire_on_commit=False,
                 )

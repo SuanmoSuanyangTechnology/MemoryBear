@@ -4,7 +4,6 @@ from collections.abc import Callable
 from typing import Any, cast
 from uuid import UUID
 
-from redbear_model.binding_writes import check_model_write
 from sqlalchemy import inspect, or_, select, update
 from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -273,12 +272,8 @@ class ParserConfigurationRepository:
                 if locked is None:
                     raise ConfigurationError("document_not_found")
                 current = self._read(owner_id, Scope.DOCUMENT)
-                slots = ("vision_model_id", "audio_model_id", "video_model_id")
-                previous = tuple(getattr(current, key, None) for key in slots)
                 config = change(current)
                 self._write(locked, config, current is not None)
-                if previous != tuple(getattr(config, key) for key in slots):
-                    check_model_write(self.session, "document_parser_configs", [owner_id])
                 return config
         except Exception as exc:
             _hide_configuration_values(exc)

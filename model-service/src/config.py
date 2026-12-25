@@ -378,6 +378,10 @@ class ModelServiceSettings(BaseSettings):
         return self
 
     @property
+    def is_community_direct(self) -> bool:
+        return self.deployment_mode == "community" and self.model_service_auth_mode == "direct"
+
+    @property
     def database_url_sync(self) -> str:
         return self._database_url("postgresql+psycopg")
 

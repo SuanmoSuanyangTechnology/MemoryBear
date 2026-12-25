@@ -18,7 +18,6 @@ from typing import Any
 from uuid import UUID
 
 from observability_core.trace import get_trace_id
-from redbear_model.bindings.client import Unavailable
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import ModelServiceSettings
@@ -69,10 +68,6 @@ def invoke_timeout_tiers(
 async def _invoke(call: InvokeCall) -> InvokeOutcome:
     try:
         return await call()
-    except Unavailable as exc:
-        raise InvokeFailure(
-            code=BizCode.SERVICE_UNAVAILABLE, message="引用服务不可用，请稍后重试", http_status=503
-        ) from exc
     except BusinessException as exc:
         if exc.code != BizCode.SERVICE_UNAVAILABLE:
             raise

@@ -676,7 +676,6 @@ class KnowledgeGraphIndexPipeline:
             dimension,
         )
         for projection, vector in zip(projections, vectors, strict=True):
-            projection["embedding_config_id"] = str(runtime.embedding.model_config_id)
             projection[vector_field] = list(vector)
 
     @staticmethod

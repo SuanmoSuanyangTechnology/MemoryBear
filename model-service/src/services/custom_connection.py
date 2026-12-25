@@ -35,7 +35,7 @@ from ..schemas.custom_connection import (
 from ..utils.datetime_utils import utcnow_naive
 from .channel_registry import notify_channel_change, supports_custom
 from .channel_service import ChannelService
-from .custom_references import check_references, check_vectors_state
+from .custom_references import check_references
 from .model_profile_view import custom_outputs, normalize_type
 
 
@@ -233,7 +233,6 @@ def bind_catalog_model(db: Session, model: ModelConfig, connection_id: UUID) -> 
     if model.name.strip().lower() in {name.strip().lower() for name in channel.model_names}:
         raise BusinessException("连接已包含该模型", BizCode.DUPLICATE_NAME)
     model.custom_channel_id = channel.id
-    model.custom_indexed = False
     channel.model_names = [*channel.model_names, model.name]
     _advance_version(channel)
 
@@ -263,7 +262,6 @@ def _add_models(db: Session, channel: ModelChannel, items: list[CustomModel]) ->
             ModelConfig(
                 tenant_id=channel.tenant_id,
                 custom_channel_id=channel.id,
-                custom_indexed=False,
                 provider=channel.provider,
                 name=item.upstream_model_id,
                 display_name=item.display_name or item.upstream_name or item.upstream_model_id,
@@ -286,11 +284,8 @@ def create_connection(db: Session, tenant_id: UUID, actor_id: UUID, body: Create
     return result
 
 
-def _prepare_model_edit(model: ModelConfig, body: EditModel) -> tuple[dict, list[UUID], dict | None]:
+def _prepare_model_edit(model: ModelConfig, body: EditModel) -> dict:
     updates = body.model_dump(exclude_unset=True, exclude={"version"})
-    disabled = model.is_active and updates.get("is_active") is False
-    check_ids: list[UUID] = []
-    after: dict | None = None
     if updates.keys() - {"display_name", "is_active"}:
         if model.model_id is not None:
             raise BusinessException("目录模型不能修改能力声明", BizCode.INVALID_PARAMETER)
@@ -311,14 +306,7 @@ def _prepare_model_edit(model: ModelConfig, body: EditModel) -> tuple[dict, list
                 [*updates["features"], "thinking_only"]
                 if "features" in body.model_fields_set else model.features
             )
-        if not disabled and (
-            declaration.type != before["type"]
-            or any(set(before[key]) - set(updates[key]) for key in keys)
-        ):
-            check_ids, after = [model.id], updates
-    if disabled:
-        check_ids, after = [model.id], None
-    return updates, check_ids, after
+    return updates
 
 
 def _apply_model_edit(model: ModelConfig, updates: dict) -> None:
@@ -326,7 +314,9 @@ def _apply_model_edit(model: ModelConfig, updates: dict) -> None:
         setattr(model, field, value)
 
 
-def _prepare_connection_edit(channel: ModelChannel, models: list[ModelConfig], body: EditConnection) -> dict:
+def _prepare_connection_edit(
+    channel: ModelChannel, models: list[ModelConfig], body: EditConnection
+) -> dict:
     key = body.api_key.get_secret_value() if body.api_key is not None else None
     if key is None and not channel.credential_encrypted:
         raise BusinessException("请补录 API Key", BizCode.INVALID_PARAMETER)
@@ -340,7 +330,7 @@ def _prepare_connection_edit(channel: ModelChannel, models: list[ModelConfig], b
         raise BusinessException("更换服务地址后请重新提供 API Key", BizCode.INVALID_PARAMETER)
     wanted = {i.upstream_model_id.lower() for i in body.models} if body.models is not None else None
     removed = [m for m in models if wanted is not None and m.name.strip().lower() not in wanted]
-    all_members = move or rotate or (channel.is_active and body.is_active is False)
+    all_members = move or rotate
     return {
         "key": key,
         "rotate": rotate,
@@ -402,14 +392,11 @@ def maintain(
                 )
             )
             snapshot_version = channel.updated_at
-            vector_states = [(m.id, m.custom_indexed) for m in snapshot_models]
             if delete:
-                check_ids, after, move = [m.id for m in snapshot_models], None, False
-                plan = None
+                check_ids = [m.id for m in snapshot_models]
             else:
-                plan = _prepare_connection_edit(channel, snapshot_models, body)
-                check_ids, after, move = plan["check_ids"], None, plan["move"]
-            model_updates = None
+                plan = _prepare_connection_edit(channel, snapshot_models, connection)
+                check_ids = plan["check_ids"]
         else:
             snapshot_model = db.scalar(
                 select(ModelConfig).where(
@@ -433,23 +420,19 @@ def maintain(
             if body.version is not None and channel.updated_at != body.version:
                 raise BusinessException("连接已更新，请刷新后重试", BizCode.STATE_CONFLICT)
             snapshot_version = channel.updated_at
-            vector_states, move, plan = [], False, None
-            if delete:
-                check_ids, after, model_updates = [snapshot_model.id], None, None
-            else:
-                model_updates, check_ids, after = _prepare_model_edit(snapshot_model, body)
+            check_ids = [snapshot_model.id] if delete else []
+            if not delete:
+                model_updates = _prepare_model_edit(snapshot_model, body)
         db.rollback()
         if check_ids:
-            check_references(db, principal, check_ids, after)
-        if move:
-            check_vectors_state(vector_states, tenant)
+            check_references(db, principal, check_ids)
 
         with db.begin():
             channel = _lock_channel(db, tenant, target, body.version, model=connection is None)
             if channel.updated_at != snapshot_version:
                 raise BusinessException("连接已更新，请刷新后重试", BizCode.STATE_CONFLICT)
             provider = channel.provider
-            # 外键检查可能已持有 KEY SHARE。维护不改主键，NO KEY UPDATE 与引用端 SHARE 互斥。
+            # 维护不改主键，NO KEY UPDATE 兼容已持有的 KEY SHARE。
             models = list(
                 db.scalars(
                     select(ModelConfig)

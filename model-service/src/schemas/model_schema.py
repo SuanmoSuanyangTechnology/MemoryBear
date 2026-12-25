@@ -34,11 +34,6 @@ class RejectLegacyModelFields:
     @classmethod
     def _reject_legacy_model_fields(cls, data: Any) -> Any:
         if isinstance(data, dict):
-            reserved = {"embedding_space", "embedding_space_pending"}
-            if reserved.intersection(data) or (
-                isinstance(data.get("config"), dict) and reserved.intersection(data["config"])
-            ):
-                raise ValueError("建库依据由服务端维护")
             legacy = [key for key in ("capability", "is_omni") if key in data]
             if legacy:
                 raise ValueError(
