@@ -21,6 +21,7 @@ ENDPOINTS = {
     "ops-service": {
         "POST /internal/v1/credit/admission-check",
         "POST /internal/v1/credit/deduct",
+        "POST /internal/v1/credit/deduct-batch",
     },
     "model-service": {
         "GET /internal/v1/billing/details",

@@ -53,12 +53,11 @@ class _Receipt(BaseModel):
     idempotent_replay: StrictBool
 
 
-def _validate_config(origin, tokens):
 class _BatchReceipt(_Receipt):
     usage_record_id: StrictInt
 
 
-def _validate_config(origin, issuer):
+def _validate_config(origin, tokens):
     try:
         url = httpx.URL(origin)
     except (TypeError, ValueError, httpx.InvalidURL):
@@ -103,16 +102,13 @@ async def check_admission(
 
 
 @asynccontextmanager
-async def billing_client(base_url: str, issuer: LocalTokenIssuer, *, transport=None):
-    """Host supplies a trusted ops origin and dedicated issuer at worker startup."""
-    async with credit_http_client(base_url, issuer, transport=transport) as client:
 async def billing_client(
     base_url: str, tokens: BillingTokens, *, transport: httpx.AsyncBaseTransport | None = None
 ) -> AsyncIterator[Callable[[dict], Awaitable[dict]]]:
     """Host supplies a trusted ops origin and shared token cache at worker startup."""
     async with credit_http_client(base_url, tokens, transport=transport) as client:
         async def send(payload: dict) -> dict:
-            return await deduct_credit(payload, client=client, issuer=issuer)
+            return await deduct_credit(payload, client=client, tokens=tokens)
 
         async def batch(payloads: list[dict]) -> list[dict]:
             if not isinstance(payloads, list) or not 1 <= len(payloads) <= 200:
@@ -124,7 +120,7 @@ async def billing_client(
             for key in ('usage_record_id', 'billing_detail_id'):
                 if len({item[key] for item in items}) != len(items):
                     raise ValueError('批量扣款存在重复用量或明细')
-            data = await _post_deduction({'tenant_id': tenant, 'items': items}, client, issuer, batch=True)
+            data = await _post_deduction({'tenant_id': tenant, 'items': items}, client, tokens, batch=True)
             rows = data.get('items') if isinstance(data, dict) else None
             if not isinstance(rows, list) or len(rows) != len(items):
                 raise InvalidReceipt('Incomplete batch receipt')
@@ -138,12 +134,9 @@ async def billing_client(
             return [row.model_dump(mode='json') for row in receipts]
 
         send.batch = batch
-            return await deduct_credit(payload, client=client, tokens=tokens)
         yield send
 
 
-async def deduct_credit(payload: dict, *, client: httpx.AsyncClient, tokens: BillingTokens) -> dict:
-    _validate_config(client.base_url, tokens)
 def _deduction_item(payload: dict) -> dict:
     body = _Deduction.model_validate(payload).model_dump(mode='json')
     if not body['amount'].strip('0.'):
@@ -151,28 +144,23 @@ def _deduction_item(payload: dict) -> dict:
     return body
 
 
-async def deduct_credit(payload: dict, *, client=None, issuer=None) -> dict:
-    _validate_config(getattr(client, 'base_url', None), issuer)
-    data = await _post_deduction(_deduction_item(payload), client, issuer, batch=False)
+async def deduct_credit(payload: dict, *, client: httpx.AsyncClient, tokens: BillingTokens) -> dict:
+    _validate_config(client.base_url, tokens)
+    data = await _post_deduction(_deduction_item(payload), client, tokens, batch=False)
     try:
         return _Receipt.model_validate(data).model_dump(mode='json')
     except ValueError:
         raise InvalidReceipt('Invalid ledger receipt') from None
 
 
-async def _post_deduction(body, client, issuer, *, batch):
+async def _post_deduction(body, client, tokens, *, batch):
     path = '/internal/v1/credit/deduct-batch' if batch else '/internal/v1/credit/deduct'
-    identity = UserContext(user_id='model-service', tenant_id=body['tenant_id'], workspace_id='')
     try:
         async with asyncio.timeout(6):
             try:
                 token = await tokens.get(UUID(body["tenant_id"]))
             except ValueError as exc:
                 raise LedgerConfigError("Ledger identity unavailable") from exc
-            response = await client.post('/internal/v1/credit/deduct', json=body,
-            token = await asyncio.to_thread(issuer.issue_internal_token, identity, 'ops-service')
-            if not token:
-                raise LedgerConfigError('Missing ledger identity')
             response = await client.post(path, json=body,
                                          follow_redirects=False, headers={'Authorization': f'Bearer {token}'})
     except (TimeoutError, ConnectionError, httpx.TransportError) as exc:

@@ -22,8 +22,6 @@ from redbear_model.bindings.api import install as install_model_references
 from .api.error_handlers import register_error_handlers
 from .api.router import internal_v1_router
 from .api.schemas.response_schema import ApiResponse
-from .auth import ModelAuthConfig, ModelAuthMiddleware, _load_gateway_auth
-from .bootstrap import get_settings, with_billing_key
 from .auth import DirectBillingAuth, ModelAuthConfig, ModelAuthMiddleware, _load_gateway_auth
 from .bootstrap import get_settings
 from .config import ModelServiceSettings, configure_settings
@@ -81,8 +79,6 @@ def create_app(
 
     load_catalogs()
     service_settings = settings or get_settings()
-    if platform is None:
-        service_settings = with_billing_key(service_settings)
     setup_logging(
         service_name="model-service",
         level=service_settings.model_service_log_level,
@@ -161,29 +157,6 @@ def create_app(
         try:
             if grpc_server is not None:
                 await grpc_server.start()
-            worker = billing_worker
-            if (
-                worker is None and platform is None and service_settings.ops_service_base_url
-                and service_settings.identity_service_base_url
-                and service_settings.model_service_billing_credential.get_secret_value().strip()
-            ):
-                from .services.billing_client import billing_client
-                from .services.billing_runtime import BillingLeases, locked_quote
-                from .services.billing_worker import BillingWorker as Worker
-
-                tokens = runtime.model_runtime.platform.credit_tokens
-                send = await resources.enter_async_context(
-                    billing_client(service_settings.ops_service_base_url, tokens)
-                )
-                sessions = runtime.database._get_async_session_factory()
-                worker = Worker(sessions, BillingLeases(sessions), locked_quote, deduct=send)
-            if worker is not None:
-                tasks.append(asyncio.create_task(worker.run(), name='billing-worker'))
-                logger.info('Billing worker started')
-            elif platform is not None:
-                logger.info('Billing worker disabled: injected platform requires an explicit billing_worker')
-            else:
-                logger.info('Billing worker disabled: no configured settlement client')
             yield
         finally:
             # 先停常驻任务再关连接池：任务取消期间仍可能持有会话/连接
