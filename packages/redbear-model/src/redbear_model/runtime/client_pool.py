@@ -37,7 +37,7 @@ class ModelClientPool:
                 # 专用连接只允许异步出站，禁用 SDK 默认的同步传输。
                 sync=httpx.Client(transport=httpx.BaseTransport(), trust_env=False),
                 async_client=httpx.AsyncClient(
-                    transport=CustomTransport(opts.concurrency, opts.custom_private_targets),
+                    transport=CustomTransport(opts.concurrency),
                     timeout=timeout, follow_redirects=False, trust_env=False,
                 ),
                 timeout=timeout,

@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from redbear_model.bindings.model import groups as binding_groups
 from redbear_model.crypto import credential_sha256
 from redbear_model.runtime.custom_http import InvalidTarget
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,23 +33,25 @@ from ..schemas.custom_connection import (
     ModelDeclaration,
 )
 from ..utils.datetime_utils import utcnow_naive
-from .channel_registry import notify_channel_change, supports_custom
+from .channel_registry import affected_config_ids, notify_channel_change, supports_custom
 from .channel_service import ChannelService
 from .custom_references import check_references
+from .model_impact_service import collect_model_impact
 from .model_profile_view import custom_outputs, normalize_type
 
 
 def _view(channel: ModelChannel, models: list[ModelConfig]) -> dict:
     names = channel.model_names
     order = {name: i for i, name in enumerate(names)}
-    models.sort(key=lambda model: order.get(model.name, len(order)))
+    # 通用渠道没有点名顺序，列表与编辑回显按配置 ID 保持一致。
+    models.sort(key=lambda model: (order.get(model.name, len(order)), model.id))
     return {
         "connection_id": channel.id,
         "connection_name": channel.connection_name,
         "api_base": channel.api_base,
         "provider": channel.provider,
         "source": channel.source,
-        # 旧连接只在列表上使用默认展示值。运行时仍按原供应商和实际地址调用。
+        # 旧连接仅对外展示兼容协议，运行时仍按原供应商和实际地址调用。
         "protocol": "openai" if channel.source == "manual" else channel.protocol,
         "credential_masked": channel.credential_masked,
         "version": channel.updated_at,
@@ -180,28 +182,27 @@ def _insert_channel(
     return channel
 
 
+def _editable_channel(protocol: str = "openai") -> ColumnElement[bool]:
+    custom = (ModelChannel.source == "custom") & (ModelChannel.protocol == protocol)
+    manual = (ModelChannel.source == "manual") & ModelChannel.protocol.is_(None)
+    return custom | manual
+
+
 def _lock_channel(
     db: Session,
     tenant_id: UUID,
-    target: UUID,
+    connection_id: UUID,
     version: datetime | None,
     *,
-    model: bool = False,
+    source: str = "custom",
 ) -> ModelChannel:
-    connection_id = (
-        select(ModelConfig.custom_channel_id)
-        .where(ModelConfig.id == target, ModelConfig.tenant_id == tenant_id)
-        .scalar_subquery()
-        if model
-        else target
-    )
     channel = db.scalar(
         select(ModelChannel)
         .where(
             ModelChannel.id == connection_id,
             ModelChannel.tenant_id == tenant_id,
-            ModelChannel.source == "custom",
-            ModelChannel.protocol == "openai",
+            ModelChannel.source == source,
+            ModelChannel.protocol == ("openai" if source == "custom" else None),
         )
         .with_for_update()
         .execution_options(populate_existing=True)
@@ -250,8 +251,11 @@ def _declaration(item: ModelDeclaration) -> dict:
     }
 
 
-def _add_models(db: Session, channel: ModelChannel, items: list[CustomModel]) -> list[ModelConfig]:
-    seen = {name.strip().lower() for name in channel.model_names}
+def _add_models(
+    db: Session, channel: ModelChannel, items: list[CustomModel], existing: list[ModelConfig]
+) -> list[ModelConfig]:
+    # 手动渠道的覆盖清单可能为空或含未绑定名称，按实际配置去重。
+    seen = {model.name.strip().lower() for model in existing}
     models = []
     for item in items:
         key = item.upstream_model_id.lower()
@@ -262,13 +266,13 @@ def _add_models(db: Session, channel: ModelChannel, items: list[CustomModel]) ->
             ModelConfig(
                 tenant_id=channel.tenant_id,
                 custom_channel_id=channel.id,
+                is_legacy_channel=channel.source == "manual",
                 provider=channel.provider,
                 name=item.upstream_model_id,
                 display_name=item.display_name or item.upstream_name or item.upstream_model_id,
                 **_declaration(item),
             )
         )
-    channel.model_names = [*channel.model_names, *(str(m.name) for m in models)]
     db.add_all(models)
     return models
 
@@ -276,7 +280,8 @@ def _add_models(db: Session, channel: ModelChannel, items: list[CustomModel]) ->
 def create_connection(db: Session, tenant_id: UUID, actor_id: UUID, body: CreateConnection) -> dict:
     with db.begin():
         channel = _insert_channel(db, tenant_id, actor_id, body)
-        models = _add_models(db, channel, body.models)
+        models = _add_models(db, channel, body.models, [])
+        channel.model_names = [m.name for m in models]
         db.flush()
         result = _view(channel, models)
     invalidate_workspace_model_options([tenant_id])
@@ -330,7 +335,9 @@ def _prepare_connection_edit(
         raise BusinessException("更换服务地址后请重新提供 API Key", BizCode.INVALID_PARAMETER)
     wanted = {i.upstream_model_id.lower() for i in body.models} if body.models is not None else None
     removed = [m for m in models if wanted is not None and m.name.strip().lower() not in wanted]
-    all_members = move or rotate
+    all_members = move or rotate or (
+        channel.source == "manual" and channel.is_active and body.is_active is False
+    )
     return {
         "key": key,
         "rotate": rotate,
@@ -355,6 +362,32 @@ def _apply_connection_edit(
         channel.is_active = body.is_active
 
 
+def _update_coverage(
+    channel: ModelChannel,
+    members: list[ModelConfig],
+    removed: list[ModelConfig],
+    items: list[CustomModel] | None,
+) -> None:
+    if channel.source == "custom" and items is not None:
+        by_name = {m.name.strip().lower(): m.name for m in members}
+        channel.model_names = list(
+            dict.fromkeys(by_name[i.upstream_model_id.lower()] for i in items)
+        )
+        return
+    # 手动渠道的空清单代表通用覆盖，点名清单也可能包含其他旧入口登记的名称。
+    if not channel.model_names:
+        return
+    retained = {m.name for m in members}
+    removed_names = {m.name for m in removed} - retained
+    names = [n for n in channel.model_names if n not in removed_names]
+    if items is not None:
+        covered = set(names)
+        names.extend(dict.fromkeys(m.name for m in members if m.name not in covered))
+    # 删掉最后一个绑定也不能把点名渠道提升为通用渠道。
+    if names or channel.source == "custom":
+        channel.model_names = names
+
+
 def maintain(
     db: Session,
     principal: Principal,
@@ -372,11 +405,10 @@ def maintain(
                 select(ModelChannel).where(
                     ModelChannel.id == target,
                     ModelChannel.tenant_id == tenant,
-                    ModelChannel.source == "custom",
-                    ModelChannel.protocol == "openai",
+                    _editable_channel(),
                 )
             )
-            if channel is None:
+            if channel is None or (delete and channel.source != "custom"):
                 raise BusinessException("连接不存在", BizCode.NOT_FOUND)
             if body.version is not None and channel.updated_at != body.version:
                 raise BusinessException("连接已更新，请刷新后重试", BizCode.STATE_CONFLICT)
@@ -411,8 +443,7 @@ def maintain(
                 select(ModelChannel).where(
                     ModelChannel.id == snapshot_model.custom_channel_id,
                     ModelChannel.tenant_id == tenant,
-                    ModelChannel.source == "custom",
-                    ModelChannel.protocol == "openai",
+                    _editable_channel(),
                 )
             )
             if channel is None:
@@ -423,15 +454,30 @@ def maintain(
             check_ids = [snapshot_model.id] if delete else []
             if not delete:
                 model_updates = _prepare_model_edit(snapshot_model, body)
+            snapshot_models = [snapshot_model]
+        channel_id, source = channel.id, channel.source
+        manual = source == "manual"
+        pairs = []
+        if manual and check_ids:
+            checked = set(check_ids)
+            pairs = [(m.provider, m.name) for m in snapshot_models if m.id in checked]
         db.rollback()
         if check_ids:
             check_references(db, principal, check_ids)
+            if pairs:
+                # 旧分组还会按供应商和模型名引用成员，沿用旧入口的影响检查。
+                impact = collect_model_impact(db, check_ids, pairs, tenant_id=tenant)
+                db.rollback()
+                if impact["total"]:
+                    raise BusinessException("请先解除模型引用", BizCode.RESOURCE_IN_USE)
 
         with db.begin():
-            channel = _lock_channel(db, tenant, target, body.version, model=connection is None)
+            channel = _lock_channel(db, tenant, channel_id, body.version, source=source)
             if channel.updated_at != snapshot_version:
                 raise BusinessException("连接已更新，请刷新后重试", BizCode.STATE_CONFLICT)
             provider = channel.provider
+            original_names = channel.model_names
+            routing_changed = False
             # 维护不改主键，NO KEY UPDATE 兼容已持有的 KEY SHARE。
             models = list(
                 db.scalars(
@@ -458,6 +504,12 @@ def maintain(
                     removed = models
                 else:
                     locked_plan = _prepare_connection_edit(channel, models, body)
+                    if manual and locked_plan["check_ids"] != check_ids:
+                        raise BusinessException("连接已更新，请刷新后重试", BizCode.STATE_CONFLICT)
+                    routing_changed = (
+                        locked_plan["move"] or locked_plan["rotate"]
+                        or (body.is_active is not None and channel.is_active != body.is_active)
+                    )
                     _apply_connection_edit(db, principal, channel, body, locked_plan)
                     removed_ids = set(locked_plan["removed_ids"])
                     removed = [m for m in models if m.id in removed_ids]
@@ -466,25 +518,26 @@ def maintain(
                 member.custom_removed_at = channel.updated_at
                 member.is_active = False
             keep = [m for m in models if m.custom_removed_at is None]
-            affected = [m.id for m in models]
+            changed = {m.id for m in models}
             if delete and connection is not None:
                 db.delete(channel)
                 result = {}
             else:
-                if removed:
-                    names = {m.name for m in removed}
-                    channel.model_names = [n for n in channel.model_names if n not in names]
-                if connection is not None and connection.models is not None:
-                    keep.extend(_add_models(db, channel, connection.models))
-                    by_name = {m.name.strip().lower(): str(m.name) for m in keep}
-                    channel.model_names = list(
-                        dict.fromkeys(
-                            by_name[item.upstream_model_id.lower()] for item in connection.models
-                        )
-                    )
+                items = connection.models if connection is not None else None
+                if items is not None:
+                    keep.extend(_add_models(db, channel, items, keep))
+                if items is not None or removed:
+                    _update_coverage(channel, keep, removed, items)
                 db.flush()
                 result = _view(channel, keep)
-            changed = set(affected)
+            if manual and (routing_changed or original_names != channel.model_names):
+                # 旧入口还会按供应商和名称选路，变更前后的覆盖范围均需失效。
+                names = set(original_names).union(channel.model_names)
+                changed.update(
+                    affected_config_ids(
+                        db, tenant_id=tenant, provider=provider, model_names=list(names) or None
+                    )
+                )
             groups = [
                 gid for gid, members in binding_groups(db, tenant).items()
                 if any(member.model_id in changed for member in members)
@@ -500,7 +553,7 @@ def maintain(
         raise
     notify_channel_change(tenant, provider)
     invalidate_workspace_model_options([tenant])
-    invalidate_runtime_model_info_batch([*affected, *groups], tenant)
+    invalidate_runtime_model_info_batch([*changed, *groups], tenant)
     return result
 
 
@@ -516,14 +569,13 @@ async def discover_models(
             select(ModelChannel).where(
                 ModelChannel.id == body.connection_id,
                 ModelChannel.tenant_id == tenant_id,
-                ModelChannel.source == "custom",
-                ModelChannel.protocol == body.protocol,
+                _editable_channel(body.protocol),
             )
         )
         if channel is None:
             raise BusinessException("连接不存在", BizCode.NOT_FOUND)
         if body.api_base == str(channel.api_base).rstrip("/"):
-            if key is None:
+            if key is None and channel.credential_encrypted:
                 key = ChannelService(db.sync_session).reveal(channel)
         elif key is not None and credential_sha256(key) == channel.credential_sha256:
             raise BusinessException("更改地址时请使用新凭据", BizCode.INVALID_PARAMETER)

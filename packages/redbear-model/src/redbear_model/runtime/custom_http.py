@@ -15,19 +15,19 @@ class InvalidTarget(ValueError):
     pass
 
 
-def _check_ip(address: str, port: int, private_targets: tuple[str, ...]) -> None:
+def _check_ip(address: str) -> None:
     ip = ipaddress.ip_address(address)
     if (
         ip.is_link_local
         or ip.is_multicast
         or ip.is_unspecified
         or ip.is_reserved
-        or (not ip.is_global and f"{ip}:{port}" not in private_targets)
+        or ip.is_loopback
     ):
         raise InvalidTarget("Disallowed target")
 
 
-def validate_target(url: httpx.URL, private_targets: tuple[str, ...]) -> int:
+def validate_target(url: httpx.URL) -> int:
     if url.scheme not in {"https", "http"} or not url.host or url.userinfo or url.port == 0:
         raise InvalidTarget("Invalid endpoint")
     port = url.port or (443 if url.scheme == "https" else 80)
@@ -43,7 +43,7 @@ def validate_target(url: httpx.URL, private_targets: tuple[str, ...]) -> int:
         ):
             raise InvalidTarget("Invalid host") from exc
     else:
-        _check_ip(host, port, private_targets)
+        _check_ip(host)
     return port
 
 
@@ -67,7 +67,7 @@ class _LimitedStream(httpx.AsyncByteStream):
 
 
 class CustomTransport(httpx.AsyncHTTPTransport):
-    def __init__(self, concurrency: int, private_targets: tuple[str, ...]) -> None:
+    def __init__(self, concurrency: int) -> None:
         # 固定 IP 后同地址不同域名不能共享 TLS 连接。
         super().__init__(
             trust_env=False,
@@ -76,12 +76,11 @@ class CustomTransport(httpx.AsyncHTTPTransport):
                 max_keepalive_connections=0,
             ),
         )
-        self.private_targets = private_targets
         self.resolvers = asyncio.Semaphore(concurrency)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         url = request.url
-        port = validate_target(url, self.private_targets)
+        port = validate_target(url)
         if request.method == "GET":
             if not url.path.endswith("/models"):
                 raise InvalidTarget("Invalid discovery path")
@@ -99,7 +98,7 @@ class CustomTransport(httpx.AsyncHTTPTransport):
         if not addresses:
             raise InvalidTarget("No target")
         for record in addresses:
-            _check_ip(str(record[4][0]), port, self.private_targets)
+            _check_ip(str(record[4][0]))
 
         request.headers["Host"] = url.netloc.decode()
         request.headers["Accept-Encoding"] = "identity"
