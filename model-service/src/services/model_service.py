@@ -73,6 +73,7 @@ from ..repositories.model_repository import (
     ModelConfigRepository,
 )
 from ..schemas import model_schema
+from ..schemas.invoke_schema import ImageParams, RerankParams, VideoParams
 from ..schemas.runtime_model_key import RuntimeModelKey
 from ..schemas.model_schema import (
     ModelConfigCreate,
@@ -97,6 +98,7 @@ from .channel_service import ChannelService
 from .composite_members import management_views, resolve_new_members
 from .custom_references import check_references
 from .custom_connection import bind_catalog_model
+from .custom_inference import invoke_custom
 from .model_impact_service import collect_model_impact
 from .platform_probe import TEST_DOCUMENTS, ProbeContext
 from .model_profile_view import (
@@ -1257,6 +1259,29 @@ class ModelConfigService:
                         "embedding_batch_size": settings.embedding_batch_size,
                     }),
                 })
+                if model_type_lower == "rerank":
+                    ranked = await invoke_custom(
+                        shared_config,
+                        RerankParams(query=test_message, documents=list(TEST_DOCUMENTS), top_n=3),
+                        client_pool=pool,
+                    )
+                    return _rerank_result(ranked["results"], test_message, start_time)
+                if model_type_lower in ("image", "video"):
+                    image = model_type_lower == "image"
+                    result = await invoke_custom(
+                        shared_config,
+                        ImageParams(prompt=test_message) if image else VideoParams(prompt=test_message),
+                        client_pool=pool,
+                        submit_only=True,
+                    )
+                    return {
+                        "valid": True,
+                        "message": f"{model_type.upper()} 模型配置验证成功",
+                        "response": "成功生成图片" if image else "成功创建视频生成任务",
+                        "elapsed_time": time.time() - start_time,
+                        "usage": {"image_count": 1} if image else {"task_id": result["id"]},
+                        "error": None,
+                    }
 
             # 根据模型类型选择不同的验证方式（含存量 "chat" 归一口径）
             if model_type_lower in LLM_FAMILY_TYPES:

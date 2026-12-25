@@ -10,6 +10,8 @@ from collections.abc import AsyncIterator
 
 import httpx
 
+_VIDEO_PATH = re.compile(r"/videos/[a-zA-Z0-9_-]{1,128}(/content)?\Z")
+
 
 class InvalidTarget(ValueError):
     pass
@@ -81,13 +83,30 @@ class CustomTransport(httpx.AsyncHTTPTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         url = request.url
         port = validate_target(url)
-        if request.method == "GET":
-            if not url.path.endswith("/models"):
+        media_input = request.extensions.get("media_input") is True
+        if media_input:
+            if request.method != "GET" or "authorization" in request.headers:
+                raise InvalidTarget("Invalid media request")
+            limit = 25 * 1024 * 1024
+        elif request.method == "GET":
+            video = _VIDEO_PATH.search(url.path)
+            if not url.path.endswith("/models") and not video:
                 raise InvalidTarget("Invalid discovery path")
+            limit = (40 if video and video.group(1) else 1) * 1024 * 1024
         elif request.method != "POST" or not url.path.endswith(
-            ("/chat/completions", "/embeddings")
+            (
+                "/chat/completions",
+                "/embeddings",
+                "/rerank",
+                "/images/generations",
+                "/images/edits",
+                "/videos",
+                "/audio/transcriptions",
+            )
         ):
             raise InvalidTarget("Invalid inference path")
+        else:
+            limit = 16 * 1024 * 1024
         try:
             async with self.resolvers:
                 addresses = await asyncio.get_running_loop().getaddrinfo(
@@ -99,6 +118,9 @@ class CustomTransport(httpx.AsyncHTTPTransport):
             raise InvalidTarget("No target")
         for record in addresses:
             _check_ip(str(record[4][0]))
+            # 用户提供的媒体 URL 只允许公网，不能借用模型连接的内网访问范围。
+            if media_input and not ipaddress.ip_address(record[4][0]).is_global:
+                raise InvalidTarget("Invalid media source")
 
         request.headers["Host"] = url.netloc.decode()
         request.headers["Accept-Encoding"] = "identity"
@@ -118,7 +140,6 @@ class CustomTransport(httpx.AsyncHTTPTransport):
             await response.aclose()
             raise httpx.DecodingError("Unsupported response encoding")
         response.headers.pop("set-cookie", None)
-        limit = 1024 * 1024 if request.method == "GET" else 16 * 1024 * 1024
         assert isinstance(response.stream, httpx.AsyncByteStream)
         response.stream = _LimitedStream(response.stream, limit)
         return response

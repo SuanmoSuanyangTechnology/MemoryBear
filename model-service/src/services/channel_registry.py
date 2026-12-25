@@ -211,20 +211,34 @@ LLM_MERGE_KEYS = (
 def supports_custom(provider: str, family: str) -> bool:
     if family in LLM_FAMILY_TYPES:
         return provider in OPENAI_CHAT_PROVIDERS
-    return family == "embedding" and provider in OPENAI_EMBEDDING_PROVIDERS
+    if family == "embedding":
+        return provider in OPENAI_EMBEDDING_PROVIDERS
+    return provider == ModelProvider.OPENAI and family in {"rerank", "image", "video", "asr"}
+
+
+def supports_custom_profile(row: ModelConfig) -> bool:
+    """按用户声明判断可调用性，不用旧模型的默认模态补齐空声明。"""
+    family = str(row.type)
+    if not supports_custom(str(row.provider), family):
+        return False
+    required_input = "audio" if family == "asr" else "text"
+    if required_input not in row.input_modalities:
+        return False
+    if family in {"embedding", "rerank"}:
+        return True
+    required_output = family if family in {"image", "video"} else "text"
+    return required_output in row.output_modalities
 
 
 def custom_callable(row: ModelConfig, *, enabling: bool = False) -> bool:
-    """存量绑定保留原适配器能力，新连接只开放已声明的兼容对话和文本向量。"""
+    """存量绑定保留原适配器能力，专用连接按类型和输入输出声明判断。"""
     if row.custom_removed_at is not None or row.is_public:
         return False
     if not row.is_active and not (enabling and row.is_legacy_channel):
         return False
     if row.is_legacy_channel:
         return bool(row.type)
-    if not supports_custom(str(row.provider), str(row.type)) or "text" not in row.input_modalities:
-        return False
-    return str(row.type) == "embedding" or "text" in row.output_modalities
+    return supports_custom_profile(row)
 
 
 def _config_snapshot(row: ModelConfig) -> ModelConfigSnapshot:

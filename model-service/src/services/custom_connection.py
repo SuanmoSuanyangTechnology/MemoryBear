@@ -33,7 +33,7 @@ from ..schemas.custom_connection import (
     ModelDeclaration,
 )
 from ..utils.datetime_utils import utcnow_naive
-from .channel_registry import affected_config_ids, notify_channel_change, supports_custom
+from .channel_registry import affected_config_ids, notify_channel_change, supports_custom_profile
 from .channel_service import ChannelService
 from .custom_references import check_references
 from .model_impact_service import collect_model_impact
@@ -226,9 +226,7 @@ def bind_catalog_model(db: Session, model: ModelConfig, connection_id: UUID) -> 
         not channel.is_active or "revoked" in (channel.extra or {})
         or not channel.credential_encrypted
         or not channel.api_base
-        or channel.provider != model.provider or not supports_custom(model.provider, model.type)
-        or "text" not in model.input_modalities
-        or (model.type != "embedding" and "text" not in model.output_modalities)
+        or channel.provider != model.provider or not supports_custom_profile(model)
     ):
         raise BusinessException("连接不可用或不支持该目录模型", BizCode.INVALID_PARAMETER)
     if model.name.strip().lower() in {name.strip().lower() for name in channel.model_names}:
