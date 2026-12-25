@@ -12,6 +12,8 @@
 认证方式: API Key (@require_api_key_self_db)
 """
 
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
@@ -25,9 +27,13 @@ from app.core.api_key_utils import (
 from app.db import get_async_db_context
 from app.i18n.dependencies import get_current_language
 from app.integrations.profile.contracts import MemoryProfileAuthSource
+from app.integrations.profile.errors import MemoryProfileConfigurationError
 from app.integrations.profile.proxy import memory_profile_proxy
 from app.schemas.api_key_schema import ApiKeyAuth
 from app.schemas.response_schema import ApiResponse
+
+if TYPE_CHECKING:
+    from app.dependencies import CurrentUserSnapshot
 
 router = APIRouter(prefix="/memory/work", tags=["V1 - Working Memory System API"])
 
@@ -146,7 +152,9 @@ async def get_source_messages(
     return result
 
 
-async def _resolve_work_user(request: Request, end_user_id: str, api_key_auth: ApiKeyAuth):
+async def _resolve_work_user(
+    request: Request, end_user_id: str, api_key_auth: ApiKeyAuth,
+) -> tuple[str, "CurrentUserSnapshot"]:
     language = await get_current_language(request)
     async with get_async_db_context() as db:
         end_user = await validate_end_user_in_workspace_async(
@@ -157,22 +165,34 @@ async def _resolve_work_user(request: Request, end_user_id: str, api_key_auth: A
     return uid, current_user
 
 
+def _work_path(args: Mapping[str, Any], action: str) -> str:
+    uid = args.get("end_user_id")
+    if not isinstance(uid, str) or not uid.strip():
+        raise MemoryProfileConfigurationError("Working memory proxy requires end_user_id")
+    return f"/v1/memory/work/{uid}/{action}"
+
+
+# 以下两个函数只为代理提供签名，不注册路由。快照提供工作区和租户，API Key 上下文提供操作者 ID。
 @memory_profile_proxy(
     source=MemoryProfileAuthSource.APIKEY,
-    target_path=lambda args: f"/v1/memory/work/{args['end_user_id']}/detail",
+    principal_arg="current_user",
+    target_path=lambda args: _work_path(args, "detail"),
     query_fields=("end_user_id", "conversation_id"),
     timeout_seconds=940.0,
 )
-async def _forward_detail(request: Request, end_user_id: str, conversation_id: UUID, current_user):
+async def _forward_detail(
+    request: Request, end_user_id: str, conversation_id: UUID, current_user: "CurrentUserSnapshot",
+):
     ...
 
 
 @memory_profile_proxy(
     source=MemoryProfileAuthSource.APIKEY,
-    target_path=lambda args: f"/v1/memory/work/{args['end_user_id']}/sources",
+    principal_arg="current_user",
+    target_path=lambda args: _work_path(args, "sources"),
     query_fields=("end_user_id",),
 )
-async def _forward_sources(request: Request, end_user_id: str, current_user):
+async def _forward_sources(request: Request, end_user_id: str, current_user: "CurrentUserSnapshot"):
     ...
 
 

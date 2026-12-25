@@ -276,7 +276,21 @@ def memory_profile_proxy(
                     payload = {field: arguments.get(field) for field in body_fields}
 
             caller_path = request.scope["path"]
-            path = target_path(arguments) if callable(target_path) else target_path or caller_path
+            if callable(target_path):
+                try:
+                    path = target_path(arguments)
+                except MemoryProfileConfigurationError:
+                    raise
+                except Exception as exc:
+                    raise MemoryProfileConfigurationError(
+                        f"Cannot resolve target_path for {handler.__name__}"
+                    ) from exc
+                if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
+                    raise MemoryProfileConfigurationError(
+                        f"Invalid target_path for {handler.__name__}: expected an absolute path"
+                    )
+            else:
+                path = target_path or caller_path
             # Forward the host's resolved language so local validation and the
             # profile response follow the same query/header preference order.
             trace_id = get_trace_id() or uuid4().hex

@@ -180,6 +180,23 @@ class WorkingMemoryRepository:
         Mirrors ``MemoryMessageRepository.get_working_memory_sources_async``.
         """
 
+        try:
+            uid = uuid.UUID(end_user_id)
+        except (ValueError, TypeError, AttributeError):
+            return []
+
+        owner_in_scope = (
+            select(EndUser.id)
+            .join(Workspace, Workspace.id == EndUser.workspace_id)
+            .where(
+                EndUser.id == uid,
+                EndUser.is_active.is_(True),
+                Workspace.id == workspace_id,
+                Workspace.tenant_id == tenant_id,
+                Workspace.is_active.is_(True),
+            )
+            .exists()
+        )
         async with self.postgres.session() as session:
             stmt = (
                 select(
@@ -187,15 +204,9 @@ class WorkingMemoryRepository:
                     func.count().label("message_count"),
                     func.max(MemoryMessage.created_at).label("latest_at"),
                 )
-                .select_from(MemoryMessage)
-                .join(EndUser, EndUser.id == uuid.UUID(end_user_id))
-                .join(Workspace, Workspace.id == EndUser.workspace_id)
                 .where(
-                    Workspace.id == workspace_id,
-                    Workspace.tenant_id == tenant_id,
-                    Workspace.is_active.is_(True),
-                    EndUser.is_active.is_(True),
-                    MemoryMessage.end_user_id == end_user_id,
+                    owner_in_scope,
+                    MemoryMessage.end_user_id == str(uid),
                     MemoryMessage.conversation_id.is_(None),
                     MemoryMessage.source.in_(API_MCP_SOURCES),
                 )
