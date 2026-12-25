@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
 
-MIGRATION_CUTOFF = datetime(2026, 11, 27)
 METADATA_MIGRATION_CIRCUIT_BREAKER_KEY_FMT = (
     "metadata_migration:circuit_breaker:{workspace_id}"
 )
@@ -20,8 +18,10 @@ def metadata_migration_circuit_breaker_key(workspace_id: str) -> str:
     return METADATA_MIGRATION_CIRCUIT_BREAKER_KEY_FMT.format(workspace_id=workspace_id)
 
 
-def legacy_metadata_input(metadata: Mapping[str, object]) -> dict[str, object]:
+def legacy_metadata_input(metadata: object) -> dict[str, object]:
     """Select only populated fields permitted in the migration prompt."""
+    if not isinstance(metadata, Mapping):
+        return {}
     return {field: metadata[field] for field in LEGACY_INPUT_FIELDS if metadata.get(field)}
 
 
@@ -37,19 +37,21 @@ def apply_migration_response_operations(
     return apply_migration_operations(existing, operations)
 
 
-def metadata_write_column(created_at: datetime | None, meta_data_new: object) -> str:
-    """NULL creation time denotes an old user; an empty new object is migrated."""
+def metadata_has_payload(metadata: object) -> bool:
+    """Return whether the legacy column holds a non-empty metadata object."""
+    return isinstance(metadata, Mapping) and bool(metadata)
+
+
+def metadata_write_column(meta_data: object, meta_data_new: object) -> str:
+    """Choose the write column from persisted state, never user creation time.
+
+    A non-NULL new column is completed, while any non-empty legacy column is
+    kept as the write baseline until the migration task succeeds. Empty legacy
+    state can start directly in the new column.
+    """
     if meta_data_new is not None:
         return "meta_data_new"
-    if created_at is not None:
-        created_at = (
-            created_at.astimezone(UTC).replace(tzinfo=None)
-            if created_at.tzinfo is not None
-            else created_at
-        )
-        if created_at >= MIGRATION_CUTOFF:
-            return "meta_data_new"
-    return "meta_data"
+    return "meta_data" if metadata_has_payload(meta_data) else "meta_data_new"
 
 
 def new_metadata(value: object) -> dict[str, object]:

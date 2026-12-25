@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-
 import sqlalchemy as sa
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -26,7 +24,6 @@ class SqlAlchemyMetadataMigrationRepository(MetadataMigrationRepository):
     def migration_candidates(
         self,
         *,
-        cutoff: datetime,
         after: MetadataMigrationCursor | None,
         limit: int,
         excluded_workspaces: frozenset[WorkspaceId] = frozenset(),
@@ -43,7 +40,6 @@ class SqlAlchemyMetadataMigrationRepository(MetadataMigrationRepository):
             .where(
                 EndUser.is_active.is_(True),
                 Workspace.is_active.is_(True),
-                sa.or_(EndUser.created_at < cutoff, EndUser.created_at.is_(None)),
                 EndUserInfo.meta_data_new.is_(None),
             )
             .order_by(EndUser.write_time.desc().nulls_last(), EndUser.id)
@@ -78,8 +74,8 @@ class SqlAlchemyMetadataMigrationRepository(MetadataMigrationRepository):
         )
         return candidates, next_cursor
 
-    def remaining_count(self, *, cutoff: datetime) -> int:
-        """仅统计有 info 行的待迁移用户，与候选分页保持一致。"""
+    def remaining_count(self) -> int:
+        """Count active users whose new metadata column is not completed."""
         statement = (
             select(sa.func.count(EndUser.id))
             .select_from(EndUser)
@@ -88,7 +84,6 @@ class SqlAlchemyMetadataMigrationRepository(MetadataMigrationRepository):
             .where(
                 EndUser.is_active.is_(True),
                 Workspace.is_active.is_(True),
-                sa.or_(EndUser.created_at < cutoff, EndUser.created_at.is_(None)),
                 EndUserInfo.meta_data_new.is_(None),
             )
         )
@@ -150,20 +145,6 @@ class SqlAlchemyMetadataMigrationRepository(MetadataMigrationRepository):
                 "end_user_id": end_user_id.value,
             },
         ).first()
-        if row is not None:
-            self._session.execute(
-                text("""
-            UPDATE end_users SET memory_tags = NULL, memory_tags_updated_at = NULL,
-                memory_tags_source_fingerprint = NULL,
-                memory_insight = NULL, key_findings = NULL,
-                behavior_pattern = NULL, growth_trajectory = NULL,
-                memory_insight_updated_at = NULL,
-                user_summary = NULL, personality_traits = NULL, core_values = NULL,
-                one_sentence_summary = NULL, user_summary_updated_at = NULL
-            WHERE id = :user_id AND is_active IS TRUE
-"""),
-                {"user_id": end_user_id.value},
-            )
         return row is not None
 
 
