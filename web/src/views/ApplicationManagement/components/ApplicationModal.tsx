@@ -61,11 +61,7 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
 
   /** Open modal with optional application data for editing */
   const handleOpen = (application?: Application) => {
-    if (
-    
-    
-    
-    ) {
+    if (isNeo4j) {
       getActiveMemoryConfig()
     } else {
       setActiveMemoryConfig(null)
