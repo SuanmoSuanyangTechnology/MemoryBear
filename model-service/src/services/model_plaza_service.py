@@ -493,7 +493,11 @@ class ModelPlazaService:
             .filter(
                 ModelConfig.id == model_config_id,
                 ModelConfig.tenant_id == tenant_id,
+                ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
+                ModelConfig.is_public.is_(False),
+                ModelConfig.model_id.is_not(None),
                 ModelConfig.channel_id.is_(None),
+                ModelConfig.custom_removed_at.is_(None),
             )
             .first()
         )
@@ -530,7 +534,11 @@ class ModelPlazaService:
                     .filter(
                         ModelConfig.id == model_config_id,
                         ModelConfig.tenant_id == tenant_id,
+                        ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
+                        ModelConfig.is_public.is_(False),
+                        ModelConfig.model_id.is_not(None),
                         ModelConfig.channel_id.is_(None),
+                        ModelConfig.custom_removed_at.is_(None),
                     )
                     .with_for_update(of=ModelConfig)
                     .first()

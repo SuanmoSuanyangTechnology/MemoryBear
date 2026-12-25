@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
-from sqlalchemy import Text, and_, cast, or_, update
+from sqlalchemy import and_, func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -479,12 +479,11 @@ class ModelCatalogService:
         if keyword and keyword.strip():
             pattern = f"%{keyword.strip()}%"
             query = query.filter(
-                or_(
-                    ModelBase.name.ilike(pattern),
-                    ModelBase.description.ilike(pattern),
-                    cast(ModelBase.tags, Text).ilike(pattern),
-                    cast(ModelBase.upstream_metadata, Text).ilike(pattern),
-                )
+                func.coalesce(
+                    ModelBase.upstream_metadata["display_name"].as_string(),
+                    ModelBase.name,
+                    "",
+                ).ilike(pattern)
             )
         total = query.count()
         rows = (

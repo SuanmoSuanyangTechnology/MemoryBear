@@ -77,7 +77,7 @@ def list_catalog_models(
     db: DbSession,
     page: int = Query(1, ge=1),
     pagesize: int = Query(20, ge=1, le=100),
-    keyword: str | None = Query(None, max_length=255),
+    keyword: str | None = Query(None, max_length=255, description="按模型展示名称模糊搜索"),
     listing_status: str | None = Query(None),
 ):
     return success(
