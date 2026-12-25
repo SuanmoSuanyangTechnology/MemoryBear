@@ -32,6 +32,10 @@ from .runtime import ModelInvokeRuntime
 class RedBearEmbeddings(Embeddings):
     """统一的 Embedding 壳：构造入口 ``for_invoke_ref(ref, pool=...)``。"""
 
+    _remote: RemoteInvokeRef
+    _pool: ModelInvokeRuntime
+    _multimodal: bool
+
     @classmethod
     def for_invoke_ref(
         cls,
@@ -64,7 +68,7 @@ class RedBearEmbeddings(Embeddings):
     def embed_query(self, text: str) -> list[float]:
         """单个文本向量化（LangChain 标准接口）。"""
 
-        result = call_embedding_sync(self._pool, self._remote, [text])
+        result = call_embedding_sync(self._pool, self._remote, [text], purpose="retrieval")
         return result[0] or []
 
     async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
@@ -75,7 +79,7 @@ class RedBearEmbeddings(Embeddings):
     async def aembed_query(self, text: str) -> list[float]:
         """单个文本向量化（异步）。"""
 
-        result = await acall_embedding(self._pool, self._remote, [text])
+        result = await acall_embedding(self._pool, self._remote, [text], purpose="retrieval")
         return result[0] or []
 
     # ==================== 结构化面（qwen3-vl 单向量融合） ====================

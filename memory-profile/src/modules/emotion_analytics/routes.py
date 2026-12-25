@@ -13,6 +13,7 @@ from datetime import UTC, date
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request
+from mem_permission.enforcement import exempt
 
 from src.common.errors import BizCode, ProfileError
 from src.common.external_api import external_api
@@ -30,6 +31,7 @@ from src.modules.emotion_analytics.schemas import (
     EmotionWordcloudRequest,
     GenerateSuggestionsRequest,
 )
+from src.permission_runtime import require_tenant_menu
 from src.schemas.emotion_analytics import (
     AdminEmotionTagsData,
     EmotionHealthData,
@@ -54,10 +56,18 @@ def build_router(prefix: str, surface: Surface) -> APIRouter:
     """Build one face of the module; ``surface`` decides codes, names and denominators."""
     router = APIRouter(prefix=prefix, tags=["Emotion Analysis"])
     mark_external = external_api if surface == "v1" else (lambda endpoint: endpoint)
+    user_memory_dependencies = (
+        [Depends(require_tenant_menu("business.user_memory", resource_guard="current_workspace"))]
+        if surface == "admin" else []
+    )
 
     if surface == "admin":
 
-        @router.post("/tags", response_model=ApiResponse[AdminEmotionTagsData])
+        @router.post(
+            "/tags",
+            response_model=ApiResponse[AdminEmotionTagsData],
+            dependencies=user_memory_dependencies,
+        )
         async def tags_admin(request: Request, context: Context, body: AdminEmotionTagsRequest):
             return await _handler(request).read(
                 "tags", context, body, get_request_language(request), surface
@@ -72,27 +82,43 @@ def build_router(prefix: str, surface: Surface) -> APIRouter:
                 "tags", context, body, get_request_language(request), surface
             )
 
-    @router.post("/wordcloud", response_model=ApiResponse[EmotionWordcloudData])
+    @router.post(
+        "/wordcloud",
+        response_model=ApiResponse[EmotionWordcloudData],
+        dependencies=user_memory_dependencies,
+    )
     @mark_external
     async def wordcloud(request: Request, context: Context, body: EmotionWordcloudRequest):
         return await _handler(request).read(
             "wordcloud", context, body, get_request_language(request), surface
         )
 
-    @router.post("/health", response_model=ApiResponse[EmotionHealthData])
+    @router.post(
+        "/health",
+        response_model=ApiResponse[EmotionHealthData],
+        dependencies=user_memory_dependencies,
+    )
     @mark_external
     async def health(request: Request, context: Context, body: EmotionHealthRequest):
         return await _handler(request).read(
             "health", context, body, get_request_language(request), surface
         )
 
-    @router.post("/suggestions", response_model=ObjectResponse)
+    @router.post(
+        "/suggestions",
+        response_model=ObjectResponse,
+        dependencies=user_memory_dependencies,
+    )
     async def suggestions(request: Request, context: Context, body: EmotionSuggestionsRequest):
         return await _handler(request).read(
             "suggestions", context, body, get_request_language(request), surface
         )
 
-    @router.get("/query_emotion_overview", response_model=ApiResponse[EmotionOverviewData])
+    @router.get(
+        "/query_emotion_overview",
+        response_model=ApiResponse[EmotionOverviewData],
+        dependencies=user_memory_dependencies,
+    )
     @mark_external
     async def overview(
         request: Request,
@@ -109,7 +135,11 @@ def build_router(prefix: str, surface: Surface) -> APIRouter:
             surface=surface,
         )
 
-    @router.get("/query_emotion_timeline", response_model=ApiResponse[EmotionTimelineData])
+    @router.get(
+        "/query_emotion_timeline",
+        response_model=ApiResponse[EmotionTimelineData],
+        dependencies=user_memory_dependencies,
+    )
     @mark_external
     async def timeline(
         request: Request,
@@ -145,6 +175,7 @@ def build_router(prefix: str, surface: Surface) -> APIRouter:
         )
 
     @router.post("/sync", response_model=ObjectResponse)
+    @exempt("情绪同步仅允许 API Key 调用，并校验终端用户所属空间")
     @mark_external
     async def sync(request: Request, context: Context, body: EmotionSyncRequest):
         if context.actor_kind != "apikey":

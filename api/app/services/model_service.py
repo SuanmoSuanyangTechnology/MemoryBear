@@ -1,6 +1,4 @@
 import base64
-from datetime import datetime
-
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from typing import TYPE_CHECKING, Iterable, List, NoReturn, Optional, Dict, Any
@@ -9,19 +7,18 @@ import time
 import asyncio
 from urllib.parse import urlparse
 
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from app.models.models_model import (
     LLM_FAMILY_TYPES,
     ModelConfig,
-    ModelApiKey,
     ModelType,
-    LoadBalanceStrategy,
     ModelBase,
     ModelProvider,
 )
-from app.repositories.model_repository import ModelConfigRepository, ModelApiKeyRepository, ModelBaseRepository
+from app.repositories.model_repository import ModelConfigRepository, ModelBaseRepository
 from app.schemas import model_schema
+from app.schemas.runtime_model_key import RuntimeModelKey
 from app.schemas.model_schema import ModelInfo
 from app.core.config import settings
 from app.core.model_provider_config import (
@@ -32,14 +29,15 @@ from app.core.model_provider_config import (
 from app.core.logging_config import get_business_logger
 from app.core.exceptions import BusinessException
 from app.core.error_codes import BizCode
-from app.core.utils.datetime_utils import utcnow_naive
 from app.integrations.model.invoke_backend import RemoteInvokeRef
 
 from redbear_model import (
+    CompositeMember,
     CredentialDecryptError,
     FailoverPlan,
     ModelConfigDeprecatedError,
     ModelConfigInactiveError,
+    NoAvailableChannelError,
     RedBearModelError,
     ResolvedModelConfig,
     SpeedbearChannelMissingError,
@@ -47,15 +45,11 @@ from redbear_model import (
 
 from app.services.channel_registry import (
     candidate_channels_sync,
-    resolve_composite_plan_async,
     resolve_composite_plan_sync,
-    resolve_config_plan_async,
     resolve_config_plan_sync,
 )
 from app.services.model_profile_view import (
-    legacy_view,
     normalize_type,
-    profile_columns,
     profile_of,
     wire_model_base,
 )
@@ -64,10 +58,6 @@ if TYPE_CHECKING:
     from redbear_model import ImageEmbeddingContent
 
 logger = get_business_logger()
-
-# 渠道解析开关（M3 切流）：off=纯旧路径 / prefer=v2 优先+旧兜底 / only=纯 v2
-# off 档保留 speedbear 公共模型绑定表旧读分支（回滚兜底）；prefer/only 一律走渠道解析
-_RESOLUTION_MODES = ("off", "prefer", "only")
 
 # 连接建立失败标记：只有这些故障才提示"地址不可达/网络不通"。
 _CONNECT_ERROR_MARKERS = (
@@ -149,31 +139,6 @@ _AUTH_ERROR_MARKERS = (
     "status_code: 401",
     "unauthorized",
 )
-_resolution_fallback_hits = 0
-
-
-def resolution_mode() -> str:
-    mode = (getattr(settings, "MODEL_CHANNEL_RESOLUTION", "") or "prefer").strip().lower()
-    if mode not in _RESOLUTION_MODES:
-        logger.warning("Unknown MODEL_CHANNEL_RESOLUTION=%r; using 'prefer'", mode)
-        return "prefer"
-    return mode
-
-
-def channel_resolution_fallback_hits() -> int:
-    """prefer 期兜底命中计数（观察迁移遗漏；归零后再收 only）。"""
-    return _resolution_fallback_hits
-
-
-def _record_resolution_fallback(model_config_id: uuid.UUID, exc: Exception) -> None:
-    global _resolution_fallback_hits
-    _resolution_fallback_hits += 1
-    logger.warning(
-        "channel resolution fell back to legacy path for config %s: %s",
-        model_config_id,
-        exc,
-    )
-
 _MODEL_VALIDATION_CONFIG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _MODEL_VALIDATION_KEY_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _MODEL_VALIDATION_TENANT_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
@@ -542,13 +507,9 @@ class ModelConfigService:
     def _runtime_model_view(
         model: ModelConfig, tenant_id: uuid.UUID | None = None
     ) -> ModelInfo:
-        """非解密视图的公共映射：能力/模态由 profile 派生，凭据与渠道恒空。
-
-        归属租户取**调用租户**（tenant_id 非空时）：公共配置（speedbear 等）挂在系统
-        租户下，服务侧按请求租户加载候选渠道（平台渠道在各调用租户名下）且用量归因落
-        调用租户；无租户上下文（tenant_id=None）退化为配置行租户（运行面兜底语义）。
-        """
-
+        """公共模型不能使用配置所有者代替调用租户。"""
+        if model.is_public and not tenant_id:
+            raise BusinessException("公共模型缺少调用租户", BizCode.AGENT_CONFIG_MISSING)
         profile = profile_of(model)
         effective_tenant = tenant_id or model.tenant_id
         return ModelInfo(
@@ -977,11 +938,11 @@ class ModelApiKeyService:
 
     @staticmethod
     def _stamp_usage_attribution(
-        api_key: ModelApiKey,
+        api_key: RuntimeModelKey,
         tenant_id: uuid.UUID | None,
         model_config_id: uuid.UUID | str | None,
         channel_id: uuid.UUID | str | None = None,
-    ) -> ModelApiKey:
+    ) -> RuntimeModelKey:
         """在运行时 key 壳上挂用量事件归属（spec §13.2，非映射属性、不落库）。
 
         消费方透传给 RedBearModelConfig；tenant/config 缺失时用量事件侧跳过。
@@ -992,21 +953,12 @@ class ModelApiKeyService:
         return api_key
 
     @staticmethod
-    def _stamp_profile_columns(api_key: ModelApiKey, model_config: ModelConfig) -> ModelApiKey:
-        """旧表 key 行无三列：运行时壳按 config 行派生视图补齐（消费方统一读三列，非映射属性）。"""
-        columns = profile_columns(model_config)
-        api_key.input_modalities = list(columns["input_modalities"])
-        api_key.output_modalities = list(columns["output_modalities"])
-        api_key.features = list(columns["features"])
-        return api_key
-
-    @staticmethod
     def _runtime_api_key_from_resolved(
         resolved: ResolvedModelConfig,
         *,
         failover_plan: FailoverPlan | None = None,
-    ) -> ModelApiKey:
-        """ResolvedModelConfig → 瞬时 ModelApiKey 兼容壳（不落库；id=channel_id）。
+    ) -> RuntimeModelKey:
+        """ResolvedModelConfig → 瞬时 RuntimeModelKey 壳（不落库；id=channel_id）。
 
         能力载体为 profile 三列（.input_modalities/.output_modalities/.features）；
         旧列 .capability/.is_omni 仅作为兼容派生视图，内部消费方统一读取三列。
@@ -1019,7 +971,7 @@ class ModelApiKeyService:
         不落库/不序列化；门面消费后自取（无 plan 时保持既有单候选行为）。
         """
         capabilities, is_omni = resolved.profile.legacy_capability_view(resolved.provider)
-        key = ModelApiKey(
+        key = RuntimeModelKey(
             id=resolved.channel_id,
             model_name=resolved.model_name,
             provider=str(resolved.provider),
@@ -1038,108 +990,32 @@ class ModelApiKeyService:
         )
 
     @staticmethod
-    def _select_legacy_key(model_config: ModelConfig) -> Optional[ModelApiKey]:
-        """旧表（association）选择：round_robin → 最少使用；否则首个。"""
-        api_keys = [key for key in model_config.api_keys if key.is_active]
-        if not api_keys:
-            return None
-
-        # 如果是轮询策略，按使用次数最少，次数相同则选最早使用的
-        if model_config.load_balance_strategy == LoadBalanceStrategy.ROUND_ROBIN:
-            return min(api_keys, key=lambda x: (int(x.usage_count or "0"), x.last_used_at or datetime.min))
-
-        # 否则返回第一个
-        return api_keys[0]
-
-    @staticmethod
-    def _is_public_speedbear_model(model_config: ModelConfig) -> bool:
-        return (
-            model_config.provider == ModelProvider.SPEEDBEAR
-            and bool(model_config.is_public)
-        )
-
-    @staticmethod
-    def _build_speedbear_runtime_api_key(
-        db: Session,
-        model_config: ModelConfig,
-        tenant_id: uuid.UUID | None,
-    ) -> ModelApiKey:
-        """off 档 speedbear 公共模型旧读路径：绑定的 gateway key + SpeedBear 网关地址（瞬时壳，不落库）。"""
-        if not tenant_id:
-            raise BusinessException(
-                "SpeedBear 公共模型运行时缺少租户上下文",
-                BizCode.AGENT_CONFIG_MISSING,
-            )
-
-        from premium.platform_admin.models import TenantSpeedBearBinding
-
-        binding = (
-            db.query(TenantSpeedBearBinding)
-            .filter(TenantSpeedBearBinding.tenant_id == tenant_id)
-            .first()
-        )
-        if not binding:
+    def _channel_reference(
+        db: Session, model: ModelConfig, tenant_id: uuid.UUID, config_id: uuid.UUID
+    ) -> RuntimeModelKey:
+        """只预取渠道引用，发送时由模型服务重新核验绑定。"""
+        channel_id = model.custom_channel_id
+        if channel_id is None:
+            channel_id = ModelConfigRepository.platform_channel_id(db, tenant_id)
+        if channel_id is None:
             raise BusinessException(
                 "当前租户未绑定 SpeedBear Key，请联系平台管理员初始化",
-                BizCode.AGENT_CONFIG_MISSING,
+                BizCode.SPEEDBEAR_CHANNEL_MISSING,
             )
-
-        capabilities, is_omni = legacy_view(model_config)
-        columns = profile_columns(model_config)
-        return ModelApiKey(
-            model_name=model_config.name,
-            provider=ModelProvider.SPEEDBEAR,
-            api_key=binding.gateway_api_key,
-            api_base=f"{settings.SPEEDBEAR_BASE_URL.rstrip('/')}/api/v1",
-            capability=capabilities,
+        profile = profile_of(model)
+        capabilities, is_omni = profile.legacy_capability_view(model.provider)
+        key = RuntimeModelKey(
+            id=channel_id,
+            model_name=model.name,
+            provider=model.provider,
+            api_key=None,
+            capability=[str(item) for item in capabilities],
             is_omni=is_omni,
-            input_modalities=columns["input_modalities"],
-            output_modalities=columns["output_modalities"],
-            features=columns["features"],
+            input_modalities=[str(item) for item in profile.input_modalities],
+            output_modalities=[str(item) for item in profile.output_modalities],
+            features=[str(item) for item in profile.features],
         )
-
-    @staticmethod
-    async def _build_speedbear_runtime_api_key_async(
-        db: AsyncSession,
-        model_config: ModelConfig,
-        tenant_id: uuid.UUID | None,
-    ) -> ModelApiKey:
-        """Async version of _build_speedbear_runtime_api_key."""
-        if not tenant_id:
-            raise BusinessException(
-                "SpeedBear 公共模型运行时缺少租户上下文",
-                BizCode.AGENT_CONFIG_MISSING,
-            )
-
-        from sqlalchemy import select
-
-        from premium.platform_admin.models import TenantSpeedBearBinding
-
-        result = await db.execute(
-            select(TenantSpeedBearBinding).filter(
-                TenantSpeedBearBinding.tenant_id == tenant_id
-            )
-        )
-        binding = result.scalars().first()
-        if not binding:
-            raise BusinessException(
-                "当前租户未绑定 SpeedBear Key，请联系平台管理员初始化",
-                BizCode.AGENT_CONFIG_MISSING,
-            )
-
-        capabilities, is_omni = legacy_view(model_config)
-        columns = profile_columns(model_config)
-        return ModelApiKey(
-            model_name=model_config.name,
-            provider=ModelProvider.SPEEDBEAR,
-            api_key=binding.gateway_api_key,
-            api_base=f"{settings.SPEEDBEAR_BASE_URL.rstrip('/')}/api/v1",
-            capability=capabilities,
-            is_omni=is_omni,
-            input_modalities=columns["input_modalities"],
-            output_modalities=columns["output_modalities"],
-            features=columns["features"],
-        )
+        return ModelApiKeyService._stamp_usage_attribution(key, tenant_id, config_id, channel_id)
 
     @staticmethod
     def resolve_invoke_ref(
@@ -1153,7 +1029,7 @@ class ModelApiKeyService:
         保持既有分支；凭据缺失、渠道不可用等改由服务侧在调用期响亮失败。
         """
         model_config = ModelConfigRepository.get_by_id(db, model_config_id, tenant_id=tenant_id)
-        if not model_config or not model_config.is_active:
+        if not model_config or not model_config.is_active or (model_config.is_public and not tenant_id):
             return None
         return RemoteInvokeRef(
             config_id=model_config.id,
@@ -1170,7 +1046,7 @@ class ModelApiKeyService:
         model_config = await ModelConfigRepository.get_by_id_async(
             db, model_config_id, tenant_id=tenant_id
         )
-        if not model_config or not model_config.is_active:
+        if not model_config or not model_config.is_active or (model_config.is_public and not tenant_id):
             return None
         return RemoteInvokeRef(
             config_id=model_config.id,
@@ -1182,75 +1058,95 @@ class ModelApiKeyService:
         db: Session,
         model_config_id: uuid.UUID,
         tenant_id: uuid.UUID,
-    ) -> Optional[ModelApiKey]:
-        """获取可用的API Key（渠道解析开关 off/prefer/only，返回形状与旧路径一致）。
+    ) -> Optional[RuntimeModelKey]:
+        """获取可用的运行时模型 Key（仅走 model_channels 渠道解析）。
 
         tenant_id 必填：租户边界在 resolver `_validate_config_access` 校验，省略等于
         按 config 自身租户解析，禁止隐式跨租户（审计 §2.3 收紧项）。
         """
-        model_config = ModelConfigRepository.get_by_id(db, model_config_id)
-        if not model_config:
+        if tenant_id is None:
+            raise BusinessException("模型调用缺少租户上下文", BizCode.AGENT_CONFIG_MISSING)
+        model_config = ModelConfigRepository.get_by_id(db, model_config_id, tenant_id=tenant_id)
+        if not model_config or not model_config.is_active or model_config.custom_removed_at is not None:
             return None
-
-        if not model_config.is_active:
+        if model_config.model_base and model_config.model_base.is_deprecated:
             return None
+        if model_config.custom_channel_id is not None and model_config.is_public:
+            return None
+        if model_config.custom_channel_id is not None or (
+            model_config.provider == ModelProvider.SPEEDBEAR
+            and (model_config.is_public or model_config.model_id is not None)
+        ):
+            return ModelApiKeyService._channel_reference(db, model_config, tenant_id, model_config_id)
 
-        mode = resolution_mode()
-        if mode != "off":
-            try:
-                if model_config.provider == ModelProvider.COMPOSITE:
-                    outcome = resolve_composite_plan_sync(db, model_config, tenant_id=tenant_id)
+        if model_config.provider == ModelProvider.COMPOSITE:
+            # 旧成员按名称预取。指定连接的成员必须保留配置 ID，不能选到同名手动渠道。
+            pairs = []
+            for item in (model_config.config or {}).get("members") or ():
+                try:
+                    spec = CompositeMember.model_validate(item)
+                except ValidationError:
+                    if isinstance(item, dict) and item.get("model_config_id") is not None:
+                        return None
+                    continue
+                if spec.model_config_id is None and spec.provider != ModelProvider.SPEEDBEAR:
+                    pairs.append((spec.provider, spec.model_name))
+                    continue
+                if pairs:
+                    try:
+                        head = resolve_composite_plan_sync(db, model_config, tenant_id, pairs=pairs)
+                    except NoAvailableChannelError:
+                        pass
+                    else:
+                        return ModelApiKeyService._runtime_api_key_from_resolved(head.resolved)
+                if spec.model_config_id is None:
+                    member = ModelConfigRepository.get_platform_member(db, spec.model_name, tenant_id)
                 else:
-                    outcome = resolve_config_plan_sync(
-                        db, model_config.id, tenant_id=tenant_id, config_row=model_config
-                    )
-            except (ModelConfigInactiveError, ModelConfigDeprecatedError):
-                return None
-            except SpeedbearChannelMissingError as exc:
-                raise BusinessException(
-                    "当前租户未绑定 SpeedBear Key，请联系平台管理员初始化",
-                    BizCode.SPEEDBEAR_CHANNEL_MISSING,
-                ) from exc
-            except CredentialDecryptError as exc:
-                if mode == "only":
-                    logger.warning(
-                        "channel credential decrypt failed for config %s: %s",
-                        model_config.id,
-                        exc,
-                    )
-                    raise BusinessException(
-                        "模型渠道凭据解密失败，请前往渠道管理重新登记该 API Key",
-                        BizCode.CREDENTIAL_DECRYPT_ERROR,
-                    ) from exc
-                _record_resolution_fallback(model_config.id, exc)
-            except RedBearModelError as exc:
-                if mode == "only":
-                    logger.warning(
-                        "channel resolution failed for config %s: %s", model_config.id, exc
-                    )
+                    member = ModelConfigRepository.get_by_id(db, spec.model_config_id, tenant_id)
+                if member is None or member.custom_removed_at is not None:
                     return None
-                _record_resolution_fallback(model_config.id, exc)
+                if spec.model_config_id is not None and (
+                    model_config.is_public
+                    or member.custom_channel_id is None
+                    or member.is_public
+                    or not member.is_active
+                    or (member.model_base and member.model_base.is_deprecated)
+                    or (member.provider, member.name) != (spec.provider, spec.model_name)
+                ):
+                    return None
+                return ModelApiKeyService._channel_reference(db, member, tenant_id, model_config_id)
+
+        try:
+            if model_config.provider == ModelProvider.COMPOSITE:
+                outcome = resolve_composite_plan_sync(db, model_config, tenant_id=tenant_id)
             else:
-                if outcome is None:
-                    return None
-                return ModelApiKeyService._runtime_api_key_from_resolved(
-                    outcome.resolved, failover_plan=outcome.plan
+                outcome = resolve_config_plan_sync(
+                    db, model_config.id, tenant_id=tenant_id, config_row=model_config
                 )
-
-        if mode == "off" and ModelApiKeyService._is_public_speedbear_model(model_config):
-            speedbear_key = ModelApiKeyService._build_speedbear_runtime_api_key(
-                db, model_config, tenant_id
-            )
-            return ModelApiKeyService._stamp_usage_attribution(
-                speedbear_key, tenant_id, model_config.id
-            )
-
-        legacy_key = ModelApiKeyService._select_legacy_key(model_config)
-        if legacy_key is None:
+        except (ModelConfigInactiveError, ModelConfigDeprecatedError):
             return None
-        ModelApiKeyService._stamp_profile_columns(legacy_key, model_config)
-        return ModelApiKeyService._stamp_usage_attribution(
-            legacy_key, tenant_id, model_config.id
+        except SpeedbearChannelMissingError as exc:
+            raise BusinessException(
+                "当前租户未绑定 SpeedBear Key，请联系平台管理员初始化",
+                BizCode.SPEEDBEAR_CHANNEL_MISSING,
+            ) from exc
+        except CredentialDecryptError as exc:
+            logger.warning(
+                "channel credential decrypt failed for config %s: %s",
+                model_config.id,
+                exc,
+            )
+            raise BusinessException(
+                "模型渠道凭据解密失败，请前往渠道管理重新登记该 API Key",
+                BizCode.CREDENTIAL_DECRYPT_ERROR,
+            ) from exc
+        except RedBearModelError as exc:
+            logger.warning("channel resolution failed for config %s: %s", model_config.id, exc)
+            return None
+        if outcome is None:
+            return None
+        return ModelApiKeyService._runtime_api_key_from_resolved(
+            outcome.resolved, failover_plan=outcome.plan
         )
 
     @staticmethod
@@ -1258,79 +1154,16 @@ class ModelApiKeyService:
         db: AsyncSession,
         model_config_id: uuid.UUID,
         tenant_id: uuid.UUID,
-    ) -> Optional[ModelApiKey]:
-        """Async version of get_available_api_key（tenant_id 必填，语义同 sync 版）。"""
-        model_config = await ModelConfigRepository.get_by_id_async(db, model_config_id)
-        if not model_config:
-            return None
-
-        if not model_config.is_active:
-            return None
-
-        mode = resolution_mode()
-        if mode != "off":
-            try:
-                if model_config.provider == ModelProvider.COMPOSITE:
-                    outcome = await resolve_composite_plan_async(db, model_config, tenant_id=tenant_id)
-                else:
-                    outcome = await resolve_config_plan_async(
-                        db, model_config.id, tenant_id=tenant_id, config_row=model_config
-                    )
-            except (ModelConfigInactiveError, ModelConfigDeprecatedError):
-                return None
-            except SpeedbearChannelMissingError as exc:
-                raise BusinessException(
-                    "当前租户未绑定 SpeedBear Key，请联系平台管理员初始化",
-                    BizCode.SPEEDBEAR_CHANNEL_MISSING,
-                ) from exc
-            except CredentialDecryptError as exc:
-                if mode == "only":
-                    logger.warning(
-                        "channel credential decrypt failed for config %s: %s",
-                        model_config.id,
-                        exc,
-                    )
-                    raise BusinessException(
-                        "模型渠道凭据解密失败，请前往渠道管理重新登记该 API Key",
-                        BizCode.CREDENTIAL_DECRYPT_ERROR,
-                    ) from exc
-                _record_resolution_fallback(model_config.id, exc)
-            except RedBearModelError as exc:
-                if mode == "only":
-                    logger.warning(
-                        "channel resolution failed for config %s: %s", model_config.id, exc
-                    )
-                    return None
-                _record_resolution_fallback(model_config.id, exc)
-            else:
-                if outcome is None:
-                    return None
-                return ModelApiKeyService._runtime_api_key_from_resolved(
-                    outcome.resolved, failover_plan=outcome.plan
-                )
-
-        if mode == "off" and ModelApiKeyService._is_public_speedbear_model(model_config):
-            speedbear_key = await ModelApiKeyService._build_speedbear_runtime_api_key_async(
-                db, model_config, tenant_id
-            )
-            return ModelApiKeyService._stamp_usage_attribution(
-                speedbear_key, tenant_id, model_config.id
-            )
-
-        legacy_key = ModelApiKeyService._select_legacy_key(model_config)
-        if legacy_key is None:
-            return None
-        ModelApiKeyService._stamp_profile_columns(legacy_key, model_config)
-        return ModelApiKeyService._stamp_usage_attribution(
-            legacy_key, tenant_id, model_config.id
-        )
+    ) -> Optional[RuntimeModelKey]:
+        """在当前异步会话中复用相同的租户校验和渠道预取规则。"""
+        return await db.run_sync(ModelApiKeyService.get_available_api_key, model_config_id, tenant_id)
 
     @staticmethod
     async def resolve_runtime_api_key_bridge_or_raise_async(
         db: Session | AsyncSession,
         model_config_id: uuid.UUID,
         tenant_id: uuid.UUID | None = None,
-    ) -> ModelApiKey:
+    ) -> RuntimeModelKey:
         """取运行时 API Key；解析为空时冷路径补全错误语义（sync/async 会话自适应）。
 
         `get_available_api_key(_async)` 对模型不存在/已弃用/未启用/缺少凭据统一返回 None，
@@ -1365,47 +1198,6 @@ class ModelApiKeyService:
                 BizCode.MODEL_CONFIG_INVALID,
             )
         raise BusinessException("没有可用的 API Key", BizCode.AGENT_CONFIG_MISSING)
-
-    @staticmethod
-    def record_api_key_usage(db: Session, api_key_id: uuid.UUID | None) -> bool:
-        """记录API Key使用（D14：渠道解析非 off 时旧表计数器退役，M4 usage 事件接管）。
-
-        解析壳的 .id 是 channel_id（旧表无此行），写旧表无意义且贵；off 模式
-        保持旧写以保回滚安全。least-used 派生由 M4 usage_records 提供。
-        """
-        if not api_key_id:
-            return False
-        if resolution_mode() != "off":
-            return True
-        success = ModelApiKeyRepository.update_usage(db, api_key_id)
-        if success:
-            db.commit()
-        return success
-
-    @staticmethod
-    async def record_api_key_usage_bridge_async(
-        db: Session | AsyncSession,
-        api_key_id: uuid.UUID | None,
-    ) -> bool:
-        """兼容 Session/AsyncSession 的 API Key 使用统计（D14 退役语义同 sync 版）"""
-        if not api_key_id:
-            return False
-        if resolution_mode() != "off":
-            return True
-
-        if isinstance(db, AsyncSession):
-            api_key = await db.get(ModelApiKey, api_key_id)
-            if not api_key:
-                return False
-
-            current_count = int(api_key.usage_count or "0")
-            api_key.usage_count = str(current_count + 1)
-            api_key.last_used_at = utcnow_naive()
-            await db.commit()
-            return True
-
-        return ModelApiKeyService.record_api_key_usage(db, api_key_id)
-
 
 class ModelBaseService:
     """基础模型服务"""

@@ -25,6 +25,7 @@ from src.composition.admission import build_admission_wiring
 from src.composition.automatic_forgetting import build_automatic_forgetting_wiring
 from src.composition.draft_data import build_draft_data_wiring
 from src.composition.emotion import build_emotion_wiring
+from src.composition.emotion_stats import build_emotion_stats_wiring
 from src.composition.expired_end_user import build_expired_end_user_wiring
 from src.composition.fast_write import build_fast_write_wiring
 from src.composition.flush import build_flush_wiring
@@ -33,7 +34,10 @@ from src.composition.gds_topology import build_gds_topology_wiring
 from src.composition.graph_write import build_graph_write_wiring
 from src.composition.implicit_emotions import build_implicit_emotions_wiring
 from src.composition.interest import build_interest_wiring
-from src.composition.memory_increment import build_memory_increment_wiring
+from src.composition.memory_increment import (
+    build_memory_increment_wiring,
+    build_write_total_memory_wiring,
+)
 from src.composition.metadata_migration import build_metadata_migration_wiring
 from src.composition.outbox import build_outbox_wiring
 from src.composition.profile_cache import build_profile_cache_wiring
@@ -63,6 +67,7 @@ MODULES: tuple[DomainModule, ...] = (
     DomainModule(name="rag_profile", build=build_rag_profile_wiring),
     DomainModule(name="automatic_forgetting", build=build_automatic_forgetting_wiring),
     DomainModule(name="emotion", build=build_emotion_wiring),
+    DomainModule(name="emotion_stats", build=build_emotion_stats_wiring),
     DomainModule(name="forgetting", build=build_forgetting_wiring),
     DomainModule(name="gds_topology", build=build_gds_topology_wiring),
     DomainModule(name="user_tags", build=build_user_tags_wiring),
@@ -71,6 +76,7 @@ MODULES: tuple[DomainModule, ...] = (
     DomainModule(name="workspace_statistics", build=build_workspace_statistics_wiring),
     DomainModule(name="working_memory", build=build_working_memory_wiring),
     DomainModule(name="profile_cache", build=build_profile_cache_wiring),
+    DomainModule(name="write_total_memory", build=build_write_total_memory_wiring),
     DomainModule(name="memory_increment", build=build_memory_increment_wiring),
     DomainModule(name="metadata_migration", build=build_metadata_migration_wiring),
     DomainModule(name="implicit_emotions", build=build_implicit_emotions_wiring),

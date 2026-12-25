@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import clsx from 'clsx'
 
 import { readServiceStream, userMemoryListUrl } from '@/api/memory'
+import { useUser } from '@/store/user'
 import Chat from '@/components/Chat'
 import PageScrollList, { type PageScrollListRef } from '@/components/PageScrollList'
 import type { ChatItem } from '@/components/Chat/types'
@@ -52,6 +53,8 @@ const searchSwitchList = [
 const MemoryConversation: FC = () => {
   const { t } = useTranslation()
   const { message } = App.useApp()
+  const { storageType } = useUser()
+  const isNeo4j = storageType === 'neo4j'
   const pageScrollListRef = useRef<PageScrollListRef>(null)
   const [total, setTotal] = useState(0)
   const [selected, setSelected] = useState<MemoryItem>()
@@ -70,6 +73,10 @@ const MemoryConversation: FC = () => {
   const currentName = selected?.end_user?.other_name || selectedId || ''
   const query = useMemo(() => ({ keyword, include_privacy_mode: false }), [keyword])
   const stageKeys = getMemoryStages(search_switch)
+  const visibleStages = stageKeys
+    .map((stageKey, index) => ({ stageKey, index }))
+    .filter(({ stageKey }) => isNeo4j || stageKey !== 'userMetadata')
+  const visibleSearchSwitchList = searchSwitchList.filter(item => isNeo4j || !['0', '6'].includes(item.value))
   const requestInput = logs[0]?.input
   const currentQuery =
     requestInput
@@ -79,6 +86,39 @@ const MemoryConversation: FC = () => {
       && typeof requestInput.message === 'string'
       ? requestInput.message
       : null
+
+  const agentContext = useMemo(() => {
+    if (!logs.length) return undefined
+    const startInput = logs[0]?.input && typeof logs[0].input === 'object' && !Array.isArray(logs[0].input)
+      ? logs[0].input as Record<string, unknown>
+      : {}
+    if (String(startInput.search_switch ?? search_switch) === '6') {
+      const evidenceIndex = stageKeys.indexOf('communityEvidencePacked')
+      const evidenceLog = evidenceIndex >= 0 ? logs[evidenceIndex] : undefined
+      const data = evidenceLog?.data && typeof evidenceLog.data === 'object' && !Array.isArray(evidenceLog.data)
+        ? evidenceLog.data as Record<string, unknown>
+        : {}
+      const items = (Array.isArray(data.items) ? data.items : []).flatMap(item => {
+        const record = item && typeof item === 'object' && !Array.isArray(item)
+          ? item as Record<string, unknown>
+          : {}
+        const title = typeof record.title === 'string' && record.title
+          ? record.title
+          : typeof record.topic_scope === 'string' && record.topic_scope
+            ? record.topic_scope
+            : String(record.id ?? '')
+        const content = typeof record.content === 'string' ? record.content : ''
+        return title || content ? [content ? `${title}\n${content}` : title] : []
+      })
+      return items.length ? items.join('\n\n') : undefined
+    }
+    const finalIndex = stageKeys.indexOf('finalAnswer')
+    const finalLog = finalIndex >= 0 ? logs[finalIndex] : undefined
+    const data = finalLog?.data && typeof finalLog.data === 'object' && !Array.isArray(finalLog.data)
+      ? finalLog.data as Record<string, unknown>
+      : {}
+    return typeof data.result === 'string' && data.result.trim() ? data.result : undefined
+  }, [logs, search_switch, stageKeys])
 
   const cancelCurrentRequest = () => {
     requestGenerationRef.current += 1
@@ -273,12 +313,16 @@ const MemoryConversation: FC = () => {
                   </Tooltip>
                   <span className="rb:text-gray-500 rb:text-[12px] rb:shrink-0">{selected?.memory_num?.total ?? 0} {t('userMemory.memoryNum')}</span>
                 </Flex>
-                <p className="rb:text-[12px] rb:text-gray-600 rb:overflow-hidden rb:text-ellipsis rb:whitespace-nowrap rb:mt-3">
+                <p className={clsx("rb:text-[12px] rb:text-gray-600 rb:overflow-hidden rb:text-ellipsis rb:whitespace-nowrap rb:mt-3", {
+                  'rb:mb-3': !isNeo4j
+                })}>
                   ID: <Tooltip title={selectedId || '-'}>{selectedId || '-'}</Tooltip>
                 </p>
-                <p className="rb:text-[12px] rb:text-gray-600 rb:overflow-hidden rb:text-ellipsis rb:whitespace-nowrap rb:mt-1 rb:mb-3">
-                  {t('memoryConversation.memoryConfig')}: <Tooltip title={selected?.memory_config?.memory_config_name || t('memoryConversation.memoryNotConnected')}>{selected?.memory_config?.memory_config_name || t('memoryConversation.memoryNotConnected')}</Tooltip>
-                </p>
+                {isNeo4j &&
+                  <p className="rb:text-[12px] rb:text-gray-600 rb:overflow-hidden rb:text-ellipsis rb:whitespace-nowrap rb:mt-1 rb:mb-3">
+                    {t('memoryConversation.memoryConfig')}: <Tooltip title={selected?.memory_config?.memory_config_name || t('memoryConversation.memoryNotConnected')}>{selected?.memory_config?.memory_config_name || t('memoryConversation.memoryNotConnected')}</Tooltip>
+                  </p>
+                }
               </div>
               : <div className="rb:my-9.5 rb:px-3 rb:text-gray-500 rb:text-[12px] rb:text-center">{t('memoryConversation.noSelectMemory')}</div>
             }
@@ -378,7 +422,7 @@ const MemoryConversation: FC = () => {
           labelFormat={(item) => formatDateTime(item.created_at, 'MMMM D, YYYY [at] h:mm A')}
         >
           <Segmented
-            options={searchSwitchList.map(item => ({
+            options={visibleSearchSwitchList.map(item => ({
               ...item,
               icon: <Tooltip title={t(`memoryConversation.${item.key}`)}>{item.icon}</Tooltip>
             }))}
@@ -409,11 +453,11 @@ const MemoryConversation: FC = () => {
                 />
               }
               <Flex vertical gap={12}>
-                {stageKeys.map((stageKey, index) => (
+                {visibleStages.map(({ stageKey, index }, displayIndex) => (
                   <StageCard
                     key={stageKey}
                     stageKey={stageKey}
-                    index={index}
+                    index={displayIndex}
                     log={stageKey === 'problemSplit' && index > 0 && logs[index] ? {
                       ...logs[index],
                       data: {
@@ -423,6 +467,7 @@ const MemoryConversation: FC = () => {
                     } : logs[index]}
                     loading={loading}
                     expanded={expanded[index]}
+                    agentContext={stageKey === 'finalAnswer' ? agentContext : undefined}
                     onToggle={() => setExpanded(previous => ({ ...previous, [index]: !(previous[index] ?? Boolean(logs[index])) }))}
                   />
                 ))}

@@ -120,6 +120,13 @@ class CeleryUnitPublisher(UnitPublisher):
             priority=_TRANSPORT_PRIORITY[priority],
         )
 
+    def publish_emotion_stats(self, *, end_user_id: str, inflight_token: str) -> None:
+        self._sender().send_task(
+            TaskName.EMOTION_STATS_SYNC_FOR_USER.value,
+            kwargs={"end_user_id": end_user_id, "inflight_token": inflight_token},
+            priority=int(TaskPriority.BACKGROUND),
+        )
+
     def publish_implicit_emotions(
         self,
         *,

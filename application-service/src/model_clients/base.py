@@ -220,7 +220,7 @@ class RedBearModelConfig(BaseModel):
     def from_api_key(cls, api_key_obj: Any, **overrides: Any) -> "RedBearModelConfig":
         """Runtime key shell -> model config (usage-attribution triple carried along).
 
-        The shell may be a runtime ModelApiKey, ModelInfo or snapshot from the
+        The shell may be a RuntimeModelKey, ModelInfo or snapshot from the
         resolved shell / speedbear / legacy paths, or a dict snapshot; `overrides`
         holds call-site-specific params (timeout/max_retries/extra_params etc.)
         and wins on name conflicts. A missing tenant/model_config/channel is None

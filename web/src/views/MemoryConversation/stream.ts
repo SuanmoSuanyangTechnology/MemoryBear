@@ -227,7 +227,9 @@ export const parseStreamEvents = (events: SSEMessage[]): StreamUpdate[] => {
           type: 'final_answer',
           stage: 'final_answer',
           status: 'completed',
-          data: {},
+          data: {
+            raw_intermediate_outputs: outputs,
+          },
         }, 'completed')
         updates.push({ completed: true })
         break

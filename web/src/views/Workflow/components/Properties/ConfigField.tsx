@@ -24,6 +24,7 @@ import ToolList from './ToolList'
 import MetadataFilter from './MetadataFilter'
 import BasicField from './BasicField'
 import { useProperties } from './PropertiesContext'
+import { useUser } from '@/store/user'
 
 interface ConfigFieldProps {
   /** Configuration key */
@@ -37,6 +38,8 @@ interface ConfigFieldProps {
  */
 const ConfigField: FC<ConfigFieldProps> = ({ configKey: key }) => {
   const { t } = useTranslation()
+  const { storageType } = useUser()
+  const isNeo4j = storageType === 'neo4j'
   const {
     configs,
     values,
@@ -51,6 +54,10 @@ const ConfigField: FC<ConfigFieldProps> = ({ configKey: key }) => {
   } = useProperties()
 
   const config = configs[key] || {}
+
+  if (config.type === 'activeMemoryConfig' && !isNeo4j) {
+    return null
+  }
 
   if (config.dependsOn && (values as any)?.[config.dependsOn as string] !== config.dependsOnValue) {
     return null

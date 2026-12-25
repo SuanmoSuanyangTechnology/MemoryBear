@@ -574,7 +574,8 @@ class MultiAgentOrchestrator:
             return None
         return {
             "conversation_id": str(conversation_id),
-            "features_config": self._features,
+            "features_config": {"context_engine": {"enabled": True}},
+            "tenant_id": str(self.tenant_id) if self.tenant_id is not None else None,
             "api_key_provider": self._turn_ctx_provider,
             "model_config_id": str(self._turn_ctx_model_config_id) if self._turn_ctx_model_config_id else None,
             "scope_key": "cluster",
@@ -691,7 +692,7 @@ class MultiAgentOrchestrator:
                 return None, None, None
             return text_queue, audio_url, tts_task
         except Exception as e:  # noqa: BLE001
-            logger.warning(f"集群 TTS 初始化失败（已跳过）: {e}")
+            logger.warning("集群 TTS 初始化失败（已跳过）: %s", type(e).__name__)
             return None, None, None
 
     async def _finalize_turn_extras(
@@ -738,15 +739,8 @@ class MultiAgentOrchestrator:
                 )
                 tts_task = None
             if audio_url:
-                status = "pending"
-                if tts_task is not None and tts_task.done():
-                    try:
-                        tts_task.result()
-                        status = "completed"
-                    except Exception:  # noqa: BLE001
-                        status = "failed"
                 extras["audio_url"] = audio_url
-                extras["audio_status"] = status
+                extras["audio_status"] = agent_service._tts_status(tts_task)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"集群对话附加能力（建议问题/引用/TTS）生成失败（已跳过）: {e}")
         self._turn_extras = extras
@@ -2525,7 +2519,7 @@ class MultiAgentOrchestrator:
             raise
 
     async def _resolve_supervisor_tts_dict(self) -> Dict[str, Any]:
-        """TTS 本地合成需要明文的既有消费者（G3 例外）：渠道解析壳 → dict，失败抛精确错误。"""
+        """主管合成使用平台引用或自备渠道凭据。"""
         api_key_obj = await ModelApiKeyService.resolve_runtime_api_key_bridge_or_raise_async(
             self.db, self.default_model_config_id, tenant_id=self.tenant_id
         )

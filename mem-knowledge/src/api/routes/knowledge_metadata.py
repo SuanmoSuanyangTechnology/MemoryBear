@@ -12,7 +12,7 @@ from ...errors import KnowledgeError
 from ...services import knowledge as knowledge_service
 from ...services.knowledge_metadata import KnowledgeMetadataService
 from ..dependencies import Principal, get_principal, get_runtime
-from ..permission_dependencies import KNOWLEDGE_READ, require_knowledge_action
+from ..permission_dependencies import KNOWLEDGE_READ, KNOWLEDGE_SELECTION, require_knowledge_action
 from ..schemas.common import SuccessEnvelope, success
 from ..schemas.knowledge_metadata import (
     BuiltinMetadataEnableRequest,
@@ -74,7 +74,7 @@ def _single_fields_result(result: dict) -> dict[str, Any]:
 @router.post(
     "/metadata/fields",
     response_model=SuccessEnvelope[dict[str, Any]],
-    dependencies=[Depends(KNOWLEDGE_READ)],
+    dependencies=[Depends(KNOWLEDGE_SELECTION)],
 )
 async def list_common_metadata_fields(
     request: Request,

@@ -28,7 +28,7 @@ from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from mem_permission.enforcement import require_tenant_action, require_tenant_tab
+from mem_permission.enforcement import require_tenant_action, require_tenant_read, require_tenant_tab
 
 from ...errors import BizCode, BusinessException
 from ...models.skill_model import Skill
@@ -60,15 +60,25 @@ RuntimeDep = Annotated[ProcessRuntime, Depends(get_runtime)]
 _skill_read = require_tenant_tab("business.resources", "skill", resource_guard="resource_center_read")
 
 
+def _selection_card(item: dict) -> dict:
+    fields = {"id", "name", "kind", "plugin_id", "package_id", "is_active", "is_usable", "call_name"}
+    card = {key: item[key] for key in fields if key in item}
+    if item.get("members") is not None:
+        card["members"] = [_selection_card(member) for member in item["members"]]
+    return card
+
+
 @router.get(
     "",
     summary="技能列表",
     response_model=ApiResponse,
-    # 列表含租户技能的完整提示词与配置，不能按工作空间编排权限下发。
-    dependencies=[Depends(_skill_read)],
 )
 def list_skills(
         db: DbSession,
+        matched: Annotated[tuple, Depends(require_tenant_read(
+            ("business.resources", "skill", None), ("business.application", None, None),
+            resource_guard="resource_center_read",
+        ))],
         principal: Caller,
         search: str | None = Query(
             None,
@@ -112,7 +122,9 @@ def list_skills(
         )
         for card in cards
     ]
-    if include_external_status:
+    if matched[0] == "business.application":
+        items = [_selection_card(item) for item in items]
+    elif include_external_status:
         apply_external_status(
             items,
             resource_type="skill_package",

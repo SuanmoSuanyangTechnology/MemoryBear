@@ -43,8 +43,9 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, replace
+from functools import partial
+from typing import TYPE_CHECKING, Any, Literal
 
 from error_core.supplier import ChannelFailure, ProviderFailure
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
@@ -61,6 +62,7 @@ from redbear_model import (
     InvalidProviderResponseError,
     ModelConfigDeprecatedError,
     ModelConfigInactiveError,
+    ModelProfile,
     ModelProvider,
     ModelTaskFailedError,
     ModelType,
@@ -79,6 +81,7 @@ from redbear_model import (
     run_candidate_fallback_async,
     upstream_error_code,
 )
+from redbear_model.orchestration import FailoverCandidate, FallbackOutcome
 from redbear_model.providers.bedrock import is_bedrock_nova_embedding
 from redbear_model.runtime import (
     RedBearAudioTranscriber,
@@ -118,13 +121,23 @@ from ..schemas.invoke_schema import (
 from ..sensitive import SensitiveDataFilter
 from .channel_cooldown import CooldownTracker, build_availability_hook
 from .channel_registry import (
+    LLM_MERGE_KEYS,
     SOURCE,
+    PlatformMember,
+    confirm_embedding_space,
+    platform_candidates,
+    platform_model_id,
+    record_custom_index,
     resolve_composite_plan_async,
     resolve_config_plan_async,
 )
 from .channel_service import cipher_from_env
+from .embedding_space import compatible, evidence, has_prior_use
 from .invoke_diagnostics import current_diagnostics
 from .usage_publisher import usage_publisher
+
+if TYPE_CHECKING:
+    from .platform_inference import PlatformCall, PlatformInference
 
 logger = logging.getLogger(__name__)
 
@@ -176,6 +189,7 @@ class InvokeAttribution:
     request_id: str | None = None
     resource_type: str | None = None
     resource_id: uuid.UUID | None = None
+    workspace_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -188,10 +202,18 @@ class InvokeOutcome:
 # ---------------- 分族调用 ----------------
 
 
+def _embedding_data(vectors: list) -> dict[str, Any]:
+    return {
+        "vectors": vectors,
+        "usage": {"count": len(vectors), "dimension": len(vectors[0])},
+    }
+
+
 async def _invoke_embedding(
     resolved: ResolvedModelConfig,
     params: EmbeddingParams,
     *,
+    platform_batch: bool = False,
     client_pool: ModelClientPool | None = None,
 ) -> dict[str, Any]:
     """文本批量向量化，每条独立输入对应一个向量。
@@ -202,7 +224,13 @@ async def _invoke_embedding(
     runtime = RedBearEmbeddings(resolved, client_pool=client_pool)
     try:
         texts = list(params.input)
-        vectors = await asyncio.to_thread(runtime.embed_documents, texts)
+        tokens = 0
+        if platform_batch:
+            vectors, tokens = await runtime.aembed_text_batch(texts)
+        elif resolved.custom_protocol:
+            vectors = await runtime.aembed_documents(texts)
+        else:
+            vectors = await asyncio.to_thread(runtime.embed_documents, texts)
         if len(vectors) != len(texts):
             raise InvalidProviderResponseError("embedding", "vector count does not match input")
         dimension = len(vectors[0]) if vectors else 0
@@ -210,13 +238,10 @@ async def _invoke_embedding(
             raise InvalidProviderResponseError("embedding", "empty or inconsistent vectors")
     finally:
         await runtime.aclose()
-    return {
-        "vectors": [list(vector) for vector in vectors],
-        "usage": {
-            "count": len(vectors),
-            "dimension": dimension,
-        },
-    }
+    data = _embedding_data([list(vector) for vector in vectors])
+    if platform_batch:
+        data["usage_metadata"] = {"input_tokens": tokens}
+    return data
 
 
 async def _invoke_embedding_structured(
@@ -530,28 +555,6 @@ async def _invoke_video(
         await runtime.aclose()
 
 
-#: 逐请求参数并进 ``provider_params`` 的键（与宿主 LLM 节点 extra_params 同口径）：
-#: 采样/开关类由 provider 层分桶（dashscope 进 extra_body，其余进构造器）；tools/tool_choice
-#: 不在此列（经 ``bind_tools`` 绑定，落进 provider_params 会被构造器静默吞掉），
-#: default_headers 也不在（请求头不过线）。
-_LLM_MERGE_KEYS = (
-    "response_format",
-    "temperature",
-    "top_p",
-    "top_k",
-    "max_tokens",
-    "stop",
-    "seed",
-    "repetition_penalty",
-    "frequency_penalty",
-    "presence_penalty",
-    "enable_search",
-    "deep_thinking",
-    "thinking_budget_tokens",
-    "json_output",
-)
-
-
 def _with_llm_params(
     resolved: ResolvedModelConfig,
     params: LLMParams,
@@ -568,7 +571,7 @@ def _with_llm_params(
     config-only（不进构造器）。
     """
     merged = dict(resolved.provider_params)
-    for key in _LLM_MERGE_KEYS:
+    for key in LLM_MERGE_KEYS:
         value = getattr(params, key)
         if value is not None:
             merged[key] = value
@@ -595,7 +598,7 @@ def _with_llm_params(
 def _materialize_default_base(resolved: ResolvedModelConfig) -> ResolvedModelConfig:
     """渠道 api_base 空（provider 级渠道恒 NULL）→ 按能力物化 provider 公共基地址。
 
-    与旧壳 ``ModelApiKeyService._runtime_api_key_from_resolved`` 同语义（本地 provider
+    与 ``ModelApiKeyService._runtime_api_key_from_resolved`` 同语义（本地 provider
     无默认地址，保持空并由下游明确报错）。invoke 直喂包 runtime、不经旧壳：不物化时
     speedbear 会落到 OpenAI SDK 默认端点（api.openai.com）而 401（2026-10-08 回归：
     公共 speedbear 模型经平台渠道 invoke 全挂）。
@@ -807,6 +810,7 @@ async def _invoke_llm_stream(
 
 def _family_invoker(
     request: InvokeRequestBody,
+    messages: list[BaseMessage],
     *,
     client_pool: ModelClientPool | None = None,
     media_poll_interval_s: float = _MEDIA_POLL_INTERVAL_S,
@@ -818,14 +822,6 @@ def _family_invoker(
     asr / image / video（G4a）。llm 流式的返回物是异步迭代器（``invoke`` 里再排流）。
     """
     if isinstance(request, LLMInvokeRequest):
-        try:
-            messages = messages_from_wire(request.params.messages)
-        except ValueError as exc:
-            # 载荷还原失败是调用方契约违规（零尝试、不占候选、不发 usage）
-            raise InvokeFailure(
-                code=BizCode.INVALID_PARAMETER,
-                message=f"messages 载荷非法: {SensitiveDataFilter.filter_string(str(exc))}",
-            ) from exc
         params = request.params
         if request.stream:
             return lambda resolved: _invoke_llm_stream(
@@ -899,6 +895,62 @@ def _family_invoker(
             "（当前支持：llm / embedding / rerank / asr / image / video）"
         ),
     )
+
+
+_CHAT_INPUTS = {
+    "text": "text",
+    "image_url": "image",
+    "image": "image",
+    "input_audio": "audio",
+    "video_url": "video",
+}
+
+
+def _check_custom_request(profile: ModelProfile, request: InvokeRequestBody) -> None:
+    """在旧适配器降级参数、补默认能力之前检查真实声明。"""
+    if request.type != profile.type:
+        raise InvokeFailure(code=BizCode.INVALID_PARAMETER, message="连接未开放此模型类型或能力")
+    if isinstance(request, EmbeddingInvokeRequest):
+        if request.params.input is None:
+            raise _unsupported_param("embedding contents")
+        return
+    if not isinstance(request, LLMInvokeRequest):
+        raise _unsupported_param(request.type)
+
+    params = request.params
+    required = set()
+    if params.enable_search:
+        raise _unsupported_param("enable_search")
+    if params.deep_thinking or params.thinking_budget_tokens is not None:
+        required.add("thinking")
+    if params.json_output or params.response_format is not None:
+        if params.deep_thinking:
+            raise _unsupported_param("deep_thinking + json_output")
+        required.add("json_output")
+    if params.tools or params.tool_choice is not None:
+        required.add("function_call")
+    if isinstance(params.tool_choice, dict) and params.tool_choice.get("type") != "function":
+        raise _unsupported_param("tool_choice")
+    if any(tool.get("type") != "function" for tool in params.tools or ()):
+        raise _unsupported_param("tools")
+    for message in params.messages:
+        if message.get("role") == "tool" or message.get("tool_calls"):
+            required.add("function_call")
+        content = message.get("content")
+        if isinstance(content, list):
+            for block in content:
+                kind = block.get("type") if isinstance(block, dict) else "text"
+                if isinstance(block, dict) and any(
+                    key != kind and key in _CHAT_INPUTS for key in block
+                ):
+                    raise _unsupported_param("message content")
+                if (
+                    not isinstance(kind, str)
+                    or _CHAT_INPUTS.get(kind) not in profile.input_modalities
+                ):
+                    raise _unsupported_param("message content")
+    if not required.issubset(profile.features):
+        raise InvokeFailure(code=BizCode.INVALID_PARAMETER, message="模型未声明请求所需的能力")
 
 
 def _unsupported_param(name: str) -> InvokeFailure:
@@ -1042,9 +1094,13 @@ def _quota_message(failure: ProviderFailure) -> str | None:
 
     if failure.http_status != 402 or failure.biz_code != int(BizCode.QUOTA_EXCEEDED):
         return None
+    return quota_message(failure.upstream_code)
+
+
+def quota_message(code: str | None) -> str:
     from ..i18n import get_current_locale, translate
 
-    normalized = (failure.upstream_code or "").upper()
+    normalized = (code or "").upper()
     key = next(
         (key for prefix, key in _QUOTA_MESSAGE_KEYS if normalized.startswith(prefix)),
         "errors.invoke.quota_generic",
@@ -1078,7 +1134,7 @@ def _log_provider_failure(failure: ProviderFailure, *, attempts: int) -> None:
 
 
 def _failure_from_exception(
-    exc: BaseException, *, attempts: int, provider: str | None = None
+    exc: BaseException, *, attempts: int, provider: str | None = None, custom: bool = False
 ) -> InvokeFailure:
     """包内错误 → 门面失败：码面透传不再发明语义，文案过敏感过滤（供应商可能回显凭据）。"""
     from error_core.supplier import aggregate_channel_failures
@@ -1120,6 +1176,9 @@ def _failure_from_exception(
         failure = classify_provider_failure(
             provider, status, upstream_code, str(exc), channel_id
         )
+        # 自定义连接丢弃上游错误正文，不能将无细分码的 402 降为参数错误。
+        if custom and status == 402:
+            failure = replace(failure, biz_code=int(BizCode.QUOTA_EXCEEDED), retryable=False)
         _log_provider_failure(failure, attempts=attempts)
         return InvokeFailure(
             code=failure.biz_code,
@@ -1218,6 +1277,8 @@ async def invoke(
     idle_timeout_s: float | None = None,
     chunk_sink: asyncio.Queue[dict[str, Any]] | None = None,
     client_pool: ModelClientPool | None = None,
+    platform: PlatformInference | None = None,
+    probe: Literal["validation", "inspection"] | None = None,
     cooldown_sessionmaker: async_sessionmaker[AsyncSession] | None = None,
     media_poll_interval_s: float = _MEDIA_POLL_INTERVAL_S,
     media_poll_timeout_s: float = _MEDIA_POLL_TIMEOUT_S,
@@ -1258,8 +1319,18 @@ async def invoke(
             code=BizCode.INVALID_PARAMETER,
             message="缺少来源标识 X-Model-Source（usage 归因必填）",
         )
+    messages: list[BaseMessage] = []
+    if isinstance(request, LLMInvokeRequest):
+        try:
+            messages = messages_from_wire(request.params.messages)
+        except ValueError as exc:
+            # 载荷还原失败是调用方契约违规（零尝试、不占候选、不发 usage）
+            raise InvokeFailure(
+                code=BizCode.INVALID_PARAMETER,
+                message=f"messages 载荷非法: {SensitiveDataFilter.filter_string(str(exc))}",
+            ) from exc
     run_family = _family_invoker(
-        request,
+        request, messages,
         client_pool=client_pool,
         media_poll_interval_s=media_poll_interval_s,
         media_poll_timeout_s=media_poll_timeout_s,
@@ -1270,11 +1341,52 @@ async def invoke(
     )
     if row is None:
         raise _not_found(request.config_id)
-    entry = SOURCE.config_snapshot(row)
+    try:
+        entry = SOURCE.config_snapshot(row)
+    except NoAvailableChannelError as exc:
+        raise InvokeFailure(
+            code=BizCode.INVALID_PARAMETER, message="连接未开放此模型类型或能力"
+        ) from exc
+    # 受管目录在解密通用渠道凭据前分流。未接入准入和定价时绝不回退到租户凭据。
+    project_mode = entry.provider is ModelProvider.SPEEDBEAR and entry.custom_channel_id is None
+    project_group = (
+        entry.provider is ModelProvider.COMPOSITE
+        and isinstance(request, (LLMInvokeRequest, EmbeddingInvokeRequest, RerankInvokeRequest))
+        and any(
+            m.provider == ModelProvider.SPEEDBEAR and m.model_config_id is None
+            for m in entry.profile.members
+        )
+    )
+    managed = project_group or (project_mode and (entry.is_public or row.model_id is not None))
+    if probe == "inspection" and not (project_mode and entry.is_public):
+        raise InvokeFailure(code=BizCode.FORBIDDEN, message="巡检仅允许受管公共模型")
+    if managed and (
+        not entry.is_active or entry.is_deprecated or entry.profile.type != request.type
+    ):
+        raise InvokeFailure(code=BizCode.INVALID_PARAMETER, message="模型已停用或请求类型不符")
+    if entry.bound_group and (not entry.is_active or entry.profile.type != request.type):
+        raise InvokeFailure(code=BizCode.INVALID_PARAMETER, message="分组已停用或请求类型不符")
+    if entry.custom_channel_id is not None and not entry.is_legacy_channel:
+        _check_custom_request(entry.profile, request)
+    protected = isinstance(request, EmbeddingInvokeRequest) and entry.bound_group and not probe
+    if protected:
+        if entry.is_public or entry.tenant_id != tenant_id or request.params.input is None:
+            raise InvokeFailure(code=BizCode.INVALID_PARAMETER, message="分组仅允许租户内文本向量")
+        if entry.embedding_space is None and (
+            request.params.purpose != "index"
+            or "embedding_space" in (row.config or {})
+            or (
+                not entry.embedding_space_pending
+                and await asyncio.to_thread(has_prior_use, tenant_id, row.id)
+            )
+        ):
+            raise InvokeFailure(
+                code=BizCode.RESOURCE_IN_USE, http_status=409, message="缺少可核实的建库依据"
+            )
     cooldown_settings = current_settings()
     tracker = CooldownTracker(
         sessionmaker=cooldown_sessionmaker,
-        enabled=cooldown_settings.model_channel_cooldown_enabled,
+        enabled=cooldown_settings.model_channel_cooldown_enabled and not probe,
         seconds=cooldown_settings.model_channel_cooldown_seconds,
     )
 
@@ -1283,21 +1395,42 @@ async def invoke(
     last_resolved: ResolvedModelConfig | None = None
     diagnostics = current_diagnostics()
 
-    async def _call(resolved: ResolvedModelConfig) -> Any:
+    async def _call(
+        resolved: ResolvedModelConfig, *, batch: EmbeddingParams | None = None,
+        call: PlatformCall | None = None,
+    ) -> Any:
         nonlocal attempts, last_resolved
         resolved = _materialize_default_base(resolved)
-        attempts += 1
+        if probe:
+            options = resolved.runtime.model_copy(update={
+                "max_retries": 0,
+                "timeout_s": cooldown_settings.llm_timeout,
+                "connect_timeout_s": cooldown_settings.model_validation_connect_timeout,
+            })
+            resolved = resolved.model_copy(update={"runtime": options})
+        if resolved.custom_protocol and entry.provider is ModelProvider.COMPOSITE:
+            _check_custom_request(resolved.profile, request)
+        attempts = call.begin_attempt() if call is not None else attempts + 1
         last_resolved = resolved
         if diagnostics is not None:
             diagnostics.start_candidate(resolved, attempts)
         try:
+            invocation = (
+                run_family(resolved)
+                if batch is None
+                else _invoke_embedding(
+                    resolved,
+                    batch,
+                    client_pool=client_pool,
+                    platform_batch=protected and resolved.provider is ModelProvider.SPEEDBEAR
+                    and resolved.custom_protocol is None,
+                )
+            )
             if first_result_timeout_s is None:
-                return await run_family(resolved)
+                return await invocation
             # 保留既有候选超时边界；诊断同时捕获取消，避免总截止绕过 Exception 日志。
             try:
-                return await asyncio.wait_for(
-                    run_family(resolved), timeout=first_result_timeout_s
-                )
+                return await asyncio.wait_for(invocation, timeout=first_result_timeout_s)
             except TimeoutError as exc:
                 raise TimeoutError(
                     f"first result timeout after {first_result_timeout_s:g}s"
@@ -1307,30 +1440,278 @@ async def invoke(
                 diagnostics.emit("model_attempt_failed", logging.WARNING, error=exc)
             raise
 
-    async def _resolve_and_call() -> Any:
-        if entry.provider is ModelProvider.COMPOSITE:
-            resolved_with_plan = await resolve_composite_plan_async(
-                db, row, tenant_id=tenant_id
+    async def record_success(outcome: FallbackOutcome, result_data: dict[str, Any]) -> UsageEvent:
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        status = UsageStatus.FALLBACK_SUCCEEDED if outcome.switched else UsageStatus.OK
+        input_tokens, output_tokens = _result_tokens(result_data)
+        usage_event = _usage_event(
+            request=request,
+            attribution=attribution,
+            tenant_id=tenant_id,
+            config_id=request.config_id,
+            channel_id=outcome.resolved.channel_id,
+            provider=outcome.resolved.provider,
+            model_name=outcome.resolved.model_name,
+            attempts=outcome.attempts,
+            latency_ms=latency_ms,
+            status=status,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+        )
+        if not probe:
+            await _report_usage(usage_event)
+        return usage_event
+
+    async def record_failure(failure: InvokeFailure, error_type: str) -> None:
+        if not probe and attempts and last_resolved is not None:
+            # 已发起调用的失败要计数（告警面按 usage 的 failed 聚合）；零尝试失败无调用事实。
+            # 归因取实际尝试的候选：入口 config 在组合链/换渠道下 provider/model_name 会落错列；
+            # channel_id 优先聚合异常的末候选（exc.failures），terminal 异常无该属性时回落到
+            # 实际尝试候选（否则失败事件丢渠道归因，与成功路径口径不一致）
+            failure.usage_event = _usage_event(
+                request=request,
+                attribution=attribution,
+                tenant_id=tenant_id,
+                config_id=request.config_id,
+                channel_id=failure.channel_id or last_resolved.channel_id,
+                provider=last_resolved.provider,
+                model_name=last_resolved.model_name,
+                attempts=attempts,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                status=UsageStatus.FAILED,
+                error_type=error_type,
             )
+            await _report_usage(failure.usage_event)
+
+    metered: UsageEvent | None = None
+
+    async def _resolve_and_call() -> FallbackOutcome | InvokeOutcome:
+        nonlocal metered
+
+        def dispatch(candidates, invoke, *, before_attempt=None):
+            if probe:
+                candidates = candidates[:1]
+            return run_candidate_fallback_async(
+                candidates,
+                invoke=invoke,
+                entry=entry,
+                tenant_id=tenant_id,
+                cipher=cipher_from_env(),
+                is_candidate_available=build_availability_hook(
+                    candidates,
+                    enabled=cooldown_settings.model_channel_cooldown_enabled and not probe,
+                ),
+                on_candidate_failure=tracker.record,
+                before_attempt=before_attempt,
+                max_attempts_per_channel=1 if probe else 3,
+            )
+
+        if managed:
+            if not isinstance(
+                request, (LLMInvokeRequest, EmbeddingInvokeRequest, RerankInvokeRequest)
+            ) or (isinstance(request, LLMInvokeRequest) and request.stream and chunk_sink is None):
+                raise InvokeFailure(
+                    code=BizCode.SERVICE_UNAVAILABLE, message="平台推理暂不可用", retryable=False
+                )
+            routes = (
+                await platform_candidates(db, entry, tenant_id) if project_group
+                else [PlatformMember(entry, model_id=platform_model_id(row))]
+            )
+            from .platform_inference import PlatformCall, protected_write
+
+            call = PlatformCall(
+                db, tenant_id, entry.model_config_id, attribution, tracker,
+                chunk_sink, idle_timeout_s, probe=probe,
+            )
+
+            space = entry.embedding_space
+            # 调序后自备成员可能排在首位，仍须先核实原建库使用的平台绑定。
+            if (
+                protected and space is not None
+                and str(space.get("member_ref")).startswith("speedbear/")
+            ):
+                original = await call.check_binding()
+                if str(original.channel_id) != space.get("channel_id"):
+                    raise InvokeFailure(code=BizCode.FORBIDDEN, message="原建库平台渠道不可用")
+            index = 0
+
+            async def send(batch: EmbeddingParams | None = None) -> FallbackOutcome | InvokeOutcome:
+                nonlocal index
+                private = partial(_call, call=call, batch=batch)
+                start_at = index
+                for index in range(start_at, len(routes)):
+                    route = routes[index]
+                    has_next = not probe and index + 1 < len(routes)
+                    if space is not None and route.config is not None and route.channel is not None:
+                        if not compatible(space, evidence(route.config, route.channel)):
+                            if isinstance(route, PlatformMember):
+                                await call.check_binding()
+                            continue
+                    if isinstance(route, PlatformMember):
+                        if (
+                            route.config is None or platform is None
+                            or route.config.profile.type != entry.profile.type
+                            or (project_group and batch is not None and route.channel is None)
+                        ):
+                            raise InvokeFailure(
+                                code=BizCode.SERVICE_UNAVAILABLE,
+                                message=route.reason or "平台模型不可用",
+                                retryable=False,
+                            )
+                        result = await platform.invoke(
+                            call, route.config, route.model_id,
+                            batch if batch is not None else request.params,
+                            messages, first_result_timeout_s, has_next=has_next,
+                            skip_if_cooled=route.skip_if_cooled,
+                        )
+                        if result is not None:
+                            return result
+                        if call.previous is None:
+                            continue
+                    else:
+                        await _release_connection(db)
+                        try:
+                            check = call.check_binding if call.binding is not None else None
+                            outcome = await dispatch([route], private, before_attempt=check)
+                        except ChannelSwitchExhaustedError:
+                            if not has_next:
+                                raise
+                        else:
+                            return replace(outcome, attempts=call.attempts, switched=call.switched)
+                    call.switched = True
+                if space is not None:
+                    raise InvokeFailure(
+                        code=BizCode.RESOURCE_IN_USE, http_status=409, message="没有兼容的向量成员"
+                    )
+                raise _not_found(request.config_id)
+
+            try:
+                if not isinstance(request, EmbeddingInvokeRequest) or request.params.input is None:
+                    return await send()
+                inputs = request.params.input
+                size = cooldown_settings.embedding_batch_size
+                vectors = []
+                for start in range(0, len(inputs), size):
+                    # 受保护分组要等建库依据复核完成才能确认业务成功。
+                    call.more_batches = protected or start + size < len(inputs)
+                    result = await send(EmbeddingParams(input=inputs[start : start + size]))
+                    data = result.data if isinstance(result, InvokeOutcome) else result.result
+                    rows = data["vectors"]
+                    if project_group:
+                        route = routes[index]
+                        assert route.config is not None and route.channel is not None
+                        if protected:
+                            space = await confirm_embedding_space(
+                                db, entry, FailoverCandidate(route.config, route.channel),
+                                len(rows[0]), indexing=request.params.purpose != "retrieval",
+                            )
+                            if space is None:
+                                raise InvokeFailure(
+                                    code=BizCode.RESOURCE_IN_USE, http_status=409,
+                                    message="分组建库依据已变化，拒绝交付向量",
+                                )
+                        elif space is None:
+                            space = evidence(route.config, route.channel)
+                            space["dimensions"] = len(rows[0])
+                    if vectors and len(rows[0]) != len(vectors[0]):
+                        raise InvokeFailure(
+                            code=BizCode.SERVICE_UNAVAILABLE, message="向量维度不一致"
+                        )
+                    vectors.extend(rows)
+                data = _embedding_data(vectors)
+                if isinstance(result, InvokeOutcome):
+                    if call.previous is not None:
+                        await protected_write(call.end_previous(success=True))
+                    return replace(result, data=data)
+                return replace(result, result=data)
+            except InvokeFailure as failure:
+                if call.previous is not None:
+                    failure.usage_event = await protected_write(call.end_previous())
+                    failure.attempts = call.attempts
+                    failure.channel_id = failure.usage_event.channel_id
+                elif failure.usage_event is None and last_resolved is not None:
+                    failure.attempts = attempts
+                    failure.channel_id = last_resolved.channel_id
+                    await record_failure(failure, "ChannelSwitchExhaustedError")
+                raise
+            finally:
+                if call.previous is not None:
+                    await protected_write(call.end_previous())
+
+        if entry.provider is ModelProvider.COMPOSITE:
+            resolved_with_plan = await resolve_composite_plan_async(db, row, tenant_id=tenant_id)
         else:
             resolved_with_plan = await resolve_config_plan_async(
-                db, request.config_id, tenant_id, config_row=row
+                db, request.config_id, tenant_id, config_row=row, require_manual=project_mode
             )
         if resolved_with_plan is None:
             raise _not_found(request.config_id)
         plan = resolved_with_plan.plan
         await _release_connection(db)
-        return await run_candidate_fallback_async(
-            plan.candidates,
-            entry=plan.entry,
-            tenant_id=tenant_id,
-            cipher=cipher_from_env(),
-            invoke=_call,
-            is_candidate_available=build_availability_hook(
-                plan.candidates,
-                enabled=cooldown_settings.model_channel_cooldown_enabled,
-            ),
-            on_candidate_failure=tracker.record,
+
+        candidates = plan.candidates
+        if not isinstance(request, EmbeddingInvokeRequest) or not (
+            protected or (entry.custom_channel_id is not None and not entry.is_legacy_channel)
+        ):
+            return await dispatch(candidates, _call)
+
+        texts = request.params.input
+        assert texts
+        size = (
+            cooldown_settings.embedding_batch_size
+            if any(
+                c.channel.text_embeddings or c.config.provider is ModelProvider.SPEEDBEAR
+                for c in candidates
+            )
+            else len(texts)
+        )
+        vectors = []
+        for start in range(0, len(texts), size):
+            batch = EmbeddingParams(input=texts[start : start + size])
+            outcome = await dispatch(candidates, partial(_call, batch=batch))
+            rows = outcome.result["vectors"]
+            if protected:
+                # 每批平台调用独立计量，后续建库核对拒绝也不能丢失已产生的实耗。
+                metered = None
+                if (
+                    outcome.resolved.provider is ModelProvider.SPEEDBEAR
+                    and outcome.resolved.custom_protocol is None
+                ):
+                    metered = await record_success(outcome, outcome.result)
+                winner = next(
+                    c
+                    for c in candidates
+                    if c.channel.id == outcome.resolved.channel_id
+                    and c.anchor == outcome.resolved.model_name
+                )
+                space = await confirm_embedding_space(
+                    db, entry, winner, len(rows[0]), indexing=request.params.purpose != "retrieval"
+                )
+                if space is None:
+                    raise InvokeFailure(
+                        code=BizCode.RESOURCE_IN_USE,
+                        http_status=409,
+                        message="分组建库依据已变化，拒绝交付向量",
+                        usage_event=metered,
+                    )
+                candidates = tuple(
+                    c for c in candidates if compatible(space, evidence(c.config, c.channel))
+                )
+            if vectors and len(rows[0]) != len(vectors[0]):
+                raise InvalidProviderResponseError("embedding", "inconsistent vector dimensions")
+            vectors.extend(rows)
+        if not protected and request.params.purpose != "retrieval":
+            # 单模型只有一条专用渠道。全部拆批成功后才记一次建库历史。
+            if not await record_custom_index(db, candidates[0]):
+                raise InvokeFailure(
+                    code=BizCode.STATE_CONFLICT,
+                    http_status=409,
+                    message="建库模型已变更，请重新构建",
+                )
+        return replace(
+            outcome,
+            attempts=attempts,
+            result=_embedding_data(vectors),
         )
 
     try:
@@ -1346,9 +1727,14 @@ async def invoke(
                 raise InvokeTimeout(
                     f"首帧超时（>{first_frame_timeout_s:g}s 未产出）"
                 ) from exc
+        if isinstance(outcome, InvokeOutcome):
+            return outcome
         if chunk_sink is None:
             result_data: dict[str, Any] = outcome.result
         else:
+            from .invoke_runner import upstream_finished
+
+            upstream_finished()
             if diagnostics is not None:
                 diagnostics.stage = "stream_read"
             result_data = await _drain_stream(
@@ -1356,7 +1742,12 @@ async def invoke(
             )
     except InvokeFailure:
         raise
-    except Exception as exc:
+    except Exception as error:
+        exc = error
+        # 兼容上游可能以 HTTP 200 或 SSE error 回显完整凭据，SDK 会将正文写入异常。
+        if last_resolved is not None and last_resolved.custom_protocol:
+            if last_resolved.api_key.get_secret_value() in str(error):
+                exc = InvalidProviderResponseError("custom", "upstream error")
         logger.warning(
             "invoke failed for config %s (type=%s, attempts=%s): %s",
             request.config_id,
@@ -1385,50 +1776,16 @@ async def invoke(
                 exc,
                 attempts=attempts,
                 provider=last_resolved.provider.value if last_resolved is not None else None,
+                custom=last_resolved is not None and last_resolved.custom_protocol is not None,
             )
-        if attempts and last_resolved is not None:
-            # 已发起调用的失败要计数（告警面按 usage 的 failed 聚合）；零尝试失败无调用事实。
-            # 归因取实际尝试的候选：入口 config 在组合链/换渠道下 provider/model_name 会落错列；
-            # channel_id 优先聚合异常的末候选（exc.failures），terminal 异常无该属性时回落到
-            # 实际尝试候选（否则失败事件丢渠道归因，与成功路径口径不一致）
-            failure.usage_event = _usage_event(
-                request=request,
-                attribution=attribution,
-                tenant_id=tenant_id,
-                config_id=entry.model_config_id,
-                channel_id=failure.channel_id or last_resolved.channel_id,
-                provider=last_resolved.provider,
-                model_name=last_resolved.model_name,
-                attempts=attempts,
-                latency_ms=int((time.perf_counter() - started) * 1000),
-                status=UsageStatus.FAILED,
-                error_type=type(exc).__name__,
-            )
-            await _report_usage(failure.usage_event)
-        raise failure from exc
+        await record_failure(failure, type(exc).__name__)
+        raise failure from error
     finally:
         # 成功/耗尽/取消三路径统一落库：后台任务写入 + 失效广播（best-effort）
         tracker.flush()
 
-    latency_ms = int((time.perf_counter() - started) * 1000)
-    status = UsageStatus.FALLBACK_SUCCEEDED if outcome.switched else UsageStatus.OK
-    input_tokens, output_tokens = _result_tokens(result_data)
-    usage_event = _usage_event(
-        request=request,
-        attribution=attribution,
-        tenant_id=tenant_id,
-        config_id=entry.model_config_id,
-        channel_id=outcome.resolved.channel_id,
-        provider=outcome.resolved.provider,
-        model_name=outcome.resolved.model_name,
-        attempts=outcome.attempts,
-        latency_ms=latency_ms,
-        status=status,
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-    )
-    await _report_usage(usage_event)
-    return InvokeOutcome(data=result_data, status=status, usage_event=usage_event)
+    event = metered or await record_success(outcome, result_data)
+    return InvokeOutcome(data=result_data, status=event.status, usage_event=event)
 
 
 __all__ = ["InvokeAttribution", "InvokeFailure", "InvokeOutcome", "invoke"]

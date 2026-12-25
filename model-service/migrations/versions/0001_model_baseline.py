@@ -12,16 +12,16 @@ Create Date: 2026-09-21
 - 新库：按快照建表；注意 model_bases/model_configs/model_channels 对 `tenants` 有 FK，
   而 tenants 归老单体，故必须先有 tenants 表（真实部署恒成立）
 
-冻结语义：后续列/索引变更一律新增 revision，**不要回改本文件** —— 改它会让新库
-baseline 与既有库漂移，也破坏"快照 = 盖章时的 ORM 形状"这一对应关系。
+冻结语义：2026-12-23 首次执行前补齐 `model_configs.display_name`，使其与当前
+存量库一致；自本次定稿起冻结，后续列/索引变更一律新增 revision，**不要回改本文件**。
 
 与既有库的两处已知差异（仅影响新库路径，因既有库走守卫跳过）：
 - model_bases.created_at：老库带 `DEFAULT now()`（老迁移加列时带），ORM 未声明
   server_default → 新库无 DB 默认，由应用侧 default=utcnow_naive 填充
 - model_bases.capability / is_omni：老库无 DB 默认，ORM 声明 `'{}'` / `false`
 
-downgrade 是**有意的 no-op**：四表在老库归老单体链，服务链无权 drop；`alembic
-downgrade` 只回退版本号，不删表。确需删表由运维按现场判断手工执行。
+downgrade 是**有意的 no-op**：基线不删除接管的历史表，`alembic downgrade` 只回退
+版本号。确需删表由运维按现场判断手工执行。
 """
 import sqlalchemy as sa
 from alembic import context, op
@@ -146,6 +146,7 @@ def upgrade() -> None:
             sa.Column("tenant_id", sa.UUID(), nullable=False, comment="租户ID"),
             sa.Column("logo", sa.String(length=255), nullable=True, comment="模型logo图片URL"),
             sa.Column("name", sa.String(), nullable=False, comment="模型显示名称"),
+            sa.Column("display_name", sa.String(length=255), nullable=True, comment="模型展示名称（空则回退 name）"),
             sa.Column("provider", sa.String(), server_default="composite", nullable=False, comment="供应商"),
             sa.Column("type", sa.String(), nullable=False, comment="模型类型"),
             sa.Column("is_composite", sa.Boolean(), server_default="false", nullable=False, comment="是否为组合模型"),
@@ -173,5 +174,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # 有意 no-op：四表归老单体链，服务链不 drop（详见模块 docstring）
+    # 有意 no-op：基线不删除接管的历史表（详见模块 docstring）
     pass

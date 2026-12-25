@@ -24,6 +24,7 @@ from redbear_model.providers.bedrock import (
     load_bedrock_rerank_class,
 )
 from redbear_model.providers.dashscope import (
+    DashScopeChannelClient,
     is_qwen3_vl_reranker,
     load_dashscope_rerank_class,
 )
@@ -134,6 +135,8 @@ class RedBearRerank(BaseDocumentCompressor):
             )
             if hasattr(instance, "model"):
                 instance.model = config.model_name
+            if config.is_legacy_channel:
+                instance.client = DashScopeChannelClient(instance.client, config)
             return instance
         if config.provider is ModelProvider.BEDROCK:
             # Bedrock rerank is a separate service (bedrock-agent-runtime) keyed by

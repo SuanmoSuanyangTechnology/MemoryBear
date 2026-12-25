@@ -12,7 +12,6 @@ from .contracts import (
     ChannelSnapshot,
     ChannelSource,
     ModelConfigSnapshot,
-    ModelProfile,
     ModelProvider,
     ModelRuntimeOptions,
     ResolvedModelConfig,
@@ -29,6 +28,13 @@ from .errors import (
 from .runtime.flags import normalize_runtime_flags
 
 logger = logging.getLogger(__name__)
+
+# 存量模型保留原供应商参数，凭据和端点只取绑定渠道。
+_CHANNEL_PARAMS = frozenset({
+    "api_key", "openai_api_key", "dashscope_api_key", "base_url", "api_base", "openai_api_base",
+    "base_address", "endpoint_url", "default_headers", "extra_headers", "client", "async_client",
+    "http_client", "http_async_client", "openai_proxy", "aws_access_key_id", "aws_secret_access_key",
+})
 
 
 def _validate_config_access(
@@ -56,20 +62,18 @@ def _runtime_flags(
 def _build_resolved(
     config: ModelConfigSnapshot,
     *,
-    key_id: UUID | None,
+    channel: ChannelSnapshot,
     tenant_id: UUID,
-    provider: ModelProvider,
     model_name: str,
     api_key: SecretStr,
-    base_url: str | None,
-    profile: ModelProfile,
-    params: dict,
     runtime_options: ModelRuntimeOptions | None,
-    channel_id: UUID | None = None,
 ) -> ResolvedModelConfig:
+    params = dict(config.config)
+    if config.is_legacy_channel:
+        params = {key: value for key, value in params.items() if key not in _CHANNEL_PARAMS}
     deep_thinking, thinking_budget, json_output = _runtime_flags(params)
     deep_thinking, thinking_budget, json_output = normalize_runtime_flags(
-        profile.features,
+        config.profile.features,
         deep_thinking,
         thinking_budget,
         json_output,
@@ -77,14 +81,17 @@ def _build_resolved(
     )
     return ResolvedModelConfig(
         model_config_id=config.model_config_id,
-        key_id=key_id,
-        channel_id=channel_id,
+        key_id=None,
+        channel_id=channel.id,
+        custom_protocol=channel.custom_protocol,
+        is_legacy_channel=config.is_legacy_channel,
+        text_embeddings=channel.text_embeddings,
         tenant_id=tenant_id,
-        provider=provider,
+        provider=config.provider,
         model_name=model_name,
         api_key=api_key,
-        base_url=base_url,
-        profile=profile,
+        base_url=channel.api_base,
+        profile=config.profile,
         deep_thinking=deep_thinking,
         thinking_budget_tokens=thinking_budget,
         json_output=json_output,
@@ -107,10 +114,34 @@ def match_channel_candidates(
     channels 应为 registry 返回的该租户活跃渠道池（含全部 provider）；source=platform 渠道
     仅出现在 provider=speedbear 池（租户自持，无跨租户泄漏问题），普通匹配不做 source 排除。
     """
+    if config.is_legacy_channel and config.custom_channel_id is None:
+        return []
+    if config.custom_channel_id is not None:
+        # 单模型启停由 _validate_config_access 检查。旧分组按名称使用成员时仍看渠道启停。
+        if config.is_public or (not config.is_legacy_channel and not config.is_active):
+            return []
+        for ch in channels:
+            if ch.id != config.custom_channel_id:
+                continue
+            if (
+                ch.tenant_id != config.tenant_id or ch.provider != config.provider
+                or not ch.is_active or not ch.covers(model_name) or "revoked" in ch.extra
+            ):
+                return []
+            if config.is_legacy_channel:
+                # 通用渠道的空地址沿用原供应商默认值，不选其他渠道补齐。
+                if ch.source == ChannelSource.MANUAL and ch.custom_protocol is None:
+                    return [ch]
+                return []
+            if ch.source == ChannelSource.CUSTOM and ch.custom_protocol == "openai" and ch.api_base:
+                return [ch]
+            return []
+        return []
     return [
         ch
         for ch in channels
-        if ch.provider == config.provider
+        if ch.source != ChannelSource.CUSTOM
+        and ch.provider == config.provider
         and ch.is_active
         and ch.covers(model_name)
     ]
@@ -163,6 +194,13 @@ def build_resolved_from_channel(
     runtime_options: ModelRuntimeOptions | None = None,
 ) -> ResolvedModelConfig:
     """解密命中渠道凭据并组 ResolvedModelConfig（解密收敛点；失败抛 CredentialDecryptError）。"""
+    # SpeedBear 平台渠道只用于授权，历史租户 Key 和本地 Key 都不能进入通用客户端。
+    if channel.source == ChannelSource.PLATFORM and (
+        channel.provider == ModelProvider.SPEEDBEAR
+        or "revoked" in channel.extra
+        or channel.extra.get("local_credential") is True
+    ):
+        raise ModelAccessDeniedError(config.model_config_id, tenant_id)
     try:
         plaintext = cipher.decrypt(
             channel.credential_encrypted,
@@ -172,15 +210,10 @@ def build_resolved_from_channel(
         raise CredentialDecryptError(channel.id, channel.provider, exc) from exc
     return _build_resolved(
         config,
-        key_id=None,
-        channel_id=channel.id,
+        channel=channel,
         tenant_id=tenant_id,
-        provider=config.provider,
         model_name=model_name,
         api_key=SecretStr(plaintext),
-        base_url=channel.api_base,
-        profile=config.profile,
-        params=dict(config.config),
         runtime_options=runtime_options,
     )
 
@@ -215,6 +248,8 @@ def ordered_channel_candidates(
         candidates = match_platform_speedbear_channels(channels)
     else:
         candidates = match_channel_candidates(config, channels, model_name=anchor)
+    if config.custom_channel_id is not None:
+        return candidates  # 配置只属于一个渠道
     return order_channel_candidates(candidates, model_name=anchor, loads=loads)
 
 

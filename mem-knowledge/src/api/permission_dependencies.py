@@ -8,6 +8,7 @@ from mem_permission.enforcement import (
     release_permission_session,
     require_tenant_action,
     require_tenant_menu,
+    require_tenant_read,
 )
 
 from ..permission_runtime import (
@@ -22,6 +23,9 @@ configure_permission_runtime()
 
 KNOWLEDGE_MENU = "business.knowledge"
 KNOWLEDGE_READ = require_tenant_menu(KNOWLEDGE_MENU)
+KNOWLEDGE_SELECTION = require_tenant_read(
+    (KNOWLEDGE_MENU, None, None), ("business.application", None, None)
+)
 
 
 def require_knowledge_action(action_code: str):

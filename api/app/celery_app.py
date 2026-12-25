@@ -406,12 +406,14 @@ beat_schedule_config = {
     #     "schedule": draft_data_clean_schedule,
     #     "args": (),
     # },
-    "scan-emotion-stats": {
-        # 每天北京时间凌晨 1:00（UTC 17:00）增量同步昨日情绪明细（用户任务按 PG 判断 24h/48h 窗口）
-        "task": "app.tasks.scan_emotion_stats",
-        "schedule": crontab(hour=17, minute=0),
-        "args": (),
-    },
+    # 已迁移至 memory-jobs Beat（memory_jobs.emotion_stats.scan，队列
+    # memory_sweep_tasks），保留原配置便于回滚。
+    # "scan-emotion-stats": {
+    #     # 每天北京时间凌晨 1:00（UTC 17:00）增量同步昨日情绪明细（用户任务按 PG 判断 24h/48h 窗口）
+    #     "task": "app.tasks.scan_emotion_stats",
+    #     "schedule": crontab(hour=17, minute=0),
+    #     "args": (),
+    # },
     # 已迁移至 memory-jobs Beat（memory_jobs.reembed.scan，队列
     # memory_sweep_tasks）；旧任务 app.tasks.scan_reembed_jobs 及其路由保留，
     # 便于回滚和消费迁移前已在队列中的消息。

@@ -18,6 +18,7 @@ class UserContext:
     auth_type: str | None = None
     scopes: tuple[str, ...] = ()
     api_key_id: str | None = None
+    caller_service: str | None = None  # Verified inbound issuer, never an identity header.
 
 
 @dataclass

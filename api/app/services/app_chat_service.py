@@ -449,14 +449,6 @@ class AppChatService:
             }
         return files_meta, history_files
 
-    async def _record_api_key_usage(self, api_key_id: uuid.UUID | None) -> bool:
-        if not api_key_id:
-            return False
-        if self._uses_async_session():
-            async with get_async_db_context() as db:
-                return await ModelApiKeyService.record_api_key_usage_bridge_async(db, api_key_id)
-        return await ModelApiKeyService.record_api_key_usage_bridge_async(self.db, api_key_id)
-
     async def _release_db_connection(self) -> None:
         try:
             if self._uses_async_session():
@@ -1057,7 +1049,6 @@ class AppChatService:
                     pass
             raise
 
-        await self._record_api_key_usage(api_key_obj.id)
 
         elapsed_time = time.time() - start_time
 
@@ -1073,7 +1064,8 @@ class AppChatService:
         audio_url = await self.agent_service._generate_tts(
             features_config, result["content"],
             {"model_name": api_key_obj.model_name, "api_key": api_key_obj.api_key,
-             "api_base": api_key_obj.api_base, "provider": api_key_obj.provider},
+             "api_base": api_key_obj.api_base, "provider": api_key_obj.provider,
+             "model_config_id": api_key_obj.model_config_id, "channel_id": api_key_obj.channel_id},
             tenant_id=tenant_id, workspace_id=workspace_id
         )
 
@@ -1143,13 +1135,15 @@ class AppChatService:
                 user_rag_memory_id=user_rag_memory_id or "",
             )
             if used_context_engine:
-                _ctx_kwargs = dict(
-                    features=features_config,
-                    conversation_id=conversation_id,
-                    current_provider=api_key_obj.provider,
-                    legacy_max_history=settings.AGENT_MAX_HISTORY,
-                    model_config_id=config.default_model_config_id,
-                )
+                _ctx_kwargs: dict[str, Any] = {
+                    "features": {"context_engine": {"enabled": True}},
+                    "tenant_id": tenant_id,
+                    "workspace_id": workspace_id,
+                    "conversation_id": conversation_id,
+                    "current_provider": api_key_obj.provider,
+                    "legacy_max_history": settings.AGENT_MAX_HISTORY,
+                    "model_config_id": config.default_model_config_id,
+                }
                 async def _run_after_turn(kwargs=_ctx_kwargs):
                     async with get_async_db_context() as db2:
                         await ContextEngineManager(db2).after_app_turn(**kwargs)
@@ -1559,7 +1553,6 @@ class AppChatService:
             )
 
             # close() 前预读 ORM 属性，防止 close 后触发 DetachedInstanceError
-            _api_key_id = api_key_obj.id
             _api_key_model_name = api_key_obj.model_name
             _api_key_provider = api_key_obj.provider
             # 预读 _release_id，避免 LLM 推理结束后重新获取 DB 连接
@@ -1579,6 +1572,8 @@ class AppChatService:
             api_key_config = {
                 "model_name": api_key_obj.model_name,
                 "api_key": api_key_obj.api_key,
+                "model_config_id": api_key_obj.model_config_id,
+                "channel_id": api_key_obj.channel_id,
                 "api_base": api_key_obj.api_base,
                 "provider": api_key_obj.provider,
             }
@@ -1677,7 +1672,6 @@ class AppChatService:
                 await text_queue.put(None)
 
             elapsed_time = time.time() - start_time
-            await self._record_api_key_usage(_api_key_id)
 
             # 发送结束事件（包含 suggested_questions、tts、audio_status、citations）
             end_data: dict = {
@@ -1699,17 +1693,7 @@ class AppChatService:
                 )
                 end_data["suggested_questions"] = suggested_questions
             end_data["audio_url"] = stream_audio_url
-            # 检查TTS是否已完成（非阻塞，不取消任务）
-            audio_status = "pending"
-            if tts_task is not None and tts_task.done():
-                # 任务已完成，检查是否有异常
-                try:
-                    tts_task.result()
-                    audio_status = "completed"
-                except Exception as e:
-                    logger.warning(f"TTS任务异常: {e}")
-                    audio_status = "failed"
-            end_data["audio_status"] = audio_status if stream_audio_url else None
+            end_data["audio_status"] = self.agent_service._tts_status(tts_task) if stream_audio_url else None
             # 过滤 citations（只调用一次）
             filtered_citations = self.agent_service._filter_citations(features_config, citations_collector)
             end_data["citations"] = filtered_citations
@@ -1787,7 +1771,7 @@ class AppChatService:
                 _result.suggested_questions = suggested_questions
                 _result.citations = filtered_citations
                 _result.audio_url = stream_audio_url
-                _result.audio_status = audio_status if stream_audio_url else None
+                _result.audio_status = end_data["audio_status"]
                 _result.history_files = human_meta.get("history_files")
                 _result.assistant_meta = assistant_meta
                 persist_args["result"] = _result
@@ -1832,7 +1816,9 @@ class AppChatService:
                         task_type="after_turn",
                         args={
                             "conversation_id": str(conversation_id),
-                            "features_config": features_config,
+                            "features_config": {"context_engine": {"enabled": True}},
+                            "tenant_id": str(tenant_id) if tenant_id is not None else None,
+                            "workspace_id": str(workspace_id) if workspace_id is not None else None,
                             "api_key_provider": _api_key_provider,
                             "model_config_id": str(config.default_model_config_id) if config.default_model_config_id else None,
                         },

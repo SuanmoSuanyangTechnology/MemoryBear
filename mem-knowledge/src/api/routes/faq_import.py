@@ -12,7 +12,7 @@ from ...application.runtime import ProcessRuntime
 from ...errors import KnowledgeError
 from ...services import wiki_faq_import as service
 from ..dependencies import Principal, get_runtime
-from ..permission_dependencies import KNOWLEDGE_READ, require_knowledge_action
+from ..permission_dependencies import exempt
 from ..schemas.common import SuccessEnvelope, success
 from .wiki_faq import manager_principal, scope_for
 
@@ -86,8 +86,8 @@ async def read_payload(request: Request, max_bytes: int) -> FAQImportRequest:
             },
         }
     },
-    dependencies=[Depends(require_knowledge_action("upload"))],
 )
+@exempt("待确认")
 async def submit_import(
     request: Request,
     kb_id: UUID,
@@ -102,8 +102,8 @@ async def submit_import(
 
 @router.get(
     "", response_model=SuccessEnvelope[FAQImportActiveTask], summary="查询当前 FAQ 导入任务",
-    dependencies=[Depends(KNOWLEDGE_READ)],
 )
+@exempt("待确认")
 async def import_active_task(
     kb_id: UUID,
     principal: Annotated[Principal, Depends(manager_principal)],
@@ -116,8 +116,8 @@ async def import_active_task(
 @router.get(
     "/{task_id}",
     response_model=SuccessEnvelope[dict],
-    dependencies=[Depends(KNOWLEDGE_READ)],
 )
+@exempt("待确认")
 async def import_progress(
     kb_id: UUID,
     task_id: UUID,

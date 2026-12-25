@@ -1,4 +1,4 @@
-import type { FC } from 'react'
+import { type FC, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Form, Input, Select, InputNumber, Switch } from 'antd'
 
@@ -8,10 +8,14 @@ import CustomSelect from '@/components/CustomSelect'
 import RbSlider from '@/components/RbSlider'
 import ModelSelect from '@/components/ModelSelect'
 import ActiveMemoryConfig from '@/components/ActiveMemoryConfig'
+import { useUser } from '@/store/user'
 import Editor from '../Editor'
 import VariableSelect from './VariableSelect'
 import CategoryList from './CategoryList'
 import { useProperties } from './PropertiesContext'
+
+/** Search modes supported by memory-read node in RAG spaces: normal / quick / express */
+const RAG_MEMORY_READ_SEARCH_MODES = ['1', '2', '5']
 
 interface BasicFieldProps {
   /** Configuration key */
@@ -28,6 +32,8 @@ interface BasicFieldProps {
  */
 const BasicField: FC<BasicFieldProps> = ({ configKey: key, config }) => {
   const { t } = useTranslation()
+  const { storageType } = useUser()
+  const isNeo4j = storageType === 'neo4j'
   const {
     form,
     values,
@@ -79,6 +85,28 @@ const BasicField: FC<BasicFieldProps> = ({ configKey: key, config }) => {
     })
   }
 
+  const isMemoryReadSearchMode = key === 'search_switch' && selectedNode?.data?.type === 'memory-read'
+
+  useEffect(() => {
+    if (isNeo4j || !isMemoryReadSearchMode) return
+    const current = form.getFieldValue('search_switch')
+    if (current !== undefined && current !== null && current !== '' && !RAG_MEMORY_READ_SEARCH_MODES.includes(String(current))) {
+      form.setFieldValue('search_switch', '2')
+    }
+  }, [form, isMemoryReadSearchMode, isNeo4j, selectedNode, values?.search_switch])
+
+  const selectOptions = (() => {
+    const rawOptions = config.needTranslation
+      ? (config.options || []).map(vo => ({ ...vo, label: t(vo.label) }))
+      : (config.options || [])
+    if (!isNeo4j && isMemoryReadSearchMode) {
+      return rawOptions.filter(vo => RAG_MEMORY_READ_SEARCH_MODES.includes(String(vo.value)))
+    }
+    return rawOptions
+  })()
+
+  if (config.type === 'activeMemoryConfig' && !isNeo4j) return null
+
   return (
     <>
     <Form.Item
@@ -87,7 +115,9 @@ const BasicField: FC<BasicFieldProps> = ({ configKey: key, config }) => {
       label={key === 'vision_input'
         ? undefined : key === 'parallel_count'
           ? <span className="rb:text-[10px] rb:text-gray-600 rb:leading-3.5 rb:-mb-1!">{t(`workflow.config.${selectedNode?.data?.type}.${key}`)}</span>
-          : t(`workflow.config.${selectedNode?.data?.type}.${key}`)
+          : key === 'long_term_memory' && !isNeo4j
+            ? t('workflow.config.agent.rag_long_term_memory')
+            : t(`workflow.config.${selectedNode?.data?.type}.${key}`)
       }
       tooltip={config.tip ? t(config.tip) : undefined}
       layout={config.type === 'switch' ? 'horizontal' : 'vertical'}
@@ -109,7 +139,7 @@ const BasicField: FC<BasicFieldProps> = ({ configKey: key, config }) => {
         ? <Input.TextArea placeholder={t('common.pleaseEnter')} />
         : config.type === 'select'
         ? <Select
-          options={config.needTranslation ? (config.options || []).map(vo => ({ ...vo, label: t(vo.label) })) : config.options}
+          options={selectOptions}
           placeholder={t('common.pleaseSelect')}
           onChange={handleSelectChange}
         />
@@ -147,7 +177,7 @@ const BasicField: FC<BasicFieldProps> = ({ configKey: key, config }) => {
             size="small"
           />
           : config.type === 'activeMemoryConfig'
-          ? <ActiveMemoryConfig
+          ? isNeo4j && <ActiveMemoryConfig
             activeMemoryConfig={activeMemoryConfig}
             size="small"
           />
@@ -226,7 +256,7 @@ const BasicField: FC<BasicFieldProps> = ({ configKey: key, config }) => {
         : null
       }
     </Form.Item>
-    {key === 'long_term_memory' && (values?.long_term_memory as any)?.enable &&
+    {key === 'long_term_memory' && isNeo4j && (values?.long_term_memory as any)?.enable &&
       <ActiveMemoryConfig
         activeMemoryConfig={activeMemoryConfig}
         size="small"

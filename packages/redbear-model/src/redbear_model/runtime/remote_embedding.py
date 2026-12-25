@@ -85,11 +85,11 @@ class RemoteRedBearEmbeddings(Embeddings):
             )
         return target
 
-    def _request(self, texts: Sequence[str]) -> InvokeRequest:
+    def _request(self, texts: Sequence[str], purpose: str) -> InvokeRequest:
         return InvokeRequest(
             config_id=UUID(self.config_id),
             type=ModelType.EMBEDDING,
-            params={"input": list(texts)},
+            params={"input": list(texts), "purpose": purpose},
             stream=False,
         )
 
@@ -137,7 +137,7 @@ class RemoteRedBearEmbeddings(Embeddings):
             scattered[position] = vector
         return scattered
 
-    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+    def embed_documents(self, texts: list[str], *, purpose: str = "index") -> list[list[float]]:
         items = [str(text) for text in texts]
         if not items:
             return []
@@ -145,16 +145,16 @@ class RemoteRedBearEmbeddings(Embeddings):
         if not kept:
             return [[] for _ in items]
         transport = self._invoke_transport(SyncInvokeTransport)
-        data = transport.call(self._request(kept), self._invoke_target())
+        data = transport.call(self._request(kept, purpose), self._invoke_target())
         return self._scatter(
             self._vectors(data, expected=len(kept)), positions, len(items)
         )
 
     def embed_query(self, text: str) -> list[float]:
-        vectors = self.embed_documents([text])
+        vectors = self.embed_documents([text], purpose="retrieval")
         return vectors[0] if vectors and vectors[0] else []
 
-    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+    async def aembed_documents(self, texts: list[str], *, purpose: str = "index") -> list[list[float]]:
         items = [str(text) for text in texts]
         if not items:
             return []
@@ -162,13 +162,13 @@ class RemoteRedBearEmbeddings(Embeddings):
         if not kept:
             return [[] for _ in items]
         transport = self._invoke_transport(AsyncInvokeTransport)
-        data = await transport.call(self._request(kept), self._invoke_target())
+        data = await transport.call(self._request(kept, purpose), self._invoke_target())
         return self._scatter(
             self._vectors(data, expected=len(kept)), positions, len(items)
         )
 
     async def aembed_query(self, text: str) -> list[float]:
-        vectors = await self.aembed_documents([text])
+        vectors = await self.aembed_documents([text], purpose="retrieval")
         return vectors[0] if vectors and vectors[0] else []
 
 

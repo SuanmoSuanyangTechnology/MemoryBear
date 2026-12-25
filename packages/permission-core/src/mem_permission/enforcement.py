@@ -473,6 +473,7 @@ CONTROLLED_PREFIXES: Tuple[str, ...] = (
     "/sys/alert-events",
     "/sys/alert-metrics",
     "/sys/alert-rules",
+    "/sys/connectors",
     "/sys/market/categories",
     "/sys/market/imports",
     "/sys/market/mcp",
@@ -495,6 +496,7 @@ CONTROLLED_PREFIXES: Tuple[str, ...] = (
     "/sys/sso",
     "/sys/system-logs",
     "/sys/tenants",
+    "/sys/uploads",
     "/sys/version-notes",
     "/sys/workspace_models",
 )
@@ -531,6 +533,20 @@ def require_platform_action(
     """平台端写操作接口：校验菜单 + 按钮。"""
 
     return _build(ROLE_SCOPE_PLATFORM, menu_code, action_code, tab_code)
+
+
+def require_either_platform_action(
+    menu_code: str, primary_action: str, alternate_action: str, tab_code: Optional[str] = None
+) -> Callable:
+    """平台端写接口：同一菜单下两个按钮权限命中任意一个即可。"""
+    return _build(
+        ROLE_SCOPE_PLATFORM,
+        menu_code,
+        primary_action,
+        tab_code,
+        alternatives=((menu_code, tab_code, alternate_action),),
+        read_result="target",
+    )
 
 
 def require_tenant_menu(menu_code: str, *, resource_guard: str = "none") -> Callable:
@@ -719,6 +735,7 @@ __all__ = [
     "require_platform_menu",
     "require_platform_tab",
     "require_platform_action",
+    "require_either_platform_action",
     "require_tenant_menu",
     "require_tenant_tab",
     "require_tenant_action",

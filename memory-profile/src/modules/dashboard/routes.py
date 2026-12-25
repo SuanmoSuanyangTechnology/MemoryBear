@@ -45,6 +45,8 @@ _list_permission = require_tenant_read(
     ("business.memory_verification", None, None),
     ("business.user_memory", None, None),
     ("tenant.settings_keys", None, None),
+    ("business.memory", None, None),
+    ("business.brain_memory", None, None),
     resource_guard="current_workspace",
 )
 
@@ -80,7 +82,11 @@ async def end_users(
     return response
 
 
-@router.get("/total_memory_count", response_model=ApiResponse[TotalMemoryData])
+@router.get(
+    "/total_memory_count",
+    response_model=ApiResponse[TotalMemoryData],
+    dependencies=[_USER_MEMORY],
+)
 @external_api
 async def total_memory_count(request: Request, context: Context, end_user_id: str | None = None):
     return await _handler(request).dispatch("total_memory", context, end_user_id)

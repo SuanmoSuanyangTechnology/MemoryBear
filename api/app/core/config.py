@@ -89,6 +89,9 @@ class Settings:
     DASHSCOPE_API_KEY: str = os.getenv("DASHSCOPE_API_KEY", "")
 
     # Speed Bear Service Configuration
+    SPEEDBEAR_LOCAL_CHANNELS_ENABLED: bool = os.getenv(
+        "SPEEDBEAR_LOCAL_CHANNELS_ENABLED", "false"
+    ).lower() in {"true", "1", "yes", "on", "t", "y"}
     SPEEDBEAR_BASE_URL: str = os.getenv("SPEEDBEAR_BASE_URL", "https://testspeedbear.redbearai.com")
     SPEEDBEAR_AUTH_KEY: str = os.getenv("SPEEDBEAR_AUTH_KEY", "")
     SPEEDBEAR_TIMEOUT: float = float(os.getenv("SPEEDBEAR_TIMEOUT", "30"))
@@ -313,6 +316,7 @@ class Settings:
     )
 
     # Independent model service routing（/api/models* 前缀代理；无开关：服务不可用即 fail-fast）
+    MODEL_SPEECH_INTERNAL_TOKEN: str = os.getenv("MODEL_SPEECH_INTERNAL_TOKEN", "")
     MODEL_SERVICE_BASE_URL: str = os.getenv("MODEL_SERVICE_BASE_URL", "http://127.0.0.1:8080")
     MODEL_SERVICE_CONNECT_TIMEOUT_SECONDS: float = float(
         os.getenv("MODEL_SERVICE_CONNECT_TIMEOUT_SECONDS", "5")
@@ -472,10 +476,6 @@ class Settings:
 
     # 模型凭据加密（model_channels 信封主密钥；base64 32B，spec §8.1）
     MODEL_CREDENTIALS_KEY: str = os.getenv("MODEL_CREDENTIALS_KEY", "")
-
-    # 渠道解析开关：off=纯旧路径 / prefer=v2 优先+旧兜底 / only=纯 v2
-    # （off 档含 speedbear 绑定表旧读分支；开关与旧读路径退役推迟到 Task 19 旧表删除时评估）
-    MODEL_CHANNEL_RESOLUTION: str = os.getenv("MODEL_CHANNEL_RESOLUTION", "prefer")
 
     # JWT Token Configuration
     # No default: a public fallback would let anyone sign tokens for known user ids.

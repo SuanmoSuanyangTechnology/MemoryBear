@@ -8,11 +8,10 @@ from sqlalchemy import and_, case, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, joinedload
 
-from ..utils.datetime_utils import utcnow_naive
 from ..models.models_model import (
     LLM_FAMILY_TYPES,
     ModelConfig,
-    ModelApiKey,
+    ModelChannel,
     ModelType,
     ModelBase,
     ModelProvider,
@@ -77,9 +76,7 @@ class ModelConfigRepository:
         db_logger.debug(f"根据ID查询模型配置: model_id={model_id}, tenant_id={tenant_id}")
 
         try:
-            # api_keys is only read by the off-mode rollback path (_select_legacy_key); retires with the legacy table
             query = db.query(ModelConfig).options(
-                joinedload(ModelConfig.api_keys),
                 joinedload(ModelConfig.model_base),
             ).filter(ModelConfig.id == model_id)
 
@@ -108,9 +105,7 @@ class ModelConfigRepository:
         """Async version of get_by_id — uses select() for AsyncSession compatibility."""
 
         try:
-            # api_keys is only read by the off-mode rollback path (_select_legacy_key); retires with the legacy table
             query = select(ModelConfig).options(
-                joinedload(ModelConfig.api_keys),
                 joinedload(ModelConfig.model_base),
             ).filter(ModelConfig.id == model_id)
 
@@ -133,6 +128,41 @@ class ModelConfigRepository:
         except Exception as e:
             db_logger.error(f"根据ID查询模型配置失败(异步): model_id={model_id} - {str(e)}")
             raise
+
+    @staticmethod
+    def platform_channel_id(db: Session, tenant_id: uuid.UUID) -> uuid.UUID | None:
+        """只读取授权渠道 ID，不加载凭据或用量。"""
+        ids = db.scalars(
+            select(ModelChannel.id).where(
+                ModelChannel.tenant_id == tenant_id,
+                ModelChannel.provider == "speedbear",
+                ModelChannel.source == "platform",
+                ModelChannel.is_active.is_(True),
+                ModelChannel.api_base.is_(None),
+                ~ModelChannel.extra.op("?")("revoked"),
+            ).limit(2)
+        ).all()
+        return ids[0] if len(ids) == 1 else None
+
+    @staticmethod
+    def get_platform_member(db: Session, name: str, tenant_id: uuid.UUID) -> ModelConfig | None:
+        """分组仅引用调用名，目录歧义时不替租户选择。"""
+        rows = db.scalars(
+            select(ModelConfig).options(joinedload(ModelConfig.model_base)).where(
+                ModelConfig.provider == "speedbear",
+                ModelConfig.name == name,
+                ModelConfig.custom_channel_id.is_(None),
+                ModelConfig.is_public.is_(True) | (
+                    (ModelConfig.tenant_id == tenant_id) & ModelConfig.model_id.is_not(None)
+                ),
+            ).limit(2)
+        ).all()
+        if len(rows) != 1:
+            return None
+        (member,) = rows
+        if not member.is_active or (member.model_base and member.model_base.is_deprecated):
+            return None
+        return member
 
     @staticmethod
     def get_by_name(db: Session, name: str, provider: str | None = None, tenant_id: uuid.UUID | None = None) -> Optional[ModelConfig]:
@@ -438,7 +468,7 @@ class ModelConfigRepository:
         db_logger.debug(f"查询model_config_id列表: tenant_id={tenant_id}, provider={provider}")
         
         try:
-            # Query the ModelApiKey rows associated with ModelConfig and pick the matching model_config_id values
+            # Query model configurations for the tenant/provider pair.
             model_config_ids = db.query(ModelConfig.id).filter(
                 and_(
                     or_(
@@ -455,34 +485,6 @@ class ModelConfigRepository:
             
         except Exception as e:
             db_logger.error(f"查询model_config_id列表失败: {str(e)}")
-            raise
-
-
-class ModelApiKeyRepository:
-    """Legacy API key repository (retiring: only the off-mode usage counter remains; association/CRUD were removed)."""
-
-    @staticmethod
-    def update_usage(db: Session, api_key_id: uuid.UUID) -> bool:
-        """Update the API key usage counters (written only in the `MODEL_CHANNEL_RESOLUTION=off` rollback window)."""
-        db_logger.debug(f"更新API Key使用统计: api_key_id={api_key_id}")
-        
-        try:
-            db_api_key = db.query(ModelApiKey).filter(ModelApiKey.id == api_key_id).first()
-            if not db_api_key:
-                return False
-            
-            # Update the usage count and last-used time
-            current_count = int(db_api_key.usage_count or "0")
-            db_api_key.usage_count = str(current_count + 1)
-            db_api_key.last_used_at = utcnow_naive()
-            
-            db.flush()
-            db_logger.debug(f"API Key使用统计更新成功: api_key_id={api_key_id}")
-            return True
-            
-        except Exception as e:
-            db.rollback()
-            db_logger.error(f"更新API Key使用统计失败: api_key_id={api_key_id} - {str(e)}")
             raise
 
 
