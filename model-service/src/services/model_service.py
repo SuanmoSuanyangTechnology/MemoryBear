@@ -1254,7 +1254,6 @@ class ModelConfigService:
                     "protocol": custom_channel.protocol,
                     "text_embeddings": custom_channel.text_embeddings,
                     "runtime": shared_config.runtime.model_copy(update={
-                        "custom_private_targets": settings.model_custom_private_targets,
                         "embedding_batch_size": settings.embedding_batch_size,
                     }),
                 })
