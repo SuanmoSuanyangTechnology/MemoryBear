@@ -28,6 +28,7 @@ from src.composition.emotion import build_emotion_wiring
 from src.composition.emotion_stats import build_emotion_stats_wiring
 from src.composition.expired_end_user import build_expired_end_user_wiring
 from src.composition.fast_write import build_fast_write_wiring
+from src.composition.field_backfill import build_field_backfill_wiring
 from src.composition.flush import build_flush_wiring
 from src.composition.forgetting import build_forgetting_wiring
 from src.composition.gds_topology import build_gds_topology_wiring
@@ -64,6 +65,7 @@ class DomainModule:
 
 
 MODULES: tuple[DomainModule, ...] = (
+    DomainModule(name="field_backfill", build=build_field_backfill_wiring),
     DomainModule(name="rag_profile", build=build_rag_profile_wiring),
     DomainModule(name="automatic_forgetting", build=build_automatic_forgetting_wiring),
     DomainModule(name="emotion", build=build_emotion_wiring),

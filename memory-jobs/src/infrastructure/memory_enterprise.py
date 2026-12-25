@@ -27,6 +27,7 @@ from uuid import UUID
 
 import httpx
 
+from src.application.ports.field_backfill import BackfillScope
 from src.config import JobsSettings
 from src.domain.shared.ids import TenantId
 
@@ -44,6 +45,8 @@ EXTRACTION_ALERTS_PATH = "/internal/v1/notifications/extraction-alerts"
 #: Re-embed terminal failure/completion alert receivers (memory-jobs rebuild).
 REEMBED_FAILURE_ALERTS_PATH = "/internal/v1/notifications/reembed-failure-alerts"
 REEMBED_SUCCESS_ALERTS_PATH = "/internal/v1/notifications/reembed-success-alerts"
+#: Read-only backfill scope verification on the enterprise service.
+FIELD_BACKFILL_SCOPE_PATH = "/internal/v1/ontology/field-backfill-scope"
 
 def _secret_value(value: object) -> str:
     """Read a plain string or a ``SecretStr`` without importing pydantic here."""
@@ -124,6 +127,35 @@ class MemoryEnterpriseManager:
                     transport=self._transport,
                 )
             return self._client
+    # 回调/ontology/field-backfill-scope确定字段状态
+    def backfill_scope(
+        self, tenant_id: UUID, workspace_id: UUID, run_id: str, user: UUID | None = None
+    ) -> BackfillScope:
+        """Verify a registered backfill run or page item with the field owner.
+
+        Raises on a transport failure or an unusable payload; the caller treats
+        a failed lookup as "do not write" and never as a deleted field. The
+        tenant and workspace travel as ``X-Tenant-Id`` / ``X-Workspace-Id``.
+        """
+
+        if not self.enabled:
+            raise ValueError("Field backfill scope service is unavailable")
+        response = self.client().post(
+            FIELD_BACKFILL_SCOPE_PATH,
+            json={"run_id": run_id, "end_user_id": str(user) if user else None},
+            headers=self._auth_headers(tenant_id=tenant_id, workspace_id=workspace_id),
+        )
+        response.raise_for_status()
+        payload: Any = response.json()
+
+        if not isinstance(payload, dict):
+            raise ValueError(
+                f"Invalid field backfill scope response: {type(payload).__name__}"
+            )
+        keys = ("matches", "active", "pending")
+        if not all(isinstance(payload.get(key), bool) for key in keys):
+            raise ValueError("Invalid field backfill scope response")
+        return BackfillScope(**{key: payload[key] for key in keys})
 
     def scene_names(
         self, scene_ids: Sequence[UUID], tenant_id: TenantId

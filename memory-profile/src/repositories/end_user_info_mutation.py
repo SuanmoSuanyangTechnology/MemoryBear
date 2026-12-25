@@ -62,6 +62,10 @@ class EndUserInfoMutationRepository:
                 info.other_name = other_name
             if update_aliases:
                 info.aliases = aliases
+            # 已知缺陷（后续优化）：改名/改别名会推进 updated_at，且不向回填基线登记改动前的
+            # origins。活跃回填期间改名的用户，回填写回会把既有事实视为 cutoff 之后的新事实，
+            # 导致 update 时旧事实无法被替换；反思按旧字段标准抽取的内容如何与回填数据对比
+            # 也尚无方案。详见 docs/v0.5.10/本体字段回填-已知缺陷与后续优化.md。
             info.updated_at = now
 
             if update_other_name:
