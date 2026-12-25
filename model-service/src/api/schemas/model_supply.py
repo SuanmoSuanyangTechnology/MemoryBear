@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class CatalogMetadataUpdateRequest(BaseModel):
@@ -34,6 +34,20 @@ class ListingUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     listing_status: Literal["listed", "not_listed"]
+
+
+class BatchListingUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model_base_ids: list[UUID] = Field(min_length=1, max_length=100)
+    listing_status: Literal["listed", "not_listed"]
+
+    @field_validator("model_base_ids")
+    @classmethod
+    def _unique_ids(cls, value: list[UUID]) -> list[UUID]:
+        if len(set(value)) != len(value):
+            raise ValueError("model_base_ids 不得重复")
+        return value
 
 
 class DefaultModelConfigUpdateRequest(BaseModel):
