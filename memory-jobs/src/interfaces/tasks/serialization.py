@@ -37,6 +37,7 @@ from src.application.gds_topology import GdsTopologyResult, GdsTopologyScanRepor
 from src.application.interest.generate import InterestDistributionResult
 from src.application.jobs.health_ping import HealthReport
 from src.application.jobs.interest_prewarm import PrewarmJobResult
+from src.application.jobs.prediction_report import PdfResult
 from src.application.ports.admission.admission import DispatchReport, RecoverReport
 from src.application.ports.outbox.outbox import CleanupReport, ProjectionReport
 from src.application.ports.reembed import ReembedTaskResult
@@ -295,6 +296,7 @@ _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
     RagWriteResult: lambda result: result.as_dict(),
     WriteGraphResult: _write_graph,
     HealthReport: _health,
+    PdfResult: asdict,
     ScanReport: _scan,
     FanOutReport: _fan_out,
     ProfileCacheResult: _profile_cache,

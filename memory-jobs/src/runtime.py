@@ -11,6 +11,7 @@ from src.application.ports.health import DependencyProbe
 from src.bootstrap import get_settings
 from src.config import JobsSettings
 from src.infrastructure.elasticsearch import ElasticsearchManager
+from src.infrastructure.file_service import FileServiceClient
 from src.infrastructure.memory_enterprise import MemoryEnterpriseManager
 from src.infrastructure.model_service import ModelServiceManager
 from src.infrastructure.neo4j import Neo4jManager
@@ -32,6 +33,7 @@ class JobsRuntime(DependencyProbe):
 
     def __init__(self, settings: JobsSettings | None = None) -> None:
         self.settings = settings or get_settings()
+        self.files = FileServiceClient(self.settings)
         self.postgres = PostgresManager(self.settings)
         self.redis = RedisManager(self.settings)
         #: Shared with GDS reservations/write locks and admission result reads.
@@ -104,6 +106,7 @@ class JobsRuntime(DependencyProbe):
     def reset_after_fork(self) -> None:
         """Replace every client in a forked child before it serves tasks."""
 
+        self.files = FileServiceClient(self.settings)
         self.postgres.reset_after_fork()
         self.redis.reset_after_fork()
         self.result_backend_redis.reset_after_fork()
@@ -114,6 +117,7 @@ class JobsRuntime(DependencyProbe):
 
     def close(self) -> None:
         for name, manager in (
+            ("files", self.files),
             ("postgres", self.postgres),
             ("redis", self.redis),
             ("result_backend_redis", self.result_backend_redis),
