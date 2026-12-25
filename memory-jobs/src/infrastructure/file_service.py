@@ -119,6 +119,47 @@ class FileServiceClient:
                 "FILE_SERVICE_INTERNAL_TOKEN is not configured", status_code=503
             )
 
+    def upload_prediction_pdf(
+        self, *, tenant_id: uuid.UUID, workspace_id: uuid.UUID, actor_id: uuid.UUID,
+        run_id: uuid.UUID, content: bytes, timeout: float,
+    ) -> str:
+        self._ensure_configured(needs_token=True)
+        try:
+            response = self._http().post(
+                "/internal/v1/files/upload",
+                timeout=httpx.Timeout(timeout, connect=min(timeout, 2.0)),
+                headers=self._headers(
+                    tenant_id=tenant_id, workspace_id=workspace_id, actor_id=actor_id
+                ),
+                files={"file": (f"prediction-report-{run_id}.pdf", content, "application/pdf")},
+            )
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            raise FileServiceError(
+                f"File service returned HTTP {status}",
+                status_code=404 if status == 404 else 502,
+            ) from None
+        except httpx.HTTPError as exc:
+            raise FileServiceError("File service is unavailable", status_code=503) from exc
+
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise FileServiceError(
+                "File service returned an invalid response", status_code=502
+            ) from exc
+        if not isinstance(payload, Mapping) or payload.get("code") != 0:
+            raise FileServiceError("Prediction PDF upload failed", status_code=502)
+        data = payload.get("data")
+        file_id = data.get("file_id") if isinstance(data, Mapping) else None
+        if not isinstance(file_id, str) or not file_id.strip():
+            raise FileServiceError("Missing prediction PDF file ID", status_code=502)
+        try:
+            return str(uuid.UUID(file_id))
+        except ValueError as exc:
+            raise FileServiceError("Invalid prediction PDF file ID", status_code=502) from exc
+
     @staticmethod
     def _parse_url(payload: Any) -> str:
         data = (

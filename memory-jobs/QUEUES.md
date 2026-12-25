@@ -47,6 +47,7 @@
 | 任务名 | 作用 |
 |--------|------|
 | `memory_jobs.health.ping` | 冒烟/探针任务：在 worker 进程内探测各依赖，不访问 DB/LLM |
+| `memory_jobs.prediction_report.render_pdf` | 预测报告按需渲染并上传，结果仅含文件 ID 和任务 ID。与 memory-enterprise 共用 broker 和结果后端。先更新本队列全部 worker，再更新生产者 |
 | `memory_jobs.profile_cache.generate` | 单用户的洞察 + 摘要缓存生成（用户可能同步等待，投递方用 `INTERACTIVE` 优先级） |
 | `memory_jobs.profile_cache.generate_workspace` | 把一个工作空间扇出成多个 `profile_cache.generate` 单元（只做枚举与派发） |
 | `memory_jobs.profile_cache.scan` | 周期扫描过期缓存并派发刷新单元（夜间 beat） |
