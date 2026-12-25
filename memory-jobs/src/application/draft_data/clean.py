@@ -30,11 +30,7 @@ class DraftDataCleanUseCases:
         *,
         page_size: int = _PAGE_SIZE,
     ) -> None:
-        if (
-            not isinstance(page_size, int)
-            or isinstance(page_size, bool)
-            or page_size <= 0
-        ):
+        if type(page_size) is not int or page_size <= 0:
             raise ValueError("page_size must be a positive integer")
         self._repository = repository
         self._graph = graph
@@ -45,6 +41,9 @@ class DraftDataCleanUseCases:
     def scan(self) -> BackgroundDispatchReport:
         candidates = dispatched = failed = 0
         after: UUID | None = None
+        # No inflight reservation: duplicate dispatch is harmless because the
+        # clean unit re-checks the draft predicate in its conditional UPDATE
+        # and graph deletion is idempotent once the nodes are gone.
         while page := self._repository.candidate_page(after, self._page_size):
             for end_user_id in page:
                 candidates += 1
@@ -57,7 +56,15 @@ class DraftDataCleanUseCases:
                         "draft data clean dispatch failed end_user_id=%s",
                         end_user_id,
                     )
-            after = page[-1]
+            last = page[-1]
+            if after is not None and last <= after:
+                logger.error(
+                    "Draft data clean page is not ordered: after=%s last=%s",
+                    after,
+                    last,
+                )
+                break
+            after = last
         report = BackgroundDispatchReport(candidates, dispatched, 0, failed)
         logger.info("Draft data clean scan completed report=%s", report)
         return report

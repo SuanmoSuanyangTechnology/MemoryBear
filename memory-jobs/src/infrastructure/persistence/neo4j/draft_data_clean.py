@@ -163,7 +163,9 @@ class Neo4jDraftDataGraphCleaner(DraftDataGraphCleaner):
 
     def _run_write(self, query: str, **parameters: Any) -> list[dict[str, Any]]:
         with self._neo4j.session(access_mode="WRITE") as session:
-            return session.run(query, **parameters).data()
+            return session.execute_write(
+                lambda tx: tx.run(query, **parameters).data()
+            )
 
     def _delete_batch(
         self,
@@ -223,6 +225,10 @@ class Neo4jDraftDataGraphCleaner(DraftDataGraphCleaner):
                 seen_element_ids=frozenset(seen_element_ids),
                 seen_identities=frozenset(seen_identities),
             )
+            # Re-check after the batch committed: a lease lost while the
+            # transaction was running must stop enqueueing outbox events.
+            if ensure_lock is not None:
+                ensure_lock()
             seen_element_ids.update(batch.element_ids)
             seen_identities.update(batch.identities)
             if batch.deleted_count == 0:

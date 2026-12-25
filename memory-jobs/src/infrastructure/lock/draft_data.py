@@ -1,9 +1,11 @@
 """Redis coordination for draft end-user cleanup.
 
-Uses the business Redis client (the same instance ``memory_write:*`` write
-controllers and ``MemoryWriteLockFactory`` use) with the API task's timings:
-1200s lease, 60s wait and auto-renewal. Unlike write paths, graph deletion
-fails closed when the lock cannot be acquired.
+Uses the business Redis client (``runtime.redis``, ``REDIS_DB``), never the
+Celery result-backend Redis: the same ``memory_write:{end_user_id}`` fair lock
+the API write/delete/merge controllers and ``MemoryWriteLockFactory`` take, so
+graph deletion excludes live writes. Timings match the API task: 1200s lease,
+60s wait and auto-renewal. Unlike write paths, graph deletion fails closed when
+the lock cannot be acquired.
 """
 
 from __future__ import annotations
