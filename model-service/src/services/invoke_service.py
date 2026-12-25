@@ -130,6 +130,7 @@ from .channel_registry import (
     resolve_config_plan_async,
 )
 from .channel_service import cipher_from_env
+from .custom_inference import invoke_custom
 from .invoke_diagnostics import current_diagnostics
 from .usage_publisher import usage_publisher
 
@@ -417,7 +418,7 @@ def _media_source(ref: MediaRef) -> str:
     """MediaRef → 上游可吃形态（§2.3 双通道）：url 直传；inline 转 data URI。
 
     inline 的落地能力按上游定：Ark 图文/视频生成接受 ``data:{mime};base64,...``；
-    DashScope 文件转写只接受公网 http(s) URL——asr 分支在 ``_family_invoker``
+    DashScope 文件转写只接受公网 http(s) URL——asr 分支在 ``invoke``
     入参期响亮拒止，不在此处静默降级。
     """
     if isinstance(ref, MediaUrlRef):
@@ -846,27 +847,25 @@ def _family_invoker(
         return lambda resolved: _invoke_rerank(resolved, params)
     if isinstance(request, ASRInvokeRequest):
         audio = request.params.audio
-        if not isinstance(audio, MediaUrlRef):
-            # DashScope 文件转写只接受公网 URL，无法消费 inline bytes（无对象存储设施）
-            raise InvokeFailure(
-                code=BizCode.INVALID_PARAMETER,
-                message=(
-                    "asr 族 inline 音频暂不支持：DashScope 文件转写仅接受公网 "
-                    "http(s) URL（kind=url），请先上传对象存储"
-                ),
-            )
         if request.params.format is not None:
             raise _unsupported_param("asr format")
         if request.params.sample_rate is not None:
             raise _unsupported_param("asr sample_rate")
-        file_url = audio.url
-        return lambda resolved: _invoke_asr(
-            resolved,
-            file_url=file_url,
-            client_pool=client_pool,
-            poll_interval_s=media_poll_interval_s,
-            poll_timeout_s=media_poll_timeout_s,
-        )
+
+        def transcribe(resolved: ResolvedModelConfig) -> Awaitable[dict[str, Any]]:
+            if resolved.protocol == "openai":
+                return invoke_custom(resolved, request.params, client_pool=client_pool)
+            # 入口已拒绝非专用渠道的内联音频。
+            assert isinstance(audio, MediaUrlRef)
+            return _invoke_asr(
+                resolved,
+                file_url=audio.url,
+                client_pool=client_pool,
+                poll_interval_s=media_poll_interval_s,
+                poll_timeout_s=media_poll_timeout_s,
+            )
+
+        return transcribe
     if isinstance(request, ImageInvokeRequest):
         params = request.params
         if params.negative_prompt is not None:
@@ -911,6 +910,16 @@ def _check_custom_request(profile: ModelProfile, request: InvokeRequestBody) -> 
     if isinstance(request, EmbeddingInvokeRequest):
         if request.params.input is None:
             raise _unsupported_param("embedding contents")
+        return
+    if isinstance(request, RerankInvokeRequest):
+        if request.params.documents is None:
+            raise _unsupported_param("rerank views")
+        return
+    if isinstance(request, (ImageInvokeRequest, VideoInvokeRequest)):
+        if request.params.reference_image is not None and "image" not in profile.input_modalities:
+            raise _unsupported_param("reference_image")
+        return
+    if isinstance(request, ASRInvokeRequest):
         return
     if not isinstance(request, LLMInvokeRequest):
         raise _unsupported_param(request.type)
@@ -1364,8 +1373,23 @@ async def invoke(
         raise InvokeFailure(code=BizCode.INVALID_PARAMETER, message="模型已停用或请求类型不符")
     if entry.bound_group and (not entry.is_active or entry.profile.type != request.type):
         raise InvokeFailure(code=BizCode.INVALID_PARAMETER, message="分组已停用或请求类型不符")
-    if entry.custom_channel_id is not None and not entry.is_legacy_channel:
+    custom = entry.custom_channel_id is not None and not entry.is_legacy_channel
+    if custom:
         _check_custom_request(entry.profile, request)
+    elif isinstance(request, ASRInvokeRequest) and not isinstance(
+        request.params.audio, MediaUrlRef
+    ):
+        raise InvokeFailure(
+            code=BizCode.INVALID_PARAMETER,
+            message=(
+                "asr 族 inline 音频暂不支持：DashScope 文件转写仅接受公网 "
+                "http(s) URL（kind=url），请先上传对象存储"
+            ),
+        )
+    # 生成请求没有幂等保证，轮询或取文件失败时不能重新提交任务。
+    single_attempt = probe or (
+        custom and isinstance(request, (ImageInvokeRequest, VideoInvokeRequest))
+    )
     cooldown_settings = current_settings()
     tracker = CooldownTracker(
         sessionmaker=cooldown_sessionmaker,
@@ -1398,10 +1422,18 @@ async def invoke(
         if diagnostics is not None:
             diagnostics.start_candidate(resolved, attempts)
         try:
-            invocation = (
-                run_family(resolved)
-                if batch is None
-                else _invoke_embedding(
+            # 组合模型按实际命中的成员协议分流，平台和历史渠道仍使用原适配器。
+            if resolved.protocol == "openai" and isinstance(
+                request, (RerankInvokeRequest, ImageInvokeRequest, VideoInvokeRequest)
+            ):
+                invocation = invoke_custom(
+                    resolved, request.params, client_pool=client_pool,
+                    poll_interval_s=media_poll_interval_s, poll_timeout_s=media_poll_timeout_s,
+                )
+            elif batch is None:
+                invocation = run_family(resolved)
+            else:
+                invocation = _invoke_embedding(
                     resolved,
                     batch,
                     client_pool=client_pool,
@@ -1411,7 +1443,6 @@ async def invoke(
                         and resolved.protocol is None
                     ),
                 )
-            )
             if first_result_timeout_s is None:
                 return await invocation
             # 保留既有候选超时边界；诊断同时捕获取消，避免总截止绕过 Exception 日志。
@@ -1489,7 +1520,7 @@ async def invoke(
                 ),
                 on_candidate_failure=tracker.record,
                 before_attempt=before_attempt,
-                max_attempts_per_channel=1 if probe else 3,
+                max_attempts_per_channel=1 if single_attempt else 3,
             )
 
         if managed:

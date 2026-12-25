@@ -699,9 +699,9 @@ class PlatformInference:
         skip_if_cooled: bool,
     ) -> InvokeOutcome | None:
         base = self._gateway(entry, model_id)
-        # SpeedBear 沿用末帧累计用量。向量和重排只采信明确的输入字段。
+        # SpeedBear 沿用末帧累计用量。向量和重排的 total_tokens 按输入量记录。
         fields = (
-            frozenset({"prompt_tokens", "input_tokens"})
+            frozenset({"prompt_tokens", "input_tokens", "total_tokens"})
             if self._input_usage is None
             else self._input_usage.get((entry.model_config_id, entry.profile.type), frozenset())
         )
