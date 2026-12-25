@@ -38,6 +38,7 @@ import type { V1KnowledgeListItem } from '@/views/KnowledgeBase/typesV1'
 import DirectoryToggle from '../DirectoryToggle';
 import RelatedWikiDrawer, { type RelatedWikiDrawerRef } from './RelatedWikiDrawer';
 import CreateFolderModal from '../../CreateFolderModal';
+import { mediaGroup } from '../../../modelOptions';
 import UploadFileModalV1, { type UploadFileModalV1Ref } from '../../UploadFileModalV1';
 import type { V1DocumentListQuery, V1DocumentsItem } from '../../../typesDocumentV1'
 import { isQaDocument } from '../../../typesDocumentV1'
@@ -213,11 +214,16 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   };
 
   const handleRechunking = (item: V1DocumentsItem) => {
+    const canConfigure = mediaGroup(item.file_name) && hasAction('business.knowledge:save_config');
     modal.confirm({
       title: t('knowledgeBase.reparseTitle'),
-      content: t('knowledgeBase.reparseConfirmContent', { name: item.file_name }),
+      content: t(canConfigure ? 'knowledgeBase.mediaReparse' : 'knowledgeBase.reparseConfirmContent', { name: item.file_name }),
       onOk: () => {
-        rechunkDocumentV1(item.id)
+        if (canConfigure) {
+          uploadFileModalRef.current?.handleRechunk(item, knowledgeBaseId);
+          return;
+        }
+        return rechunkDocumentV1(item.id)
           .then(() => {
             messageApi.success(t('common.operateSuccess'));
             refreshTable();

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { App, Flex, Form, Progress, theme } from 'antd';
-import type { FormInstance } from 'antd';
+import { isAxiosError } from 'axios';
 import {
   CheckCircleFilled,
   DownOutlined,
@@ -24,17 +24,17 @@ import { knowledgesChunkPolicy } from '@/api/knowledgeBase';
 import { getKnowledgeBaseDetailV1, getKnowledgeConfigurationOptions } from '@/api/knowledgeBaseV1';
 import { useUploadProgress, type UploadTask, type UploadTaskStatus } from '@/store/uploadProgress';
 import { getFileIconClassByMimeType } from '@/utils/fileIcon';
-import type { KnowledgeBaseDocumentData, KnowledgeBaseFormData } from '@/views/KnowledgeBase/types';
+import { mediaGroup } from '../../modelOptions';
 import type {
   DocumentProcessingWrite,
+  V1DocumentsItem,
   ProcessingDispatchResult,
 } from '@/views/KnowledgeBase/typesDocumentV1';
-import type { V1ConfigurationOptions, V1KnowledgeListItem } from '@/views/KnowledgeBase/typesV1';
-import useCreateModalModels from './useCreateModalModels';
+import type { V1MultimodalConfig } from '../../typesV1';
+import { useKnowledgeOptions } from '../useKnowledgeOptions';
+import { runWithConcurrency } from './runWithConcurrency';
 import { fieldSectionMap } from '../CreateKnowledgeBaseModal/constants';
 import {
-  defaultFormValues,
-  documentToFormValues,
   formValuesToProcessingConfiguration,
   isConfigSectionKey,
   processingConfigurationToFormValues,
@@ -70,29 +70,6 @@ const UPLOAD_CONCURRENCY = 4;
 // Coalesce per-file list refreshes instead of aborting a previous refresh request on every upload finish.
 const UPLOAD_LIST_REFRESH_DELAY = 800;
 
-/** Run async tasks with a bounded concurrency and return every settled result. */
-const runWithConcurrency = async <T, R>(
-  items: T[],
-  limit: number,
-  worker: (item: T) => Promise<R>,
-): Promise<PromiseSettledResult<R>[]> => {
-  const results: PromiseSettledResult<R>[] = new Array(items.length);
-  let nextIndex = 0;
-  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (nextIndex < items.length) {
-      const currentIndex = nextIndex++;
-      try {
-        const value = await worker(items[currentIndex]);
-        results[currentIndex] = { status: 'fulfilled', value };
-      } catch (reason) {
-        results[currentIndex] = { status: 'rejected', reason };
-      }
-    }
-  });
-  await Promise.all(runners);
-  return results;
-};
-
 /** Manages the upload modal's file list, form validation targeting, and modal state for the presentation components to consume. */
 const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
   const { t } = useTranslation();
@@ -108,21 +85,15 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
   const [maxFileSize, setMaxFileSize] = useState<number | null>(DEFAULT_MAX_FILE_SIZE);
   const contextRef = useRef<{ knowledgeBaseId: string; parentId?: string; kbName: string }>({ knowledgeBaseId: '', kbName: '' });
   const rechunkDocumentRef = useRef<string | null>(null);
-  const rechunkRequestIdRef = useRef(0);
+  const [conflict, setConflict] = useState(false);
+  const [inherited, setInherited] = useState<V1MultimodalConfig>({});
+  const originalValues = useRef<UploadFormValues>({});
   const uploadNotificationTimerRef = useRef<number | null>(null);
   const uploadListRefreshTimerRef = useRef<number | null>(null);
   const { addTasks, updateProgress, finishTask, dismiss, setExpanded } = useUploadProgress();
 
-  const { customModels, getTypeList, resetModelInfo } = useCreateModalModels({
-    form: form as unknown as FormInstance<KnowledgeBaseFormData>,
-    datasets: null,
-    visible,
-  });
-
-  const resetParsingForm = () => {
-    form.resetFields();
-    form.setFieldsValue(defaultFormValues);
-  };
+  const { models: customModels, load, failed, reset, retry } = useKnowledgeOptions();
+  const media = new Set(fileList.map(file => mediaGroup(file.name)).filter(group => group !== null));
 
   /** Refresh the bottom-right notification with the same key to avoid producing multiple notifications for multiple files. */
   /** Refresh the bottom-right notification with the same key; tasks from multiple uploads are grouped and accumulated by knowledge base. */
@@ -294,7 +265,7 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
           </Flex>
         </Flex>
       ) : undefined,
-      className: 'rb:shadow-[0_6px_28px_#17171924,0_1px_4px_#17171912]! rb:p-0!'
+      className: 'kb-upload-progress rb:shadow-notification! rb:p-0!'
     });
   };
 
@@ -358,119 +329,72 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
     setFileList([]);
     rechunkDocumentRef.current = null;
     form.resetFields();
-    resetModelInfo();
+    reset();
+    setConflict(false);
+    setInherited({});
   };
 
-  /** Fetch the knowledge base chunking strategy: parent_child_mode determines the available chunking methods; when applyDefault, initialize the default chunking method accordingly. */
-  const fetchChunkPolicy = (knowledgeBaseId: string, applyDefault = false) => {
-    void knowledgesChunkPolicy(knowledgeBaseId)
-      .then((response) => {
-        const { parent_child_mode: parentChildMode, max_file_size: maxFileSize } = response;
-        setIsParentChildMode(parentChildMode);
-        setMaxFileSize(maxFileSize ?? DEFAULT_MAX_FILE_SIZE);
-        if (applyDefault) {
-          form.setFieldValue('chunk_strategy', parentChildMode ? 'parent-child' : 'default');
-        }
-      })
-      .catch(() => {
-        setIsParentChildMode(null);
-        setMaxFileSize(DEFAULT_MAX_FILE_SIZE);
-      });
+  const openConfiguration = (files: SelectedFile[], knowledgeBaseId: string, documentId?: string) => {
+    rechunkDocumentRef.current = documentId ?? null;
+    setIsRechunkMode(Boolean(documentId));
+    setActiveSection(files.some(file => mediaGroup(file.name)) ? 'multimodal' : 'parsing');
+    setFileList(files);
+    setVisible(true);
+    setConflict(false);
+    load(
+      () => Promise.all([
+        getKnowledgeBaseDetailV1(knowledgeBaseId),
+        getKnowledgeConfigurationOptions(),
+        knowledgesChunkPolicy(knowledgeBaseId),
+        documentId ? getDocumentDetailV1(documentId) : null,
+      ]),
+      ([kb, options, policy, detail]) => {
+        const pc = kb.processing_configuration;
+        const defaults = options.workspace_models;
+        // Keep inherited IDs out of the document payload. Clearing an override restores inheritance.
+        setInherited({
+          vision_model_id: pc?.multimodal?.vision_model_id ?? defaults.vision_model_id,
+          audio_model_id: pc?.multimodal?.audio_model_id ?? defaults.audio_model_id,
+          video_model_id: pc?.multimodal?.video_model_id ?? defaults.video_model_id,
+        });
+        const processing: DocumentProcessingWrite = detail?.processing_configuration ?? {
+          ...pc?.defaults,
+          multimodal: { enabled: pc?.multimodal?.enabled ?? false },
+        };
+        const values = processingConfigurationToFormValues(processing);
+        setIsParentChildMode(policy.parent_child_mode);
+        setMaxFileSize(documentId ? null : policy.max_file_size ?? DEFAULT_MAX_FILE_SIZE);
+        form.resetFields();
+        originalValues.current = values;
+        form.setFieldsValue(values);
+      },
+    );
   };
 
-  /** Merge the knowledge base detail's processing config into the upload form; multimodal models fall back to space defaults when disabled. */
-  const applyKnowledgeBaseDefaults = (knowledgeBase: V1KnowledgeListItem, options: V1ConfigurationOptions | null) => {
-    const pc = knowledgeBase.processing_configuration;
-    // The KB detail's defaults (parsing/image/chunking/qa) + multimodal group are isomorphic with a document's processing_configuration.
-    const processing = {
-      parsing: pc?.defaults?.parsing,
-      image: pc?.defaults?.image,
-      chunking: pc?.defaults?.chunking,
-      qa: pc?.defaults?.qa,
-      multimodal: pc?.multimodal,
-    } as unknown as DocumentProcessingWrite;
-    const values = processingConfigurationToFormValues(processing);
-
-    // When the knowledge base has multimodal disabled, default the multimodal models to the
-    // space-level defaults so enabling multimodal during upload still has sensible model values.
-    if (!pc?.multimodal?.enabled) {
-      const workspaceModels = options?.workspace_models;
-      values.image2text_id = workspaceModels?.vision_model_id ?? null;
-      values.audio2text_id = workspaceModels?.audio_model_id ?? null;
-      values.video2text_id = workspaceModels?.video_model_id ?? null;
-    }
-
-    form.setFieldsValue(values);
-  };
-
-  // Called after the parent selects files: show the files and open the parsing config modal.
   const handleOpen = (files: File[], knowledgeBaseId: string, parentId?: string, kbName?: string) => {
-    const requestId = ++rechunkRequestIdRef.current;
     contextRef.current = { knowledgeBaseId, parentId, kbName: kbName ?? '' };
-    rechunkDocumentRef.current = null;
-    setIsRechunkMode(false);
-    setActiveSection('parsing');
-    setFileList(toSelectedFiles(files));
-    resetParsingForm();
-    setVisible(true);
-    getTypeList();
-    fetchChunkPolicy(knowledgeBaseId);
-
-    // Backfill config defaults from the knowledge base detail (and space multimodal model defaults).
-    void Promise.all([
-      getKnowledgeBaseDetailV1(knowledgeBaseId),
-      getKnowledgeConfigurationOptions(),
-    ])
-      .then(([knowledgeBase, options]) => {
-        if (requestId === rechunkRequestIdRef.current) {
-          applyKnowledgeBaseDefaults(knowledgeBase, options);
-        }
-      })
-      .catch(() => undefined);
+    openConfiguration(toSelectedFiles(files), knowledgeBaseId);
   };
 
-  // Rechunking: first backfill from the list config, then override with the detail API's processing config.
-  const handleRechunk = (document: KnowledgeBaseDocumentData, knowledgeBaseId: string, parentId?: string) => {
-    const requestId = ++rechunkRequestIdRef.current;
-    const documentId = document.id || document.file_id;
-    contextRef.current = { knowledgeBaseId, parentId, kbName: '' };
-    rechunkDocumentRef.current = documentId || null;
-    setIsRechunkMode(true);
-    setActiveSection('parsing');
-    setFileList([{
-      uid: documentId || 'rechunk-document',
-      name: document.file_name || '',
-      size: document.file_size || 0,
-      originFile: new File([], document.file_name || ''),
-      documentId,
-    }]);
-    setVisible(true);
-    getTypeList();
-    fetchChunkPolicy(knowledgeBaseId);
-
-    const legacyValues = documentToFormValues(document);
-    const fillForm = (configuration?: DocumentProcessingWrite | null) => {
-      const values = processingConfigurationToFormValues(configuration);
-      form.setFieldsValue({
-        ...values,
-        // Fall back to the list config's document type when the detail is not yet returned.
-        document_kind: configuration ? values.document_kind : legacyValues.document_kind,
-      });
-    };
-    form.resetFields();
-    fillForm(null);
-    if (documentId) {
-      getDocumentDetailV1(documentId)
-        .then((detail) => {
-          if (requestId === rechunkRequestIdRef.current) fillForm(detail.processing_configuration);
-        })
-        .catch(() => undefined);
+  const handleRechunk = (document: V1DocumentsItem, knowledgeBaseId: string, parentId?: string) => {
+    if (!document.id) {
+      messageApi.warning(t('knowledgeBase.uploadModal.rechunkMissingId'));
+      return;
     }
+    contextRef.current = { knowledgeBaseId, parentId, kbName: '' };
+    openConfiguration([{
+      uid: document.id,
+      name: document.file_name,
+      size: document.file_size,
+      originFile: new File([], document.file_name),
+      documentId: document.id,
+    }], knowledgeBaseId, document.id);
   };
 
   // "Add files" in the modal appends after the parent selects again, without resetting the existing config.
   const handleAddFiles = (files: File[]) => {
     setFileList((prev) => [...prev, ...toSelectedFiles(files)]);
+    if (files.some(file => mediaGroup(file.name))) setActiveSection('multimodal');
   };
 
   const handleRemove = (uid: string) => {
@@ -478,6 +402,12 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
   };
 
   const handleConfirm = () => {
+    if (loading || !customModels || conflict) return;
+    if (media.size && !form.getFieldValue('multimodal_enabled')) {
+      setActiveSection('multimodal');
+      messageApi.warning(t('knowledgeBase.enableMedia'));
+      return;
+    }
     if (fileList.length === 0) {
       messageApi.warning(t('knowledgeBase.uploadModal.addFileFirst'));
       return;
@@ -485,7 +415,8 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
 
     form
       .validateFields()
-      .then((values) => {
+      .then(() => {
+        const values: UploadFormValues = form.getFieldsValue(true);
         setLoading(true);
         const processingConfiguration = formValuesToProcessingConfiguration(values);
         const { knowledgeBaseId, parentId, kbName } = contextRef.current;
@@ -496,11 +427,29 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
             messageApi.warning(t('knowledgeBase.uploadModal.rechunkMissingId'));
             return Promise.resolve();
           }
-          return patchDocumentConfiguration(documentId, { processing_configuration: processingConfiguration })
+          // Do not reset hidden parsing, image or QA settings when changing a media model.
+          const before = formValuesToProcessingConfiguration(originalValues.current);
+          const changes: DocumentProcessingWrite = { multimodal: processingConfiguration.multimodal };
+          if (JSON.stringify(before.chunking) !== JSON.stringify(processingConfiguration.chunking)) {
+            changes.chunking = processingConfiguration.chunking;
+          }
+          if (values.layout_recognize !== originalValues.current.layout_recognize) {
+            changes.parsing = { layout: processingConfiguration.parsing?.layout };
+          }
+          if (values.vision_mode !== originalValues.current.vision_mode) {
+            changes.image = { mode: processingConfiguration.image?.mode };
+          }
+          return patchDocumentConfiguration(documentId, { processing_configuration: changes })
+            .catch((error: unknown) => {
+              if (isAxiosError(error) && error.response?.status === 409) setConflict(true);
+              throw error;
+            })
             .then(() => rechunkDocumentV1(documentId))
             .then((result) => {
               if (hasDispatchIssue(result.processing)) {
                 messageApi.warning(t('knowledgeBase.uploadModal.dispatchIssue'));
+              } else if (result.processing.status === 'already_processing') {
+                messageApi.info(t('knowledgeBase.processing'));
               } else {
                 messageApi.success(t('knowledgeBase.uploadModal.rechunkSuccess'));
               }
@@ -580,7 +529,7 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
         }
         form.scrollToField(first.name, { behavior: 'smooth', block: 'center', focus: true });
       })
-      .finally(() => setLoading(false));
+      .finally(() => { if (isRechunkMode) setLoading(false); });
   };
 
   const hasInvalidFiles = fileList.some((item) => maxFileSize != null && item.size > maxFileSize);
@@ -597,6 +546,14 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
     maxFileSize,
     hasInvalidFiles,
     customModels,
+    failed,
+    conflict,
+    inherited,
+    media,
+    retry: () => {
+      setConflict(false);
+      retry();
+    },
     handleOpen,
     handleAddFiles,
     handleRechunk,

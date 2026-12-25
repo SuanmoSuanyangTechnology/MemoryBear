@@ -1,3 +1,4 @@
+import { isQaLibrary, includesQa } from '@/views/KnowledgeBase/qaTypes'
 /**
  * Knowledge Configuration Modal
  * Configures retrieval settings for individual knowledge bases
@@ -30,6 +31,7 @@ const KnowledgeConfigModal = forwardRef<KnowledgeConfigModalRef, KnowledgeConfig
   const [form] = Form.useForm<KnowledgeConfigForm>();
   const [data, setData] = useState<KnowledgeBase | null>(null);
 
+  const textOnly = includesQa(data)
   const values = Form.useWatch<KnowledgeConfigForm>([], form);
 
   const handleClose = () => {
@@ -47,6 +49,10 @@ const KnowledgeConfigModal = forwardRef<KnowledgeConfigModalRef, KnowledgeConfig
       vector_similarity_weight: data?.config?.vector_similarity_weight || 0.5,
       ...(data || {}),
       ...(data?.config || {}),
+      ...(includesQa(data) ? {
+        retrieve_type: data.config?.retrieve_type && ['hybrid', 'semantic', 'participle'].includes(data.config.retrieve_type)
+          ? data.config.retrieve_type : 'hybrid' as const,
+      } : {}),
     })
     setData({...data})
     setVisible(true);
@@ -108,7 +114,9 @@ const KnowledgeConfigModal = forwardRef<KnowledgeConfigModalRef, KnowledgeConfig
           <Flex align="center" justify="space-between" className="rb:mb-6! rb-border rb:rounded-lg rb:p-[17px_16px]! rb:cursor-pointer rb:bg-[#F0F3F8] rb:text-[#212332]">
             <div className="rb:text-[16px] rb:leading-5.5">
               {data.name}
-              <div className="rb:text-[12px] rb:leading-4 rb:text-gray-600 rb:mt-2">{t('application.contains', { include_count: data.doc_num })}</div>
+              <div className="rb:text-[12px] rb:leading-4 rb:text-gray-600 rb:mt-2">{isQaLibrary(data.type)
+                  ? t('knowledgeBase.qaLibrary.count', { count: data.qa_count ?? 0 })
+                  : t('application.contains', { include_count: data.doc_num })}</div>
             </div>
             <div className="rb:text-[12px] rb:leading-4 rb:text-gray-600">{formatDateTime(data.updated_at, 'YYYY-MM-DD HH:mm:ss')}</div>
           </Flex>
@@ -117,11 +125,11 @@ const KnowledgeConfigModal = forwardRef<KnowledgeConfigModalRef, KnowledgeConfig
         <FormItem
           name="retrieve_type"
           label={t('application.retrieve_type')}
-          extra={t('application.retrieve_type_desc')}
+          extra={t(textOnly ? 'knowledgeBase.qaLibrary.textOnly' : 'application.retrieve_type_desc')}
           rules={[{ required: true, message: t('common.pleaseSelect') }]}
         >
           <Select
-            options={retrieveTypes.map(key => ({
+            options={retrieveTypes.filter(key => !textOnly || (key !== 'graph' && key !== 'wiki-FAQ')).map(key => ({
               label: t(`application.${key}`),
               value: key,
             }))}

@@ -1,3 +1,4 @@
+import { isQaLibrary, includesQa } from '@/views/KnowledgeBase/qaTypes'
 /**
  * Knowledge List Modal
  * Displays and allows selection of knowledge bases using Tree component
@@ -16,6 +17,7 @@ import Empty from '@/components/Empty'
 interface KnowledgeModalProps {
   refresh: (rows: KnowledgeBase[], type: 'knowledge') => void;
   selectedList: KnowledgeBase[];
+  blockQa?: boolean;
 }
 
 // Tree node type
@@ -25,11 +27,12 @@ interface TreeNode {
   item?: KnowledgeBaseListItem;
   children?: TreeNode[];
   isLeaf?: boolean;
+  disableCheckbox?: boolean;
 }
 
 const KnowledgeListModal = forwardRef<KnowledgeModalRef, KnowledgeModalProps>(({
   refresh,
-  selectedList
+  selectedList, blockQa
 }, ref) => {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
@@ -46,11 +49,14 @@ const KnowledgeListModal = forwardRef<KnowledgeModalRef, KnowledgeModalProps>(({
   const transformToTreeNode = useCallback((item: KnowledgeBaseListItem): TreeNode => {
     const node: TreeNode = {
       key: item.id,
+      disableCheckbox: blockQa && includesQa(item),
       title: (
         <Flex align="center" justify="space-between" className="rb:pr-2">
           <div className="rb:text-[14px]">
             {item.name}
-            <div className="rb:text-[12px]">{t('application.contains', { include_count: item.doc_num })}</div>
+            <div className="rb:text-[12px]">{isQaLibrary(item.type)
+                  ? t('knowledgeBase.qaLibrary.count', { count: item.qa_count ?? 0 })
+                  : t('application.contains', { include_count: item.doc_num })}</div>
           </div>
         </Flex>
       ),
@@ -61,7 +67,7 @@ const KnowledgeListModal = forwardRef<KnowledgeModalRef, KnowledgeModalProps>(({
       node.children = item.children.map(child => transformToTreeNode(child))
     }
     return node
-  }, [t])
+  }, [t, blockQa])
   // Load root list (first page)
   const loadRootList = useCallback(() => {
     setLoading(true)
@@ -121,6 +127,7 @@ const KnowledgeListModal = forwardRef<KnowledgeModalRef, KnowledgeModalProps>(({
     const node = info.node as TreeNode
 
     
+    if (node.disableCheckbox) return
     const isChecked = checkedIds.includes(node.key)
     const newCheckedIds = isChecked
       ? checkedIds.filter(id => id !== node.key)
@@ -179,7 +186,9 @@ const KnowledgeListModal = forwardRef<KnowledgeModalRef, KnowledgeModalProps>(({
         top_k: 3,
         weight: 1,
         enable_graph_retrieval: 0,
-        rerank_mode: 'reranking_model',
+        ...(includesQa(item)
+          ? { rerank_mode: 'weighted_score' as const, rerank_weights: { semantic_weight: 0.7, participle_weight: 0.3 } }
+          : { rerank_mode: 'reranking_model' as const }),
       }
     })), 'knowledge')
     setVisible(false);
@@ -197,6 +206,7 @@ const KnowledgeListModal = forwardRef<KnowledgeModalRef, KnowledgeModalProps>(({
       width={600}
     >
       <Flex gap={24} vertical>
+        {blockQa && <span className="rb:text-xs rb:text-gray-600">{t('knowledgeBase.qaLibrary.incompatible')}</span>}
         <Form form={form}>
           <Form.Item name="keywords" noStyle>
             <SearchInput

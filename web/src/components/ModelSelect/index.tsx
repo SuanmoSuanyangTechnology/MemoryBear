@@ -2,7 +2,7 @@
  * @Author: ZhaoYing 
  * @Date: 2026-03-07 16:49:59 
  * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-05-18 12:10:55
+ * @Last Modified time: 2026-12-25 13:34:22
  */
 import { useEffect, useState, useMemo } from 'react';
 import { Select, Flex } from 'antd';
@@ -28,13 +28,15 @@ interface ModelSelectProps<T extends ModelOption = Model> extends SelectProps {
   placeholder?: string;
   fontClassName?: string;
   isAutoFetch?: boolean;
+  /** Set to false when the caller supplies an authoritative, purpose-specific list. */
+  fetchMissingModel?: boolean;
   initialData?: T[];
   updateOptions?: (options: T[]) => void;
   /** Hide deprecated models from the dropdown while keeping the selected value visible */
   hideDeprecatedOptions?: boolean;
 }
 
-const ModelSelect = <T extends ModelOption = Model,>({ params, inputModality, placeholder, fontClassName, isAutoFetch = true, initialData = [], updateOptions, valueKey = 'id', disableDeprecated = true, hideDeprecatedOptions = true, ...props }: ModelSelectProps<T>) => {
+const ModelSelect = <T extends ModelOption = Model,>({ params, inputModality, placeholder, fontClassName, isAutoFetch = true, fetchMissingModel = true, initialData = [], updateOptions, valueKey = 'id', disableDeprecated = true, hideDeprecatedOptions = true, ...props }: ModelSelectProps<T>) => {
   const { t } = useTranslation();
   const [options, setOptions] = useState<T[]>([]);
   const [optionsLoaded, setOptionsLoaded] = useState(!isAutoFetch);
@@ -84,7 +86,7 @@ const ModelSelect = <T extends ModelOption = Model,>({ params, inputModality, pl
 
   useEffect(() => {
     const modelId = typeof selectedValue === 'string' ? selectedValue : undefined;
-    if (!optionsLoaded || !modelId || allOptions.some((item) => item.id === modelId)) {
+    if (!fetchMissingModel || !optionsLoaded || !modelId || allOptions.some((item) => item.id === modelId)) {
       setSelectedModel(undefined);
       return;
     }
@@ -101,7 +103,7 @@ const ModelSelect = <T extends ModelOption = Model,>({ params, inputModality, pl
     return () => {
       cancelled = true;
     };
-  }, [selectedValue, optionsLoaded, allOptions]);
+  }, [selectedValue, optionsLoaded, allOptions, fetchMissingModel]);
 
   // Render the selected value inside the trigger with logo + truncated name
   const labelRender: SelectProps['labelRender'] = ({ value }) => {

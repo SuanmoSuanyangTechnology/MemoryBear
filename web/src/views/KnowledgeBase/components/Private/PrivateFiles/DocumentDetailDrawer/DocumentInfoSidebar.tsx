@@ -1,3 +1,5 @@
+import { useNavigate } from 'react-router-dom';
+import { usePermission } from '@/hooks/usePermission';
 import { useCallback, useMemo } from 'react';
 import { App, Button, Divider, Flex } from 'antd';
 import copy from 'copy-to-clipboard';
@@ -60,8 +62,8 @@ const DocumentInfoSidebar = ({
 
   const isQa = isQaDocument(detail);
   const isParsing = isDocumentParsing(detail);
-  /** Temporarily hide the legacy Q&A notice above basic info (kept for potential reuse). */
-  const showLegacyQaNotice = false;
+  const navigate = useNavigate();
+  const { hasAction } = usePermission();
 
   const handleCopy = useCallback((value?: string) => {
     if (!value) return;
@@ -142,7 +144,7 @@ const DocumentInfoSidebar = ({
   return (
     <Flex vertical className="rb:h-full rb:min-h-0 rb:overflow-hidden">
       <div id="documentDetailChunkScroll" className="rb:flex-1 rb:overflow-y-auto rb:p-4!">
-        {showLegacyQaNotice && isQa && (
+        {isQa && (
           <RbAlert color="orange" className="rb:mb-3!">
             <Flex vertical gap={0.5} className="rb:min-w-0 rb:flex-1">
               <strong className="rb:text-[13px] rb:font-semibold rb:leading-5 rb:text-[#7A2E0E]">
@@ -152,9 +154,12 @@ const DocumentInfoSidebar = ({
                 {t('knowledgeBase.legacyQaNoticeDesc')}
               </span>
             </Flex>
-            <Button type="link" size="small" disabled className="rb:shrink-0 rb:!px-0">
-              {t('knowledgeBase.goCreateQaKb')}
-            </Button>
+            {hasAction('business.knowledge:create') && (
+              <Button type="link" size="small" className="rb:shrink-0 rb:!px-0"
+                onClick={() => navigate('/knowledge-base', { state: { createQa: true } })}>
+                {t('knowledgeBase.goCreateQaKb')}
+              </Button>
+            )}
           </RbAlert>
         )}
         <InfoPanel
