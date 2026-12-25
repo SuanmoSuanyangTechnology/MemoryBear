@@ -23,6 +23,7 @@ class EndUser(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     workspace_id = Column(UUID(as_uuid=True), nullable=False)
+    other_id = Column(String, nullable=True)
     other_name = Column(String, nullable=False, default="")
     is_active = Column(Boolean, nullable=False, default=True)
     identity_status = Column(

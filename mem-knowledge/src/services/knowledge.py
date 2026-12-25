@@ -372,6 +372,8 @@ async def _build_folder_trees(
         )
         pending_parent_ids = []
         for child in children:
+            if project is knowledge_to_data and child.is_qa:
+                continue
             children_by_parent.setdefault(child.parent_id, []).append(child)
             if child.type == KnowledgeType.FOLDER:
                 all_folder_ids.append(child.id)
@@ -453,6 +455,8 @@ async def list_knowledges(
         kb_ids=kb_ids,
         status=status,
     )
+    if project is knowledge_to_data:
+        filters.append(Knowledge.type.is_distinct_from("QA"))
     total, items = await knowledge_repository.get_knowledges_paginated_async(
         db,
         filters,
@@ -471,11 +475,13 @@ async def get_knowledge(
     knowledge_id: uuid.UUID,
     principal: Principal,
 ) -> Knowledge | None:
-    return await knowledge_repository.get_knowledge_by_id_in_workspace_async(
+    owner = await knowledge_repository.get_knowledge_by_id_in_workspace_async(
         db,
         knowledge_id,
         principal.workspace_id,
     )
+    # 原有文档及旧版配置入口不能绕过独立问答库的发布与权限规则。
+    return None if owner is not None and owner.is_qa else owner
 
 
 def _is_shared_status_update(update_fields: dict[str, Any]) -> bool:
@@ -490,6 +496,8 @@ async def _resolve_knowledge_update_target(
     knowledge_id: uuid.UUID,
     update_fields: dict[str, Any],
     principal: Principal,
+    *,
+    allow_qa_share: bool = False,
 ) -> Knowledge | None:
     knowledge = await get_knowledge(db, knowledge_id, principal)
     if knowledge is not None:
@@ -510,7 +518,7 @@ async def _resolve_knowledge_update_target(
         share.source_kb_id,
         principal.workspace_id,
     )
-    if source is None:
+    if source is None or (source.is_qa and (not allow_qa_share or source.status == 2)):
         return None
 
     target = await knowledge_repository.get_knowledge_by_id_async(db, knowledge_id)
@@ -556,7 +564,7 @@ async def _prepare_knowledge_create(
     workspace = await ReferenceRepository.get_workspace(db, workspace_id)
     if workspace is None:
         raise _reference_not_found("KB_WORKSPACE_NOT_FOUND")
-    if configuration is not None and configuration.knowledge_type == "Folder":
+    if configuration is not None and configuration.knowledge_type in {"Folder", "QA"}:
         return knowledge
     if (
         configuration is not None and configuration.index_strategy == "wiki"
@@ -593,6 +601,8 @@ async def create_knowledge(
     *,
     max_folder_depth: int,
 ) -> Knowledge:
+    if create_data.type == KnowledgeType.QA:
+        raise KnowledgeError.from_code("KB_VALIDATION_ERROR", status_code=422)
     requested_parent_id = create_data.parent_id
     if requested_parent_id and requested_parent_id != principal.workspace_id:
         parent = await get_knowledge(db, requested_parent_id, principal)
@@ -696,13 +706,17 @@ async def prepare_knowledge_update(
     *,
     max_folder_depth: int | None = None,
     processing_configuration: dict[str, Any] | None = None,
+    allow_qa_share: bool = False,
 ) -> KnowledgeUpdatePlan:
+    if update_data.type == KnowledgeType.QA:
+        raise KnowledgeError.from_code("KB_VALIDATION_ERROR", status_code=422)
     update_dict = update_data.model_dump(exclude_unset=True)
     knowledge = await _resolve_knowledge_update_target(
         db,
         knowledge_id,
         update_dict,
         principal,
+        allow_qa_share=allow_qa_share,
     )
     if knowledge is None:
         raise _not_found()
@@ -804,6 +818,7 @@ async def apply_knowledge_update(
         plan.knowledge_id,
         plan.update_fields,
         principal,
+        allow_qa_share=plan.shared_status is not None,
     )
     if knowledge is None:
         raise _not_found()
@@ -948,12 +963,25 @@ async def soft_delete_knowledge(
     db: AsyncSession,
     knowledge_id: uuid.UUID,
     principal: Principal,
+    *,
+    allow_qa: bool = False,
 ) -> KnowledgeMutationOutcome:
     knowledge = await knowledge_repository.get_knowledge_by_id_in_workspace_async(
         db, knowledge_id, principal.workspace_id, for_update=True,
     )
     if knowledge is None:
         raise _not_found()
+    if knowledge.is_qa:
+        from ..repositories import qa
+
+        if not allow_qa:
+            raise qa.missing()
+        if knowledge.permission_id == PermissionType.Share:
+            raise KnowledgeError.from_code("KB_HTTP_FORBIDDEN")
+        if knowledge.status != 2:
+            lib = await qa.library(db, knowledge.id, principal, write=True)
+            await qa.advance(db, lib)
+            qa.stage(db, knowledge.id, principal.actor_id, "cleanup", {"purge": True})
     knowledge.status = 2
     knowledge.updated_at = utcnow_naive()
     # 与 Worker 保持先锁知识库、再操作页面投递的顺序。

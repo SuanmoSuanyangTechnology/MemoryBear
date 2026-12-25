@@ -223,6 +223,13 @@ class JobsSettings(BaseSettings):
     expired_end_user_scan_minute: int = Field(
         0, ge=0, le=59, validation_alias="EXPIRED_END_USER_SCAN_MINUTE"
     )
+    # Daily draft end-user cleanup, reusing the API's hour (UTC).
+    draft_data_clean_enabled: bool = Field(
+        True, validation_alias="JOBS_DRAFT_DATA_CLEAN_ENABLED"
+    )
+    draft_data_clean_hour: int = Field(
+        16, ge=0, le=23, validation_alias="DRAFT_DATA_CLEAN_HOUR"
+    )
 
     # Daily workspace memory totals, using the original API schedule (UTC).
     memory_increment_hour: int = Field(2, ge=0, le=23, validation_alias="MEMORY_INCREMENT_HOUR")

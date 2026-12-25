@@ -16,7 +16,7 @@ from ..api.schemas.knowledge_share import (
     WorkspaceSummary,
 )
 from ..errors import KnowledgeError
-from ..models.owned import KnowledgeShare, KnowledgeType, PermissionType
+from ..models.owned import Knowledge, KnowledgeShare, KnowledgeType, PermissionType
 from ..parser_configuration import to_legacy
 from ..repositories import knowledge as knowledge_repository
 from ..repositories import knowledge_share as share_repository
@@ -74,8 +74,13 @@ async def list_shares(
     pagesize: int,
     orderby: str | None,
     desc: bool,
+    allow_qa: bool = False,
 ) -> tuple[int, list[dict[str, Any]]]:
-    source = await knowledge_service.get_knowledge(db, kb_id, principal)
+    source = await knowledge_repository.get_knowledge_by_id_in_workspace_async(
+        db, kb_id, principal.workspace_id
+    )
+    if source is not None and source.is_qa and not allow_qa:
+        raise _not_found("KB_SOURCE_KNOWLEDGE_NOT_FOUND")
     if source is None:
         raise _not_found("KB_SOURCE_KNOWLEDGE_NOT_FOUND")
     filters = [
@@ -97,6 +102,8 @@ async def create_share(
     db: AsyncSession,
     create_data: KnowledgeShareCreate,
     principal: Principal,
+    *,
+    allow_qa: bool = False,
 ) -> dict[str, Any]:
     target_workspace = await ReferenceRepository.get_workspace(
         db,
@@ -104,9 +111,25 @@ async def create_share(
     )
     if target_workspace is None:
         raise _not_found("KB_TARGET_WORKSPACE_NOT_FOUND")
-    source = await knowledge_service.get_knowledge(db, create_data.source_kb_id, principal)
-    if source is None:
+    source = await knowledge_repository.get_knowledge_by_id_in_workspace_async(
+        db,
+        create_data.source_kb_id,
+        principal.workspace_id,
+    )
+    if source is None or (source.is_qa and not allow_qa):
         raise _not_found("KB_SOURCE_KNOWLEDGE_NOT_FOUND")
+    if source.is_qa:
+        # 旧版分享弹窗也必须走同租户校验和原子创建，保持旧响应形状。
+        result = await create_or_reuse_share(
+            db,
+            KnowledgeShareRequest(source_kb_id=source.id, target_workspace_id=target_workspace.id),
+            principal,
+            allow_qa=True,
+        )
+        share = await get_share(db, uuid.UUID(result["id"]), principal, allow_qa=True)
+        if share is None:
+            raise _not_found("KB_KNOWLEDGE_SHARE_NOT_FOUND")
+        return await share_to_data(db, share)
     mirrored = KnowledgeCreate(
         workspace_id=create_data.target_workspace_id,
         created_by=principal.actor_id,
@@ -146,21 +169,30 @@ async def get_share(
     db: AsyncSession,
     share_id: uuid.UUID,
     principal: Principal,
+    *,
+    allow_qa: bool = False,
 ) -> KnowledgeShare | None:
-    return await share_repository.get_knowledgeshare_by_id_in_source_workspace_async(
+    share = await share_repository.get_knowledgeshare_by_id_in_source_workspace_async(
         db,
         share_id,
         principal.workspace_id,
     )
+    if share is not None and not allow_qa:
+        source = await db.get(Knowledge, share.source_kb_id)
+        if source is not None and source.is_qa:
+            return None
+    return share
 
 
 async def delete_share(
     db: AsyncSession,
     share_id: uuid.UUID,
     principal: Principal,
+    *,
+    allow_qa: bool = False,
 ) -> None:
     try:
-        share = await get_share(db, share_id, principal)
+        share = await get_share(db, share_id, principal, allow_qa=allow_qa)
         if share is None:
             raise _not_found("KB_KNOWLEDGE_SHARE_NOT_FOUND")
 
@@ -186,11 +218,13 @@ async def create_or_reuse_share(
     db: AsyncSession,
     create_data: KnowledgeShareRequest,
     principal: Principal,
+    *,
+    allow_qa: bool = False,
 ) -> dict[str, Any]:
     """Create or reuse a reference while holding the source lock through commit."""
     try:
         source = await knowledge_repository.lock_share_source_async(db, create_data.source_kb_id)
-        if source is None:
+        if source is None or (source.is_qa and not allow_qa):
             raise KnowledgeError.from_code("KB_SHARE_SOURCE_NOT_FOUND")
         if source.workspace_id != principal.workspace_id:
             raise KnowledgeError.from_code("KB_SHARE_SOURCE_OUTSIDE_WORKSPACE")
@@ -218,6 +252,7 @@ async def create_or_reuse_share(
             KnowledgeType.General,
             KnowledgeType.Web,
             KnowledgeType.ThirdParty,
+            KnowledgeType.QA,
         ):
             raise KnowledgeError.from_code("KB_SHARE_SOURCE_NOT_ALLOWED")
 

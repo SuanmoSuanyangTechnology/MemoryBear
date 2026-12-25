@@ -218,7 +218,7 @@ async def get_file(
             file = await file_service.get_file(db, file_id, principal)
         if file is None:
             raise file_service._not_found()
-        snapshot = (file.file_key, file.file_name)
+        snapshot = (file.file_key, file.file_name, file.file_size)
         qa_spec = None if original else await file_service.get_qa_export_spec(db, file)
     if qa_spec is not None:
         export = await _qa_export(runtime, qa_spec, export_available=True)
@@ -234,14 +234,18 @@ async def get_file(
             },
             background=BackgroundTask(cleanup_export_file, export.path),
         )
-    file_key, file_name = snapshot
+    file_key, file_name, file_size = snapshot
     if not file_key:
         raise file_service._not_found("KB_FILE_STORAGE_KEY_MISSING")
     media_type = mimetypes.guess_type(file_name)[0] or "application/octet-stream"
+    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(file_name)}"}
+    # 部分媒体模型取件要求明确的原件长度，动态导出不沿用原件大小。
+    if media_type.startswith(("audio/", "video/")) and file_size and file_size > 0:
+        headers["Content-Length"] = str(file_size)
     return ClosingStreamingResponse(
         KnowledgeFileStorage(runtime.storage).download_stream(file_key),
         media_type=media_type,
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(file_name)}"},
+        headers=headers,
     )
 
 
