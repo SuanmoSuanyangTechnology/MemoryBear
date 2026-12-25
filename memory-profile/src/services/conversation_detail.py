@@ -56,6 +56,7 @@ class ConversationDetailService:
             actor_id=context.actor_id,
             end_user_id=uid,
             conversation_id=cid,
+            source_version=(row["write_cursor"], updated.isoformat() if updated else None),
         )
 
     @redis_cache(
@@ -72,6 +73,7 @@ class ConversationDetailService:
         actor_id: UUID,
         end_user_id: UUID,
         conversation_id: UUID,
+        source_version: tuple[int, str | None],  # Cache identity only, not part of the jobs payload.
     ) -> ConversationDetailData:
         payload = {
             "workspace_id": str(workspace_id),

@@ -17,6 +17,7 @@ class ConversationDetailRepository:
         return (
             select(
                 Conversation.updated_at,
+                Conversation.write_cursor,
                 ConversationDetail.id.label("detail_id"),
                 ConversationDetail.theme,
                 ConversationDetail.question,

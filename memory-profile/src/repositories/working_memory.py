@@ -1,7 +1,6 @@
 """Read-only PostgreSQL repository for working-memory queries.
 
-Mirrors the monolith's read paths for T01–T04 without adding any
-workspace or user-ownership validation beyond what the monolith already does.
+Source statistics are scoped to the principal's workspace and tenant.
 The boundary script enforces that this file never issues writes.
 """
 
@@ -14,6 +13,7 @@ from typing import Any
 from sqlalchemy import func, select
 
 from src.infrastructure.postgres import PostgresManager
+from src.models.references import EndUser, Workspace
 from src.models.references.conversation_model import Conversation, Message
 from src.models.references.memory_statistics_model import MemoryMessage
 
@@ -171,6 +171,9 @@ class WorkingMemoryRepository:
     async def working_memory_source_stats(
         self,
         end_user_id: str,
+        *,
+        workspace_id: uuid.UUID,
+        tenant_id: uuid.UUID,
     ) -> list[dict[str, Any]]:
         """Per-source message count and latest timestamp.
 
@@ -184,7 +187,14 @@ class WorkingMemoryRepository:
                     func.count().label("message_count"),
                     func.max(MemoryMessage.created_at).label("latest_at"),
                 )
+                .select_from(MemoryMessage)
+                .join(EndUser, EndUser.id == uuid.UUID(end_user_id))
+                .join(Workspace, Workspace.id == EndUser.workspace_id)
                 .where(
+                    Workspace.id == workspace_id,
+                    Workspace.tenant_id == tenant_id,
+                    Workspace.is_active.is_(True),
+                    EndUser.is_active.is_(True),
                     MemoryMessage.end_user_id == end_user_id,
                     MemoryMessage.conversation_id.is_(None),
                     MemoryMessage.source.in_(API_MCP_SOURCES),

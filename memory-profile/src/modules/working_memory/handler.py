@@ -104,7 +104,7 @@ class WorkingMemoryHandler:
         context: MemoryPrincipal,
         end_user_id: str,
     ) -> ApiResponse[list[SourceStatItem]]:
-        items = await self.service.source_stats(end_user_id=end_user_id)
+        items = await self.service.source_stats(context=context, end_user_id=end_user_id)
         return ApiResponse[list[SourceStatItem]](data=items, msg="查询成功")
 
     async def get_source_messages(

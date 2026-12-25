@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from enum import Enum
 from functools import wraps
 from inspect import signature
@@ -155,7 +155,7 @@ def memory_profile_proxy(
     upper_bounds: dict[str, int] | None = None,
     source: MemoryProfileAuthSource | None = None,
     timeout_seconds: float | None = None,
-    target_path: str | None = None,
+    target_path: str | Callable[[Mapping[str, Any]], str] | None = None,
     principal_arg: str = "current_user",
     preserve_status: bool = False,
     request_headers: tuple[str, ...] = (),
@@ -180,7 +180,8 @@ def memory_profile_proxy(
     ``target_path`` exists for the few legacy routes whose externally visible path
     differs from the one internal route that serves the capability (the admin hot-tags
     alias under ``/memory-storage``). Only the forwarded path moves; the caller's own
-    path still decides the face (``x-source``) and the acting id.
+    path still decides the face (``x-source``) and the acting id. A callable
+    builds the destination from validated handler arguments after merge routing.
 
     ``language_field`` is retained for existing decorators. Language selection
     belongs to the host's i18n middleware, including for those routes.
@@ -275,7 +276,7 @@ def memory_profile_proxy(
                     payload = {field: arguments.get(field) for field in body_fields}
 
             caller_path = request.scope["path"]
-            path = target_path or caller_path
+            path = target_path(arguments) if callable(target_path) else target_path or caller_path
             # Forward the host's resolved language so local validation and the
             # profile response follow the same query/header preference order.
             trace_id = get_trace_id() or uuid4().hex

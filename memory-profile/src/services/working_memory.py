@@ -250,8 +250,12 @@ class WorkingMemoryService:
 
     # ── T03: sources ─────────────────────────────────────────────────────────
 
-    async def source_stats(self, *, end_user_id: str) -> list[SourceStatItem]:
-        rows = await self.repo.working_memory_source_stats(end_user_id)
+    async def source_stats(
+        self, *, context: MemoryPrincipal, end_user_id: str
+    ) -> list[SourceStatItem]:
+        rows = await self.repo.working_memory_source_stats(
+            end_user_id, workspace_id=context.workspace_id, tenant_id=context.tenant_id
+        )
         return [
             SourceStatItem(
                 source=row["source"],

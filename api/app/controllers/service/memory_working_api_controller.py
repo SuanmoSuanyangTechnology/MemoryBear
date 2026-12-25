@@ -1,6 +1,6 @@
 """工作记忆 服务接口 基于 API Key 认证
 
-复用 manager 侧 memory_working_controller 的 handler，由 memory_profile_proxy
+复用 manager 侧 handler 或在解析合并用户后显式指定目标路径，由 memory_profile_proxy
 统一转发到 profile，与 /api/memory/work/... 返回同一份 ApiResponse。
 
 路由前缀: /memory/work
@@ -24,6 +24,8 @@ from app.core.api_key_utils import (
 )
 from app.db import get_async_db_context
 from app.i18n.dependencies import get_current_language
+from app.integrations.profile.contracts import MemoryProfileAuthSource
+from app.integrations.profile.proxy import memory_profile_proxy
 from app.schemas.api_key_schema import ApiKeyAuth
 from app.schemas.response_schema import ApiResponse
 
@@ -150,16 +152,28 @@ async def _resolve_work_user(request: Request, end_user_id: str, api_key_auth: A
         end_user = await validate_end_user_in_workspace_async(
             db, end_user_id, api_key_auth.workspace_id, locale=language
         )
-        uid = end_user.id
+        uid = str(end_user.id)
         current_user = await get_current_user_snapshot_from_api_key_async(db, api_key_auth)
+    return uid, current_user
 
-    # profile 按路径读取用户 ID；合并用户时仅改传参不会改变代理转发的路径。
-    if str(uid) != end_user_id:
-        prefix, _, action = request.scope["path"].rsplit("/", 2)
-        path = f"{prefix}/{uid}/{action}"
-        request = Request({**request.scope, "path": path, "raw_path": path.encode("utf-8"),
-                           "path_params": {**request.path_params, "end_user_id": str(uid)}})
-    return request, uid, current_user
+
+@memory_profile_proxy(
+    source=MemoryProfileAuthSource.APIKEY,
+    target_path=lambda args: f"/v1/memory/work/{args['end_user_id']}/detail",
+    query_fields=("end_user_id", "conversation_id"),
+    timeout_seconds=940.0,
+)
+async def _forward_detail(request: Request, end_user_id: str, conversation_id: UUID, current_user):
+    ...
+
+
+@memory_profile_proxy(
+    source=MemoryProfileAuthSource.APIKEY,
+    target_path=lambda args: f"/v1/memory/work/{args['end_user_id']}/sources",
+    query_fields=("end_user_id",),
+)
+async def _forward_sources(request: Request, end_user_id: str, current_user):
+    ...
 
 
 @router.get("/{end_user_id}/detail", response_model=ApiResponse)
@@ -171,9 +185,9 @@ async def get_conversation_detail(
         api_key_auth: ApiKeyAuth = None,
 ):
     """获取终端用户的会话详情，按需生成会话摘要。"""
-    request, uid, current_user = await _resolve_work_user(request, end_user_id, api_key_auth)
-    return await memory_working_controller.get_conversation_detail(
-        request=request, end_user_id=str(uid), conversation_id=conversation_id, current_user=current_user,
+    uid, current_user = await _resolve_work_user(request, end_user_id, api_key_auth)
+    return await _forward_detail(
+        request=request, end_user_id=uid, conversation_id=conversation_id, current_user=current_user,
     )
 
 
@@ -185,7 +199,7 @@ async def get_sources(
         api_key_auth: ApiKeyAuth = None,
 ):
     """获取终端用户的 API/MCP 消息来源统计。"""
-    request, uid, current_user = await _resolve_work_user(request, end_user_id, api_key_auth)
-    return await memory_working_controller.get_sources(
+    uid, current_user = await _resolve_work_user(request, end_user_id, api_key_auth)
+    return await _forward_sources(
         request=request, end_user_id=uid, current_user=current_user,
     )
