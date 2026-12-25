@@ -5,12 +5,8 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping
 
-from redbear_model import (
-    ModelConfigSnapshot,
-    ModelProfile,
-    ModelProvider,
-    ModelType,
-)
+from redbear_model import ModelConfigSnapshot, ModelProvider
+from redbear_model.knowledge import KNOWLEDGE_MODEL_FIELDS, matches_knowledge_model_field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.dependencies import Principal
@@ -25,27 +21,22 @@ from ..integrations.model.invoke import ModelCallContext
 from ..integrations.model.runtime import ModelInvokeRuntime
 from ..repositories.model_registry import AsyncSQLModelRegistry
 
-_MODEL_FIELD_TYPES = {
-    "embedding_id": ModelType.EMBEDDING,
-    "reranker_id": ModelType.RERANK,
-    "llm_id": ModelType.LLM,
-    "image2text_id": ModelType.LLM,
-    "audio2text_id": ModelType.ASR,
-    "video2text_id": ModelType.LLM,
-}
-_MEDIA_INPUT_MODALITIES = {
-    "image2text_id": "image",
-    "video2text_id": "video",
-}
-_DASHSCOPE_MEDIA_FIELDS = frozenset({"audio2text_id", "video2text_id"})
+
+def knowledge_model_accessible(config: ModelConfigSnapshot, tenant_id: uuid.UUID) -> bool:
+    return config.is_active and not config.is_deprecated and (
+        config.tenant_id == tenant_id
+        or config.provider == ModelProvider.SPEEDBEAR and config.is_public
+    )
 
 
 async def validate_requested_knowledge_model_availability(
     values: Mapping[str, uuid.UUID | None],
     principal: Principal,
     model_runtime: ModelInvokeRuntime,
-) -> None:
-    """Require explicit model bindings to be available before mutation side effects."""
+    *,
+    optional_defaults: bool = False,
+) -> set[uuid.UUID]:
+    """显式选择不可用时报错，空间可选默认仅继承当前有渠道且未弃用的配置。"""
     checked: set[uuid.UUID] = set()
     context = ModelCallContext(
         tenant_id=principal.tenant_id,
@@ -53,7 +44,7 @@ async def validate_requested_knowledge_model_availability(
         actor_name=principal.actor_name,
         workspace_id=principal.workspace_id,
     )
-    for field_name in _MODEL_FIELD_TYPES:
+    for field_name in KNOWLEDGE_MODEL_FIELDS:
         model_id = values.get(field_name)
         if model_id is None or model_id in checked:
             continue
@@ -67,21 +58,11 @@ async def validate_requested_knowledge_model_availability(
                 ModelFailure.TEMPORARILY_UNAVAILABLE,
                 previous_status=503,
             ) from exc
-        if not available:
+        if available:
+            checked.add(model_id)
+        elif not optional_defaults:
             raise model_error(MODEL_FIELD_ROLES[field_name], ModelFailure.CONFIG_INVALID)
-        checked.add(model_id)
-
-
-def matches_knowledge_model_field(
-    field_name: str, profile: ModelProfile, provider: ModelProvider | str,
-) -> bool:
-    """Match the same media capabilities and providers used by knowledge processing."""
-    if profile.type != _MODEL_FIELD_TYPES[field_name]:
-        return False
-    if field_name in _DASHSCOPE_MEDIA_FIELDS and provider != ModelProvider.DASHSCOPE:
-        return False
-    modality = _MEDIA_INPUT_MODALITIES.get(field_name)
-    return modality is None or modality in profile.input_modalities
+    return checked
 
 
 async def validate_requested_knowledge_models(
@@ -92,7 +73,7 @@ async def validate_requested_knowledge_models(
     """Check non-null IDs from the original request, never inherited or stored bindings."""
     requested = {
         field_name: model_id
-        for field_name in _MODEL_FIELD_TYPES
+        for field_name in KNOWLEDGE_MODEL_FIELDS
         if (model_id := values.get(field_name)) is not None
     }
     if not requested:
@@ -108,7 +89,7 @@ async def validate_requested_knowledge_models(
                 raise map_model_error(exc, model_role=MODEL_FIELD_ROLES[field_name]) from exc
             # Fold missing, invisible, deprecated and inactive configs into one public
             # error to avoid disclosing model state.
-            if config is None or config.is_deprecated or not config.is_active:
+            if config is None or not knowledge_model_accessible(config, tenant_id):
                 raise model_error(MODEL_FIELD_ROLES[field_name], ModelFailure.CONFIG_INVALID)
             configs[model_id] = config
         model = configs[model_id]

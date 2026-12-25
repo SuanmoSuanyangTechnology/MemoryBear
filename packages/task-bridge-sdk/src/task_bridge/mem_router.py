@@ -54,6 +54,10 @@ class TaskName(StrEnum):
     EXPIRED_END_USER_SCAN = "memory_jobs.expired_end_user.scan"
     #: Soft-delete one expired temporary end user under the memory_write lock.
     EXPIRED_END_USER_DELETE = "memory_jobs.expired_end_user.delete"
+    #: Periodic sweep dispatching cleanup of draft end users linked to a user.
+    DRAFT_DATA_SCAN = "memory_jobs.draft_data.scan"
+    #: Deactivate one draft end user, then delete its graph nodes and enqueue outbox deletes.
+    DRAFT_DATA_CLEAN = "memory_jobs.draft_data.clean"
     GDS_TOPOLOGY_SCAN = "memory_jobs.gds_topology.scan"
     GDS_TOPOLOGY_COMPUTE = "memory_jobs.gds_topology.compute"
     METADATA_MIGRATION_SCAN = "memory_jobs.metadata_migration.scan"
@@ -225,6 +229,7 @@ _SWEEP_TASKS = frozenset(
         TaskName.WORKSPACE_STATISTICS_SCAN.value,
         TaskName.USER_TAGS_SCAN.value,
         TaskName.EXPIRED_END_USER_SCAN.value,
+        TaskName.DRAFT_DATA_SCAN.value,
         TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
         TaskName.SCENE_SUMMARY_SCAN_IDLE.value,
         TaskName.FORGETTING_SCAN.value,

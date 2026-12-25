@@ -96,6 +96,7 @@ from ..repositories.chunk_reads import (
 from . import wiki_faq_retrieval
 from .knowledge_retrieval_preparation import KnowledgeRetrievalPreparation
 from .multimodal_image import resolve_storage_images_async, validate_image_data_uri
+from .qa import retrieval as qa_retrieval
 
 logger = logging.getLogger(__name__)
 _SOURCE_INDEX = "_retrieval_source_index"
@@ -340,6 +341,13 @@ class KnowledgeRetrievalService:
             log_id=log_id,
         )
         chunks = cls._include_document_ids(retrieval_result.chunks, document_ids)
+        chunks = await qa_retrieval.hydrate(
+            runtime,
+            request,
+            principal,
+            preparation.targets,
+            chunks,
+        )
         graph_context_chunks = cls._build_graph_context_chunks(
             retrieval_result.entities,
             retrieval_result.relationships,
@@ -409,6 +417,14 @@ class KnowledgeRetrievalService:
             target: RetrievalTarget,
         ) -> tuple[int, TargetRetrievalResult]:
             async with semaphore:
+                if target.qa is not None:
+                    return index, await qa_retrieval.search(
+                        runtime,
+                        client,
+                        target,
+                        request,
+                        partial(cls._rerank_with_shared_model, runtime),
+                    )
                 eligible = document_ids
                 if target.faq is None:
                     eligible = await ready_document_ids(

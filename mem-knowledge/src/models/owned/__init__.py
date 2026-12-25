@@ -9,6 +9,7 @@ from .knowledge import Knowledge, KnowledgeType, ParserType, PermissionType
 from .knowledge_metadata import KnowledgeMetadata, KnowledgeMetadataBinding
 from .knowledge_share import KnowledgeShare
 from .parser_config import DocumentParserConfig, KnowledgeParserConfig
+from .qa import QAEntry, QAJob, QASettings
 from .wiki import (
     WikiDocumentPageTask,
     WikiDocumentState,
@@ -21,6 +22,9 @@ from .wiki_faq import WikiFAQ, WikiFAQGenerationJob, WikiPageVersion
 from .wiki_faq_import import WikiFAQImportJob
 
 __all__ = [
+    "QAEntry",
+    "QAJob",
+    "QASettings",
     "Chunk",
     "ChunkCleanup",
     "ChunkIndexBuild",

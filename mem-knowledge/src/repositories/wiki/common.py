@@ -26,7 +26,12 @@ def lock_knowledge(session, kb_id, expected_scope=None, *, allow_deleted=False):
         .with_for_update()
         .execution_options(populate_existing=True)
     )
-    if knowledge is None or (knowledge.status == 2 and not allow_deleted) or knowledge.is_folder:
+    if (
+        knowledge is None
+        or (knowledge.status == 2 and not allow_deleted)
+        or knowledge.is_folder
+        or knowledge.is_qa
+    ):
         raise WikiSuperseded("WIKI_KNOWLEDGE_UNAVAILABLE", retryable=False)
     workspace = session.get(Workspace, knowledge.workspace_id)
     if workspace is None:

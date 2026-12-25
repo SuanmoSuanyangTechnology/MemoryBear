@@ -137,6 +137,7 @@ def _readable_knowledge(scope):
         .join(Workspace, Workspace.id == Knowledge.workspace_id)
         .where(
             Knowledge.id == as_uuid(scope["kb_id"]),
+            Knowledge.type.is_distinct_from("QA"),
             Knowledge.workspace_id == as_uuid(scope["workspace_id"]),
             Workspace.tenant_id == as_uuid(scope["tenant_id"]),
             Knowledge.status != 2,

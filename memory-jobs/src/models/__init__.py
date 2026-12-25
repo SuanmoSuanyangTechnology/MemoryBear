@@ -24,6 +24,7 @@ from src.models.memory_increment_model import MemoryIncrement
 from src.models.memory_reembed_model import MemoryReembedJob, MemoryReembedJobUser
 from src.models.outbox_model import OutboxEvent
 from src.models.perceptual_model import MemoryPerceptualModel
+from src.models.user_model import User
 from src.models.workspace_model import Workspace
 
 __all__ = [
@@ -40,6 +41,7 @@ __all__ = [
     "ModelBase",
     "ModelConfig",
     "OutboxEvent",
+    "User",
     "Workspace",
     "WorkspaceDefaultModelPreset",
 ]

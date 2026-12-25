@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import Request
+from fastapi import Depends, Request
 from pydantic import BaseModel, ValidationError
 
 from ..application.runtime import ProcessRuntime
@@ -110,6 +111,15 @@ async def get_source(request: Request) -> KnowledgeRetrievalSource:
         ) from exc
 
 
+def manager_principal(
+    principal: Annotated[Principal, Depends(get_principal)],
+    source: Annotated[KnowledgeRetrievalSource, Depends(get_source)],
+) -> Principal:
+    if source != KnowledgeRetrievalSource.MANAGER_API:
+        raise KnowledgeError.from_code("KB_HTTP_FORBIDDEN")
+    return principal
+
+
 def is_manager_request(request: Request) -> bool:
     return _resolve_source_value(request) == KnowledgeRetrievalSource.MANAGER_API
 
@@ -121,5 +131,6 @@ __all__ = [
     "get_runtime",
     "get_source",
     "is_manager_request",
+    "manager_principal",
     "require_knowledge_copy_principal",
 ]

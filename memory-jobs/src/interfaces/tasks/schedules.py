@@ -123,6 +123,20 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             queue=QueueName.MEMORY_SWEEP.value,
             priority=TaskPriority.BACKGROUND,
         ),
+        # Draft end-user cleanup, taken over from the API's ``draft-data-clean``
+        # beat entry. The sweep only enumerates active end users linked to a
+        # hosting user and dispatches one unit per user; the unit deactivates
+        # PostgreSQL first and then deletes graph nodes best-effort.
+        PeriodicTask(
+            key="draft-data-clean",
+            task=TaskName.DRAFT_DATA_SCAN.value,
+            schedule=crontab(hour=settings.draft_data_clean_hour, minute=0),
+            enabled=settings.draft_data_clean_enabled,
+            # A stale daily sweep is superseded by the next run.
+            expires=3600,
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
         PeriodicTask(
             key="write-all-workspaces-memory",
             task=TaskName.MEMORY_INCREMENT_WRITE_ALL_WORKSPACES.value,

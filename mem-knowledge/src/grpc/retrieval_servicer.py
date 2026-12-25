@@ -246,6 +246,7 @@ class KnowledgeRetrievalServicer(retrieval_pb2_grpc.KnowledgeRetrievalServiceSer
                         db,
                         policy_request,
                         principal,
+                        allow_qa=_source(context) is not KnowledgeRetrievalSource.EXTERNAL_API,
                     )
                 body = success_body(
                     policy.model_dump(mode="json", by_alias=True),

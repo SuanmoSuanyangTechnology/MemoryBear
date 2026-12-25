@@ -8,12 +8,10 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
 from ...application.runtime import ProcessRuntime
-from ...errors import KnowledgeError
 from ...repositories.wiki_faq import read, write
 from ...services import wiki_faq as service
-from ..dependencies import Principal, get_principal, get_runtime, get_source
+from ..dependencies import Principal, get_runtime, manager_principal
 from ..permission_dependencies import exempt
-from ..schemas.chunk import KnowledgeRetrievalSource
 from ..schemas.common import SuccessEnvelope, success
 from ..schemas.wiki_faq import (
     FAQApprove,
@@ -24,16 +22,6 @@ from ..schemas.wiki_faq import (
     FAQEdit,
     FAQEnabled,
 )
-
-
-def manager_principal(
-    principal: Annotated[Principal, Depends(get_principal)],
-    source: Annotated[KnowledgeRetrievalSource, Depends(get_source)],
-) -> Principal:
-    if source != KnowledgeRetrievalSource.MANAGER_API:
-        raise KnowledgeError.from_code("KB_HTTP_FORBIDDEN")
-    return principal
-
 
 router = APIRouter(prefix="/knowledges/{kb_id}/faqs", tags=["wiki-faq"])
 PrincipalDep = Annotated[Principal, Depends(manager_principal)]

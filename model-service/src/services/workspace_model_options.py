@@ -20,7 +20,9 @@ import logging
 import uuid
 from typing import Any
 
+from redbear_model import ModelProfile
 from redbear_model.contracts import requires_bound_routing
+from redbear_model.knowledge import KNOWLEDGE_MODEL_FIELDS, matches_knowledge_model_field
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
@@ -37,7 +39,7 @@ from ..models.models_model import (
     ModelConfig,
     ModelProvider,
 )
-from .channel_registry import candidate_channels_batch_sync
+from .channel_registry import SOURCE, candidate_channels_batch_sync
 from .model_profile_view import custom_outputs, profile_of
 
 logger = logging.getLogger(__name__)
@@ -48,8 +50,8 @@ WORKSPACE_MODEL_SLOTS = ("llm", "embedding", "rerank", *_MODALITY_SLOTS)
 _CACHE_TTL_SECONDS = 300
 
 
-def _serialize_option(model: ModelConfig) -> dict[str, Any]:
-    profile = profile_of(model)
+def _serialize_option(model: ModelConfig, profile: ModelProfile | None = None) -> dict[str, Any]:
+    profile = profile or profile_of(model)
     custom = model.custom_channel_id is not None and not model.is_legacy_channel
     return {
         "id": str(model.id),
@@ -140,6 +142,37 @@ def _group_options(models: list[ModelConfig]) -> dict[str, list[dict[str, Any]]]
     return grouped
 
 
+def get_knowledge_model_options(
+    db: Session, *, tenant_id: uuid.UUID
+) -> dict[str, list[dict[str, Any]]]:
+    """按知识库用途实时筛选，避免复用空间音频聊天候选或过期的渠道缓存。"""
+    grouped: dict[str, list[dict[str, Any]]] = {
+        slot: [] for slot in KNOWLEDGE_MODEL_FIELDS.values()
+    }
+    # 渠道批查也会构造运行时快照，先剔除损坏记录，避免单行异常拖垮全部分组。
+    candidates = []
+    profiles = {}
+    for model in _accessible_models(db, tenant_id):
+        try:
+            profile = SOURCE.config_snapshot(model).profile
+        except ValueError:
+            logger.warning("跳过能力配置无效的模型 model_id=%s", model.id)
+            continue
+        slots = [
+            slot for field, slot in KNOWLEDGE_MODEL_FIELDS.items()
+            if matches_knowledge_model_field(field, profile, model.provider)
+        ]
+        if slots:
+            candidates.append(model)
+            profiles[model.id] = (profile, slots)
+    for model in _drop_models_without_channel(db, candidates, tenant_id):
+        profile, slots = profiles[model.id]
+        option = _serialize_option(model, profile)
+        for slot in slots:
+            grouped[slot].append(option)
+    return grouped
+
+
 def get_workspace_model_options(
     db: Session, *, tenant_id: uuid.UUID
 ) -> dict[str, list[dict[str, Any]]]:
@@ -227,5 +260,6 @@ def get_workspace_model_option_items(
 __all__ = [
     "WORKSPACE_MODEL_SLOTS",
     "get_workspace_model_option_items",
+    "get_knowledge_model_options",
     "get_workspace_model_options",
 ]

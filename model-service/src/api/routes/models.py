@@ -49,6 +49,7 @@ from ...services.model_profile_view import wire_model_base, wire_model_config
 from ...services.model_quota import check_model_activation_quota, check_model_quota
 from ...services.model_service import ModelBaseService, ModelConfigService
 from ...services.platform_probe import ProbeContext
+from ...services.workspace_model_options import get_knowledge_model_options
 from ..dependencies import (
     InvokePrincipal,
     Principal,
@@ -59,7 +60,7 @@ from ..dependencies import (
     get_sync_db,
 )
 from ..schemas.common import fail, success
-from ..schemas.response_schema import ApiResponse
+from ..schemas.response_schema import ApiResponse, KnowledgeModelOptionsResponse
 
 logger = logging.getLogger(__name__)
 
@@ -253,6 +254,15 @@ def delete_custom_connection(
     return success(data=custom_connection.maintain(
         db, principal, connection_id, EditConnection(version=version), delete=True
     ))
+
+
+@router.get("/knowledge-options", response_model=KnowledgeModelOptionsResponse)
+def list_knowledge_model_options(
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_sync_db),
+):
+    """当前租户可用于知识库各选择框的模型，无候选时返回空数组。"""
+    return success(data=get_knowledge_model_options(db, tenant_id=principal.tenant_id))
 
 
 @router.get("/type", response_model=ApiResponse, dependencies=[Depends(_filter_read)])

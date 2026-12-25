@@ -467,6 +467,15 @@ class DashScopeASRAdapter:
             url = (
                 _object(result).get("transcription_url") if result is not None else None
             )
+            # 旧版使用 result，新版文件转写按输入文件返回 results。
+            # 本适配器每次只提交一个文件，不能把其他子任务的结果当作当前文件。
+            if not url and normalized == AudioTaskStatus.SUCCEEDED and "results" in output:
+                results = _list(output["results"])
+                if len(results) != 1:
+                    raise ValueError("Expected exactly one ASR result")
+                item = _object(results[0])
+                if item.get("subtask_status") == "SUCCEEDED":
+                    url = item.get("transcription_url")
             if url is not None and not isinstance(url, str):
                 raise ValueError("Invalid result reference")
             return AudioTask(

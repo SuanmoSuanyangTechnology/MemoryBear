@@ -14,6 +14,7 @@ from ..knowledge_graph.config import GraphPipeline
 from ..models.chunk import DocumentChunk
 
 if TYPE_CHECKING:
+    from ...repositories.qa import Library
     from ..faq.index import FAQTarget
 
 
@@ -104,6 +105,7 @@ class RetrievalTarget:
     embedding: ModelRuntimeSnapshot
     reranker: ModelRuntimeSnapshot | None
     faq: FAQTarget | None = None
+    qa: Library | None = None
 
 
 @dataclass(frozen=True)

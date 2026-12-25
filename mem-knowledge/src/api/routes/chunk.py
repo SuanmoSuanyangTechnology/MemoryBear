@@ -315,6 +315,7 @@ async def get_retrieval_policy(
             db,
             policy_request,
             principal,
+            allow_qa=(await get_source(request)) is not KnowledgeRetrievalSource.EXTERNAL_API,
         )
     return _success(
         request,
