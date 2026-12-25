@@ -8,23 +8,24 @@ from importlib.resources import files
 
 from .codes import code_name, is_known_code
 from .diagnostics import redact, truncate_utf8
+from .i18n import normalize_locale
 from .messages import user_message
 
 
 @lru_cache(maxsize=2)
 def _messages(locale: str) -> dict[str, str]:
     catalog = json.loads(
-        files(__package__).joinpath("locales", f"{locale}.json").read_text()
+        files(__package__).joinpath("locales", f"{locale}.json").read_text(encoding="utf-8")
     )
     return catalog.get("knowledge_codes", {})
 
 
 def knowledge_message(
-    code: int, locale: str = "zh", *, legacy_message: str | None = None
+    code: int, locale: str | None = "zh", *, legacy_message: str | None = None
 ) -> str:
     if not is_known_code(code) and legacy_message:
         return legacy_message
-    language = "en" if locale.lower().split("-")[0] == "en" else "zh"
+    language = normalize_locale(locale) or "zh"
     return (
         _messages(language).get(code_name(code))
         or user_message(code, language)
