@@ -349,14 +349,14 @@ async def copy_knowledge(
         if source is not None and source.is_qa:
             from ...services.qa.copy import copy_library
 
-            data = await copy_library(db, source, principal, runtime, name)
-            return _success(request, data, "Knowledge base copied")
-        data = await knowledge_copy_service.copy_knowledge_configuration(
-            db,
-            knowledge_id,
-            principal,
-            name=name,
-        )
+            data = await copy_library(db, source, principal, name)
+        else:
+            data = await knowledge_copy_service.copy_knowledge_configuration(
+                db,
+                knowledge_id,
+                principal,
+                name=name,
+            )
     return _success(
         request,
         data,
