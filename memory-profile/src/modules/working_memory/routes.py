@@ -1,7 +1,7 @@
 """Internal routes for working-memory read endpoints (T01–T04).
 
-All five routes are shared with the V1 working-memory controller through
-``memory_profile_proxy`` and tracked by the external API contract.
+All five routes are available through the gateway's API-key allowlist and
+tracked with ``@external_api``.
 
 Response ``msg`` strings stay hardcoded on purpose: the monolith returns the
 same literals regardless of request language, so these endpoints do not
