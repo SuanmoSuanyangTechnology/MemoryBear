@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
-from sqlalchemy import Text, and_, cast, or_
+from sqlalchemy import Text, and_, cast, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -558,6 +558,34 @@ class ModelCatalogService:
         return lifecycle.get("phase") == "retired" or lifecycle.get("is_callable") is False
 
     @staticmethod
+    def _listing_eligibility_error(model: ModelBase) -> BusinessException | None:
+        if getattr(model, "upstream_missing_at", None) is not None:
+            return BusinessException("模型已从上游目录消失，不能上架", BizCode.STATE_CONFLICT)
+        if bool(
+            getattr(model, "is_deprecated", False)
+        ) or ModelCatalogService._upstream_unavailable(model):
+            return BusinessException("模型当前不可上架", BizCode.MODEL_DEPRECATED)
+        if not getattr(model, "cost_prices", None) or not getattr(model, "billing_type", None):
+            return BusinessException("模型缺少有效成本价，不能上架", BizCode.MODEL_CONFIG_INVALID)
+        if _metadata(model).get("pricing_valid") is False:
+            return BusinessException("模型成本价无效，不能上架", BizCode.MODEL_CONFIG_INVALID)
+        from .model_pricing_rules import ensure_supported_dimensions
+
+        try:
+            ensure_supported_dimensions(model.cost_prices, model.billing_type)
+        except BusinessException as exc:
+            return exc
+        return None
+
+    @staticmethod
+    def _listing_price_error(
+        model: ModelBase, current_version: ModelPriceVersion | None
+    ) -> BusinessException | None:
+        if current_version is None or not current_version.sale_prices:
+            return BusinessException("模型缺少当前生效售价，不能上架", BizCode.MODEL_CONFIG_INVALID)
+        return None
+
+    @staticmethod
     def set_listing(
         db: Session, *, model_id: uuid.UUID, listing_status: str, actor_id: uuid.UUID
     ) -> dict[str, Any]:
@@ -576,30 +604,18 @@ class ModelCatalogService:
             }
         now = utcnow_naive()
         if listing_status == "listed":
-            if getattr(model, "upstream_missing_at", None) is not None:
-                raise BusinessException("模型已从上游目录消失，不能上架", BizCode.STATE_CONFLICT)
-            if bool(
-                getattr(model, "is_deprecated", False)
-            ) or ModelCatalogService._upstream_unavailable(model):
-                raise BusinessException("模型当前不可上架", BizCode.MODEL_DEPRECATED)
-            if not getattr(model, "cost_prices", None) or not getattr(model, "billing_type", None):
-                raise BusinessException(
-                    "模型缺少有效成本价，不能上架", BizCode.MODEL_CONFIG_INVALID
-                )
-            if _metadata(model).get("pricing_valid") is False:
-                raise BusinessException("模型成本价无效，不能上架", BizCode.MODEL_CONFIG_INVALID)
-            from .model_pricing_rules import ensure_supported_dimensions
-
-            ensure_supported_dimensions(model.cost_prices, model.billing_type)
+            eligibility_error = ModelCatalogService._listing_eligibility_error(model)
+            if eligibility_error is not None:
+                raise eligibility_error
             ModelPricingService.finalize_due_for_models(db, [model], now=now, commit=False)
             versions = ModelPricingService.current_versions_for_models(
                 db, [model], now=now, commit=False
             )
-            current_version = versions.get(model.id)
-            if current_version is None or not current_version.sale_prices:
-                raise BusinessException(
-                    "模型缺少当前生效售价，不能上架", BizCode.MODEL_CONFIG_INVALID
-                )
+            price_error = ModelCatalogService._listing_price_error(
+                model, versions.get(model.id)
+            )
+            if price_error is not None:
+                raise price_error
             model.listing_status = "listed"
             model.listed_at = now
             model.listed_by = actor_id
@@ -623,6 +639,137 @@ class ModelCatalogService:
             "updated_at": updated_at_ms,
         }
 
+    @staticmethod
+    def batch_set_listing(
+        db: Session,
+        *,
+        model_base_ids: list[uuid.UUID],
+        listing_status: str,
+        actor_id: uuid.UUID,
+    ) -> dict[str, Any]:
+        if listing_status not in {"listed", "not_listed"}:
+            raise BusinessException(
+                "listing_status 只能是 listed 或 not_listed", BizCode.INVALID_PARAMETER
+            )
+        if not model_base_ids:
+            raise BusinessException("至少选择一个模型", BizCode.INVALID_PARAMETER)
+        ordered_ids = list(dict.fromkeys(model_base_ids))
+        rows = (
+            db.query(ModelBase)
+            .filter(ModelBase.id.in_(ordered_ids))
+            .order_by(ModelBase.id)
+            .with_for_update()
+            .all()
+        )
+        by_id = {row.id: row for row in rows}
+        now = utcnow_naive()
+        versions: dict[uuid.UUID, ModelPriceVersion] = {}
+        if listing_status == "listed" and rows:
+            ModelPricingService.finalize_due_for_models(db, rows, now=now, commit=False)
+            versions = ModelPricingService.current_versions_for_models(
+                db, rows, now=now, commit=False
+            )
+            db.flush()
+
+        items: list[dict[str, Any]] = []
+        listed_ids: list[uuid.UUID] = []
+        unlisted_ids: list[uuid.UUID] = []
+        official_ids: list[uuid.UUID] = []
+        for model_id in ordered_ids:
+            model = by_id.get(model_id)
+            if model is None:
+                items.append(
+                    _batch_listing_item(
+                        model_id,
+                        success=False,
+                        listing_status=None,
+                        updated_at=None,
+                        error=BusinessException("模型目录不存在", BizCode.MODEL_NOT_FOUND),
+                    )
+                )
+                continue
+            current_status = _listing_status(model)
+            current_updated_at = to_timestamp_ms(
+                getattr(model, "updated_at", None) or getattr(model, "created_at", None)
+            )
+            if current_status == listing_status:
+                items.append(
+                    _batch_listing_item(
+                        model_id,
+                        success=True,
+                        listing_status=current_status,
+                        updated_at=current_updated_at,
+                    )
+                )
+                continue
+            if listing_status == "listed":
+                error = ModelCatalogService._listing_eligibility_error(model)
+                if error is None:
+                    error = ModelCatalogService._listing_price_error(
+                        model, versions.get(model_id)
+                    )
+                if error is not None:
+                    items.append(
+                        _batch_listing_item(
+                            model_id,
+                            success=False,
+                            listing_status=current_status,
+                            updated_at=current_updated_at,
+                            error=error,
+                        )
+                    )
+                    continue
+                listed_ids.append(model_id)
+                if bool(getattr(model, "is_official", False)):
+                    official_ids.append(model_id)
+            else:
+                unlisted_ids.append(model_id)
+            items.append(
+                _batch_listing_item(
+                    model_id,
+                    success=True,
+                    listing_status=listing_status,
+                    updated_at=to_timestamp_ms(now),
+                )
+            )
+
+        if listed_ids:
+            db.execute(
+                update(ModelBase)
+                .where(ModelBase.id.in_(listed_ids))
+                .values(
+                    listing_status="listed",
+                    listed_at=now,
+                    listed_by=actor_id,
+                    updated_at=now,
+                )
+            )
+        if unlisted_ids:
+            db.execute(
+                update(ModelBase)
+                .where(ModelBase.id.in_(unlisted_ids))
+                .values(listing_status="not_listed", updated_at=now)
+            )
+        if listed_ids or unlisted_ids:
+            db.commit()
+            if official_ids:
+                try:
+                    from .model_plaza_service import ModelPlazaService
+
+                    db.expire_all()
+                    ModelPlazaService.provision_official_models_for_tenants(db, official_ids)
+                except Exception:
+                    db.rollback()
+                    logger.exception(
+                        "Official model backfill failed for %s", official_ids
+                    )
+        succeeded = sum(1 for item in items if item["success"])
+        return {
+            "items": items,
+            "success_count": succeeded,
+            "failed_count": len(items) - succeeded,
+        }
+
 
 def serialize_sync_job(job: ModelCatalogSyncJob) -> dict[str, Any]:
     counts = dict(job.counts or {})
@@ -637,6 +784,27 @@ def serialize_sync_job(job: ModelCatalogSyncJob) -> dict[str, Any]:
         "started_at": to_timestamp_ms(job.started_at),
         "finished_at": to_timestamp_ms(job.finished_at),
         "error_message": job.error_message,
+    }
+
+
+def _batch_listing_item(
+    model_base_id: uuid.UUID,
+    *,
+    success: bool,
+    listing_status: str | None,
+    updated_at: int | None,
+    error: BusinessException | None = None,
+) -> dict[str, Any]:
+    error_code = None
+    if error is not None:
+        error_code = error.code.value if hasattr(error.code, "value") else error.code
+    return {
+        "model_base_id": str(model_base_id),
+        "success": success,
+        "listing_status": listing_status,
+        "updated_at": updated_at,
+        "error_code": error_code,
+        "error_message": error.message if error is not None else None,
     }
 
 

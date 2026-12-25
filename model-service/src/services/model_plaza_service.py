@@ -353,8 +353,32 @@ class ModelPlazaService:
         Existing tenant configs are never modified or reactivated. Each batch
         uses one existence query and one bulk insert, then commits separately.
         """
-        model = db.query(ModelBase).filter(ModelBase.id == model_base_id).first()
-        if not _official_model_available(model):
+        return ModelPlazaService.provision_official_models_for_tenants(
+            db, [model_base_id], batch_size=batch_size
+        )
+
+    @staticmethod
+    def provision_official_models_for_tenants(
+        db: Session,
+        model_base_ids: list[uuid.UUID],
+        *,
+        batch_size: int = 500,
+    ) -> int:
+        """Backfill official, listed models to tenants with a platform channel.
+
+        Existing tenant configs are never modified or reactivated. Each tenant
+        batch uses one existence query and one bulk insert, then commits separately.
+        """
+        if not model_base_ids:
+            return 0
+        models = (
+            db.query(ModelBase)
+            .filter(ModelBase.id.in_(model_base_ids))
+            .order_by(ModelBase.id)
+            .all()
+        )
+        models = [model for model in models if _official_model_available(model)]
+        if not models:
             return 0
         tenant_rows = (
             db.query(ModelChannel.tenant_id)
@@ -379,29 +403,30 @@ class ModelPlazaService:
                 ModelChannel.api_base.is_(None),
                 ~ModelChannel.extra.op("?")("revoked"),
             ).order_by(ModelChannel.tenant_id).with_for_update().all()]
-            existing_ids = {
-                row[0]
-                for row in (
-                    db.query(ModelConfig.tenant_id)
-                    .filter(
-                        ModelConfig.model_id == model.id,
-                        ModelConfig.tenant_id.in_(batch),
-                        ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
-                        ModelConfig.channel_id.is_(None),
-                    )
-                    .all()
+            existing = set(
+                db.query(ModelConfig.tenant_id, ModelConfig.model_id)
+                .filter(
+                    ModelConfig.model_id.in_([model.id for model in models]),
+                    ModelConfig.tenant_id.in_(batch),
+                    ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
+                    ModelConfig.channel_id.is_(None),
                 )
-            }
-            missing = [tenant_id for tenant_id in batch if tenant_id not in existing_ids]
+                .all()
+            )
+            missing = [
+                _build_tenant_platform_config(model, tenant_id=tenant_id)
+                for tenant_id in batch
+                for model in models
+                if (tenant_id, model.id) not in existing
+            ]
             if not missing:
                 db.commit()
                 continue
-            db.add_all(
-                [_build_tenant_platform_config(model, tenant_id=tenant_id) for tenant_id in missing]
-            )
+            db.add_all(missing)
             db.commit()
             created += len(missing)
-            invalidate_workspace_model_options(tuple(missing), public_catalog_changed=False)
+            invalidated = tuple(sorted({config.tenant_id for config in missing}, key=str))
+            invalidate_workspace_model_options(invalidated, public_catalog_changed=False)
         return created
 
     @staticmethod

@@ -9,6 +9,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Query
 from sqlalchemy.orm import Session
 
 from ...api.schemas.model_supply import (
+    BatchListingUpdateRequest,
     CatalogMetadataUpdateRequest,
     DefaultModelConfigUpdateRequest,
     ListingUpdateRequest,
@@ -173,6 +174,22 @@ def set_catalog_model_listing(
         ),
         msg="模型上架状态更新成功",
     )
+
+
+@platform_router.post("/models/batch-listing", response_model=ApiResponse)
+def batch_set_catalog_model_listing(
+    body: BatchListingUpdateRequest,
+    db: DbSession,
+    principal: Caller,
+):
+    data = ModelCatalogService.batch_set_listing(
+        db,
+        model_base_ids=body.model_base_ids,
+        listing_status=body.listing_status,
+        actor_id=principal.actor_id,
+    )
+    msg = "模型批量上架完成" if body.listing_status == "listed" else "模型批量下架完成"
+    return success(data=data, msg=msg)
 
 
 @platform_router.get("/default-model-config", response_model=ApiResponse)
