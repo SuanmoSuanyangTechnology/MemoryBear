@@ -124,9 +124,9 @@ def _success(
 @router.get("/knowledgetype", response_model=SuccessEnvelope[list[str]])
 @exempt("知识库类型枚举：公开字典接口")
 async def get_knowledge_types(request: Request) -> SuccessEnvelope[list[str]]:
-    types = [kind for kind in KnowledgeType if kind != KnowledgeType.QA]
+    types = [kind.value for kind in KnowledgeType if kind != KnowledgeType.QA]
     if await get_source(request) is KnowledgeRetrievalSource.EXTERNAL_API:
-        types.append(KnowledgeType.QA)
+        types.append(KnowledgeType.QA.value)
     return _success(request, types, "Successfully obtained the knowledge type")
 
 

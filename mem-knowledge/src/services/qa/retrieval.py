@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from ...api.schemas.chunk import ImageRetrievalQuery, RetrieveType
 from ...api.schemas.knowledge_metadata import MetadataFilterMode
+from ...api.schemas.knowledge_retrieval import KnowledgeRetrievalRequest
 from ...api.schemas.qa_entries import normalized
 from ...errors import KnowledgeError
 from ...errors.mapping import map_text_embedding_error
@@ -27,7 +28,7 @@ MAX_DEPTH = 500
 MAX_ROUNDS = 5
 
 
-def query_error(request, kind: RetrieveType) -> KnowledgeError | None:
+def query_error(request: KnowledgeRetrievalRequest, kind: RetrieveType) -> KnowledgeError | None:
     if isinstance(request.normalized_query, ImageRetrievalQuery):
         return KnowledgeError.from_code("KB_FAQ_IMAGE_QUERY_UNSUPPORTED")
     if request.file_names_filter:

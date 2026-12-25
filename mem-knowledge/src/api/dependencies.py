@@ -121,7 +121,7 @@ def manager_principal(
 
 
 def supports_qa_libraries(request: Request) -> bool:
-    """问答库管理仅对管理端和对外 API 开放，条目操作仍要求管理端身份。"""
+    """仅判断问答库配置和增删改查入口。条目、分享和检索策略独立鉴权。"""
     return _resolve_source_value(request) in {
         KnowledgeRetrievalSource.MANAGER_API,
         KnowledgeRetrievalSource.EXTERNAL_API,
