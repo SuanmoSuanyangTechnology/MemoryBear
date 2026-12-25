@@ -7,6 +7,8 @@
 最终路径: /v1/memory/work/{end_user_id}/conversations
          /v1/memory/work/{end_user_id}/messages
          /v1/memory/work/{end_user_id}/source_messages
+         /v1/memory/work/{end_user_id}/detail
+         /v1/memory/work/{end_user_id}/sources
 认证方式: API Key (@require_api_key_self_db)
 """
 
@@ -140,3 +142,50 @@ async def get_source_messages(
         current_user=current_user,
     )
     return result
+
+
+async def _resolve_work_user(request: Request, end_user_id: str, api_key_auth: ApiKeyAuth):
+    language = await get_current_language(request)
+    async with get_async_db_context() as db:
+        end_user = await validate_end_user_in_workspace_async(
+            db, end_user_id, api_key_auth.workspace_id, locale=language
+        )
+        uid = end_user.id
+        current_user = await get_current_user_snapshot_from_api_key_async(db, api_key_auth)
+
+    # profile 按路径读取用户 ID；合并用户时仅改传参不会改变代理转发的路径。
+    if str(uid) != end_user_id:
+        prefix, _, action = request.scope["path"].rsplit("/", 2)
+        path = f"{prefix}/{uid}/{action}"
+        request = Request({**request.scope, "path": path, "raw_path": path.encode("utf-8"),
+                           "path_params": {**request.path_params, "end_user_id": str(uid)}})
+    return request, uid, current_user
+
+
+@router.get("/{end_user_id}/detail", response_model=ApiResponse)
+@require_api_key_self_db(scopes=["memory"])
+async def get_conversation_detail(
+        request: Request,
+        end_user_id: str,
+        conversation_id: UUID = Query(..., description="会话 ID"),
+        api_key_auth: ApiKeyAuth = None,
+):
+    """获取终端用户的会话详情，按需生成会话摘要。"""
+    request, uid, current_user = await _resolve_work_user(request, end_user_id, api_key_auth)
+    return await memory_working_controller.get_conversation_detail(
+        request=request, end_user_id=str(uid), conversation_id=conversation_id, current_user=current_user,
+    )
+
+
+@router.get("/{end_user_id}/sources", response_model=ApiResponse)
+@require_api_key_self_db(scopes=["memory"])
+async def get_sources(
+        request: Request,
+        end_user_id: str,
+        api_key_auth: ApiKeyAuth = None,
+):
+    """获取终端用户的 API/MCP 消息来源统计。"""
+    request, uid, current_user = await _resolve_work_user(request, end_user_id, api_key_auth)
+    return await memory_working_controller.get_sources(
+        request=request, end_user_id=uid, current_user=current_user,
+    )
