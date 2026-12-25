@@ -304,7 +304,6 @@ def _write_columns(
             default_model_notice_pending=False,
         )
     )
-    workspace_repository.check_workspace_bindings(db, workspace_id)
     db.commit()
 
 
@@ -323,14 +322,12 @@ def _rollback_columns(
     """
 
     try:
-        result = db.execute(
+        db.execute(
             update(Workspace)
             .where(Workspace.id == workspace_id)
             .where(Workspace.embedding.is_not_distinct_from(written_embedding))
             .values(**pre_image)
         )
-        if result.rowcount:
-            workspace_repository.check_workspace_bindings(db, workspace_id)
         db.commit()
         return True
     except Exception:
@@ -426,10 +423,6 @@ def update_workspace_models(
     written_embedding = selection.get("embedding")
     marker = None
     if pre_image["embedding"] != written_embedding:
-        if written_embedding is not None and pre_image["embedding"] is not None:
-            memory_profile.prepare_embedding_switch(
-                tenant_id=tenant_id, workspace_id=workspace_id, model_id=written_embedding
-            )
         marker = workspace_switch_recovery.mark_switch(
             workspace_id=workspace_id,
             tenant_id=tenant_id,

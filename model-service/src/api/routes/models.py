@@ -684,8 +684,6 @@ def update_model(
         if model_data.is_active:
             ChannelApiKeyService.assert_enableable(db, model_config, principal.tenant_id)
         elif model_config.is_active:
-            if model_config.provider == ModelProvider.COMPOSITE:
-                ModelConfigService.check_group_references(db, principal, model_config)
             # 显式禁用（true→false 跃迁）引用门禁（D13②）：编辑已禁用模型不误拦
             impact = collect_model_impact(db, [model_id])
             if impact["total"] > 0:

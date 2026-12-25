@@ -7,7 +7,6 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from redbear_model.binding_writes import ModelBindingSession
 from sqlalchemy import create_engine, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -64,7 +63,6 @@ class PostgresManager:
                     connect_args=connect_args,
                 )
                 self._session_factory = sessionmaker(
-                    class_=ModelBindingSession,
                     bind=self._engine,
                     autoflush=False,
                     expire_on_commit=False,

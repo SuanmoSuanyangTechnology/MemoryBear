@@ -27,6 +27,7 @@ interface RecallTestResultProps {
   handleCopy?: (text?: string) => void;
   handleInsert?: (parentChunkId?: string) => void;
   isParentChildMode?: boolean | string;
+  showScore?: boolean;
 }
 
 const RecallTestResult = ({ 
@@ -43,7 +44,8 @@ const RecallTestResult = ({
   parserMode = 0,
   handleCopy,
   handleInsert,
-  isParentChildMode
+  isParentChildMode,
+  showScore = true
 }: RecallTestResultProps) => {
   const { t } = useTranslation();
   const { hasAction } = usePermission();
@@ -302,7 +304,7 @@ const RecallTestResult = ({
         const score = item.metadata?.score ?? 1;
         const scorePercentage = score * 100;
         const colorClass = getScoreColorClass(score);
-        const showScore = item.metadata?.score !== null && item.metadata?.score !== undefined;
+        const hasScore = showScore && item.metadata?.score !== null && item.metadata?.score !== undefined;
         const children = item.children || [];
         return (
           <Flex
@@ -316,8 +318,8 @@ const RecallTestResult = ({
                 <EditOutlined className='rb:text-[#155EEF] rb:text-base' />
               </div>
             )}
-            <Flex align="center" justify={showScore ? "space-between" : 'end'}>
-              {showScore && (
+            <Flex align="center" justify={hasScore ? "space-between" : 'end'}>
+              {hasScore && (
                 <span className={`${colorClass} rb:text-xl rb:font-semibold`}>
                   {scorePercentage.toFixed(1)}% {t('knowledgeBase.similarity')}
                 </span>

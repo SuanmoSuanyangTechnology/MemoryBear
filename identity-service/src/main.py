@@ -9,12 +9,16 @@ models（只读模型）/ repositories（DB 访问）；config/db/redis/keys 为
 """
 import asyncio
 import logging
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from observability_core.logging import setup_logging
 from observability_core.middleware import TraceIdMiddleware
 from observability_core.request_logging import RequestLoggingMiddleware
+from redbear_model.bindings import client as references
+from redbear_model.bindings import community
 from redbear_model.bindings.api import install as install_model_references
 
 from src import db
@@ -59,7 +63,8 @@ SensitiveDataFilter.configure(settings)
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    await references.activate(app.state.reference_host)
     await db.init_db()
     db.init_sync_db()
     # 本服务是权限表建表+播种的单一 owner：create_all 只补缺失六表，
@@ -123,7 +128,10 @@ register_identity_plugins()
 app.add_middleware(RequestLoggingMiddleware, service_name="identity-service")
 app.add_middleware(TraceIdMiddleware)
 app.add_middleware(LanguageContextMiddleware)
-install_model_references(app, "identity", lambda _: db.get_async_db_context())
+install_model_references(
+    app, "identity", lambda _: db.get_async_db_context(),
+    host=community.load("identity", root=Path(__file__).resolve().parent.parent.parent),
+)
 app.include_router(jwks.router)
 app.include_router(billing_token.router)
 app.include_router(user_snapshot.router)

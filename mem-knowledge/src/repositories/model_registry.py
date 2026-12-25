@@ -25,7 +25,6 @@ from ..models.references import ModelConfig
 def _config_snapshot(config: ModelConfig) -> ModelConfigSnapshot:
     return ModelConfigSnapshot(
         model_config_id=config.id,
-        custom_channel_id=config.custom_channel_id,
         tenant_id=config.tenant_id,
         provider=ModelProvider(config.provider),
         name=config.name,

@@ -54,26 +54,16 @@ def read(src: Source) -> None:
         )
 
     wanted = {str(i) for i in src.wanted or ()}
-    if preset is not None and src.changed != "workspaces":
+    if preset is not None:
         for slot in SLOTS:
             key = f"{slot}_model_config_id"
             src.add(preset[key], "workspace_default_model_presets", preset.id, None, key, slot)
         if q.impact:
             _impact(src, preset, True, wanted)
-    if src.changed == "workspace_default_model_presets":
-        return
-    for w in src.rows(
-        """
-        SELECT id, name, is_active, is_default_config, llm, embedding,
+    for w in src.rows("""
+        SELECT id, name, is_active, llm, embedding,
                rerank, vision, audio, video FROM workspaces WHERE (:public OR tenant_id=:tenant)
-    """,
-        "id",
-    ):
-        default = w.is_default_config and preset is not None
-        if q.history:
-            src.prior(w.embedding, preset.embedding_model_config_id if default else None)
-            data.workspace_ids.append(w.id)
-            continue
+    """):
         if q.impact:
             _impact(src, w, False, wanted)
             if not q.public:
@@ -82,8 +72,7 @@ def read(src: Source) -> None:
         if not w.is_active:
             continue
         data.workspace_ids.append(w.id)
-        if default:
-            continue
+        # 默认模板只在写入时使用，已有空间按自己保存的六个槽位运行。
         for slot in SLOTS:
             src.add(w[slot], "workspaces", w.id, w.id, slot, slot, label=w.name)
 

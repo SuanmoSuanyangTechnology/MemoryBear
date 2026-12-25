@@ -11,25 +11,19 @@ from . import client
 from .contracts import Apps, AppSpaces
 from .source import Source
 
-# 仅取实际参与选择的字段。不同应用配置表分别批量读取，写入时只查询变更来源。
+# 仅取实际参与选择的字段。不同应用配置表分别批量读取。
 _CONFIGS = {
     "agent_configs": (
         "a.type='agent'",
         "a.type",
         "r.default_model_config_id",
-        (
-            "jsonb_build_object('tools',r.tools,'model_parameters',r.model_parameters,"
-            "'knowledge_retrieval',r.knowledge_retrieval)"
-        ),
+        "jsonb_build_object('knowledge_retrieval',r.knowledge_retrieval)",
     ),
     "multi_agent_configs": (
         "a.type='multi_agent'",
         "a.type",
         "r.default_model_config_id",
-        (
-            "jsonb_build_object('supervisor_config',r.supervisor_config,'model_parameters',r.model_parameters,"
-            "'orchestration_mode',r.orchestration_mode,'sub_agents',r.sub_agents)"
-        ),
+        "jsonb_build_object('knowledge_retrieval',r.supervisor_config->'knowledge_retrieval')",
     ),
     "workflow_configs": (
         "a.type IN ('workflow','pure_workflow')",
@@ -47,17 +41,12 @@ def read(src: Source) -> None:
         _impact(src)
         return
     for source, (condition, kind, default, config) in _CONFIGS.items():
-        if src.changed not in (None, "apps", source):
-            continue
-        for row in src.rows(
-            f"""
+        for row in src.rows(f"""
             SELECT a.workspace_id, a.id app_id, a.name, r.id, {kind} AS type, {default} AS model,
                    {config} AS cfg, {"r.version" if source == "app_releases" else "NULL"} AS version
             FROM apps a JOIN {source} r ON r.app_id=a.id
             WHERE a.is_active AND a.workspace_id = ANY(:spaces) AND {condition}
-        """,
-            "a.id" if src.changed == "apps" else "r.id",
-        ):
+        """):
             _config(src, source, row)
 
 
@@ -79,9 +68,7 @@ def _config(src: Source, source: str, row: Any) -> None:
         src.data.invalid.append(prefix + "config")
         return
 
-    def add(
-        value: object, slot: str, params: dict | None = None, kind: str = "llm"
-    ) -> None:
+    def add(value: object, slot: str, kind: str = "llm") -> None:
         src.add(
             value,
             source,
@@ -89,21 +76,16 @@ def _config(src: Source, source: str, row: Any) -> None:
             row.workspace_id,
             slot,
             kind,
-            params=params,
             label=row.name,
             version=row.version,
         )
 
-    params = cfg
-    if row.type == "multi_agent":
-        params = {**cfg, **(cfg.get("supervisor_config") or {})}
-    add(row.model, "default_model_config_id", params)
+    add(row.model, "default_model_config_id")
     if row.type in ("agent", "multi_agent"):
-        add(
-            (params.get("knowledge_retrieval") or {}).get("reranker_id"),
-            "knowledge_retrieval.reranker_id",
-            kind="rerank",
-        )
+        retrieval = cfg.get("knowledge_retrieval")
+        if row.type == "multi_agent":
+            retrieval = (cfg.get("supervisor_config") or {}).get("knowledge_retrieval", retrieval)
+        add((retrieval or {}).get("reranker_id"), "knowledge_retrieval.reranker_id", "rerank")
     if row.type not in ("workflow", "pure_workflow"):
         return
     nodes = cfg.get("nodes")
@@ -120,17 +102,13 @@ def _config(src: Source, source: str, row: Any) -> None:
             src.data.invalid.append(prefix + loc + "config")
             continue
         if kind in ("llm", "question-classifier", "parameter-extractor"):
-            add(opts.get("model_id"), slot + "model_id", opts)
+            add(opts.get("model_id"), slot + "model_id")
         elif kind == "agent" and opts.get("mode") != "reference":
             model, retrieval = opts.get("model") or {}, opts.get("knowledge_retrieval") or {}
             if not isinstance(model, dict) or not isinstance(retrieval, dict):
                 src.data.invalid.append(prefix + loc + "agent")
                 continue
-            add(
-                model.get("model_id"),
-                slot + "model.model_id",
-                {**opts, **(model.get("completion_params") or {})},
-            )
+            add(model.get("model_id"), slot + "model.model_id")
             add(
                 retrieval.get("reranker_id") or opts.get("reranker_id"),
                 slot + "reranker_id",
@@ -143,11 +121,7 @@ def _config(src: Source, source: str, row: Any) -> None:
                 if not isinstance(model, dict):
                     src.data.invalid.append(prefix + loc + "metadata_model")
                     continue
-                add(
-                    model.get("model_id"),
-                    slot + "metadata_model.model_id",
-                    model.get("completion_params"),
-                )
+                add(model.get("model_id"), slot + "metadata_model.model_id")
 
 
 def config_model_refs(config: Any) -> set[str]:

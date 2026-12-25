@@ -30,6 +30,7 @@ class TaskName(StrEnum):
 
     #: Smokes the worker path end to end (no DB, no LLM).
     HEALTH_PING = "memory_jobs.health.ping"
+    PREDICTION_REPORT_PDF = "memory_jobs.prediction_report.render_pdf"
     #: One user's insight + summary cache columns.
     PROFILE_CACHE_GENERATE = "memory_jobs.profile_cache.generate"
     #: Fan a whole workspace out into ``PROFILE_CACHE_GENERATE`` units.

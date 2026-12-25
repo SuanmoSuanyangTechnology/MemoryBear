@@ -14,8 +14,6 @@ from redbear_model import (
     ModelConfigInactiveError,
     ModelConfigNotFoundError,
 )
-from redbear_model.bindings import client as model_bindings
-from redbear_model.contracts import requires_bound_routing
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,8 +37,7 @@ from ..integrations.model.views import (
     is_qwen3_vl_embedding_view,
     is_qwen3_vl_rerank_view,
 )
-from ..models.owned import ChunkIndexBuild, Chunk, Document, Knowledge, KnowledgeShare, PermissionType
-from ..models.owned.chunk_jobs import KnnStage
+from ..models.owned import Chunk, Document, Knowledge, KnowledgeShare, PermissionType
 from ..parser_configuration import to_runtime
 from ..rag.knowledge_graph.config import (
     GraphPipeline,
@@ -452,6 +449,11 @@ class KnowledgeRetrievalPreparation:
 
         refs = await cls._resolve_retrievable_refs(db, request, principal, require_chunks=False)
         refs = cls._filter_rag_capable_refs(request, refs)
+        # V1 混查时，图片、文件名等文档专属条件只作用于支持的库。
+        # 若筛选后只剩问答库，仍返回具体校验错误，避免把不支持的查询当作零命中。
+        allow_skipping_qa = request.source is KnowledgeRetrievalSource.EXTERNAL_API and any(
+            not ref.knowledge.is_qa for ref in refs
+        )
         # 首批索引可能先于知识库汇总计数可用。只复核计数为零的普通检索目标。
         uncounted = [
             ref.knowledge.id
@@ -486,9 +488,18 @@ class KnowledgeRetrievalPreparation:
         prepared = []
         for ref in refs:
             if ref.knowledge.is_qa:
-                from .qa.retrieval import validate
+                from .qa.retrieval import query_error
 
-                validate(request, cls._resolve_retrieve_type(request, ref.config))
+                error = query_error(request, cls._resolve_retrieve_type(request, ref.config))
+                if error is not None:
+                    if allow_skipping_qa:
+                        logger.info(
+                            "V1 混合检索跳过不支持当前查询的问答库 knowledge_id=%s reason=%s",
+                            ref.knowledge.id,
+                            error.code,
+                        )
+                        continue
+                    raise error
                 lib = await qa.load_library(db, ref.knowledge.id, active_only=True)
                 if lib is not None and lib.tenant_id == principal.tenant_id:
                     prepared.append(replace(ref, qa=lib))
@@ -587,8 +598,6 @@ class KnowledgeRetrievalPreparation:
                     require_active=require_active,
                 )
             )
-        if getattr(request, "source", None) is KnowledgeRetrievalSource.EXTERNAL_API:
-            return [ref for ref in refs if not ref.knowledge.is_qa]
         return refs
 
     @classmethod
@@ -807,49 +816,6 @@ class KnowledgeRetrievalPreparation:
             raise KnowledgeError.from_code(
                 "KB_GRAPH_PIPELINE_MISMATCH",
             )
-        # 同模型 KNN 迁移与换模型重建共用索引命名，按所属知识库和活动代次核对。
-        original_indexes = {s.knowledge_id: collection_name_for_knowledge(s.knowledge_id) for s in snapshots}
-        builds = {s.knowledge_id for s in snapshots if s.chunk_index_name != original_indexes[s.knowledge_id]}
-        by_target = {}
-        if builds:
-            rows = await db.execute(
-                select(
-                    ChunkIndexBuild.knowledge_id, ChunkIndexBuild.target_index, ChunkIndexBuild.status,
-                    ChunkIndexBuild.source_index, ChunkIndexBuild.source_embedding_id, ChunkIndexBuild.target_embedding_id,
-                ).where(ChunkIndexBuild.knowledge_id.in_(builds))
-            )
-            by_target = {(r.knowledge_id, r.target_index): r for r in rows}
-
-        eligible = set()
-        candidates = set()
-        for s in snapshots:
-            if not s.embedding.require_projection_id or s.embedding.provider == "composite":
-                continue
-            mid = s.embedding.model_config_id
-            job = by_target.get((s.knowledge_id, s.chunk_index_name))
-            original = original_indexes[s.knowledge_id]
-            if s.chunk_index_name != original and not (
-                job is not None
-                and job.status in (KnnStage.WATCHING, KnnStage.FINISHED, KnnStage.WATCH_FAILED, KnnStage.REVERTING)
-                and job.source_embedding_id == job.target_embedding_id == mid
-                and job.source_index == original
-            ):
-                continue
-            eligible.add((s.knowledge_id, s.chunk_index_name))
-            candidates.add(mid)
-        compatible = set()
-        if candidates:
-            try:
-                compatible = await model_bindings.legacy_projections(principal.tenant_id, sorted(candidates))
-            except (model_bindings.Unavailable, model_bindings.Rejected):
-                logger.warning("无法核实旧图谱投影归属，仅检索与当前模型匹配的投影")
-        for i, s in enumerate(snapshots):
-            job = by_target.get((s.knowledge_id, s.chunk_index_name))
-            if (s.knowledge_id, s.chunk_index_name) in eligible and s.embedding.model_config_id in compatible:
-                snapshots[i] = replace(s, embedding=replace(s.embedding, require_projection_id=False))
-            elif job is not None and job.status in ("done", "graph_pending"):
-                # 从受保护组切回普通配置，也不得命中切换前的无标记向量。
-                snapshots[i] = replace(s, embedding=replace(s.embedding, require_projection_id=True))
         return GraphRetrievalSnapshot(query_text, snapshots[0].pipeline, tuple(snapshots))
 
     @staticmethod
@@ -885,9 +851,6 @@ class KnowledgeRetrievalPreparation:
             model_name=config.name,
             provider=config.provider.value,
             profile=config.profile,
-            require_projection_id=requires_bound_routing(
-                config.provider, config.custom_channel_id, config.config
-            ),
             config_fingerprint=hashlib.sha256(
                 json.dumps(config.config, sort_keys=True, default=str).encode()
             ).hexdigest(),

@@ -49,6 +49,7 @@ from src.application.jobs.implicit_emotions import (
     InitializeImplicitEmotionsJob,
     RefreshImplicitEmotionsJob,
 )
+from src.application.jobs.prediction_report import PredictionPdfJob
 from src.application.jobs.memory_increment import WriteAllWorkspacesMemoryJob, WriteTotalMemoryJob
 from src.application.jobs.rag_profile_generate import GenerateRAGProfileJob
 from src.application.jobs.reembed import (
@@ -200,6 +201,11 @@ JOBS: tuple[JobRegistration, ...] = (
         name=TaskName.WORKING_MEMORY_DETAIL_GENERATE.value,
         spec=GenerateConversationDetailJob.spec,
         build=lambda: GenerateConversationDetailJob(_container().working_memory.generate()),
+    ),
+    JobRegistration(
+        name=TaskName.PREDICTION_REPORT_PDF.value,
+        spec=PredictionPdfJob.spec,
+        build=lambda: PredictionPdfJob(get_runtime().files.upload_prediction_pdf),
     ),
     JobRegistration(
         name=TaskName.HEALTH_PING.value,

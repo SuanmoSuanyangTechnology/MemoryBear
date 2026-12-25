@@ -46,6 +46,7 @@ class ProfileSettings(BaseSettings):
         60, ge=1, validation_alias="METADATA_MIGRATION_TIMEOUT_SECONDS"
     )
 
+    deployment_mode: str = Field("community", validation_alias="DEPLOYMENT_MODE")
     service_name: str = Field("memory-profile", validation_alias="PROFILE_SERVICE_NAME")
     host: str = Field("0.0.0.0", validation_alias="PROFILE_HOST")
     port: int = Field(8080, validation_alias="PROFILE_PORT")

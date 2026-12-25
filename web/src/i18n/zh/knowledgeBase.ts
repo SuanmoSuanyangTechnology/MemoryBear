@@ -1,11 +1,23 @@
 import { privateWiki } from './privateWiki';
 import { faq } from './faq';
+import { qaLibrary } from './qaLibrary';
 
 export const knowledgeBase = {
     knowledgeBase: {
       privateWiki,
       faq,
+      modelsLoadFailed: '暂时无法加载模型或解析配置，请重试。',
+      retryOptions: '重试',
+      modelUnavailable: '原模型不可用，请重新选择',
+      noModelOptions: '暂无可用的{{title}}',
+      inheritedModel: '继承 · {{name}}',
+      enableMedia: '音视频文件需要开启多模态处理，并配置对应的模型。',
+      configConflict: '文档正在处理或配置已变更。请重新加载后再试。',
+      reloadConfig: '重新加载',
+      mediaReparse: '调整「{{name}}」的解析配置并重新分块？提交后，新分块将替换原有分块。',
+      qaLibrary,
       managementTitle: '知识库管理',
+      knowledgeBaseOperations: '知识库操作',
       searchKnowledgeBases: '搜索知识库',
       directory: '目录',
       searchFolders: '搜索文件夹',
@@ -134,9 +146,12 @@ export const knowledgeBase = {
         rerankerModelDesc: '用于对召回结果重新排序，提升检家结果的相关性。',
         embeddingModel: 'Embedding 嵌入模型',
         embeddingModelDesc: '用于将文档内容向量化并建立检索索引。',
+        embeddingModelDescQa: '用于将问答内容向量化并建立检索索引。',
+        embeddingSwitchNotice: '更换嵌入模型会重建索引。导入问答或建立索引期间，无法更换嵌入模型。',
+        embeddingIndexingLocked: '当前知识库有未完成的索引任务，暂时无法更换嵌入模型。',
         visionModel: '视觉模型',
         visionModelDesc: '用于识别图片内容并生成文字描述。',
-        audioModel: '音频模型',
+        audioModel: '语音转写模型',
         audioModelDesc: '用于将音频内容转写为可检索文本。',
         videoModel: '视频模型',
         videoModelDesc: '用于理解视频内容并提取关键信息。',
@@ -313,7 +328,7 @@ export const knowledgeBase = {
         multimodalDetailDesc: '图片、音频和视频解析。',
         advancedDetailDesc: 'QA 问题生成。',
         entityGenerateTodo: '实体类型生成功能待接入',
-        rechunkSuccess: '重新分块成功',
+        rechunkSuccess: '已提交重新分块任务',
         dispatchIssue: '文件已保存，但解析任务派发失败或结果待确认，请刷新后检查文档状态或重新分块',
         rechunkMissingId: '文档 ID 缺失，无法重新分块',
         importing: '正在导入 {{done}}/{{total}}',

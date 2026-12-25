@@ -70,7 +70,7 @@ def plan(runtime: ProcessRuntime, kb_id: uuid.UUID) -> Plan:
         if kb.is_folder or not _eligible(kb):
             return Plan(kb_id, model, index, "inactive_or_not_rag")
         job = db.get(ChunkIndexBuild, kb_id)
-        if job is not None and job.status in ("pending", "graph_pending", *KNN_BUSY):
+        if job is not None and job.status in ("pending", *KNN_BUSY):
             return Plan(kb_id, model, index, job.status)
         reason = audit.processing(db, kb_id, require_initialized=True, idle_legacy=idle)
         if reason:
@@ -157,7 +157,7 @@ def register(runtime: ProcessRuntime, candidate: Plan) -> dict:
         ):
             raise ValueError("预检后知识库配置已改变")
         job = db.get(ChunkIndexBuild, kb.id, with_for_update={"nowait": True})
-        if job is not None and job.status in ("pending", "graph_pending", *KNN_BUSY):
+        if job is not None and job.status in ("pending", *KNN_BUSY):
             return _state(job)
         # 另一调用可能在本次扫描期间已完成登记，先返回同一任务，再判定快照失效。
         if receipt["status"] != "success":

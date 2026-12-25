@@ -1,12 +1,12 @@
 import type { ReactNode } from 'react';
 
-import type { KnowledgeBaseDocumentData } from '@/views/KnowledgeBase/types';
+import type { V1DocumentsItem } from '../../typesDocumentV1';
 
 /** Exposes ref capabilities for the parent to pass files, append files, or rechunk an existing document. */
 export interface UploadFileModalV1Ref {
   handleOpen: (files: File[], knowledgeBaseId: string, parentId?: string, kbName?: string) => void;
   handleAddFiles: (files: File[]) => void;
-  handleRechunk: (document: KnowledgeBaseDocumentData, knowledgeBaseId: string, parentId?: string) => void;
+  handleRechunk: (document: V1DocumentsItem, knowledgeBaseId: string, parentId?: string) => void;
 }
 
 export interface UploadFileModalV1Props {

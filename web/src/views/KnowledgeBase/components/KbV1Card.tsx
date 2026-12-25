@@ -5,9 +5,10 @@ import { Dropdown, Flex } from 'antd';
 import type { MenuProps } from 'antd';
 import { useTranslation } from 'react-i18next';
 import {
-  ShareAltOutlined,
+  MessageOutlined, ShareAltOutlined,
 } from '@ant-design/icons';
 
+import { isQaLibrary } from '../qaTypes';
 import { getTypeIconClass } from '@/views/KnowledgeBase/constants';
 import type { V1KnowledgeListItem } from '@/views/KnowledgeBase/typesV1';
 
@@ -19,6 +20,7 @@ interface KbV1CardProps {
 
 const KbV1Card = ({ item, onOpen, menuItems }: KbV1CardProps) => {
   const { t } = useTranslation();
+  const qa = isQaLibrary(item.type);
   const location = item.folder_path?.length
     ? item.folder_path[item.folder_path.length - 1].name
     : t('knowledgeBase.root');
@@ -46,7 +48,8 @@ const KbV1Card = ({ item, onOpen, menuItems }: KbV1CardProps) => {
       <Flex align="flex-start" justify="space-between" gap={8}>
         <Flex align="center" gap={8} className="rb:min-w-0">
           <Flex align="center" justify="center" className="rb:size-8 rb:bg-[#f1f2f5] rb:rounded-lg rb:shrink-0!">
-            <span className={`rb:size-5 rb:shrink-0 rb:bg-cover ${typeIcon}`} />
+            {qa ? <MessageOutlined className="rb:text-[18px] rb:text-green-700" />
+              : <span className={`rb:size-5 rb:shrink-0 rb:bg-cover ${typeIcon}`} />}
           </Flex>
           <span className="rb:truncate rb:text-[15px] rb:font-medium rb:text-gray-800" title={item.name}>
             {item.name}
@@ -71,8 +74,8 @@ const KbV1Card = ({ item, onOpen, menuItems }: KbV1CardProps) => {
 
       <Flex justify="space-between" align="center" className="rb:mt-3! rb:border-t rb:border-gray-100 rb:pt-3! rb:text-[12px] rb:text-gray-600">
         <Flex align="center" gap={4}>
-          <span className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/application/text_gray.svg')]" />
-          <span>{item.doc_num ?? 0}</span>
+          {qa ? <MessageOutlined /> : <span className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/application/text_gray.svg')]" />}
+          <span>{qa ? t('knowledgeBase.qaLibrary.count', { count: item.qa_count ?? 0 }) : item.doc_num ?? 0}</span>
         </Flex>
         {item.is_shared
           ? (

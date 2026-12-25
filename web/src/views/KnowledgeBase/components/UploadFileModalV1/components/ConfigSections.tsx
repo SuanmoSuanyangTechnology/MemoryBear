@@ -2,10 +2,11 @@ import { Flex, Form, InputNumber, Select } from 'antd';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 
-import ModelSelect from '@/components/ModelSelect';
+import KnowledgeModelField from '../../KnowledgeModelField';
 import RadioGroupCard from '@/components/RadioGroupCard';
 import SwitchFormItem from '@/components/FormItem/SwitchFormItem';
-import type { Model } from '@/views/ModelManagement/types';
+import type { KnowledgeModelOptions } from '../../../modelOptions';
+import type { V1MultimodalConfig } from '../../../typesV1';
 import {
   horizontalClassNames,
   multimodalFields,
@@ -172,7 +173,11 @@ const ChunkSection = ({ active, isParentChildMode }: SectionProps & { isParentCh
   );
 };
 
-const MultimodalSection = ({ active, customModels }: SectionProps & { customModels: Record<string, Model[]> }) => {
+const MultimodalSection = ({ active, customModels, inherited, media }: SectionProps & {
+  customModels: KnowledgeModelOptions;
+  inherited: V1MultimodalConfig;
+  media: Set<string>;
+}) => {
   const { t } = useTranslation();
   const form = Form.useFormInstance<UploadFormValues>();
   const multimodalEnabled = Form.useWatch('multimodal_enabled', form) || false;
@@ -186,22 +191,21 @@ const MultimodalSection = ({ active, customModels }: SectionProps & { customMode
           desc={t('knowledgeBase.createModal.multimodalSwitchDesc')}
         />
 
+        {!multimodalEnabled && media.size > 0 && (
+          <div className="rb:mt-3 rb:text-sm rb:text-amber-700">{t('knowledgeBase.enableMedia')}</div>
+        )}
         {multimodalEnabled && (
           <div className={clsx('rb:pt-5')}>
             {multimodalFields.map((item) => (
-              <Form.Item
+              <KnowledgeModelField
                 key={item.name}
                 name={`${item.name}_id`}
+                title={t(item.title)}
                 label={<FieldLabel title={t(item.title)} desc={t(item.desc)} />}
-                className={horizontalClassNames}
-              >
-                <ModelSelect
-                  placeholder={t('knowledgeBase.createModal.selectModel', { title: t(item.title) })}
-                  isAutoFetch={false}
-                  initialData={customModels[item.type]}
-                  allowClear
-                />
-              </Form.Item>
+                options={customModels[item.type]}
+                inheritedId={inherited[item.field]}
+                required={media.has(item.type)}
+              />
             ))}
           </div>
         )}

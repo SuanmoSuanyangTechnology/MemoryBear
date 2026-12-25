@@ -93,6 +93,7 @@ const Properties: FC<PropertiesProps> = ({
 
   const [advancedSettingsCollapsed, setAdvancedSettingsCollapsed] = useState(false)
   const [modelOptions, setModelOptions] = useState<Model[]>([])
+  const [qaMode, setQaMode] = useState(false)
   const [isRun, setIsRun] = useState(false);
   const [nameHover, setNameHover] = useState(false)
   const [activeKey, setActiveKey] = useState('setting')
@@ -101,6 +102,7 @@ const Properties: FC<PropertiesProps> = ({
 
   useEffect(() => {
     if (selectedNode?.getData()?.id) {
+      setQaMode(false)
       setAdvancedSettingsCollapsed(false)
       setActiveKey('setting');
     }
@@ -237,6 +239,7 @@ const Properties: FC<PropertiesProps> = ({
     graphRef,
     form,
     values: values as NodeConfig,
+    qaMode, setQaMode,
     data,
     variableList,
     configs,

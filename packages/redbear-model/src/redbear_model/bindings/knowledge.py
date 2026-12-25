@@ -1,4 +1,4 @@
-"""知识库、文档解析和索引任务，查询仅在 mem-knowledge 的会话内运行。"""
+"""知识库、文档解析和索引任务，按本地 API 或独立知识库的存储结构读取。"""
 
 from collections import defaultdict
 
@@ -38,79 +38,72 @@ def read(src: Source) -> None:
                     "detail": "占用模型位: " + ", ".join(names), "config_id": str(mid),
                 })
         return
-    if src.query.history:
-        # 历史索引和任务可能来自已停用的空间，不能只看当前生效的绑定。
-        for row in src.rows("""
-            SELECT DISTINCT k.embedding_id FROM knowledges k WHERE k.workspace_id = ANY(:spaces)
-              AND k.embedding_id = ANY(:models) AND (k.chunk_index_name IS NOT NULL
-                OR k.doc_num IS DISTINCT FROM 0 OR k.chunk_num IS DISTINCT FROM 0
-                OR EXISTS (SELECT FROM documents d WHERE d.kb_id=k.id)
-                OR EXISTS (SELECT FROM chunks c WHERE c.knowledge_id=k.id)
-                OR EXISTS (SELECT FROM wiki_faqs f WHERE f.kb_id=k.id))
-        """):
-            src.prior(row.embedding_id)
-        for row in src.rows("""
-            SELECT DISTINCT b.source_embedding_id, b.target_embedding_id
-            FROM chunk_index_builds b JOIN knowledges k ON k.id=b.knowledge_id
-            WHERE k.workspace_id=ANY(:spaces) AND
-                (b.source_embedding_id=ANY(:models) OR b.target_embedding_id=ANY(:models))
-        """):
-            src.prior(row.source_embedding_id, row.target_embedding_id)
-        return
-    if src.changed in (None, "knowledges"):
-        for row in src.rows(
-            f"""
-            SELECT k.id, k.workspace_id, k.name, k.llm_id, k.embedding_id, k.reranker_id,
-                   k.image2text_id, k.audio2text_id, k.video2text_id
-            FROM knowledges k WHERE {_ACTIVE}
-        """,
-            "k.id",
-        ):
-            for key, kind in _SLOTS.items():
-                src.add(
-                    row[key],
-                    "knowledges",
-                    row.id,
-                    row.workspace_id,
-                    key,
-                    kind,
-                    label=row.name,
-                )
-    if src.changed in (None, "knowledges", "documents", "document_parser_configs"):
-        for row in src.rows(
-            f"""
-            SELECT d.id, k.workspace_id, k.name, p.vision_model_id, p.audio_model_id, p.video_model_id
-            FROM document_parser_configs p JOIN documents d ON p.document_id=d.id
-            JOIN knowledges k ON k.id=d.kb_id WHERE {_ACTIVE} AND d.chunks_delete_requested_at IS NULL
-        """,
-            "k.id" if src.changed == "knowledges" else "d.id",
-        ):
-            for key, kind in _DOC.items():
-                src.add(
-                    row[key],
-                    "document_parser_configs",
-                    row.id,
-                    row.workspace_id,
-                    key,
-                    kind,
-                    label=row.name,
-                )
-    if src.changed in (None, "knowledges", "chunk_index_builds"):
-        for row in src.rows(
-            f"""
-            SELECT k.id, k.workspace_id, k.name, b.status, b.target_embedding_id
-            FROM chunk_index_builds b JOIN knowledges k ON k.id=b.knowledge_id WHERE {_ACTIVE}
-        """,
-            "k.id",
-        ):
-            if row.status in ("done", "knn_finished", "knn_reverted", "knn_cancelled"):
-                continue
+    local = src.db.info.get("community_api")
+    for row in src.rows(f"""
+        SELECT k.id, k.workspace_id, k.name, k.llm_id, k.embedding_id, k.reranker_id,
+               k.image2text_id, k.audio2text_id, k.video2text_id
+        FROM knowledges k WHERE {_ACTIVE}
+          AND (CAST(:models AS uuid[]) IS NULL OR ARRAY[k.llm_id, k.embedding_id, k.reranker_id,
+               k.image2text_id, k.audio2text_id, k.video2text_id] && CAST(:models AS uuid[]))
+    """):
+        for key, kind in _SLOTS.items():
             src.add(
-                row.target_embedding_id,
-                "chunk_index_builds",
+                row[key],
+                "knowledges",
                 row.id,
                 row.workspace_id,
-                "target_embedding_id",
-                "embedding",
+                key,
+                kind,
                 label=row.name,
             )
+    if local:
+        return
+    for row in src.rows(f"""
+        SELECT d.id, k.workspace_id, k.name, p.vision_model_id, p.audio_model_id, p.video_model_id
+        FROM document_parser_configs p JOIN documents d ON p.document_id=d.id
+        JOIN knowledges k ON k.id=d.kb_id WHERE {_ACTIVE} AND d.chunks_delete_requested_at IS NULL
+          AND (CAST(:models AS uuid[]) IS NULL OR ARRAY[p.vision_model_id, p.audio_model_id,
+               p.video_model_id] && CAST(:models AS uuid[]))
+    """):
+        for key, kind in _DOC.items():
+            src.add(
+                row[key],
+                "document_parser_configs",
+                row.id,
+                row.workspace_id,
+                key,
+                kind,
+                label=row.name,
+            )
+    for row in src.rows(f"""
+        SELECT k.id, k.workspace_id, k.name, b.target_embedding_id
+        FROM chunk_index_builds b JOIN knowledges k ON k.id=b.knowledge_id WHERE {_ACTIVE}
+          AND b.status NOT IN ('done', 'failed', 'knn_finished', 'knn_reverted', 'knn_cancelled')
+          AND (CAST(:models AS uuid[]) IS NULL OR b.target_embedding_id = ANY(:models))
+    """):
+        src.add(
+            row.target_embedding_id,
+            "chunk_index_builds",
+            row.id,
+            row.workspace_id,
+            "target_embedding_id",
+            "embedding",
+            label=row.name,
+        )
+    # 问答库成功发布前，目标模型只保存在重建任务中。
+    for row in src.rows(f"""
+        SELECT j.id, k.workspace_id, k.name, j.args->>'embedding_id' AS target_embedding_id
+        FROM qa_jobs j JOIN knowledges k ON k.id=j.kb_id WHERE {_ACTIVE}
+          AND j.kind='rebuild' AND j.status IN ('pending', 'running')
+          AND (CAST(:models AS uuid[]) IS NULL
+               OR CAST(j.args->>'embedding_id' AS uuid) = ANY(:models))
+    """):
+        src.add(
+            row.target_embedding_id,
+            "qa_jobs",
+            row.id,
+            row.workspace_id,
+            "args.embedding_id",
+            "embedding",
+            label=row.name,
+        )

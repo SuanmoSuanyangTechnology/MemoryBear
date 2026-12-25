@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import RbModal from '@/components/RbModal'
 import { copyKnowledgeBase } from '@/api/knowledgeBase.ts'
+import { isQaLibrary } from '../qaTypes'
 import type { V1KnowledgeListItem } from '../typesV1'
 
 const FormItem = Form.Item;
@@ -43,11 +44,10 @@ const CopyModal = forwardRef<CopyModalRef, CopyModalProps>(({ refresh }, ref) =>
   };
   /** Copy knowledgeBase with new name */
   const handleSave = () => {
-    if (!data) return
+    if (!data || loading) return
 
     form.validateFields()
       .then(values => {
-        setVisible(false);
         setLoading(true)
         copyKnowledgeBase(data.id, values)
           .then(() => {
@@ -72,6 +72,9 @@ const CopyModal = forwardRef<CopyModalRef, CopyModalProps>(({ refresh }, ref) =>
       title={t('knowledgeBase.copyKnowledgeBase')}
       open={visible}
       onCancel={handleClose}
+      closable={!loading}
+      keyboard={!loading}
+      cancelButtonProps={{ disabled: loading }}
       okText={t('common.copy')}
       onOk={handleSave}
       confirmLoading={loading}
@@ -85,7 +88,7 @@ const CopyModal = forwardRef<CopyModalRef, CopyModalProps>(({ refresh }, ref) =>
           name="name"
           label={t('knowledgeBase.knowledgeBaseName')}
         >
-          <Input placeholder={t('common.enter')} />
+          <Input disabled={loading} maxLength={isQaLibrary(data?.type) ? 50 : undefined} placeholder={t('common.enter')} />
         </FormItem>
       </Form>
     </RbModal>

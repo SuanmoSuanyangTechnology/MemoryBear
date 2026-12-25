@@ -82,7 +82,6 @@ from ..models.models_model import LLM_FAMILY_TYPES, ModelBase, ModelChannel, Mod
 from ..schemas.model_schema import CompositeMemberSpec, parse_member_specs
 from ..utils.datetime_utils import to_timestamp_ms
 from .channel_service import cipher_from_env
-from .embedding_space import compatible, evidence, has_prior_use
 from .usage_load import channel_loads_async, channel_loads_sync
 
 _CHANNEL_CACHE_TTL_MS = 60_000
@@ -215,9 +214,11 @@ def supports_custom(provider: str, family: str) -> bool:
     return family == "embedding" and provider in OPENAI_EMBEDDING_PROVIDERS
 
 
-def custom_callable(row: ModelConfig) -> bool:
+def custom_callable(row: ModelConfig, *, enabling: bool = False) -> bool:
     """存量绑定保留原适配器能力，新连接只开放已声明的兼容对话和文本向量。"""
-    if row.custom_removed_at is not None or not row.is_active or row.is_public:
+    if row.custom_removed_at is not None or row.is_public:
+        return False
+    if not row.is_active and not (enabling and row.is_legacy_channel):
         return False
     if row.is_legacy_channel:
         return bool(row.type)
@@ -236,9 +237,6 @@ def _config_snapshot(row: ModelConfig) -> ModelConfigSnapshot:
         is_legacy_channel=row.is_legacy_channel is True,
         platform_model_id=platform_model_id(row)
         if row.provider == ModelProvider.SPEEDBEAR and row.custom_channel_id is None else None,
-        embedding_space_pending=(row.config or {}).get("embedding_space_pending") is True,
-        embedding_space=(row.config or {}).get("embedding_space")
-        if row.provider == ModelProvider.COMPOSITE and row.type == "embedding" else None,
         tenant_id=row.tenant_id,
         provider=ModelProvider(row.provider),
         name=row.name,
@@ -790,7 +788,7 @@ def _platform_index(rows: Sequence[ModelConfig]) -> dict[str, ModelConfig | None
 
 
 def management_members(
-    db: Session, tenant_id: uuid.UUID, keys: set[MemberKey], *, lock: bool = False,
+    db: Session, tenant_id: uuid.UUID, keys: set[MemberKey],
 ) -> dict[MemberKey, ModelConfig | None]:
     """管理面只认真实配置。受管目录按名称唯一匹配，自备 ID 只查本租户。"""
     names = {k[1] for k in keys if isinstance(k, tuple) and k[0] == ModelProvider.SPEEDBEAR}
@@ -798,15 +796,11 @@ def management_members(
     result: dict[MemberKey, ModelConfig | None] = {}
     if private:
         query, _ = _member_queries(tenant_id, private)
-        if lock:
-            query = query.order_by(ModelConfig.id).with_for_update(read=True, of=ModelConfig)
         rows = db.scalars(query.where(ModelConfig.custom_removed_at.is_(None)))
         indexed = _member_index(rows, ()).rows
         result.update({key: indexed[key] for key in private if key in indexed})
     if names:
         query = _platform_configs(names, tenant_id)
-        if lock:
-            query = query.order_by(ModelConfig.id).with_for_update(read=True, of=ModelConfig)
         catalog = _platform_index(db.scalars(query).all())
         result.update({(ModelProvider.SPEEDBEAR, name): row for name, row in catalog.items()})
     return result
@@ -987,20 +981,6 @@ async def resolve_composite_plan_async(
     return _resolve_members(composite, members, channels, effective_tenant, loads)
 
 
-def _space_filter(composite: ModelConfigSnapshot, channels: Sequence[ChannelSnapshot]):
-    space = composite.embedding_space
-    if space is None:
-        return None
-    if str(space.get("member_ref", "")).startswith("speedbear/") and not any(
-        str(ch.id) == space.get("channel_id")
-        and ch.source == "platform"
-        and not ch.extra.get("revoked")
-        for ch in channels
-    ):
-        raise _composite_unresolvable(composite, "platform binding revoked")
-    return lambda model, channel: compatible(space, evidence(model, channel))
-
-
 def _resolve_members(composite, members, channels, effective_tenant, loads) -> ResolvedWithPlan:
     resolved, chain = resolve_composite_head(
         composite,
@@ -1009,7 +989,6 @@ def _resolve_members(composite, members, channels, effective_tenant, loads) -> R
         tenant_id=effective_tenant,
         cipher=cipher_from_env(),
         loads=loads,
-        accept=_space_filter(composite, channels),
     )
     plan = FailoverPlan(
         entry=composite,
@@ -1026,123 +1005,9 @@ def _resolve_members(composite, members, channels, effective_tenant, loads) -> R
     return ResolvedWithPlan(resolved=resolved, plan=plan)
 
 
-async def record_custom_index(db: AsyncSession, winner: FailoverCandidate) -> bool:
-    """交付建库结果前复核实际渠道。与改址并发时只允许一方成功。"""
-    model = winner.config
-    async with db.begin():
-        current = await db.get(
-            ModelChannel, winner.channel.id, with_for_update={"read": True}, populate_existing=True
-        )
-        if current is None or _channel_snapshot(current) != winner.channel:
-            return False
-        member = await db.get(
-            ModelConfig, model.model_config_id, with_for_update={"key_share": True},
-            populate_existing=True,
-        )
-        if (
-            member is None or not custom_callable(member) or member.type != "embedding"
-            or member.custom_channel_id != current.id or member.tenant_id != current.tenant_id
-        ):
-            return False
-        member.custom_indexed = True
-    return True
-
-
-async def confirm_embedding_space(
-    db: AsyncSession,
-    entry: ModelConfigSnapshot,
-    winner: FailoverCandidate,
-    dimensions: int,
-    *,
-    indexing: bool,
-) -> dict | None:
-    """上游返回后再取短事务。首批竞争者串行检查同一行，普通读不加编辑锁。"""
-    actual = evidence(winner.config, winner.channel)
-    if actual["dimensions"] not in (None, dimensions):
-        return None
-    async with db.begin():
-        group = await db.get(
-            ModelConfig,
-            entry.model_config_id,
-            populate_existing=True,
-            with_for_update=entry.embedding_space is None,
-        )
-        if (
-            group is None
-            or not group.is_active
-            or group.is_public
-            or group.tenant_id != entry.tenant_id
-            or group.provider != ModelProvider.COMPOSITE
-            or group.type != "embedding"
-            or _profile_members(group) != entry.profile.members
-        ):
-            return None
-        config = group.config or {}
-        stored = config.get("embedding_space")
-        if stored is None and (entry.embedding_space is not None or "embedding_space" in config):
-            return None
-        if stored is not None and (
-            not compatible(stored, actual) or stored["dimensions"] != dimensions
-        ):
-            return None
-        # 等待上游期间可能停用、换址或改变编码。用当前数据复核实际胜出的成员。
-        record = indexing and winner.config.custom_channel_id is not None
-        current = await db.get(
-            ModelChannel, winner.channel.id, populate_existing=True,
-            with_for_update={"read": True} if record else None,
-        )
-        if current is None or not current.is_active or current.tenant_id != entry.tenant_id:
-            return None
-        channel = _channel_snapshot(current)
-        model = winner.config
-        member = None
-        if model.custom_channel_id is not None:
-            stmt = (
-                select(ModelConfig)
-                .options(joinedload(ModelConfig.model_base))
-                .where(ModelConfig.id == model.model_config_id)
-                .execution_options(populate_existing=True)
-            )
-            if record:
-                stmt = stmt.with_for_update(of=ModelConfig, key_share=True)
-            member = await db.scalar(stmt)
-            if (
-                member is None
-                or member.tenant_id != entry.tenant_id
-                or not custom_callable(member)
-                or member.custom_channel_id != channel.id
-                or member.provider != channel.provider
-                or member.type != "embedding"
-                or not channel.covers(str(member.name))
-                or (member.model_base and member.model_base.is_deprecated)
-            ):
-                return None
-            model = SOURCE.config_snapshot(member)
-        if (
-            channel.provider != model.provider
-            or "revoked" in channel.extra
-            or evidence(model, channel) != actual
-        ):
-            return None
-        if stored is None and not config.get("embedding_space_pending") and await asyncio.to_thread(
-            has_prior_use, entry.tenant_id, group.id
-        ):
-            return None
-        if record and member is not None:
-            member.custom_indexed = True
-        if stored is not None:
-            return stored
-        actual["dimensions"] = dimensions
-        updated = {**config, "embedding_space": actual}
-        updated.pop("embedding_space_pending", None)
-        group.config = updated
-        return actual
-
-
 def _candidate_cache(config: ModelConfigSnapshot) -> ChannelSnapshotCache | None:
     if (
         config.custom_channel_id is not None
-        or config.embedding_space is not None
         or any(
             m.model_config_id or m.provider == ModelProvider.SPEEDBEAR
             for m in config.profile.members
@@ -1184,7 +1049,7 @@ def _composite_candidate_chain(
     try:
         candidates = composite_candidate_chain(
             composite, _composite_members(composite, tenant_id, index), pool,
-            tenant_id=tenant_id, loads=loads, accept=_space_filter(composite, pool),
+            tenant_id=tenant_id, loads=loads,
         )
     except NoAvailableChannelError:
         return []
@@ -1195,13 +1060,16 @@ def candidate_channels_sync(
     db: Session,
     config_row: ModelConfig,
     tenant_id: uuid.UUID | None = None,
+    *,
+    enabling: bool = False,
 ) -> list[ChannelSnapshot]:
     """单 config 渠道候选探测（脱敏展示 / 可用性 / 启用预检三处共用；不解密、不落库）。
 
     普通模型 = provider 活跃池 × 覆盖匹配（provider 级 [] 记公共备援）；组合 = 成员声明
     分别匹配后展平。空列表 = 运行期不可解析（组合成员全部不可用同理）。
     """
-    if config_row.custom_channel_id is not None and not custom_callable(config_row):
+    # 启用前按目标状态检查旧手动渠道，不提前改变 ORM 行或放宽实际调用校验。
+    if config_row.custom_channel_id is not None and not custom_callable(config_row, enabling=enabling):
         return []
     config = SOURCE.config_snapshot(config_row)
     effective_tenant = _normalize_tenant_id(tenant_id) or config.tenant_id

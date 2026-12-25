@@ -1,3 +1,5 @@
+import QaWorkspace from '../components/QA/QaWorkspace';
+import { isQaLibrary } from '../qaTypes';
 import { type FC } from 'react';
 import { Flex, Spin } from 'antd';
 import { useTranslation } from 'react-i18next';
@@ -62,7 +64,11 @@ const Private: FC = () => {
       />
     );
   }
-  console.log('knowledgeBase', knowledgeBase)
+
+  if (isQaLibrary(knowledgeBase.type)) {
+    return <QaWorkspace key={knowledgeBase.id} initial={knowledgeBase} />;
+  }
+
   return (
     <>
       <PrivateKnowledgeBaseWorkspace

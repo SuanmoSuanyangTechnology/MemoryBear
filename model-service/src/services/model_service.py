@@ -26,7 +26,6 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence,
 from urllib.parse import urlparse
 
 from pydantic import SecretStr
-from redbear_model.bindings.client import Rejected, Unavailable
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -42,7 +41,7 @@ from redbear_model import (
     SpeedbearChannelMissingError,
 )
 
-from redbear_model.contracts import protected_embedding, requires_bound_routing
+from redbear_model.contracts import requires_bound_routing
 from redbear_model.runtime.client_pool import ModelClientPool
 
 from ..api.dependencies import Principal
@@ -98,7 +97,6 @@ from .channel_service import ChannelService
 from .composite_members import management_views, resolve_new_members
 from .custom_references import check_references
 from .custom_connection import bind_catalog_model
-from .embedding_space import has_prior_use
 from .model_impact_service import collect_model_impact
 from .platform_probe import TEST_DOCUMENTS, ProbeContext
 from .model_profile_view import (
@@ -811,17 +809,6 @@ def _has_custom_members(config: dict) -> bool:
         isinstance(item, dict) and item.get("model_config_id") is not None
         for item in config.get("members") or ()
     )
-
-
-def _commit_group(db: Session) -> None:
-    try:
-        db.commit()
-    except Unavailable as exc:
-        db.rollback()
-        raise BusinessException("引用服务不可用，请稍后重试", BizCode.SERVICE_UNAVAILABLE) from exc
-    except Rejected as exc:
-        db.rollback()
-        raise BusinessException("成员已变更或不满足引用要求，请刷新", BizCode.STATE_CONFLICT) from exc
 
 
 class ModelConfigService:
@@ -1731,16 +1718,7 @@ class ModelConfigService:
             raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
         if model.custom_channel_id is not None and not model.is_legacy_channel:
             raise BusinessException("请通过自定义连接管理模型", BizCode.FORBIDDEN)
-        if model.provider == ModelProvider.COMPOSITE:
-            db.refresh(model, with_for_update={"of": ModelConfig})
-            if model.custom_removed_at is not None or model.tenant_id != tenant_id:
-                raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
         return model
-
-    @staticmethod
-    def check_group_references(db: Session, principal: Principal, group: ModelConfig) -> None:
-        """纯平台组也可能被知识库或应用草稿使用。"""
-        check_references(db, principal, [group.id])
 
     @staticmethod
     def update_model(db: Session, model_id: uuid.UUID, model_data: ModelConfigUpdate,
@@ -1757,12 +1735,10 @@ class ModelConfigService:
         # 标识三元组（name/provider/type）变化时才校验广场收录，避免误伤存量行与
         # 广场来源行的普通编辑（改描述、切启用态等）
         fields_set = model_data.model_fields_set
-        if existing_model.provider == ModelProvider.COMPOSITE and "config" in fields_set:
-            raise BusinessException("请通过组合模型接口编辑成员和配置", BizCode.INVALID_PARAMETER)
         if (
             (existing_model.provider == ModelProvider.COMPOSITE or model_data.provider == ModelProvider.COMPOSITE)
-            and (protected_embedding(existing_model.config) or protected_embedding(model_data.config))
-            and fields_set.intersection({"config", "provider", "type", "is_public", "is_active"})
+            and fields_set.intersection({"config", "provider", "type", "is_public"})
+            and (_has_custom_members(existing_model.config or {}) or _has_custom_members(model_data.config or {}))
         ):
             raise BusinessException("请通过组合模型接口编辑成员和配置", BizCode.INVALID_PARAMETER)
         new_triple = (
@@ -1820,11 +1796,6 @@ class ModelConfigService:
         )
 
         config = ModelConfigService._composite_config(model_data.config, members)
-        if model_data.type == ModelType.EMBEDDING and not model_data.is_public and (
-            protected_embedding(config) or any(m.provider == ModelProvider.SPEEDBEAR for m in members)
-        ):
-            # 新建平台组也要记录首次建库来源，日后加入自备成员时不能反推原始服务。
-            config["embedding_space_pending"] = True
 
         # 别名容器不虚报能力（三列固定最小集）
         model_config_data = {
@@ -1835,7 +1806,7 @@ class ModelConfigService:
             "description": model_data.description,
             "provider": ModelProvider.COMPOSITE,
             "config": config,
-            "is_active": model_data.is_active,
+            "is_active": model_data.is_active and bool(members),
             "is_public": model_data.is_public,
             "input_modalities": ["text"],
             "output_modalities": ["text"],
@@ -1846,7 +1817,7 @@ class ModelConfigService:
 
         model = ModelConfigRepository.create(db, model_config_data)
 
-        _commit_group(db)
+        db.commit()
         db.refresh(model)
         _invalidate_model_option_states(_model_option_cache_state(model))
         return model
@@ -1874,13 +1845,6 @@ class ModelConfigService:
 
         active = model_data.is_active if "is_active" in fields else existing_model.is_active
         public = model_data.is_public if "is_public" in fields else existing_model.is_public
-        disabling = existing_model.is_active and not active
-        if disabling or ("members" in fields and not model_data.members):
-            ModelConfigService.check_group_references(db, principal, existing_model)
-        if disabling and not _has_custom_members(original):
-            impact = collect_model_impact(db, [model_id])
-            if impact["total"]:
-                raise BusinessException("组合模型仍被引用，无法停用", BizCode.RESOURCE_IN_USE)
 
         # 未提交成员时原样保留旧声明，包括当前失效的成员及其顺序。
         config = dict(original)
@@ -1892,28 +1856,12 @@ class ModelConfigService:
                 is_public=public, previous=model_schema.parse_member_specs(original),
             )
             config = ModelConfigService._composite_config(config, members)
+            active = active and bool(members)
         elif active and not existing_model.is_active and not model_schema.parse_member_specs(original):
-            raise BusinessException("组合模型至少需要一个成员", BizCode.INVALID_PARAMETER)
+            active = False
         if public and _has_custom_members(config):
             raise BusinessException("自定义模型仅限本租户使用", BizCode.INVALID_PARAMETER)
 
-        if "members" not in fields and "config" not in fields and public == existing_model.is_public:
-            config = original
-        elif existing_model.type == ModelType.EMBEDDING and (
-            protected_embedding(original) or protected_embedding(config)
-        ):
-            if existing_model.is_public or public:
-                raise BusinessException("无法核实公开组的索引来源", BizCode.RESOURCE_IN_USE)
-            if "embedding_space" in original:
-                config["embedding_space"] = original["embedding_space"]
-                existing_model.config = config
-                with db.no_autoflush:
-                    if not candidate_channels_sync(db, existing_model, tenant_id):
-                        raise BusinessException("无兼容的建库成员，请另建分组重建索引", BizCode.RESOURCE_IN_USE)
-            elif not original.get("embedding_space_pending") and has_prior_use(tenant_id, model_id):
-                raise BusinessException("旧索引缺少建库依据", BizCode.RESOURCE_IN_USE)
-            elif original.get("embedding_space_pending") or protected_embedding(config):
-                config["embedding_space_pending"] = True
         existing_model.config = config
         existing_model.name = model_data.name
         existing_model.is_active = active
@@ -1922,7 +1870,7 @@ class ModelConfigService:
             if field in fields:
                 setattr(existing_model, field, getattr(model_data, field))
 
-        _commit_group(db)
+        db.commit()
         db.refresh(existing_model)
         invalidate_runtime_model_info(model_id)
         _invalidate_model_option_states(
@@ -1964,8 +1912,17 @@ class ModelConfigService:
             if existing_model.tenant_id != tenant_id or existing_model.custom_removed_at is not None:
                 raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
             check_references(db, principal, [model_id])
-        if is_group:
-            ModelConfigService.check_group_references(db, principal, existing_model)
+            impact = collect_model_impact(
+                db, [model_id], [(existing_model.provider, existing_model.name)], tenant_id=tenant_id
+            )
+        else:
+            impact = collect_model_impact(db, [model_id])
+        if impact["total"] > 0:
+            raise BusinessException(
+                f"模型正被 {impact['total']} 处业务引用，无法删除",
+                BizCode.RESOURCE_IN_USE,
+                context={"impact": impact},
+            )
         if is_group and _has_custom_members(config):
             # 明确删除时释放按 ID 绑定的自备成员。停用保留全部成员以便恢复。
             remaining = [
@@ -1973,24 +1930,11 @@ class ModelConfigService:
                 if not (isinstance(m, dict) and m.get("model_config_id"))
             ]
             existing_model.config = {**config, "members": remaining}
-        else:
-            if existing_model.is_legacy_channel:
-                impact = collect_model_impact(
-                    db, [model_id], [(existing_model.provider, existing_model.name)], tenant_id=tenant_id
-                )
-            else:
-                impact = collect_model_impact(db, [model_id])
-            if impact["total"] > 0:
-                raise BusinessException(
-                    f"模型正被 {impact['total']} 处业务引用，无法删除",
-                    BizCode.RESOURCE_IN_USE,
-                    context={"impact": impact},
-                )
         if is_group or existing_model.is_legacy_channel:
             # 显式删除后解除对手动渠道的占用，单纯停用仍保留归属。
             existing_model.custom_removed_at = utcnow_naive()
             existing_model.is_active = False
-            _commit_group(db)
+            db.commit()
             success = True
         else:
             success = ModelConfigRepository.delete(db, model_id, tenant_id=tenant_id)

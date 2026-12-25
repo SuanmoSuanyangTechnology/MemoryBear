@@ -36,7 +36,6 @@ class ModelRuntimeSnapshot:
     provider: str
     profile: ModelProfile = field(repr=False)
     config_fingerprint: str | None = None
-    require_projection_id: bool = False
 
     @classmethod
     def from_view(cls, view: Any, tenant_id: uuid.UUID) -> ModelRuntimeSnapshot:

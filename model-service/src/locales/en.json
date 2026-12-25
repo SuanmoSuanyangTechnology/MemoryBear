@@ -17,6 +17,7 @@
       "file_operation_error": "File operation failed"
     },
     "api": {
+      "manual_channel_credentials": "Manage credentials in the original manual channel linked to this model.",
       "quota_exceeded": "{resource} quota exceeded"
     },
     "validation": {

@@ -1,4 +1,4 @@
-"""Validate workspace model selections, including custom channel eligibility.
+"""Workspace model-selection validation for the host's create/update gate.
 
 Replaces the monolith's direct ``model_configs`` reads (its
 ``workspace_service`` module) with an owner-side check: the host posts its
@@ -36,7 +36,6 @@ from ..models.models_model import LLM_FAMILY_TYPES, ModelConfig, ModelProvider
 from .model_profile_view import profile_of
 from .model_service import ModelConfigService
 from .platform_probe import ProbeContext
-from .workspace_model_options import filter_custom_options
 
 logger = logging.getLogger(__name__)
 
@@ -144,13 +143,11 @@ def _collect_static_issues(
     db: Session, tenant_id: uuid.UUID, selection: dict[str, str | None]
 ) -> list[dict[str, Any]]:
     selected = _selection_rows(db, selection)
-    rows = [
-        row for row in selected.values() if row.is_active and (
+    available = {
+        row.id for row in selected.values() if row.is_active and (
             row.tenant_id == tenant_id or (row.provider == ModelProvider.SPEEDBEAR and row.is_public)
         )
-    ]
-    available = {row.id for row in filter_custom_options(db, rows, tenant_id)}
-    rejected = {row.id for row in rows} - available
+    }
     issues: list[dict[str, Any]] = []
     # Partial payloads validate only the slots the caller supplied; absent
     # required slots are reported when the whole selection is untouched, and
@@ -167,9 +164,6 @@ def _collect_static_issues(
             continue
         model_id = str(raw_value)
         model = selected.get(model_id)
-        if model is not None and model.id in rejected:
-            issues.append(_issue(slot, "not_accessible", model_id=model_id))
-            continue
         if model is None or model.id not in available:
             issues.append(_diagnose_unavailable(model, slot, model_id, tenant_id))
             continue

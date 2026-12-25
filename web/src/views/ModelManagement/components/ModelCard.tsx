@@ -1,0 +1,145 @@
+/**
+ * Platform model card for the grid view.
+ */
+
+import { Flex, Tooltip } from 'antd';
+import { RightOutlined } from '@ant-design/icons';
+import { useTranslation } from 'react-i18next';
+
+import { CAPABILITY_ORDER } from '../plazaConstants';
+import { plazaCls } from '../plazaStyles';
+import {
+  formatModalityArrow,
+  formatPrice,
+  formatTokens,
+  formatTypeLabel,
+} from '../plazaUtils';
+import type { PendingAction, PlazaModel } from '../plazaTypes';
+import ModelAction from './ModelAction';
+import ModelEmblem from './ModelEmblem';
+
+interface ModelCardProps {
+  model: PlazaModel;
+  pending?: PendingAction | null;
+  onAdd: (model: PlazaModel) => void;
+  onRemove: (model: PlazaModel) => void;
+  onOpen: (model: PlazaModel) => void;
+  canManage?: boolean;
+}
+
+const ModelCard = ({
+  model,
+  pending,
+  onAdd,
+  onRemove,
+  onOpen,
+  canManage = true,
+}: ModelCardProps) => {
+  const { t } = useTranslation();
+  const capabilities = CAPABILITY_ORDER.filter(capability => model.capability?.includes(capability));
+  const visibleCapabilities = capabilities.slice(0, 3);
+  const extraCapabilities = capabilities.length - visibleCapabilities.length;
+  const hasOutput = Boolean(model.max_output_tokens);
+  const hasSaleInput = model.sale_input !== null && model.sale_input !== undefined;
+  const hasSaleOutput = model.sale_output !== null && model.sale_output !== undefined;
+  const arrowSummary = formatModalityArrow(model.input_modalities, model.output_modalities, t);
+
+  return (
+    <Flex
+      role="button"
+      tabIndex={0}
+      component="div"
+      vertical
+      aria-label={`${model.name} ${t('common.viewDetail')}`}
+      onClick={() => onOpen(model)}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onOpen(model);
+        }
+      }}
+      className={plazaCls.card}
+    >
+      <Flex align="flex-start" gap={10} className={plazaCls.cardTop}>
+        <ModelEmblem type={model.type} name={model.name} logo={model.logo} provider={model.provider} size="md" />
+        <div className={plazaCls.cardIdentity}>
+          <Tooltip title={model.name}>
+            <h3 className={plazaCls.cardName}>{model.name}</h3>
+          </Tooltip>
+          <Flex align="center" gap={6} className={plazaCls.cardSubline}>
+            <span className={plazaCls.typePill}>{formatTypeLabel(model.type, t)}</span>
+            {model.is_official && (
+              <span className={plazaCls.officialBadge}>{t('modelNew.official')}</span>
+            )}
+          </Flex>
+        </div>
+        <ModelAction
+          model={model}
+          pending={pending}
+          onAdd={onAdd}
+          onRemove={onRemove}
+          canManage={canManage}
+        />
+      </Flex>
+
+      <Tooltip title={model.description}>
+        <p className={plazaCls.cardDesc}>{model.description}</p>
+      </Tooltip>
+
+      <div className={plazaCls.metricStrip}>
+        <div className={plazaCls.metricCol}>
+          <Flex align="center" gap={3} className={plazaCls.metricLabel}>
+            {t(hasOutput ? 'modelNew.contextAndOutput' : 'modelNew.contextWindow')}
+          </Flex>
+          <div className={plazaCls.metricValue}>
+            {formatTokens(model.context_window)}
+            {hasOutput && (
+              <>
+                <span className={plazaCls.metricSep}>/</span>
+                {formatTokens(model.max_output_tokens)}
+              </>
+            )}
+          </div>
+        </div>
+        <div className={`${plazaCls.metricCol} ${plazaCls.metricColDivider}`}>
+          <Flex align="center" gap={3} className={plazaCls.metricLabel}>
+            {t(hasSaleOutput ? 'modelNew.priceInOut' : 'modelNew.inputPrice')}
+            {(hasSaleInput || hasSaleOutput) && <span>{t('modelNew.perMillionShort')}</span>}
+          </Flex>
+          <div className={plazaCls.metricValue}>
+            {formatPrice(model.sale_input)}
+            {hasSaleOutput && (
+              <>
+                <span className={plazaCls.metricSep}>/</span>
+                {formatPrice(model.sale_output)}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <Flex align="center" justify="space-between" gap={8} className={plazaCls.cardFooter}>
+        <Flex align="center" gap={5} wrap="nowrap" className={plazaCls.cardPills}>
+          {visibleCapabilities.length > 0 ? (
+            <>
+              {visibleCapabilities.map(capability => (
+                <span key={capability} className={plazaCls.capPill}>
+                  {t(`modelNew.capabilityShort_${capability}`)}
+                </span>
+              ))}
+              {extraCapabilities > 0 && <span className={plazaCls.capPill}>+{extraCapabilities}</span>}
+            </>
+          ) : arrowSummary ? (
+            <span className={plazaCls.capPill}>{arrowSummary}</span>
+          ) : null}
+        </Flex>
+        <span className={plazaCls.detailCue}>
+          {t('modelNew.detailHint')}
+          <RightOutlined style={{ fontSize: 10 }} />
+        </span>
+      </Flex>
+    </Flex>
+  );
+};
+
+export default ModelCard;

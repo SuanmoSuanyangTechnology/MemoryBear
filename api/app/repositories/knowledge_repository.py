@@ -1,5 +1,4 @@
 import uuid
-from redbear_model.binding_writes import check_model_write
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, selectinload
@@ -612,7 +611,6 @@ def delete_knowledge_by_id(db: Session, knowledge_id: uuid.UUID):
 async def delete_knowledge_by_id_async(db: AsyncSession, knowledge_id: uuid.UUID):
     """Async version of delete_knowledge_by_id."""
     try:
-        await db.run_sync(check_model_write, "knowledges", [knowledge_id], deleting=True)
         result = await db.execute(delete(Knowledge).where(Knowledge.id == knowledge_id))
         await db.commit()
 

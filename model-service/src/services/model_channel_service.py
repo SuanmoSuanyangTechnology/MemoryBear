@@ -31,7 +31,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..api.schemas.response_schema import PageData, PageMeta
-from ..errors import BizCode, BusinessException
+from ..config import current_settings
+from ..errors import BizCode, BusinessException, I18nException
 from ..infrastructure.model_provider_config import (
     get_provider_validation_model,
     is_local_deployment_provider,
@@ -235,6 +236,11 @@ class ChannelApiKeyService:
         if not model_config:
             raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
         if model_config.custom_channel_id is not None:
+            if model_config.is_legacy_channel and current_settings().is_community_direct:
+                raise I18nException(
+                    "errors.api.manual_channel_credentials", status_code=403,
+                    error_code="FORBIDDEN", biz_code=BizCode.FORBIDDEN,
+                )
             raise BusinessException("请通过自定义连接管理凭据", BizCode.FORBIDDEN)
         if model_config.provider == ModelProvider.COMPOSITE:
             raise BusinessException(
@@ -278,7 +284,8 @@ class ChannelApiKeyService:
                     "组合模型缺少成员，无法启用", BizCode.INVALID_PARAMETER
                 )
             return
-        if candidate_channels_sync(db, model_config, tenant_id=tenant_id):
+        enabling = model_config.is_legacy_channel and current_settings().is_community_direct
+        if candidate_channels_sync(db, model_config, tenant_id=tenant_id, enabling=enabling):
             return
         repo = ModelChannelRepository(db)
         provider = _provider_value(model_config.provider)

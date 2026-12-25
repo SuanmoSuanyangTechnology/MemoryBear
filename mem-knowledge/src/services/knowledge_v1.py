@@ -332,7 +332,9 @@ async def add_qa_counts(db, items):
         row["qa_count"] = summaries.get(targets.get(key, key), {}).get("qa_count", 0)
 
 
-async def list_knowledges(db: AsyncSession, principal: Principal, **query) -> dict[str, Any]:
+async def list_knowledges(
+    db: AsyncSession, principal: Principal, *, allow_qa: bool, **query,
+) -> dict[str, Any]:
     if query.get("is_shared") and query.get("parent_id") not in (None, principal.workspace_id):
         raise KnowledgeError.from_code(
             "KB_VALIDATION_ERROR", status_code=422,
@@ -344,14 +346,13 @@ async def list_knowledges(db: AsyncSession, principal: Principal, **query) -> di
         query["exclude_types"] = (
             {item.strip() for item in exclude_types.split(",")} if exclude_types else set()
         )
-        manager = query.pop("manager", True)
-        accepted = {"Folder", "document", "qa"} if manager else {"Folder", "document"}
+        accepted = {"Folder", "document", "qa"} if allow_qa else {"Folder", "document"}
         if query["exclude_types"] - accepted:
             raise KnowledgeError.from_code(
                 "KB_VALIDATION_ERROR",
-                diagnostic="query.exclude_types: expected comma-separated Folder or document",
+                diagnostic=f"query.exclude_types: expected values from {sorted(accepted)}",
             )
-        if not manager:
+        if not allow_qa:
             query["exclude_types"].add("qa")
         total, owners, sources = await directory_repository.list_knowledges(
             db, principal.workspace_id, **query

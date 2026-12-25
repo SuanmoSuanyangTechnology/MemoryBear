@@ -5,7 +5,6 @@ import traceback
 from contextlib import contextmanager, asynccontextmanager
 from typing import Generator, AsyncGenerator
 
-from redbear_model.binding_writes import ModelBindingSession
 from sqlalchemy import create_engine, text, event
 from sqlalchemy.exc import DisconnectionError
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
@@ -31,7 +30,7 @@ engine = create_engine(
         )
     },
 )
-SessionLocal = sessionmaker(class_=ModelBindingSession, autocommit=False, autoflush=False, bind=engine)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 Base = declarative_base()
 logger = logging.getLogger(__name__)
@@ -131,7 +130,6 @@ class CancelSafeAsyncSession(AsyncSession):
 AsyncSessionLocal = async_sessionmaker(
     async_engine,
     class_=CancelSafeAsyncSession,
-    sync_session_class=ModelBindingSession,
     expire_on_commit=False,  # async 场景下避免 lazy load 触发同步 IO
 )
 
