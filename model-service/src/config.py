@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal
 from urllib.parse import quote_plus
 
-from pydantic import Field, Json, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 
@@ -119,9 +119,6 @@ class ModelServiceSettings(BaseSettings):
         validation_alias="EMBEDDING_MAX_WORKERS",
     )
     model_concurrency: int = Field(default=5, ge=1, validation_alias="MODEL_CONCURRENCY")
-    model_custom_private_targets: Json[tuple[str, ...]] | tuple[str, ...] = Field(
-        default=(), validation_alias="MODEL_CUSTOM_PRIVATE_TARGETS"
-    )
     model_http_max_connections: int = Field(
         default=300,
         ge=1,
