@@ -65,10 +65,13 @@ class WorkingMemoryHandler:
         end_user_id: str,
         page: int,
         pagesize: int,
-    ) -> ApiResponse[ConversationsData]:
-        data = await self.service.conversations_page(
-            context=context, end_user_id=end_user_id, page=page, pagesize=pagesize
-        )
+    ) -> ApiResponse[ConversationsData] | JSONResponse:
+        try:
+            data = await self.service.conversations_page(
+                context=context, end_user_id=end_user_id, page=page, pagesize=pagesize
+            )
+        except ProfileError as exc:
+            return legacy_fail_response(exc.code, exc.message, exc.detail)
         return ApiResponse[ConversationsData](
             data=data, msg="get conversations success"
         )
@@ -105,8 +108,11 @@ class WorkingMemoryHandler:
         self,
         context: MemoryPrincipal,
         end_user_id: str,
-    ) -> ApiResponse[list[SourceStatItem]]:
-        items = await self.service.source_stats(context=context, end_user_id=end_user_id)
+    ) -> ApiResponse[list[SourceStatItem]] | JSONResponse:
+        try:
+            items = await self.service.source_stats(context=context, end_user_id=end_user_id)
+        except ProfileError as exc:
+            return legacy_fail_response(exc.code, exc.message, exc.detail)
         return ApiResponse[list[SourceStatItem]](data=items, msg="查询成功")
 
     async def get_source_messages(

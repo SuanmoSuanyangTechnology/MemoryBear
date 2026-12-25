@@ -28,6 +28,8 @@ _EXCLUDED_APP_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 
 def _owner_in_scope(uid: uuid.UUID, workspace_id: uuid.UUID, tenant_id: uuid.UUID):
+    # The service has resolved merges. Recheck the active target in the data
+    # query itself, including tenant ownership, in case its scope has changed.
     return (
         scoped_end_user_select(EndUser.id, end_user_id=uid, workspace_id=workspace_id)
         .where(Workspace.tenant_id == tenant_id)
@@ -36,7 +38,8 @@ def _owner_in_scope(uid: uuid.UUID, workspace_id: uuid.UUID, tenant_id: uuid.UUI
 
 
 def _source_filters(uid: uuid.UUID, workspace_id: uuid.UUID, tenant_id: uuid.UUID):
-    # Match both historical and canonical UUID spellings without casting the indexed column.
+    # Both source reads use the same spellings in this string column; do not cast
+    # the indexed column or assume production data has already been normalized.
     ids = (str(uid), uid.hex, str(uid).upper(), uid.hex.upper())
     return (
         _owner_in_scope(uid, workspace_id, tenant_id),

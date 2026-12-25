@@ -13,6 +13,7 @@ from src.common.redis_cache import redis_cache
 from src.middleware.auth import MemoryPrincipal
 from src.repositories.conversation_detail import ConversationDetailRepository
 from src.schemas.working_memory import ConversationDetailData
+from src.services.end_user import EndUserService
 from src.services.operations import WAIT_SECONDS
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,7 @@ _ERROR_CODES = {
 class ConversationDetailService:
     def __init__(self, runtime) -> None:
         self.repo = ConversationDetailRepository(runtime.postgres)
+        self.users = EndUserService.from_postgres(runtime.postgres)
         self.bridge = runtime.task_bridge
 
     async def detail(
@@ -38,7 +40,10 @@ class ConversationDetailService:
             uid, cid = UUID(end_user_id), UUID(conversation_id)
         except ValueError as exc:
             raise ProfileError(BizCode.INVALID_PARAMETER, "无效用户或会话 ID") from exc
-        row = await self.repo.read(context.workspace_id, context.tenant_id, uid, cid)
+        user = await self.users.resolve_in_workspace(uid, context.workspace_id)
+        if user is None:
+            raise ProfileError(BizCode.INVALID_CONVERSATION, "Conversation not found")
+        row = await self.repo.read(context.workspace_id, context.tenant_id, user.id, cid)
         if row is None:
             raise ProfileError(BizCode.INVALID_CONVERSATION, "Conversation not found")
         updated = row["updated_at"]
@@ -54,8 +59,10 @@ class ConversationDetailService:
             workspace_id=context.workspace_id,
             tenant_id=context.tenant_id,
             actor_id=context.actor_id,
-            end_user_id=uid,
+            end_user_id=user.id,
             conversation_id=cid,
+            # The cursor tracks writes; the timestamp covers conversation updates
+            # that do not advance it. Neither is sent to the generation job.
             source_version=(row["write_cursor"], updated.isoformat() if updated else None),
         )
 

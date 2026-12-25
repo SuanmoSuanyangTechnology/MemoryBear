@@ -68,7 +68,7 @@ async def get_conversations(
     end_user_id: uuid.UUID,
     page: int = 1,
     pagesize: int = 20,
-) -> ApiResponse[ConversationsData]:
+) -> ApiResponse[ConversationsData] | JSONResponse:
     return await _handler(request).get_conversations(context, str(end_user_id), page, pagesize)
 
 
@@ -111,7 +111,7 @@ async def get_sources(
     request: Request,
     context: Context,
     end_user_id: uuid.UUID,
-) -> ApiResponse[list[SourceStatItem]]:
+) -> ApiResponse[list[SourceStatItem]] | JSONResponse:
     return await _handler(request).get_sources(context, str(end_user_id))
 
 

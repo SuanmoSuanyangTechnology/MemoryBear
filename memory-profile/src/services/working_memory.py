@@ -310,9 +310,9 @@ class WorkingMemoryService:
         """
 
         _validate_date_window(start_date, end_date)
-        uid = await self._resolve_user(context, end_user_id)
         if source not in API_MCP_SOURCES:
             return None
+        uid = await self._resolve_user(context, end_user_id)
         start_at = epoch_ms_to_datetime(start_date)
         end_at = epoch_ms_to_datetime(end_date)
         end_at_exclusive = end_at + timedelta(milliseconds=1) if end_at is not None else None

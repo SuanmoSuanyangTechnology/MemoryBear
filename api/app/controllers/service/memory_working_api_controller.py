@@ -1,6 +1,6 @@
 """工作记忆 服务接口 基于 API Key 认证
 
-复用 manager 侧 handler 或在解析合并用户后显式指定目标路径，由 memory_profile_proxy
+复用 manager 侧 handler，由 memory_profile_proxy
 统一转发到 profile，与 /api/memory/work/... 返回同一份 ApiResponse。
 
 路由前缀: /memory/work
@@ -12,8 +12,7 @@
 认证方式: API Key (@require_api_key_self_db)
 """
 
-from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
@@ -26,9 +25,6 @@ from app.core.api_key_utils import (
 )
 from app.db import get_async_db_context
 from app.i18n.dependencies import get_current_language
-from app.integrations.profile.contracts import MemoryProfileAuthSource
-from app.integrations.profile.errors import MemoryProfileConfigurationError
-from app.integrations.profile.proxy import memory_profile_proxy
 from app.schemas.api_key_schema import ApiKeyAuth
 from app.schemas.response_schema import ApiResponse
 
@@ -154,46 +150,13 @@ async def get_source_messages(
 
 async def _resolve_work_user(
     request: Request, end_user_id: UUID, api_key_auth: ApiKeyAuth,
-) -> tuple[str, "CurrentUserSnapshot"]:
+) -> "CurrentUserSnapshot":
     language = await get_current_language(request)
     async with get_async_db_context() as db:
-        end_user = await validate_end_user_in_workspace_async(
+        await validate_end_user_in_workspace_async(
             db, end_user_id, api_key_auth.workspace_id, locale=language
         )
-        uid = str(end_user.id)
-        current_user = await get_current_user_snapshot_from_api_key_async(db, api_key_auth)
-    return uid, current_user
-
-
-def _work_path(args: Mapping[str, Any], action: str) -> str:
-    uid = args.get("end_user_id")
-    if not isinstance(uid, str) or not uid.strip():
-        raise MemoryProfileConfigurationError("Working memory proxy requires end_user_id")
-    return f"/v1/memory/work/{uid}/{action}"
-
-
-# 以下两个函数只为代理提供签名，不注册路由。快照提供工作区和租户，API Key 上下文提供操作者 ID。
-@memory_profile_proxy(
-    source=MemoryProfileAuthSource.APIKEY,
-    principal_arg="current_user",
-    target_path=lambda args: _work_path(args, "detail"),
-    query_fields=("end_user_id", "conversation_id"),
-    timeout_seconds=940.0,
-)
-async def _forward_detail(
-    request: Request, end_user_id: str, conversation_id: UUID, current_user: "CurrentUserSnapshot",
-):
-    ...
-
-
-@memory_profile_proxy(
-    source=MemoryProfileAuthSource.APIKEY,
-    principal_arg="current_user",
-    target_path=lambda args: _work_path(args, "sources"),
-    query_fields=("end_user_id",),
-)
-async def _forward_sources(request: Request, end_user_id: str, current_user: "CurrentUserSnapshot"):
-    ...
+        return await get_current_user_snapshot_from_api_key_async(db, api_key_auth)
 
 
 @router.get("/{end_user_id}/detail", response_model=ApiResponse)
@@ -205,9 +168,11 @@ async def get_conversation_detail(
         api_key_auth: ApiKeyAuth = None,
 ):
     """获取终端用户的会话详情，按需生成会话摘要。"""
-    uid, current_user = await _resolve_work_user(request, end_user_id, api_key_auth)
-    return await _forward_detail(
-        request=request, end_user_id=uid, conversation_id=conversation_id, current_user=current_user,
+    current_user = await _resolve_work_user(request, end_user_id, api_key_auth)
+    # Profile resolves merges for both the API proxy and the direct gateway route.
+    return await memory_working_controller.get_conversation_detail(
+        request=request, end_user_id=str(end_user_id),
+        conversation_id=conversation_id, current_user=current_user,
     )
 
 
@@ -219,7 +184,7 @@ async def get_sources(
         api_key_auth: ApiKeyAuth = None,
 ):
     """获取终端用户的 API/MCP 消息来源统计。"""
-    uid, current_user = await _resolve_work_user(request, end_user_id, api_key_auth)
-    return await _forward_sources(
-        request=request, end_user_id=uid, current_user=current_user,
+    current_user = await _resolve_work_user(request, end_user_id, api_key_auth)
+    return await memory_working_controller.get_sources(
+        request=request, end_user_id=end_user_id, current_user=current_user,
     )
