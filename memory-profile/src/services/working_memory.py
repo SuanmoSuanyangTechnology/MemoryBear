@@ -33,7 +33,6 @@ from src.schemas.working_memory import (
     SourceMessagesData,
     SourceStatItem,
 )
-
 from src.services.end_user import EndUserService
 
 logger = logging.getLogger(__name__)

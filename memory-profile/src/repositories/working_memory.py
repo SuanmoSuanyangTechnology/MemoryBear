@@ -38,12 +38,10 @@ def _owner_in_scope(uid: uuid.UUID, workspace_id: uuid.UUID, tenant_id: uuid.UUI
 
 
 def _source_filters(uid: uuid.UUID, workspace_id: uuid.UUID, tenant_id: uuid.UUID):
-    # Both source reads use the same spellings in this string column; do not cast
-    # the indexed column or assume production data has already been normalized.
-    ids = (str(uid), uid.hex, str(uid).upper(), uid.hex.upper())
+    # Working-memory writers persist the same canonical lowercase UUID string.
     return (
         _owner_in_scope(uid, workspace_id, tenant_id),
-        MemoryMessage.end_user_id.in_(ids),
+        MemoryMessage.end_user_id == str(uid),
         MemoryMessage.conversation_id.is_(None),
     )
 

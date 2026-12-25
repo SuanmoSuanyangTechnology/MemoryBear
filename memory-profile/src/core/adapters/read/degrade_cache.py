@@ -51,9 +51,12 @@ class RedisDegradeCache:
         try:
             client = await self._redis.client()
             raw, local = await client.mget(
-                self._switch_key(str(workspace_id)), f"cache:reembed_registered:{workspace_id}:{model_id}"
+                self._switch_key(str(workspace_id)),
+                f"cache:reembed_registered:{workspace_id}:{model_id}",
             )
-            return local in ("pending", b"pending") or self._targets(raw, str(workspace_id), str(model_id))
+            return local in ("pending", b"pending") or self._targets(
+                raw, str(workspace_id), str(model_id)
+            )
         except (RedisError, OSError, ValueError):
             logger.warning("reembed switch marker read failed", exc_info=True)
             return False
