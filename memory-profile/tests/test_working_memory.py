@@ -83,17 +83,13 @@ def test_existing_detail_without_updated_at_is_returned_without_regeneration():
 def test_detail_uses_the_resolved_user_for_reads_and_generation():
     service = ConversationDetailService(SimpleNamespace(postgres=None, task_bridge=None))
     service.users.resolve_in_workspace = AsyncMock(return_value=SimpleNamespace(id=TARGET))
-    service.repo.read = AsyncMock(
-        return_value={"updated_at": None, "detail_id": None, "write_cursor": 9}
-    )
+    service.repo.read = AsyncMock(return_value={"updated_at": None, "detail_id": None, "write_cursor": 9})
     service._generate_detail = AsyncMock()
 
     asyncio.run(service.detail(CONTEXT, str(ORIGIN), str(CONVERSATION)))
 
     service.users.resolve_in_workspace.assert_awaited_once_with(ORIGIN, CONTEXT.workspace_id)
-    service.repo.read.assert_awaited_once_with(
-        CONTEXT.workspace_id, CONTEXT.tenant_id, TARGET, CONVERSATION
-    )
+    service.repo.read.assert_awaited_once_with(CONTEXT.workspace_id, CONTEXT.tenant_id, TARGET, CONVERSATION)
     service._generate_detail.assert_awaited_once_with(
         workspace_id=CONTEXT.workspace_id,
         tenant_id=CONTEXT.tenant_id,

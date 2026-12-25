@@ -83,8 +83,7 @@ class ConversationDetailService:
         actor_id: UUID,
         end_user_id: UUID,
         conversation_id: UUID,
-        # Cache identity only, not part of the jobs payload.
-        source_version: tuple[int, str | None],
+        source_version: tuple[int, str | None],  # Cache identity only, not part of the jobs payload.
     ) -> ConversationDetailData:
         payload = {
             "workspace_id": str(workspace_id),
