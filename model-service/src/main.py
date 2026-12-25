@@ -22,8 +22,8 @@ from redbear_model.bindings.api import install as install_model_references
 from .api.error_handlers import register_error_handlers
 from .api.router import internal_v1_router
 from .api.schemas.response_schema import ApiResponse
-from .auth import ModelAuthConfig, ModelAuthMiddleware, _load_gateway_auth
-from .bootstrap import get_settings, with_billing_key
+from .auth import DirectBillingAuth, ModelAuthConfig, ModelAuthMiddleware, _load_gateway_auth
+from .bootstrap import get_settings
 from .config import ModelServiceSettings, configure_settings
 from .grpc.server import build_grpc_server
 from .i18n import LanguageContextMiddleware, load_catalogs
@@ -79,8 +79,6 @@ def create_app(
 
     load_catalogs()
     service_settings = settings or get_settings()
-    if platform is None:
-        service_settings = with_billing_key(service_settings)
     setup_logging(
         service_name="model-service",
         level=service_settings.model_service_log_level,
@@ -99,14 +97,13 @@ def create_app(
 
     model_auth_config = ModelAuthConfig(
         auth_mode=service_settings.model_service_auth_mode,
-        ops_public_key_file=service_settings.ops_service_issuer_public_key_file,
-        ops_kid=service_settings.ops_service_issuer_kid,
         service_name=service_settings.model_service_internal_name,
         jwks_url=service_settings.model_service_jwks_url,
         redis=runtime.redis.client,
         acl_rules_key=service_settings.acl_rules_key_name,
         acl_rules_changed_channel=service_settings.acl_rules_changed_channel_name,
     )
+    direct_billing = None
     gateway_auth = None
     if model_auth_config.auth_mode == "gateway":
         try:
@@ -118,6 +115,8 @@ def create_app(
             # build_middleware_stack() below re-raises through the middleware's
             # lazy fallback, so app construction still fails loudly.
             logger.exception("gateway auth handler unavailable")
+    elif model_auth_config.jwks_url:
+        direct_billing = DirectBillingAuth(model_auth_config)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -137,6 +136,8 @@ def create_app(
         _sync_seed_models(application.state.runtime, service_settings)
         # A failed refresh start degrades hot reload only; channel-1 auth keeps
         # the rules loaded so far, so startup must not be blocked by it.
+        if direct_billing is not None:
+            await direct_billing.acl.start()
         if gateway_auth is not None and hasattr(gateway_auth, "start"):
             try:
                 await gateway_auth.start()
@@ -165,6 +166,8 @@ def create_app(
                     await task
             if grpc_server is not None:
                 await grpc_server.stop(grace_s=service_settings.grpc_shutdown_grace_s)
+            if direct_billing is not None:
+                await direct_billing.acl.aclose()
             if gateway_auth is not None and hasattr(gateway_auth, "aclose"):
                 await gateway_auth.aclose()
             await application.state.runtime.aclose()
@@ -192,6 +195,7 @@ def create_app(
     application.add_middleware(
         ModelAuthMiddleware,
         model_auth=model_auth_config,
+        direct_billing=direct_billing,
         gateway=gateway_auth,
     )
     # 语言解析最外层：401 等鉴权期响应也带正确 Content-Language（鉴权内部自取 lang 头）

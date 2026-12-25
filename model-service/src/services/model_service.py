@@ -1959,6 +1959,11 @@ class ModelConfigService:
             invalidate_runtime_model_info(model_id)
             return True
         config = existing_model.config or {}
+        if existing_model.is_legacy_channel:
+            db.refresh(existing_model, with_for_update={"of": ModelConfig})
+            if existing_model.tenant_id != tenant_id or existing_model.custom_removed_at is not None:
+                raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
+            check_references(db, principal, [model_id])
         if is_group:
             ModelConfigService.check_group_references(db, principal, existing_model)
         if is_group and _has_custom_members(config):
@@ -1969,15 +1974,20 @@ class ModelConfigService:
             ]
             existing_model.config = {**config, "members": remaining}
         else:
-            impact = collect_model_impact(db, [model_id])
+            if existing_model.is_legacy_channel:
+                impact = collect_model_impact(
+                    db, [model_id], [(existing_model.provider, existing_model.name)], tenant_id=tenant_id
+                )
+            else:
+                impact = collect_model_impact(db, [model_id])
             if impact["total"] > 0:
                 raise BusinessException(
                     f"模型正被 {impact['total']} 处业务引用，无法删除",
                     BizCode.RESOURCE_IN_USE,
                     context={"impact": impact},
                 )
-        if is_group:
-            # 与解绑、停用同一事务。历史仅停用的分组仍可恢复。
+        if is_group or existing_model.is_legacy_channel:
+            # 显式删除后解除对手动渠道的占用，单纯停用仍保留归属。
             existing_model.custom_removed_at = utcnow_naive()
             existing_model.is_active = False
             _commit_group(db)

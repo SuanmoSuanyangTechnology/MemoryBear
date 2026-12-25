@@ -10,7 +10,6 @@ from app.core.logging_config import get_db_logger
 from app.models.models_model import (
     LLM_FAMILY_TYPES,
     ModelConfig,
-    ModelChannel,
     ModelType,
     ModelBase,
     ModelProvider,
@@ -121,41 +120,6 @@ class ModelConfigRepository:
         except Exception as e:
             db_logger.error(f"根据ID查询模型配置失败(异步): model_id={model_id} - {str(e)}")
             raise
-
-    @staticmethod
-    def platform_channel_id(db: Session, tenant_id: uuid.UUID) -> uuid.UUID | None:
-        """只读取授权渠道 ID，不加载凭据或用量。"""
-        ids = db.scalars(
-            select(ModelChannel.id).where(
-                ModelChannel.tenant_id == tenant_id,
-                ModelChannel.provider == "speedbear",
-                ModelChannel.source == "platform",
-                ModelChannel.is_active.is_(True),
-                ModelChannel.api_base.is_(None),
-                ~ModelChannel.extra.op("?")("revoked"),
-            ).limit(2)
-        ).all()
-        return ids[0] if len(ids) == 1 else None
-
-    @staticmethod
-    def get_platform_member(db: Session, name: str, tenant_id: uuid.UUID) -> ModelConfig | None:
-        """分组仅引用调用名，目录歧义时不替租户选择。"""
-        rows = db.scalars(
-            select(ModelConfig).options(joinedload(ModelConfig.model_base)).where(
-                ModelConfig.provider == "speedbear",
-                ModelConfig.name == name,
-                ModelConfig.custom_channel_id.is_(None),
-                ModelConfig.is_public.is_(True) | (
-                    (ModelConfig.tenant_id == tenant_id) & ModelConfig.model_id.is_not(None)
-                ),
-            ).limit(2)
-        ).all()
-        if len(rows) != 1:
-            return None
-        (member,) = rows
-        if not member.is_active or (member.model_base and member.model_base.is_deprecated):
-            return None
-        return member
 
     @staticmethod
     def get_by_name(db: Session, name: str, provider: str | None = None, tenant_id: uuid.UUID | None = None) -> Optional[ModelConfig]:

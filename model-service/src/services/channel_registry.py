@@ -68,6 +68,7 @@ from redbear_model import (
     resolve_and_chain_from_pool,
     resolve_composite_head,
 )
+from redbear_model.bindings.model import same_family
 from redbear_model.providers.openai import OPENAI_CHAT_PROVIDERS, OPENAI_EMBEDDING_PROVIDERS
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import Select, or_, select, tuple_
@@ -766,9 +767,25 @@ def _platform_configs(names: set[str], tenant_id: uuid.UUID) -> Select[tuple[Mod
 
 def _platform_index(rows: Sequence[ModelConfig]) -> dict[str, ModelConfig | None]:
     catalog: dict[str, ModelConfig | None] = {}
+    duplicates: set[str] = set()
     for row in rows:
         name = str(row.name)
-        catalog[name] = row if name not in catalog else None
+        if name not in catalog:
+            catalog[name] = row
+            continue
+        previous = catalog[name]
+        # 广场加到租户后，旧公共配置和租户副本可能指向同一个上游目录。
+        # 只有各一条且来源完全相同时保留原公共成员，真实重名继续阻断。
+        if (
+            name in duplicates or previous is None or previous.is_public == row.is_public
+            or not same_family(previous.type, row.type)
+            or platform_model_id(row) is None
+            or str(platform_model_id(previous)) != str(platform_model_id(row))
+        ):
+            catalog[name] = None
+        elif row.is_public:
+            catalog[name] = row
+        duplicates.add(name)
     return catalog
 
 

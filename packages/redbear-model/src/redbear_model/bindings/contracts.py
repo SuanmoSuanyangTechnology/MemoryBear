@@ -71,11 +71,14 @@ class AppSpaces(Contract):
 
 class Resolve(Contract):
     workspace_ids: list[UUID] = Field(min_length=1)
+    tenant_id: UUID | None = Field(default=None, exclude_if=lambda v: v is None)
+    include_embedding: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class WorkspaceScope(Contract):
     tenant_id: UUID
     active: bool
+    embedding: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Validation(Contract):
@@ -85,15 +88,23 @@ class Validation(Contract):
     public_model_ids: list[UUID] | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
 
 
+class EmbeddingSwitch(Contract):
+    tenant_id: UUID
+    workspace_id: UUID
+    model_id: UUID
+
+
 class EmbeddingSelection(Contract):
     tenant_id: UUID
-    model_ids: list[UUID] = Field(min_length=1, max_length=2)
+    model_ids: list[UUID] = Field(min_length=1, max_length=100)
+    check_projections: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class EmbeddingInfo(Contract):
     name: str
     deprecated: bool = Field(strict=True)
     protected: bool = Field(strict=True)
+    legacy_projection: bool | None = Field(default=None, strict=True, exclude_if=lambda v: v is None)
 
 
 class EmbeddingModels(Contract):
@@ -104,3 +115,29 @@ class EmbeddingModels(Contract):
 class Checked(Contract):
     tenant_id: UUID
     valid: Literal[True]
+
+
+class ModelLookup(Contract):
+    tenant_id: UUID
+    model_ids: list[UUID] = Field(max_length=100)
+    names: list[str] = Field(max_length=100)
+    platform: bool = False
+
+
+class ModelCandidate(Contract):
+    id: UUID
+    name: str
+    provider: str
+    type: str
+    custom: bool = False
+    input_modalities: list[str] = Field(default_factory=list)
+    output_modalities: list[str] = Field(default_factory=list)
+    features: list[str] = Field(default_factory=list)
+    capability: list[str] = Field(default_factory=list)
+    is_omni: bool = False
+
+
+class ModelCandidates(Contract):
+    tenant_id: UUID
+    models: list[ModelCandidate]
+    platform_channel_id: UUID | None = None

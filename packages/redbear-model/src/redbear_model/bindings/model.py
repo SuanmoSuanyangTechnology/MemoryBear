@@ -10,7 +10,17 @@ from sqlalchemy.orm import Session
 
 from ..contracts import requires_bound_routing
 from . import client
-from .contracts import Binding, EmbeddingModels, EmbeddingSelection, Query, References, Validation
+from .contracts import (
+    Binding,
+    EmbeddingModels,
+    EmbeddingSelection,
+    ModelCandidate,
+    ModelCandidates,
+    ModelLookup,
+    Query,
+    References,
+    Validation,
+)
 
 
 def embedding_models(db: Session, body: EmbeddingSelection) -> EmbeddingModels:
@@ -32,6 +42,25 @@ def embedding_models(db: Session, body: EmbeddingSelection) -> EmbeddingModels:
     }
     if models.keys() != set(body.model_ids):
         raise client.Rejected("无法确认切换模型归属")
+    if body.check_projections:
+        # 仅原配置原地回填且没有第二条可选渠道时，旧索引可沿用无标记投影。
+        # 通用优先与旧点名优先可能选中不同服务，存在歧义时保持隔离。
+        unchanged = set(db.scalars(text("""
+            SELECT m.id FROM model_configs m
+            JOIN model_channels c ON c.tenant_id=m.tenant_id AND c.provider=m.provider
+              AND c.source='manual' AND c.is_active
+              AND (c.model_names='[]'::jsonb OR c.model_names ? m.name)
+            WHERE m.id=ANY(:ids) AND m.tenant_id=:tenant AND m.type='embedding'
+              AND m.is_legacy_channel AND m.is_active AND NOT m.is_public
+              AND m.custom_removed_at IS NULL
+            GROUP BY m.id, m.channel_id
+            HAVING count(*)=1 AND bool_and(c.id=m.channel_id AND
+                c.extra->'legacy_embedding_origins'->>m.id::text = encode(sha256(convert_to(
+                    jsonb_build_array(m.provider,m.name,m.model_id,c.api_base,m.config::jsonb)::text, 'UTF8'
+                )), 'hex'))
+        """), {"ids": body.model_ids, "tenant": body.tenant_id}))
+        for mid, info in models.items():
+            info["legacy_projection"] = mid in unchanged
     return EmbeddingModels(tenant_id=body.tenant_id, models=models)
 
 
@@ -173,9 +202,10 @@ def validate(db: Session, body: Validation) -> None:
         )
         for row in rows:
             pending.remove(row.id)
+            if row.tenant_id != tenant and not row.is_public:
+                raise client.Rejected("模型不属于当前租户")
             if row.provider == "composite" and (
-                (row.tenant_id != tenant and not row.is_public)
-                or not row.is_active or row.custom_removed_at is not None
+                not row.is_active or row.custom_removed_at is not None
             ):
                 raise client.Rejected("模型分组不可用")
         if pending:
@@ -221,3 +251,88 @@ def check_group_write(
                 if str(b.model_id) not in unchanged.get(str(b.via_group or b.object_id), ())
             ],
         )
+
+
+def candidates(db: Session, body: ModelLookup) -> ModelCandidates:
+    """模型库批量核对渠道、可见性与能力。返回按租户优先、新建优先排列的无凭据元数据。"""
+    if body.platform:
+        return _platform_candidates(db, body)
+    rows = db.execute(
+        text("""
+            SELECT m.id, m.name, m.provider, m.type,
+                   m.channel_id IS NOT NULL AND NOT m.is_legacy_channel AS custom,
+                   m.input_modalities, m.output_modalities, m.features
+            FROM model_configs m
+            LEFT JOIN model_bases b ON b.id=m.model_id
+            LEFT JOIN model_channels c ON c.id=m.channel_id
+            WHERE (m.id=ANY(:ids) OR m.name=ANY(:names))
+              AND (m.tenant_id=:tenant OR m.is_public) AND m.is_active
+              AND m.custom_removed_at IS NULL AND b.is_deprecated IS NOT TRUE
+              AND (m.channel_id IS NULL OR (
+                  m.tenant_id=:tenant AND NOT m.is_public AND m.type<>''
+                  AND c.tenant_id=:tenant AND c.provider=m.provider AND c.is_active
+                  AND c.credential_encrypted<>'' AND NOT coalesce(c.extra ? 'revoked', false)
+                  AND CASE WHEN m.is_legacy_channel THEN
+                      c.source='manual' AND (c.model_names='[]'::jsonb OR c.model_names ? m.name)
+                  ELSE c.source='custom' AND c.custom_protocol='openai' AND c.model_names ? m.name
+                      AND c.api_base<>''
+                  END))
+            ORDER BY (m.tenant_id=:tenant) DESC NULLS LAST, m.created_at DESC NULLS LAST, m.id DESC
+        """), {"ids": body.model_ids, "names": body.names, "tenant": body.tenant_id},
+    )
+    return ModelCandidates(tenant_id=body.tenant_id, models=[
+        ModelCandidate(
+            id=r.id, name=r.name, provider=r.provider, type=r.type, custom=r.custom,
+            input_modalities=r.input_modalities or [], output_modalities=r.output_modalities or [],
+            features=r.features or [],
+        ) for r in rows
+    ])
+
+
+def _platform_candidates(db: Session, body: ModelLookup) -> ModelCandidates:
+    result = ModelCandidates(tenant_id=body.tenant_id, models=[])
+    channels = db.scalars(text("""
+        SELECT id FROM model_channels WHERE tenant_id=:tenant AND source='platform'
+        AND provider='speedbear' AND is_active AND api_base IS NULL AND NOT (extra ? 'revoked')
+        LIMIT 2
+    """), {"tenant": body.tenant_id}).all()
+    if len(channels) != 1:
+        return result
+    result.platform_channel_id = channels[0]
+    if not body.names:
+        return result
+    rows = db.execute(text("""
+        SELECT m.id, m.name, m.type, m.model_id, m.is_public, m.is_active,
+               m.input_modalities, m.output_modalities, m.features, m.capability, m.is_omni,
+               b.is_deprecated, b.upstream_catalog_id, m.config->>'upstream_model_id' AS upstream
+        FROM model_configs m LEFT JOIN model_bases b ON b.id=m.model_id
+        WHERE m.provider='speedbear' AND m.channel_id IS NULL AND m.custom_removed_at IS NULL
+          AND m.name=ANY(:names) AND (m.is_public OR (m.tenant_id=:tenant AND m.model_id IS NOT NULL))
+        ORDER BY m.is_public DESC
+    """), {"names": body.names, "tenant": body.tenant_id})
+    by_name = defaultdict(list)
+    for row in rows:
+        by_name[row.name].append(row)
+    for matches in by_name.values():
+        member = matches[0]
+        if not member.is_active or member.is_deprecated or len(matches) > 2:
+            continue
+        if len(matches) == 2:
+            other = matches[1]
+            if member.is_public == other.is_public or not same_family(member.type, other.type):
+                continue
+            if member.model_id is not None:
+                if member.model_id != other.model_id:
+                    continue
+            elif not member.upstream or member.upstream != str(other.upstream_catalog_id):
+                continue
+        result.models.append(ModelCandidate(
+            id=member.id, name=member.name, provider="speedbear", type=member.type,
+            input_modalities=member.input_modalities or [], output_modalities=member.output_modalities or [],
+            features=member.features or [], capability=member.capability or [], is_omni=bool(member.is_omni),
+        ))
+    return result
+
+
+def same_family(left: str, right: str) -> bool:
+    return left == right or (left in ("llm", "chat") and right in ("llm", "chat"))

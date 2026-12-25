@@ -13,7 +13,7 @@ from redbear_model import ChannelSource
 from sqlalchemy import ColumnElement, case, delete, func, literal, or_, select, text, update
 from sqlalchemy.orm import Session
 
-from ..models.models_model import ModelChannel
+from ..models.models_model import ModelChannel, ModelConfig
 from ..utils.datetime_utils import utcnow_naive
 
 # update_attributes 中 api_base 的哨兵：显式传 None 表示"改为 NULL"，传 _UNSET 表示"不改"
@@ -39,6 +39,18 @@ class ModelChannelRepository:
         return self.db.execute(
             select(ModelChannel).where(ModelChannel.id == channel_id)
         ).scalars().first()
+
+    def has_legacy_owner(self, channel_id: uuid.UUID, name: str | None = None) -> bool:
+        """先锁住待删除渠道，防止回填配置的唯一凭据被删除或解绑。"""
+        self.db.execute(select(ModelChannel.id).where(ModelChannel.id == channel_id).with_for_update())
+        stmt = select(ModelConfig.id).where(
+            ModelConfig.custom_channel_id == channel_id,
+            ModelConfig.is_legacy_channel.is_(True),
+            ModelConfig.custom_removed_at.is_(None),
+        )
+        if name is not None:
+            stmt = stmt.where(ModelConfig.name == name)
+        return self.db.scalar(stmt.order_by(ModelConfig.id).limit(1).with_for_update()) is not None
 
     def get_by_credential(
         self,

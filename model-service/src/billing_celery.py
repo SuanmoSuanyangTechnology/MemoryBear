@@ -7,7 +7,7 @@ from functools import lru_cache
 from celery import Celery
 from celery.signals import worker_process_shutdown, worker_shutdown
 
-from .bootstrap import get_settings, with_billing_key
+from .bootstrap import get_settings
 
 settings = get_settings()
 queue = f'{settings.model_usage_stream_name}:billing:tasks'
@@ -29,7 +29,7 @@ class _Process:
         self.worker = None
 
     async def _start(self):
-        from auth_sdk.token import LocalTokenIssuer
+        from auth_sdk.billing import BillingTokens
         from .config import configure_settings
         from .infrastructure import redis
         from .runtime import ProcessRuntime
@@ -38,14 +38,16 @@ class _Process:
         from .services.billing_stream import BillingStream
         from .services.billing_worker import BillingWorker
 
-        cfg = with_billing_key(settings)
-        configure_settings(cfg)
-        issuer = LocalTokenIssuer(private_key=cfg.model_service_issuer_private_key.get_secret_value(),
-                                  kid=cfg.model_service_issuer_kid, issuer='model-service')
+        configure_settings(settings)
         async with AsyncExitStack() as stack:
-            runtime = ProcessRuntime(cfg)
+            runtime = ProcessRuntime(settings)
             stack.push_async_callback(runtime.aclose)
-            send = await stack.enter_async_context(billing_client(cfg.ops_service_base_url, issuer))
+            tokens = BillingTokens(
+                "model-service", settings.identity_service_base_url,
+                settings.model_service_billing_credential.get_secret_value(),
+            )
+            stack.push_async_callback(tokens.aclose)
+            send = await stack.enter_async_context(billing_client(settings.ops_service_base_url, tokens))
             sessions = runtime.database._get_async_session_factory()
             worker = BillingWorker(sessions, BillingLeases(sessions), locked_quote,
                                    deduct=send, stream=BillingStream())
@@ -53,7 +55,7 @@ class _Process:
             self.resources = stack.pop_all()
             self.worker = worker
 
-    async def tick(self, *, reconcile):
+    async def tick(self, *, reconcile: bool) -> None:
         if self.worker is None:
             await self._start()
         if reconcile:
@@ -86,12 +88,12 @@ def _shutdown(**kwargs):
 
 
 @celery_app.task(name='model.billing.consume')
-def consume():
+def consume() -> None:
     process = _process()
     process.runner.run(process.tick(reconcile=False))
 
 
 @celery_app.task(name='model.billing.reconcile')
-def reconcile():
+def reconcile() -> None:
     process = _process()
     process.runner.run(process.tick(reconcile=True))

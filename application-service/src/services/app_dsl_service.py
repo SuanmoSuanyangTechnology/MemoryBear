@@ -34,6 +34,7 @@ from ..models.appshare_model import AppShare
 from ..models.multi_agent_model import MultiAgentConfig
 from ..models.workflow_model import WorkflowConfig
 from ..repositories.cross_domain_read import (
+    ImportModels,
     find_importable_model_id_by_name,
     find_skill_id_by_name,
     find_tool_config_id_by_name,
@@ -397,6 +398,11 @@ class AppDslService:
                     config["reranker_ref"] = self._model_ref(config["reranker_id"])
                     config.pop("reranker_id", None)
             elif node_type == NodeType.KNOWLEDGE_RETRIEVAL.value:
+                metadata = config.get("metadata_model")
+                if config.get("metadata_filter_mode") == "auto" and isinstance(metadata, dict) and metadata.get("model_id"):
+                    metadata = dict(metadata)
+                    metadata["model_ref"] = self._model_ref(metadata.pop("model_id"))
+                    config["metadata_model"] = metadata
                 reranker_id = config.get("reranker_id")
                 if reranker_id:
                     config["reranker_ref"] = self._model_ref(reranker_id)
@@ -1267,7 +1273,7 @@ class AppDslService:
                 default_model_config_id=self._resolve_model(
                     cfg.get("default_model_config_ref"), tenant_id, warnings,
                     allowed_types=LLM_FAMILY_TYPES,
-                    require_tools=bool(cfg.get("tools")) or cfg.get("inference_mode") == "function_calling",
+                    params=cfg,
                 ),
                 knowledge_retrieval=self._resolve_knowledge_retrieval(
                     cfg.get("knowledge_retrieval"), workspace_id, tenant_id, warnings
@@ -1306,6 +1312,7 @@ class AppDslService:
                 default_model_config_id=self._resolve_model(
                     cfg.get("default_model_config_ref"), tenant_id, warnings,
                     allowed_types=LLM_FAMILY_TYPES,
+                    params={**cfg, **(cfg.get("supervisor_config") or {})},
                     require_tools=bool(cfg.get("sub_agents"))
                     and cfg.get("orchestration_mode", "supervisor_loop") == "supervisor_loop",
                 ),
@@ -1464,16 +1471,17 @@ class AppDslService:
         tenant_id: uuid.UUID,
         warnings: list,
         allowed_types: Collection[str] | None = None,
-        *, require_tools: bool = False,
+        *, require_tools: bool = False, params: dict | None = None, candidates: ImportModels | None = None,
     ) -> str | None:
         if not ref:
             return None
+        candidates = candidates or ImportModels(tenant_id, [ref])
         model_id = ref.get("id")
         if model_id:
             try:
                 model_uuid = uuid.UUID(str(model_id))
                 resolved = get_importable_model_id(
-                    self.db, model_uuid, tenant_id, allowed_types, require_tools=require_tools
+                    self.db, model_uuid, tenant_id, allowed_types, require_tools=require_tools, params=params, candidates=candidates
                 )
                 if resolved:
                     return str(resolved)
@@ -1488,7 +1496,7 @@ class AppDslService:
                 provider=ref.get("provider"),
                 ref_type=ref.get("type"),
                 allowed_types=allowed_types,
-                require_tools=require_tools,
+                require_tools=require_tools, params=params, candidates=candidates,
             )
             if resolved:
                 return str(resolved)
@@ -1722,10 +1730,11 @@ class AppDslService:
 
     def _resolve_imported_model(
         self,
-        model_id,
-        model_ref,
+        model_id: str | uuid.UUID | dict | None,
+        model_ref: dict | None,
         tenant_id: uuid.UUID,
         allowed_types: Collection[str],
+        *, params: dict | None = None, candidates: ImportModels | None = None,
     ) -> str | None:
         """Resolve a DSL model reference; accepts the new ref shape and legacy raw IDs."""
         ref = model_ref if isinstance(model_ref, dict) else None
@@ -1738,7 +1747,7 @@ class AppDslService:
                     ref = {"id": str(model_id)}
                 except (ValueError, AttributeError):
                     ref = {"name": str(model_id)}
-        return self._resolve_model(ref, tenant_id, [], allowed_types=allowed_types)
+        return self._resolve_model(ref, tenant_id, [], allowed_types=allowed_types, params=params, candidates=candidates)
 
     def _resolve_reranker_config(
         self,
@@ -1746,6 +1755,7 @@ class AppDslService:
         tenant_id: uuid.UUID,
         warnings: list,
         label: str,
+        candidates: ImportModels | None = None,
     ) -> dict:
         """Resolve the Rerank model in a knowledge-retrieval config; strip DSL-only refs."""
         resolved = dict(config or {})
@@ -1758,7 +1768,7 @@ class AppDslService:
             reranker_id,
             reranker_ref,
             tenant_id,
-            {ModelType.RERANK.value},
+            {ModelType.RERANK.value}, candidates=candidates,
         )
         resolved["reranker_id"] = resolved_id
         if not resolved_id:
@@ -1822,6 +1832,25 @@ class AppDslService:
             if deferred_config_nodes is not None and node_key:
                 deferred_config_nodes.add(str(node_key))
 
+        llm_nodes = (NodeType.LLM.value, NodeType.QUESTION_CLASSIFIER.value, NodeType.PARAMETER_EXTRACTOR.value)
+        refs = []
+        for node in nodes:
+            node_type = node.get("type")
+            config = node.get("config") or {}
+            if node_type in llm_nodes:
+                refs.append(config.get("model_ref") or config.get("model_id"))
+            elif node_type == NodeType.AGENT.value:
+                model = config.get("model") or {}
+                refs.append(model.get("model_ref") or model.get("model_id"))
+                retrieval = config.get("knowledge_retrieval") or {}
+                refs.append(retrieval.get("reranker_ref") or retrieval.get("reranker_id"))
+                refs.append(config.get("reranker_ref") or config.get("reranker_id"))
+            elif node_type == NodeType.KNOWLEDGE_RETRIEVAL.value:
+                refs.append(config.get("reranker_ref") or config.get("reranker_id"))
+                metadata = config.get("metadata_model")
+                if config.get("metadata_filter_mode") == "auto" and isinstance(metadata, dict):
+                    refs.append(metadata.get("model_ref") or metadata.get("model_id"))
+        candidates = ImportModels(tenant_id, refs)
         resolved_nodes = []
         for node in nodes:
             node_type = node.get("type")
@@ -1885,7 +1914,18 @@ class AppDslService:
                 config["knowledge_bases"] = self._resolve_kb_entries(
                     config.get("knowledge_bases") or [], workspace_id, warnings, node_label
                 )
-                config = self._resolve_reranker_config(config, tenant_id, warnings, node_label)
+                config = self._resolve_reranker_config(config, tenant_id, warnings, node_label, candidates)
+                metadata = config.get("metadata_model")
+                if config.get("metadata_filter_mode") == "auto" and isinstance(metadata, dict):
+                    metadata = dict(metadata)
+                    metadata["model_id"] = self._resolve_imported_model(
+                        metadata.get("model_id"), metadata.pop("model_ref", None), tenant_id,
+                        LLM_FAMILY_TYPES, params=metadata.get("completion_params"), candidates=candidates,
+                    )
+                    if metadata["model_id"] is None:
+                        warnings.append(f"[{node_label}] 元数据筛选模型未匹配，已置空，请导入后手动配置")
+                        _mark_deferred(node_id)
+                    config["metadata_model"] = metadata
             elif node_type == NodeType.AGENT.value:
                 model = dict(config.get("model") or {})
                 model_ref = model.pop("model_ref", None)
@@ -1896,6 +1936,7 @@ class AppDslService:
                         model_ref,
                         tenant_id,
                         LLM_FAMILY_TYPES,
+                        params={**config, **(model.get("completion_params") or {})}, candidates=candidates,
                     )
                     model["model_id"] = resolved_model_id
                     if not resolved_model_id:
@@ -1973,7 +2014,7 @@ class AppDslService:
                         node_label,
                     )
                     config["knowledge_retrieval"] = self._resolve_reranker_config(
-                        resolved_knowledge_retrieval, tenant_id, warnings, node_label
+                        resolved_knowledge_retrieval, tenant_id, warnings, node_label, candidates
                     )
 
                 # Support the early frontend layout that flattened KB config onto the
@@ -1982,12 +2023,8 @@ class AppDslService:
                     config["knowledge_bases"] = self._resolve_kb_entries(
                         config["knowledge_bases"], workspace_id, warnings, node_label
                     )
-                config = self._resolve_reranker_config(config, tenant_id, warnings, node_label)
-            elif node_type in (
-                NodeType.LLM.value,
-                NodeType.QUESTION_CLASSIFIER.value,
-                NodeType.PARAMETER_EXTRACTOR.value,
-            ):
+                config = self._resolve_reranker_config(config, tenant_id, warnings, node_label, candidates)
+            elif node_type in llm_nodes:
                 model_ref = config.get("model_ref") or config.get("model_id")
                 if model_ref:
                     ref_dict = None
@@ -2006,7 +2043,7 @@ class AppDslService:
                             ref_dict = {"name": model_ref}
                     if ref_dict:
                         resolved_model_id = self._resolve_model(
-                            ref_dict, tenant_id, warnings, allowed_types=LLM_FAMILY_TYPES
+                            ref_dict, tenant_id, warnings, allowed_types=LLM_FAMILY_TYPES, params=config, candidates=candidates
                         )
                         if resolved_model_id:
                             config["model_id"] = resolved_model_id

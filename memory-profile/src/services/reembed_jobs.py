@@ -38,6 +38,7 @@ from uuid import UUID
 from redbear_model.bindings import client as model_bindings
 
 from src.common.redis_cache import invalidate_cache
+from src.core.adapters.read.degrade_cache import RedisDegradeCache
 from src.infrastructure.idempotency import (
     DEFAULT_TTL_SECONDS,
     DERIVED_TTL_SECONDS,
@@ -141,6 +142,7 @@ class ReembedJobService:
                 raise ReembedJobCreateConflictError(
                     "该工作空间已有进行中的重算任务，不能重复登记"
                 )
+            await self._mark_registered(workspace_id, new_embedding_config_id)
             await self._invalidate_memory_config_caches(workspace_id)
             return {"job_id": None, "task_id": None, "created": False}
 
@@ -161,6 +163,7 @@ class ReembedJobService:
                     workspace_id,
                     key,
                 )
+                await self._mark_registered(workspace_id, new_embedding_config_id)
                 return dict(reservation.response)
             # "done" with no readable response: treat it as still running rather
             # than registering the job a second time.
@@ -188,11 +191,17 @@ class ReembedJobService:
             await self._abort(scope, key, fingerprint)
             raise
 
+        await self._mark_registered(workspace_id, new_embedding_config_id)
         await self._complete(scope, key, fingerprint, result, ttl_seconds)
         # The host invalidates after its commit, whether or not a job was
         # created; a broker-rejected dispatch still counts as created here.
         await self._invalidate_memory_config_caches(workspace_id)
         return result
+
+    async def _mark_registered(self, workspace_id: UUID, model_id: UUID) -> None:
+        redis = getattr(self.runtime, "redis", None)
+        if redis is not None:
+            await RedisDegradeCache(redis).registered(workspace_id, model_id)
 
     async def _register(
         self,

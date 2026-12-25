@@ -1,9 +1,12 @@
 """仅在记忆服务中读取记忆设置及重算任务。"""
 
+from uuid import UUID
+
+from .contracts import WorkspaceScope
 from .source import Source
 
 
-def read(src: Source) -> None:
+def read(src: Source, scopes: dict[UUID, WorkspaceScope] | None = None) -> None:
     if src.changed in (None, "memory_config"):
         for row in src.rows(
             """
@@ -38,6 +41,11 @@ def read(src: Source) -> None:
                 continue
             if row.status not in ("pending", "running", "failed"):
                 continue
+            # 重试只允许当前空间的目标。历史索引证据和仍在执行的任务继续保留。
+            if row.status == "failed" and scopes is not None:
+                current = scopes[row.workspace_id].embedding
+                if current and current != str(row.new_embedding_config_id):
+                    continue
             src.add(
                 row.new_embedding_config_id,
                 "memory_reembed_jobs",

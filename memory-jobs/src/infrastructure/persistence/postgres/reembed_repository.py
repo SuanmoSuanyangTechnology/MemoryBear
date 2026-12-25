@@ -353,8 +353,6 @@ class PostgresReembedJobStore(ReembedJobStore):
                 )
                 .execution_options(synchronize_session=False)
             )
-            if updated.rowcount:
-                check_model_write(session, "memory_reembed_jobs", [job_uuid])
         if not updated.rowcount:
             return None
         return context
@@ -708,8 +706,6 @@ class PostgresReembedJobStore(ReembedJobStore):
                 )
                 .execution_options(synchronize_session=False)
             )
-            if updated.rowcount:
-                check_model_write(session, "memory_reembed_jobs", [job_uuid])
         if not updated.rowcount:
             return None
         return outcome
