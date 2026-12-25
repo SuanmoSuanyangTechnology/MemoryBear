@@ -14,7 +14,14 @@ from ...services import document as document_service
 from ...services import document_v1 as document_v1_service
 from ...services import knowledge as shared
 from ...services import knowledge_v1 as service
-from ..dependencies import Principal, get_principal, get_runtime, get_source, is_manager_request
+from ..dependencies import (
+    Principal,
+    get_principal,
+    get_runtime,
+    get_source,
+    is_manager_request,
+    supports_qa_libraries,
+)
 from ..knowledge_capacity import check_workspace_capacity
 from ..permission_dependencies import (
     KNOWLEDGE_READ,
@@ -73,7 +80,7 @@ async def get_configuration_options(
         if workspace is None or workspace.tenant_id != principal.tenant_id:
             raise KnowledgeError.from_code("KB_WORKSPACE_NOT_FOUND")
         options = configuration_options(workspace)
-        if is_manager_request(request):
+        if supports_qa_libraries(request):
             options["qa_defaults"] = QA_DEFAULTS.model_dump()
         return success(options)
 
@@ -191,7 +198,7 @@ async def list_knowledges(
                 kb_ids=kb_ids,
                 status=status,
                 exclude_types=exclude_types,
-                manager=is_manager_request(request),
+                allow_qa=supports_qa_libraries(request),
                 is_shared=is_shared,
             ),
         )
@@ -209,7 +216,7 @@ async def create_knowledge(
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
 ) -> dict[str, Any]:
     check_query(request, set())
-    if body.type == "qa" and not is_manager_request(request):
+    if body.type == "qa" and not supports_qa_libraries(request):
         raise KnowledgeError.from_code("KB_ROUTE_NOT_FOUND", status_code=404)
     await check_workspace_capacity(request, runtime, principal)
     async with runtime.database.async_session() as db:
@@ -235,7 +242,7 @@ async def get_knowledge(
     check_query(request, set())
     async with runtime.database.async_session() as db:
         owner = await service.get_knowledge(db, knowledge_id, principal)
-        if owner.is_qa and not is_manager_request(request):
+        if owner.is_qa and not supports_qa_libraries(request):
             raise KnowledgeError.from_code("KB_ROUTE_NOT_FOUND", status_code=404)
         return knowledge_response(
             request, (await service.project_knowledges(db, [owner]))[0]
@@ -292,7 +299,7 @@ async def patch_knowledge(
     check_query(request, set())
     async with runtime.database.async_session() as db:
         owner = await service.get_knowledge(db, knowledge_id, principal)
-        if owner.is_qa and not is_manager_request(request):
+        if owner.is_qa and not supports_qa_libraries(request):
             raise KnowledgeError.from_code("KB_ROUTE_NOT_FOUND", status_code=404)
         if isinstance(body, KnowledgeStatusPatch):
             await authorize_update()

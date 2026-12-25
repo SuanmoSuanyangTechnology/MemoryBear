@@ -120,6 +120,14 @@ def manager_principal(
     return principal
 
 
+def supports_qa_libraries(request: Request) -> bool:
+    """仅判断问答库配置和增删改查入口。条目、分享和检索策略独立鉴权。"""
+    return _resolve_source_value(request) in {
+        KnowledgeRetrievalSource.MANAGER_API,
+        KnowledgeRetrievalSource.EXTERNAL_API,
+    }
+
+
 def is_manager_request(request: Request) -> bool:
     return _resolve_source_value(request) == KnowledgeRetrievalSource.MANAGER_API
 
@@ -131,6 +139,7 @@ __all__ = [
     "get_runtime",
     "get_source",
     "is_manager_request",
+    "supports_qa_libraries",
     "manager_principal",
     "require_knowledge_copy_principal",
 ]

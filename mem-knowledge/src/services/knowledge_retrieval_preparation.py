@@ -452,6 +452,11 @@ class KnowledgeRetrievalPreparation:
 
         refs = await cls._resolve_retrievable_refs(db, request, principal, require_chunks=False)
         refs = cls._filter_rag_capable_refs(request, refs)
+        # V1 混查时，图片、文件名等文档专属条件只作用于支持的库。
+        # 若筛选后只剩问答库，仍返回具体校验错误，避免把不支持的查询当作零命中。
+        allow_skipping_qa = request.source is KnowledgeRetrievalSource.EXTERNAL_API and any(
+            not ref.knowledge.is_qa for ref in refs
+        )
         # 首批索引可能先于知识库汇总计数可用。只复核计数为零的普通检索目标。
         uncounted = [
             ref.knowledge.id
@@ -486,9 +491,18 @@ class KnowledgeRetrievalPreparation:
         prepared = []
         for ref in refs:
             if ref.knowledge.is_qa:
-                from .qa.retrieval import validate
+                from .qa.retrieval import query_error
 
-                validate(request, cls._resolve_retrieve_type(request, ref.config))
+                error = query_error(request, cls._resolve_retrieve_type(request, ref.config))
+                if error is not None:
+                    if allow_skipping_qa:
+                        logger.info(
+                            "V1 混合检索跳过不支持当前查询的问答库 knowledge_id=%s reason=%s",
+                            ref.knowledge.id,
+                            error.code,
+                        )
+                        continue
+                    raise error
                 lib = await qa.load_library(db, ref.knowledge.id, active_only=True)
                 if lib is not None and lib.tenant_id == principal.tenant_id:
                     prepared.append(replace(ref, qa=lib))
@@ -587,8 +601,6 @@ class KnowledgeRetrievalPreparation:
                     require_active=require_active,
                 )
             )
-        if getattr(request, "source", None) is KnowledgeRetrievalSource.EXTERNAL_API:
-            return [ref for ref in refs if not ref.knowledge.is_qa]
         return refs
 
     @classmethod
