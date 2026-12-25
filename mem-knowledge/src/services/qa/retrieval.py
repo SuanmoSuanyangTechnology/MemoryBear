@@ -27,21 +27,22 @@ MAX_DEPTH = 500
 MAX_ROUNDS = 5
 
 
-def validate(request, kind):
+def query_error(request, kind: RetrieveType) -> KnowledgeError | None:
     if isinstance(request.normalized_query, ImageRetrievalQuery):
-        raise KnowledgeError.from_code("KB_FAQ_IMAGE_QUERY_UNSUPPORTED")
+        return KnowledgeError.from_code("KB_FAQ_IMAGE_QUERY_UNSUPPORTED")
     if request.file_names_filter:
-        raise KnowledgeError.from_code("KB_FAQ_FILE_FILTER_UNSUPPORTED")
+        return KnowledgeError.from_code("KB_FAQ_FILE_FILTER_UNSUPPORTED")
     if request.metadata_filter_mode is not MetadataFilterMode.DISABLED:
         if any(g.conditions for g in request.metadata_filters):
-            raise KnowledgeError.from_code("KB_FAQ_METADATA_FILTER_UNSUPPORTED")
+            return KnowledgeError.from_code("KB_FAQ_METADATA_FILTER_UNSUPPORTED")
         if (
             request.metadata_filter_mode is MetadataFilterMode.AUTO
             and not request.metadata_filters_resolved
         ):
-            raise KnowledgeError.from_code("KB_FAQ_AUTO_METADATA_UNSUPPORTED")
+            return KnowledgeError.from_code("KB_FAQ_AUTO_METADATA_UNSUPPORTED")
     if kind not in {RetrieveType.HYBRID, RetrieveType.SEMANTIC, RetrieveType.PARTICIPLE}:
-        raise KnowledgeError.from_code("KB_VALIDATION_ERROR", diagnostic="问答库仅支持文本检索")
+        return KnowledgeError.from_code("KB_VALIDATION_ERROR", diagnostic="问答库仅支持文本检索")
+    return None
 
 
 async def _eligible(db, lib, ids, text):

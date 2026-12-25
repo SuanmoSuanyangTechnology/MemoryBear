@@ -120,6 +120,14 @@ def manager_principal(
     return principal
 
 
+def supports_qa_libraries(request: Request) -> bool:
+    """问答库管理仅对管理端和对外 API 开放，条目操作仍要求管理端身份。"""
+    return _resolve_source_value(request) in {
+        KnowledgeRetrievalSource.MANAGER_API,
+        KnowledgeRetrievalSource.EXTERNAL_API,
+    }
+
+
 def is_manager_request(request: Request) -> bool:
     return _resolve_source_value(request) == KnowledgeRetrievalSource.MANAGER_API
 
@@ -131,6 +139,7 @@ __all__ = [
     "get_runtime",
     "get_source",
     "is_manager_request",
+    "supports_qa_libraries",
     "manager_principal",
     "require_knowledge_copy_principal",
 ]

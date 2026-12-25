@@ -62,8 +62,8 @@ from ..dependencies import (
     get_principal,
     get_runtime,
     get_source,
-    is_manager_request,
     require_knowledge_copy_principal,
+    supports_qa_libraries,
 )
 from ..error_handlers import render_error
 from ..knowledge_capacity import check_workspace_capacity
@@ -124,11 +124,10 @@ def _success(
 @router.get("/knowledgetype", response_model=SuccessEnvelope[list[str]])
 @exempt("知识库类型枚举：公开字典接口")
 async def get_knowledge_types(request: Request) -> SuccessEnvelope[list[str]]:
-    return _success(
-        request,
-        [kind for kind in KnowledgeType if kind != KnowledgeType.QA],
-        "Successfully obtained the knowledge type",
-    )
+    types = [kind for kind in KnowledgeType if kind != KnowledgeType.QA]
+    if await get_source(request) is KnowledgeRetrievalSource.EXTERNAL_API:
+        types.append(KnowledgeType.QA)
+    return _success(request, types, "Successfully obtained the knowledge type")
 
 
 @router.get("/permissiontype", response_model=SuccessEnvelope[list[str]])
@@ -576,7 +575,7 @@ async def delete_knowledge(
             db,
             knowledge_id,
             principal,
-            allow_qa=is_manager_request(request),
+            allow_qa=supports_qa_libraries(request),
         )
     if outcome.invalidate_workspace_id is not None:
         await knowledge_service.invalidate_storage_type_cache(
