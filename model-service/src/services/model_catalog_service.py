@@ -643,6 +643,10 @@ def serialize_sync_job(job: ModelCatalogSyncJob) -> dict[str, Any]:
 def _safe_sync_error(exc: Exception) -> str:
     if isinstance(exc, httpx.HTTPStatusError):
         return f"SpeedBear 目录读取失败（HTTP {exc.response.status_code}）"
+    if isinstance(exc, httpx.HTTPError):
+        return f"SpeedBear 目录读取失败（{type(exc).__name__}）"
+    if isinstance(exc, RuntimeError):
+        return SensitiveDataFilter.filter_string(str(exc))[:500] or "模型目录同步运行环境不可用"
     if isinstance(exc, (BusinessException, ValueError)):
         return SensitiveDataFilter.filter_string(str(exc))[:500]
     return "模型目录同步失败，请稍后重试"
@@ -1033,7 +1037,7 @@ def run_catalog_sync_job(runtime: Any, job_id: uuid.UUID) -> None:
             logger.warning("Catalog sync job %s lost its lease before commit", job_id)
     except Exception as exc:
         message = _safe_sync_error(exc)
-        logger.warning("Catalog sync job %s failed: %s", job_id, message)
+        logger.warning("Catalog sync job %s failed: %s", job_id, message, exc_info=True)
         if lease_owner is not None:
             try:
                 with runtime.database.sync_session() as db:

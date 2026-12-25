@@ -310,18 +310,15 @@ def ensure_supported_dimensions(
     dimensions = price_dimensions(cost_prices)
     if not dimensions:
         raise _invalid("成本价缺少可识别计价维度")
-    for key in dimensions:
-        if key == "tiers":
-            continue
+    top_dimensions = {
+        key for key, value in cost_prices.items() if _is_price_scalar(key, value)
+    }
+    for key in top_dimensions:
         parse_decimal(cost_prices[key], key)
     tiers = cost_prices.get("tiers")
     if tiers is not None:
         if not isinstance(tiers, list) or not tiers:
             raise _invalid("成本价阶梯必须是非空数组")
-        top_dimensions = {
-            key for key, value in cost_prices.items()
-            if key != "tiers" and _is_price_scalar(key, value)
-        }
         previous = -1
         for index, tier in enumerate(tiers):
             if not isinstance(tier, dict):
