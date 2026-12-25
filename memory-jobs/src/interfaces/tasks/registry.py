@@ -43,6 +43,7 @@ from src.application.jobs.draft_data import CleanDraftDataJob
 from src.application.jobs.emotion_stats import ScanEmotionStatsJob, SyncEmotionStatsForUserJob
 from src.application.jobs.emotion_suggestions_generate import GenerateEmotionSuggestionsJob
 from src.application.jobs.expired_end_user import DeleteExpiredEndUserJob
+from src.application.jobs.field_backfill import DispatchJob, ExecuteJob
 from src.application.jobs.forgetting_trigger import TriggerForgettingJob
 from src.application.jobs.gds_topology import ComputeGdsTopologyJob, ScanGdsTopologyJob
 from src.application.jobs.implicit_emotions import (
@@ -133,6 +134,18 @@ def _container() -> Any:
 
 
 JOBS: tuple[JobRegistration, ...] = (
+    JobRegistration(
+        name=TaskName.FIELD_BACKFILL_DISPATCH.value,
+        spec=DispatchJob.spec,
+        build=lambda: DispatchJob(_container().field_backfill.dispatch),
+        bind_payload=DispatchJob.bind_payload,
+    ),
+    JobRegistration(
+        name=TaskName.FIELD_BACKFILL_EXECUTE.value,
+        spec=ExecuteJob.spec,
+        build=lambda: ExecuteJob(_container().field_backfill.execute),
+        bind_payload=ExecuteJob.bind_payload,
+    ),
     JobRegistration(
         name=TaskName.SCENE_SUMMARY_GENERATE.value,
         spec=GenerateSceneSummaryJob.spec,

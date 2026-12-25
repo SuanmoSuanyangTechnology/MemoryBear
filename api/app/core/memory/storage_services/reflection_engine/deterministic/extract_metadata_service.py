@@ -175,6 +175,8 @@ def _save_metadata_to_pg(
     from app.db import get_db_context
     from sqlalchemy import text
 
+    # NOTE：字段回填验收期间沿用原反思写入逻辑。白天的回填若持续到夜间反思，
+    # 旧规则的提取结果仍可能写回。后续需在此复核字段规则版本，并验证两条写入路径的并发行为。
     new_keys = _build_metadata_write_payload(model_metadata)
     if new_keys:
         new_keys["domain_specific_info"] = normalize_domain_ids(
