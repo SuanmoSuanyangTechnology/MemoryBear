@@ -3,10 +3,10 @@
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from time import time
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.application.jobs.prediction_report.pdf_renderer import render_pdf
 from src.application.ports.jobs import JobSpec, ResourceClass
@@ -20,8 +20,19 @@ class PdfRequest(BaseModel):
     workspace_id: UUID
     actor_id: UUID
     deadline: float
-    title: str
-    paragraphs: list[tuple[Literal["body", "heading", "statement", "meta", "note"], str]]
+    title: str = Field(max_length=500)
+    paragraphs: list[
+        tuple[
+            Literal["body", "heading", "statement", "meta", "note"],
+            Annotated[str, Field(max_length=10_000)],
+        ]
+    ] = Field(max_length=500)
+
+    @model_validator(mode="after")
+    def check_report_size(self) -> Self:
+        if len(self.title) + sum(len(text) for _, text in self.paragraphs) > 100_000:
+            raise ValueError("Prediction report exceeds 100000 characters")
+        return self
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +48,7 @@ class PredictionPdfJob:
         self._upload = upload
 
     def handle(self, payload: Mapping[str, Any], *, attempt_token: str) -> PdfResult:
+        del attempt_token
         request = PdfRequest.model_validate(payload)
         remaining = request.deadline - time()
         if remaining <= 0:

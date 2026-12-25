@@ -64,7 +64,7 @@ def _render(headline: str, paragraphs: list[tuple[str, str]]) -> bytes:
     story = []
 
     def add(text: str, style: ParagraphStyle = body) -> None:
-        if text:
+        if text.strip():
             # Treat model output and recalled text strictly as plain text.
             story.append(Paragraph("<br/>".join(escape(text).splitlines()), style))
 
