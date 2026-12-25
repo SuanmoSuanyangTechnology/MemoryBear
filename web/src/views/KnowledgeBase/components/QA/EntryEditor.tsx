@@ -8,6 +8,7 @@ import styles from './qa.module.css';
 interface Props {
   kb: string;
   entry?: QaEntry;
+  canToggle: boolean;
   onClose: () => void;
   onSaved: (created: boolean) => void;
 }
@@ -23,7 +24,7 @@ const contentOf = (entry?: QaEntry): QaContent => ({
 const groupKeys = ['similar_questions', 'negative_questions'] as const;
 type Group = typeof groupKeys[number];
 
-export default function EntryEditor({ kb, entry, onClose, onSaved }: Props) {
+export default function EntryEditor({ kb, entry, canToggle, onClose, onSaved }: Props) {
   const { t } = useTranslation();
   const { modal, message } = App.useApp();
   const [draft, setDraft] = useState(() => contentOf(entry));
@@ -82,10 +83,14 @@ export default function EntryEditor({ kb, entry, onClose, onSaved }: Props) {
     setSaving(true);
     try {
       if (entry) {
-        // 已导入的长问题在只改答案或问法时无需重新提交。
-        const { standard_question, ...rest } = data;
-        await updateQaEntry(kb, entry.id, standard_question === entry.standard_question ? rest : data);
-      } else await createQaEntry(kb, data);
+        // 只提交改动的标准问和启停状态，避免编辑答案时触发长度或启停权限校验。
+        const { standard_question, is_enabled, ...rest } = data;
+        await updateQaEntry(kb, entry.id, {
+          ...rest,
+          ...(standard_question !== entry.standard_question && { standard_question }),
+          ...(canToggle && is_enabled !== entry.is_enabled && { is_enabled }),
+        });
+      } else await createQaEntry(kb, { ...data, is_enabled: canToggle ? data.is_enabled : true });
       message.success(t(entry ? 'knowledgeBase.qaLibrary.updated' : 'knowledgeBase.qaLibrary.created'));
       onSaved(!entry);
     } catch {
@@ -135,12 +140,12 @@ export default function EntryEditor({ kb, entry, onClose, onSaved }: Props) {
             </div>}
           </Form.Item>
         ))}
-        <Form.Item label={t('knowledgeBase.qaLibrary.status')}>
+        {canToggle && <Form.Item label={t('knowledgeBase.qaLibrary.status')}>
           <Radio.Group value={draft.is_enabled} onChange={e => change({ is_enabled: e.target.value })}>
             <Radio value={true}>{t('common.enable')}</Radio>
             <Radio value={false}>{t('knowledgeBase.qaLibrary.disable')}</Radio>
           </Radio.Group>
-        </Form.Item>
+        </Form.Item>}
       </Form>
     </Modal>
   );

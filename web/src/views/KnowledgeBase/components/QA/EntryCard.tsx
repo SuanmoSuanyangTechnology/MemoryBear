@@ -12,6 +12,7 @@ interface Props {
   busy: boolean;
   pendingAction?: EntryAction;
   canEdit: boolean;
+  canToggle: boolean;
   canDelete: boolean;
   act: (entry: QaEntry, action: EntryAction) => void;
 }
@@ -36,7 +37,7 @@ function Phrases({ values, negative = false }: { values: string[]; negative?: bo
   </div>;
 }
 
-export default function EntryCard({ entry, busy, pendingAction, canEdit, canDelete, act }: Props) {
+export default function EntryCard({ entry, busy, pendingAction, canEdit, canToggle, canDelete, act }: Props) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const canExpand = entry.standard_answer.length > 96 || /[\r\n]/.test(entry.standard_answer);
@@ -69,13 +70,11 @@ export default function EntryCard({ entry, busy, pendingAction, canEdit, canDele
           <span className={styles.source}>{t('knowledgeBase.qaLibrary.source', { source })}</span>
         </Tooltip>
         <time>{formatDateTime(entry.updated_at, 'YYYY-MM-DD HH:mm')}</time>
-        {(canEdit || canDelete) && <div className={styles.actions}>
-          {canEdit && <>
-            <Button type="link" size="small" loading={pendingAction === 'edit'} disabled={busy} onClick={() => act(entry, 'edit')}>{t('common.edit')}</Button>
-            <Button type="link" size="small" loading={pendingAction === 'toggle'} disabled={busy} onClick={() => act(entry, 'toggle')}>
-              {t(entry.is_enabled ? 'knowledgeBase.qaLibrary.disable' : 'common.enable')}
-            </Button>
-          </>}
+        {(canEdit || canToggle || canDelete) && <div className={styles.actions}>
+          {canEdit && <Button type="link" size="small" loading={pendingAction === 'edit'} disabled={busy} onClick={() => act(entry, 'edit')}>{t('common.edit')}</Button>}
+          {canToggle && <Button type="link" size="small" loading={pendingAction === 'toggle'} disabled={busy} onClick={() => act(entry, 'toggle')}>
+            {t(entry.is_enabled ? 'knowledgeBase.qaLibrary.disable' : 'common.enable')}
+          </Button>}
           {canDelete && <Button type="link" size="small" danger loading={pendingAction === 'delete'} disabled={busy} onClick={() => act(entry, 'delete')}>{t('common.delete')}</Button>}
         </div>}
       </footer>

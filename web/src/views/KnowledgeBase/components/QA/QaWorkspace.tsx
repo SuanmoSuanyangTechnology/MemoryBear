@@ -29,10 +29,13 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
   const [library, setLibrary] = useState(initial);
   const kb = library.id;
   const readOnly = library.is_shared || library.permission_id === 'Share';
-  const canEdit = !readOnly && hasAction('business.knowledge:save_config');
-  const canDelete = !readOnly && hasAction('business.knowledge:delete');
-  const canExport = hasAction('business.knowledge:export');
-  const canImport = !readOnly && hasAction('business.knowledge:upload');
+  const canConfigure = !readOnly && hasAction('business.knowledge:save_config');
+  const canImport = !readOnly && hasAction('business.knowledge:qa_import');
+  const canExport = hasAction('business.knowledge:qa_export');
+  const canCreate = !readOnly && hasAction('business.knowledge:qa_create');
+  const canEdit = !readOnly && hasAction('business.knowledge:qa_update');
+  const canToggle = !readOnly && hasAction('business.knowledge:qa_toggle');
+  const canDelete = !readOnly && hasAction('business.knowledge:qa_delete');
   const enabled = library.status === 1 && library.source_status !== 0;
   const [editor, setEditor] = useState<{ entry?: QaEntry }>();
   const [pending, setPending] = useState<{ id: string; action: EntryAction }>();
@@ -110,7 +113,7 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
   };
 
   const menu: MenuProps['items'] = [];
-  if (canEdit) menu.push({ key: 'settings', icon: <SettingOutlined />, label: t('knowledgeBase.qaLibrary.settings'), onClick: openSettings });
+  if (canConfigure) menu.push({ key: 'settings', icon: <SettingOutlined />, label: t('knowledgeBase.qaLibrary.settings'), onClick: openSettings });
   if (!readOnly && hasAction('business.knowledge:share')) {
     menu.push({ key: 'share', icon: <ShareAltOutlined />, label: t('knowledgeBase.share'), onClick: () => share.current?.handleOpen(kb, library) });
   }
@@ -121,7 +124,7 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
     key: 'export', icon: <DownloadOutlined />, label: t('knowledgeBase.exportQa'),
     disabled: exporting || (!state.criteria.keyword && !data?.total_all), onClick: () => void exportItems(true),
   });
-  if (canEdit) {
+  if (canConfigure) {
     menu.push({ type: 'divider' }, {
       key: 'status', icon: enabled ? <StopOutlined /> : <PlayCircleOutlined />,
       label: t(enabled ? 'knowledgeBase.disableKnowledgeBase' : 'knowledgeBase.enableKnowledgeBase'),
@@ -178,7 +181,7 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
       <Input allowClear prefix={<SearchOutlined />} placeholder={t('knowledgeBase.qaLibrary.search')}
         className={styles.search} value={state.input} onChange={e => state.setInput(e.target.value)} />
       <span className={styles.spacer} />
-      {(canImport || canEdit) && <ImportPanel kb={kb} canImport={canImport} canReplace={canDelete}
+      {(canImport || canConfigure) && <ImportPanel kb={kb} canImport={canImport} canReplace={canDelete}
         rebuildId={library.qa_rebuild?.status === 'failed' ? undefined : library.qa_rebuild?.task_id}
         getCount={async () => (await reload()).qa_count ?? 0}
         onFinished={(changed, reembedding) => {
@@ -189,26 +192,26 @@ export default function QaWorkspace({ initial }: { initial: V1KnowledgeListItem 
         <Button icon={<DownloadOutlined />} loading={exporting} disabled={!data?.page.total || state.loading || state.input.trim() !== (state.criteria.keyword ?? '')}
           onClick={() => void exportItems(false)}>{t('knowledgeBase.qaLibrary.export')}</Button>
       </Tooltip>}
-      {canEdit && <Button type="primary" icon={<PlusOutlined />} onClick={add}>{t('knowledgeBase.qaLibrary.add')}</Button>}
+      {canCreate && <Button type="primary" icon={<PlusOutlined />} onClick={add}>{t('knowledgeBase.qaLibrary.add')}</Button>}
     </div>
     <div className={styles.viewport} key={`${state.page}:${state.filter}:${state.criteria.keyword}`}>
       {state.failed ? <Alert type="error" showIcon action={retry} message={t('knowledgeBase.qaLibrary.loadFailed')} />
         : state.loading ? <div className={styles.center}><Spin /></div>
         : data?.items.length ? <div className={styles.cards}>
           {data.items.map(entry => <EntryCard key={entry.id} entry={entry}
-            canEdit={canEdit} canDelete={canDelete} busy={!!pending} pendingAction={pending?.id === entry.id ? pending.action : undefined} act={act} />)}
+            canEdit={canEdit} canToggle={canToggle} canDelete={canDelete} busy={!!pending} pendingAction={pending?.id === entry.id ? pending.action : undefined} act={act} />)}
         </div>
         : <div className={styles.center}>
           <Empty description={t(filtered ? 'knowledgeBase.qaLibrary.noMatch' : 'knowledgeBase.qaLibrary.empty')}>
             {filtered ? <Button onClick={() => refresh(true)}>{t('knowledgeBase.qaLibrary.clear')}</Button>
-              : canEdit && <Button type="primary" onClick={add}>{t('knowledgeBase.qaLibrary.add')}</Button>}
+              : canCreate && <Button type="primary" onClick={add}>{t('knowledgeBase.qaLibrary.add')}</Button>}
           </Empty>
         </div>}
     </div>
     {data && data.page.total > data.page.pagesize && <Pagination align="end" size="small"
       className={styles.pages} current={state.page} total={data.page.total} pageSize={data.page.pagesize}
       showSizeChanger={false} onChange={state.setPage} />}
-    {editor && canEdit && <EntryEditor kb={kb} entry={editor.entry} onClose={() => setEditor(undefined)}
+    {editor && (editor.entry ? canEdit : canCreate) && <EntryEditor kb={kb} entry={editor.entry} canToggle={canToggle} onClose={() => setEditor(undefined)}
       onSaved={created => { setEditor(undefined); refresh(created); }} />}
     <Drawer title={t('knowledgeBase.recallTest')} open={testing} onClose={() => setTesting(false)} width={1000} destroyOnHidden>
       <RecallTest qaLibrary={library} />
