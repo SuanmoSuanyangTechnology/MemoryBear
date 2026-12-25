@@ -11,16 +11,18 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
 from uuid import UUID
 
 from observability_core.trace import get_trace_id
+from redbear_model.bindings.client import Unavailable
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import ModelServiceSettings
-from ..errors import BizCode
+from ..errors import BizCode, BusinessException
 from ..schemas.invoke_schema import (
     ASRInvokeRequest,
     ImageInvokeRequest,
@@ -64,6 +66,19 @@ def invoke_timeout_tiers(
     return settings.invoke_first_result_timeout_s, settings.invoke_total_timeout_s
 
 
+async def _invoke(call: InvokeCall) -> InvokeOutcome:
+    try:
+        return await call()
+    except Unavailable as exc:
+        raise InvokeFailure(
+            code=BizCode.SERVICE_UNAVAILABLE, message="引用服务不可用，请稍后重试", http_status=503
+        ) from exc
+    except BusinessException as exc:
+        if exc.code != BizCode.SERVICE_UNAVAILABLE:
+            raise
+        raise InvokeFailure(code=exc.code, message=str(exc), http_status=503) from exc
+
+
 def build_invoke_plan(
     invoke_call: Callable[..., Awaitable[InvokeOutcome]],
     db: AsyncSession,
@@ -105,14 +120,17 @@ def build_invoke_plan(
             request=request,
             attribution=attribution,
             first_result_timeout_s=first_result_timeout_s,
-            first_frame_timeout_s=total_timeout_s,
+            first_frame_timeout_s=None,
             idle_timeout_s=settings.invoke_llm_idle_timeout_s,
             chunk_sink=sink,
             client_pool=runtime.model_runtime.pool,
+            platform=runtime.model_runtime.platform,
             cooldown_sessionmaker=runtime.database.async_session,
         )
+        # 混合分组在首次查库前就开始计时，首块后仅由流式空闲档控制。
+        stream_call = partial(guarded, call, timeout_s=total_timeout_s)
         return InvokePlan(
-            call=DiagnosticCall(call, diagnostics),
+            call=DiagnosticCall(partial(_invoke, stream_call), diagnostics),
             total_timeout_s=total_timeout_s,
             chunk_sink=sink,
         )
@@ -125,20 +143,39 @@ def build_invoke_plan(
         first_result_timeout_s=first_result_timeout_s,
         client_pool=runtime.model_runtime.pool,
         cooldown_sessionmaker=runtime.database.async_session,
+        platform=runtime.model_runtime.platform,
         media_poll_interval_s=settings.invoke_media_poll_interval_s,
         media_poll_timeout_s=settings.invoke_media_poll_timeout_s,
     )
-    return InvokePlan(call=DiagnosticCall(call, diagnostics), total_timeout_s=total_timeout_s)
+    return InvokePlan(
+        call=DiagnosticCall(partial(_invoke, call), diagnostics),
+        total_timeout_s=total_timeout_s,
+    )
+
+
+_deadline: ContextVar[asyncio.Timeout | None] = ContextVar("invoke_deadline", default=None)
+
+
+def upstream_finished() -> None:
+    """上游已结束，平台用量收尾改用独立短时限，客户端取消仍然生效。"""
+    deadline = _deadline.get()
+    if deadline is not None and not deadline.expired():
+        deadline.reschedule(None)
 
 
 async def guarded(call: InvokeCall, *, timeout_s: float) -> InvokeOutcome:
-    """Request-level first-frame cap (streamed llm is excluded by the caller).
+    """Request-level first-frame cap, released by upstream_finished for managed streams.
 
     The per-candidate upstream budget lives inside the facade; this tier is
     the bail-out that keeps the host from timing out first.
     """
     try:
-        return await asyncio.wait_for(call(), timeout=timeout_s)
+        async with asyncio.timeout(timeout_s) as deadline:
+            token = _deadline.set(deadline)
+            try:
+                return await call()
+            finally:
+                _deadline.reset(token)
     except TimeoutError as exc:
         if isinstance(call, DiagnosticCall):
             call.diagnostics.emit(

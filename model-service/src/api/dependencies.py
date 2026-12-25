@@ -107,9 +107,7 @@ async def get_principal(request: Request) -> Principal:
     """管理面身份依赖：中间件解析结果优先，缺失时按内部头兜底解析。"""
 
     principal = getattr(request.state, "principal", None)
-    if isinstance(principal, Principal):
-        return principal
-    return principal_from_headers(request)
+    return principal if isinstance(principal, Principal) else principal_from_headers(request)
 
 
 async def get_invoke_principal(request: Request) -> InvokePrincipal:

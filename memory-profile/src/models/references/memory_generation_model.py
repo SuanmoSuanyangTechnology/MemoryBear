@@ -41,6 +41,7 @@ class ModelConfig(ReadOnlyBase):
     is_active = Column(Boolean, nullable=False)
     is_public = Column(Boolean, nullable=False)
     model_id = Column(UUID(as_uuid=True), nullable=True)
+    custom_channel_id = Column("channel_id", UUID(as_uuid=True), nullable=True)
     config = Column(JSON, nullable=True)
     capability = Column(ARRAY(String), nullable=True)
     is_omni = Column(Boolean, nullable=True)

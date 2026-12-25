@@ -10,8 +10,8 @@ Parity notes (source: ``core/api/app/services/workspace_service.py``):
   bases excluded, then rows with an empty channel candidate chain dropped;
 - catalog cache: identical keys and TTL as the host so invalidation paths keep
   working across both processes;
-- preset items: direct id load with no deprecation/channel filtering, exactly
-  like ``_build_workspace_preset_response``.
+- preset items keep the legacy direct id lookup. Custom models additionally
+  require an accessible, callable connection.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ import logging
 import uuid
 from typing import Any
 
+from redbear_model.contracts import requires_bound_routing
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
@@ -37,7 +38,7 @@ from ..models.models_model import (
     ModelProvider,
 )
 from .channel_registry import candidate_channels_batch_sync
-from .model_profile_view import profile_of
+from .model_profile_view import custom_outputs, profile_of
 
 logger = logging.getLogger(__name__)
 
@@ -49,15 +50,22 @@ _CACHE_TTL_SECONDS = 300
 
 def _serialize_option(model: ModelConfig) -> dict[str, Any]:
     profile = profile_of(model)
+    custom = model.custom_channel_id is not None and not model.is_legacy_channel
     return {
         "id": str(model.id),
         "name": model.name,
         "display_name": getattr(model, "display_name", None),
         "provider": getattr(model.provider, "value", model.provider),
-        "type": getattr(model.type, "value", model.type),
+        "type": profile.type.value
+        if custom
+        else getattr(model.type, "value", model.type),
         # 契约 v2 三列承载能力，旧 capability 键已从载荷下线
         "input_modalities": [str(item) for item in profile.input_modalities],
-        "output_modalities": [str(item) for item in profile.output_modalities],
+        "output_modalities": (
+            custom_outputs(model)
+            if custom
+            else [str(item) for item in profile.output_modalities]
+        ),
         "features": [str(item) for item in profile.features],
         "logo": model.logo,
         "is_public": bool(model.is_public),
@@ -176,6 +184,21 @@ def _load_models_by_ids(
     )
 
 
+def filter_custom_options(
+    db: Session,
+    rows: list[ModelConfig],
+    tenant_id: uuid.UUID,
+) -> list[ModelConfig]:
+    guarded = {
+        row.id: row
+        for row in rows
+        if requires_bound_routing(str(row.provider), row.custom_channel_id, row.config)
+    }
+    owned = [row for row in guarded.values() if row.tenant_id == tenant_id and row.is_active]
+    available = {row.id for row in _drop_models_without_channel(db, owned, tenant_id)}
+    return [row for row in rows if row.id not in guarded or row.id in available]
+
+
 def get_workspace_model_option_items(
     db: Session, *, tenant_id: uuid.UUID, raw_ids: list[str]
 ) -> list[dict[str, Any]]:
@@ -184,7 +207,8 @@ def get_workspace_model_option_items(
     model_ids = _parse_model_ids(raw_ids)
     if not model_ids:
         return []
-    model_map = {model.id: model for model in _load_models_by_ids(db, model_ids)}
+    rows = filter_custom_options(db, _load_models_by_ids(db, model_ids), tenant_id)
+    model_map = {model.id: model for model in rows}
     items = [
         _serialize_option(model_map[model_id])
         for model_id in model_ids

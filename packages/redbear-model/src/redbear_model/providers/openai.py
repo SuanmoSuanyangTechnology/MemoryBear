@@ -16,6 +16,14 @@ from redbear_model.contracts import (
 from redbear_model.runtime.client_pool import HttpClients
 
 
+OPENAI_EMBEDDING_PROVIDERS = frozenset({
+    ModelProvider.OPENAI, ModelProvider.XINFERENCE, ModelProvider.GPUSTACK, ModelProvider.SPEEDBEAR,
+})
+OPENAI_CHAT_PROVIDERS = OPENAI_EMBEDDING_PROVIDERS | {
+    ModelProvider.MINIMAX, ModelProvider.VOLCANO, ModelProvider.DASHSCOPE,
+}
+
+
 class CompatibleChatOpenAI(ChatOpenAI):
     """Preserve reasoning content and avoid strict tool/JSON conflicts (tools + dict response_format go via extra_body)."""
 
@@ -158,6 +166,8 @@ def build_openai_compatible_params(
         "http_async_client": clients.async_client,
         **filtered,
     }
+    if config.custom_protocol == "openai":
+        params.update(use_responses_api=False, max_retries=0)
     if clients.timeout is not None:
         params["timeout"] = clients.timeout
     for key in ("temperature", "max_tokens", "seed", "stop"):
@@ -224,7 +234,12 @@ def build_openai_embedding_params(
         params["timeout"] = clients.timeout
     if config.provider is ModelProvider.OPENAI and not config.base_url:
         params["base_url"] = "https://api.openai.com/v1"
-    if config.provider in {ModelProvider.SPEEDBEAR, ModelProvider.XINFERENCE}:
+    if config.custom_protocol:
+        params["max_retries"] = 0
+    if config.text_embeddings or config.provider in {
+        ModelProvider.SPEEDBEAR,
+        ModelProvider.XINFERENCE,
+    }:
         params["check_embedding_ctx_length"] = False
     if config.provider is ModelProvider.XINFERENCE:
         if not config.base_url:

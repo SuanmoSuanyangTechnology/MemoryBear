@@ -26,6 +26,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+from redbear_model.binding_writes import check_model_write
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -316,6 +317,8 @@ async def _reopen_failed_job(session: AsyncSession, job: MemoryReembedJobRow) ->
         )
         .execution_options(synchronize_session=False)
     )
+    if updated.rowcount:
+        await session.run_sync(check_model_write, "memory_reembed_jobs", [job.id])
     # Report the database's truth, not the possibly stale identity-map value.
     await session.refresh(job)
     return bool(updated.rowcount)

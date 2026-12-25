@@ -10,6 +10,7 @@ from src.middleware.auth import MemoryPrincipal
 from src.middleware.identity import require_memory_context
 from src.modules.forgetting.handler import ForgettingHandler
 from src.modules.forgetting.schemas import ForgettingTriggerRequest
+from src.permission_runtime import require_tenant_menu
 from src.schemas.forgetting import (
     ForgettingCandidatesData,
     ForgettingQuotaData,
@@ -21,19 +22,28 @@ from src.schemas.operations import ForgettingReport
 
 router = APIRouter(prefix="/memory/forget-memory", tags=["Memory Forgetting Engine"])
 Context = Annotated[MemoryPrincipal, Depends(require_memory_context)]
+_USER_MEMORY = Depends(
+    require_tenant_menu("business.user_memory", resource_guard="current_workspace")
+)
 
 
 def _handler(request: Request) -> ForgettingHandler:
     return ForgettingHandler(request.app.state.runtime)
 
 
-@router.get("/{end_user_id}/memory_quota", response_model=ApiResponse[ForgettingQuotaData])
+@router.get(
+    "/{end_user_id}/memory_quota",
+    response_model=ApiResponse[ForgettingQuotaData],
+    dependencies=[_USER_MEMORY],
+)
 async def quota(request: Request, context: Context, end_user_id: str):
     return await _handler(request).dispatch("quota", context, end_user_id)
 
 
 @router.get(
-    "/{end_user_id}/forgetting_trend", response_model=ApiResponse[list[ForgettingTrendItem]]
+    "/{end_user_id}/forgetting_trend",
+    response_model=ApiResponse[list[ForgettingTrendItem]],
+    dependencies=[_USER_MEMORY],
 )
 async def trend(
     request: Request, context: Context, end_user_id: str, days: int = Query(7, ge=1, le=90)
@@ -42,7 +52,9 @@ async def trend(
 
 
 @router.get(
-    "/{end_user_id}/forgetting_candidates", response_model=ApiResponse[ForgettingCandidatesData]
+    "/{end_user_id}/forgetting_candidates",
+    response_model=ApiResponse[ForgettingCandidatesData],
+    dependencies=[_USER_MEMORY],
 )
 async def candidates(
     request: Request,
@@ -54,7 +66,11 @@ async def candidates(
     return await _handler(request).dispatch("candidates", context, end_user_id, page, pagesize)
 
 
-@router.get("/{end_user_id}/forgotten_logs", response_model=ApiResponse[ForgottenLogsData])
+@router.get(
+    "/{end_user_id}/forgotten_logs",
+    response_model=ApiResponse[ForgottenLogsData],
+    dependencies=[_USER_MEMORY],
+)
 async def forgotten_logs(
     request: Request,
     context: Context,

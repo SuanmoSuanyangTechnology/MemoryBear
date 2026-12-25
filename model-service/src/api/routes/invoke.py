@@ -28,23 +28,22 @@ config.py 的 llm/媒体例外）；llm 流式的该档只包住「解析 + 首 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncGenerator
 from typing import Annotated
 
-from error_core.codes import BizCode, coerce_code
-from error_core.messages import user_message
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from observability_core.trace import TRACE_ID_HEADER, get_trace_id
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.types import Send
 
-from ...i18n import get_current_locale
 from ...schemas.invoke_schema import InvokeRequestBody
 from ...services.invoke_attribution import attribution_from_headers
-from ...services.invoke_emitter import chunk_events, sse_frames, stream_events
+from ...services.invoke_emitter import chunk_events, failure_envelope, sse_frames, stream_events
 from ...services.invoke_runner import build_invoke_plan, guarded
 from ...services.invoke_service import InvokeFailure, invoke
 from ..dependencies import InvokePrincipal, get_async_db, get_invoke_principal
-from ..schemas.common import fail, success
+from ..schemas.common import success
 
 _SSE_HEADERS = {
     "Cache-Control": "no-cache",
@@ -67,26 +66,28 @@ def _failure_response(request: Request, failure: InvokeFailure) -> Response:
             getattr(request.state, "trace_id", "") or get_trace_id()
         )
         return response
-    code = coerce_code(failure.code)
-    if code is None:
-        code = BizCode.INTERNAL_ERROR.value
-    msg = (
-        failure.msg
-        or user_message(code, get_current_locale())
-        or failure.message
-    )
     headers: dict[str, str] = {}
     if failure.retry_after_seconds is not None:
         headers["Retry-After"] = str(failure.retry_after_seconds)
     response = JSONResponse(
         status_code=failure.http_status,
-        content=fail(code, msg, error=failure.detail or failure.message),
+        content=failure_envelope(failure),
         headers=headers,
     )
     response.headers[TRACE_ID_HEADER] = (
         getattr(request.state, "trace_id", "") or get_trace_id()
     )
     return response
+
+
+class _ChunkResponse(StreamingResponse):
+    async def stream_response(self, send: Send) -> None:
+        try:
+            await super().stream_response(send)
+        finally:
+            # send 期间断开时，迭代器停在 yield，Starlette 不会主动关闭它。
+            if isinstance(self.body_iterator, AsyncGenerator):
+                await self.body_iterator.aclose()
 
 
 @router.post("", response_model=None)
@@ -102,6 +103,7 @@ async def invoke_model(
         attribution = attribution_from_headers(
             request.headers,
             source=principal.source,
+            workspace_id=principal.workspace_id,
             trace_id=getattr(request.state, "trace_id", None),
         )
     except InvokeFailure as failure:
@@ -117,9 +119,8 @@ async def invoke_model(
         runtime=runtime,
     )
     if plan.chunk_sink is not None:
-        task = asyncio.ensure_future(plan.call())
-        return StreamingResponse(
-            sse_frames(chunk_events(task, plan.chunk_sink)),
+        return _ChunkResponse(
+            sse_frames(chunk_events(plan.call, plan.chunk_sink)),
             media_type="text/event-stream",
             headers=_SSE_HEADERS,
         )

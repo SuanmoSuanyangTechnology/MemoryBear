@@ -1,5 +1,7 @@
 {
   "routes": [
+    {"path_prefix": "/open/connectors", "service": "ops-service", "base_url": "http://ops-service:8080", "aud": "ops-service", "auth_mode": "passthrough", "path_mode": "preserve"},
+    {"path_prefix": "/api/connector-icons/", "service": "ops-service", "base_url": "http://ops-service:8080", "aud": "ops-service", "auth_mode": "passthrough", "path_mode": "preserve"},
     {"path_prefix": "/api/knowledges", "service": "kb", "base_url": "http://mem-knowledge:8080", "aud": "kb"},
     {"path_prefix": "/v1/knowledges", "service": "kb", "base_url": "http://mem-knowledge:8080", "aud": "kb", "required_scopes": ["rag"], "api_key_paths": [
       "GET /v1/knowledges/v1/{knowledge_id:uuid}",

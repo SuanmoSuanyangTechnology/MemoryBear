@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from redbear_model.bindings.api import install as install_model_references
 
 from src.bootstrap import get_settings
 from src.common.external_api import verify_external_api_contract
@@ -135,6 +136,9 @@ def create_app(
         application.add_middleware(RequestLoggingMiddleware)
 
     application.router.routes.append(mcp_route)
+    install_model_references(
+        application, "memory", lambda request: request.app.state.runtime.postgres.session()
+    )
     application.include_router(modules_router)
     # The management face arrives with its /api prefix preserved by the gateway, so
     # its codes and denominators are decided by the route, not by a caller value.

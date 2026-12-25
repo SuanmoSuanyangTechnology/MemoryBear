@@ -2,10 +2,12 @@
 
 import uuid
 
+from redbear_model.bindings import client as model_bindings
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..errors import KnowledgeError
-from ..models.owned import Chunk, ChunkIndexBuild, Document
+from ..models.owned import Chunk, ChunkIndexBuild, Document, Knowledge
 from ..models.owned.chunk_jobs import KNN_BUSY, KnnStage
 from ..rag.vdb.vector_store import collection_name_for_knowledge
 
@@ -15,12 +17,14 @@ def build_index_name(kb_id: uuid.UUID, generation: uuid.UUID) -> str:
     return f"{collection_name_for_knowledge(kb_id)}_build_{generation.hex}"
 
 
-async def switch_embedding_index(db, kb, target):
-    """调用方持有库锁。新旧向量维度可能不同，不能复用原索引。"""
+async def switch_embedding_index(
+    db: AsyncSession, kb: Knowledge, target: uuid.UUID | None, *, tenant_id: uuid.UUID,
+) -> bool:
+    """调用方持有库锁。返回是否已登记后台构建，登记后由 worker 切换模型和索引。"""
     if target is None:
         raise KnowledgeError.from_code("KB_EMBEDDING_MODEL_CONFIG_INVALID")
     job = await db.get(ChunkIndexBuild, kb.id, with_for_update=True)
-    if job is not None and job.status in ("pending", *KNN_BUSY):
+    if job is not None and job.status in ("pending", "graph_pending", *KNN_BUSY):
         raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="index migration in progress")
     # 未接管的旧块还依赖当前 ES，不能先移走唯一可读的索引。
     pending = select(Document.id).where(
@@ -34,7 +38,15 @@ async def switch_embedding_index(db, kb, target):
     )
     if await db.scalar(select(pending.exists())):
         raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="historical chunks pending")
+    _, _, protected = await model_bindings.embedding_switch(tenant_id, kb.embedding_id, target)
+    if protected:
+        if job is None:
+            job = ChunkIndexBuild(knowledge_id=kb.id)
+            db.add(job)
+        initialize_build(job, kb, target)
+        return True
     kb.chunk_index_name = build_index_name(kb.id, uuid.uuid4())
+    return False
 
 
 def initialize_build(job, kb, target, *, knn: bool = False) -> None:

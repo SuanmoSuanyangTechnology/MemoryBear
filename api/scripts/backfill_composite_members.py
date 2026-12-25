@@ -105,12 +105,8 @@ def _analyze(db) -> tuple[list[CompositePlan], dict]:
     """
     from sqlalchemy import select
 
-    from app.models.models_model import (
-        ModelApiKey,
-        ModelConfig,
-        ModelProvider,
-        model_config_api_key_association,
-    )
+    from _legacy_model_key_models import ModelApiKey, model_config_api_key_association
+    from app.models.models_model import ModelConfig, ModelProvider
 
     composites = list(
         db.execute(

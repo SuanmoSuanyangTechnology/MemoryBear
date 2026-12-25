@@ -1,15 +1,17 @@
 import datetime
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    ValidationError,
     field_serializer,
     field_validator,
     model_validator,
 )
+from redbear_model import CompositeMember
 
 from ..models.models_model import (
     LoadBalanceStrategy,
@@ -32,6 +34,11 @@ class RejectLegacyModelFields:
     @classmethod
     def _reject_legacy_model_fields(cls, data: Any) -> Any:
         if isinstance(data, dict):
+            reserved = {"embedding_space", "embedding_space_pending"}
+            if reserved.intersection(data) or (
+                isinstance(data.get("config"), dict) and reserved.intersection(data["config"])
+            ):
+                raise ValueError("建库依据由服务端维护")
             legacy = [key for key in ("capability", "is_omni") if key in data]
             if legacy:
                 raise ValueError(
@@ -121,14 +128,17 @@ class ModelConfigCreate(ModelConfigBase, RejectLegacyModelFields, RejectUnknownM
     credential: ApiKeyRegister = Field(..., description="模型凭据（必填，创建时活体验证）")
 
 
-class CompositeMemberSpec(BaseModel):
-    """组合成员声明：以 (provider, model_name) 定位租户内成员 config。"""
+class CompositeMemberSpec(CompositeMember):
+    """组合成员声明：自备成员按配置 ID，其他成员沿用供应商与名称。"""
     provider: str = Field(..., min_length=1, max_length=64, description="成员模型供应商")
     model_name: str = Field(..., min_length=1, max_length=255, description="成员模型名称")
 
 
+COMPOSITE_ROUTING_STRATEGY = "sequential"
+
+
 class CompositeModelCreate(BaseModel, RejectLegacyModelFields):
-    """创建组合模型Schema"""
+    """新建和编辑分组。成员调度与 API Key 负载均衡相互独立。"""
     name: str = Field(..., description="组合模型名称（别名，真实调用名在成员声明）", max_length=255)
     type: Optional[ModelType] = Field(None, description="模型类型")
     logo: Optional[str] = Field(None, description="模型logo图片URL", max_length=255)
@@ -137,6 +147,9 @@ class CompositeModelCreate(BaseModel, RejectLegacyModelFields):
     is_active: bool = Field(True, description="是否激活")
     is_public: bool = Field(False, description="是否公开")
     members: Optional[List[CompositeMemberSpec]] = Field(None, description="组合成员列表（(provider, model_name) 声明）")
+    routing_strategy: Literal["sequential"] = Field(
+        default=COMPOSITE_ROUTING_STRATEGY, description="按 members 的声明顺序调度"
+    )
     load_balance_strategy: Optional[str] = Field(default=LoadBalanceStrategy.NONE.value, description="负载均衡策略")
 
 
@@ -164,6 +177,7 @@ class ModelConfig(ModelConfigBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
+    custom_channel_id: uuid.UUID | None = None
     created_at: datetime.datetime
     updated_at: datetime.datetime
     display_name: Optional[str] = Field(None, description="模型展示名称（为空时展示层回退 name；name 始终为运行期调用名）")
@@ -176,12 +190,16 @@ class ModelConfig(ModelConfigBase):
     features: List[str] = []
 
     @classmethod
-    def model_validate(cls, obj, **kwargs):
+    def model_validate(cls, obj: Any, **kwargs: Any) -> "ModelConfig":
         instance = super().model_validate(obj, **kwargs)
         if hasattr(obj, "model_base") and obj.model_base is not None:
             instance.is_deprecated = bool(obj.model_base.is_deprecated)
         if getattr(obj, "provider", None) == ModelProvider.COMPOSITE:
-            instance.members = _parse_member_specs(getattr(obj, "config", None))
+            instance.members = parse_member_specs(getattr(obj, "config", None))
+            if instance.config:
+                instance.config = dict(instance.config)
+                instance.config.pop("embedding_space", None)
+                instance.config.pop("embedding_space_pending", None)
         return instance
 
     @field_serializer("created_at", when_used="json")
@@ -193,23 +211,19 @@ class ModelConfig(ModelConfigBase):
         return to_timestamp_ms(dt)
 
 
-def _parse_member_specs(config: Dict[str, Any] | None) -> List[CompositeMemberSpec]:
+def parse_member_specs(config: Dict[str, Any] | None) -> List[CompositeMemberSpec]:
     """组合 config JSON members[] → 声明摘要（脏项跳过，与运行期 parse_members 同口径）。"""
     raw = (config or {}).get("members")
     if not isinstance(raw, list):
         return []
-    specs: List[CompositeMemberSpec] = []
+    specs = {}
     for item in raw:
-        if not isinstance(item, dict):
+        try:
+            member = CompositeMemberSpec.model_validate(item)
+        except ValidationError:
             continue
-        provider = item.get("provider")
-        model_name = item.get("model_name")
-        if not isinstance(provider, str) or not provider:
-            continue
-        if not isinstance(model_name, str) or not model_name:
-            continue
-        specs.append(CompositeMemberSpec(provider=provider, model_name=model_name))
-    return specs
+        specs.setdefault(member.key, member)
+    return list(specs.values())
 
 
 class ApiKeyItem(BaseModel):

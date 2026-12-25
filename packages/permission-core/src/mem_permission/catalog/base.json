@@ -1,5 +1,28 @@
 {
+  "_说明": {
+    "用途": "社区版租户权限基础目录。这里只维护租户分组、菜单和三档角色预设，不放平台菜单。本段仅供阅读，示例不参与授权。",
+    "新增菜单": "在 menu_groups 选择或新增分组，再在 tenant_menus 参照同组菜单填写 code、scope、space_level、group、名称、路径、图标和排序。分组名称、作用域和空间内外必须匹配。菜单 code 全局唯一。",
+    "新增页签和按钮": "页签放在菜单的 tabs 中，填写 code、name、sort、actions。只读页签也要声明，actions 可为空。按钮按 [编码, 展示名] 添加到所属菜单或页签的 actions。同一父级内编码不能重复。",
+    "角色授权": "逐一检查 role_presets 的 tenant_admin、space_admin、space_member。键用菜单编码或 菜单编码:页签编码；null 不授予，空字符串只授予该层，all 包含全部下级，数组列出授权按钮。注意 all 会包含新增能力。",
+    "修改或移除": "改展示名不改 code。改编码、换父级按旧项下线和新项新增处理。先核对前后端引用和预设，再移除旧定义。移除页签时一起处理下属按钮。删除目录项不等于清除存量授权，已有数据库需另行核对下线方案。",
+    "接口接入": "菜单、页签、按钮分别用 require_tenant_menu、require_tenant_tab、require_tenant_action。例：require_tenant_action('business.resources', 'update', 'tool')。共享查询用 require_tenant_read 按入口做 OR，保留资源归属校验。明确无需角色授权时才用 @exempt 并写明原因。",
+    "验证": "保持标准 JSON，不写 // 注释或尾逗号。检查目录加载、三档预设展开和启动对账；验证授权与拒绝两种情况。涉及存量数据时在隔离环境验证首次播种、升级和重复播种。"
+  },
   "schema_version": 1,
+  "removed_tabs": [
+    ["tenant.models", "model_plaza"],
+    ["tenant.models", "model_list"],
+    ["tenant.models", "composite"]
+  ],
+  "removed_actions": [
+    ["tenant.models", "model_plaza", "add_model"],
+    ["tenant.models", "model_list", "custom_model"],
+    ["tenant.models", "model_list", "update_model"],
+    ["tenant.models", "model_list", "create_connection"],
+    ["tenant.models", "model_list", "delete_connection"],
+    ["tenant.models", "composite", "create_composite"],
+    ["tenant.models", "composite", "update_composite"]
+  ],
   "description": "社区版租户菜单基础目录：只含租户分组、租户菜单与三档预设角色，不含平台菜单。",
   "menu_groups": [
     {
@@ -76,27 +99,15 @@
       "active_icon": "model-1-active",
       "sort": 20,
       "group": "工作台",
-      "tabs": [
-        {
-          "code": "model_plaza", "name": "模型广场", "sort": 10,
-          "actions": [["add_model", "添加模型"]]
-        },
-        {
-          "code": "model_list", "name": "模型列表", "sort": 20,
-          "actions": [
-            ["custom_model", "自定义模型"],
-            ["update_model", "编辑及启停模型"],
-            ["create_connection", "新建连接"],
-            ["delete_connection", "删除 API Key"]
-          ]
-        },
-        {
-          "code": "composite", "name": "模型组合", "sort": 30,
-          "actions": [
-            ["create_composite", "新建模型组合"],
-            ["update_composite", "编辑模型组合"]
-          ]
-        }
+      "actions": [
+        ["add_model", "添加模型"],
+        ["custom_model", "自定义模型"],
+        ["manage_group", "管理模型分组"],
+        ["create_connection", "新建连接"],
+        ["update_connection", "编辑连接"],
+        ["delete_connection", "删除连接"],
+        ["fetch_models", "获取模型"],
+        ["delete_model", "删除模型"]
       ]
     },
     {

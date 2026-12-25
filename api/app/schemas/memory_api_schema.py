@@ -67,7 +67,6 @@ class MemoryConfigItem(BaseModel):
         config_name: Configuration name
         config_desc: Configuration description
         is_default: Whether this is the workspace default config
-        scene_name: Associated ontology scene name
         created_at: Creation timestamp
         updated_at: Last update timestamp
     """
@@ -75,7 +74,6 @@ class MemoryConfigItem(BaseModel):
     config_name: str = Field(..., description="Configuration name")
     config_desc: Optional[str] = Field(None, description="Configuration description")
     is_default: bool = Field(False, description="Whether this is the workspace default")
-    scene_name: Optional[str] = Field(None, description="Associated ontology scene name")
     created_at: Optional[str] = Field(None, description="Creation timestamp")
     updated_at: Optional[str] = Field(None, description="Last update timestamp")
 
@@ -95,10 +93,6 @@ class ConfigCreateRequest(BaseModel):
     """Request schema for creating a new memory config."""
     config_name: str = Field(..., description="Configuration name")
     config_desc: Optional[str] = Field("", description="Configuration description")
-    # The compatibility notice does not retire create_config.scene_id. Keep accepting it,
-    # but the retired ontology is no longer queried or written by the service layer.
-    # 在v0.5.11实现这些契约变更和字段收缩。
-    scene_id: Optional[uuid.UUID] = Field(None, description="Compatibility field; no longer effective")
     llm_id: Optional[str] = Field(None, description="LLM model configuration ID")
     embedding_id: Optional[str] = Field(None, description="Embedding model configuration ID")
     rerank_id: Optional[str] = Field(None, description="Reranking model configuration ID")
@@ -123,10 +117,6 @@ class ConfigUpdateRequest(BaseModel):
     config_id: str = Field(..., description="Configuration ID to update")
     config_name: Optional[str] = Field(None, description="Configuration name")
     config_desc: Optional[str] = Field(None, description="Configuration description")
-    # Retained for callers because update_config is not in the announced removal list.
-    # It is accepted as a no-op and never restores writes to the retired ontology tables.
-    # 在v0.5.11实现这些契约变更和字段收缩。
-    scene_id: Optional[uuid.UUID] = Field(None, description="Compatibility field; no longer effective")
 
     @field_validator("config_id")
     @classmethod
@@ -207,10 +197,6 @@ class ConfigUpdateExtractedRequest(BaseModel):
     max_context: Optional[int] = Field(None, gt=100, description="maximum dialogue context length in characters")
      # 剪枝配置：与 runtime.json 中 pruning 段对应
     pruning_enabled: Optional[bool] = Field(None, description="whether to enable intelligent semantic pruning")
-    # update_config_extracted is not in the announced field-removal list. Preserve
-    # the request shape, while treating this legacy ontology-derived value as a no-op.
-    # 在v0.5.11实现这些契约变更和字段收缩。
-    pruning_scene: Optional[str] = Field(None, description="Compatibility field; no longer effective")
     pruning_threshold: Optional[float] = Field(None, ge=0.0, le=0.9, description="semantic pruning threshold (0-0.9)")
     enable_self_reflexion: Optional[bool] = Field(None, description="whether to enable self-reflexion")
     iteration_period: Optional[Literal["1", "3", "6", "12", "24"]] = Field(None, description="reflexion iteration period in hours (1, 3, 6, 12, 24)")

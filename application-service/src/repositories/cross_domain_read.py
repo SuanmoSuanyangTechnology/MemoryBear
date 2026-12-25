@@ -17,6 +17,8 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from redbear_model.providers.openai import OPENAI_CHAT_PROVIDERS, OPENAI_EMBEDDING_PROVIDERS
+from redbear_model.usage.statistics import app_token_metrics
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -34,7 +36,7 @@ from sqlalchemy import (
     or_,
     select,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -154,6 +156,9 @@ model_usage_records = Table(
     "model_usage_records",
     cross_domain_metadata,
     Column("id", PgUUID(as_uuid=True), primary_key=True),
+    Column("invocation_id", PgUUID(as_uuid=True)),
+    Column("call_status", String),
+    Column("call_completed_at", DateTime),
     Column("tenant_id", PgUUID(as_uuid=True)),
     Column("resource_type", String),
     Column("resource_id", PgUUID(as_uuid=True)),
@@ -196,6 +201,12 @@ memory_config = Table(
 model_configs = Table(
     "model_configs",
     cross_domain_metadata,
+    Column("channel_id", PgUUID(as_uuid=True), key="custom_channel_id"),
+    Column("is_legacy_channel", Boolean, nullable=False, server_default="false"),
+    Column("custom_removed_at", DateTime),
+    Column("features", ARRAY(String)),
+    Column("input_modalities", ARRAY(String)),
+    Column("output_modalities", ARRAY(String)),
     Column("id", PgUUID(as_uuid=True), primary_key=True),
     Column("tenant_id", PgUUID(as_uuid=True)),
     Column("model_id", PgUUID(as_uuid=True)),
@@ -206,6 +217,27 @@ model_configs = Table(
     Column("is_public", Boolean),
     Column("created_at", DateTime),
 )
+
+_VISIBLE_MODEL = model_configs.c.custom_removed_at.is_(None) & or_(
+    model_configs.c.custom_channel_id.is_(None),
+    model_configs.c.type != "",
+)
+
+
+model_channels = Table(
+    "model_channels",
+    cross_domain_metadata,
+    Column("id", PgUUID(as_uuid=True), primary_key=True),
+    Column("tenant_id", PgUUID(as_uuid=True)),
+    Column("provider", String),
+    Column("source", String),
+    Column("custom_protocol", String),
+    Column("api_base", String),
+    Column("extra", JSONB),
+    Column("is_active", Boolean),
+    Column("model_names", JSONB),
+)
+
 
 model_bases = Table(
     "model_bases",
@@ -475,7 +507,7 @@ def get_model_config_row(
                 model_bases, model_bases.c.id == model_configs.c.model_id
             )
         )
-        .where(model_configs.c.id == model_id)
+        .where(model_configs.c.id == model_id, _VISIBLE_MODEL)
     )
     if tenant_id:
         stmt = stmt.where(
@@ -516,6 +548,7 @@ def get_available_model_ids(
     return set(
         db.execute(
             select(model_configs.c.id).where(
+                _VISIBLE_MODEL,
                 model_configs.c.id.in_(model_config_ids),
                 model_configs.c.tenant_id == tenant_id,
             )
@@ -703,21 +736,61 @@ def get_skill_row(db: Session, skill_id: UUID) -> Row | None:
     return db.execute(select(skills).where(skills.c.id == skill_id)).first()
 
 
+def _importable_model(tenant_id: UUID, require_tools: bool):
+    """按专用渠道归属检查自备配置，旧配置沿用租户及公开范围。"""
+    model, channel = model_configs.c, model_channels.c
+    available = exists().where(
+        channel.id == model.custom_channel_id,
+        channel.tenant_id == tenant_id,
+        channel.provider == model.provider,
+        channel.is_active.is_(True),
+        ~func.coalesce(channel.extra.has_key("revoked"), False),
+    )
+    legacy = available.where(
+        model.is_legacy_channel.is_(True),
+        channel.source == "manual",
+        (channel.model_names == []) | channel.model_names.has_key(model.name),
+    )
+    bound = available.where(
+        model.is_legacy_channel.is_(False),
+        channel.source == "custom",
+        channel.custom_protocol == "openai",
+        channel.api_base != "",
+        channel.model_names.has_key(model.name),
+    )
+    supported = or_(
+        model.type.in_(LLM_FAMILY_TYPES) & model.provider.in_(OPENAI_CHAT_PROVIDERS)
+        & model.output_modalities.any("text"),
+        (model.type == "embedding") & model.provider.in_(OPENAI_EMBEDDING_PROVIDERS),
+    )
+    if require_tools:
+        supported &= model.features.any("function_call")
+    return (
+        model.is_active.is_(True)
+        & ~exists().where(model_bases.c.id == model.model_id, model_bases.c.is_deprecated.is_(True))
+        & or_(
+            model.custom_channel_id.is_(None)
+            & ((model.tenant_id == tenant_id) | model.is_public.is_(True)),
+            (model.tenant_id == tenant_id) & model.is_public.is_(False)
+            # 已核实的历史 SpeedBear 自备渠道也按上面的连接归属和来源校验。
+            & model.custom_removed_at.is_(None)
+            & (legacy | (model.input_modalities.any("text") & supported & bound)),
+        )
+    )
+
+
 def get_importable_model_id(
     db: Session,
     model_id: UUID,
     tenant_id: UUID,
     allowed_types: Collection[str] | None = None,
+    *, require_tools: bool = False,
 ) -> UUID | None:
     """Active model config by exact id admitted to the tenant (host
     ``AppDslService._resolve_model`` id probe: the tenant's own configs plus
     public ones, optionally narrowed to the allowed types)."""
 
-    filters = [
-        model_configs.c.id == model_id,
-        model_configs.c.is_active.is_(True),
-        or_(model_configs.c.tenant_id == tenant_id, model_configs.c.is_public.is_(True)),
-    ]
+    filters = [_importable_model(tenant_id, require_tools), model_configs.c.id == model_id]
     if allowed_types:
         filters.append(model_configs.c.type.in_(allowed_types))
     return db.execute(select(model_configs.c.id).where(*filters)).scalar_one_or_none()
@@ -730,16 +803,13 @@ def find_importable_model_id_by_name(
     provider: str | None = None,
     ref_type: str | None = None,
     allowed_types: Collection[str] | None = None,
+    *, require_tools: bool = False,
 ) -> UUID | None:
     """Name match for imported model refs (host ``AppDslService._resolve_model``
     name probe): newest active match first, tenant-owned rows preferred over
     public ones. A legacy ``chat`` ref type is resolved as the llm family."""
 
-    filters = [
-        or_(model_configs.c.tenant_id == tenant_id, model_configs.c.is_public.is_(True)),
-        model_configs.c.name == name,
-        model_configs.c.is_active.is_(True),
-    ]
+    filters = [_importable_model(tenant_id, require_tools), model_configs.c.name == name]
     if allowed_types:
         filters.append(model_configs.c.type.in_(allowed_types))
     if provider:
@@ -749,22 +819,16 @@ def find_importable_model_id_by_name(
     elif ref_type:
         filters.append(model_configs.c.type == ref_type)
 
-    order = (
-        model_configs.c.is_active.desc(),
-        model_configs.c.created_at.desc().nulls_last(),
-    )
-    row = db.execute(
+    return db.scalar(
         select(model_configs.c.id)
-        .where(*filters, model_configs.c.tenant_id == tenant_id)
-        .order_by(*order)
-    ).first()
-    if row is None:
-        row = db.execute(
-            select(model_configs.c.id)
-            .where(*filters, model_configs.c.is_public.is_(True))
-            .order_by(*order)
-        ).first()
-    return row.id if row else None
+        .where(*filters)
+        .order_by(
+            (model_configs.c.tenant_id == tenant_id).desc().nulls_last(),
+            model_configs.c.created_at.desc().nulls_last(),
+            model_configs.c.id.desc(),
+        )
+        .limit(1)
+    )
 
 
 def get_importable_tool_id(db: Session, tool_id: UUID, tenant_id: UUID) -> UUID | None:
@@ -885,10 +949,8 @@ def get_daily_token_usage(
     ``AppStatisticsService._get_token_statistics``: usage records own-resource
     rows only, zero-sum days dropped, ascending by date)."""
 
-    token_sum = func.sum(
-        model_usage_records.c.input_tokens + model_usage_records.c.output_tokens
-    )
-    bucket = day_bucket(model_usage_records.c.created_at, timezone_name)
+    completed_at, token_sum = app_token_metrics(model_usage_records.c)
+    bucket = day_bucket(completed_at, timezone_name)
     return db.execute(
         select(
             bucket.label("date"),
@@ -899,8 +961,8 @@ def get_daily_token_usage(
             model_usage_records.c.resource_type == "app",
             model_usage_records.c.resource_id == app_id,
             model_usage_records.c.capability == "llm",
-            model_usage_records.c.created_at >= start_dt,
-            model_usage_records.c.created_at < end_dt,
+            completed_at >= start_dt,
+            completed_at < end_dt,
         )
         .group_by(bucket)
         .having(token_sum > 0)

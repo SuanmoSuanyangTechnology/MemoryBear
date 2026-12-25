@@ -19,9 +19,10 @@
 
 import { Outlet } from 'react-router-dom';
 import { useEffect, type FC } from 'react';
-import { Layout, Flex } from 'antd';
+import { Layout, Flex, Spin } from 'antd';
 
 import { useUser } from '@/store/user';
+import { usePermission } from '@/hooks/usePermission';
 import ErrorBoundary from '@/components/ErrorBoundary'
 import Banners from './Banner';
 
@@ -31,11 +32,16 @@ import Banners from './Banner';
  */
 const BasicAuthLayout: FC = () => {
   const { getUserInfo } = useUser();
+  const { isChecking } = usePermission();
   
   // Fetch user information and storage type on component mount
   useEffect(() => {
     getUserInfo(undefined, true); // Pass true to skip navigation jump
   }, [getUserInfo]);
+
+  if (isChecking) {
+    return <Spin fullscreen />;
+  }
 
   return (
     <Layout className="rb:min-h-screen!">

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Query, Request
-from mem_permission.enforcement import require_tenant_action
+from mem_permission.enforcement import require_tenant_action, require_tenant_menu
 from sqlalchemy.orm import Session
 
 from ...api.dependencies import Principal, get_principal, get_runtime, get_sync_db
@@ -66,7 +66,11 @@ def withdraw_publication(
     return success(data=data.model_dump(mode="json"))
 
 
-@router.get("/publications", summary="查询本地资源投稿状态")
+@router.get(
+    "/publications",
+    summary="查询本地资源投稿状态",
+    dependencies=[Depends(require_tenant_menu("business.application"))],
+)
 def get_publication_status(
     db: DbSession,
     runtime: RuntimeDep,

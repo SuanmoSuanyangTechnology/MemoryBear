@@ -14,6 +14,7 @@ from redbear_model import (
     ModelConfigInactiveError,
     ModelConfigNotFoundError,
 )
+from redbear_model.contracts import requires_bound_routing
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,7 +37,7 @@ from ..integrations.model.views import (
     is_qwen3_vl_embedding_view,
     is_qwen3_vl_rerank_view,
 )
-from ..models.owned import Chunk, Document, Knowledge, KnowledgeShare, PermissionType
+from ..models.owned import ChunkIndexBuild, Chunk, Document, Knowledge, KnowledgeShare, PermissionType
 from ..parser_configuration import to_runtime
 from ..rag.knowledge_graph.config import (
     GraphPipeline,
@@ -754,6 +755,26 @@ class KnowledgeRetrievalPreparation:
             raise KnowledgeError.from_code(
                 "KB_GRAPH_PIPELINE_MISMATCH",
             )
+        # 从受保护组切回普通配置时，也不能拿新向量查共享索引内尚未重建的旧投影。
+        legacy = [
+            s.knowledge_id for s in snapshots
+            if not s.embedding.require_projection_id and "_build_" in s.chunk_index_name
+        ]
+        if legacy:
+            switched = set(
+                await db.scalars(
+                    select(ChunkIndexBuild.target_index).where(
+                        ChunkIndexBuild.knowledge_id.in_(legacy),
+                        ChunkIndexBuild.status.in_(("done", "graph_pending")),
+                    )
+                )
+            )
+            snapshots = [
+                replace(s, embedding=replace(s.embedding, require_projection_id=True))
+                if s.chunk_index_name in switched
+                else s
+                for s in snapshots
+            ]
         return GraphRetrievalSnapshot(query_text, snapshots[0].pipeline, tuple(snapshots))
 
     @staticmethod
@@ -789,6 +810,9 @@ class KnowledgeRetrievalPreparation:
             model_name=config.name,
             provider=config.provider.value,
             profile=config.profile,
+            require_projection_id=requires_bound_routing(
+                config.provider, config.custom_channel_id, config.config
+            ),
             config_fingerprint=hashlib.sha256(
                 json.dumps(config.config, sort_keys=True, default=str).encode()
             ).hexdigest(),

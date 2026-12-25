@@ -1,27 +1,29 @@
-"""平台面渠道端点（``/internal/v1/platform/channels``）：SpeedBear 租户渠道供给/清理。
+"""平台内部渠道开通、授权及物理删除前清理。目标租户来自受信主体。"""
 
-premium（SSO 新建租户绑定、控制台补绑/批量补绑、订单派额自愈、严格模式回滚）是唯一
-调用方：身份经 ``X-Model-*`` 内部头，``tenant_id`` = 目标租户；网关建 key 与渠道落库
-全在 ``PlatformChannelService``（凭据明文不出本进程）。
-"""
 from __future__ import annotations
 
-import logging
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
+from ...errors import BizCode, BusinessException
 from ...services.platform_channel_service import PlatformChannelService
 from ..dependencies import Principal, get_principal, get_sync_db
 from ..schemas.common import success
-from ..schemas.platform import PlatformChannelProvisionRequest
+from ..schemas.platform import PlatformChannelChangeRequest, PlatformChannelProvisionRequest
 from ..schemas.response_schema import ApiResponse
 
-logger = logging.getLogger(__name__)
+
+def platform_caller(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
+    if principal.source != "platform_admin":
+        raise BusinessException("仅平台内部调用", BizCode.FORBIDDEN)
+    return principal
+
 
 DbSession = Annotated[Session, Depends(get_sync_db)]
-Caller = Annotated[Principal, Depends(get_principal)]
+Caller = Annotated[Principal, Depends(platform_caller)]
 
 router = APIRouter(
     prefix="/platform/channels",
@@ -34,21 +36,34 @@ def provision_platform_channel(
     body: PlatformChannelProvisionRequest,
     db: DbSession,
     principal: Caller,
-):
-    """供给租户平台渠道：上游建 key（默认计价组 + 配额）→ 落库或轮换最早行。"""
-    result = PlatformChannelService.provision(
-        db,
-        tenant_id=principal.tenant_id,
-        tenant_name=body.tenant_name,
-        quota_limit=body.quota_limit,
-    )
+) -> dict:
+    """保留旧请求体兼容调用方，仅按受信租户创建或复用本地渠道。"""
+    result = PlatformChannelService.provision(db, tenant_id=principal.tenant_id)
     return success(data=result, msg="租户渠道供给成功")
 
 
-@router.delete("", response_model=ApiResponse)
-def delete_platform_channels(db: DbSession, principal: Caller):
-    """清理租户全部渠道（租户物理删除前置）；返回删除行数。"""
-    deleted = PlatformChannelService.delete_tenant_channels(
-        db, tenant_id=principal.tenant_id
+@router.patch("/{channel_id}", response_model=ApiResponse)
+def change_platform_channel(
+    channel_id: UUID,
+    body: PlatformChannelChangeRequest,
+    db: DbSession,
+    principal: Caller,
+) -> dict:
+    """仅显式管理员操作允许变更，登录和订单补绑使用的系统身份无此权限。"""
+    if principal.actor_id.int == 0:
+        raise BusinessException("需要平台管理员身份", BizCode.FORBIDDEN)
+    result = PlatformChannelService.change(
+        db,
+        tenant_id=principal.tenant_id,
+        channel_id=channel_id,
+        action=body.action,
+        expected_updated_at=body.expected_updated_at,
     )
+    return success(data=result, msg="租户渠道变更成功")
+
+
+@router.delete("", response_model=ApiResponse)
+def delete_platform_channels(db: DbSession, principal: Caller) -> dict:
+    """清理租户全部渠道（租户物理删除前置）；返回删除行数。"""
+    deleted = PlatformChannelService.delete_tenant_channels(db, tenant_id=principal.tenant_id)
     return success(data={"deleted": deleted}, msg="租户渠道清理成功")

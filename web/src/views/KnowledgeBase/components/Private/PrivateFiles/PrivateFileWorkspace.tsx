@@ -398,12 +398,12 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   ];
 
   const createItems: MenuProps['items'] = [
-    {
+    ...(hasAction('business.knowledge:upload') ? [{
       key: 'uploadFile',
       icon: <div className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/knowledgeBase/image.png')]" />,
       label: t('common.uploadFile'),
       onClick: () => openFilePicker('open', folder.parent_id ?? knowledgeBase.id),
-    },
+    }] : []),
     ...(hasAction('business.knowledge:create') ? [{
       key: 'folder',
       icon: <div className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/knowledgeBase/folder.svg')]" />,
@@ -442,7 +442,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
               )
             ) : (
               <>
-                {(hasAction('business.knowledge:upload') || hasAction('business.knowledge:create')) && <Dropdown menu={{ items: createItems }} trigger={['click']}>
+                {createItems.length > 0 && <Dropdown menu={{ items: createItems }} trigger={['click']}>
                   <Button type="primary">+ {t('knowledgeBase.createImport')}</Button>
                 </Dropdown>}
                 <Upload

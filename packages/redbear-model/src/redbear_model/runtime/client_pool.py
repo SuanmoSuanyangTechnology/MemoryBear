@@ -8,12 +8,13 @@ from dataclasses import dataclass
 import httpx
 
 from redbear_model.contracts import ModelRuntimeOptions
+from redbear_model.runtime.custom_http import CustomTransport
 
 
 @dataclass(frozen=True)
 class HttpClients:
-    sync: object
-    async_client: object
+    sync: httpx.Client
+    async_client: httpx.AsyncClient
     timeout: httpx.Timeout | None = None
 
 
@@ -24,8 +25,28 @@ class ModelClientPool:
         self._options = options
         self._clients: HttpClients | None = None
         self._closed = False
+        self._custom: HttpClients | None = None
 
-    def get_http_clients(self) -> HttpClients:
+    def custom_clients(self) -> HttpClients:
+        if self._closed:
+            raise RuntimeError("ModelClientPool is closed")
+        if self._custom is None:
+            opts = self._options
+            timeout = httpx.Timeout(opts.timeout_s, connect=opts.connect_timeout_s or 10)
+            self._custom = HttpClients(
+                # 专用连接只允许异步出站，禁用 SDK 默认的同步传输。
+                sync=httpx.Client(transport=httpx.BaseTransport(), trust_env=False),
+                async_client=httpx.AsyncClient(
+                    transport=CustomTransport(opts.concurrency, opts.custom_private_targets),
+                    timeout=timeout, follow_redirects=False, trust_env=False,
+                ),
+                timeout=timeout,
+            )
+        return self._custom
+
+    def get_http_clients(self, *, custom_protocol: str | None = None) -> HttpClients:
+        if custom_protocol is not None:
+            return self.custom_clients()
         if self._closed:
             raise RuntimeError("ModelClientPool is closed")
         if self._clients is None:
@@ -67,7 +88,7 @@ class ModelClientPool:
     def close(self) -> None:
         if self._closed:
             return
-        if self._clients is None:
+        if self._clients is None and self._custom is None:
             self._closed = True
             return
         try:
@@ -79,17 +100,14 @@ class ModelClientPool:
                 "ModelClientPool.close() cannot run inside an event loop; "
                 "use 'await aclose()'"
             )
-        close = getattr(self._clients.sync, "close", None)
-        if callable(close):
-            close()
-        aclose = getattr(self._clients.async_client, "aclose", None)
-        if callable(aclose):
-            asyncio.run(aclose())
-        self._closed = True
+        asyncio.run(self.aclose())
 
     async def aclose(self) -> None:
         if self._closed:
             return
+        if self._custom is not None:
+            self._custom.sync.close()
+            await self._custom.async_client.aclose()
         if self._clients is None:
             self._closed = True
             return

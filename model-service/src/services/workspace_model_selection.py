@@ -1,4 +1,4 @@
-"""Workspace model-selection validation for the host's create/update gate.
+"""Validate workspace model selections, including custom channel eligibility.
 
 Replaces the monolith's direct ``model_configs`` reads (its
 ``workspace_service`` module) with an owner-side check: the host posts its
@@ -25,14 +25,18 @@ import logging
 import uuid
 from typing import Any
 
+from redbear_model.runtime.client_pool import ModelClientPool
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
+from starlette.concurrency import run_in_threadpool
 
 from ..config import current_settings
 from ..errors import BizCode, BusinessException
 from ..models.models_model import LLM_FAMILY_TYPES, ModelConfig, ModelProvider
 from .model_profile_view import profile_of
 from .model_service import ModelConfigService
+from .platform_probe import ProbeContext
+from .workspace_model_options import filter_custom_options
 
 logger = logging.getLogger(__name__)
 
@@ -74,22 +78,23 @@ def _provider_value(model: Any) -> str | None:
     return getattr(provider, "value", provider)
 
 
-def _accessible_models(db: Session, tenant_id: uuid.UUID) -> list[Any]:
-    return (
-        db.query(ModelConfig)
-        .options(joinedload(ModelConfig.model_base))
-        .filter(ModelConfig.is_active.is_(True))
-        .filter(
-            or_(
-                ModelConfig.tenant_id == tenant_id,
-                (
-                    (ModelConfig.provider == ModelProvider.SPEEDBEAR.value)
-                    & ModelConfig.is_public.is_(True)
-                ),
-            )
-        )
-        .all()
+def _selection_rows(db: Session, selection: dict[str, str | None]) -> dict[str, ModelConfig]:
+    ids = {}
+    for value in selection.values():
+        if value:
+            try:
+                ids[str(value)] = uuid.UUID(str(value))
+            except ValueError:
+                continue
+    if not ids:
+        return {}
+    rows = db.query(ModelConfig).options(joinedload(ModelConfig.model_base)).filter(
+        ModelConfig.id.in_(set(ids.values())),
+        ModelConfig.custom_removed_at.is_(None),
+        or_(ModelConfig.custom_channel_id.is_(None), ModelConfig.type != ""),
     )
+    by_id = {row.id: row for row in rows}
+    return {key: by_id[mid] for key, mid in ids.items() if mid in by_id}
 
 
 def _slot_matches(slot: str, model: Any) -> bool:
@@ -110,19 +115,8 @@ def _slot_matches(slot: str, model: Any) -> bool:
 
 
 def _diagnose_unavailable(
-    db: Session, slot: str, model_id: str, tenant_id: uuid.UUID
+    model: ModelConfig | None, slot: str, model_id: str, tenant_id: uuid.UUID
 ) -> dict[str, Any]:
-    model = None
-    try:
-        model = (
-            db.query(ModelConfig)
-            .options(joinedload(ModelConfig.model_base))
-            .filter(ModelConfig.id == uuid.UUID(str(model_id)))
-            .first()
-        )
-    except Exception:  # invalid UUID / query failure -> "not found"
-        model = None
-
     if model is None:
         return _issue(slot, "not_found", model_id=model_id)
 
@@ -149,7 +143,14 @@ def _diagnose_unavailable(
 def _collect_static_issues(
     db: Session, tenant_id: uuid.UUID, selection: dict[str, str | None]
 ) -> list[dict[str, Any]]:
-    available = {str(model.id): model for model in _accessible_models(db, tenant_id)}
+    selected = _selection_rows(db, selection)
+    rows = [
+        row for row in selected.values() if row.is_active and (
+            row.tenant_id == tenant_id or (row.provider == ModelProvider.SPEEDBEAR and row.is_public)
+        )
+    ]
+    available = {row.id for row in filter_custom_options(db, rows, tenant_id)}
+    rejected = {row.id for row in rows} - available
     issues: list[dict[str, Any]] = []
     # Partial payloads validate only the slots the caller supplied; absent
     # required slots are reported when the whole selection is untouched, and
@@ -165,9 +166,12 @@ def _collect_static_issues(
                 issues.append(_issue(slot, "not_configured"))
             continue
         model_id = str(raw_value)
-        model = available.get(model_id)
-        if model is None:
-            issues.append(_diagnose_unavailable(db, slot, model_id, tenant_id))
+        model = selected.get(model_id)
+        if model is not None and model.id in rejected:
+            issues.append(_issue(slot, "not_accessible", model_id=model_id))
+            continue
+        if model is None or model.id not in available:
+            issues.append(_diagnose_unavailable(model, slot, model_id, tenant_id))
             continue
         if not _slot_matches(slot, model):
             issues.append(
@@ -175,7 +179,7 @@ def _collect_static_issues(
                     slot,
                     "capability_mismatch",
                     model_id=model_id,
-                    model_name=model.name,
+                    model_name=str(model.name),
                     provider=_provider_value(model),
                     model_type=str(model.type),
                 )
@@ -188,10 +192,11 @@ def _resolve_probe_inputs(
     model: Any,
     tenant_id: uuid.UUID,
     validate_type: str,
+    context: ProbeContext | None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     try:
         stored = ModelConfigService.resolve_stored_probe_inputs(
-            db, model.id, tenant_id
+            db, model.id, tenant_id, row=model, context=context
         )
     except BusinessException as exc:
         reason = (
@@ -267,30 +272,11 @@ def _outcome_issue(
     return None
 
 
-async def validate_selection(
-    db: Session,
-    *,
-    tenant_id: uuid.UUID,
-    selection: dict[str, str | None],
-    static_check: bool = False,
-    probe_slots: list[str] | tuple[str, ...] = (),
-) -> dict[str, Any]:
-    """Run the host's static gate or the requested runtime probes."""
-
-    if static_check:
-        return {"issues": _collect_static_issues(db, tenant_id, selection)}
-
-    allowed = {*WORKSPACE_MODEL_SLOTS, *_SLOT_ALIASES}
-    unknown = [slot for slot in probe_slots if slot not in allowed]
-    if unknown:
-        raise BusinessException(
-            f"unknown workspace model slots: {', '.join(sorted(unknown))}",
-            BizCode.INVALID_PARAMETER,
-        )
-
-    total_timeout = float(current_settings().model_validation_total_timeout)
-    timeout_detail = f"validation exceeded total timeout of {total_timeout:g}s"
-
+def _prepare_probes(
+    db: Session, tenant_id: uuid.UUID, selection: dict[str, str | None],
+    probe_slots: list[str] | tuple[str, ...], client_pool: ModelClientPool | None,
+    context: ProbeContext | None,
+) -> tuple[list[dict[str, Any]], dict, dict]:
     # Phase 1 (sequential sync DB): static checks and stored-credential
     # resolution. Slots sharing (model, validate_type) share one resolution and
     # one probe; the plan keeps request slot order for issue output.
@@ -298,28 +284,23 @@ async def validate_selection(
     probe_inputs: dict[tuple[str, str], dict[str, Any]] = {}
     outcomes: dict[tuple[str, str], dict[str, Any]] = {}
 
+    selected = _selection_rows(db, {slot: selection.get(slot) for slot in probe_slots})
     for slot in probe_slots:
         raw_model_id = selection.get(slot)
         if not raw_model_id:
             plan.append({"slot": slot, "issue": _issue(slot, "not_configured")})
             continue
         model_id = str(raw_model_id)
-        try:
-            model = ModelConfigService.get_model_by_id(
-                db, uuid.UUID(model_id), tenant_id
-            )
-        except BusinessException as exc:
-            reason = "deprecated" if exc.code == BizCode.MODEL_DEPRECATED else "not_found"
-            plan.append({
-                "slot": slot,
-                "issue": _issue(slot, reason, model_id=model_id, detail=exc.message),
-            })
+        model = selected.get(model_id)
+        if model is None or (model.tenant_id != tenant_id and not model.is_public):
+            plan.append({"slot": slot, "issue": _issue(
+                slot, "not_found", model_id=model_id, detail="模型配置不存在"
+            )})
             continue
-        except Exception as exc:
-            plan.append({
-                "slot": slot,
-                "issue": _issue(slot, "not_found", model_id=model_id, detail=str(exc)),
-            })
+        if model.model_base and model.model_base.is_deprecated:
+            plan.append({"slot": slot, "issue": _issue(
+                slot, "deprecated", model_id=model_id, detail=f"模型 '{model.name}' 已弃用，请在模型配置中更换为其他模型"
+            )})
             continue
 
         issue_context = {
@@ -355,20 +336,54 @@ async def validate_selection(
         probe_key = (str(model.id), validate_type)
         if probe_key not in probe_inputs and probe_key not in outcomes:
             inputs, failure = _resolve_probe_inputs(
-                db, model, tenant_id, validate_type
+                db, model, tenant_id, validate_type, context
             )
             if failure is not None:
                 outcomes[probe_key] = failure
-            else:
-                probe_inputs[probe_key] = inputs
+            elif inputs is not None:
+                probe_inputs[probe_key] = {**inputs, "client_pool": client_pool}
         plan.append({
             "slot": slot,
             "probe_key": probe_key,
             "issue_context": issue_context,
         })
 
-    # Phase 2: concurrent pure provider probes sharing an absolute deadline.
+    return plan, probe_inputs, outcomes
+
+
+async def validate_selection(
+    db: Session,
+    *,
+    tenant_id: uuid.UUID,
+    selection: dict[str, str | None],
+    client_pool: ModelClientPool | None = None,
+    context: ProbeContext | None = None,
+    static_check: bool = False,
+    probe_slots: list[str] | tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Run the host's static gate or the requested runtime probes."""
+
+    if static_check:
+        return {"issues": await run_in_threadpool(_collect_static_issues, db, tenant_id, selection)}
+
+    allowed = {*WORKSPACE_MODEL_SLOTS, *_SLOT_ALIASES}
+    unknown = [slot for slot in probe_slots if slot not in allowed]
+    if unknown:
+        raise BusinessException(
+            f"unknown workspace model slots: {', '.join(sorted(unknown))}",
+            BizCode.INVALID_PARAMETER,
+        )
+
+    total_timeout = float(current_settings().model_validation_total_timeout)
+    timeout_detail = f"validation exceeded total timeout of {total_timeout:g}s"
+
+    plan, probe_inputs, outcomes = await run_in_threadpool(
+        _prepare_probes, db, tenant_id, selection, probe_slots, client_pool, context
+    )
+
+    # 每个动态验证使用独立会话，释放第一阶段的只读连接。
     if probe_inputs:
+        await run_in_threadpool(db.rollback)
         deadline = asyncio.get_running_loop().time() + total_timeout
         probed = await asyncio.gather(
             *(

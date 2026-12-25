@@ -806,6 +806,15 @@ class MemoryConfigHandler:
     ) -> ApiResponse[ConfigUpdateResult] | JSONResponse:
         try:
             result = await self.mutation.update_extracted(body, principal.workspace_id)
+        except NoFieldsToUpdateError:
+            return error_response(
+                request,
+                200,
+                failure(
+                    BizCode.INVALID_PARAMETER,
+                    translate_request(request, "memory_config.error.no_fields_to_update"),
+                ),
+            )
         except InvalidConfigIdError as exc:
             if principal.source == SOURCE_EXTERNAL:
                 return error_response(

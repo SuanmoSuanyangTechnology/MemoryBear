@@ -1,22 +1,28 @@
+"""Host compatibility mappings for model-service-owned tables.
+
+DDL for the four active model tables is owned by core/model-service/migrations.
+This module remains for current host runtime paths and is excluded from host
+autogenerate; do not add model-table schema changes here.
+"""
 import uuid
 from enum import StrEnum
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
     Index,
     Integer,
     String,
-    Table,
     Text,
     UniqueConstraint,
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSON, JSONB, UUID
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, synonym
 
 from app.core.utils.datetime_utils import utcnow_naive
 from app.db import Base
@@ -120,22 +126,30 @@ class LoadBalanceStrategy(StrEnum):
     NONE = "none"  # 无
 
 
-# 过渡期实体（阶段一收敛后冻结；切流稳定后独立迁移删除，见 spec §8.3）
-# 多对多关联表
-model_config_api_key_association = Table(
-    'model_config_api_key_association',
-    Base.metadata,
-    Column('model_config_id', UUID(as_uuid=True), ForeignKey('model_configs.id'), primary_key=True),
-    Column('api_key_id', UUID(as_uuid=True), ForeignKey('model_api_keys.id'), primary_key=True),
-    Column('created_at', DateTime, default=utcnow_naive)
-)
-
-
+# DDL owner: model-service migrations; host keeps this mapping for compatibility.
 class ModelConfig(BaseModel):
     """模型配置表"""
     __tablename__ = "model_configs"
+    __table_args__ = (
+        Index(
+            "uq_custom_channel_model",
+            "tenant_id",
+            "channel_id",
+            text("lower(btrim(name))"),
+            unique=True,
+            postgresql_where=text(
+                "channel_id IS NOT NULL AND NOT is_legacy_channel AND custom_removed_at IS NULL"
+            ),
+        ),
+    )
+
+    custom_removed_at = Column(DateTime, nullable=True)
+    custom_indexed = Column(Boolean, nullable=True)
 
     model_id = Column(UUID(as_uuid=True), ForeignKey("model_bases.id"), nullable=True, index=True, comment="基础模型ID")
+    channel_id = Column(UUID(as_uuid=True), nullable=True, index=True, comment="Custom model connection ID; null for platform configs")
+    custom_channel_id = synonym("channel_id")
+    is_legacy_channel = Column(Boolean, nullable=False, server_default="false")
     tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False, index=True, comment="租户ID")
     logo = Column(String(255), nullable=True, comment="模型logo图片URL")
     name = Column(String, nullable=False, comment="模型显示名称")
@@ -174,71 +188,12 @@ class ModelConfig(BaseModel):
     
     # 关联关系
     model_base = relationship("ModelBase", back_populates="configs")
-    api_keys = relationship(
-        "ModelApiKey",
-        secondary=model_config_api_key_association,
-        back_populates="model_configs"
-    )
 
     def __repr__(self):
         return f"<ModelConfig(id={self.id}, name={self.name}, type={self.type})>"
 
 
-# 过渡期实体（阶段一收敛后冻结；切流稳定后独立迁移删除，见 spec §8.3）
-class ModelApiKey(BaseModel):
-    """模型API密钥表"""
-    __tablename__ = "model_api_keys"
-    
-    # API Key 信息
-    model_name = Column(String, nullable=False, comment="模型实际名称")
-    description = Column(String, comment="备注")
-    provider = Column(String, nullable=False, comment="API Key提供商")
-    api_key = Column(String, nullable=False, comment="API密钥")
-    api_base = Column(String, comment="API基础URL")
-    
-    # 模型能力参数
-    capability = Column(ARRAY(String), default=list, nullable=False, server_default=text("'{}'::varchar[]"),
-                        comment="模型能力列表（如['vision', 'audio', 'video']）")
-    is_omni = Column(Boolean, default=False, nullable=False, server_default="false", comment="是否为Omni模型（使用特殊API调用）")
-    
-    # 配置参数
-    config = Column(JSON, comment="API Key特定配置")
-    
-    # 使用统计
-    usage_count = Column(String, default="0", comment="使用次数")
-    last_used_at = Column(DateTime, comment="最后使用时间")
-    
-    # 状态管理
-    priority = Column(String, default="1", comment="优先级")
-
-    # 用量事件归属透传（spec §13.2）：由 ModelApiKeyService 在返回运行时壳时填充，
-    # 非 ORM 列、不参与 flush；消费方将其透传给 RedBearModelConfig
-    tenant_id = None
-    model_config_id = None
-    channel_id = None
-
-    # 能力载体（契约 v2 三列）：旧表无此列，运行时壳由 ModelApiKeyService 按 profile 填充，
-    # 非映射属性、不落库；消费方与 RedBearModelConfig 同口径读取
-    input_modalities = None
-    output_modalities = None
-    features = None
-
-    # 请求内换渠道计划（spec §11.2）：非映射类属、不落库/不序列化，
-    # 由 ModelApiKeyService 在返回运行时壳时挂载，消费方透传给 RedBearModelConfig
-    failover_plan = None
-
-    # 关联关系
-    model_configs = relationship(
-        "ModelConfig",
-        secondary=model_config_api_key_association,
-        back_populates="api_keys"
-    )
-
-
-    def __repr__(self):
-        return f"<ModelApiKey(id={self.id}, model_name={self.model_name}, provider={self.provider})>"
-
-
+# DDL owner: model-service migrations; host keeps this mapping for compatibility.
 class ModelBase(Base):
     """基础模型信息表（模型广场）"""
     __tablename__ = "model_bases"
@@ -275,8 +230,9 @@ class ModelBase(Base):
         return f"<ModelBase(name={self.name}, provider={self.provider}, type={self.type})>"
 
 
+# DDL owner: model-service migrations; host keeps this mapping for compatibility.
 class ModelChannel(BaseModel):
-    """渠道凭据登记表（阶段一新增；model_api_keys 的收敛目标，spec §7）
+    """渠道凭据登记表（负责本地鉴权、选路与启停）。
 
     继承 BaseModel 获取 id/created_at/updated_at/is_active；软停用 = is_active=False（只影响新解析）。
     """
@@ -284,22 +240,40 @@ class ModelChannel(BaseModel):
 
     tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False, comment="凭据归属租户")
     provider = Column(String(50), nullable=False, comment="供应商（不允许 composite）")
-    model_names = Column(JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"), comment="覆盖模型集；[]=provider 级默认渠道")
+    model_names = Column(
+        JSONB,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+        comment="覆盖模型集；专用渠道空清单不匹配",
+    )
     api_base = Column(String(512), nullable=True, comment="执行端点；空=provider 默认 base_url（不参与覆盖匹配）")
     credential_encrypted = Column(Text, nullable=False, comment="信封 v{ver}:iv:tag:ct")
     credential_sha256 = Column(String(64), nullable=False, comment="凭据指纹（幂等合并键）")
     credential_masked = Column(String(255), nullable=False, comment="展示用掩码 sk-****abcd")
     priority = Column(Integer, nullable=False, default=0, server_default="0", comment="同精确度主备权重")
     cooldown_until_ms = Column(BigInteger, nullable=True, comment="熔断预留（阶段一恒空）")
-    source = Column(String(20), nullable=False, default="manual", server_default="manual", comment="manual|platform")
+    source = Column(
+        String(20),
+        nullable=False,
+        default="manual",
+        server_default="manual",
+        comment="manual|platform|custom",
+    )
+    custom_protocol = Column(String(32), nullable=True)
     extra = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"), comment="speedbear 等企业语义")
     remark = Column(Text, nullable=True)
     created_by = Column(UUID(as_uuid=True), nullable=True, comment="登记人弱引用（不建 FK）")
 
     __table_args__ = (
+        CheckConstraint(
+            "(source = 'custom') = (custom_protocol IS NOT NULL)", name="ck_channel_custom_protocol"
+        ),
         UniqueConstraint("provider", "tenant_id", "api_base", "credential_sha256",
                          name="uq_channel_credential", postgresql_nulls_not_distinct=True),
         Index("ix_channel_tenant_provider", "tenant_id", "provider"),
+        Index("uq_speedbear_platform_tenant", "tenant_id", unique=True,
+              postgresql_where=text("provider = 'speedbear' AND source = 'platform'")),
     )
 
     def __repr__(self):
