@@ -37,15 +37,23 @@ const RecallTest = ({ qaLibrary }: { qaLibrary?: V1KnowledgeListItem }) => {
   const { message } = App.useApp();
   const { t } = useTranslation();
   const [data, setData] = useState<RecallTestData[]>([]);
+  const [submittedRetrieveType, setSubmittedRetrieveType] = useState('hybrid');
   const { knowledgeBaseId: routeId } = useParams()
   const knowledgeBaseId = qaLibrary?.id ?? routeId;
   const [loading, setLoading] = useState(false);
   const layoutContainerRef = useRef<HTMLDivElement>(null);
   const [isWideLayout, setIsWideLayout] = useState(false);
-  const [retrievalModeOptions, setRetrievalModeOptions] = useState<RetrievalModeOption[]>([
-    { label: t('knowledgeBase.hybrid'), value: 'hybrid' },
-    { label: t('knowledgeBase.vector'), value: 'semantic' },
-  ]);
+  const [retrievalModeOptions, setRetrievalModeOptions] = useState<RetrievalModeOption[]>(() => (
+    qa
+      ? ['hybrid', 'participle', 'semantic'].map(value => ({
+          value,
+          label: t(`knowledgeBase.${value}`) + ' ' + t('knowledgeBase.retrieve'),
+        }))
+      : [
+          { label: t('knowledgeBase.hybrid'), value: 'hybrid' },
+          { label: t('knowledgeBase.vector'), value: 'semantic' },
+        ]
+  ));
 
   const formValues = Form.useWatch([], form) || {};
 
@@ -99,7 +107,9 @@ const RecallTest = ({ qaLibrary }: { qaLibrary?: V1KnowledgeListItem }) => {
       setRetrievalModeOptions(['hybrid', 'participle', 'semantic'].map(value => ({
         value, label: t(`knowledgeBase.${value}`) + ' ' + t('knowledgeBase.retrieve'),
       })));
-    } else void fetchRetrievalModeOptions();
+    } else {
+      void fetchRetrievalModeOptions();
+    }
   }, [t, qa]);
 
   const [retrievalPolicy, setRetrievalPolicy] = useState<RetrievalPolicy>({});
@@ -154,6 +164,7 @@ const RecallTest = ({ qaLibrary }: { qaLibrary?: V1KnowledgeListItem }) => {
     setLoading(true);
     setFailed(false);
     setTested(true);
+    setSubmittedRetrieveType(params.retrieve_type ?? 'hybrid');
     reChunks(params)
       .then((res) => {
         const chunks = Array.isArray(res) ? res : res?.chunks;
@@ -210,7 +221,7 @@ const RecallTest = ({ qaLibrary }: { qaLibrary?: V1KnowledgeListItem }) => {
           // hybrid: values.retrieve_type !== hybrid ? true : false,
           retrieve_type,
           enable_graph_retrieval:
-            retrieve_type === 'hybrid' ? enable_graph_retrieval : undefined,
+            !qa && retrieve_type === 'hybrid' ? enable_graph_retrieval : undefined,
           ...(retrieve_type === 'hybrid' && rerank_mode
             ? {
                 rerank_mode,
@@ -404,7 +415,7 @@ const RecallTest = ({ qaLibrary }: { qaLibrary?: V1KnowledgeListItem }) => {
               </div>
             )}
 
-            {formValues.retrieve_type === 'hybrid' &&
+            {!qa && formValues.retrieve_type === 'hybrid' &&
               formValues.rerank_mode === 'reranking_model' && (
                 <div>
                   <Form.Item
@@ -464,8 +475,8 @@ const RecallTest = ({ qaLibrary }: { qaLibrary?: V1KnowledgeListItem }) => {
         )}
       >
         {qa
-          ? <QaResults items={data} tested={tested} loading={loading} failed={failed} />
-          : <RecallTestResult data={data} showEmpty loading={loading} />}
+          ? <QaResults items={data} tested={tested} loading={loading} failed={failed} showScore={submittedRetrieveType !== 'participle'} />
+          : <RecallTestResult data={data} showEmpty loading={loading} showScore={submittedRetrieveType !== 'participle'} />}
       </div>
     </div>
   );

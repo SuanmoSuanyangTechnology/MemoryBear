@@ -323,42 +323,43 @@ const BasicSection = ({ active, editing }: SectionProps & { editing?: boolean })
   );
 };
 
-export const QaSection = ({ active }: SectionProps) => {
+const EmbeddingHint = ({ locked }: { locked?: boolean }) => {
   const { t } = useTranslation();
   return (
-    <section hidden={!active} aria-label={t('knowledgeBase.qaLibrary.config')}>
-      <h3 className="rb:mb-1.5 rb:text-base rb:font-semibold">{t('knowledgeBase.qaLibrary.config')}</h3>
-      <p className="rb:mb-6 rb:text-xs rb:text-gray-600">{t('knowledgeBase.qaLibrary.configHint')}</p>
-      <Form.Item name={['qa_config', 'index_mode']} rules={[{ required: true }]} layout="vertical"
-        labelCol={{ span: 24 }} label={t('knowledgeBase.qaLibrary.indexMode')}
-        extra={t('knowledgeBase.qaLibrary.indexHint')}>
-        <Radio.Group optionType="button" buttonStyle="solid"
-          options={[
-            { label: t('knowledgeBase.qaLibrary.questionsOnly'), value: 'question_only' },
-            { label: t('knowledgeBase.qaLibrary.withAnswer'), value: 'question_answer' },
-          ]}
+    <div className="rb:flex rb:items-start rb:gap-1.5 rb:rounded-lg rb:bg-[#F7F8FA] rb:px-3 rb:py-2.5 rb:text-xs rb:leading-5 rb:text-gray-600 rb:mt-1">
+      {locked && (
+        <span
+          aria-hidden
+          className="rb:mt-0.5 rb:size-3.5 rb:shrink-0 rb:bg-cover rb:bg-[url('@/assets/images/login/lock.svg')]"
         />
-      </Form.Item>
-      <Form.Item name={['qa_config', 'question_index_mode']} rules={[{ required: true }]} layout="vertical"
-        labelCol={{ span: 24 }} label={t('knowledgeBase.qaLibrary.questionMode')}
-        extra={t('knowledgeBase.qaLibrary.questionHint')}>
-        <Radio.Group optionType="button" buttonStyle="solid"
-          options={[
-            { label: t('knowledgeBase.qaLibrary.combined'), value: 'combined' },
-            { label: t('knowledgeBase.qaLibrary.separate'), value: 'separate' },
-          ]}
-        />
-      </Form.Item>
-    </section>
+      )}
+      <span>
+        {t(locked
+          ? 'knowledgeBase.createModal.embeddingIndexingLocked'
+          : 'knowledgeBase.createModal.embeddingSwitchNotice')}
+      </span>
+    </div>
   );
 };
 
-const ModelsSection = ({ active, customModels, onEmbeddingChange, embeddingDisabledReason }: SectionProps & {
+const ModelsSection = ({
+  active,
+  customModels,
+  onEmbeddingChange,
+  editing,
+  qa,
+  embeddingLocked,
+}: SectionProps & {
   customModels: KnowledgeModelOptions;
   onEmbeddingChange?: (value?: string) => void;
-  embeddingDisabledReason?: string;
+  editing?: boolean;
+  qa?: boolean;
+  embeddingLocked?: boolean;
 }) => {
   const { t } = useTranslation();
+  const embeddingHint = qa && editing
+    ? (embeddingLocked ? <EmbeddingHint locked /> : <EmbeddingHint />)
+    : undefined;
   return (
     <section aria-label={t('knowledgeBase.createModal.modelsConfig')} hidden={!active}>
       <h3 className="rb:mb-1.5 rb:text-base rb:font-semibold rb:leading-6 rb:text-gray-800">{t('knowledgeBase.createModal.modelsConfig')}</h3>
@@ -367,11 +368,12 @@ const ModelsSection = ({ active, customModels, onEmbeddingChange, embeddingDisab
         <KnowledgeModelField
           key={item.name}
           name={`${item.name}_id`}
-          label={<FieldLabel title={t(item.title)} desc={t(item.desc)} />}
+          label={<FieldLabel title={t(item.title)} desc={t(item.name === 'embedding' && qa ? 'knowledgeBase.createModal.embeddingModelDescQa' : item.desc)} />}
           title={t(item.title)}
           options={customModels[item.type]}
           required={item.required}
-          disabledReason={item.name === 'embedding' ? embeddingDisabledReason : undefined}
+          hint={item.name === 'embedding' ? embeddingHint : undefined}
+          disabled={item.name === 'embedding' && embeddingLocked}
           onChange={item.name === 'embedding' ? onEmbeddingChange : undefined}
         />
       ))}

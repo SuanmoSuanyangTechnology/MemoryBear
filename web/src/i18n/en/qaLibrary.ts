@@ -77,8 +77,6 @@ export const qaLibrary = {
   switchQueued: "Re-embedding queued",
   switched: "Embedding model changed",
   switchFailed: "Embedding model change failed",
-  importBusy: "Wait for the import to finish before changing the embedding model.",
-  switchBusy: "Re-embedding is in progress. Wait for it to finish before changing models.",
   taskConflict: "The task changed. Refresh and try again.",
   missingAnswer: "Missing answer",
   invalidRow: "Invalid row. Check the sample file for the expected format.",

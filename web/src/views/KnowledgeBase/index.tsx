@@ -211,8 +211,8 @@ const KnowledgeBaseManagement: FC = () => {
   };
 
   const handleToDetail = (item: V1KnowledgeListItem) => {
-
-    const targetPath = item.is_shared 
+    const shared = item.is_shared || item.permission_id === 'Share';
+    const targetPath = shared
       ? `/knowledge-base/${item.id}/share`
       : `/knowledge-base/${item.id}/private`;
     navigate(targetPath, {
@@ -274,10 +274,13 @@ const KnowledgeBaseManagement: FC = () => {
         key: 'toggle',
         label: t(enabled ? 'knowledgeBase.qaLibrary.disable' : 'common.enable'),
         icon: enabled ? <StopOutlined /> : <PlayCircleOutlined />,
-        onClick: async () => {
-          await patchKnowledgeBaseV1(item.id, { status: enabled ? 0 : 1 });
-          messageApi.success(t('common.saveSuccess'));
-          refresh();
+        onClick: () => {
+          patchKnowledgeBaseV1(item.id, { status: enabled ? 0 : 1 })
+            .then(() => {
+              messageApi.success(t('common.saveSuccess'));
+              refresh();
+            })
+            .catch(() => undefined);
         },
       });
     }

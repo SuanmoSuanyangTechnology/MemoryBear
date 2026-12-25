@@ -1,11 +1,10 @@
-import QaWorkspace from '../components/QA/QaWorkspace';
-import { isQaLibrary } from '../qaTypes';
 import { useEffect, useState, type FC } from 'react';
 import { useParams, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Popover, Flex, Spin } from 'antd';
 
 import type { V1KnowledgeListItem } from '@/views/KnowledgeBase/typesV1';
+import { isQaLibrary } from '../qaTypes';
 import RecallTest from '../components/RecallTest';
 import InfoPanel, { type InfoItem } from '../components/InfoPanel';
 import shareUserIcon from '@/assets/images/knowledgeBase/share-user.png';
@@ -147,7 +146,7 @@ const Share: FC = () => {
     getKnowledgeBaseDetailV1(id)
       .then((detail) => {
         setKnowledgeBase(detail);
-        if (!isQaLibrary(detail.type)) setInfoItems(formatInfoItems(detail));
+        setInfoItems(formatInfoItems(detail));
       })
       .finally(() => {
         setLoading(false);
@@ -177,10 +176,6 @@ const Share: FC = () => {
         className="rb:h-full!"
       />
     );
-  }
-
-  if (isQaLibrary(knowledgeBase.type)) {
-    return <QaWorkspace key={knowledgeBase.id} initial={knowledgeBase} />;
   }
 
   return (
@@ -219,12 +214,9 @@ const Share: FC = () => {
             <span className='rb:text-gray-500 rb:text-xs'>{t('knowledgeBase.recallTestDescription')}</span>
           </Flex>
           <div className='rb:flex-1 rb:min-h-0'>
-            <RecallTest />
+            <RecallTest qaLibrary={isQaLibrary(knowledgeBase.type) ? knowledgeBase : undefined} />
           </div>
         </Flex>
-        {/* <div className='rb:w-80 rb:border rb:overflow-y-auto rb:border-[#DFE4ED] rb:bg-white rb:rounded-xl rb:p-4'>
-         
-        </div> */}
       </Flex>
 
     </Flex>

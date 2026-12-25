@@ -1,11 +1,11 @@
 import { useState, type KeyboardEvent } from 'react';
-import { Alert, App, Button, Modal, Flex, Form, Input, Radio, Tag } from 'antd';
+import { Alert, App, Button, Flex, Form, Input, Radio, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
+import RbModal from '@/components/RbModal';
 import { createQaEntry, updateQaEntry } from '@/api/qaEntries';
 import type { QaContent, QaEntry } from '../../qaTypes';
-import styles from './qa.module.css';
 
-interface Props {
+interface EntryEditorProps {
   kb: string;
   entry?: QaEntry;
   onClose: () => void;
@@ -22,8 +22,10 @@ const contentOf = (entry?: QaEntry): QaContent => ({
 
 const groupKeys = ['similar_questions', 'negative_questions'] as const;
 type Group = typeof groupKeys[number];
+const editTagsClass = 'rb:mt-2! rb:[&_.ant-tag]:max-w-full rb:[&_.ant-tag]:m-0 rb:[&_.ant-tag]:whitespace-pre-wrap rb:[&_.ant-tag]:[overflow-wrap:anywhere]';
 
-export default function EntryEditor({ kb, entry, onClose, onSaved }: Props) {
+/** Q&A entry create/edit modal with phrase tags and unsaved-changes confirmation. */
+export default function EntryEditor({ kb, entry, onClose, onSaved }: EntryEditorProps) {
   const { t } = useTranslation();
   const { modal, message } = App.useApp();
   const [draft, setDraft] = useState(() => contentOf(entry));
@@ -38,16 +40,20 @@ export default function EntryEditor({ kb, entry, onClose, onSaved }: Props) {
 
   const close = () => {
     if (saving) return;
-    if (Object.values(inputs).some(v => v.trim()) || JSON.stringify(draft) !== JSON.stringify(contentOf(entry))) {
-      modal.confirm({
-        title: t('knowledgeBase.qaLibrary.discard'),
-        content: t('knowledgeBase.qaLibrary.discardHint'),
-        okButtonProps: { danger: true },
-        okText: t('knowledgeBase.qaLibrary.discardOk'),
-        cancelText: t('knowledgeBase.qaLibrary.keepEditing'),
-        onOk: onClose,
-      });
-    } else onClose();
+    const dirty = Object.values(inputs).some(v => v.trim())
+      || JSON.stringify(draft) !== JSON.stringify(contentOf(entry));
+    if (!dirty) {
+      onClose();
+      return;
+    }
+    modal.confirm({
+      title: t('knowledgeBase.qaLibrary.discard'),
+      content: t('knowledgeBase.qaLibrary.discardHint'),
+      okButtonProps: { danger: true },
+      okText: t('knowledgeBase.qaLibrary.discardOk'),
+      cancelText: t('knowledgeBase.qaLibrary.keepEditing'),
+      onOk: onClose,
+    });
   };
 
   const add = (group: Group) => {
@@ -63,7 +69,7 @@ export default function EntryEditor({ kb, entry, onClose, onSaved }: Props) {
     add(group);
   };
 
-  const save = async () => {
+  const save = () => {
     if (saving) return;
     const data = {
       ...draft,
@@ -80,68 +86,117 @@ export default function EntryEditor({ kb, entry, onClose, onSaved }: Props) {
       if (value && !draft[key].includes(value)) data[key] = [...draft[key], value];
     }
     setSaving(true);
-    try {
-      if (entry) {
-        // 已导入的长问题在只改答案或问法时无需重新提交。
-        const { standard_question, ...rest } = data;
-        await updateQaEntry(kb, entry.id, standard_question === entry.standard_question ? rest : data);
-      } else await createQaEntry(kb, data);
-      message.success(t(entry ? 'knowledgeBase.qaLibrary.updated' : 'knowledgeBase.qaLibrary.created'));
-      onSaved(!entry);
-    } catch {
-      setError(t('knowledgeBase.qaLibrary.saveFailed'));
-    } finally {
-      setSaving(false);
-    }
+    // 已导入的长问题在只改答案或问法时无需重新提交。
+    const { standard_question, ...rest } = data;
+    const request = entry
+      ? updateQaEntry(kb, entry.id, standard_question === entry.standard_question ? rest : data)
+      : createQaEntry(kb, data);
+    request
+      .then(() => {
+        message.success(
+          t(entry ? 'knowledgeBase.qaLibrary.updated' : 'knowledgeBase.qaLibrary.created'),
+        );
+        onSaved(!entry);
+      })
+      .catch(() => setError(t('knowledgeBase.qaLibrary.saveFailed')))
+      .finally(() => setSaving(false));
   };
 
   return (
-    <Modal
-      open centered width={600} title={t(entry ? 'knowledgeBase.qaLibrary.edit' : 'knowledgeBase.qaLibrary.add')}
-      maskClosable={false} keyboard={!saving} closable={!saving} onCancel={close}
-      okText={t('common.save')} cancelText={t('common.cancel')}
-      onOk={save} confirmLoading={saving} cancelButtonProps={{ disabled: saving }}
+    <RbModal
+      open
+      centered
+      width={600}
+      title={t(entry ? 'knowledgeBase.qaLibrary.edit' : 'knowledgeBase.qaLibrary.add')}
+      keyboard={!saving}
+      closable={!saving}
+      onCancel={close}
+      okText={t('common.save')}
+      cancelText={t('common.cancel')}
+      onOk={save}
+      confirmLoading={saving}
+      cancelButtonProps={{ disabled: saving }}
       styles={{ body: { maxHeight: 'calc(100dvh - 180px)', overflowY: 'auto', paddingRight: 4 } }}
     >
       <Form layout="vertical" disabled={saving} component="div">
         {error && <Alert type="warning" showIcon message={error} />}
-        <Form.Item required label={t('knowledgeBase.qaLibrary.question')} htmlFor="qa-question">
-          <Input id="qa-question" autoFocus maxLength={200} value={draft.standard_question}
+        <Form.Item
+          required
+          label={t('knowledgeBase.qaLibrary.question')}
+          htmlFor="qa-question"
+        >
+          <Input
+            id="qa-question"
+            autoFocus
+            maxLength={200}
+            value={draft.standard_question}
             placeholder={t('knowledgeBase.qaLibrary.questionHintInput')}
-            onChange={e => change({ standard_question: e.target.value })} />
+            onChange={e => change({ standard_question: e.target.value })}
+          />
         </Form.Item>
-        <Form.Item required label={t('knowledgeBase.qaLibrary.answer')} htmlFor="qa-answer">
-          <Input.TextArea id="qa-answer" value={draft.standard_answer} rows={4}
+        <Form.Item
+          required
+          label={t('knowledgeBase.qaLibrary.answer')}
+          htmlFor="qa-answer"
+        >
+          <Input.TextArea
+            id="qa-answer"
+            value={draft.standard_answer}
+            rows={4}
             placeholder={t('knowledgeBase.qaLibrary.answerHint')}
-            onChange={e => change({ standard_answer: e.target.value })} />
+            onChange={e => change({ standard_answer: e.target.value })}
+          />
         </Form.Item>
         {groupKeys.map(group => (
-          <Form.Item key={group} label={t(`knowledgeBase.qaLibrary.${group}`) + t('knowledgeBase.qaLibrary.optional')} htmlFor={group}>
+          <Form.Item
+            key={group}
+            label={t(`knowledgeBase.qaLibrary.${group}`) + t('knowledgeBase.qaLibrary.optional')}
+            htmlFor={group}
+          >
             <Flex gap={8}>
-              <Input id={group} value={inputs[group]}
+              <Input
+                id={group}
+                value={inputs[group]}
                 placeholder={t(`knowledgeBase.qaLibrary.${group}Hint`)}
                 onChange={e => setInputs({ ...inputs, [group]: e.target.value })}
-                onPressEnter={e => onEnter(e, group)} />
-              <Button disabled={saving || !inputs[group].trim()} onClick={() => add(group)}>{t('knowledgeBase.qaLibrary.addPhrase')}</Button>
+                onPressEnter={e => onEnter(e, group)}
+              />
+              <Button
+                disabled={saving || !inputs[group].trim()}
+                onClick={() => add(group)}
+              >
+                {t('knowledgeBase.qaLibrary.addPhrase')}
+              </Button>
             </Flex>
-            {draft[group].length > 0 && <div className={styles.editTags}>
-              {draft[group].map(value => (
-                <Tag closable={!saving} key={value} color={group === 'similar_questions' ? 'blue' : 'volcano'}
-                  onClose={e => {
-                    e.preventDefault();
-                    change({ [group]: draft[group].filter(q => q !== value) });
-                  }}>{value}</Tag>
-              ))}
-            </div>}
+            {draft[group].length > 0 && (
+              <Flex wrap align="center" gap={8} className={editTagsClass}>
+                {draft[group].map(value => (
+                  <Tag
+                    closable={!saving}
+                    key={value}
+                    color={group === 'similar_questions' ? 'blue' : 'volcano'}
+                    onClose={e => {
+                      e.preventDefault();
+                      change({ [group]: draft[group].filter(q => q !== value) });
+                    }}
+                  >
+                    {value}
+                  </Tag>
+                ))}
+              </Flex>
+            )}
           </Form.Item>
         ))}
         <Form.Item label={t('knowledgeBase.qaLibrary.status')}>
-          <Radio.Group value={draft.is_enabled} onChange={e => change({ is_enabled: e.target.value })}>
+          <Radio.Group
+            value={draft.is_enabled}
+            onChange={e => change({ is_enabled: e.target.value })}
+          >
             <Radio value={true}>{t('common.enable')}</Radio>
             <Radio value={false}>{t('knowledgeBase.qaLibrary.disable')}</Radio>
           </Radio.Group>
         </Form.Item>
       </Form>
-    </Modal>
+    </RbModal>
   );
 }

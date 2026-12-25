@@ -77,8 +77,6 @@ export const qaLibrary = {
   switchQueued: "已提交重新 Embedding 任务",
   switched: "Embedding 模型已切换",
   switchFailed: "Embedding 模型切换失败",
-  importBusy: "正在导入问答，完成后可切换 Embedding 模型。",
-  switchBusy: "正在重新 Embedding，完成后可再次切换模型。",
   taskConflict: "任务状态已变化，请刷新后重试。",
   missingAnswer: "答案未填写",
   invalidRow: "行数据格式有误，请按示例文件填写。",

@@ -25,12 +25,17 @@ import type {
   V1ConfigurationOptions,
   V1IndexStrategy,
   V1KnowledgeListItem,
-  V1ProcessingConfiguration,
   V1Source,
-  V1SourcesConfig,
 } from '@/views/KnowledgeBase/typesV1';
 import { availableId, type KnowledgeModelOptions } from '../../modelOptions';
 import { getFieldSection, sectionList } from './constants';
+import {
+  clearPlainParsingLayout,
+  finalizeProcessingConfiguration,
+  mergeDeep,
+  resolveChunking,
+  toFormValues,
+} from './formValues';
 import {
   AdvancedSection,
   BasicSection,
@@ -38,147 +43,14 @@ import {
   ModelsSection,
   MultimodalSection,
   ParsingSection,
-  QaSection,
 } from './Sections';
+import QaSection from './QaSection';
 import type {
   CreateKbFormValues,
   CreateKnowledgeBaseModalProps,
   CreateKnowledgeBaseModalRef,
   SectionKey,
 } from './types';
-
-/** Deep merge with base as fallback and override taking precedence (arrays are replaced wholesale, null/undefined fall back to base, base reference is not mutated). */
-const mergeDeep = <T,>(base: T, override: unknown): T => {
-  if (Array.isArray(override)) return [...override] as unknown as T;
-  if (override && typeof override === 'object') {
-    const baseObj = (base && typeof base === 'object' && !Array.isArray(base) ? base : {}) as Record<string, unknown>;
-    const overrideObj = override as Record<string, unknown>;
-    const result: Record<string, unknown> = {};
-    new Set([...Object.keys(baseObj), ...Object.keys(overrideObj)]).forEach((key) => {
-      result[key] = mergeDeep(baseObj[key], overrideObj[key]);
-    });
-    return result as unknown as T;
-  }
-  return (override === undefined || override === null ? base : override) as unknown as T;
-};
-
-/** Clear parsing layout defaults that the frontend does not support: set to empty when layout is 'plain' (falls back to the default mineru on submit). */
-const clearPlainParsingLayout = (pc: V1ProcessingConfiguration): V1ProcessingConfiguration => {
-  if (pc.defaults?.parsing?.layout !== 'plain') return pc;
-  return {
-    ...pc,
-    defaults: {
-      ...pc.defaults,
-      parsing: { ...pc.defaults.parsing, layout: undefined },
-    },
-  };
-};
-
-/** v1 detail → form backfill (processing_configuration is deep-merged with base as fallback). */
-const toFormValues = (record: V1KnowledgeListItem, base: V1ProcessingConfiguration): Partial<CreateKbFormValues> => {
-  const indexStrategy = record.index_strategy ?? 'rag';
-  const pc = clearPlainParsingLayout(mergeDeep(base, record.processing_configuration ?? {}));
-  // Explicit null in the stored configuration must not be replaced by a default.
-  if (record.processing_configuration?.multimodal) pc.multimodal = { ...record.processing_configuration.multimodal };
-  if (!pc.graph?.entity_types?.length) {
-    pc.graph = { ...pc.graph, entity_types: [''] };
-  }
-  return {
-    name: record.name,
-    description: record.description ?? '',
-    content_type: isQaLibrary(record.type) ? 'qa' : 'document',
-    qa_config: record.qa_config ?? defaultQaConfig,
-    rag_enabled: indexStrategy !== 'wiki',
-    wiki_enabled: indexStrategy === 'wiki' || indexStrategy === 'rag_wiki',
-    qa_enabled: (pc.defaults?.qa?.questions_per_chunk ?? 0) > 0,
-    source: record.source ?? 'space',
-    embedding_id: record.embedding_id,
-    llm_id: record.llm_id,
-    reranker_id: record.reranker_id,
-    processing_configuration: pc,
-  };
-};
-
-/** Build the chunking config for a given method, taking values from the source config with sensible fallbacks. */
-const resolveChunking = (
-  method: V1ChunkingConfig['method'] | undefined,
-  chunking?: V1ChunkingConfig,
-): V1ChunkingConfig => {
-  const m = method ?? chunking?.method ?? 'default';
-  if (m === 'custom') {
-    return {
-      method: m,
-      max_tokens: chunking?.max_tokens ?? 128,
-      overlap_tokens: chunking?.overlap_tokens ?? 0,
-      delimiters: chunking?.delimiters ?? [],
-    };
-  }
-  if (m === 'parent_child') {
-    const parent = chunking?.parent;
-    return {
-      method: m,
-      max_tokens: chunking?.max_tokens ?? 128,
-      delimiters: chunking?.delimiters ?? [],
-      parent: {
-        mode: parent?.mode ?? 'paragraph',
-        max_tokens: parent?.max_tokens ?? 1024,
-        delimiters: parent?.delimiters ?? [],
-      },
-    };
-  }
-  return { method: 'default' };
-};
-
-/** Narrow the chunking config by method, keeping only the fields the strategy needs. */
-const buildChunking = (chunking: V1ChunkingConfig | undefined): V1ChunkingConfig =>
-  resolveChunking(undefined, chunking);
-
-/** Form → v1 processing_configuration (only does strategy narrowing: QA mutual exclusion, source filtering, clearing multimodal models, entity filtering). */
-const finalizeProcessingConfiguration = (
-  pc: V1ProcessingConfiguration,
-  source: V1Source,
-  indexStrategy: V1IndexStrategy,
-  qaEnabled: boolean,
-): V1ProcessingConfiguration => {
-  const method = pc.defaults?.chunking?.method ?? 'default';
-  const multimodalEnabled = pc.multimodal?.enabled ?? false;
-  const questionsPerChunk = qaEnabled && method !== 'parent_child' && indexStrategy !== 'wiki'
-    ? pc.defaults?.qa?.questions_per_chunk ?? 3
-    : 0;
-
-  const sources: V1SourcesConfig = {};
-  const rawSources = pc.sources ?? {};
-  if (source === 'website' && rawSources.website) sources.website = rawSources.website;
-  else if (source === 'third_party' && rawSources.third_party) sources.third_party = rawSources.third_party;
-
-  return {
-    multimodal: {
-      enabled: multimodalEnabled,
-      vision_model_id: multimodalEnabled ? pc.multimodal?.vision_model_id ?? null : null,
-      audio_model_id: multimodalEnabled ? pc.multimodal?.audio_model_id ?? null : null,
-      video_model_id: multimodalEnabled ? pc.multimodal?.video_model_id ?? null : null,
-    },
-    defaults: {
-      parsing: { layout: pc.defaults?.parsing?.layout ?? 'mineru' },
-      image: { enabled: true, mode: pc.defaults?.image?.mode ?? 1, embedded_enabled: true },
-      chunking: buildChunking(pc.defaults?.chunking),
-      qa: {
-        questions_per_chunk: questionsPerChunk,
-        prompt: questionsPerChunk > 0 ? pc.defaults?.qa?.prompt ?? null : null,
-      },
-    },
-    graph: {
-      enabled: pc.graph?.enabled ?? false,
-      scene_name: pc.graph?.scene_name ?? '',
-      entity_types: (pc.graph?.entity_types ?? [])
-        .map((item) => item?.trim())
-        .filter((item): item is string => Boolean(item)),
-      method: 'general',
-    },
-    wiki: { language: 'zh-CN', extract_prompt: pc.wiki?.extract_prompt ?? '' },
-    sources,
-  };
-};
 
 const CreateKnowledgeBaseModal = forwardRef<
   CreateKnowledgeBaseModalRef,
@@ -188,15 +60,20 @@ const CreateKnowledgeBaseModal = forwardRef<
   const { message: messageApi, modal } = App.useApp();
   const [form] = Form.useForm<CreateKbFormValues>();
   const navigate = useNavigate();
-  const qa = Form.useWatch('content_type', form) === 'qa';
+  const watchedContentType = Form.useWatch('content_type', form);
   const initialSettings = useRef('');
   const [dirty, setDirty] = useState(false);
+  const [contentReady, setContentReady] = useState(false);
   const [visible, setVisible] = useState(false);
   const [loading, setLoading] = useState(false);
   const [generatingEntityTypes, setGeneratingEntityTypes] = useState(false);
   const [showEntityGenerate, setShowEntityGenerate] = useState(false);
   const [activeSection, setActiveSection] = useState<SectionKey>('basic');
   const [editing, setEditing] = useState<V1KnowledgeListItem | null>(null);
+  // 编辑时内容类型由详情数据决定，避免表单 watch 首帧滞后导致配置分组闪动。
+  const qa = editing
+    ? isQaLibrary(editing.type)
+    : (watchedContentType ?? form.getFieldValue('content_type')) === 'qa';
   const [parentId, setParentId] = useState<string | undefined>();
   const [qaTask, setQaTask] = useState<QaActiveTask | null>(null);
   const [isRebuildMode, setIsRebuildMode] = useState(false);
@@ -209,20 +86,24 @@ const CreateKnowledgeBaseModal = forwardRef<
     const controller = new AbortController();
     const { signal } = controller;
     let timer: number;
-    const check = async () => {
-      try {
-        const next = await getActiveQaImport(editing.id, signal);
-        if (signal.aborted) return;
-        if (qaTask.is_reembedding && !next.is_reembedding) {
-          const latest = await getKnowledgeBaseDetailV1(editing.id);
+    const check = () => {
+      getActiveQaImport(editing.id, signal)
+        .then((next) => {
           if (signal.aborted) return;
-          form.setFieldValue('embedding_id', latest.embedding_id);
-          setEditing(latest);
-        }
-        setQaTask(next);
-      } catch {
-        if (!signal.aborted) timer = window.setTimeout(check, 2000);
-      }
+          if (!(qaTask.is_reembedding && !next.is_reembedding)) {
+            setQaTask(next);
+            return;
+          }
+          return getKnowledgeBaseDetailV1(editing.id).then((latest) => {
+            if (signal.aborted) return;
+            form.setFieldValue('embedding_id', latest.embedding_id);
+            setEditing(latest);
+            setQaTask(next);
+          });
+        })
+        .catch(() => {
+          if (!signal.aborted) timer = window.setTimeout(check, 2000);
+        });
     };
     timer = window.setTimeout(check, 2000);
     return () => {
@@ -237,6 +118,7 @@ const CreateKnowledgeBaseModal = forwardRef<
 
   const handleClose = () => {
     setDirty(false);
+    setContentReady(false);
     initialSettings.current = '';
     setVisible(false);
     setLoading(false);
@@ -296,6 +178,7 @@ const CreateKnowledgeBaseModal = forwardRef<
   };
 
   const handleOpen = (record?: V1KnowledgeListItem | null, initialSection?: SectionKey, parent?: string, isRebuild?: boolean) => {
+    setContentReady(false);
     setEditing(record ?? null);
     setParentId(parent ?? record?.parent_id ?? undefined);
     setActiveSection(initialSection === 'qa' ? 'basic' : initialSection ?? 'basic');
@@ -324,6 +207,7 @@ const CreateKnowledgeBaseModal = forwardRef<
         }
         initialSettings.current = settingsKey();
         setDirty(false);
+        setContentReady(true);
       },
     );
   };
@@ -475,6 +359,9 @@ const CreateKnowledgeBaseModal = forwardRef<
 
   const isEditing = Boolean(editing?.id);
   const savingQa = qa && loading;
+  const embeddingLocked = Boolean(qaTask?.task_id)
+    || editing?.qa_rebuild?.status === 'pending'
+    || editing?.qa_rebuild?.status === 'running';
 
   return (
     <RbModal
@@ -532,11 +419,11 @@ const CreateKnowledgeBaseModal = forwardRef<
         </Flex>
 
         <div className={clsx('rb:min-w-0 rb:overflow-auto rb:pl-4 rb:pr-2 rb:pb-6')}>
-          {!customModels ? <OptionsLoading failed={failed} retry={retry} /> : (<>
+          {!customModels || !contentReady ? <OptionsLoading failed={failed} retry={retry} /> : (<>
             <BasicSection active={activeSection === 'basic'} editing={isEditing} />
-            <ModelsSection active={activeSection === 'models'} customModels={customModels} onEmbeddingChange={handleEmbeddingChange}
-              embeddingDisabledReason={qaTask?.task_id ? t(qaTask.is_reembedding
-                ? 'knowledgeBase.qaLibrary.switchBusy' : 'knowledgeBase.qaLibrary.importBusy') : undefined} />
+            <ModelsSection active={activeSection === 'models'} customModels={customModels}
+              editing={isEditing} qa={qa} onEmbeddingChange={handleEmbeddingChange}
+              embeddingLocked={embeddingLocked} />
             {qa ? <QaSection active={activeSection === 'qa'} /> : <>
             <ParsingSection active={activeSection === 'parsing'} />
             <ChunkSection active={activeSection === 'chunk'} isParentChildMode={isParentChildMode} onChunkMethodChange={handleChunkMethodChange} />

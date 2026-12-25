@@ -32,6 +32,7 @@ import type {
 } from '@/views/KnowledgeBase/typesDocumentV1';
 import type { V1MultimodalConfig } from '../../typesV1';
 import { useKnowledgeOptions } from '../useKnowledgeOptions';
+import { runWithConcurrency } from './runWithConcurrency';
 import { fieldSectionMap } from '../CreateKnowledgeBaseModal/constants';
 import {
   formValuesToProcessingConfiguration,
@@ -68,29 +69,6 @@ const UPLOAD_NOTIFICATION_KEY = 'knowledge-base-upload-progress';
 const UPLOAD_CONCURRENCY = 4;
 // Coalesce per-file list refreshes instead of aborting a previous refresh request on every upload finish.
 const UPLOAD_LIST_REFRESH_DELAY = 800;
-
-/** Run async tasks with a bounded concurrency and return every settled result. */
-const runWithConcurrency = async <T, R>(
-  items: T[],
-  limit: number,
-  worker: (item: T) => Promise<R>,
-): Promise<PromiseSettledResult<R>[]> => {
-  const results: PromiseSettledResult<R>[] = new Array(items.length);
-  let nextIndex = 0;
-  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (nextIndex < items.length) {
-      const currentIndex = nextIndex++;
-      try {
-        const value = await worker(items[currentIndex]);
-        results[currentIndex] = { status: 'fulfilled', value };
-      } catch (reason) {
-        results[currentIndex] = { status: 'rejected', reason };
-      }
-    }
-  });
-  await Promise.all(runners);
-  return results;
-};
 
 /** Manages the upload modal's file list, form validation targeting, and modal state for the presentation components to consume. */
 const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
@@ -287,7 +265,7 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
           </Flex>
         </Flex>
       ) : undefined,
-      className: 'kb-upload-progress rb:shadow-[0_6px_28px_#17171924,0_1px_4px_#17171912]! rb:p-0!'
+      className: 'kb-upload-progress rb:shadow-notification! rb:p-0!'
     });
   };
 
