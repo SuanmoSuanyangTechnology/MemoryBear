@@ -190,6 +190,7 @@ class InvokeAttribution:
     resource_type: str | None = None
     resource_id: uuid.UUID | None = None
     workspace_id: uuid.UUID | None = None
+    invocation_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -227,7 +228,7 @@ async def _invoke_embedding(
         tokens = 0
         if platform_batch:
             vectors, tokens = await runtime.aembed_text_batch(texts)
-        elif resolved.custom_protocol:
+        elif resolved.protocol:
             vectors = await runtime.aembed_documents(texts)
         else:
             vectors = await asyncio.to_thread(runtime.embed_documents, texts)
@@ -1408,7 +1409,7 @@ async def invoke(
                 "connect_timeout_s": cooldown_settings.model_validation_connect_timeout,
             })
             resolved = resolved.model_copy(update={"runtime": options})
-        if resolved.custom_protocol and entry.provider is ModelProvider.COMPOSITE:
+        if resolved.protocol and entry.provider is ModelProvider.COMPOSITE:
             _check_custom_request(resolved.profile, request)
         attempts = call.begin_attempt() if call is not None else attempts + 1
         last_resolved = resolved
@@ -1423,7 +1424,7 @@ async def invoke(
                     batch,
                     client_pool=client_pool,
                     platform_batch=protected and resolved.provider is ModelProvider.SPEEDBEAR
-                    and resolved.custom_protocol is None,
+                    and resolved.protocol is None,
                 )
             )
             if first_result_timeout_s is None:
@@ -1594,6 +1595,7 @@ async def invoke(
                 for start in range(0, len(inputs), size):
                     # 受保护分组要等建库依据复核完成才能确认业务成功。
                     call.more_batches = protected or start + size < len(inputs)
+                    call.batch_index = start // size + 1
                     result = await send(EmbeddingParams(input=inputs[start : start + size]))
                     data = result.data if isinstance(result, InvokeOutcome) else result.result
                     rows = data["vectors"]
@@ -1675,7 +1677,7 @@ async def invoke(
                 metered = None
                 if (
                     outcome.resolved.provider is ModelProvider.SPEEDBEAR
-                    and outcome.resolved.custom_protocol is None
+                    and outcome.resolved.protocol is None
                 ):
                     metered = await record_success(outcome, outcome.result)
                 winner = next(
@@ -1745,7 +1747,7 @@ async def invoke(
     except Exception as error:
         exc = error
         # 兼容上游可能以 HTTP 200 或 SSE error 回显完整凭据，SDK 会将正文写入异常。
-        if last_resolved is not None and last_resolved.custom_protocol:
+        if last_resolved is not None and last_resolved.protocol:
             if last_resolved.api_key.get_secret_value() in str(error):
                 exc = InvalidProviderResponseError("custom", "upstream error")
         logger.warning(
@@ -1776,7 +1778,7 @@ async def invoke(
                 exc,
                 attempts=attempts,
                 provider=last_resolved.provider.value if last_resolved is not None else None,
-                custom=last_resolved is not None and last_resolved.custom_protocol is not None,
+                custom=last_resolved is not None and last_resolved.protocol is not None,
             )
         await record_failure(failure, type(exc).__name__)
         raise failure from error

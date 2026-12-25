@@ -97,9 +97,8 @@ def _effective_model_ids(source: Mapping[str, Any]) -> dict[str, Any]:
     are used otherwise (non-default workspace, or preset row missing).
     """
 
-    use_preset = bool(source["is_default_config"]) and source.get("preset_id") is not None
     return {
-        slot: source[f"{slot}_model_config_id" if use_preset else f"workspace_{slot}"]
+        slot: source[f"workspace_{slot}"]
         for slot, _label, _required in _MODEL_SLOTS
     }
 

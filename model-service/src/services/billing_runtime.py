@@ -1,20 +1,20 @@
 """Tenant-scoped platform settlement. No unversioned records are backfilled."""
 import logging
 from dataclasses import dataclass, replace
-from uuid import UUID
 from datetime import datetime, timedelta
 from decimal import Decimal
+from uuid import UUID
 
 from sqlalchemy import String, case, cast, or_, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import aliased
 
-from sqlalchemy.dialects.postgresql import insert
-
-from ..models.billing import ModelBillingDetail as Detail, ModelBillingException as Issue
+from ..models.billing import ModelBillingDetail as Detail
+from ..models.billing import ModelBillingException as Issue
 from ..models.model_supply import ModelPriceVersion as Price
 from ..models.model_usage_record import ModelUsageRecord as Record
 from ..utils.datetime_utils import utcnow_naive
-from .billing import BillingError, Quote, Rate, Usage, _decimal
+from .billing import BillingError, Quote, Rate, Usage, _decimal, resolve_status
 from .billing_reader import PROJECTION_FIELDS, _meter, _project, price_version_uuid
 
 
@@ -38,7 +38,8 @@ def _version(row):
 def _adapt(row, price, terminal):
     meta = row.metering_detail if isinstance(row.metering_detail, dict) else {}
     kind = 'usage' if row.capability == 'llm' else row.capability
-    denied = row.status == 'failed' or terminal == 'failed'
+    status = resolve_status(row.status, terminal)
+    denied = status == 'failed'
     quote = problem = None
     quantities, units = {}, {}
     if not denied:
@@ -56,10 +57,13 @@ def _adapt(row, price, terminal):
             quote = Quote(price.id, price.model_base_id, kind, price.currency, rates, price.effective_at)
         except BillingError as exc:
             problem = exc.reason
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+            problem = 'snapshot_conflict'
     return _Claim(row.id, row.tenant_id, row.event_id, row.config_id, row.channel_id,
                   price.model_base_id if price else None, _version(row), row.model_name,
-                  kind, row.created_at, meta.get('cutover_version'), 'platform', 'local',
-                  'ready', 'failed' if denied else terminal, not denied, quantities, units,
+                  kind, getattr(row, 'started_at', None) or row.created_at,
+                  meta.get('cutover_version'), 'platform', 'local',
+                  'ready', status, not denied, quantities, units,
                   row.invocation_id, row.source_service, quote=quote, problem=problem)
 
 
@@ -88,12 +92,15 @@ def _resume(row, terminal, detail):
             quantities[key] = evidence[key]
     except (BillingError, KeyError, TypeError, AttributeError, ValueError, ArithmeticError):
         return replace(_adapt(row, None, terminal), status='review', problem='snapshot_conflict')
-    quote = Quote(detail.price_version_id, model_id, detail.billing_type, detail.currency, rates, row.created_at)
+    quote = Quote(detail.price_version_id, model_id, detail.billing_type, detail.currency, rates,
+                  getattr(row, 'started_at', None) or row.created_at)
+    status = resolve_status(row.status, terminal)
     return _Claim(row.id, row.tenant_id, row.event_id, row.config_id, row.channel_id,
-                  model_id, _version(row), row.model_name, detail.billing_type, row.created_at,
-                  row.metering_detail.get('cutover_version'), 'platform', 'local', 'ready', terminal,
-                  True, quantities, {k: v.unit for k, v in rates.items()}, row.invocation_id,
-                  row.source_service, quote=quote)
+                  model_id, _version(row), row.model_name, detail.billing_type,
+                  getattr(row, 'started_at', None) or row.created_at,
+                  row.metering_detail.get('cutover_version'), 'platform', 'local', 'ready', status,
+                  status != 'failed', quantities, {k: v.unit for k, v in rates.items()},
+                  row.invocation_id, row.source_service, quote=quote)
 
 
 def _scope(states=('ready', 'review')):

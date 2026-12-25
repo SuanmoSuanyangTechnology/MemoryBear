@@ -176,7 +176,7 @@ def _create_provider_model(
 ):
     provider = config.provider
     if provider in OPENAI_CHAT_PROVIDERS:
-        clients = pool.get_http_clients(custom_protocol=config.custom_protocol)
+        clients = pool.get_http_clients(protocol=config.protocol)
         return CompatibleChatOpenAI(**build_openai_compatible_params(config, clients))
     if provider is ModelProvider.OLLAMA:
         return load_ollama_llm_class()(**build_ollama_params(config))

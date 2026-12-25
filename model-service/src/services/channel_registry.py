@@ -271,7 +271,7 @@ def _channel_snapshot(row: ModelChannel) -> ChannelSnapshot:
         priority=row.priority,
         cooldown_until_ms=row.cooldown_until_ms,
         source=row.source,
-        custom_protocol=row.custom_protocol,
+        protocol=row.protocol,
         extra=dict(row.extra or {}),
         created_at_ms=_created_ms(row.created_at),
         updated_at_ms=_created_ms(row.updated_at),

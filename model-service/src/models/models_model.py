@@ -135,6 +135,14 @@ class ModelConfig(BaseModel):
                 "channel_id IS NOT NULL AND NOT is_legacy_channel AND custom_removed_at IS NULL"
             ),
         ),
+        Index(
+            "uq_platform_tenant_model",
+            "tenant_id",
+            "model_id",
+            "provider",
+            unique=True,
+            postgresql_where=text("channel_id IS NULL"),
+        ),
     )
 
     custom_removed_at: Mapped[datetime | None] = mapped_column(DateTime)
@@ -277,7 +285,7 @@ class ModelChannel(BaseModel):
         server_default="manual",
         comment="manual|platform|custom",
     )
-    custom_protocol: Mapped[str | None] = mapped_column(String(32))
+    protocol: Mapped[str | None] = mapped_column(String(32))
 
     @property
     def connection_name(self) -> str:
@@ -290,7 +298,7 @@ class ModelChannel(BaseModel):
 
     __table_args__ = (
         CheckConstraint(
-            "(source = 'custom') = (custom_protocol IS NOT NULL)", name="ck_channel_custom_protocol"
+            "(source = 'custom') = (protocol IS NOT NULL)", name="ck_channel_protocol"
         ),
         UniqueConstraint("provider", "tenant_id", "api_base", "credential_sha256",
                          name="uq_channel_credential", postgresql_nulls_not_distinct=True),

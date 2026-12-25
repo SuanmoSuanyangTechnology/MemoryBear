@@ -48,6 +48,12 @@ class ModelCatalogSyncJob(ServiceBase):
     __table_args__ = (
         Index("ix_model_catalog_sync_jobs_status_created", "status", "created_at"),
         Index("ix_model_catalog_sync_jobs_lease_until", "lease_until"),
+        Index(
+            "uq_model_catalog_sync_active",
+            "id",
+            unique=True,
+            postgresql_where=text("status IN ('pending', 'running')"),
+        ),
     )
 
 

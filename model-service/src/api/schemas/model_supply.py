@@ -15,6 +15,9 @@ class CatalogMetadataUpdateRequest(BaseModel):
     published_at: int | None = Field(
         None, description="Model publication timestamp in Unix milliseconds"
     )
+    updated_at: int | None = Field(
+        None, description="Expected catalog updated_at in Unix milliseconds"
+    )
 
 
 class PriceUpdateRequest(BaseModel):

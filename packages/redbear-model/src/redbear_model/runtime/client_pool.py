@@ -44,8 +44,8 @@ class ModelClientPool:
             )
         return self._custom
 
-    def get_http_clients(self, *, custom_protocol: str | None = None) -> HttpClients:
-        if custom_protocol is not None:
+    def get_http_clients(self, *, protocol: str | None = None) -> HttpClients:
+        if protocol is not None:
             return self.custom_clients()
         if self._closed:
             raise RuntimeError("ModelClientPool is closed")

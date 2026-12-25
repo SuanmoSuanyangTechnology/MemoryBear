@@ -32,9 +32,14 @@ class DeductionUnconfirmed(RuntimeError):
 class CreditAdmission(BaseModel):
     allowed: StrictBool
     balance: Decimal | None = Field(default=None, allow_inf_nan=False)
-    reason: Literal['CREDIT_INSUFFICIENT'] | None
+    reason: Literal['CREDIT_INSUFFICIENT', 'UNSETTLED_LIMIT'] | None
     ledger_mode: Literal['local']
     cutover_version: StrictInt = Field(gt=0, le=2**63 - 1)
+    overage_policy: Literal['suspend', 'grace'] | None = None
+    overage_amount: Decimal | None = Field(default=None, allow_inf_nan=False)
+    grace_used: Decimal | None = Field(default=None, allow_inf_nan=False)
+    unsettled_limit: StrictInt | None = Field(default=None, ge=0, le=2**31 - 1)
+    expires_at: StrictInt | None = Field(default=None, gt=0, le=253402300799999)
 
 
 class _Deduction(BaseModel, extra='forbid'):
@@ -79,13 +84,35 @@ def credit_http_client(
 
 
 async def check_admission(
-    tenant_id: UUID, *, client: httpx.AsyncClient, tokens: BillingTokens
+    tenant_id: UUID,
+    *,
+    client: httpx.AsyncClient,
+    tokens: BillingTokens,
+    config_id: UUID | None = None,
+    model_base_id: str | None = None,
+    capability: str | None = None,
+    model_name: str | None = None,
+    registration_version: int | None = None,
+    unsettled_count: int | None = None,
 ) -> CreditAdmission:
     _validate_config(client.base_url, tokens)
+    body: dict[str, object] = {'tenant_id': str(tenant_id)}
+    if config_id is not None:
+        body['config_id'] = str(config_id)
+    if model_base_id is not None:
+        body['model_base_id'] = model_base_id
+    if capability is not None:
+        body['capability'] = capability
+    if model_name is not None:
+        body['model_name'] = model_name
+    if registration_version is not None:
+        body['registration_version'] = registration_version
+    if unsettled_count is not None:
+        body['unsettled_count'] = unsettled_count
     async with asyncio.timeout(6):
         token = await tokens.get(tenant_id)
         response = await client.post(
-            '/internal/v1/credit/admission-check', json={'tenant_id': str(tenant_id)},
+            '/internal/v1/credit/admission-check', json=body,
             follow_redirects=False, headers={'Authorization': f'Bearer {token}'},
         )
     if response.status_code != 200:

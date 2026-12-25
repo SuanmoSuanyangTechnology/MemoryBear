@@ -97,7 +97,7 @@ class RedBearEmbeddings(Embeddings):
 
     def _create_model(self, config: ResolvedModelConfig):
         if config.provider in OPENAI_EMBEDDING_PROVIDERS:
-            clients = self._client_pool.get_http_clients(custom_protocol=config.custom_protocol)
+            clients = self._client_pool.get_http_clients(protocol=config.protocol)
             params = build_openai_embedding_params(config, clients)
             params["chunk_size"] = config.runtime.embedding_batch_size
             return load_openai_embedding_class()(**params)

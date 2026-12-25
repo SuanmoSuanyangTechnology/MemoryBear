@@ -47,7 +47,7 @@ def evidence(model: ModelConfigSnapshot, channel: ChannelSnapshot) -> dict:
         mode = str(provider)
     deployment = [
         provider, model.name, (base or "").rstrip("/"), channel.source,
-        channel.custom_protocol, None if verified else [revision, dims],
+        channel.protocol, None if verified else [revision, dims],
     ]
     if channel.source == "platform" and not verified:
         # 无版本证明时，即使渠道和模型名称未变，重建配置或更换目录也须重建索引。

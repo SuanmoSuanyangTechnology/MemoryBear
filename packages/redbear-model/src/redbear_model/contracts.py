@@ -466,7 +466,7 @@ class ModelConfigSnapshot(ContractModel):
 
 
 class ResolvedModelConfig(ContractModel):
-    custom_protocol: str | None = None
+    protocol: str | None = None
     is_legacy_channel: bool = Field(default=False, exclude=True)
     text_embeddings: bool = False
     model_config_id: UUID
@@ -510,7 +510,7 @@ class ChannelSnapshot(ContractModel):
     priority: int = 0
     cooldown_until_ms: int | None = None  # 熔断预留（阶段一恒空）
     source: str = ChannelSource.MANUAL
-    custom_protocol: str | None = None
+    protocol: str | None = None
     extra: dict[str, JsonValue] = Field(default_factory=dict)
     created_at_ms: int
     updated_at_ms: int

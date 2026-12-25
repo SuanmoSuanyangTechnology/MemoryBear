@@ -35,7 +35,7 @@ from ..schemas.custom_connection import (
 from ..utils.datetime_utils import utcnow_naive
 from .channel_registry import notify_channel_change, supports_custom
 from .channel_service import ChannelService
-from .custom_references import check_references, check_vectors
+from .custom_references import check_references, check_vectors_state
 from .model_profile_view import custom_outputs, normalize_type
 
 
@@ -50,7 +50,7 @@ def _view(channel: ModelChannel, models: list[ModelConfig]) -> dict:
         "provider": channel.provider,
         "source": channel.source,
         # 旧连接只在列表上使用默认展示值。运行时仍按原供应商和实际地址调用。
-        "protocol": "openai" if channel.source == "manual" else channel.custom_protocol,
+        "protocol": "openai" if channel.source == "manual" else channel.protocol,
         "credential_masked": channel.credential_masked,
         "version": channel.updated_at,
         "is_active": channel.is_active,
@@ -152,7 +152,7 @@ def _insert_channel(
             created_by=actor_id,
             provider=provider,
             source="custom",
-            custom_protocol=body.protocol,
+            protocol=body.protocol,
             api_base=body.api_base,
             credential_encrypted=encrypted,
             credential_sha256=fingerprint,
@@ -201,7 +201,7 @@ def _lock_channel(
             ModelChannel.id == connection_id,
             ModelChannel.tenant_id == tenant_id,
             ModelChannel.source == "custom",
-            ModelChannel.custom_protocol == "openai",
+            ModelChannel.protocol == "openai",
         )
         .with_for_update()
         .execution_options(populate_existing=True)
@@ -286,9 +286,11 @@ def create_connection(db: Session, tenant_id: UUID, actor_id: UUID, body: Create
     return result
 
 
-def _edit_model(db: Session, principal: Principal, model: ModelConfig, body: EditModel) -> None:
+def _prepare_model_edit(model: ModelConfig, body: EditModel) -> tuple[dict, list[UUID], dict | None]:
     updates = body.model_dump(exclude_unset=True, exclude={"version"})
     disabled = model.is_active and updates.get("is_active") is False
+    check_ids: list[UUID] = []
+    after: dict | None = None
     if updates.keys() - {"display_name", "is_active"}:
         if model.model_id is not None:
             raise BusinessException("目录模型不能修改能力声明", BizCode.INVALID_PARAMETER)
@@ -313,20 +315,18 @@ def _edit_model(db: Session, principal: Principal, model: ModelConfig, body: Edi
             declaration.type != before["type"]
             or any(set(before[key]) - set(updates[key]) for key in keys)
         ):
-            check_references(db, principal, [model.id], updates)
+            check_ids, after = [model.id], updates
     if disabled:
-        check_references(db, principal, [model.id])
+        check_ids, after = [model.id], None
+    return updates, check_ids, after
+
+
+def _apply_model_edit(model: ModelConfig, updates: dict) -> None:
     for field, value in updates.items():
         setattr(model, field, value)
 
 
-def _edit_connection(
-    db: Session,
-    principal: Principal,
-    channel: ModelChannel,
-    models: list[ModelConfig],
-    body: EditConnection,
-) -> list[ModelConfig]:
+def _prepare_connection_edit(channel: ModelChannel, models: list[ModelConfig], body: EditConnection) -> dict:
     key = body.api_key.get_secret_value() if body.api_key is not None else None
     if key is None and not channel.credential_encrypted:
         raise BusinessException("请补录 API Key", BizCode.INVALID_PARAMETER)
@@ -341,19 +341,28 @@ def _edit_connection(
     wanted = {i.upstream_model_id.lower() for i in body.models} if body.models is not None else None
     removed = [m for m in models if wanted is not None and m.name.strip().lower() not in wanted]
     all_members = move or rotate or (channel.is_active and body.is_active is False)
-    check_references(db, principal, [m.id for m in (models if all_members else removed)])
-    if move:
-        check_vectors(db, models)
+    return {
+        "key": key,
+        "rotate": rotate,
+        "move": move,
+        "removed_ids": [m.id for m in removed],
+        "check_ids": [m.id for m in (models if all_members else removed)],
+    }
+
+
+def _apply_connection_edit(
+    db: Session, principal: Principal, channel: ModelChannel, body: EditConnection, plan: dict
+) -> None:
+    if plan["move"]:
         channel.api_base = body.api_base
-    if key is not None and rotate:
+    if plan["key"] is not None and plan["rotate"]:
         (channel.credential_encrypted, channel.credential_sha256, channel.credential_masked) = (
-            ChannelService(db).protect(channel.provider, principal.tenant_id, key)
+            ChannelService(db).protect(channel.provider, principal.tenant_id, plan["key"])
         )
     if body.connection_name is not None:
         channel.extra = {**channel.extra, "connection_name": body.connection_name}
     if body.is_active is not None:
         channel.is_active = body.is_active
-    return removed
 
 
 def maintain(
@@ -367,8 +376,78 @@ def maintain(
     tenant = principal.tenant_id
     connection = body if isinstance(body, EditConnection) else None
     try:
+        # Read-only snapshot first; never hold a transaction across remote checks.
+        if connection is not None:
+            channel = db.scalar(
+                select(ModelChannel).where(
+                    ModelChannel.id == target,
+                    ModelChannel.tenant_id == tenant,
+                    ModelChannel.source == "custom",
+                    ModelChannel.protocol == "openai",
+                )
+            )
+            if channel is None:
+                raise BusinessException("连接不存在", BizCode.NOT_FOUND)
+            if body.version is not None and channel.updated_at != body.version:
+                raise BusinessException("连接已更新，请刷新后重试", BizCode.STATE_CONFLICT)
+            snapshot_models = list(
+                db.scalars(
+                    select(ModelConfig)
+                    .where(
+                        ModelConfig.tenant_id == tenant,
+                        ModelConfig.custom_channel_id == channel.id,
+                        ModelConfig.custom_removed_at.is_(None),
+                    )
+                    .order_by(ModelConfig.id)
+                )
+            )
+            snapshot_version = channel.updated_at
+            vector_states = [(m.id, m.custom_indexed) for m in snapshot_models]
+            if delete:
+                check_ids, after, move = [m.id for m in snapshot_models], None, False
+                plan = None
+            else:
+                plan = _prepare_connection_edit(channel, snapshot_models, body)
+                check_ids, after, move = plan["check_ids"], None, plan["move"]
+            model_updates = None
+        else:
+            snapshot_model = db.scalar(
+                select(ModelConfig).where(
+                    ModelConfig.id == target,
+                    ModelConfig.tenant_id == tenant,
+                    ModelConfig.custom_removed_at.is_(None),
+                )
+            )
+            if snapshot_model is None or snapshot_model.custom_channel_id is None:
+                raise BusinessException("模型不存在", BizCode.NOT_FOUND)
+            channel = db.scalar(
+                select(ModelChannel).where(
+                    ModelChannel.id == snapshot_model.custom_channel_id,
+                    ModelChannel.tenant_id == tenant,
+                    ModelChannel.source == "custom",
+                    ModelChannel.protocol == "openai",
+                )
+            )
+            if channel is None:
+                raise BusinessException("模型不存在", BizCode.NOT_FOUND)
+            if body.version is not None and channel.updated_at != body.version:
+                raise BusinessException("连接已更新，请刷新后重试", BizCode.STATE_CONFLICT)
+            snapshot_version = channel.updated_at
+            vector_states, move, plan = [], False, None
+            if delete:
+                check_ids, after, model_updates = [snapshot_model.id], None, None
+            else:
+                model_updates, check_ids, after = _prepare_model_edit(snapshot_model, body)
+        db.rollback()
+        if check_ids:
+            check_references(db, principal, check_ids, after)
+        if move:
+            check_vectors_state(vector_states, tenant)
+
         with db.begin():
             channel = _lock_channel(db, tenant, target, body.version, model=connection is None)
+            if channel.updated_at != snapshot_version:
+                raise BusinessException("连接已更新，请刷新后重试", BizCode.STATE_CONFLICT)
             provider = channel.provider
             # 外键检查可能已持有 KEY SHARE。维护不改主键，NO KEY UPDATE 与引用端 SHARE 互斥。
             models = list(
@@ -389,14 +468,16 @@ def maintain(
                 if model is None:
                     raise BusinessException("模型不存在", BizCode.NOT_FOUND)
                 if not delete:
-                    _edit_model(db, principal, model, body)
+                    _apply_model_edit(model, model_updates)
                 removed = [model] if delete else []
             else:
-                removed = (
-                    models if delete else _edit_connection(db, principal, channel, models, body)
-                )
-            if delete:
-                check_references(db, principal, [m.id for m in removed])
+                if delete:
+                    removed = models
+                else:
+                    locked_plan = _prepare_connection_edit(channel, models, body)
+                    _apply_connection_edit(db, principal, channel, body, locked_plan)
+                    removed_ids = set(locked_plan["removed_ids"])
+                    removed = [m for m in models if m.id in removed_ids]
             _advance_version(channel)
             for member in removed:
                 member.custom_removed_at = channel.updated_at
@@ -453,7 +534,7 @@ async def discover_models(
                 ModelChannel.id == body.connection_id,
                 ModelChannel.tenant_id == tenant_id,
                 ModelChannel.source == "custom",
-                ModelChannel.custom_protocol == body.protocol,
+                ModelChannel.protocol == body.protocol,
             )
         )
         if channel is None:

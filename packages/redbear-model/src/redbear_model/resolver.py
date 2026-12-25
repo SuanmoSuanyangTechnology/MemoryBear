@@ -83,7 +83,7 @@ def _build_resolved(
         model_config_id=config.model_config_id,
         key_id=None,
         channel_id=channel.id,
-        custom_protocol=channel.custom_protocol,
+        protocol=channel.protocol,
         is_legacy_channel=config.is_legacy_channel,
         text_embeddings=channel.text_embeddings,
         tenant_id=tenant_id,
@@ -130,10 +130,10 @@ def match_channel_candidates(
                 return []
             if config.is_legacy_channel:
                 # 通用渠道的空地址沿用原供应商默认值，不选其他渠道补齐。
-                if ch.source == ChannelSource.MANUAL and ch.custom_protocol is None:
+                if ch.source == ChannelSource.MANUAL and ch.protocol is None:
                     return [ch]
                 return []
-            if ch.source == ChannelSource.CUSTOM and ch.custom_protocol == "openai" and ch.api_base:
+            if ch.source == ChannelSource.CUSTOM and ch.protocol == "openai" and ch.api_base:
                 return [ch]
             return []
         return []

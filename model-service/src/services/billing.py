@@ -1,9 +1,8 @@
 """Billing's input projections. Only the usage repository and locked quote adapter populate these."""
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import Decimal, ROUND_HALF_UP, localcontext
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 from uuid import UUID
-
 
 
 @dataclass(frozen=True)
@@ -76,6 +75,18 @@ CHARGEABLE = ('success', 'ok', 'fallback_succeeded', 'user_stopped')
 OMNI_INPUT_KEYS = ('omni_text_input', 'omni_audio_input', 'omni_image_video_input')
 OMNI_OUTPUT_KEYS = ('omni_text_only_output', 'omni_multimodal_output', 'omni_audio_output')
 OMNI_KEYS = OMNI_INPUT_KEYS + OMNI_OUTPUT_KEYS
+
+
+def resolve_status(row_status, terminal):
+    """Per-attempt/batch outcome; a failed logical terminal never voids a
+    successful independent batch, while a failed row is never chargeable."""
+    if row_status == 'failed':
+        return 'failed'
+    if row_status in CHARGEABLE:
+        return row_status
+    if terminal in CHARGEABLE:
+        return terminal
+    return row_status if terminal == 'failed' or terminal is None else terminal
 
 
 def snapshot(u: Usage, quote: Quote | None) -> dict:

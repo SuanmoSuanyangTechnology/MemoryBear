@@ -10,7 +10,19 @@ from datetime import datetime
 from uuid import UUID
 
 from redbear_model import UsageEvent
-from sqlalchemy import RowMapping, Select, String, and_, cast, func, or_, select, text, tuple_, update
+from sqlalchemy import (
+    RowMapping,
+    Select,
+    String,
+    and_,
+    cast,
+    func,
+    or_,
+    select,
+    text,
+    tuple_,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -60,6 +72,8 @@ class Attempt:
     dispatch_at: datetime
     workspace_id: UUID | None
     source: str = "platform"
+    started_at: datetime | None = None
+    batch_index: int = 1
 
 
 async def _read(db: AsyncSession, event: UsageEvent) -> Record | None:
@@ -142,12 +156,15 @@ async def reserve(
     if attempt.workspace_id is not None:
         detail["workspace_id"] = str(attempt.workspace_id)
     values = event.model_dump(exclude={"ts_ms", "tenant_id", "channel_id"})
+    started_at = (attempt.started_at or attempt.dispatch_at).replace(tzinfo=None)
     values.update(
         # 以本次核价能力写入，语音不扩展旧的调用统计事件协议。
         capability=capability,
         invocation_id=attempt.invocation_id,
         price_version_id=attempt.price_version_id,
         created_at=attempt.dispatch_at.replace(tzinfo=None),
+        started_at=started_at,
+        batch_index=attempt.batch_index,
         status="pending",
         metering_state="pending",
         metering_detail=detail,
@@ -169,6 +186,15 @@ async def reserve(
                 statement = (insert(table).values(**values, tenant_id=event.tenant_id, channel_id=binding.channel_id)
                              .on_conflict_do_nothing(index_elements=['event_id']).returning(table.c.event_id))
                 inserted = await db.scalar(statement)
+                if inserted is None:
+                    # Duplicate transport reads the original registration progress.
+                    existing = await db.scalar(select(Record.metering_detail).where(
+                        Record.tenant_id == event.tenant_id, Record.event_id == event.event_id))
+                    if isinstance(existing, dict):
+                        original = existing.get('registration_count')
+                        if type(original) is not int or original < 1:
+                            original = occupied + 1
+                        return original
         # Commit reclaimed slots even when the remaining backlog still blocks admission.
         if occupied >= MAX_UNSETTLED:
             raise AdmissionLimit
@@ -287,6 +313,8 @@ async def _complete(
         values.update(
             invocation_id=attempt.invocation_id,
             created_at=attempt.dispatch_at.replace(tzinfo=None),
+            started_at=(attempt.started_at or attempt.dispatch_at).replace(tzinfo=None),
+            batch_index=attempt.batch_index,
             metering_detail={"source": "probe", "receipt": receipt},
         )
         statement = (
@@ -296,6 +324,12 @@ async def _complete(
             .returning(Record.id)
         )
     elif receipt is not None:
+        if receipt.get("reason") == "not_sent":
+            # Never release a row that may already have been sent upstream.
+            update_row = update_row.where(or_(
+                Record.metering_detail['dispatch_state'].as_string().is_(None),
+                Record.metering_detail['dispatch_state'].as_string() == 'unsent',
+            ))
         statement = update_row.values(
             metering_detail=Record.metering_detail.concat({"receipt": receipt})
         )

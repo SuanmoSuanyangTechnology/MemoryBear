@@ -181,7 +181,7 @@ class ModelPlazaService:
         )
         base_filters = [ModelBase.provider == ModelProvider.SPEEDBEAR.value]
         if only_added:
-            base_filters.append(or_(ModelBase.listing_status == "listed", added_exists))
+            base_filters.append(added_exists)
         else:
             base_filters.append(ModelBase.listing_status == "listed")
         if keyword and keyword.strip():
@@ -470,7 +470,6 @@ class ModelPlazaService:
                 ModelConfig.tenant_id == tenant_id,
                 ModelConfig.channel_id.is_(None),
             )
-            .with_for_update(of=ModelConfig)
             .first()
         )
         if model_config is None:
@@ -478,10 +477,12 @@ class ModelPlazaService:
         base = model_config.model_base
         if base is not None and bool(getattr(base, "is_official", False)):
             raise BusinessException("官方模型不可取消", BizCode.STATE_CONFLICT)
+        snapshot_version = model_config.updated_at
+        provider, name = model_config.provider, model_config.name
         impact = collect_model_impact(
             db,
             [model_config.id],
-            base_pairs={(model_config.provider, model_config.name)},
+            base_pairs={(provider, name)},
             tenant_id=tenant_id,
         )
         if impact["total"] > 0:
@@ -491,9 +492,32 @@ class ModelPlazaService:
                 BizCode.RESOURCE_IN_USE,
                 context={"impact": impact},
             )
+        in_txn = getattr(db, "in_transaction", lambda: False)()
+        if in_txn and not any(
+            getattr(db, attr, None) for attr in ("new", "dirty", "deleted")
+        ):
+            db.rollback()
         try:
-            db.delete(model_config)
-            db.commit()
+            with db.begin():
+                locked = (
+                    db.query(ModelConfig)
+                    .options(joinedload(ModelConfig.model_base))
+                    .filter(
+                        ModelConfig.id == model_config_id,
+                        ModelConfig.tenant_id == tenant_id,
+                        ModelConfig.channel_id.is_(None),
+                    )
+                    .with_for_update(of=ModelConfig)
+                    .first()
+                )
+                if locked is None:
+                    raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
+                locked_base = locked.model_base
+                if locked_base is not None and bool(getattr(locked_base, "is_official", False)):
+                    raise BusinessException("官方模型不可取消", BizCode.STATE_CONFLICT)
+                if locked.updated_at != snapshot_version:
+                    raise BusinessException("模型已变化，请刷新后重试", BizCode.STATE_CONFLICT)
+                db.delete(locked)
         except IntegrityError as exc:
             db.rollback()
             raise BusinessException("模型已被引用，不能删除", BizCode.RESOURCE_IN_USE) from exc

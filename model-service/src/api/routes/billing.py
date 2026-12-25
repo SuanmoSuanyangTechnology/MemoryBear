@@ -95,6 +95,7 @@ async def summary(tenant: Tenant, db: Database,
     """Diagnostic totals by currency and status, never a substitute for the ops ledger."""
     d = Detail
     stmt = select(d.currency, d.status, func.count().label('detail_count'),
+                  func.count(func.distinct(d.usage_details['invocation_id'].as_string())).label('request_count'),
                   func.sum(d.amount).label('amount'), func.sum(d.input_tokens).label('input_tokens'),
                   func.sum(d.output_tokens).label('output_tokens')).where(d.tenant_id == tenant)
     if status:
@@ -110,5 +111,6 @@ async def summary(tenant: Tenant, db: Database,
     rows = (await db.execute(stmt.group_by(d.currency, d.status).order_by(d.currency, d.status))).mappings()
     return success(data={'tenant_id': str(tenant), **window,
                          'items': [dict(r, amount=format(r['amount'] or Decimal(0), 'f'),
+                                        request_count=int(r['request_count'] or 0),
                                         input_tokens=int(r['input_tokens'] or 0),
                                         output_tokens=int(r['output_tokens'] or 0)) for r in rows]})

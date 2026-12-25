@@ -70,9 +70,15 @@ class Admission:
     ledger_mode: str | None = None
     cutover_version: int | None = None
     balance: Decimal | None = None
+    overage_policy: str | None = None
+    overage_amount: Decimal | None = None
+    grace_used: Decimal | None = None
+    limit: int | None = None
 
     @property
     def unsettled_limit(self) -> int:
+        if self.limit is not None:
+            return self.limit
         if self.balance is None or self.balance <= 0:
             return 1
         return 2 if self.balance < 1 else usage.MAX_UNSETTLED
@@ -132,6 +138,8 @@ def _catalog_price(
     metadata = model.upstream_metadata
     if metadata is not None and not isinstance(metadata, dict):
         raise ValueError("目录元数据无效")
+    if metadata is not None and metadata.get("pricing_valid") is False:
+        raise ValueError("模型成本价无效")
     lifecycle = (metadata or {}).get("lifecycle")
     if lifecycle is not None and (
         not isinstance(lifecycle, dict)
@@ -171,11 +179,14 @@ def _catalog_price(
     # 明确提供单位时，禁止把未知单位按计费类型兜底成百万 Token。
     raw_unit = row.cost_prices.get("unit")
     expected = unit_bases_for(row.cost_prices, billing_type if raw_unit is None else None)
-    dimensions = {
-        'usage': ('input', 'output'), 'asr': ('audio_input',), 'per_call': ('per_call',),
-        'omni': ('omni_text_input', 'omni_audio_input', 'omni_image_video_input',
-                 'omni_text_only_output', 'omni_multimodal_output', 'omni_audio_output'),
-    }.get(billing_type, ('input',))
+    if billing_type in ('embedding', 'rerank'):
+        dimensions = ('input' if 'input' in row.sale_prices else 'batch_input',)
+    else:
+        dimensions = {
+            'usage': ('input', 'output'), 'asr': ('audio_input',), 'per_call': ('per_call',),
+            'omni': ('omni_text_input', 'omni_audio_input', 'omni_image_video_input',
+                     'omni_text_only_output', 'omni_multimodal_output', 'omni_audio_output'),
+        }.get(billing_type, ('input',))
     if billing_type in ('per_call', 'asr'):
         units = {'image': ('image', 'call'), 'video': ('second', 'call'), 'asr': ('second',)}
         basis = row.unit_bases.get(dimensions[0])
@@ -263,6 +274,8 @@ class PlatformCall:
     idle_s: float | None
     probe: Literal["validation", "inspection"] | None = None
     invocation_id: UUID = field(default_factory=lambda: uuid4())
+    logical_started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    batch_index: int = 1
     binding: usage.Binding | None = None
     workspace_id: UUID | None = None
     attempts: int = 0
@@ -271,6 +284,10 @@ class PlatformCall:
     dimension: int | None = None
     previous: tuple[usage.Attempt, UsageEvent] | None = None
     deferred: Callable[[], Awaitable[bool]] | None = None
+
+    def __post_init__(self) -> None:
+        if self.attribution.invocation_id is not None:
+            self.invocation_id = self.attribution.invocation_id
 
     def begin_attempt(self) -> int:
         self.previous = None
@@ -302,7 +319,8 @@ class PlatformCall:
         # 每批最多保留上一笔未确认的回执，不保留原始向量或输入。
         if self.deferred is not None:
             write, self.deferred = self.deferred, None
-            await write()
+            if not await write():
+                raise _unavailable("平台用量状态未确认")
 
     async def end_previous(self, *, success: bool = False) -> UsageEvent:
         await self.repair_batch()
@@ -348,6 +366,7 @@ class PlatformInference:
         self._input_usage = input_usage
         self._stream_usage = stream_usage
         self._admit = admit
+        self._cutover_versions: dict[UUID, int] = {}
         self._credit_client: httpx.AsyncClient | None = None
         self.credit_tokens = BillingTokens(
             "model-service", settings.identity_service_base_url,
@@ -379,37 +398,91 @@ class PlatformInference:
             finally:
                 await self._transport.aclose()
 
-    async def _credit_admission(self, tenant_id: UUID) -> Admission:
+    async def _credit_admission(
+        self,
+        tenant_id: UUID,
+        *,
+        config_id: UUID | None = None,
+        model_base_id: str | None = None,
+        capability: str | None = None,
+        model_name: str | None = None,
+        registration_version: int | None = None,
+        unsettled_count: int | None = None,
+    ) -> Admission:
         if self._credit_client is None:
             self._credit_client = credit_http_client(
                 self._settings.ops_service_base_url, self.credit_tokens
             )
         result = await check_admission(
-            tenant_id, client=self._credit_client, tokens=self.credit_tokens
+            tenant_id,
+            client=self._credit_client,
+            tokens=self.credit_tokens,
+            config_id=config_id,
+            model_base_id=model_base_id,
+            capability=capability,
+            model_name=model_name,
+            registration_version=registration_version,
+            unsettled_count=unsettled_count,
         )
+        if result.ledger_mode == 'local' and type(result.cutover_version) is int:
+            self._cutover_versions[tenant_id] = result.cutover_version
+        reason = {
+            "CREDIT_INSUFFICIENT": "quota_exceeded",
+            "UNSETTLED_LIMIT": "unsettled_limit",
+        }.get(result.reason)
+        expires_at = None
+        if result.expires_at is not None:
+            expires_at = datetime.fromtimestamp(result.expires_at / 1000, tz=UTC)
         return Admission(
             result.allowed,
-            "quota_exceeded" if result.reason == "CREDIT_INSUFFICIENT" else None,
+            reason,
+            expires_at=expires_at,
             ledger_mode=result.ledger_mode,
             cutover_version=result.cutover_version,
-            balance=getattr(result, 'balance', None),
+            balance=result.balance,
+            overage_policy=result.overage_policy,
+            overage_amount=result.overage_amount,
+            grace_used=result.grace_used,
+            limit=result.unsettled_limit,
         )
 
-    async def _authorize(self, tenant_id: UUID, event_id: UUID) -> Admission:
+    async def _authorize(
+        self,
+        tenant_id: UUID,
+        event_id: UUID,
+        *,
+        config_id: UUID | None = None,
+        model_base_id: str | None = None,
+        capability: str | None = None,
+        model_name: str | None = None,
+        unsettled_count: int | None = None,
+    ) -> Admission:
         try:
             async with asyncio.timeout(self._settings.speedbear_timeout):
                 if self._admit is None:
-                    decision = await self._credit_admission(tenant_id)
+                    decision = await self._credit_admission(
+                        tenant_id,
+                        config_id=config_id,
+                        model_base_id=model_base_id,
+                        capability=capability,
+                        model_name=model_name,
+                        registration_version=self._cutover_versions.get(tenant_id),
+                        unsettled_count=unsettled_count,
+                    )
                 else:
                     decision = await self._admit(tenant_id, event_id)
         except Exception as exc:
             # 依赖错误可能包含请求头或上游正文，仅记录异常类型。
+            if self._admit is None:
+                self._cutover_versions.pop(tenant_id, None)
             logger.warning("platform admission failed error=%s", type(exc).__name__)
             decision = None
         if not isinstance(decision, Admission):
             raise _unavailable("平台准入暂不可用")
         if decision.allowed is False and decision.reason == "quota_exceeded":
             raise InvokeFailure(code=BizCode.QUOTA_EXCEEDED, message="额度不足", retryable=False)
+        if decision.allowed is False and decision.reason == "unsettled_limit":
+            raise InvokeFailure(code=BizCode.RATE_LIMITED, message="租户未结算调用已达上限", retryable=False)
         if decision.allowed is False and decision.reason == "restricted":
             raise InvokeFailure(code=BizCode.FORBIDDEN, message="账户受限", retryable=False)
         if decision.allowed is not True or decision.reason is not None:
@@ -770,6 +843,7 @@ class PlatformInference:
             if not key or not key.isascii() or not key.isprintable() or " " in key:
                 raise _unavailable("平台推理配置不可用")
             at = datetime.now(UTC)
+            logical_at = call.logical_started_at
             capability = "tts" if speech else entry.profile.type.value
             event = UsageEvent(
                 event_id=event_id,
@@ -790,17 +864,21 @@ class PlatformInference:
             )
             if inspection:
                 # 巡检没有租户价格版本。只在收尾时记录一次独立的非消费明细。
-                return usage.Attempt(event, call.invocation_id, None, at, None, source="probe"), key
+                return usage.Attempt(
+                    event, call.invocation_id, None, at, None, source="probe",
+                    started_at=logical_at, batch_index=call.batch_index,
+                ), key
             price = await self._price(
                 call.db,
                 model_id,
                 event.model_name,
                 capability,
-                at,
+                logical_at,
                 speech.unit if speech else "token",
             )
             attempt = usage.Attempt(
-                event, call.invocation_id, price.version_id, at, call.workspace_id
+                event, call.invocation_id, price.version_id, at, call.workspace_id,
+                started_at=logical_at, batch_index=call.batch_index,
             )
             try:
                 count = await usage.reserve(call.db, binding, attempt, capability=capability)
@@ -811,7 +889,15 @@ class PlatformInference:
             dispatched = False
             retry_expired = False
             try:
-                admission = await self._authorize(call.tenant_id, event_id)
+                admission = await self._authorize(
+                    call.tenant_id,
+                    event_id,
+                    config_id=call.config_id,
+                    model_base_id=str(model_id),
+                    capability=capability,
+                    model_name=event.model_name,
+                    unsettled_count=count,
+                )
                 version = admission.cutover_version
                 if admission.ledger_mode != 'local' or type(version) is not int or version < 1:
                     raise _unavailable("平台准入暂不可用")
@@ -823,7 +909,7 @@ class PlatformInference:
                 task = asyncio.current_task()
                 if task is not None and task.cancelling():
                     raise asyncio.CancelledError
-                deadlines = (price.valid_until, admission.expires_at)
+                deadlines = (admission.expires_at,)
                 if all(t is None or t > now for t in deadlines):
                     if not await usage.begin_dispatch(call.db, attempt, version):
                         raise _unavailable("平台用量出站权未确认")
@@ -852,6 +938,8 @@ class PlatformInference:
                         # Only raise when there is no original error/cancellation to propagate.
                         if retry_expired:
                             raise _unavailable("平台用量状态未确认")
+            if retry_expired:
+                call.attempts += 1
         raise _unavailable("平台准入或价格版本已过期")
 
     async def _send(
@@ -953,10 +1041,13 @@ class PlatformInference:
             else datetime.now(UTC).replace(tzinfo=None),
             call_status=terminal.value,
         )
-        recorded = await write()
         await call.repair_batch()
-        if not recorded and ok and call.more_batches:
-            call.deferred = write
+        recorded = await write()
+        if not recorded and ok:
+            if call.more_batches:
+                call.deferred = write
+            elif not call.probe:
+                raise _unavailable("平台用量状态未确认")
         event = attempt.event.model_copy(
             update={
                 "input_tokens": result.input_tokens

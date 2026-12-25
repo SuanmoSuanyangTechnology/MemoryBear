@@ -102,8 +102,11 @@ def _expand(bindings: list[Binding], members: dict[UUID, list[Binding]]) -> list
     return result
 
 
-def references(db: Session, query: Query) -> References:
-    members = groups(db, query.tenant_id)
+def references(
+    db: Session | None, query: Query, *, members: dict[UUID, list[Binding]] | None = None
+) -> References:
+    if members is None:
+        members = groups(db, query.tenant_id)
     wanted = set(query.model_ids or ())
     targets = wanted | {
         gid for gid, items in members.items() if any(b.model_id in wanted for b in items)
@@ -138,7 +141,7 @@ def _validate_local(db: Session, tenant: UUID, bindings: list[Binding]) -> None:
                AND NOT (c.extra ? 'revoked')
                AND CASE WHEN m.is_legacy_channel THEN
                    c.source='manual' AND (c.model_names='[]'::jsonb OR c.model_names ? m.name)
-               ELSE c.source='custom' AND c.custom_protocol='openai' AND c.model_names ? m.name
+               ELSE c.source='custom' AND c.protocol='openai' AND c.model_names ? m.name
                    AND c.api_base <> ''
                END) AS available
         FROM model_configs m LEFT JOIN model_channels c ON c.id=m.channel_id
@@ -274,7 +277,7 @@ def candidates(db: Session, body: ModelLookup) -> ModelCandidates:
                   AND c.credential_encrypted<>'' AND NOT coalesce(c.extra ? 'revoked', false)
                   AND CASE WHEN m.is_legacy_channel THEN
                       c.source='manual' AND (c.model_names='[]'::jsonb OR c.model_names ? m.name)
-                  ELSE c.source='custom' AND c.custom_protocol='openai' AND c.model_names ? m.name
+                  ELSE c.source='custom' AND c.protocol='openai' AND c.model_names ? m.name
                       AND c.api_base<>''
                   END))
             ORDER BY (m.tenant_id=:tenant) DESC NULLS LAST, m.created_at DESC NULLS LAST, m.id DESC

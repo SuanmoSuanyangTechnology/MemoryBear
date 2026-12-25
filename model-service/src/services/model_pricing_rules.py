@@ -267,6 +267,22 @@ def normalize_markup_rate(value: Any) -> tuple[Decimal, str]:
     return rate, format_decimal(rate, min_places=0, max_places=9)
 
 
+_KNOWN_UNITS = frozenset({
+    "per_1m_tokens", "per_million_tokens", "per_1k_tokens", "per_token", "token",
+    "character", "per_character", "per_1k_characters", "per_second", "second",
+    "per_minute", "minute", "per_image", "image", "per_call", "per_request", "call", "request",
+})
+_ALLOWED_UNIT_KINDS = {
+    "usage": frozenset({"token"}),
+    "omni": frozenset({"token"}),
+    "embedding": frozenset({"token"}),
+    "rerank": frozenset({"token"}),
+    "asr": frozenset({"second"}),
+    "tts": frozenset({"second", "minute", "token", "character"}),
+    "per_call": frozenset({"image", "call", "second"}),
+}
+
+
 def ensure_supported_dimensions(
     cost_prices: dict[str, Any] | None, billing_type: str | None
 ) -> None:
@@ -274,8 +290,58 @@ def ensure_supported_dimensions(
         raise _invalid("模型缺少有效成本价，无法定价")
     if not billing_type:
         raise _invalid("模型缺少计费类型，无法定价")
-    if not price_dimensions(cost_prices):
+    if str(billing_type).lower() not in _ALLOWED_UNIT_KINDS:
+        raise _invalid("计费类型不受支持")
+    currency = cost_prices.get("currency")
+    if currency is not None:
+        if not isinstance(currency, str) or currency.strip().upper() != "CNY":
+            raise _invalid("成本价币种必须是 CNY")
+    unit = cost_prices.get("unit")
+    if unit is not None:
+        if not isinstance(unit, str) or unit.strip().lower() not in _KNOWN_UNITS:
+            raise _invalid("成本价单位不受支持")
+        allowed = _ALLOWED_UNIT_KINDS.get(str(billing_type).lower())
+        if allowed is not None and _normalized_unit(unit, billing_type)[0] not in allowed:
+            raise _invalid("成本价单位与计费类型不匹配")
+    for unsupported in ("variants", "time_windows"):
+        value = cost_prices.get(unsupported)
+        if value not in (None, [], {}):
+            raise _invalid(f"成本价包含暂不支持的规则: {unsupported}")
+    dimensions = price_dimensions(cost_prices)
+    if not dimensions:
         raise _invalid("成本价缺少可识别计价维度")
+    for key in dimensions:
+        if key == "tiers":
+            continue
+        parse_decimal(cost_prices[key], key)
+    tiers = cost_prices.get("tiers")
+    if tiers is not None:
+        if not isinstance(tiers, list) or not tiers:
+            raise _invalid("成本价阶梯必须是非空数组")
+        top_dimensions = {
+            key for key, value in cost_prices.items()
+            if key != "tiers" and _is_price_scalar(key, value)
+        }
+        previous = -1
+        for index, tier in enumerate(tiers):
+            if not isinstance(tier, dict):
+                raise _invalid(f"tiers[{index}] 必须是对象")
+            ceiling = tier.get("max_tokens")
+            if ceiling is None:
+                if index != len(tiers) - 1:
+                    raise _invalid(f"tiers[{index}].max_tokens 只能末档为空")
+            elif type(ceiling) is not int or ceiling <= previous:
+                raise _invalid(f"tiers[{index}].max_tokens 无效")
+            else:
+                previous = ceiling
+            tier_dimensions = set(price_dimensions(tier))
+            if not tier_dimensions:
+                raise _invalid(f"tiers[{index}] 缺少计价维度")
+            missing = sorted(top_dimensions - tier_dimensions)
+            if missing:
+                raise _invalid(f"tiers[{index}] 缺少计价维度: {', '.join(missing)}")
+            for key in tier_dimensions:
+                parse_decimal(tier[key], f"tiers[{index}].{key}")
 
 
 __all__ = [

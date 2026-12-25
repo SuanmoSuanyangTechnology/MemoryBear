@@ -550,7 +550,8 @@ class ModelBaseRepository:
     @staticmethod
     def get_list(db: Session, query: 'ModelBaseQuery') -> List['ModelBase']:
         
-        filters = []
+        # Legacy plaza projection stays community-only; gateway catalog rows belong to /plaza.
+        filters = [ModelBase.upstream_catalog_id.is_(None)]
         if query.type:
             filters.append(ModelBase.type == query.type)
         if query.provider:

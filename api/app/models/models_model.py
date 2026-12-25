@@ -141,6 +141,14 @@ class ModelConfig(BaseModel):
                 "channel_id IS NOT NULL AND NOT is_legacy_channel AND custom_removed_at IS NULL"
             ),
         ),
+        Index(
+            "uq_platform_tenant_model",
+            "tenant_id",
+            "model_id",
+            "provider",
+            unique=True,
+            postgresql_where=text("channel_id IS NULL"),
+        ),
     )
 
     custom_removed_at = Column(DateTime, nullable=True)
@@ -260,14 +268,14 @@ class ModelChannel(BaseModel):
         server_default="manual",
         comment="manual|platform|custom",
     )
-    custom_protocol = Column(String(32), nullable=True)
+    protocol = Column(String(32), nullable=True)
     extra = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"), comment="speedbear 等企业语义")
     remark = Column(Text, nullable=True)
     created_by = Column(UUID(as_uuid=True), nullable=True, comment="登记人弱引用（不建 FK）")
 
     __table_args__ = (
         CheckConstraint(
-            "(source = 'custom') = (custom_protocol IS NOT NULL)", name="ck_channel_custom_protocol"
+            "(source = 'custom') = (protocol IS NOT NULL)", name="ck_channel_protocol"
         ),
         UniqueConstraint("provider", "tenant_id", "api_base", "credential_sha256",
                          name="uq_channel_credential", postgresql_nulls_not_distinct=True),

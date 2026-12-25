@@ -9,8 +9,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..models.model_supply import ModelPriceVersion as Price
 from ..models.model_usage_record import ModelUsageRecord as Record
 from ..repositories.model_usage_repository import ready_page
-from .billing import (CHARGEABLE, OMNI_INPUT_KEYS, OMNI_KEYS, OMNI_OUTPUT_KEYS, BillingError, Quote, Rate,
-                      Usage, _decimal, snapshot)
+from .billing import (
+    CHARGEABLE,
+    OMNI_INPUT_KEYS,
+    OMNI_KEYS,
+    OMNI_OUTPUT_KEYS,
+    BillingError,
+    Quote,
+    Rate,
+    Usage,
+    _decimal,
+    resolve_status,
+    snapshot,
+)
 
 
 @dataclass(frozen=True)
@@ -48,8 +59,12 @@ def _tier(sale, length):
 
 
 PROJECTION_FIELDS = ('id', 'tenant_id', 'event_id', 'config_id', 'channel_id', 'invocation_id',
-                     'model_name', 'created_at', 'source_service', 'metering_state', 'metering_detail',
+                     'model_name', 'created_at', 'started_at', 'source_service', 'metering_state', 'metering_detail',
                      'capability', 'status', 'input_tokens', 'output_tokens')
+
+
+def started_at(row):
+    return row['started_at'] or row['created_at']
 
 
 def _meter(row, billing_type, terminal):
@@ -59,9 +74,11 @@ def _meter(row, billing_type, terminal):
     meta = row['metering_detail']
     if not isinstance(meta, dict) or meta.get('source') != 'platform' or meta.get('ledger_mode') != 'local':
         raise BillingError('ignored')
-    if row['status'] == 'failed' or terminal == 'failed':
+    if resolve_status(row['status'], terminal) == 'failed':
         raise BillingError('not_charged')
-    if row['status'] not in CHARGEABLE or terminal not in CHARGEABLE or row['metering_state'] != 'ready':
+    if row['status'] not in CHARGEABLE and terminal not in CHARGEABLE:
+        raise BillingError('review')
+    if row['metering_state'] != 'ready':
         raise BillingError('review')
     receipt = meta.get('receipt')
     version = meta.get('cutover_version')
@@ -142,14 +159,21 @@ def _project(row, price, terminal):
         raise BillingError('review')
     rates = {}
     for name, key in dimensions.items():
-        basis = price.unit_bases.get(key)
-        if (not isinstance(basis, dict) or basis.get('unit') != unit or key not in selected
+        sale_key = key
+        # embedding/rerank metering may price the same input via batch_input.
+        if key not in selected and key == 'input' and 'batch_input' in selected:
+            sale_key = 'batch_input'
+        basis = price.unit_bases.get(key) or (
+            price.unit_bases.get(sale_key) if sale_key != key else None
+        )
+        if (not isinstance(basis, dict) or basis.get('unit') != unit or sale_key not in selected
                 or type(basis.get('unit_size')) is not int or basis['unit_size'] < 1):
             raise BillingError('missing_price')
-        rates[name] = Rate(unit, basis['unit_size'], _decimal(selected[key]))
+        rates[name] = Rate(unit, basis['unit_size'], _decimal(selected[sale_key]))
+    status = resolve_status(row['status'], terminal)
     usage = Usage(row['id'], row['tenant_id'], row['event_id'], row['config_id'], row['channel_id'],
-                  price.model_base_id, price.id, row['model_name'], kind, row['created_at'], version,
-                  meta['source'], meta['ledger_mode'], row['metering_state'], terminal, True,
+                  price.model_base_id, price.id, row['model_name'], kind, started_at(row), version,
+                  meta['source'], meta['ledger_mode'], row['metering_state'], status, True,
                   quantities, dict.fromkeys(quantities, unit), row['invocation_id'], row['source_service'])
     return snapshot(usage, Quote(price.id, price.model_base_id, kind, price.currency, rates, price.effective_at))
 

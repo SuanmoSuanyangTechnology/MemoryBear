@@ -11,20 +11,35 @@ from ..errors import BizCode, BusinessException
 from ..models.models_model import ModelConfig
 
 
+def _end_read_transaction(db: Session) -> None:
+    """Release the caller's read transaction before any cross-service RPC."""
+    rollback = getattr(db, "rollback", None)
+    if not callable(rollback):
+        return
+    if not getattr(db, "in_transaction", lambda: False)():
+        return
+    if getattr(db, "new", None) or getattr(db, "dirty", None) or getattr(db, "deleted", None):
+        return
+    rollback()
+
+
 def check_references(
     db: Session, principal: Principal, ids: list[UUID], after: dict | None = None
 ) -> None:
     if not ids:
         return
     try:
+        members = model.groups(db, principal.tenant_id)
+        _end_read_transaction(db)
         refs = model.references(
-            db,
+            None,
             Query(
                 tenant_id=principal.tenant_id,
                 model_ids=ids,
                 actor_id=principal.actor_id,
                 workspace_id=principal.workspace_id,
             ),
+            members=members,
         )
     except client.Unavailable as exc:
         raise BusinessException("引用检查未完成，请稍后重试", BizCode.SERVICE_UNAVAILABLE) from exc
@@ -54,18 +69,26 @@ def check_references(
         )
 
 
-def check_vectors(db: Session, models: list[ModelConfig]) -> None:
-    if not models:
+def check_vectors_state(states: list[tuple[UUID, bool | None]], tenant_id: UUID) -> None:
+    if not states:
         return
     message = "无法排除旧向量，请另建连接并切换重算"
-    if any(m.custom_indexed is not False for m in models):
+    if any(indexed is not False for _, indexed in states):
         raise BusinessException(message, BizCode.STATE_CONFLICT)
-    ids = [m.id for m in models]
+    ids = [model_id for model_id, _ in states]
     try:
         prior = client.collect(
-            Query(tenant_id=models[0].tenant_id, model_ids=ids, history=True)
+            Query(tenant_id=tenant_id, model_ids=ids, history=True)
         ).prior
     except client.Unavailable as exc:
         raise BusinessException(message, BizCode.SERVICE_UNAVAILABLE) from exc
     if prior:
         raise BusinessException(message, BizCode.STATE_CONFLICT)
+
+
+def check_vectors(db: Session, models: list[ModelConfig]) -> None:
+    if not models:
+        return
+    check_vectors_state(
+        [(m.id, m.custom_indexed) for m in models], models[0].tenant_id
+    )

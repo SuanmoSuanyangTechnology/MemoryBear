@@ -116,7 +116,10 @@ def update_catalog_model_metadata(
 ):
     return success(
         data=ModelCatalogService.update_metadata(
-            db, model_id=model_id, published_at_ms=body.published_at
+            db,
+            model_id=model_id,
+            published_at_ms=body.published_at,
+            expected_updated_at_ms=body.updated_at,
         ),
         msg="模型资料更新成功",
     )
