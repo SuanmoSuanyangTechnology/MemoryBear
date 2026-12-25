@@ -14,7 +14,7 @@ from typing import Any, Literal
 from uuid import UUID, uuid4
 
 import httpx
-from auth_sdk.token import LocalTokenIssuer
+from auth_sdk.billing import BillingTokens
 from langchain_core.messages import BaseMessage
 from pydantic import SecretStr
 from redbear_model import ModelProvider, ModelType, UsageEvent, UsageStatus
@@ -314,10 +314,9 @@ class PlatformInference:
         self._stream_usage = stream_usage
         self._admit = admit
         self._credit_client: httpx.AsyncClient | None = None
-        self._issuer = LocalTokenIssuer(
-            private_key=settings.model_service_issuer_private_key.get_secret_value(),
-            kid=settings.model_service_issuer_kid,
-            issuer="model-service",
+        self.credit_tokens = BillingTokens(
+            "model-service", settings.identity_service_base_url,
+            settings.model_service_billing_credential.get_secret_value(),
         )
         self._prices = prices
         self._slots = asyncio.Semaphore(
@@ -340,18 +339,19 @@ class PlatformInference:
             if self._credit_client is not None:
                 await self._credit_client.aclose()
         finally:
-            await self._transport.aclose()
-
-    @property
-    def credit_issuer(self) -> LocalTokenIssuer:
-        return self._issuer
+            try:
+                await self.credit_tokens.aclose()
+            finally:
+                await self._transport.aclose()
 
     async def _credit_admission(self, tenant_id: UUID) -> Admission:
         if self._credit_client is None:
             self._credit_client = credit_http_client(
-                self._settings.ops_service_base_url, self._issuer
+                self._settings.ops_service_base_url, self.credit_tokens
             )
-        result = await check_admission(tenant_id, client=self._credit_client, issuer=self._issuer)
+        result = await check_admission(
+            tenant_id, client=self._credit_client, tokens=self.credit_tokens
+        )
         return Admission(
             result.allowed,
             "quota_exceeded" if result.reason == "CREDIT_INSUFFICIENT" else None,

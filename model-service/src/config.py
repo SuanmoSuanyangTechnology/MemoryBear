@@ -72,14 +72,9 @@ class ModelServiceSettings(BaseSettings):
         repr=False, exclude=True,
     )
     ops_service_base_url: str = Field(default="", validation_alias="OPS_SERVICE_BASE_URL")
-    ops_service_issuer_public_key_file: str = Field(default="", validation_alias="OPS_SERVICE_ISSUER_PUBLIC_KEY_FILE")
-    ops_service_issuer_kid: str = Field(default="ops-billing-v1", validation_alias="OPS_SERVICE_ISSUER_KID")
-    model_service_issuer_kid: str = Field(default="model-billing-v1", validation_alias="MODEL_SERVICE_ISSUER_KID")
-    model_service_issuer_private_key_file: str = Field(
-        default="", validation_alias="MODEL_SERVICE_ISSUER_PRIVATE_KEY_FILE"
-    )
-    model_service_issuer_private_key: SecretStr = Field(
-        default=SecretStr(""), validation_alias="MODEL_SERVICE_ISSUER_PRIVATE_KEY",
+    identity_service_base_url: str = Field(default="", validation_alias="IDENTITY_SERVICE_BASE_URL")
+    model_service_billing_credential: SecretStr = Field(
+        default=SecretStr(""), validation_alias="MODEL_SERVICE_BILLING_CREDENTIAL",
         repr=False, exclude=True,
     )
     speedbear_base_url: str = Field(

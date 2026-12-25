@@ -89,8 +89,8 @@ def load_settings(
     merged.update(_read_env_file(resolved_paths.root_env_file))
     merged.update(_read_env_file(resolved_paths.service_env_file))
     merged.update(process_env)
-    # 两级 .env 和字段别名都不能覆盖进程注入的项目凭据和服务签名私钥。
-    secrets = ("SPEEDBEAR_INFERENCE_API_KEY", "MODEL_SERVICE_ISSUER_PRIVATE_KEY")
+    # 两级 .env 和字段别名都不能覆盖进程注入的项目凭据和计费服务凭据。
+    secrets = ("SPEEDBEAR_INFERENCE_API_KEY", "MODEL_SERVICE_BILLING_CREDENTIAL")
     for name in secrets:
         merged.pop(name.lower(), None)
         merged.pop(name, None)

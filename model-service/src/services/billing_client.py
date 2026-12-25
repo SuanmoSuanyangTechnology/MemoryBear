@@ -1,14 +1,14 @@
-"""M6: shared worker HTTP pool and model-service signing identity, no client retries."""
+"""M6: shared worker HTTP pool and tenant-scoped service tokens, no client retries."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Literal
 from uuid import UUID
 
 import httpx
-from auth_sdk.schema import UserContext
-from auth_sdk.token import LocalTokenIssuer
+from auth_sdk.billing import BillingTokens
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 
@@ -51,39 +51,33 @@ class _Receipt(BaseModel):
     idempotent_replay: StrictBool
 
 
-def _validate_config(origin, issuer):
+def _validate_config(origin, tokens):
     try:
         url = httpx.URL(origin)
     except (TypeError, ValueError, httpx.InvalidURL):
         raise LedgerConfigError('Invalid ledger origin') from None
-    # Only literal loopback addresses can use plaintext; never rely on DNS for this exception.
-    loopback = url.scheme == 'http' and url.host in ('127.0.0.1', '::1')
-    if (not url.host or (url.scheme != 'https' and not loopback) or url.userinfo or url.query
-            or url.fragment or url.path != '/' or getattr(issuer, 'issuer', None) != 'model-service'
-            or not getattr(issuer, 'private_key', None) or not getattr(issuer, 'kid', None)
-            or not callable(getattr(issuer, 'issue_internal_token', None))):
+    if (not url.host or url.scheme not in ('http', 'https') or url.userinfo or url.query
+            or url.fragment or url.path != '/'
+            or tokens is None or tokens.caller != 'model-service' or not tokens.configured):
         raise LedgerConfigError('Missing or invalid ledger configuration')
     return url
 
 
 def credit_http_client(
-    base_url: str, issuer: LocalTokenIssuer, *, transport: httpx.AsyncBaseTransport | None = None
+    base_url: str, tokens: BillingTokens, *, transport: httpx.AsyncBaseTransport | None = None
 ) -> httpx.AsyncClient:
-    url = _validate_config(base_url, issuer)
+    url = _validate_config(base_url, tokens)
     return httpx.AsyncClient(
         base_url=url, timeout=5, trust_env=False, follow_redirects=False, transport=transport
     )
 
 
 async def check_admission(
-    tenant_id: UUID, *, client: httpx.AsyncClient, issuer: LocalTokenIssuer
+    tenant_id: UUID, *, client: httpx.AsyncClient, tokens: BillingTokens
 ) -> CreditAdmission:
-    _validate_config(client.base_url, issuer)
-    identity = UserContext(user_id='model-service', tenant_id=str(tenant_id), workspace_id='')
+    _validate_config(client.base_url, tokens)
     async with asyncio.timeout(6):
-        token = await asyncio.to_thread(issuer.issue_internal_token, identity, 'ops-service')
-        if not token:
-            raise LedgerConfigError('Missing ledger identity')
+        token = await tokens.get(tenant_id)
         response = await client.post(
             '/internal/v1/credit/admission-check', json={'tenant_id': str(tenant_id)},
             follow_redirects=False, headers={'Authorization': f'Bearer {token}'},
@@ -101,30 +95,30 @@ async def check_admission(
 
 
 @asynccontextmanager
-async def billing_client(base_url: str, issuer: LocalTokenIssuer, *, transport=None):
-    """Host supplies a trusted ops origin and dedicated issuer at worker startup."""
-    url = _validate_config(base_url, issuer)
-    async with httpx.AsyncClient(base_url=url, timeout=5, trust_env=False,
-                                 follow_redirects=False, transport=transport) as client:
+async def billing_client(
+    base_url: str, tokens: BillingTokens, *, transport: httpx.AsyncBaseTransport | None = None
+) -> AsyncIterator[Callable[[dict], Awaitable[dict]]]:
+    """Host supplies a trusted ops origin and shared token cache at worker startup."""
+    async with credit_http_client(base_url, tokens, transport=transport) as client:
         async def send(payload: dict) -> dict:
-            return await deduct_credit(payload, client=client, issuer=issuer)
+            return await deduct_credit(payload, client=client, tokens=tokens)
         yield send
 
 
-async def deduct_credit(payload: dict, *, client=None, issuer=None) -> dict:
-    _validate_config(getattr(client, 'base_url', None), issuer)
+async def deduct_credit(payload: dict, *, client: httpx.AsyncClient, tokens: BillingTokens) -> dict:
+    _validate_config(client.base_url, tokens)
     body = _Deduction.model_validate(payload).model_dump(mode='json')
     if not body['amount'].strip('0.'):
         raise ValueError('扣款金额必须为正数')
-    identity = UserContext(user_id='model-service', tenant_id=body['tenant_id'], workspace_id='')
     try:
         async with asyncio.timeout(6):
-            token = await asyncio.to_thread(issuer.issue_internal_token, identity, 'ops-service')
-            if not token:
-                raise LedgerConfigError('Missing ledger identity')
+            try:
+                token = await tokens.get(UUID(body["tenant_id"]))
+            except ValueError as exc:
+                raise LedgerConfigError("Ledger identity unavailable") from exc
             response = await client.post('/internal/v1/credit/deduct', json=body,
                                          follow_redirects=False, headers={'Authorization': f'Bearer {token}'})
-    except (TimeoutError, httpx.TransportError) as exc:
+    except (TimeoutError, ConnectionError, httpx.TransportError) as exc:
         raise DeductionUnconfirmed('Ledger transport failed') from exc
     if response.is_redirect or response.status_code in (401, 403):
         raise LedgerConfigError('Ledger rejected service identity or origin')

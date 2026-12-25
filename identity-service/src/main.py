@@ -28,6 +28,7 @@ configure_permission_runtime()
 from src.controllers import (
     acl,
     api_key_verify,
+    billing_token,
     jwks,
     sso_provisioning,
     tenant_admins,
@@ -124,6 +125,7 @@ app.add_middleware(TraceIdMiddleware)
 app.add_middleware(LanguageContextMiddleware)
 install_model_references(app, "identity", lambda _: db.get_async_db_context())
 app.include_router(jwks.router)
+app.include_router(billing_token.router)
 app.include_router(user_snapshot.router)
 app.include_router(api_key_verify.router)
 app.include_router(acl.router)
