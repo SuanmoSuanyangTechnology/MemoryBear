@@ -15,6 +15,9 @@ from ..errors import BizCode, BusinessException
 PRICE_META_KEYS = frozenset({"currency", "billing_type", "unit", "model_id", "name", "description"})
 TIER_META_KEYS = frozenset({"max_tokens", "min_tokens", "tier", "name"})
 NON_PRICE_KEYS = PRICE_META_KEYS | TIER_META_KEYS | frozenset({"tiers", "variants", "time_windows"})
+OMNI_INPUT_KEYS = ("omni_text_input", "omni_audio_input", "omni_image_video_input")
+OMNI_OUTPUT_KEYS = ("omni_text_only_output", "omni_multimodal_output", "omni_audio_output")
+OMNI_KEYS = OMNI_INPUT_KEYS + OMNI_OUTPUT_KEYS
 
 
 def _invalid(message: str) -> BusinessException:
@@ -103,20 +106,169 @@ def scale_price_payload(pricing: dict[str, Any], multiplier: Decimal) -> dict[st
     return result
 
 
-def markup_sale_prices(cost_prices: dict[str, Any], markup_rate: Decimal) -> dict[str, Any]:
-    scaled = scale_price_payload(cost_prices, markup_rate)
-    return {key: value for key, value in scaled.items() if key not in PRICE_META_KEYS}
+def _billing_kind(cost_prices: dict[str, Any] | None, billing_type: str | None) -> str:
+    raw = billing_type or (cost_prices or {}).get("billing_type")
+    kind = str(raw or "").strip().lower()
+    if not kind:
+        raise _invalid("模型缺少计费类型，无法定价")
+    if kind not in _ALLOWED_UNIT_KINDS:
+        raise _invalid("计费类型不受支持")
+    return kind
 
 
-def _required_dimensions(cost_prices: dict[str, Any], billing_type: str) -> set[str]:
-    dimensions = set(price_dimensions(cost_prices))
-    if billing_type in {"embedding", "rerank"} and {"input", "batch_input"} <= dimensions:
-        dimensions.discard("batch_input")
-    return dimensions
+def _cost_tiers(cost_prices: dict[str, Any], kind: str) -> list[Any] | None:
+    if kind != "usage":
+        return None
+    tiers = cost_prices.get("tiers")
+    if isinstance(tiers, list) and tiers:
+        return tiers
+    return None
 
 
-def _normalize_tiers(
-    cost_tiers: list[Any], sale_tiers: Any, *, required: set[str]
+def _has_cache_read(cost_prices: dict[str, Any], kind: str) -> bool:
+    if kind != "usage":
+        return False
+    tiers = _cost_tiers(cost_prices, kind)
+    if tiers:
+        return all(
+            isinstance(tier, dict)
+            and _is_price_scalar("cache_read", tier.get("cache_read"))
+            for tier in tiers
+        )
+    return _is_price_scalar("cache_read", cost_prices.get("cache_read"))
+
+
+def _billable_dimensions(cost_prices: dict[str, Any], kind: str) -> tuple[str, ...]:
+    if kind == "usage":
+        dims = ["input", "output"]
+        if _has_cache_read(cost_prices, kind):
+            dims.append("cache_read")
+        return tuple(dims)
+    if kind == "omni":
+        return OMNI_KEYS
+    if kind in {"embedding", "rerank"}:
+        return ("input",)
+    if kind == "per_call":
+        return ("per_call",)
+    if kind == "asr":
+        return ("audio_input",)
+    return ("input",)
+
+
+def sale_price_schema(
+    cost_prices: dict[str, Any] | None, billing_type: str | None
+) -> dict[str, Any]:
+    if not isinstance(cost_prices, dict) or not cost_prices:
+        raise _invalid("模型缺少有效成本价，无法定价")
+    kind = _billing_kind(cost_prices, billing_type)
+    unit, unit_size = _normalized_unit(cost_prices.get("unit"), kind)
+    tiers = _cost_tiers(cost_prices, kind)
+    return {
+        "billing_type": kind,
+        "mode": "tiered" if tiers else "flat",
+        "dimensions": [
+            {
+                "key": key,
+                "unit": unit,
+                "unit_size": unit_size,
+                "required": True,
+            }
+            for key in _billable_dimensions(cost_prices, kind)
+        ],
+        "tiers": [{"max_tokens": tier.get("max_tokens")} for tier in tiers or []],
+    }
+
+
+def _average_decimal(values: list[Any], field_name: str) -> Decimal:
+    parsed = [parse_decimal(value, field_name) for value in values]
+    if not parsed:
+        raise _invalid(f"成本价缺少计价维度: {field_name}")
+    with localcontext() as ctx:
+        ctx.prec = 32
+        return sum(parsed, Decimal(0)) / Decimal(len(parsed))
+
+
+def _scaled_canonical_cost(
+    cost_prices: dict[str, Any], kind: str, markup_rate: Decimal
+) -> dict[str, Any]:
+    dims = _billable_dimensions(cost_prices, kind)
+    result: dict[str, Any] = {}
+    if kind == "usage":
+        tiers = _cost_tiers(cost_prices, kind)
+        for key in dims:
+            if _is_price_scalar(key, cost_prices.get(key)):
+                result[key] = _scale_value(cost_prices[key], markup_rate, key)
+        if tiers:
+            sale_tiers: list[dict[str, Any]] = []
+            for index, tier in enumerate(tiers):
+                if not isinstance(tier, dict):
+                    raise _invalid(f"tiers[{index}] 必须是对象")
+                item: dict[str, Any] = {}
+                if "max_tokens" in tier:
+                    item["max_tokens"] = tier["max_tokens"]
+                for key in dims:
+                    if _is_price_scalar(key, tier.get(key)):
+                        item[key] = _scale_value(
+                            tier[key], markup_rate, f"tiers[{index}].{key}"
+                        )
+                if not {"input", "output"} <= set(item):
+                    raise _invalid(f"tiers[{index}] 缺少计价维度: input, output")
+                sale_tiers.append(item)
+            result["tiers"] = sale_tiers
+        if not result:
+            raise _invalid("成本价缺少计价维度")
+        return result
+
+    for key in dims:
+        source: Any = None
+        if kind == "omni":
+            source = cost_prices.get(key)
+        elif kind in {"embedding", "rerank"}:
+            source = cost_prices.get("input")
+            if not _is_price_scalar("input", source):
+                source = cost_prices.get("batch_input")
+        elif kind == "per_call":
+            source = cost_prices.get("per_call")
+            variants = cost_prices.get("variants")
+            if not _is_price_scalar("per_call", source):
+                if isinstance(variants, list) and variants:
+                    prices = []
+                    for index, variant in enumerate(variants):
+                        if not isinstance(variant, dict):
+                            raise _invalid(f"variants[{index}] 必须是对象")
+                        prices.append(variant.get("price"))
+                    average = _average_decimal(prices, "variants[].price")
+                    with localcontext() as ctx:
+                        ctx.prec = 32
+                        result[key] = format_decimal(average * markup_rate)
+                    continue
+                raise _invalid(f"成本价缺少计价维度: {key}")
+        elif kind == "asr":
+            source = cost_prices.get("audio_input")
+        else:
+            source = cost_prices.get("input")
+            if not _is_price_scalar("input", source):
+                source = cost_prices.get("audio_input")
+        if not _is_price_scalar(key, source):
+            raise _invalid(f"成本价缺少计价维度: {key}")
+        result[key] = _scale_value(source, markup_rate, key)
+    return result
+
+
+def markup_sale_prices(
+    cost_prices: dict[str, Any],
+    markup_rate: Decimal,
+    billing_type: str | None = None,
+) -> dict[str, Any]:
+    kind = _billing_kind(cost_prices, billing_type)
+    return _scaled_canonical_cost(cost_prices, kind, markup_rate)
+
+
+def _normalize_sale_tiers(
+    cost_tiers: list[Any],
+    sale_tiers: Any,
+    *,
+    dims: tuple[str, ...],
 ) -> list[dict[str, Any]]:
     if not isinstance(sale_tiers, list):
         raise _invalid("sale_prices.tiers 必须是数组")
@@ -128,21 +280,26 @@ def _normalize_tiers(
             raise _invalid(f"tiers[{index}] 必须是对象")
         if cost_tier.get("max_tokens") != sale_tier.get("max_tokens"):
             raise _invalid(f"tiers[{index}].max_tokens 必须与成本阶梯一致")
-        allowed = set(price_dimensions(cost_tier))
-        required_for_tier = set(required & allowed)
-        missing = sorted(required_for_tier - set(sale_tier))
+        tier_dims = [
+            key for key in dims if _is_price_scalar(key, cost_tier.get(key))
+        ]
+        if not {"input", "output"} <= set(tier_dims):
+            raise _invalid(f"tiers[{index}] 成本价缺少计价维度: input, output")
+        missing = sorted(set(tier_dims) - set(sale_tier))
         if missing:
             joined = ", ".join(missing)
             raise _invalid(f"tiers[{index}] 缺少售价维度: {joined}")
-        unknown = sorted(set(sale_tier) - allowed - {"max_tokens"})
+        unknown = sorted(set(sale_tier) - set(tier_dims) - {"max_tokens"})
         if unknown:
             joined = ", ".join(unknown)
             raise _invalid(f"tiers[{index}] 包含未知售价维度: {joined}")
         item: dict[str, Any] = {}
         if "max_tokens" in cost_tier:
             item["max_tokens"] = cost_tier["max_tokens"]
-        for key in sorted(allowed):
-            item[key] = format_decimal(parse_decimal(sale_tier[key], f"tiers[{index}].{key}"))
+        for key in sorted(tier_dims):
+            item[key] = format_decimal(
+                parse_decimal(sale_tier[key], f"tiers[{index}].{key}")
+            )
         normalized.append(item)
     return normalized
 
@@ -152,33 +309,31 @@ def validate_override_sale_prices(
 ) -> dict[str, Any]:
     if not isinstance(sale_prices, dict):
         raise _invalid("sale_prices 必须是对象")
-    allowed = set(price_dimensions(cost_prices))
+    kind = _billing_kind(cost_prices, billing_type)
+    dims = _billable_dimensions(cost_prices, kind)
     provided = set(sale_prices) - {"tiers"}
-    unknown = sorted(provided - allowed)
+    unknown = sorted(provided - set(dims))
     if unknown:
         joined = ", ".join(unknown)
         raise _invalid(f"sale_prices 包含未知售价维度: {joined}")
-    required = _required_dimensions(cost_prices, billing_type)
-    if billing_type in {"embedding", "rerank"} and {"input", "batch_input"} & allowed:
-        if not ({"input", "batch_input"} & provided):
-            raise _invalid("sale_prices 至少需要 input 或 batch_input")
-        missing = sorted(required - provided - {"input", "batch_input"})
-    else:
-        missing = sorted(required - provided)
+    normalized: dict[str, Any] = {}
+    for key in sorted(provided):
+        normalized[key] = format_decimal(
+            parse_decimal(sale_prices[key], f"sale_prices.{key}")
+        )
+    cost_tiers = _cost_tiers(cost_prices, kind)
+    sale_tiers = sale_prices.get("tiers")
+    if cost_tiers:
+        if sale_tiers is None:
+            raise _invalid("sale_prices 缺少 tiers")
+        normalized["tiers"] = _normalize_sale_tiers(cost_tiers, sale_tiers, dims=dims)
+        return normalized
+    if sale_tiers is not None:
+        raise _invalid("成本价没有阶梯，sale_prices 不应包含 tiers")
+    missing = sorted(set(dims) - provided)
     if missing:
         joined = ", ".join(missing)
         raise _invalid(f"sale_prices 缺少售价维度: {joined}")
-    normalized: dict[str, Any] = {}
-    for key in sorted(provided):
-        normalized[key] = format_decimal(parse_decimal(sale_prices[key], f"sale_prices.{key}"))
-    cost_tiers = cost_prices.get("tiers")
-    sale_tiers = sale_prices.get("tiers")
-    if isinstance(cost_tiers, list) and cost_tiers:
-        if sale_tiers is None:
-            raise _invalid("sale_prices 缺少 tiers")
-        normalized["tiers"] = _normalize_tiers(cost_tiers, sale_tiers, required=required)
-    elif sale_tiers is not None:
-        raise _invalid("成本价没有阶梯，sale_prices 不应包含 tiers")
     return normalized
 
 
@@ -211,8 +366,18 @@ def _normalized_unit(unit: str | None, billing_type: str | None) -> tuple[str, i
 
 def unit_bases_for(cost_prices: dict[str, Any] | None, billing_type: str | None) -> dict[str, Any]:
     cost = cost_prices or {}
-    unit, size = _normalized_unit(cost.get("unit"), billing_type)
-    dimensions = price_dimensions(cost)
+    try:
+        kind = _billing_kind(cost, billing_type)
+    except BusinessException:
+        kind = None
+    unit, size = _normalized_unit(cost.get("unit"), billing_type or kind)
+    dimensions = list(_billable_dimensions(cost, kind)) if kind else price_dimensions(cost)
+    if (
+        kind in {"embedding", "rerank"}
+        and _is_price_scalar("batch_input", cost.get("batch_input"))
+        and "batch_input" not in dimensions
+    ):
+        dimensions.append("batch_input")
     if not dimensions:
         return {"default": {"unit": unit, "unit_size": size}}
     return {key: {"unit": unit, "unit_size": size} for key in dimensions}
@@ -290,8 +455,7 @@ def ensure_supported_dimensions(
         raise _invalid("模型缺少有效成本价，无法定价")
     if not billing_type:
         raise _invalid("模型缺少计费类型，无法定价")
-    if str(billing_type).lower() not in _ALLOWED_UNIT_KINDS:
-        raise _invalid("计费类型不受支持")
+    kind = _billing_kind(cost_prices, billing_type)
     currency = cost_prices.get("currency")
     if currency is not None:
         if not isinstance(currency, str) or currency.strip().upper() != "CNY":
@@ -300,48 +464,99 @@ def ensure_supported_dimensions(
     if unit is not None:
         if not isinstance(unit, str) or unit.strip().lower() not in _KNOWN_UNITS:
             raise _invalid("成本价单位不受支持")
-        allowed = _ALLOWED_UNIT_KINDS.get(str(billing_type).lower())
-        if allowed is not None and _normalized_unit(unit, billing_type)[0] not in allowed:
+        allowed = _ALLOWED_UNIT_KINDS.get(kind)
+        if allowed is not None and _normalized_unit(unit, kind)[0] not in allowed:
             raise _invalid("成本价单位与计费类型不匹配")
-    for unsupported in ("variants", "time_windows"):
-        value = cost_prices.get(unsupported)
-        if value not in (None, [], {}):
-            raise _invalid(f"成本价包含暂不支持的规则: {unsupported}")
-    dimensions = price_dimensions(cost_prices)
-    if not dimensions:
-        raise _invalid("成本价缺少可识别计价维度")
-    top_dimensions = {
-        key for key, value in cost_prices.items() if _is_price_scalar(key, value)
-    }
-    for key in top_dimensions:
-        parse_decimal(cost_prices[key], key)
-    tiers = cost_prices.get("tiers")
-    if tiers is not None:
-        if not isinstance(tiers, list) or not tiers:
-            raise _invalid("成本价阶梯必须是非空数组")
-        previous = -1
-        for index, tier in enumerate(tiers):
-            if not isinstance(tier, dict):
-                raise _invalid(f"tiers[{index}] 必须是对象")
-            ceiling = tier.get("max_tokens")
-            if ceiling is None:
-                if index != len(tiers) - 1:
-                    raise _invalid(f"tiers[{index}].max_tokens 只能末档为空")
-            elif type(ceiling) is not int or ceiling <= previous:
-                raise _invalid(f"tiers[{index}].max_tokens 无效")
-            else:
-                previous = ceiling
-            tier_dimensions = set(price_dimensions(tier))
-            if not tier_dimensions:
-                raise _invalid(f"tiers[{index}] 缺少计价维度")
-            missing = sorted(top_dimensions - tier_dimensions)
-            if missing:
-                raise _invalid(f"tiers[{index}] 缺少计价维度: {', '.join(missing)}")
-            for key in tier_dimensions:
-                parse_decimal(tier[key], f"tiers[{index}].{key}")
+
+    if kind == "usage":
+        tiers = cost_prices.get("tiers")
+        top_dims = {
+            key
+            for key in ("input", "output", "cache_read")
+            if _is_price_scalar(key, cost_prices.get(key))
+        }
+        for key in top_dims:
+            parse_decimal(cost_prices[key], key)
+        if tiers is not None:
+            if not isinstance(tiers, list) or not tiers:
+                raise _invalid("成本价阶梯必须是非空数组")
+            previous = -1
+            for index, tier in enumerate(tiers):
+                if not isinstance(tier, dict):
+                    raise _invalid(f"tiers[{index}] 必须是对象")
+                ceiling = tier.get("max_tokens")
+                if ceiling is None:
+                    if index != len(tiers) - 1:
+                        raise _invalid(f"tiers[{index}].max_tokens 只能末档为空")
+                elif type(ceiling) is not int or ceiling <= previous:
+                    raise _invalid(f"tiers[{index}].max_tokens 无效")
+                else:
+                    previous = ceiling
+                tier_dims = {
+                    key
+                    for key in ("input", "output", "cache_read")
+                    if _is_price_scalar(key, tier.get(key))
+                }
+                if not {"input", "output"} <= tier_dims:
+                    raise _invalid(f"tiers[{index}] 缺少计价维度: input, output")
+                for key in tier_dims:
+                    parse_decimal(tier[key], f"tiers[{index}].{key}")
+        elif not {"input", "output"} <= top_dims:
+            missing = sorted({"input", "output"} - top_dims)
+            raise _invalid(f"成本价缺少计价维度: {', '.join(missing)}")
+        return
+
+    if kind == "omni":
+        missing = [key for key in OMNI_KEYS if not _is_price_scalar(key, cost_prices.get(key))]
+        if missing:
+            raise _invalid(f"成本价缺少计价维度: {', '.join(missing)}")
+        for key in OMNI_KEYS:
+            parse_decimal(cost_prices[key], key)
+        return
+
+    if kind in {"embedding", "rerank"}:
+        if _is_price_scalar("input", cost_prices.get("input")):
+            parse_decimal(cost_prices["input"], "input")
+        elif _is_price_scalar("batch_input", cost_prices.get("batch_input")):
+            parse_decimal(cost_prices["batch_input"], "batch_input")
+        else:
+            raise _invalid("成本价缺少计价维度: input")
+        return
+
+    if kind == "per_call":
+        has_price = False
+        if _is_price_scalar("per_call", cost_prices.get("per_call")):
+            parse_decimal(cost_prices["per_call"], "per_call")
+            has_price = True
+        variants = cost_prices.get("variants")
+        if isinstance(variants, list) and variants:
+            for index, variant in enumerate(variants):
+                if not isinstance(variant, dict):
+                    raise _invalid(f"variants[{index}] 必须是对象")
+                if not _is_price_scalar("price", variant.get("price")):
+                    raise _invalid(f"variants[{index}].price 必须是数字")
+                parse_decimal(variant["price"], f"variants[{index}].price")
+            has_price = True
+        if not has_price:
+            raise _invalid("成本价缺少计价维度: per_call")
+        return
+
+    if kind == "asr":
+        if not _is_price_scalar("audio_input", cost_prices.get("audio_input")):
+            raise _invalid("成本价缺少计价维度: audio_input")
+        parse_decimal(cost_prices["audio_input"], "audio_input")
+        return
+
+    if _is_price_scalar("input", cost_prices.get("input")):
+        parse_decimal(cost_prices["input"], "input")
+    elif _is_price_scalar("audio_input", cost_prices.get("audio_input")):
+        parse_decimal(cost_prices["audio_input"], "audio_input")
+    else:
+        raise _invalid("成本价缺少计价维度: input")
 
 
 __all__ = [
+    "OMNI_KEYS",
     "currency_of",
     "ensure_supported_dimensions",
     "format_decimal",
@@ -350,6 +565,7 @@ __all__ = [
     "parse_decimal",
     "price_dimensions",
     "pricing_signature",
+    "sale_price_schema",
     "scale_price_payload",
     "unit_bases_for",
     "validate_override_sale_prices",

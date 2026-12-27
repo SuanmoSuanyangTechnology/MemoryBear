@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from ...api.schemas.model_supply import (
     BatchListingUpdateRequest,
+    CatalogFeaturesUpdateRequest,
     CatalogMetadataUpdateRequest,
     DefaultModelConfigUpdateRequest,
     ListingUpdateRequest,
@@ -123,6 +124,24 @@ def update_catalog_model_metadata(
             expected_updated_at_ms=body.updated_at,
         ),
         msg="模型资料更新成功",
+    )
+
+
+@platform_router.put("/models/{model_id}/features", response_model=ApiResponse)
+def update_catalog_model_features(
+    model_id: uuid.UUID,
+    body: CatalogFeaturesUpdateRequest,
+    db: DbSession,
+    principal: Caller,
+):
+    return success(
+        data=ModelCatalogService.update_features(
+            db,
+            model_id=model_id,
+            features=body.features,
+            expected_updated_at_ms=body.updated_at,
+        ),
+        msg="模型能力特征更新成功",
     )
 
 

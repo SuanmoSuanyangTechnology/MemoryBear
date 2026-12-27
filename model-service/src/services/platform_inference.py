@@ -47,7 +47,7 @@ from .invoke_service import (
     _report_usage,
     quota_message,
 )
-from .model_pricing_rules import parse_decimal, unit_bases_for
+from .model_pricing_rules import parse_decimal, sale_price_schema, unit_bases_for
 from .model_pricing_service import ModelPricingService
 from .platform_chat import (
     InferenceResult,
@@ -92,6 +92,7 @@ class PriceVersion:
     unit: str
     valid_from: datetime
     valid_until: datetime | None = None
+    billing_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -179,14 +180,21 @@ def _catalog_price(
     # 明确提供单位时，禁止把未知单位按计费类型兜底成百万 Token。
     raw_unit = row.cost_prices.get("unit")
     expected = unit_bases_for(row.cost_prices, billing_type if raw_unit is None else None)
-    if billing_type in ('embedding', 'rerank'):
-        dimensions = ('input' if 'input' in row.sale_prices else 'batch_input',)
-    else:
-        dimensions = {
-            'usage': ('input', 'output'), 'asr': ('audio_input',), 'per_call': ('per_call',),
-            'omni': ('omni_text_input', 'omni_audio_input', 'omni_image_video_input',
-                     'omni_text_only_output', 'omni_multimodal_output', 'omni_audio_output'),
-        }.get(billing_type, ('input',))
+    schema = sale_price_schema(row.cost_prices, billing_type)
+    dimensions = tuple(item['key'] for item in schema['dimensions'])
+    sale_tiers = row.sale_prices.get('tiers') if isinstance(row.sale_prices.get('tiers'), list) else []
+    if (
+        'cache_read' in dimensions
+        and 'cache_read' not in row.sale_prices
+        and not any(isinstance(tier, dict) and 'cache_read' in tier for tier in sale_tiers)
+    ):
+        dimensions = tuple(key for key in dimensions if key != 'cache_read')
+    if (
+        billing_type in ('embedding', 'rerank')
+        and 'input' not in row.sale_prices
+        and 'batch_input' in row.sale_prices
+    ):
+        dimensions = ('batch_input',)
     if billing_type in ('per_call', 'asr'):
         units = {'image': ('image', 'call'), 'video': ('second', 'call'), 'asr': ('second',)}
         basis = row.unit_bases.get(dimensions[0])
@@ -230,6 +238,7 @@ def _catalog_price(
         unit,
         row.effective_at.replace(tzinfo=UTC),
         until.replace(tzinfo=UTC) if until is not None else None,
+        billing_type,
     )
 
 
@@ -626,7 +635,7 @@ class PlatformInference:
                 call, entry, speech.model_id, False, speech=speech, channel_id=channel_id
             )
             assert prepared is not None
-            attempt, key = prepared
+            attempt, key, _price = prepared
             request.headers["Authorization"] = "Bearer " + key
             start = time.monotonic()
             receipt: dict[str, str | int] = {"unit": speech.unit}
@@ -744,7 +753,7 @@ class PlatformInference:
                 prepared = await self._reserve(call, entry, str(model_id), skip_if_cooled)
                 if prepared is None:
                     return None
-                attempt, key = prepared
+                attempt, key, price = prepared
                 call.begin_attempt()
                 start = time.monotonic()
                 result = await self._send(
@@ -755,6 +764,7 @@ class PlatformInference:
                     mode,
                     params,
                     fields,
+                    billing_type=price.billing_type,
                 )
                 elapsed = int((time.monotonic() - start) * 1000)
                 if isinstance(params, EmbeddingParams) and result.data is not None:
@@ -820,7 +830,7 @@ class PlatformInference:
         *,
         speech: SpeechModel | None = None,
         channel_id: UUID | None = None,
-    ) -> tuple[usage.Attempt, str] | None:
+    ) -> tuple[usage.Attempt, str, PriceVersion] | None:
         attribution = call.attribution
         app_id = attribution.resource_id if attribution.resource_type == "app" else None
         # 只有已确认未发且跨越有效期，才允许重新取得一次授权。
@@ -918,7 +928,7 @@ class PlatformInference:
                     now = datetime.now(UTC)
                     if all(t is None or t > now for t in deadlines):
                         dispatched = True
-                        return attempt, key
+                        return attempt, key, price
                 retry_expired = True
             except (SQLAlchemyError, OSError, TimeoutError) as exc:
                 raise _unavailable("平台用量状态未确认") from exc
@@ -951,6 +961,8 @@ class PlatformInference:
         mode: UsageMode | None,
         params: PlatformParams,
         fields: frozenset[str],
+        *,
+        billing_type: str | None = None,
     ) -> InferenceResult:
         timeout = httpx.Timeout(self._settings.llm_timeout)
         if call.probe:
@@ -971,12 +983,17 @@ class PlatformInference:
                         content=aiter(response.stream),
                     )
                 if call.sink is not None and body.is_success:
-                    await read_stream(body, key, result, call.sink, first, call.idle_s, mode)
+                    await read_stream(
+                        body, key, result, call.sink, first, call.idle_s, mode,
+                        billing_type=billing_type,
+                    )
                 else:
                     await body.aread()
                     if body.is_success and not call.more_batches:
                         upstream_finished()
-                    result = inference_result(body, key, params, fields)
+                    result = inference_result(
+                        body, key, params, fields, billing_type=billing_type
+                    )
         except asyncio.CancelledError:
             result.error_type = "CancelledError"
         except (httpx.TimeoutException, TimeoutError):

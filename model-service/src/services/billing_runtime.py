@@ -15,7 +15,13 @@ from ..models.model_supply import ModelPriceVersion as Price
 from ..models.model_usage_record import ModelUsageRecord as Record
 from ..utils.datetime_utils import utcnow_naive
 from .billing import BillingError, Quote, Rate, Usage, _decimal, resolve_status
-from .billing_reader import PROJECTION_FIELDS, _meter, _project, price_version_uuid
+from .billing_reader import (
+    PROJECTION_FIELDS,
+    _meter,
+    _project,
+    _usage_cache_read,
+    price_version_uuid,
+)
 
 
 @dataclass(frozen=True)
@@ -79,6 +85,9 @@ def _resume(row, terminal, detail):
             raise ValueError('inconsistent pending charge')
         fields = {name: getattr(row, name) for name in PROJECTION_FIELDS}
         unit, dimensions, measured = _meter(fields, detail.billing_type, terminal)
+        if detail.billing_type == 'usage' and 'cache_read_tokens' in detail.unit_prices:
+            receipt = fields['metering_detail'].get('receipt') or {}
+            measured, dimensions = _usage_cache_read(measured, receipt)
         if set(detail.unit_prices) != set(dimensions):
             raise ValueError('changed dimensions')
         model_id = UUID(evidence['model_base_id'])
