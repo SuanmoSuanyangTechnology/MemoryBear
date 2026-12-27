@@ -20,6 +20,17 @@ class CatalogMetadataUpdateRequest(BaseModel):
     )
 
 
+class CatalogFeaturesUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    features: list[str] | None = Field(
+        None, description="Manual feature overrides; null clears the override"
+    )
+    updated_at: int | None = Field(
+        None, description="Expected catalog updated_at in Unix milliseconds"
+    )
+
+
 class PriceUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -68,6 +79,7 @@ class WorkspaceDefaultResolveRequest(BaseModel):
 
 
 __all__ = [
+    "CatalogFeaturesUpdateRequest",
     "CatalogMetadataUpdateRequest",
     "DefaultModelConfigUpdateRequest",
     "ListingUpdateRequest",

@@ -106,7 +106,8 @@ def _override_cost_change_sale_prices(
             if isinstance(value, dict)
         }
 
-    if shape(old_units) and shape(old_units) != shape(new_units):
+    old_shape, new_shape = shape(old_units), shape(new_units)
+    if old_shape and any(old_shape.get(key) != value for key, value in new_shape.items()):
         raise BusinessException("售价单位与成本变化不匹配", BizCode.INVALID_PARAMETER)
     if current_row.currency and currency_of(model.cost_prices, current_row.currency) != current_row.currency:
         raise BusinessException("售价币种与成本变化不匹配", BizCode.INVALID_PARAMETER)
@@ -144,7 +145,7 @@ class ModelPricingService:
             if row.markup_rate is None:
                 raise BusinessException("倍率价格版本缺少 markup_rate", BizCode.INVALID_PARAMETER)
             rate = Decimal(str(row.markup_rate))
-            sale_prices = markup_sale_prices(model.cost_prices or {}, rate)
+            sale_prices = markup_sale_prices(model.cost_prices or {}, rate, model.billing_type)
         elif row.pricing_mode == "override":
             sale_prices = validate_override_sale_prices(
                 model.cost_prices or {}, row.billing_type, row.sale_prices
@@ -292,7 +293,7 @@ class ModelPricingService:
                 "markup_rate": rate,
                 "cost_prices": deepcopy(model.cost_prices) if immediate else None,
                 "cost_synced_at": model.cost_synced_at if immediate else None,
-                "sale_prices": markup_sale_prices(model.cost_prices or {}, rate)
+                "sale_prices": markup_sale_prices(model.cost_prices or {}, rate, model.billing_type)
                 if immediate
                 else None,
                 "unit_bases": unit_bases_for(model.cost_prices, model.billing_type),
@@ -384,7 +385,7 @@ class ModelPricingService:
         version = cls._next_version(db, model.id)
         if current_row.pricing_mode == "markup":
             rate = Decimal(str(current_row.markup_rate))
-            sale_prices = markup_sale_prices(model.cost_prices or {}, rate)
+            sale_prices = markup_sale_prices(model.cost_prices or {}, rate, model.billing_type)
         else:
             try:
                 sale_prices = _override_cost_change_sale_prices(model, current_row)
@@ -441,7 +442,7 @@ class ModelPricingService:
             finalized_at = max(current, effective_at)
             if current_row.pricing_mode == "markup":
                 rate = Decimal(str(current_row.markup_rate))
-                sale_prices = markup_sale_prices(model.cost_prices, rate)
+                sale_prices = markup_sale_prices(model.cost_prices, rate, model.billing_type)
             else:
                 try:
                     sale_prices = _override_cost_change_sale_prices(model, current_row)

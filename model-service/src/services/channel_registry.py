@@ -76,12 +76,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, joinedload
 
 from ..config import current_settings
+from ..errors import BusinessException
 from ..infrastructure.redis import get_async_client, get_sync_client
 from ..infrastructure.redis_cache import invalidate_workspace_model_options
 from ..models.models_model import LLM_FAMILY_TYPES, ModelBase, ModelChannel, ModelConfig
 from ..schemas.model_schema import CompositeMemberSpec, parse_member_specs
 from ..utils.datetime_utils import to_timestamp_ms
 from .channel_service import cipher_from_env
+from .model_feature_rules import normalize_features
+from .model_profile_view import capability_source
 from .usage_load import channel_loads_async, channel_loads_sync
 
 _CHANNEL_CACHE_TTL_MS = 60_000
@@ -161,14 +164,19 @@ def to_profile(row: ModelConfig) -> ModelProfile:
     两态（`from_stored_fields`）：三新列非空 = 新口径行只读新列；为空回退旧列换算
     （回滚窗口旧镜像写入行）；chat→llm 归一、未知枚举跳过在包内收敛。
     """
+    source = capability_source(row)
+    try:
+        features = normalize_features(getattr(source, "features", None) or ())
+    except BusinessException:
+        features = list(getattr(source, "features", None) or ())
     return ModelProfile.from_stored_fields(
         model_id=row.id,
         tenant_id=row.tenant_id,
         type=row.type,
         provider=row.provider,
-        input_modalities=getattr(row, "input_modalities", None) or (),
-        output_modalities=getattr(row, "output_modalities", None) or (),
-        features=getattr(row, "features", None) or (),
+        input_modalities=getattr(source, "input_modalities", None) or (),
+        output_modalities=getattr(source, "output_modalities", None) or (),
+        features=features,
         capabilities=row.capability or (),
         is_omni=bool(row.is_omni),
         members=_profile_members(row),
