@@ -6,7 +6,6 @@ import logging
 from time import monotonic
 from uuid import uuid4
 
-from src.application.field_backfill import BINDING_TIMEOUT_SECONDS
 from src.application.ports.field_backfill import (
     BackfillPublisher,
     BackfillSession,
@@ -120,7 +119,7 @@ def _prepare_round(
     if not run.users and not run.scan_done:
         try:
             with session() as repo:
-                # 来源不可用或不再是 Neo4j 时作废旧轮次；应用绑定未稳定时延后扫描。
+                # 来源不可用或不再是 Neo4j 时作废旧轮次。
                 source = repo.source(run.tenant_id, run.workspace_id)
                 if source is None or source.storage_type != "neo4j":
                     state.invalidate(run_id, reason="storage_changed")
@@ -129,9 +128,6 @@ def _prepare_round(
                 scope = check_scope(run.tenant_id, run.workspace_id, run_id)
                 if not scope.matches:
                     state.invalidate(run_id, reason="scope_or_rule_changed")
-                    return False
-                if scope.pending:
-                    state.defer_scan(run_id, timeout=BINDING_TIMEOUT_SECONDS)
                     return False
                 # 按用户 ID 游标每次扫描最多 PAGE_SIZE 个候选用户，再筛选关联用户。
                 # 即使整页都不匹配，游标也要前进。是否扫完由候选数量决定。

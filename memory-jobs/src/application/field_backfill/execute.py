@@ -5,7 +5,6 @@
 import logging
 from time import monotonic
 
-from src.application.field_backfill import BINDING_TIMEOUT_SECONDS
 from src.application.ports.field_backfill import (
     BackfillClaim,
     BackfillPublisher,
@@ -101,7 +100,7 @@ class FieldBackfillWorker:
         self, task: BackfillTask, item: BackfillClaim, deadline: float
     ) -> list[str] | None:
         scope = self._check_scope(task.tenant_id, task.workspace_id, task.task_id, item.end_user_id)
-        if scope.pending or not scope.active or not scope.matches:
+        if not scope.active or not scope.matches:
             return None
         with self._session() as repo:
             llm_id, embedding_id = repo.resolve_models(task)
@@ -134,13 +133,8 @@ class FieldBackfillWorker:
                 scope = self._check_scope(
                     task.tenant_id, task.workspace_id, task.task_id, item.end_user_id
                 )
-                if scope.pending:
-                    self._state.defer_item(
-                        task.task_id, user=user, token=token, timeout=BINDING_TIMEOUT_SECONDS
-                    )
-                    return None, None
-                # 删除只要求旧键仍不存在；新增、修改还要求用户当前仍关联该场景。
-                if not scope.matches or (item.operation != "remove" and not scope.active):
+                # 当前无有效应用归属即跳过；删除还必须确认旧键仍不存在。
+                if not scope.matches or not scope.active:
                     return "skipped", "scope_or_rule_changed"
                 if facts is None and item.operation != "remove":
                     return None, "execution_failed"

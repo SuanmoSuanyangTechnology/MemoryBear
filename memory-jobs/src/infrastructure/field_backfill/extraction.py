@@ -5,35 +5,12 @@
 from time import monotonic
 from uuid import UUID
 
-from neo4j import Query
-
 from src.application.ports.field_backfill import BackfillTask
 from src.infrastructure.field_backfill.output import parse_backfill_output
 from src.infrastructure.model_service import ModelServiceManager, StructResponse
 from src.infrastructure.neo4j import Neo4jManager
+from src.infrastructure.persistence.neo4j.profile_source_reader import Neo4jProfileSourceReader
 from src.prompts.renderers import render_backfill_prompt
-
-_CANDIDATES = """
-MATCH (s:Statement {end_user_id: $user_id})
-WHERE s.delete_at IS NULL
-  AND CASE WHEN toUpper(trim(coalesce(toString(s.created_at), ''))) IN ['', 'NULL']
-           THEN false ELSE datetime(s.created_at) <= datetime($cutoff) END
-  AND CASE WHEN toUpper(trim(coalesce(toString(s.invalid_at), ''))) IN ['', 'NULL']
-           THEN true ELSE datetime(s.invalid_at) > datetime() END
-  AND CASE WHEN toUpper(trim(coalesce(toString(s.expired_at), ''))) IN ['', 'NULL']
-           THEN true ELSE datetime(s.expired_at) > datetime() END
-WITH s, trim(coalesce(s.statement, s.text, '')) AS content
-WHERE content <> ''
-WITH s, content, CASE
-    WHEN s.statement_embedding IS NOT NULL AND size(s.statement_embedding) = size($embedding)
-    THEN vector.similarity.cosine(s.statement_embedding, $embedding)
-    WHEN any(term IN $terms WHERE toLower(content) CONTAINS term) THEN 0.5
-    ELSE 0.0 END AS relevance
-WHERE relevance > 0
-RETURN s.id AS id, content
-ORDER BY relevance DESC, s.id
-LIMIT 40
-"""
 
 
 def remaining_seconds(deadline: float) -> float:
@@ -65,21 +42,21 @@ def extract_facts(
     ).embed_query(query)
     if not embedding:
         raise ValueError("Backfill embedding is missing")
-    rows = graph.execute_query(
-        Query(_CANDIDATES, timeout=min(30, remaining_seconds(deadline))),
+    candidates = Neo4jProfileSourceReader(graph).backfill_candidates(
         user_id=str(user_id),
         cutoff=task.memory_cutoff.isoformat(),
         embedding=embedding,
         terms=[term.casefold() for term in [task.field_label, *examples] if term.strip()],
+        timeout=min(30, remaining_seconds(deadline)),
     )
-    if not rows:
+    if not candidates:
         return []
     prompt = render_backfill_prompt(
         task.scene_name,
         task.field_key,
         task.field_label,
         rule,
-        [row["content"] for row in rows],
+        candidates,
     )
     llm = models.chat_model(
         llm_id,
@@ -88,5 +65,5 @@ def extract_facts(
     )
     response = llm.invoke([{"role": "user", "content": prompt}])
     return parse_backfill_output(
-        StructResponse.extract_text(response), task.scene_name, task.field_key, len(rows)
+        StructResponse.extract_text(response), task.scene_name, task.field_key, len(candidates)
     )

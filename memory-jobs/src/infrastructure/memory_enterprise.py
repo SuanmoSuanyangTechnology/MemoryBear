@@ -152,7 +152,7 @@ class MemoryEnterpriseManager:
             raise ValueError(
                 f"Invalid field backfill scope response: {type(payload).__name__}"
             )
-        keys = ("matches", "active", "pending")
+        keys = ("matches", "active")
         if not all(isinstance(payload.get(key), bool) for key in keys):
             raise ValueError("Invalid field backfill scope response")
         return BackfillScope(**{key: payload[key] for key in keys})

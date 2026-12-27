@@ -456,10 +456,6 @@ class BackfillState:
         return self.change("invalidate", run_id, reason=reason)
 
 
-    def defer_scan(self, run_id: str, *, timeout: int) -> bool:
-        return self.change("defer_scan", run_id, binding_timeout=timeout)
-
-
     def scan_failed(self, run_id: str, *, max_attempts: int) -> bool:
         return self.change("scan_failed", run_id, max_attempts=max_attempts)
 
@@ -481,10 +477,6 @@ class BackfillState:
     def claim(self, run_id: str, *, user: str, token: str) -> BackfillClaim | None:
         payload = self.change("claim", run_id, user=user, token=token, lease=self.lease_seconds)
         return BackfillClaim.from_json(user, payload) if payload else None
-
-
-    def defer_item(self, run_id: str, *, user: str, token: str, timeout: int) -> bool:
-        return self.change("defer_item", run_id, user=user, token=token, binding_timeout=timeout)
 
 
     def authorize_write(

@@ -75,7 +75,7 @@ class BackfillRound:
         if action == "invalidate":
             self._invalidate(args["reason"])
             return True
-        if action in {"page", "defer_scan", "scan_failed"}:
+        if action in {"page", "scan_failed"}:
             if run["page"] or run["scan_done"]:
                 return False
             return self._scan(action, args)
@@ -95,18 +95,9 @@ class BackfillRound:
                 for user, item in args["page"].items()
             }
             run.pop("scan_failures", None)
-            run.pop("binding_wait", None)
             run.update(cursor=args["next_cursor"], scan_done=args["scan_done"])
             run["user_count"] += len(run["page"])
             self.refresh_summary = self.notify = True
-        elif action == "defer_scan":
-            # 应用绑定尚未稳定时单独计时，避免把等待绑定的时间计入数据库读取失败次数。
-            if self.now - run.setdefault("binding_wait", self.now) >= args.get(
-                "binding_timeout", 600
-            ):
-                self._invalidate("binding_unresolved")
-            else:
-                self.next_dispatch = self.now + 15
         else:
             # 读取本页失败时保留原游标，按指数退避重试。达到上限后结束轮次并释放字段。
             failures = run["scan_failures"] = run.get("scan_failures", 0) + 1
@@ -211,18 +202,7 @@ class BackfillRound:
             return True
 
         self.released.add(item["user"])
-        if action == "defer_item":
-            # 等待应用绑定稳定时退还本次执行次数，超时后仍会将该用户记为失败。
-            item["attempts"] -= 1
-            if self.now - item.setdefault("binding_wait", self.now) >= args.get(
-                "binding_timeout", 600
-            ):
-                self._count(item, "failed", "binding_unresolved")
-                self._advance()
-            else:
-                item.update(state="pending", at=self.now + 15)
-                self.next_dispatch = self.now + 5
-        elif action == "release":
+        if action == "release":
             self._delivery_failed(item, args["max_attempts"], "publish_failed")
             if item["state"] == "terminal":
                 self._advance()
