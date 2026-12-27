@@ -115,7 +115,6 @@ def merge_field(
     origins = record.get("origins", {})
     removed = record.get("removed", {})
     cutoff = memory_cutoff.astimezone(UTC).replace(tzinfo=None).isoformat()
-    previous = updated_at.isoformat() if updated_at else cutoff
     if facts:
         # Compare before pruning stale values. A concurrent correction may
         # also have removed a fact introduced by a previous delivery.
@@ -134,12 +133,17 @@ def merge_field(
     elif operation == "add":
         remaining = values.copy()
     else:
-        # Without a matching marker the locked row timestamp is the conservative fallback.
+        # 修复旧事实残留：昵称等无关修改会推进整行 updated_at，但不代表目标字段已更新。
+        # 有事实级 marker 时按其来源时间判断；无 marker 时以抽取前的目标字段基线为准，
+        # 只替换基线中仍存在的旧事实，保留抽取期间新写入或修改的事实。
         stale = {
             _entry_key(value)
             for value in baseline.get(key, [])
             if field_fact(value, field_key)
-            and origins.get(_fingerprint(key, value), previous) < cutoff
+            and (
+                (origin := origins.get(_fingerprint(key, value))) is None
+                or origin < cutoff
+            )
         }
         remaining = [
             value for value in values if not (isinstance(value, str) and _entry_key(value) in stale)

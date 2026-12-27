@@ -66,9 +66,13 @@ def dispatch_backfill(
                 # 每轮单空间最多 20 人，沿用宿主错峰策略，最后一人默认延后 95 秒。
                 # 按批次重置序号，避免跨空间累计延迟超过 150 秒的排队租约。
                 for index, message in enumerate(messages):
+                    if monotonic() >= deadline:
+                        # 本轮时间预算耗尽不是 Broker 故障，未投递用户直接回到待处理。
+                        state.finish_dispatch(
+                            rid, messages[index:], published=index > 0, broker_blocked=False
+                        )
+                        return
                     try:
-                        if monotonic() >= deadline:
-                            raise TimeoutError("dispatch budget exhausted")
                         publisher.execute_backfill(
                             rid,
                             message["user"],
@@ -77,9 +81,21 @@ def dispatch_backfill(
                             expires=state.lease_seconds,
                         )
                     except Exception as exc:
-                        # 仅退回仍处于 queued 的令牌，已被消费的消息不会重复投递。
+                        # Broker 故障不消耗用户投递次数：退回失败及尚未投递的令牌，
+                        # 停止本轮派发，交给已有队列阻塞退避。已被领取的令牌不撤销。
                         logger.warning("Backfill publish deferred (%s)", type(exc).__name__)
-                        state.release(rid, user=message["user"], token=message["token"])
+                        try:
+                            state.finish_dispatch(
+                                rid, messages[index:], published=index > 0, broker_blocked=True
+                            )
+                        except Exception as release_exc:
+                            logger.warning(
+                                "Backfill dispatch leases will expire (%s)",
+                                type(release_exc).__name__,
+                            )
+                        return
+                if messages:
+                    state.finish_dispatch(rid, [], published=True, broker_blocked=False)
             except Exception as exc:
                 logger.warning(
                     "Backfill dispatch deferred task=%s error=%s", rid, type(exc).__name__
@@ -107,12 +123,17 @@ def _prepare_round(
             current = state.task(run_id)
             if not current:
                 return False
-            if (
-                current.status == "preparing"
-                and not check_scope(current.tenant_id, current.workspace_id, run_id).matches
-            ):
-                state.abort(run_id)
-                return False
+            if current.status == "preparing":
+                try:
+                    scope = check_scope(current.tenant_id, current.workspace_id, run_id)
+                except Exception:
+                    # 范围接口不可用不等于配置未提交；复用扫描退避策略，有界重试。
+                    # 仅在工作空间锁保护下、轮次仍为 preparing 时计数，耗尽后解除字段占位。
+                    state.scan_failed(run_id, max_attempts=state.max_attempts, preparing=True)
+                    raise
+                if not scope.matches:
+                    state.abort(run_id)
+                    return False
             if not state.activate(run_id):
                 return False
             run = current

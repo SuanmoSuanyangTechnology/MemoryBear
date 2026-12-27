@@ -4,6 +4,7 @@
 
 from typing import Literal
 
+import json_repair
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -26,7 +27,11 @@ class BackfillOutput(BaseModel):
 def parse_backfill_output(
     raw: str, scene_name: str, field_key: str, memory_count: int
 ) -> list[str]:
-    output = BackfillOutput.model_validate_json(raw, strict=True)
+    # 模型偶尔会为 JSON 添加 Markdown 代码块或前后说明。复用已有模型输出修复方式，
+    # 只容忍格式差异；修复后仍严格校验结构、字段类型、业务范围及证据索引。
+    output = BackfillOutput.model_validate(
+        json_repair.repair_json(raw, return_objects=True), strict=True
+    )
     facts = {}
     for operation in output.operations:
         if operation.domain != scene_name or operation.field != field_key:

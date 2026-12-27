@@ -216,6 +216,8 @@ class BackfillState:
         def activate(pipe: Pipeline, run: Record, scope: str) -> bool:
             if run["status"] == "preparing":
                 run["status"] = "pending"
+                # 激活成功后清除准备阶段的失败计数，不占用后续用户扫描的重试次数。
+                run.pop("prepare_failures", None)
                 now = redis_time(pipe)
                 pipe.multi()
                 pipe.zadd(self.prefix + "due", {run_id: now})
@@ -351,7 +353,8 @@ class BackfillState:
             if (full or local_full) and run["status"] != "preparing":
                 if not full:
                     pipe.zadd(due, {rid: now + 1})
-                if run.pop("blocked_since", None) is not None:
+                # 名额不足不能证明发布故障已恢复；实际发送或用户进展才清除该阻塞。
+                if not run.get("publish_blocked") and run.pop("blocked_since", None) is not None:
                     run.pop("blocked_count", None)
                     self._save(pipe, run, summary=False)
                 return workspace, False
@@ -456,8 +459,11 @@ class BackfillState:
         return self.change("invalidate", run_id, reason=reason)
 
 
-    def scan_failed(self, run_id: str, *, max_attempts: int) -> bool:
-        return self.change("scan_failed", run_id, max_attempts=max_attempts)
+    def scan_failed(
+        self, run_id: str, *, max_attempts: int, preparing: bool = False
+    ) -> bool:
+        action = "prepare_failed" if preparing else "scan_failed"
+        return self.change(action, run_id, max_attempts=max_attempts)
 
 
     def save_page(
@@ -468,9 +474,12 @@ class BackfillState:
         )
 
 
-    def release(self, run_id: str, *, user: str, token: str) -> bool:
+    def finish_dispatch(
+        self, run_id: str, unsent: list[dict[str, str]], *, published: bool, broker_blocked: bool
+    ) -> bool:
         return self.change(
-            "release", run_id, user=user, token=token, max_attempts=self.max_attempts
+            "finish_dispatch", run_id, unsent=unsent, published=published,
+            blocked=broker_blocked, blocked_timeout=self._limits.backfill_blocked_timeout_seconds,
         )
 
 

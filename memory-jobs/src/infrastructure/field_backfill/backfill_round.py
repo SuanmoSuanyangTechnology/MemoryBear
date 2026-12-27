@@ -68,8 +68,11 @@ class BackfillRound:
     def change(
         self, action: str, args: Record, quota: int = 0
     ) -> bool | str | list[dict[str, str]]:
-        # preparing 阶段由登记协议处理，只有激活后才允许派发和执行。
+        # preparing 阶段只允许准备失败的退避处理，不允许派发和执行。
+        # 原子核对状态，避免 Enterprise 已激活后，迟到的准备失败误计入正常轮次。
         run = self.run
+        if action == "prepare_failed":
+            return run["status"] == "preparing" and self._scan(action, args)
         if run["status"] == "preparing":
             return False
         if action == "invalidate":
@@ -81,6 +84,8 @@ class BackfillRound:
             return self._scan(action, args)
         if action == "reserve":
             return self._reserve(args, quota)
+        if action == "finish_dispatch":
+            return self._finish_dispatch(args)
         return self._change_item(action, args)
 
     def _scan(self, action: str, args: Record) -> bool:
@@ -95,12 +100,16 @@ class BackfillRound:
                 for user, item in args["page"].items()
             }
             run.pop("scan_failures", None)
+            # Enterprise 也可能先行激活；首次成功扫描后清除遗留的准备计数。
+            run.pop("prepare_failures", None)
             run.update(cursor=args["next_cursor"], scan_done=args["scan_done"])
             run["user_count"] += len(run["page"])
             self.refresh_summary = self.notify = True
         else:
-            # 读取本页失败时保留原游标，按指数退避重试。达到上限后结束轮次并释放字段。
-            failures = run["scan_failures"] = run.get("scan_failures", 0) + 1
+            # 准备校验或读取本页失败时复用指数退避；两阶段分别计数，避免激活后继承失败次数。
+            # 默认首次失败等待 5 秒、第二次等待 10 秒，第三次进入失败终态并释放字段。
+            counter = "prepare_failures" if action == "prepare_failed" else "scan_failures"
+            failures = run[counter] = run.get(counter, 0) + 1
             if failures >= args["max_attempts"]:
                 self._invalidate("scan_failed")
             else:
@@ -111,10 +120,52 @@ class BackfillRound:
         # 用户处理有进展或队列恢复后，下一次连续阻塞从头计时。
         self.run.pop("blocked_since", None)
         self.run.pop("blocked_count", None)
+        self.run.pop("publish_blocked", None)
+
+    def _blocked_delay(self, timeout: int) -> float | None:
+        # 队列深度阻塞和实际发布异常复用同一时间预算、退避及终态释放机制。
+        start = self.run.setdefault("blocked_since", self.now)
+        remaining = timeout - (self.now - start)
+        if remaining <= 0:
+            self._invalidate("dispatch_blocked")
+            return None
+        count = self.run["blocked_count"] = min(5, self.run.get("blocked_count", 0) + 1)
+        return min(remaining, 60, 5 * 2 ** (count - 1))
+
+    def _finish_dispatch(self, args: Record) -> bool:
+        # 只撤回仍由本批令牌占用的 queued 用户；若消息实际已被领取，不影响正在执行的 Worker。
+        changed = False
+        if args["published"] and "blocked_since" in self.run:
+            self._reset_blockage()
+            changed = True
+        for message in args["unsent"]:
+            item = self.run["page"].get(message["user"])
+            if item and item["state"] == "queued" and item.get("token") == message["token"]:
+                self.released.add(item["user"])
+                item.update(state="pending", at=self.now)
+                item.pop("token", None)
+                changed = True
+        if not changed:
+            return False
+        if args.get("blocked"):
+            pending = any(item["state"] == "pending" for item in self.run["page"].values())
+            in_flight = any(
+                item["state"] in {"queued", "running"} for item in self.run["page"].values()
+            )
+            if pending and not in_flight:
+                # 深度探测成功不代表发布成功：保留连续发布失败的计时，直到实际恢复。
+                self.run["publish_blocked"] = True
+                delay = self._blocked_delay(args["blocked_timeout"])
+                if delay is not None:
+                    self._advance(delay)
+                return True
+        if args["unsent"]:
+            self._advance(5 if args.get("blocked") else 0)
+        return True
 
     def _delivery_failed(self, item: Record, limit: int, reason: str) -> None:
-        # 消息发布失败或排队到期仍无人领取，都消耗投递次数。Worker 真正领取后
-        # 才增加执行次数 attempts，两类重试分别受限。
+        # 已投递但排队到期仍无人领取才消耗投递次数；明确发布失败由轮次级退避处理。
+        # Worker 真正领取后才增加执行次数 attempts。
         failures = item["delivery_failures"] = item.get("delivery_failures", 0) + 1
         if failures >= limit:
             self._count(item, "failed", reason)
@@ -159,15 +210,13 @@ class BackfillRound:
         # blocked_timeout 默认 30 分钟，期间逐步延长检查间隔，最长每 60 秒检查一次。
         delay = 5
         if args.get("blocked") and waiting and not in_flight:
-            start = self.run.setdefault("blocked_since", self.now)
-            remaining = args["blocked_timeout"] - (self.now - start)
-            if remaining <= 0:
-                self._invalidate("dispatch_blocked")
+            blocked_delay = self._blocked_delay(args["blocked_timeout"])
+            if blocked_delay is None:
                 return []
-            count = self.run["blocked_count"] = min(5, self.run.get("blocked_count", 0) + 1)
-            delay = min(remaining, 60, 5 * 2 ** (count - 1))
+            delay = blocked_delay
         else:
-            self._reset_blockage()
+            if not self.run.get("publish_blocked"):
+                self._reset_blockage()
             if waiting and not in_flight:
                 delay = 0
         self._advance(delay)
@@ -181,7 +230,7 @@ class BackfillRound:
         item = self.run["page"].get(args["user"])
         if not item or item.get("token") != args["token"] or item["at"] <= self.now:
             return False
-        expected = "queued" if action in {"claim", "release"} else "running"
+        expected = "queued" if action == "claim" else "running"
         if item["state"] != expected:
             return False
         if action == "claim":
@@ -202,11 +251,7 @@ class BackfillRound:
             return True
 
         self.released.add(item["user"])
-        if action == "release":
-            self._delivery_failed(item, args["max_attempts"], "publish_failed")
-            if item["state"] == "terminal":
-                self._advance()
-        elif action == "finish":
+        if action == "finish":
             # Worker 已判断异常能否重试。可重试时延后派发，否则计入终态并检查能否翻页。
             if args["retry"]:
                 item.update(state="pending", at=self.now + 5 * 2 ** (item["attempts"] - 1))
