@@ -1,5 +1,7 @@
 """Keyword-only job handlers. Celery registration and dependencies live in the host."""
 
+# 任务入口：接收并校验 Celery 派发、单用户执行消息，将其交给应用层业务流程。
+
 from collections.abc import Callable, Mapping
 from typing import Any
 from uuid import UUID
@@ -9,7 +11,7 @@ from src.application.ports.jobs import JobSpec, ResourceClass
 from src.application.shared.background import BackgroundWorkResult
 
 
-class DispatchJob:
+class FieldBackfillDispatchJob:
     spec = JobSpec(ResourceClass.BULK, acks_late=False, store_result=False)
 
     @staticmethod
@@ -26,7 +28,7 @@ class DispatchJob:
         return BackgroundWorkResult("SUCCESS", {})
 
 
-class ExecuteJob:
+class FieldBackfillExecuteJob:
     # 业务重试由 Redis 的用户项租约和失败次数管理，避免另开一层 Celery 重试。
     spec = JobSpec(ResourceClass.LLM_BOUND, store_result=False)
 

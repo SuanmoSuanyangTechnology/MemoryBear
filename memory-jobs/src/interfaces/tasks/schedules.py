@@ -17,35 +17,16 @@ Rules for a new periodic task:
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
-from celery.schedules import BaseSchedule, crontab, schedstate, schedule
-from task_bridge.field_backfill.publishing import SWEEP_LIMIT, SWEEP_QUEUE, broker_depth
+from celery.schedules import BaseSchedule, crontab
 from task_bridge.mem_router import QueueName, TaskName, TaskPriority
 
 from src.bootstrap import get_settings
 from src.config import JobsSettings
 from src.extensions import extension_periodic, load_extensions
-
-logger = logging.getLogger(__name__)
-
-
-class BackfillSchedule(schedule):
-    def is_due(self, last_run_at):
-        due = super().is_due(last_run_at)
-        if due.is_due:
-            # Redis broker 不会主动删除过期消息，扫描 worker 离线时限制 Beat 的积压。
-            try:
-                if broker_depth(self.app, SWEEP_QUEUE) >= SWEEP_LIMIT:
-                    return schedstate(False, 5)
-            except Exception as exc:
-                logger.warning("Backfill Beat probe deferred (%s)", type(exc).__name__)
-                return schedstate(False, 5)
-        return due
-
 
 #: Beat only publishes; every entry therefore lands on this service's queue.
 DEFAULT_BEAT_QUEUE = QueueName.MEMORY_JOBS
@@ -85,11 +66,12 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
 
     settings = settings or get_settings()
     open_build = (
+        # 字段回填触发：启用时每 5 秒向 sweep 队列派发扫描任务，为漏投任务提供周期补偿。
         PeriodicTask(
             key="dispatch-field-backfill",
             task=TaskName.FIELD_BACKFILL_DISPATCH.value,
-            schedule=BackfillSchedule(5),
-            queue=SWEEP_QUEUE,
+            schedule=5.0,
+            queue=QueueName.MEMORY_SWEEP.value,
             enabled=settings.field_backfill_enabled,
             priority=TaskPriority.BACKGROUND,
             expires=5,

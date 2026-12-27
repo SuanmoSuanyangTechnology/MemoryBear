@@ -1,56 +1,17 @@
-"""Validate a one-field extraction before any persistent writes."""
+"""Look up historical evidence and extract one field within the worker's time budget."""
+
+# 业务抽取：从 Neo4j 召回截止时间前的用户有效记忆，并调用模型提取目标字段事实。
 
 from time import monotonic
-from typing import Literal
+from uuid import UUID
 
 from neo4j import Query
-from pydantic import BaseModel, ConfigDict, Field
 
-from src.infrastructure.model_service import StructResponse
-from src.prompts.loader import render_prompt
-
-
-class BackfillFact(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    op: Literal["add"]
-    domain: str
-    field: str
-    value: str = Field(min_length=1)
-    ids: list[int] = Field(min_length=1)
-
-
-class BackfillOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    operations: list[BackfillFact]
-
-
-def render_backfill_prompt(scene_name, field_key, field_label, rule, memories):
-    return render_prompt(
-        "backfill_user_metadata_v3.0",
-        domain=scene_name,
-        field_key=field_key,
-        field_label=field_label,
-        rule=rule,
-        memories=[{"id": index, "text": memory} for index, memory in enumerate(memories, 1)],
-    )
-
-
-def parse_backfill_output(raw, scene_name, field_key, memory_count):
-    output = BackfillOutput.model_validate_json(raw, strict=True)
-    facts = {}
-    for operation in output.operations:
-        if operation.domain != scene_name or operation.field != field_key:
-            raise ValueError("Backfill returned a fact outside the requested field")
-        if any(index < 1 or index > memory_count for index in operation.ids):
-            raise ValueError("Backfill returned a memory index outside the requested field")
-        value = operation.value.strip()
-        if not value:
-            raise ValueError("Backfill returned a blank fact")
-        facts.setdefault(value.casefold(), f"{field_key} | | {value}")
-    return list(facts.values())
-
+from src.application.ports.field_backfill import BackfillTask
+from src.infrastructure.field_backfill.output import parse_backfill_output
+from src.infrastructure.model_service import ModelServiceManager, StructResponse
+from src.infrastructure.neo4j import Neo4jManager
+from src.prompts.renderers import render_backfill_prompt
 
 _CANDIDATES = """
 MATCH (s:Statement {end_user_id: $user_id})
@@ -75,7 +36,7 @@ LIMIT 40
 """
 
 
-def remaining_seconds(deadline):
+def remaining_seconds(deadline: float) -> float:
     # threads 池不强制终止 Celery 超时任务，各下游调用共用本次领取的预算。
     remaining = deadline - monotonic()
     if remaining < 1:
@@ -83,8 +44,18 @@ def remaining_seconds(deadline):
     return remaining
 
 
-def extract_facts(models, graph, task, user_id, llm_id, embedding_id, deadline):
+def extract_facts(
+    models: ModelServiceManager,
+    graph: Neo4jManager,
+    task: BackfillTask,
+    user_id: UUID,
+    llm_id: UUID,
+    embedding_id: UUID,
+    deadline: float,
+) -> list[str]:
     rule = task.target_rule
+    if rule is None:
+        raise ValueError("Missing backfill rule")
     examples = rule.get("query_examples") or rule.get("include_examples") or []
     query = "\n".join([task.field_label, rule["definition"], *examples])
     embedding = models.embedding_model(

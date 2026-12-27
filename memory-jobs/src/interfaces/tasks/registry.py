@@ -43,15 +43,15 @@ from src.application.jobs.draft_data import CleanDraftDataJob
 from src.application.jobs.emotion_stats import ScanEmotionStatsJob, SyncEmotionStatsForUserJob
 from src.application.jobs.emotion_suggestions_generate import GenerateEmotionSuggestionsJob
 from src.application.jobs.expired_end_user import DeleteExpiredEndUserJob
-from src.application.jobs.field_backfill import DispatchJob, ExecuteJob
+from src.application.jobs.field_backfill import FieldBackfillDispatchJob, FieldBackfillExecuteJob
 from src.application.jobs.forgetting_trigger import TriggerForgettingJob
 from src.application.jobs.gds_topology import ComputeGdsTopologyJob, ScanGdsTopologyJob
 from src.application.jobs.implicit_emotions import (
     InitializeImplicitEmotionsJob,
     RefreshImplicitEmotionsJob,
 )
-from src.application.jobs.prediction_report import PredictionPdfJob
 from src.application.jobs.memory_increment import WriteAllWorkspacesMemoryJob, WriteTotalMemoryJob
+from src.application.jobs.prediction_report import PredictionPdfJob
 from src.application.jobs.rag_profile_generate import GenerateRAGProfileJob
 from src.application.jobs.reembed import (
     ProcessReembedEndUserJob,
@@ -134,17 +134,18 @@ def _container() -> Any:
 
 
 JOBS: tuple[JobRegistration, ...] = (
+    # 字段回填注册：绑定 Dispatch 和 Execute 两种 Celery 任务的资源规格、参数及业务入口。
     JobRegistration(
         name=TaskName.FIELD_BACKFILL_DISPATCH.value,
-        spec=DispatchJob.spec,
-        build=lambda: DispatchJob(_container().field_backfill.dispatch),
-        bind_payload=DispatchJob.bind_payload,
+        spec=FieldBackfillDispatchJob.spec,
+        build=lambda: FieldBackfillDispatchJob(_container().field_backfill.dispatch),
+        bind_payload=FieldBackfillDispatchJob.bind_payload,
     ),
     JobRegistration(
         name=TaskName.FIELD_BACKFILL_EXECUTE.value,
-        spec=ExecuteJob.spec,
-        build=lambda: ExecuteJob(_container().field_backfill.execute),
-        bind_payload=ExecuteJob.bind_payload,
+        spec=FieldBackfillExecuteJob.spec,
+        build=lambda: FieldBackfillExecuteJob(_container().field_backfill.execute),
+        bind_payload=FieldBackfillExecuteJob.bind_payload,
     ),
     JobRegistration(
         name=TaskName.SCENE_SUMMARY_GENERATE.value,

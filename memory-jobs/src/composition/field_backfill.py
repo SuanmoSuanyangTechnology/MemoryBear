@@ -1,16 +1,21 @@
 """Use the worker's own synchronous clients, acquired only when a job runs."""
 
+# 依赖组装：将现有 Redis、PostgreSQL、Neo4j、模型服务、发布器与画像写入锁注入派发和执行流程。
+
 from dataclasses import dataclass
 from functools import partial
 
-from task_bridge.field_backfill.backfill_state import BackfillState
-
 from src.application.field_backfill.dispatch import dispatch_backfill
 from src.application.field_backfill.execute import FieldBackfillWorker
+from src.application.ports.field_backfill import BackfillSession
 from src.composition.shared import SharedDependencies
+from src.infrastructure.field_backfill.backfill_state import BackfillState
 from src.infrastructure.field_backfill.extraction import extract_facts
 from src.infrastructure.field_backfill.publishing import JobPublisher
-from src.infrastructure.field_backfill.repository import backfill_session
+from src.infrastructure.lock.metadata_write_lock import MetadataWriteLock
+from src.infrastructure.persistence.postgres.field_backfill_profile_repository import (
+    backfill_session,
+)
 from src.runtime import JobsRuntime
 
 
@@ -19,7 +24,7 @@ class FieldBackfillWiring:
     host: JobsRuntime
     publisher: JobPublisher
 
-    def _dependencies(self):
+    def _dependencies(self) -> tuple[BackfillState, BackfillSession]:
         # 开关只控制 Beat。显式投递仍可消费，缺少校验配置时不领取、不写回。
         host = self.host
         if (
@@ -30,7 +35,7 @@ class FieldBackfillWiring:
         state = BackfillState(host.redis.client(), host.settings)
         return state, partial(backfill_session, host.postgres, state)
 
-    def dispatch(self):
+    def dispatch(self) -> None:
         state, session = self._dependencies()
         dispatch_backfill(
             state, session, self.publisher, self.host.memory_enterprise.backfill_scope
@@ -44,6 +49,7 @@ class FieldBackfillWiring:
             self.publisher,
             self.host.memory_enterprise.backfill_scope,
             partial(extract_facts, self.host.model_service, self.host.neo4j),
+            MetadataWriteLock(self.host.redis.client),
         )
         return worker.execute(run_id, user, token)
 

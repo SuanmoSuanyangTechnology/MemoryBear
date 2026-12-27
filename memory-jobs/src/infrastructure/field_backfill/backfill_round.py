@@ -1,32 +1,32 @@
 """One page of a backfill round. Rebuild from Redis on every optimistic retry."""
 
+# 状态计算：根据当前轮次及用户项的快照计算状态流转、租约和进度变化，不直接访问 Redis。
+
 # 一个 run 表示某个场景字段的一次回填，例如修改“退款原因”后触发的 update。
 # 一个 item 表示本轮对一个用户的处理。run 累计跨页进度，page 只保存当前页的用户项。
 #
 # 轮次通常经历 preparing → pending → running → completed / failed。
 # 用户项通常经历 pending → queued → running → terminal，重试时可回到 pending。
 # terminal 表示该用户无需再调度，具体结果由 completed、skipped 或 failed 记录。
-
-
-# 纯内存的状态机`BackfillRound` （不碰 Redis/PG），负责计算一个回填轮次和用户项的状态变化（模块注释就写了`preparing → pending → running → completed/failed` 、用户项`pending → queued → running → terminal` ）。
-
 import json
+
+from src.infrastructure.field_backfill.records import Record
 
 
 class BackfillRound:
     # 每次由 BackfillState 传入最新的 Redis 快照和时间。这里只在内存中修改 run，
     # 并收集需要释放或续期的名额、用户结果和通知。事务冲突时可丢弃整次计算并重做。
-    def __init__(self, run, now):
+    def __init__(self, run: Record, now: float) -> None:
         self.run = run
         self.now = now
-        self.next_dispatch = None
+        self.next_dispatch: float | None = None
         self.notify = False
         self.refresh_summary = False
-        self.released = set()
-        self.leases = {}
-        self.results = {}
+        self.released: set[str] = set()
+        self.leases: dict[str, float] = {}
+        self.results: dict[str, dict[str, str | None]] = {}
 
-    def _count(self, item, result, reason):
+    def _count(self, item: Record, result: str, reason: str | None) -> None:
         # 只在用户项进入终态时累计一次。重试期间保留的抽取结果和画像基线此时可清除，
         # BackfillState 会把每个用户的结果和原因单独写入有过期时间的 item 键。
         self._reset_blockage()
@@ -39,7 +39,7 @@ class BackfillRound:
         if result == "failed":
             self.notify = True
 
-    def _advance(self, delay=0):
+    def _advance(self, delay: float = 0) -> None:
         # 当前页仍有等待、排队或执行中的用户时，保留整页供下一次派发检查。
         # 全页结束后清空 page，派发器才会沿游标读下一页。空页也可能只是没有匹配用户。
         run = self.run
@@ -56,7 +56,7 @@ class BackfillRound:
             run["finished_at"] = self.now
             self.notify = True
 
-    def _invalidate(self, reason):
+    def _invalidate(self, reason: str) -> None:
         # 存储来源改变或扫描无法继续时，保留已有终态，释放其余用户的名额并停止翻页。
         for item in self.run["page"].values():
             if item["state"] != "terminal":
@@ -65,16 +65,11 @@ class BackfillRound:
         self.run.update(scan_done=True, result_reason=reason)
         self._advance()
 
-    def change(self, action, args, quota=0):
-        # 统一处理轮次、分页和用户动作。preparing 仅占住字段，确认配置提交并
-        # activate 后才允许派发。返回 False 表示本次动作无效，调用方不提交变更。
+    def change(
+        self, action: str, args: Record, quota: int = 0
+    ) -> bool | str | list[dict[str, str]]:
+        # preparing 阶段由登记协议处理，只有激活后才允许派发和执行。
         run = self.run
-        if action == "activate":
-            if run["status"] == "preparing":
-                run["status"] = "pending"
-                self.next_dispatch = self.now
-                self.refresh_summary = self.notify = True
-            return True
         if run["status"] == "preparing":
             return False
         if action == "invalidate":
@@ -88,7 +83,7 @@ class BackfillRound:
             return self._reserve(args, quota)
         return self._change_item(action, args)
 
-    def _scan(self, action, args):
+    def _scan(self, action: str, args: Record) -> bool:
         # 派发器在事务外读取 PG。若另一派发器已推进游标，丢弃迟到的查询结果，
         # 避免同一批用户重复登记。扫描结束前，user_count 只表示累计已登记人数。
         run = self.run
@@ -106,7 +101,9 @@ class BackfillRound:
             self.refresh_summary = self.notify = True
         elif action == "defer_scan":
             # 应用绑定尚未稳定时单独计时，避免把等待绑定的时间计入数据库读取失败次数。
-            if self.now - run.setdefault("binding_wait", self.now) >= 600:
+            if self.now - run.setdefault("binding_wait", self.now) >= args.get(
+                "binding_timeout", 600
+            ):
                 self._invalidate("binding_unresolved")
             else:
                 self.next_dispatch = self.now + 15
@@ -119,12 +116,12 @@ class BackfillRound:
                 self.next_dispatch = self.now + 5 * 2 ** (failures - 1)
         return True
 
-    def _reset_blockage(self):
+    def _reset_blockage(self) -> None:
         # 用户处理有进展或队列恢复后，下一次连续阻塞从头计时。
         self.run.pop("blocked_since", None)
         self.run.pop("blocked_count", None)
 
-    def _delivery_failed(self, item, limit, reason):
+    def _delivery_failed(self, item: Record, limit: int, reason: str) -> None:
         # 消息发布失败或排队到期仍无人领取，都消耗投递次数。Worker 真正领取后
         # 才增加执行次数 attempts，两类重试分别受限。
         failures = item["delivery_failures"] = item.get("delivery_failures", 0) + 1
@@ -133,13 +130,13 @@ class BackfillRound:
         else:
             item.update(state="pending", at=self.now + 5 * 2 ** (failures - 1))
 
-    def _lease(self, item, seconds):
+    def _lease(self, item: Record, seconds: int) -> None:
         # queued 和 running 的 at 是租约截止时间，需同步到全局和空间两份 slots。
         # 回到 pending 后，at 改为允许再次派发的最早时间。
         item["at"] = self.now + seconds
         self.leases[item["user"]] = item["at"]
 
-    def _reserve(self, args, quota):
+    def _reserve(self, args: Record, quota: int) -> list[dict[str, str]]:
         # 先处理过期租约，再从当前页挑出可投递的用户。若 200 人都待处理且额度为 20，
         # 只将 20 人改为 queued，其余继续等待。Redis 提交成功后派发器才发送消息。
         messages = []
@@ -188,7 +185,7 @@ class BackfillRound:
             self.next_dispatch = float(args["due_at"])
         return messages
 
-    def _change_item(self, action, args):
+    def _change_item(self, action: str, args: Record) -> str | bool:
         # 用户、领取令牌、租约和当前状态必须同时匹配，防止重复消费或旧 Worker 重复计数。
         item = self.run["page"].get(args["user"])
         if not item or item.get("token") != args["token"] or item["at"] <= self.now:
@@ -217,7 +214,9 @@ class BackfillRound:
         if action == "defer_item":
             # 等待应用绑定稳定时退还本次执行次数，超时后仍会将该用户记为失败。
             item["attempts"] -= 1
-            if self.now - item.setdefault("binding_wait", self.now) >= 600:
+            if self.now - item.setdefault("binding_wait", self.now) >= args.get(
+                "binding_timeout", 600
+            ):
                 self._count(item, "failed", "binding_unresolved")
                 self._advance()
             else:
