@@ -312,8 +312,9 @@ class BackfillState:
             result = self._claim_due(rid, token, score, seen)
             if result:
                 workspace, claimed = result
-                seen.add(workspace)
                 if claimed:
+                    # 只排除已经领取过的空间；容量受限的普通轮次不能挡住同空间 preparing。
+                    seen.add(workspace)
                     picked.append((rid, workspace, score))
                     if len(picked) == limit:
                         break
@@ -351,8 +352,10 @@ class BackfillState:
             local_full = local >= self._limits.backfill_workspace_limit
             pipe.multi()
             if (full or local_full) and run["status"] != "preparing":
-                if not full:
-                    pipe.zadd(due, {rid: now + 1})
+                # 全局或空间名额满时后移普通轮次，避免旧 due 分数长期占满候选窗口。
+                # 全局满仅移至当前时间：名额释放后仍可公平竞争，不额外延时。
+                # 单空间满沿用原先 1 秒延迟，让 preparing 获得配置复核机会。
+                pipe.zadd(due, {rid: now if full else now + 1})
                 # 名额不足不能证明发布故障已恢复；实际发送或用户进展才清除该阻塞。
                 if not run.get("publish_blocked") and run.pop("blocked_since", None) is not None:
                     run.pop("blocked_count", None)

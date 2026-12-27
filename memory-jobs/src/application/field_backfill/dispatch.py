@@ -106,7 +106,11 @@ def dispatch_backfill(
                 state.release_dispatch(workspace, token)
             except Exception as exc:
                 logger.warning("Backfill dispatch lease will expire (%s)", type(exc).__name__)
-        state.release_producer(token)
+        # Redis 临时不可用时由 Producer 租约自然到期，避免释放异常掩盖本轮原始异常。
+        try:
+            state.release_producer(token)
+        except Exception as exc:
+            logger.warning("Backfill producer lease will expire (%s)", type(exc).__name__)
 
 
 def _prepare_round(
