@@ -200,10 +200,14 @@ Run the Bash commands from the repository root containing `api/`, `packages/` an
 Use Python 3.12 (`>=3.12,<3.13`) with uv, and Node.js 20.19+ or 22.12+ with npm. Keep `packages/` in place because the services install shared dependencies by relative path.
 
 ```bash
-for service in api model-service memory-profile memory-jobs; do
-  (cd "$service" && uv sync) || break
-done
+(
+  for service in api model-service memory-profile memory-jobs; do
+    (cd "$service" && uv sync) || exit $?
+  done
+)
 ```
+
+If any dependency installation fails, fix the error and rerun this block before continuing.
 
 ### 2. Start infrastructure
 
@@ -299,7 +303,7 @@ Both Profile and Jobs use `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USER`, `DA
 Confirm that the target is a dedicated local test database. Run the migrations in order and stop on failure. The model tables depend on the `tenants` table created by the API migrations. The two migration chains use separate version tables. This example disables automatic API migrations.
 
 ```bash
-(cd api && uv run --env-file .env alembic upgrade head)
+(cd api && uv run --env-file .env alembic upgrade head) &&
 (cd model-service && uv run --env-file .env alembic upgrade head)
 ```
 
