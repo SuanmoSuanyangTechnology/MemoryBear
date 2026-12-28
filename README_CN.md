@@ -202,10 +202,14 @@ cd MemoryBear
 后端要求 Python 3.12（`>=3.12,<3.13`）和 uv，前端使用 Node.js 20.19+ 或 22.12+ 和 npm。保留 `packages/` 目录，各服务通过相对路径安装共享依赖。
 
 ```bash
-for service in api model-service memory-profile memory-jobs; do
-  (cd "$service" && uv sync) || break
-done
+(
+  for service in api model-service memory-profile memory-jobs; do
+    (cd "$service" && uv sync) || exit $?
+  done
+)
 ```
+
+如果任何服务的依赖安装失败，请先修复错误并重新执行此代码块，再继续后续步骤。
 
 ### 2. 启动基础服务
 
@@ -301,7 +305,7 @@ Profile 与 Jobs 的模板都使用 `DATABASE_HOST`、`DATABASE_PORT`、`DATABAS
 先确认目标库是独立的本地测试库。按顺序执行两条迁移命令，第一条成功后再执行第二条。模型表依赖 API 迁移创建的 `tenants` 表，两个迁移链使用独立的版本表。示例已关闭 API 自动迁移。
 
 ```bash
-(cd api && uv run --env-file .env alembic upgrade head)
+(cd api && uv run --env-file .env alembic upgrade head) &&
 (cd model-service && uv run --env-file .env alembic upgrade head)
 ```
 
