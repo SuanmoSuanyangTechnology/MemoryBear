@@ -18,16 +18,20 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from src.application.ports.write.memory_config import MemoryConfigRejected
-from src.models import MemoryConfigRow, ModelConfig, Workspace, WorkspaceDefaultModelPreset
+from src.infrastructure.persistence.postgres.model_refs import (
+    ModelRefProblem,
+    resolve_model_ref,
+)
+from src.models import MemoryConfigRow, ModelConfig, Workspace
 
 logger = logging.getLogger(__name__)
 
 _MODEL_SLOTS = (
-    ("llm", "llm_model_config_id", True),
-    ("embedding", "embedding_model_config_id", True),
-    ("vision", "vision_model_config_id", False),
-    ("audio", "audio_model_config_id", False),
-    ("video", "video_model_config_id", False),
+    ("llm", True),
+    ("embedding", True),
+    ("vision", False),
+    ("audio", False),
+    ("video", False),
 )
 
 
@@ -81,19 +85,11 @@ class PostgresGraphExtractionConfigReader:
             if row is None:
                 raise MemoryConfigRejected(f"memory config not found: {config_id}")
             config_row, workspace = row
-            preset = None
-            if workspace.is_default_config:
-                preset = session.execute(
-                    sa.select(WorkspaceDefaultModelPreset)
-                    .where(WorkspaceDefaultModelPreset.singleton_key == "default")
-                    .limit(1)
-                ).scalar_one_or_none()
+            # Runtime reads the workspace's frozen snapshot columns; the legacy
+            # global preset is only a write-time template and is never re-resolved.
             models: dict[str, ModelConfig | None] = {}
-            for slot, preset_column, required in _MODEL_SLOTS:
-                if preset is not None:
-                    raw = getattr(preset, preset_column, None)
-                else:
-                    raw = getattr(workspace, slot, None)
+            for slot, required in _MODEL_SLOTS:
+                raw = getattr(workspace, slot, None)
                 models[slot] = _resolve_model(
                     session, raw, slot, workspace.tenant_id, required=required
                 )
@@ -156,24 +152,23 @@ def _resolve_model(
     *,
     required: bool,
 ) -> ModelConfig | None:
-    if raw is None or (isinstance(raw, str) and not raw.strip()):
+    result = resolve_model_ref(session, raw, tenant_id=tenant_id)
+    problem = result.problem
+    if problem is None:
+        return result.model
+    if problem is ModelRefProblem.MISSING:
         if required:
             raise MemoryConfigRejected(f"the workspace has no {slot} model configured")
         return None
-    try:
-        model_id = raw if isinstance(raw, uuid.UUID) else uuid.UUID(str(raw).strip())
-    except (TypeError, ValueError) as exc:
-        raise MemoryConfigRejected(f"invalid {slot} model id: {raw!r}") from exc
-    model = session.get(ModelConfig, model_id)
-    if model is None:
-        raise MemoryConfigRejected(f"{slot} model not found: {model_id}")
-    if tenant_id and not model.is_public and model.tenant_id != tenant_id:
+    if problem is ModelRefProblem.INVALID:
+        raise MemoryConfigRejected(f"invalid {slot} model id: {raw!r}")
+    if problem is ModelRefProblem.NOT_FOUND:
+        raise MemoryConfigRejected(f"{slot} model not found: {result.model_id}")
+    if problem is ModelRefProblem.OTHER_TENANT:
         raise MemoryConfigRejected(
-            f"{slot} model {model_id} belongs to a different tenant"
+            f"{slot} model {result.model_id} belongs to a different tenant"
         )
-    if not model.is_active:
-        raise MemoryConfigRejected(f"{slot} model {model_id} is inactive")
-    return model
+    raise MemoryConfigRejected(f"{slot} model {result.model_id} is inactive")
 
 
 def _as_bool(value: object) -> bool:
