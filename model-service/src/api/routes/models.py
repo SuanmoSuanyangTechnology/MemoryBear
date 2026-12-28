@@ -193,13 +193,17 @@ def list_custom_connections(
 
 @router.post("/custom/discover", response_model=ApiResponse, dependencies=_discover)
 async def discover_custom_models(
-    body: DiscoverModels, runtime: ProcessRuntime = Depends(get_runtime),
+    request: Request, body: DiscoverModels, runtime: ProcessRuntime = Depends(get_runtime),
     db: AsyncSession = Depends(get_async_db),
     principal: Principal = Depends(get_principal),
+    user: Any = Depends(get_permission_user),
 ) -> dict:
+    async def require_edit() -> None:
+        await _update_model(request, user, db)
+
     client = runtime.model_runtime.pool.custom_clients().async_client
     return success(data=await custom_connection.discover_models(
-        db, principal.tenant_id, body, client
+        db, principal.tenant_id, body, client, require_edit=require_edit
     ))
 
 
