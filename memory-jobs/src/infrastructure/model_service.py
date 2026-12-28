@@ -98,7 +98,7 @@ class SyncChatModel(RemoteRedBearChatModel):
             logger.warning(
                 "call_structured: structured output rejected; falling back to prompt-only JSON",
             )
-            return _parse_or_wrap(self.invoke(input), schema, include_raw)
+            return _parse_or_wrap(self.invoke(input), schema, include_raw, cause=exc)
         if isinstance(outcome, Mapping) and "parsed" in outcome and "raw" in outcome:
             if include_raw:
                 return outcome
@@ -111,14 +111,14 @@ class SyncChatModel(RemoteRedBearChatModel):
 
 #: 服务侧能力拒止与供应商工具拒止都归到 INVALID_PARAMETER（1003）。
 _INVALID_PARAMETER_CODE = 1003
-_STRUCTURED_REJECTION_STATUSES = frozenset({400, 422})
+_STRUCTURED_REJECTION_STATUSES = frozenset({400, 404, 422})
 _TOOL_CAPABILITY_MARKERS = (
     "模型未声明请求所需的能力",
     "不支持工具调用",
     "tools 暂不支持",
     "tool_choice 暂不支持",
+    "does not support tool",
     "tool calling",
-    "tool use",
     "toolconfig",
     "function calling",
     "function_call",
@@ -148,7 +148,8 @@ def _is_structured_output_rejected(exc: BaseException) -> bool:
 
     if isinstance(exc, NotImplementedError):
         return True
-    if not any(marker in str(exc).lower() for marker in _TOOL_CAPABILITY_MARKERS):
+    text = f"{exc} {getattr(exc, 'msg', '') or ''}".lower()
+    if not any(marker in text for marker in _TOOL_CAPABILITY_MARKERS):
         return False
     code = _error_code(exc)
     if code is not None:
@@ -156,7 +157,7 @@ def _is_structured_output_rejected(exc: BaseException) -> bool:
     status = provider_http_status(exc)
     if status is None:
         status = getattr(exc, "http_status", None)
-    return status in _STRUCTURED_REJECTION_STATUSES
+    return isinstance(status, int) and status > 0 and status in _STRUCTURED_REJECTION_STATUSES
 
 
 def _validate_schema(value: Any, schema: Any) -> Any:
@@ -184,7 +185,10 @@ def _raw_text(raw: Any) -> str | None:
         content = raw.get("content")
         return content if isinstance(content, str) else None
     text = getattr(raw, "text", None)
-    return text if isinstance(text, str) else None
+    if isinstance(text, str) and text:
+        return text
+    content = getattr(raw, "content", None)
+    return content if isinstance(content, str) else None
 
 
 def _matching_calls(raw: Any, attr: str, tool_name: str | None) -> list[Any]:
@@ -194,7 +198,7 @@ def _matching_calls(raw: Any, attr: str, tool_name: str | None) -> list[Any]:
     return [call for call in calls if _call_field(call, "name") == tool_name]
 
 
-def _parse_raw_structured(outcome: dict[str, Any], schema: Any) -> Any:
+def _parse_raw_structured(outcome: Mapping[str, Any], schema: Any) -> Any:
     """Recover a structured result from the raw message of the single paid call."""
 
     raw = outcome.get("raw")
@@ -228,7 +232,9 @@ def _parse_raw_structured(outcome: dict[str, Any], schema: Any) -> Any:
     raise ValueError("structured output returned no parsable content")
 
 
-def _parse_or_wrap(response: Any, schema: Any, include_raw: bool) -> Any:
+def _parse_or_wrap(
+    response: Any, schema: Any, include_raw: bool, cause: BaseException | None = None
+) -> Any:
     try:
         parsed = response | StructResponse(schema)
         error: Exception | None = None
@@ -237,6 +243,8 @@ def _parse_or_wrap(response: Any, schema: Any, include_raw: bool) -> Any:
     if include_raw:
         return {"raw": response, "parsed": parsed, "parsing_error": error}
     if error is not None:
+        if cause is not None:
+            raise error from cause
         raise error
     return parsed
 
