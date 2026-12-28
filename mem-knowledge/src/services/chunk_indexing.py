@@ -26,6 +26,7 @@ from ..integrations.model.invoke_backend import ref_from_view
 from ..integrations.model.views import is_qwen3_vl_embedding_view
 from ..models.owned import Chunk, Document, Knowledge
 from ..models.references import Workspace
+from ..processing.links import record_index_receipts
 from ..processing.state import index_receipts
 from ..rag.models.chunk import DocumentChunk
 from ..rag.models.retrieval_unit import build_retrieval_units
@@ -372,7 +373,9 @@ def acknowledge(
             note_index_retry(document, row)
         index_receipts(db, document, (row,))
         complete_batch(db, document)
-        return error is None
+        status = row.index_status
+    record_index_receipts((status,))
+    return error is None
 
 
 def record_failure(runtime: ProcessRuntime, claim: Claim, exc: Exception) -> None:

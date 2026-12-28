@@ -11,7 +11,9 @@ from dataclasses import dataclass
 
 from ..application.runtime import ProcessRuntime
 from ..models.owned import Document
+from ..processing.links import qa_preparation
 from ..processing.recorder import recording
+from ..processing.telemetry import note
 from ..rag.models.chunk import DocumentChunk
 from ..repositories.chunks import BatchSuperseded
 from ..tasks.observability import BusinessOutcome, TaskRun
@@ -206,24 +208,32 @@ def process_qa_import(
             normalized_kb_id = uuid.UUID(str(kb_id))
         except ValueError:
             raise _SafeQAImportError("badly formed hexadecimal UUID string") from None
-        with run.stage("load_document"):
+        with run.stage("load_document"), qa_preparation(runtime, normalized_document_id, batch):
+            note(inputs={"文件类型": filename})
             snapshot = _load_snapshot(runtime, normalized_kb_id, normalized_document_id)
             started = start_batch(
                 runtime, normalized_document_id, batch,
                 "replace" if clear_parse_task else "append", merge_progress(None, progress_lines),
             )
             if started is None:
+                note(result="skipped")
                 run.finish(BusinessOutcome.SUCCESS)
                 return {"source_already_committed": True}
         ensure_document_active(runtime, normalized_document_id)
 
         recorder = tracking.enter_context(recording(runtime, started.attempt))
+        note(inputs={"文件类型": filename})
         with run.stage("load_contents"):
+            note(inputs={"文件类型": filename})
             loaded_contents = _load_contents(runtime, contents, file_key)
+            note(outputs={"实际字节数": len(loaded_contents)})
         error_code = "KB_QA_FILE_PARSE_FAILED"
         try:
             with run.stage("parse_file"):
+                note(inputs={"实际字节数": len(loaded_contents), "文件类型": filename})
                 pairs, failed_rows = _parse_qa_file(filename, loaded_contents)
+                note(outputs={"有效行数": len(pairs), "无效行数": len(failed_rows)},
+                     result="failure" if not pairs else "partial_failure" if failed_rows else None)
         except _SafeQAImportError:
             raise
         except Exception:
@@ -260,8 +270,10 @@ def process_qa_import(
             handoffs.append("wiki_incomplete" if failed_rows else "wiki")
         ensure_document_active(runtime, normalized_document_id)
         with run.stage("persist_chunks"):
+            note(inputs={"待写入数": len(chunks)})
             persist_batch(runtime, normalized_document_id, batch, chunks,
                           message=merge_progress(None, progress_lines), handoffs=handoffs)
+            note(result="saved", outputs={"已保存数": len(chunks)})
         logger.info(
             "QA import completed: document=%s imported=%s failed=%s",
             normalized_document_id,

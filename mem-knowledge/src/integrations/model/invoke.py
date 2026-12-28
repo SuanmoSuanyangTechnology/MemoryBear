@@ -123,7 +123,7 @@ class KBAsyncInvokeTransport(AsyncInvokeTransport):
 
     async def call(self, request: InvokeRequest, target: InvokeTarget) -> Any:
         try:
-            with Generation(request) as generation:
+            with Generation(request, target) as generation:
                 result = await super().call(request, target)
                 generation.capture(result)
                 return result
@@ -134,7 +134,7 @@ class KBAsyncInvokeTransport(AsyncInvokeTransport):
         self, request: InvokeRequest, target: InvokeTarget
     ) -> AsyncIterator[InvokeFrame]:
         try:
-            with Generation(request) as generation:
+            with Generation(request, target) as generation:
                 async for frame in super().stream(request, target):
                     generation.capture(frame)
                     yield frame
@@ -151,7 +151,7 @@ class KBSyncInvokeTransport(SyncInvokeTransport):
 
     def call(self, request: InvokeRequest, target: InvokeTarget) -> Any:
         try:
-            with Generation(request) as generation:
+            with Generation(request, target) as generation:
                 result = super().call(request, target)
                 generation.capture(result)
                 return result
@@ -162,7 +162,7 @@ class KBSyncInvokeTransport(SyncInvokeTransport):
         self, request: InvokeRequest, target: InvokeTarget
     ) -> Iterator[InvokeFrame]:
         try:
-            with Generation(request) as generation:
+            with Generation(request, target) as generation:
                 for frame in super().stream(request, target):
                     generation.capture(frame)
                     yield frame
@@ -175,7 +175,7 @@ class KBGrpcAsyncInvokeTransport(GrpcAsyncInvokeTransport):
 
     async def call(self, request: InvokeRequest, target: InvokeTarget) -> Any:
         try:
-            with Generation(request) as generation:
+            with Generation(request, target) as generation:
                 result = await super().call(request, target)
                 generation.capture(result)
                 return result
@@ -186,7 +186,7 @@ class KBGrpcAsyncInvokeTransport(GrpcAsyncInvokeTransport):
         self, request: InvokeRequest, target: InvokeTarget
     ) -> AsyncIterator[InvokeFrame]:
         try:
-            with Generation(request) as generation:
+            with Generation(request, target) as generation:
                 async for frame in super().stream(request, target):
                     generation.capture(frame)
                     yield frame
@@ -199,7 +199,7 @@ class KBGrpcSyncInvokeTransport(GrpcSyncInvokeTransport):
 
     def call(self, request: InvokeRequest, target: InvokeTarget) -> Any:
         try:
-            with Generation(request) as generation:
+            with Generation(request, target) as generation:
                 result = super().call(request, target)
                 generation.capture(result)
                 return result
@@ -210,7 +210,7 @@ class KBGrpcSyncInvokeTransport(GrpcSyncInvokeTransport):
         self, request: InvokeRequest, target: InvokeTarget
     ) -> Iterator[InvokeFrame]:
         try:
-            with Generation(request) as generation:
+            with Generation(request, target) as generation:
                 for frame in super().stream(request, target):
                     generation.capture(frame)
                     yield frame

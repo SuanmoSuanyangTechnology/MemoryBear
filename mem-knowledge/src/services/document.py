@@ -800,6 +800,8 @@ async def dispatch_parse_result(
                 )
                 if snapshot.reserved_task_id:
                     publish_options["reserved_batch"] = True
+                if isinstance(dispatcher, TaskDispatcher):
+                    publish_options["operation"] = snapshot.operation
                 if snapshot.qa_knowledge_id is not None:
                     task_id = await dispatcher.send(
                         "app.core.rag.tasks.import_qa_chunks",

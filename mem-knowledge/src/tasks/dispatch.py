@@ -60,6 +60,7 @@ class TaskDispatcher:
         headers: Mapping[str, Any] | None = None,
         connect_before_publish: bool = False,
         reserved_batch: bool = False,
+        operation: str | None = None,
         countdown: int | None = None,
         soft_time_limit: int | None = None,
     ) -> str:
@@ -73,6 +74,7 @@ class TaskDispatcher:
             headers=dict(headers) if headers is not None else None,
             connect_before_publish=connect_before_publish,
             reserved_batch=reserved_batch,
+            operation=operation,
             countdown=countdown,
             soft_time_limit=soft_time_limit,
         )
@@ -88,6 +90,7 @@ class TaskDispatcher:
         headers: Mapping[str, Any] | None = None,
         connect_before_publish: bool = False,
         reserved_batch: bool = False,
+        operation: str | None = None,
         countdown: int | None = None,
         soft_time_limit: int | None = None,
     ) -> str:
@@ -125,7 +128,13 @@ class TaskDispatcher:
                     batch = batch_identity("qa" if qa else "parse", task_id)
                     existing = append and (kwargs or {}).get("file_key") is None
                     if not existing:
-                        root = self._runtime.document_telemetry.begin("document.register")
+                        root = self._runtime.document_telemetry.begin(
+                            "document.register",
+                            inputs={
+                                "操作": operation,
+                                "文件类型": args[2] if args and len(args) > 2 else "",
+                            },
+                        )
                         if root:
                             parent = Parent(root.trace_id, root.id)
                     run, source = register_batch(
@@ -138,14 +147,24 @@ class TaskDispatcher:
                         file_key, file_name = source
                         args = [file_key, doc_id, file_name]
                     registered = (doc_id, batch, existing)
-                except BatchInProgress:
-                    finish(root)
+                    if root and run:
+                        root.correlate(run.run_id, task_id)
+                        root.record(inputs={"轮次": run.run_seq})
+                        logger.info(
+                            "文档追踪关联 run_id=%s task_id=%s trace_id=%s run_ref=%s",
+                            run.run_id, task_id, root.trace_id, root.metadata["run_ref"],
+                        )
+                except BatchInProgress as exc:
+                    finish(root, result="unknown" if exc.uncertain else "coalesced")
                     raise
-                except KnowledgeError:
-                    finish(root, failed=True)
+                except KnowledgeError as exc:
+                    if reserved_batch and exc.diagnostic == "reparse superseded":
+                        finish(root, result="superseded")
+                    else:
+                        finish(root, failed=True, code=exc.code)
                     raise
                 except Exception as exc:
-                    finish(root, failed=True)
+                    finish(root, failed=True, code="KB_TASK_DISPATCH_FAILED", exc=exc)
                     if self._classify_preparation_errors:
                         raise TaskNotPublishedError() from exc
                     raise
@@ -185,7 +204,11 @@ class TaskDispatcher:
                 if not getattr(result, "id", None):
                     raise KnowledgeError.from_code("KB_TASK_DISPATCH_CONFIG_INVALID")
         except Exception as exc:
-            finish(root, failed=True)
+            unpublished = isinstance(exc, TaskNotPublishedError)
+            finish(
+                root, result="failure" if unpublished else "unknown", exc=exc,
+                code="KB_TASK_DISPATCH_FAILED" if unpublished else "KB_TASK_DISPATCH_UNKNOWN",
+            )
             if registered is not None:
                 from ..services.chunk_batches import dispatch_failed
 
@@ -217,7 +240,7 @@ class TaskDispatcher:
             except Exception as exc:
                 # Broker 已确认。不能因状态补写故障清除占用或再发一次消息。
                 logger.warning("派发确认未写入 run_id=%s cause=%s", run.run_id, type(exc).__name__)
-        finish(root)
+        finish(root, result="submitted")
         return str(result.id)
 
     async def revoke(self, task_id: str) -> bool:

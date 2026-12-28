@@ -558,6 +558,10 @@ class TaskRun(AbstractContextManager["TaskRun"]):
                 )
                 return
             self._terminal = True
+        if self.context.role in {"document_worker", "qa_import_worker"}:
+            from ..processing.telemetry import source_result
+
+            source_result(outcome.value, error_code, counts, exc)
         event_name = {
             BusinessOutcome.FAILURE: "kb_task_failed",
             BusinessOutcome.RETRY: "kb_task_retry",

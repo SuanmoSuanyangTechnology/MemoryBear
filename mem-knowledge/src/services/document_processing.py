@@ -36,6 +36,7 @@ from ..models.owned import Document, Knowledge
 from ..models.references import Workspace
 from ..parser_configuration import to_runtime
 from ..processing.recorder import recording
+from ..processing.telemetry import note
 from ..rag.chunk.context import (
     ChunkOutputMode,
     build_chunk_context,
@@ -790,12 +791,20 @@ def process_document(
             run.finish(BusinessOutcome.SUCCESS)
             return "Document source already committed."
         recorder = tracking.enter_context(recording(runtime, started.attempt))
+        note(inputs={"文件类型": file_name})
         with run.stage("load_snapshot"):
+            note(inputs={"文件类型": file_name})
             snapshot = _load_snapshot(
                 runtime,
                 normalized_document_id,
                 file_name,
             )
+            note(outputs={
+                "启用父子分块": snapshot.parent_child_mode,
+                "启用向量索引": snapshot.rag_enabled,
+            })
+        note(inputs={"启用父子分块": snapshot.parent_child_mode,
+                     "启用向量索引": snapshot.rag_enabled})
         document_label = snapshot.file_name or str(normalized_document_id)
         run.progress(
             stage="load_snapshot", fraction=None, detail="document_models_resolved",
@@ -809,19 +818,33 @@ def process_document(
         )
         failure_stage = "检查解析配置"
         with run.stage("preflight"):
+            note(inputs={"文件类型": snapshot.file_name})
             preflight = _preflight_document(runtime, snapshot, file_key)
+            note(outputs={
+                "问题数上限": preflight.auto_questions_topn,
+                "启用多模态": preflight.vision_model is not None,
+            })
         if _should_abort(runtime, normalized_document_id):
             raise _ParseAborted
 
         failure_stage = "读取源文件"
         with run.stage("download_file"):
+            note(inputs={"文件类型": snapshot.file_name})
             file_binary = _download_file(runtime, file_key)
+            note(outputs={"实际字节数": len(file_binary or b""), "是否为空": not file_binary},
+                 result=None if file_binary else "failure",
+                 code=None if file_binary else "KB_DOC_EMPTY")
         if not file_binary:
             empty_file = True
             failure_hint = "源文件为空，请检查文件后重新上传"
             raise OSError(f"Downloaded empty file from storage: {file_key}")
         with run.stage("estimate_pages"):
+            note(inputs={"实际字节数": len(file_binary), "页数上限": runtime.settings.max_document_pages})
             estimated_pages = _estimate_pages(snapshot.file_name, file_binary)
+            over_limit = estimated_pages is not None and estimated_pages > runtime.settings.max_document_pages
+            note(outputs={"估算页数": estimated_pages, "超出上限": over_limit},
+                 result="failure" if over_limit else None,
+                 code="KB_DOC_PAGE_LIMIT_EXCEEDED" if over_limit else None)
         if estimated_pages is not None and estimated_pages > runtime.settings.max_document_pages:
             progress_lines.append(progress_line(
                 f"文档共 {estimated_pages} 页，超过 {runtime.settings.max_document_pages} 页的上限，请拆分后上传"
@@ -865,12 +888,15 @@ def process_document(
         failure_stage = "解析文档"
         progress_lines.append(progress_line(f"开始解析文档{pages}"))
         with run.stage("parse"):
+            note(inputs={"文件类型": snapshot.file_name, "实际字节数": len(file_binary),
+                         "估算页数": estimated_pages})
             try:
                 parsed = parse_document_chunks(
                     runtime, snapshot, file_binary, progress_callback, preflight.vision_model,
                     on_source_parsed=recorder.parsed,
                 )
                 recorder.parsed()
+                note(outputs={"分块数": len(parsed[0] if snapshot.parent_child_mode else parsed)})
             finally:
                 recorder.flush_media()
         if snapshot.parent_child_mode:
@@ -892,6 +918,10 @@ def process_document(
         total_chunks = len(child_result)
         failure_stage = "生成分块"
         with run.stage("prepare_chunks"):
+            note(inputs={"启用父子分块": snapshot.parent_child_mode,
+                         "目标长度": snapshot.parser_config.get("chunk_token_num"),
+                         "重叠长度": snapshot.parser_config.get("chunk_overlap")},
+                 outputs={"子分块数": total_chunks, "父分块数": len(parent_result)})
             # 空批次一旦提交会替换旧分块，并触发索引完成和下游交接。
             if not total_chunks:
                 failure_hint = parser_hint or "未提取到可用内容，请检查原文件是否有正文，或调整解析设置后重试"
@@ -913,11 +943,15 @@ def process_document(
                 progress_lines.append(progress_line("开始根据文档生成问答"))
                 qa_failures: list[str | None] = []
                 with run.stage("generate_qa"):
+                    note(inputs={"分块数": total_chunks, "问题数上限": preflight.auto_questions_topn})
                     all_chunks = _auto_qa_chunks(
                         runtime, snapshot, preflight.chat_model, child_result,
                         preflight.auto_questions_topn, snapshot.parser_config.get("qa_prompt"),
                         qa_failures,
                     )
+                    note(result="partial_failure" if qa_failures else "generated",
+                         outputs={"生成问答数": len(all_chunks) - total_chunks,
+                                  "失败数": len(qa_failures)})
                 qa_count = len(all_chunks) - total_chunks
                 summary = f"已生成 {qa_count} 组问答" if qa_count else "未生成问答"
                 if qa_failures:
@@ -930,6 +964,7 @@ def process_document(
                 progress_lines.append(progress_line(summary))
             else:
                 all_chunks = _normal_chunks(snapshot, child_result)
+            note(outputs={"分块数": len(all_chunks)})
         if _should_abort(runtime, normalized_document_id):
             raise _ParseAborted
         handoffs = ["wiki"] if started.wiki else []
@@ -942,9 +977,12 @@ def process_document(
         failure_stage = "保存分块"
         progress_lines.append(progress_line("开始建立检索索引" if snapshot.rag_enabled else "开始保存分块"))
         with run.stage("persist_chunks"):
+            note(inputs={"待写入数": len(all_chunks), "需要索引": snapshot.rag_enabled})
             persist_batch(runtime, normalized_document_id, batch, all_chunks,
                           message=merge_progress(None, progress_lines), handoffs=handoffs,
                           media_enabled=preflight.vision_model is not None)
+            note(result="saved", outputs={"已保存数": len(all_chunks)})
+        note(outputs={"需要索引": snapshot.rag_enabled})
         run.finish(
             BusinessOutcome.SUCCESS,
             counts={"chunks": total_chunks},
@@ -955,6 +993,8 @@ def process_document(
 
         aborted = isinstance(exc, (_ParseAborted, BatchSuperseded, WikiSuperseded))
         if aborted:
+            note(result="superseded" if isinstance(exc, (BatchSuperseded, WikiSuperseded))
+                 else "aborted")
             logger.info("Document parsing aborted: document=%s", normalized_document_id)
             run.finish(
                 BusinessOutcome.ABORTED,
@@ -970,12 +1010,13 @@ def process_document(
         advice = model_advice(model_progress_reason(exc))
         message = failure_hint or _parse_failure_hint(exc) or failure(failure_stage, advice)
         progress_lines.append(progress_line(message))
+        error_code = _failure_code(exc, empty_file)
         if normalized_document_id is not None:
             try:
 
                 fail_batch(
                     runtime, normalized_document_id, batch, merge_progress(None, progress_lines),
-                    code=_failure_code(exc, empty_file),
+                    code=error_code,
                 )
             except Exception as state_exc:  # noqa: BLE001 - preserve task result.
                 logger.warning(
@@ -985,7 +1026,7 @@ def process_document(
                 )
         run.finish(
             BusinessOutcome.FAILURE,
-            error_code="KB_DOC_PROCESSING_FAILED",
+            error_code=error_code,
             exc=exc,
         )
         return f"parse document '{document_label}' failed."

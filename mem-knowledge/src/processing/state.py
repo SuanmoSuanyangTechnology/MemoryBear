@@ -44,6 +44,8 @@ class Attempt:
     number: int
     trace_id: str | None
     parent_span_id: str | None
+    kb_id: uuid.UUID | None = None
+    task_id: str | None = None
 
 
 def _move(run: Run, status: str) -> None:
@@ -200,7 +202,10 @@ def pickup(db: Session, doc: Document, batch: str, *, wiki_version: int | None) 
                 stage.status = "pending"
                 stage.started_at = stage.ended_at = stage.error_code = None
         _save(db, run)
-    return Attempt(run.run_id, run.attempt, run.trace_id, run.parent_span_id)
+    return Attempt(
+        run.run_id, run.attempt, run.trace_id, run.parent_span_id, run.kb_id,
+        run.source_batch_id.partition(":")[2],
+    )
 
 
 def phase(
