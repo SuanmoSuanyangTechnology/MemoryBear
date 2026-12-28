@@ -40,7 +40,7 @@ import RelatedWikiDrawer, { type RelatedWikiDrawerRef } from './RelatedWikiDrawe
 import CreateFolderModal from '../../CreateFolderModal';
 import { mediaGroup } from '../../../modelOptions';
 import UploadFileModalV1, { type UploadFileModalV1Ref } from '../../UploadFileModalV1';
-import type { V1DocumentListQuery, V1DocumentsItem } from '../../../typesDocumentV1'
+import type { ProcessingDispatchResult, V1DocumentListQuery, V1DocumentsItem } from '../../../typesDocumentV1'
 import { isQaDocument } from '../../../typesDocumentV1'
 import DocumentDetailDrawer, { type DocumentDetailDrawerRef } from './DocumentDetailDrawer';
 import Tag from '@/components/Tag';
@@ -221,6 +221,20 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
     uploadRef.current?.nativeElement?.querySelector('input')?.click();
   };
 
+  const onReparse = (id: string, processing: ProcessingDispatchResult) => {
+    tracking.onDispatch(id, processing);
+    switch (processing.status) {
+      case 'submitted':
+        return messageApi.success(t('knowledgeBase.uploadModal.rechunkSuccess'));
+      case 'already_processing':
+        return messageApi.info(t('knowledgeBase.uploadModal.reparseRunning'));
+      case 'dispatch_failed':
+        return messageApi.error(t('knowledgeBase.uploadModal.reparseFailed'));
+      case 'dispatch_unknown':
+        return messageApi.warning(t('knowledgeBase.uploadModal.reparseUnknown'));
+    }
+  };
+
   const handleRechunking = (item: V1DocumentsItem) => {
     const canConfigure = mediaGroup(item.file_name) && hasAction('business.knowledge:save_config');
     modal.confirm({
@@ -232,16 +246,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
           return;
         }
         return rechunkDocumentV1(item.id)
-          .then(({ processing }) => {
-            tracking.onDispatch(item.id, processing);
-            if (processing.status === 'dispatch_failed' || processing.status === 'dispatch_unknown') {
-              messageApi.warning(t('knowledgeBase.uploadModal.dispatchIssue'));
-            } else if (processing.status === 'already_processing') {
-              messageApi.info(t('knowledgeBase.processing'));
-            } else {
-              messageApi.success(t('knowledgeBase.uploadModal.rechunkSuccess'));
-            }
-          })
+          .then(({ processing }) => { onReparse(item.id, processing); })
       },
     })
   };
@@ -524,7 +529,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       <UploadFileModalV1
         ref={uploadFileModalRef}
         refresh={refreshAfterFileChange}
-        onRechunk={tracking.onDispatch}
+        onRechunk={onReparse}
         onRequestFiles={() => openFilePicker('append')}
       />
       <CreateFolderModal ref={createFolderModalRef} refreshTable={onRefreshDirectory} />

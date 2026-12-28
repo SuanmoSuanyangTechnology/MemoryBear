@@ -447,13 +447,6 @@ const useUploadFileModal = ({ refresh, onRechunk }: UploadFileModalV1Props) => {
             .then(() => rechunkDocumentV1(documentId))
             .then((result) => {
               onRechunk?.(documentId, result.processing);
-              if (hasDispatchIssue(result.processing)) {
-                messageApi.warning(t('knowledgeBase.uploadModal.dispatchIssue'));
-              } else if (result.processing.status === 'already_processing') {
-                messageApi.info(t('knowledgeBase.processing'));
-              } else {
-                messageApi.success(t('knowledgeBase.uploadModal.rechunkSuccess'));
-              }
             });
         }
 
