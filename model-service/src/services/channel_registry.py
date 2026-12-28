@@ -220,8 +220,10 @@ def supports_custom(provider: str, family: str) -> bool:
     if family in LLM_FAMILY_TYPES:
         return provider in OPENAI_CHAT_PROVIDERS
     if family == "embedding":
-        return provider in OPENAI_EMBEDDING_PROVIDERS
-    return provider == ModelProvider.OPENAI and family in {"rerank", "image", "video", "asr"}
+        return provider in OPENAI_EMBEDDING_PROVIDERS or provider == ModelProvider.DASHSCOPE
+    return provider in {ModelProvider.OPENAI, ModelProvider.DASHSCOPE} and family in {
+        "rerank", "image", "video", "asr",
+    }
 
 
 def supports_custom_profile(row: ModelConfig) -> bool:

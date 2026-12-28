@@ -69,6 +69,19 @@ def resolve_new_members(
 
     added = unique.keys() - prior.keys()
     if added:
+        custom_ids = [key for key in added if isinstance(key, UUID)]
+        if custom_ids:
+            # 与连接切换供应商互斥。按相同顺序锁定新增绑定，再校验声明。
+            db.execute(
+                select(ModelConfig.id)
+                .where(
+                    ModelConfig.tenant_id == tenant_id,
+                    ModelConfig.id.in_(custom_ids),
+                    ModelConfig.custom_channel_id.is_not(None),
+                )
+                .order_by(ModelConfig.id)
+                .with_for_update(read=True)
+            ).all()
         rows = management_members(db, tenant_id, added)
         bound = {
             key for key in added if isinstance(key, UUID) or key[0] == ModelProvider.SPEEDBEAR
