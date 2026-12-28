@@ -3,8 +3,6 @@
 # memory-jobs 负责单用户执行投递与后续派发；
 # Enterprise 只在配置提交后唤醒 sweep，Beat 启用时补偿漏投。
 
-# 消息投递：沿用 Celery 队列与错峰策略，检查队列余量并发送派发或单用户执行消息。
-
 from celery import Celery, current_app
 from task_bridge.mem_router import QueueName, TaskName, TaskPriority
 
@@ -45,11 +43,14 @@ class JobPublisher:
         return broker_depth(self.app, WORK_QUEUE)
 
     def dispatch_backfill(self) -> None:
-        if broker_depth(self.app, SWEEP_QUEUE) < 20:
-            self.app.send_task(
-                DISPATCH, queue=SWEEP_QUEUE, priority=int(TaskPriority.BACKGROUND),
-                expires=30, ignore_result=True, retry=False,
-            )
+        self.app.send_task(
+            DISPATCH,
+            queue=SWEEP_QUEUE,
+            priority=int(TaskPriority.BACKGROUND),
+            expires=30,
+            ignore_result=True,
+            retry=False,
+        )
 
     def execute_backfill(
         self, run_id: str, user: str, token: str, *, dispatch_index: int, expires: int
