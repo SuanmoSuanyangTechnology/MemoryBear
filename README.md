@@ -180,6 +180,8 @@ cd MemoryBear
 3. Start the scheduler, workers and Beat. Initialize the administrator. Point the frontend `/api` proxy at `http://127.0.0.1:8000` before starting the web app.
 4. Configure workspace models and verify an asynchronous write followed by a read.
 
+Once a MemoryBear instance is running, try the [minimal Memory Write & Read API example](./examples/minimal-memory-api.md) (create an end user, write `"I prefer unsweetened black tea."`, and ask `"What tea do I like?"`).
+
 ### Docker Compose limitations
 
 The current [Compose file](./api/docker-compose.yml) documents the API port mapping (`8002:8000`) and some worker settings. It cannot start a complete deployment on its own.

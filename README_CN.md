@@ -180,6 +180,8 @@ cd MemoryBear
 3. 启动任务调度器、Worker 和 Beat，初始化管理员。将前端 `/api` 代理改为 `http://127.0.0.1:8000` 后启动前端。
 4. 配置工作空间模型，完成一次异步写入和检索。
 
+服务启动后，可参考 [最小记忆写入与读取 API 示例](./examples/minimal-memory-api.md)（英文），使用 `curl` 完成创建终端用户、写入偏好并检索的完整流程。
+
 ### Docker Compose 的适用范围
 
 当前 [Compose 文件](./api/docker-compose.yml)记录了 API 的端口映射（`8002:8000`）和部分 Worker 配置，暂时无法独立启动完整环境。
