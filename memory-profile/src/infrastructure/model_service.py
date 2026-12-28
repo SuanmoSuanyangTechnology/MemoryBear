@@ -125,7 +125,7 @@ class ProfileChatModel(RemoteRedBearChatModel):
                 "call_structured: structured output rejected; falling back to prompt-only JSON",
             )
             return _parse_or_wrap(await self.ainvoke(input), schema, include_raw)
-        if isinstance(outcome, dict) and "parsed" in outcome and "raw" in outcome:
+        if isinstance(outcome, Mapping) and "parsed" in outcome and "raw" in outcome:
             if include_raw:
                 return outcome
             parsed = outcome.get("parsed")
@@ -140,11 +140,15 @@ _INVALID_PARAMETER_CODE = 1003
 _STRUCTURED_REJECTION_STATUSES = frozenset({400, 422})
 _TOOL_CAPABILITY_MARKERS = (
     "模型未声明请求所需的能力",
-    "tool",
+    "不支持工具调用",
+    "tools 暂不支持",
+    "tool_choice 暂不支持",
+    "tool calling",
+    "tool use",
+    "toolconfig",
     "function calling",
     "function_call",
     "工具调用",
-    "工具",
 )
 
 
@@ -201,8 +205,16 @@ def _call_field(call: Any, name: str) -> Any:
     return getattr(call, name, None)
 
 
+def _raw_text(raw: Any) -> str | None:
+    if isinstance(raw, Mapping):
+        content = raw.get("content")
+        return content if isinstance(content, str) else None
+    text = getattr(raw, "text", None)
+    return text if isinstance(text, str) else None
+
+
 def _matching_calls(raw: Any, attr: str, tool_name: str | None) -> list[Any]:
-    calls = getattr(raw, attr, None) or []
+    calls = _call_field(raw, attr) or []
     if not tool_name:
         return list(calls)
     return [call for call in calls if _call_field(call, "name") == tool_name]
@@ -226,12 +238,13 @@ def _parse_raw_structured(outcome: dict[str, Any], schema: Any) -> Any:
         args = _call_field(call, "args")
         if isinstance(args, str) and args.strip():
             try:
-                return StructResponse(schema)._convert(args)
+                return args | StructResponse(schema)
             except Exception as exc:
                 validation_error = exc
-    if raw is not None:
+    raw_text = _raw_text(raw)
+    if raw_text and raw_text.strip():
         try:
-            return raw | StructResponse(schema)
+            return raw_text | StructResponse(schema)
         except Exception as exc:
             if validation_error is None and initial_error is None:
                 initial_error = exc
