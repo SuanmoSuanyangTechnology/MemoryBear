@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
@@ -10,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from redbear_model import ModelProfile
 from sqlalchemy import or_, select, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.dependencies import Principal
@@ -787,6 +789,12 @@ async def _check_chunk_mode(
         await validate_chunk_method(db, knowledge.id, current, proposed.chunk_method)
 
 
+class _ReparseBusy(Exception):
+    def __init__(self, generation: tuple[uuid.UUID | None, str | None]):
+        super().__init__("source document locked")
+        self.generation = generation
+
+
 async def apply_knowledge_update(
     db: AsyncSession,
     plan: KnowledgeUpdatePlan,
@@ -794,6 +802,32 @@ async def apply_knowledge_update(
     *,
     wiki_backfill_batch_size: int | None = None,
     max_folder_depth: int | None = None,
+) -> KnowledgeMutationOutcome:
+    # 仅重试换模型时未取得全部文档的事务。回滚后再等，发布消息仍只发生在提交之后。
+    generation = None
+    for delay in (0, 0.02, 0.05, 0.1, 0.2, 0.4, 0.6):
+        if delay:
+            await asyncio.sleep(delay)
+        try:
+            return await _apply_knowledge_update_once(
+                db, plan, principal, generation,
+                wiki_backfill_batch_size=wiki_backfill_batch_size,
+                max_folder_depth=max_folder_depth,
+            )
+        except _ReparseBusy as exc:
+            await db.rollback()
+            generation = exc.generation
+    raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="source documents busy")
+
+
+async def _apply_knowledge_update_once(
+    db: AsyncSession,
+    plan: KnowledgeUpdatePlan,
+    principal: Principal,
+    generation: tuple[uuid.UUID | None, str | None] | None,
+    *,
+    wiki_backfill_batch_size: int | None,
+    max_folder_depth: int | None,
 ) -> KnowledgeMutationOutcome:
     knowledge = await _resolve_knowledge_update_target(
         db,
@@ -846,6 +880,9 @@ async def apply_knowledge_update(
     )
     if knowledge is None:
         raise _not_found()
+    current_generation = (knowledge.embedding_id, knowledge.chunk_index_name)
+    if generation is not None and generation != current_generation:
+        raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="embedding changed")
     current_config = knowledge_configuration(knowledge)
     update_fields = dict(plan.update_fields)
     if "parser_config" in update_fields:
@@ -891,7 +928,12 @@ async def apply_knowledge_update(
         from .knowledge_commands import stage_reparse
 
         await switch_embedding_index(db, knowledge, update_fields["embedding_id"])
-        snapshots, missing_sources = await stage_reparse(db, knowledge.id)
+        try:
+            snapshots, missing_sources = await stage_reparse(db, knowledge.id)
+        except DBAPIError as exc:
+            if getattr(exc.orig, "sqlstate", None) != "55P03":
+                raise
+            raise _ReparseBusy(current_generation) from exc
         knowledge.chunk_num = 0
     for field, value in update_fields.items():
         if field != "parser_config" and hasattr(knowledge, field):

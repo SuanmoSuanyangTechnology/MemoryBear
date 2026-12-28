@@ -39,7 +39,8 @@ async def stage_reparse(
             Document.chunks_delete_requested_at.is_(None),
         )
         .order_by(Document.id)
-        .with_for_update(of=Document)
+        # 文档进度触发器会反向更新库统计。此时已持有库锁，不能再等待文档锁。
+        .with_for_update(of=Document, nowait=True)
         .execution_options(populate_existing=True)
     )
     snapshots = []
