@@ -27,6 +27,14 @@ class KnowledgeSettings(BaseSettings):
     )
 
     service_name: Literal["mem-knowledge"] = "mem-knowledge"
+    kb_langfuse_enabled: bool = Field(default=False, validation_alias="KB_LANGFUSE_ENABLED")
+    langfuse_host: str = Field(default="", validation_alias="LANGFUSE_HOST")
+    langfuse_public_key: SecretStr | None = Field(
+        default=None, validation_alias="LANGFUSE_PUBLIC_KEY",
+    )
+    langfuse_secret_key: SecretStr | None = Field(
+        default=None, validation_alias="LANGFUSE_SECRET_KEY",
+    )
 
     kb_knowledge_folder_max_depth: int = Field(
         default=3, ge=1, validation_alias="KB_KNOWLEDGE_FOLDER_MAX_DEPTH",

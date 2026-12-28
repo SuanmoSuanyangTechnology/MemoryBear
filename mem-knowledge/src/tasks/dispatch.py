@@ -15,6 +15,7 @@ from observability_core.trace import get_trace_id
 
 from ..application.bootstrap import get_settings
 from ..errors import KnowledgeError
+from ..processing.telemetry import Parent, finish
 from .celery_app import PUBLISHABLE_KNOWLEDGE_TASK_ROUTES, celery_app
 from .observability import current_parent_task_id
 
@@ -101,6 +102,7 @@ class TaskDispatcher:
                 f"Invalid queue for knowledge task: {name}",
             )
         registered = None
+        root = parent = None
         if self._runtime is not None and name in {
             "app.core.rag.tasks.parse_document",
             "app.core.rag.tasks.import_qa_chunks",
@@ -119,8 +121,13 @@ class TaskDispatcher:
                     doc_id = uuid.UUID(str(document_id))
                     batch = batch_identity("qa" if qa else "parse", task_id)
                     existing = append and (kwargs or {}).get("file_key") is None
+                    if not existing:
+                        root = self._runtime.document_telemetry.begin("document.register")
+                        if root:
+                            parent = Parent(root.trace_id, root.id)
                     source = register_batch(
                         self._runtime, doc_id, batch, mode, existing_document=existing,
+                        trace=(parent.trace_id, parent.span_id) if parent else None,
                         rechunk_scope=self._rechunk_scope,
                     )
                     if source is not None:
@@ -128,8 +135,10 @@ class TaskDispatcher:
                         args = [file_key, doc_id, file_name]
                     registered = (doc_id, batch, existing)
                 except KnowledgeError:
+                    finish(root, failed=True)
                     raise
                 except Exception as exc:
+                    finish(root, failed=True)
                     if self._classify_preparation_errors:
                         raise TaskNotPublishedError() from exc
                     raise
@@ -142,6 +151,7 @@ class TaskDispatcher:
                     key: value
                     for key, value in {
                         **(headers or {}),
+                        **({"traceparent": parent.header} if parent else {}),
                         "kb_published_at_ms": int(time.time() * 1000),
                         "kb_trace_id": get_trace_id() or None,
                         "kb_parent_task_id": current_parent_task_id(),
@@ -168,6 +178,7 @@ class TaskDispatcher:
                 if not getattr(result, "id", None):
                     raise KnowledgeError.from_code("KB_TASK_DISPATCH_CONFIG_INVALID")
         except Exception as exc:
+            finish(root, failed=True)
             if registered is not None:
                 from ..services.chunk_batches import dispatch_failed
 
@@ -190,6 +201,7 @@ class TaskDispatcher:
                 f"Failed to dispatch knowledge task: {name}",
                 http_status_override=503 if isinstance(exc, OperationalError) else 500,
             ) from exc
+        finish(root)
         return str(result.id)
 
     async def revoke(self, task_id: str) -> bool:

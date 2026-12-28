@@ -148,6 +148,18 @@ class _ParseAborted(RuntimeError):
     pass
 
 
+def _failure_code(exc: Exception, empty: bool) -> str:
+    # 对外只返回可枚举原因，原始异常和文件路径留在原诊断链路。
+    if empty:
+        return "KB_DOC_EMPTY"
+    for cause in (exc, exc.__cause__):
+        if isinstance(cause, (FileNotDecryptedError, WrongPasswordError)):
+            return "KB_DOC_ENCRYPTED"
+        if isinstance(cause, PdfReadError):
+            return "KB_DOC_UNREADABLE"
+    return "KB_DOC_PROCESSING_FAILED"
+
+
 def _parse_failure_hint(exc: Exception) -> str | None:
     # 只根据确定的类型提示解密或检查文件，不能把服务异常一概归咎于原文件。
     for cause in (exc, exc.__cause__):
@@ -760,6 +772,7 @@ def process_document(
     """解析文档并提交 PG，ES 及下游交接由持久批次驱动。"""
 
     progress_lines = [progress_line("已接收文档处理任务")]
+    empty_file = False
     failure_stage = "读取文档配置"
     failure_hint = None
     parser_hint = None
@@ -804,6 +817,7 @@ def process_document(
         with run.stage("download_file"):
             file_binary = _download_file(runtime, file_key)
         if not file_binary:
+            empty_file = True
             failure_hint = "源文件为空，请检查文件后重新上传"
             raise OSError(f"Downloaded empty file from storage: {file_key}")
         with run.stage("estimate_pages"):
@@ -959,7 +973,10 @@ def process_document(
         if normalized_document_id is not None:
             try:
 
-                fail_batch(runtime, normalized_document_id, batch, merge_progress(None, progress_lines))
+                fail_batch(
+                    runtime, normalized_document_id, batch, merge_progress(None, progress_lines),
+                    code=_failure_code(exc, empty_file),
+                )
             except Exception as state_exc:  # noqa: BLE001 - preserve task result.
                 logger.warning(
                     "Failed to persist parse failure state: document=%s error_type=%s",

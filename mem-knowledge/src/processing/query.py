@@ -168,13 +168,20 @@ def _postprocess(stage: Stage, related) -> ProcessingStage:
     ):
         wiki_status = "skipped"
     wiki_end = state.updated_at if wiki_status not in OPEN_STAGES else None
+    wiki_error = None
+    if wiki_status == "failed":
+        wiki_error = (
+            "WIKI_MODEL_TIMEOUT"
+            if state.error_code in {"WIKI_MODEL_TIMEOUT", "KB_WIKI_MODEL_TIMEOUT"}
+            else "KB_WIKI_PROCESSING_FAILED"
+        )
     wiki = _stage(
         "wiki",
         wiki_status,
         stage.started_at,
         wiki_end,
         state.failure_attempt + int(wiki_status in {"running", "succeeded"}),
-        "KB_WIKI_PROCESSING_FAILED" if wiki_status == "failed" else None,
+        wiki_error,
     )
     if jobs:
         faq_status = _summary({item.status for item in jobs})
@@ -259,13 +266,19 @@ async def _read(
     for key, run in runs.items():
         main = stages[key]
         last = _postprocess(main["postprocess"], post.get(key))
+        detail_code = run.status_detail
+        if run.document_status == "completed":
+            for child in last.children:
+                if child.status in {"failed", "partial_failed"}:
+                    detail_code = f"{child.code}_failed"
+                    break
         state = ProcessingState(
             run_id=run.run_id,
             run_seq=run.run_seq,
             revision=run.revision,
             document_status=run.document_status,
             current_stage=run.current_stage,
-            status_detail=run.status_detail,
+            status_detail=detail_code,
             postprocess_status=last.status,
         )
         result[key] = run, state, main, last

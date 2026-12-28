@@ -61,7 +61,7 @@ class AudioChunkPipeline(ChunkPipeline):
         if ctx.callback:
             ctx.callback(0.1, "Use media model to transcribe audio.")
         # 模型按构造时绑定的 URL 读取原件，无需再写本地临时文件。
-        with media_call():
+        with media_call(blocking=True):
             text, _ = ctx.vision_model.transcription(ctx.filename)
         return _media_text(ctx, text, ModelRole.AUDIO_TRANSCRIPTION, "Finish audio transcription.")
 
@@ -72,7 +72,7 @@ class PictureVideoChunkPipeline(ChunkPipeline):
             raise ValueError("不支持的视频格式")
         if ctx.vision_model is None:
             raise RuntimeError("video2text model config is unavailable")
-        with media_call():
+        with media_call(blocking=True):
             text, _ = ctx.vision_model.chat(
                 system="", history=[], gen_conf={}, video_bytes=ctx.binary, filename=ctx.filename,
             )

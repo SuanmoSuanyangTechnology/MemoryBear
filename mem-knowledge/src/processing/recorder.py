@@ -10,6 +10,7 @@ from threading import Lock
 
 from ..utils.datetime_utils import utcnow_naive
 from .state import Attempt, phase
+from .telemetry import observe, source_link
 
 logger = logging.getLogger(__name__)
 _current: ContextVar[Recorder | None] = ContextVar("document_recorder", default=None)
@@ -40,12 +41,12 @@ class Recorder:
             self._chunking = True
             self._phase("chunking", utcnow_naive())
 
-    def start_media(self) -> None:
+    def start_media(self, blocking: bool) -> None:
         with self._lock:
             if self._media_start:
                 return
             self._media_start = utcnow_naive()
-        self._phase("multimodal", self._media_start)
+        self._phase("multimodal", self._media_start, blocking=blocking)
 
     def end_media(self, failed: bool) -> None:
         with self._lock:
@@ -65,18 +66,19 @@ def recording(runtime, attempt: Attempt | None):
     recorder = Recorder(runtime, attempt)
     token = _current.set(recorder)
     try:
-        yield recorder
+        with observe(source_link(runtime, attempt), "document.process"):
+            yield recorder
     finally:
         _current.reset(token)
 
 
 @contextmanager
-def media_call():
+def media_call(*, blocking: bool = False):
     recorder = _current.get()
     if not recorder or not recorder.attempt:
         yield
         return
-    recorder.start_media()
+    recorder.start_media(blocking)
     failed = True
     try:
         yield

@@ -7,6 +7,7 @@ from sqlalchemy.exc import TimeoutError as DatabaseTimeoutError
 
 from ..application.runtime import get_worker_runtime
 from ..integrations.model.usage_context import bind_usage
+from ..processing.links import wiki_observation
 from ..rag.faq.contracts import FAQ_QUEUE
 from ..rag.faq.generation import generate
 from ..rag.wiki.config import WikiDeferred, WikiError, WikiSuperseded
@@ -80,7 +81,8 @@ def generate_wiki_faq(self, kb_id, job_id, recovery=None):
                 return claimed
             snapshot = claimed
             model = make_model(runtime, snapshot)
-            result = generate(model, snapshot)
+            with wiki_observation(runtime, snapshot, "faq"):
+                result = generate(model, snapshot)
             committed = transaction(runtime, jobs.complete, snapshot, result)
             if committed is None:
                 run.finish(BusinessOutcome.SKIPPED)

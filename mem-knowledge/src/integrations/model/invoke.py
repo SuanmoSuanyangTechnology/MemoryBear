@@ -37,6 +37,7 @@ from redbear_model.runtime.remote import (
 )
 
 from ...application.config import KnowledgeSettings
+from ...processing.telemetry import Generation
 from .errors import ModelInvokeProtocolError, ModelInvokeUnavailableError, to_invoke_error
 from .usage_context import get_usage_resource
 
@@ -122,7 +123,10 @@ class KBAsyncInvokeTransport(AsyncInvokeTransport):
 
     async def call(self, request: InvokeRequest, target: InvokeTarget) -> Any:
         try:
-            return await super().call(request, target)
+            with Generation(request) as generation:
+                result = await super().call(request, target)
+                generation.capture(result)
+                return result
         except RemoteInvokeError as exc:
             raise to_invoke_error(exc) from exc
 
@@ -130,8 +134,10 @@ class KBAsyncInvokeTransport(AsyncInvokeTransport):
         self, request: InvokeRequest, target: InvokeTarget
     ) -> AsyncIterator[InvokeFrame]:
         try:
-            async for frame in super().stream(request, target):
-                yield frame
+            with Generation(request) as generation:
+                async for frame in super().stream(request, target):
+                    generation.capture(frame)
+                    yield frame
         except RemoteInvokeError as exc:
             raise to_invoke_error(exc) from exc
 
@@ -145,7 +151,10 @@ class KBSyncInvokeTransport(SyncInvokeTransport):
 
     def call(self, request: InvokeRequest, target: InvokeTarget) -> Any:
         try:
-            return super().call(request, target)
+            with Generation(request) as generation:
+                result = super().call(request, target)
+                generation.capture(result)
+                return result
         except RemoteInvokeError as exc:
             raise to_invoke_error(exc) from exc
 
@@ -153,7 +162,10 @@ class KBSyncInvokeTransport(SyncInvokeTransport):
         self, request: InvokeRequest, target: InvokeTarget
     ) -> Iterator[InvokeFrame]:
         try:
-            yield from super().stream(request, target)
+            with Generation(request) as generation:
+                for frame in super().stream(request, target):
+                    generation.capture(frame)
+                    yield frame
         except RemoteInvokeError as exc:
             raise to_invoke_error(exc) from exc
 
@@ -163,7 +175,10 @@ class KBGrpcAsyncInvokeTransport(GrpcAsyncInvokeTransport):
 
     async def call(self, request: InvokeRequest, target: InvokeTarget) -> Any:
         try:
-            return await super().call(request, target)
+            with Generation(request) as generation:
+                result = await super().call(request, target)
+                generation.capture(result)
+                return result
         except RemoteInvokeError as exc:
             raise to_invoke_error(exc) from exc
 
@@ -171,8 +186,10 @@ class KBGrpcAsyncInvokeTransport(GrpcAsyncInvokeTransport):
         self, request: InvokeRequest, target: InvokeTarget
     ) -> AsyncIterator[InvokeFrame]:
         try:
-            async for frame in super().stream(request, target):
-                yield frame
+            with Generation(request) as generation:
+                async for frame in super().stream(request, target):
+                    generation.capture(frame)
+                    yield frame
         except RemoteInvokeError as exc:
             raise to_invoke_error(exc) from exc
 
@@ -182,7 +199,10 @@ class KBGrpcSyncInvokeTransport(GrpcSyncInvokeTransport):
 
     def call(self, request: InvokeRequest, target: InvokeTarget) -> Any:
         try:
-            return super().call(request, target)
+            with Generation(request) as generation:
+                result = super().call(request, target)
+                generation.capture(result)
+                return result
         except RemoteInvokeError as exc:
             raise to_invoke_error(exc) from exc
 
@@ -190,7 +210,10 @@ class KBGrpcSyncInvokeTransport(GrpcSyncInvokeTransport):
         self, request: InvokeRequest, target: InvokeTarget
     ) -> Iterator[InvokeFrame]:
         try:
-            yield from super().stream(request, target)
+            with Generation(request) as generation:
+                for frame in super().stream(request, target):
+                    generation.capture(frame)
+                    yield frame
         except RemoteInvokeError as exc:
             raise to_invoke_error(exc) from exc
 

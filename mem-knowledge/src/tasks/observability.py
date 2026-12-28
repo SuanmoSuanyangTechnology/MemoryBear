@@ -459,6 +459,8 @@ class TaskRun(AbstractContextManager["TaskRun"]):
 
     @contextmanager
     def stage(self, name: str):
+        from ..processing.telemetry import task_stage
+
         started_at = self._clock()
         with self._lock:
             previous_stage = self._current_stage
@@ -467,7 +469,8 @@ class TaskRun(AbstractContextManager["TaskRun"]):
             self._current_stage_started_at = started_at
         self._emit(TaskEvent(event="kb_task_stage_started", context=self.context, stage=name))
         try:
-            yield
+            with task_stage(name):
+                yield
         except BaseException:
             with self._lock:
                 self._failed_stage = name

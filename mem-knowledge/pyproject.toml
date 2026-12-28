@@ -51,6 +51,7 @@ dependencies = [
     "xxhash>=3.5,<5",
     "jieba==0.42.1",
     "psutil>=7.0,<8 ; sys_platform == 'darwin'",
+    "langfuse>=4.7.0,<5",
 ]
 
 [dependency-groups]

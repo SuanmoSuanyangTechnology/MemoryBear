@@ -415,9 +415,9 @@ def note_index_retry(document: Document, row: Chunk) -> None:
         document.progress_msg = update_retry(document.progress_msg, "建立索引", retry=True)
 
 
-def _index_failure_message(error: str | None, *, qa: bool = False) -> str:
+def _index_failure(error: str | None, *, qa: bool = False) -> tuple[str, str]:
     # 兼容旧回执，绝不直接把 index_error 中的 ES 诊断写入文档进度。
-    fallback = failure("问答入库" if qa else "文档入库")
+    fallback = ("KB_INDEX_WRITE_FAILED", failure("问答入库" if qa else "文档入库"))
     if not error or not error.startswith("{"):
         return fallback
     try:
@@ -427,12 +427,16 @@ def _index_failure_message(error: str | None, *, qa: bool = False) -> str:
     if not isinstance(payload, dict):
         return fallback
     if payload.get("code") == "KB_CHUNK_MODEL_INPUT_RANGE":
-        if qa:
-            return "问答长度不符合模型要求，请检查问题和答案的长度后重新导入"
-        return "分块长度不符合向量模型要求，请调整分块长度后重试"
+        hint = (
+            "问答长度不符合模型要求，请检查问题和答案的长度后重新导入"
+            if qa else "分块长度不符合向量模型要求，请调整分块长度后重试"
+        )
+        return "KB_CHUNK_MODEL_INPUT_RANGE", hint
     message = payload.get("model_message")
     if isinstance(message, str) and message.strip():
-        return failure("问答向量化" if qa else "分块向量化", model_advice(message))
+        return "KB_INDEX_WRITE_FAILED", failure(
+            "问答向量化" if qa else "分块向量化", model_advice(message)
+        )
     return fallback
 
 
@@ -454,12 +458,13 @@ def complete_batch(db: Session, document: Document) -> None:
         select(Chunk.index_error).where(*pending, Chunk.index_status == "failed").limit(1)
     ).first()
     if failed is not None:
-        processing.fail(db, document, batch, "KB_INDEX_WRITE_FAILED")
+        code, hint = _index_failure(failed.index_error, qa=batch.startswith("qa:"))
+        processing.fail(db, document, batch, code)
         document.run = 0
         document.progress = -1.0
         document.progress_msg = add_progress(
             update_retry(document.progress_msg, "建立索引", retry=False),
-            _index_failure_message(failed.index_error, qa=batch.startswith("qa:")),
+            hint,
         )
         return
     if db.scalar(select(Chunk.chunk_id).where(*pending).limit(1)):

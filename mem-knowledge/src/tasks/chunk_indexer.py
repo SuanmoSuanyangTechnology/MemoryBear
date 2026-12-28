@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 
 from ..application.runtime import ProcessRuntime, get_worker_runtime
 from ..models.owned import Chunk, Document
+from ..processing.links import index_links, index_observation
 from ..repositories.chunks import claim_chunks, outstanding, renew_lease
 from ..services.chunk_indexing import acknowledge, project_claim, record_failure
 from ..services.chunk_projection_batch import project_group
@@ -44,7 +45,12 @@ def _index_one(runtime, claim):
     acknowledge(runtime, claim, None)
 
 
-def _index_group(runtime, claims):
+def _index_group(runtime, claims, links=None):
+    with index_observation(links or {}, claims):
+        return _project_group(runtime, claims)
+
+
+def _project_group(runtime, claims):
     if len(claims) == 1:
         return _index_one(runtime, claims[0])
     try:
@@ -70,13 +76,14 @@ def index_once(runtime: ProcessRuntime, pool: ThreadPoolExecutor) -> int:
             settings.kb_chunk_es_lease_seconds,
             settings.kb_chunk_es_max_attempts,
         )
+    links = index_links(runtime, claims)
     groups = defaultdict(list)
     for claim in claims:
         # 撤下无需模型。末次租约结果未知时必须逐条核验，不能再次写入。
         kind = claim.token if claim.recovery_only else claim.deleted or claim.data.reference_only
         groups[(claim.document_id, kind)].append(claim)
     pending = {
-        pool.submit(_index_group, runtime, batch): batch
+        pool.submit(_index_group, runtime, batch, links): batch
         for group in groups.values()
         for batch in batched(group, batch_size)
     }

@@ -3,6 +3,7 @@
 import logging
 import time
 
+from ...processing.links import wiki_observation
 from ...rag.wiki.config import (
     MAP_TASK,
     REDUCE_TASK,
@@ -212,6 +213,11 @@ def finish_map(session, delivery, work):
 
 
 def execute_map(runtime, delivery, *, ensure_owned):
+    with wiki_observation(runtime, delivery, "wiki.map"):
+        return _execute_map(runtime, delivery, ensure_owned=ensure_owned)
+
+
+def _execute_map(runtime, delivery, *, ensure_owned):
     work = prepare_map(runtime, delivery, ensure_owned)
     if "pending" not in work and not work.get("reuse"):
         snapshot, draft = work["snapshot"], work["draft"]
@@ -272,7 +278,8 @@ def _execute_reduce(runtime, kb_id, page_id, *, redelivered=False):
                 if (snapshot["sources"] and snapshot["page_type"] != "summary")
                 else None
             )
-            result = generate_page(model, snapshot)
+            with wiki_observation(runtime, snapshot, "wiki.reduce"):
+                result = generate_page(model, snapshot)
             ensure_owned()
             return transaction(runtime, pages.commit_reduce, snapshot, result)
     except Exception as exc:

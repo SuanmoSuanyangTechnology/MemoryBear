@@ -10,6 +10,7 @@ from pydantic import WrapValidator
 from ...application.runtime import ProcessRuntime
 from ...errors import KnowledgeError
 from ...parser_configuration.options import configuration_options
+from ...processing.observations import supplement
 from ...processing.query import append_states, document_trace
 from ...repositories.reference import ReferenceRepository
 from ...services import document as document_service
@@ -328,10 +329,14 @@ async def get_document_trace(
     check_query(request, set())
     async with runtime.database.async_session() as db:
         await document_v1_service.require_knowledge(db, kb_id, principal)
+        workspace = await ReferenceRepository.get_workspace(db, principal.workspace_id)
+        if workspace is None or workspace.tenant_id != principal.tenant_id:
+            raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
         document = await document_service.get_document(db, document_id, principal, kb_id)
         if document is None:
             raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
         result, trace_id = await document_trace(db, principal, kb_id, document_id)
+    await supplement(runtime.document_telemetry, trace_id, result)
     return success(result)
 
 

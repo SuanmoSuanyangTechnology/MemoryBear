@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import case, select, update
 from sqlalchemy.orm import Session
 
 from ..models.owned import Document, Knowledge
@@ -168,11 +168,18 @@ def phase(
     *,
     end: datetime | None = None,
     error: bool = False,
+    blocking: bool = False,
 ) -> None:
     """独立的短事务。只更新本次仍在处理的轮次，不锁文档或知识库。"""
     values = {"revision": Run.revision + 1}
     if code == "chunking":
         values["current_stage"] = code
+    elif code == "multimodal" and end is None and blocking:
+        # 仅音视频转写等占用主流程的调用可切换主阶段。嵌入图片不覆盖分块。
+        values["current_stage"] = case(
+            (Run.current_stage == "parse", "multimodal"),
+            else_=Run.current_stage,
+        )
     run = db.scalar(
         update(Run)
         .where(
@@ -254,7 +261,8 @@ def index_receipts(db: Session, doc: Document, rows) -> None:
     if not batch:
         return
     relevant = [
-        row for row in rows
+        row
+        for row in rows
         if (row.batch_id == batch or row.deleted)
         and (row.index_attempts > 1 or row.index_status == "pending")
     ]
@@ -298,7 +306,7 @@ def complete(db: Session, doc: Document, batch: str) -> None:
 def _stop(db: Session, run: Run, status: str, error: str | None) -> None:
     now = utcnow_naive()
     _move(run, status)
-    _task(run, status)
+    _task(run, "cancelled" if status == "deleting" else status)
     run.status_detail = None
     run.ingest_finished_at = now
     run.error_code = error
@@ -321,9 +329,17 @@ def fail(db: Session, doc: Document, batch: str, code: str) -> None:
 
 
 def cancel(db: Session, doc: Document, *, deleting: bool = False) -> None:
-    run = _find(db, doc, doc.active_batch_id)
+    if deleting:
+        run = db.scalar(
+            select(Run).where(Run.document_id == doc.id).order_by(Run.run_seq.desc()).limit(1)
+        )
+    else:
+        run = _find(db, doc, doc.active_batch_id)
     if run and run.document_status in IN_FLIGHT:
         _stop(db, run, "deleting" if deleting else "cancelled", None)
+    elif deleting and run and run.document_status != "deleting":
+        _move(run, "deleting")
+        _save(db, run)
 
 
 def supersede(db: Session, document_ids: list[uuid.UUID]) -> None:

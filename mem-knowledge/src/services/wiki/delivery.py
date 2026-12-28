@@ -9,6 +9,7 @@ from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as DatabaseTimeoutError
 
 from ...models.owned.wiki import utcnow
+from ...processing.links import wiki_observation
 from ...rag.wiki.config import PAGE_QUEUE, PAGE_TASK, WikiDeferred, WikiError, WikiSuperseded
 from ...rag.wiki.diagnostics import diagnostic_json, exception_details
 from ...rag.wiki.pipeline import generate_page
@@ -131,7 +132,8 @@ def _run_claimed(runtime, message, seen, deadline, owned):
             if snapshot and snapshot["sources"] and snapshot["page_type"] != "summary":
                 model = make_model(runtime, snapshot)
                 model.before_request, model.check_deadline = before_request, check_deadline
-            result = generate_page(model, snapshot) if snapshot else None
+            with wiki_observation(runtime, snapshot, "wiki.reduce"):
+                result = generate_page(model, snapshot) if snapshot else None
             owned()
             try:
                 result, successor = transaction(

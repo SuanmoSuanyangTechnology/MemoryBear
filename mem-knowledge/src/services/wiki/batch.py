@@ -12,6 +12,7 @@ from datetime import timedelta
 from threading import BoundedSemaphore
 
 from ...integrations.model.usage_context import bind_usage_context
+from ...processing.links import wiki_observation
 from ...rag.wiki.config import BATCH_TASK, MAP_QUEUE, WikiDeferred, WikiError, WikiSuperseded
 from ...rag.wiki.diagnostics import diagnostic_json, exception_details
 from ...rag.wiki.identity import normalize_topic_name, topic_identity
@@ -91,7 +92,9 @@ def _prepare(runtime, doc, snapshot, raw, ensure, ensure_batch, slots, check_dea
         ensure_batch()
         ensure()
 
-    with bind_usage_context("document", doc["document_id"]):
+    with bind_usage_context("document", doc["document_id"]), wiki_observation(
+        runtime, doc, "wiki.map",
+    ):
         check_deadline()
         work = execution.extract_document(
             runtime, snapshot, raw, ensure_owned, slots, check_deadline=check_deadline,
