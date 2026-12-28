@@ -103,10 +103,17 @@ async def dispatch_reparse_snapshots(
             batch = batch_identity(
                 "qa" if snapshot.qa_knowledge_id else "parse", snapshot.reserved_task_id
             )
-            await asyncio.to_thread(
-                dispatch_failed, runtime, snapshot.document_id, batch, unpublished=True,
-                reserved_only=True,
-            )
+            try:
+                await asyncio.to_thread(
+                    dispatch_failed, runtime, snapshot.document_id, batch, unpublished=True,
+                    reserved_only=True,
+                )
+            except Exception as exc:
+                # 单份文档的失败回写中断不能阻断同批其余文档的投递。
+                logger.warning(
+                    "预留轮次失败未写入 document_id=%s cause=%s",
+                    snapshot.document_id, type(exc).__name__,
+                )
     return complete
 
 
