@@ -33,6 +33,7 @@ from src.schemas.working_memory import (
     SourceMessagesData,
     SourceStatItem,
 )
+from src.services.end_user import EndUserService
 
 logger = logging.getLogger(__name__)
 
@@ -253,8 +254,13 @@ class WorkingMemoryService:
     async def source_stats(
         self, *, context: MemoryPrincipal, end_user_id: str
     ) -> list[SourceStatItem]:
+        user = await EndUserService.from_postgres(self.runtime.postgres).resolve_in_workspace(
+            end_user_id, context.workspace_id
+        )
+        if user is None:
+            raise ProfileError(BizCode.USER_NOT_FOUND, "用户不存在")
         rows = await self.repo.working_memory_source_stats(
-            end_user_id, workspace_id=context.workspace_id, tenant_id=context.tenant_id
+            str(user.id), workspace_id=context.workspace_id, tenant_id=context.tenant_id
         )
         if rows is None:
             raise ProfileError(BizCode.USER_NOT_FOUND, "用户不存在")
