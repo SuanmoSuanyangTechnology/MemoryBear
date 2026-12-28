@@ -41,6 +41,7 @@ from src.domain.write.graph.files import (
     TransferMethod,
 )
 from src.infrastructure.file_service import FileServiceClient, FileServiceError
+from src.infrastructure.persistence.postgres.model_refs import resolve_model_ref
 from src.models import (
     EndUser,
     MemoryPerceptualModel,
@@ -408,19 +409,9 @@ class GraphFilePreprocessor:
             model_id = self._model_id_for(file.type, memory_config)
             if not model_id:
                 return None
-            try:
-                model_row = session.get(ModelConfig, uuid.UUID(str(model_id)))
-            except (TypeError, ValueError):
-                return None
-            unavailable = (
-                model_row is None
-                or not model_row.is_active
-                or (
-                    tenant_id
-                    and not model_row.is_public
-                    and str(model_row.tenant_id) != str(tenant_id)
-                )
-            )
+            result = resolve_model_ref(session, model_id, tenant_id=tenant_id or None)
+            model_row = result.model
+            unavailable = not result.usable
             if not unavailable and model_row is not None:
                 model_base = (
                     session.get(ModelBase, model_row.model_id)

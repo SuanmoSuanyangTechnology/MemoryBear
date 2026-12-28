@@ -8,7 +8,7 @@ import uuid
 from uuid import UUID
 
 from pydantic import model_validator
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.application.ports.scene_summary import SceneSummaryConfig, SceneSummaryConfiguration
@@ -17,6 +17,11 @@ from src.infrastructure.persistence.postgres.memory_config_snapshot import (
     MemoryConfigSnapshot,
     validate_scene_turn_range,
 )
+from src.infrastructure.persistence.postgres.model_refs import (
+    ModelRefProblem,
+    parse_model_id,
+    resolve_model_ref,
+)
 from src.infrastructure.postgres import PostgresManager
 from src.infrastructure.scene_summary_errors import (
     ConfigurationError,
@@ -24,7 +29,7 @@ from src.infrastructure.scene_summary_errors import (
     ModelInactiveError,
     ModelNotFoundError,
 )
-from src.models import EndUser, MemoryConfigRow, ModelConfig, Workspace, WorkspaceDefaultModelPreset
+from src.models import EndUser, MemoryConfigRow, Workspace
 
 logger = logging.getLogger(__name__)
 
@@ -44,15 +49,6 @@ class MemoryConfig(MemoryConfigSnapshot):
         return self
 
 
-class ModelConfigRepository:
-    @staticmethod
-    def get_by_id(db, model_id, tenant_id=None):
-        query = select(ModelConfig).where(ModelConfig.id == model_id)
-        if tenant_id:
-            query = query.where(or_(ModelConfig.tenant_id == tenant_id, ModelConfig.is_public))
-        return db.scalar(query)
-
-
 def _parse_model_id(
     model_id: str | UUID | None,
     model_type: str,
@@ -61,21 +57,19 @@ def _parse_model_id(
 ) -> UUID | None:
     if model_id is None:
         return None
-    if isinstance(model_id, UUID):
-        return model_id
+    parsed, problem = parse_model_id(model_id)
+    if problem is None:
+        return parsed
+    if problem is ModelRefProblem.MISSING:
+        return None
     if isinstance(model_id, str):
-        if not model_id.strip():
-            return None
-        try:
-            return UUID(model_id.strip())
-        except ValueError:
-            raise InvalidConfigError(  # noqa: B904 - preserve the API exception context
-                f"Invalid UUID format for {model_type} model ID: '{model_id}'",
-                field_name=f"{model_type}_model_id",
-                invalid_value=model_id,
-                config_id=config_id,
-                workspace_id=workspace_id,
-            )
+        raise InvalidConfigError(  # noqa: B904 - preserve the API exception context
+            f"Invalid UUID format for {model_type} model ID: '{model_id}'",
+            field_name=f"{model_type}_model_id",
+            invalid_value=model_id,
+            config_id=config_id,
+            workspace_id=workspace_id,
+        )
     raise InvalidConfigError(
         f"Invalid type for {model_type} model ID: expected str or UUID, "
         f"got {type(model_id).__name__}",
@@ -96,89 +90,75 @@ def validate_model_exists_and_active(
 ) -> tuple[str, bool]:
 
     start_time = time.time()
-
-    try:
-        # OPTIMIZED: Single query with tenant filter
-        # We'll check tenant mismatch in the error handling
-        model = ModelConfigRepository.get_by_id(db, model_id, tenant_id)
-        elapsed_ms = (time.time() - start_time) * 1000
-
-        if not model:
-            # Model not found with tenant filter - check if it exists without filter
-            model_without_tenant = ModelConfigRepository.get_by_id(db, model_id, tenant_id=None)
-
-            if model_without_tenant:
-                # Model exists but belongs to different tenant
-                logger.warning(
-                    "Model belongs to different tenant",
-                    extra={
-                        "model_id": str(model_id),
-                        "model_type": model_type,
-                        "model_name": model_without_tenant.name,
-                        "model_tenant_id": str(model_without_tenant.tenant_id),
-                        "requested_tenant_id": str(tenant_id),
-                        "is_public": model_without_tenant.is_public,
-                        "elapsed_ms": elapsed_ms,
-                    },
-                )
-                raise ModelNotFoundError(
-                    model_id=model_id,
-                    model_type=model_type,
-                    config_id=config_id,
-                    workspace_id=workspace_id,
-                    message=f"{model_type.title()} model {model_id} ({model_without_tenant.name}) "
-                    "belongs to a different tenant "
-                    f"(model tenant: {model_without_tenant.tenant_id}, "
-                    f"workspace tenant: {tenant_id}). "
-                    "The model is not public and cannot be accessed from this workspace.",
-                )
-            else:
-                # Model doesn't exist at all
-                logger.warning(
-                    "Model not found",
-                    extra={
-                        "model_id": str(model_id),
-                        "model_type": model_type,
-                        "elapsed_ms": elapsed_ms,
-                    },
-                )
-                raise ModelNotFoundError(
-                    model_id=model_id,
-                    model_type=model_type,
-                    config_id=config_id,
-                    workspace_id=workspace_id,
-                    message=f"{model_type.title()} model {model_id} not found",
-                )
-
-        if not model.is_active:
-            logger.warning(
-                "Model inactive",
-                extra={
-                    "model_id": str(model_id),
-                    "model_name": model.name,
-                    "elapsed_ms": elapsed_ms,
-                },
-            )
-            raise ModelInactiveError(
-                model_id=model_id,
-                model_name=model.name,
-                model_type=model_type,
-                config_id=config_id,
-                workspace_id=workspace_id,
-                message=f"{model_type.title()} model {model_id} ({model.name}) is inactive",
-            )
-
-        logger.debug(
-            "Model validation successful",
-            extra={"model_id": str(model_id), "model_name": model.name, "elapsed_ms": elapsed_ms},
+    result = resolve_model_ref(db, model_id, tenant_id=tenant_id)
+    elapsed_ms = (time.time() - start_time) * 1000
+    problem = result.problem
+    model = result.model
+    if problem is ModelRefProblem.NOT_FOUND:
+        logger.warning(
+            "Model not found",
+            extra={
+                "model_id": str(model_id),
+                "model_type": model_type,
+                "elapsed_ms": elapsed_ms,
+            },
         )
-        return model.name, model.is_active
-
-    except (ModelNotFoundError, ModelInactiveError):
-        raise
-    except Exception as e:
-        logger.error(f"Model validation failed: {e}", exc_info=True)
-        raise
+        raise ModelNotFoundError(
+            model_id=model_id,
+            model_type=model_type,
+            config_id=config_id,
+            workspace_id=workspace_id,
+            message=f"{model_type.title()} model {model_id} not found",
+        )
+    if problem is ModelRefProblem.OTHER_TENANT:
+        assert model is not None
+        logger.warning(
+            "Model belongs to different tenant",
+            extra={
+                "model_id": str(model_id),
+                "model_type": model_type,
+                "model_name": model.name,
+                "model_tenant_id": str(model.tenant_id),
+                "requested_tenant_id": str(tenant_id),
+                "is_public": model.is_public,
+                "elapsed_ms": elapsed_ms,
+            },
+        )
+        raise ModelNotFoundError(
+            model_id=model_id,
+            model_type=model_type,
+            config_id=config_id,
+            workspace_id=workspace_id,
+            message=f"{model_type.title()} model {model_id} ({model.name}) "
+            "belongs to a different tenant "
+            f"(model tenant: {model.tenant_id}, "
+            f"workspace tenant: {tenant_id}). "
+            "The model is not public and cannot be accessed from this workspace.",
+        )
+    if problem is ModelRefProblem.INACTIVE:
+        assert model is not None
+        logger.warning(
+            "Model inactive",
+            extra={
+                "model_id": str(model_id),
+                "model_name": model.name,
+                "elapsed_ms": elapsed_ms,
+            },
+        )
+        raise ModelInactiveError(
+            model_id=model_id,
+            model_name=model.name,
+            model_type=model_type,
+            config_id=config_id,
+            workspace_id=workspace_id,
+            message=f"{model_type.title()} model {model_id} ({model.name}) is inactive",
+        )
+    assert model is not None
+    logger.debug(
+        "Model validation successful",
+        extra={"model_id": str(model_id), "model_name": model.name, "elapsed_ms": elapsed_ms},
+    )
+    return model.name, model.is_active
 
 
 def validate_and_resolve_model_id(
@@ -302,16 +282,12 @@ def _validate_config_id(config_id, db: Session):
     )
 
 
-def _effective_workspace_models(workspace, preset) -> dict:
-    if workspace.is_default_config and preset is not None:
-        return {
-            "llm": preset.llm_model_config_id,
-            "embedding": preset.embedding_model_config_id,
-            "rerank": preset.rerank_model_config_id,
-            "vision": preset.vision_model_config_id,
-            "audio": preset.audio_model_config_id,
-            "video": preset.video_model_config_id,
-        }
+def _effective_workspace_models(workspace) -> dict:
+    """Return the workspace's frozen snapshot model ids.
+
+    The legacy global preset is only a write-time template and is never
+    re-resolved at runtime.
+    """
     return {
         "llm": workspace.llm,
         "embedding": workspace.embedding,
@@ -529,16 +505,9 @@ class PostgresSceneSummaryConfiguration(SceneSummaryConfiguration):
                     raise ValueError(
                         f"Workspace {config.workspace_id} not found for configuration {parsed}"
                     )
-                preset = (
-                    session.scalar(
-                        select(WorkspaceDefaultModelPreset).where(
-                            WorkspaceDefaultModelPreset.singleton_key == "default"
-                        )
-                    )
-                    if workspace.is_default_config
-                    else None
-                )
-                effective = _effective_workspace_models(workspace, preset)
+                # Runtime reads the workspace's frozen snapshot columns; the
+                # legacy global preset is never re-resolved here.
+                effective = _effective_workspace_models(workspace)
                 model_args = {}
                 for slot, kind, required in (
                     ("embedding", "embedding", True),
@@ -579,6 +548,6 @@ class PostgresSceneSummaryConfiguration(SceneSummaryConfiguration):
     ) -> None:
         with self._postgres.session() as session:
             for model_id in (llm_model_id, embedding_model_id):
-                model = ModelConfigRepository.get_by_id(session, model_id, tenant_id)
-                if model is None or not model.is_active:
+                result = resolve_model_ref(session, model_id, tenant_id=tenant_id)
+                if not result.usable:
                     raise ValueError(f"模型配置不可用: {model_id}")

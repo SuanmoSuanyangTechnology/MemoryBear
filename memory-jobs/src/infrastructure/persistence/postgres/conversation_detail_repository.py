@@ -9,14 +9,13 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 
 from src.domain.working_memory.errors import DetailFailure
+from src.infrastructure.persistence.postgres.model_refs import resolve_model_ref
 from src.models import (
     Conversation,
     ConversationDetail,
     EndUser,
     Message,
-    ModelConfig,
     Workspace,
-    WorkspaceDefaultModelPreset,
 )
 
 
@@ -90,29 +89,18 @@ class SqlAlchemyConversationDetailRepository:
 
     def _snapshot(self, session, payload, conversation):
         workspace = session.get(Workspace, UUID(payload["workspace_id"]))
-        model_id_value = workspace.llm
-        if workspace.is_default_config and not model_id_value:
-            model_id_value = session.scalar(
-                select(WorkspaceDefaultModelPreset.llm_model_config_id).where(
-                    WorkspaceDefaultModelPreset.singleton_key == "default"
-                )
-            )
-        try:
-            model_id = UUID(str(model_id_value))
-        except (TypeError, ValueError) as exc:
+        # Runtime reads the workspace's frozen snapshot column; the legacy
+        # global preset is never re-resolved here.
+        result = resolve_model_ref(
+            session, workspace.llm, tenant_id=UUID(payload["tenant_id"])
+        )
+        if not result.usable:
             raise DetailFailure(
                 "model_not_found", "Workspace model configuration not found"
-            ) from exc
-        model = session.scalar(
-            select(ModelConfig).where(
-                ModelConfig.id == model_id,
-                ModelConfig.is_active.is_(True),
-                (ModelConfig.tenant_id == UUID(payload["tenant_id"]))
-                | ModelConfig.is_public.is_(True),
             )
-        )
-        if model is None:
-            raise DetailFailure("model_not_found", "Workspace model configuration not found")
+        model_id = result.model_id
+        model = result.model
+        assert model_id is not None and model is not None
         rows = session.scalars(self.messages_statement(conversation.id)).all()
         messages = []
         for row in rows:
