@@ -853,9 +853,9 @@ def _family_invoker(
             raise _unsupported_param("asr sample_rate")
 
         def transcribe(resolved: ResolvedModelConfig) -> Awaitable[dict[str, Any]]:
-            if resolved.protocol == "openai":
+            if resolved.protocol == "openai" and resolved.provider is not ModelProvider.DASHSCOPE:
                 return invoke_custom(resolved, request.params, client_pool=client_pool)
-            # 入口已拒绝非专用渠道的内联音频。
+            # 入口已拒绝原生文件转写的内联音频。
             assert isinstance(audio, MediaUrlRef)
             return _invoke_asr(
                 resolved,
@@ -1376,8 +1376,10 @@ async def invoke(
     custom = entry.custom_channel_id is not None and not entry.is_legacy_channel
     if custom:
         _check_custom_request(entry.profile, request)
-    elif isinstance(request, ASRInvokeRequest) and not isinstance(
-        request.params.audio, MediaUrlRef
+    if (
+        isinstance(request, ASRInvokeRequest)
+        and (not custom or entry.provider is ModelProvider.DASHSCOPE)
+        and not isinstance(request.params.audio, MediaUrlRef)
     ):
         raise InvokeFailure(
             code=BizCode.INVALID_PARAMETER,

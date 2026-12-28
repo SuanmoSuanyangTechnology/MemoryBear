@@ -10,6 +10,7 @@ import httpx
 from pydantic import ValidationError
 from redbear_model.bindings.model import groups as binding_groups
 from redbear_model.crypto import credential_sha256
+from redbear_model.providers.dashscope import DASHSCOPE_API_BASES, DASHSCOPE_COMPATIBLE_BASE
 from redbear_model.runtime.custom_http import InvalidTarget
 from sqlalchemy import ColumnElement, select
 from sqlalchemy.dialects.postgresql import insert
@@ -25,7 +26,7 @@ from ..infrastructure.redis_cache import (
     invalidate_runtime_model_info_batch,
     invalidate_workspace_model_options,
 )
-from ..models.models_model import ModelChannel, ModelConfig
+from ..models.models_model import LLM_FAMILY_TYPES, ModelChannel, ModelConfig, ModelProvider
 from ..schemas.custom_connection import (
     ConnectionTarget,
     CreateConnection,
@@ -160,13 +161,18 @@ def list_connections(db: Session, tenant_id: UUID) -> dict:
     }
 
 
+def _custom_provider(api_base: str | None) -> ModelProvider:
+    # 请求地址已经过 ConnectionTarget 规范化，仅识别完整的官方根地址。
+    return ModelProvider.DASHSCOPE if api_base in DASHSCOPE_API_BASES else ModelProvider.OPENAI
+
+
 def _insert_channel(
     db: Session,
     tenant_id: UUID,
     actor_id: UUID,
     body: CreateConnection,
 ) -> ModelChannel:
-    provider = "openai"
+    provider = _custom_provider(body.api_base)
     service = ChannelService(db)
     encrypted, fingerprint, masked = service.protect(
         provider, tenant_id, body.api_key.get_secret_value()
@@ -251,6 +257,11 @@ def bind_catalog_model(db: Session, model: ModelConfig, connection_id: UUID) -> 
         or not channel.credential_encrypted
         or not channel.api_base
         or channel.provider != model.provider or not supports_custom_profile(model)
+        or (
+            channel.provider == ModelProvider.DASHSCOPE
+            and model.type not in LLM_FAMILY_TYPES
+            and channel.api_base not in DASHSCOPE_API_BASES
+        )
     ):
         raise BusinessException("连接不可用或不支持该目录模型", BizCode.INVALID_PARAMETER)
     if model.name.strip().lower() in {name.strip().lower() for name in channel.model_names}:
@@ -307,7 +318,7 @@ def create_connection(db: Session, tenant_id: UUID, actor_id: UUID, body: Create
         db.flush()
         result = _view(channel, models)
     invalidate_workspace_model_options([tenant_id])
-    notify_channel_change(tenant_id, "openai")
+    notify_channel_change(tenant_id, result["provider"])
     return result
 
 
@@ -351,17 +362,32 @@ def _prepare_connection_edit(
         not channel.credential_encrypted or credential_sha256(key) != channel.credential_sha256
     )
     move = body.api_base is not None and not _same_api_base(channel, body.api_base)
+    provider = channel.provider
+    # 只重判通用连接和已识别的百炼连接，保留历史中转渠道的供应商。
+    if channel.source == "custom" and (
+        provider == ModelProvider.OPENAI
+        or (provider == ModelProvider.DASHSCOPE and channel.api_base in DASHSCOPE_API_BASES)
+    ):
+        final_base = body.api_base if body.api_base is not None else channel.api_base
+        provider = _custom_provider(final_base)
     wanted = {i.upstream_model_id.lower() for i in body.models} if body.models is not None else None
-    removed = [m for m in models if wanted is not None and m.name.strip().lower() not in wanted]
-    all_members = move or rotate or (
+    removed_ids = {
+        m.id for m in models if wanted is not None and m.name.strip().lower() not in wanted
+    }
+    if provider != channel.provider and any(
+        m.model_id is not None and m.id not in removed_ids for m in models
+    ):
+        raise BusinessException("请先移除原供应商的目录模型再切换供应商", BizCode.RESOURCE_IN_USE)
+    all_members = move or rotate or provider != channel.provider or (
         channel.source == "manual" and channel.is_active and body.is_active is False
     )
     return {
         "key": key,
         "rotate": rotate,
         "move": move,
-        "removed_ids": [m.id for m in removed],
-        "check_ids": [m.id for m in (models if all_members else removed)],
+        "provider": provider,
+        "removed_ids": removed_ids,
+        "check_ids": [m.id for m in models if all_members or m.id in removed_ids],
     }
 
 
@@ -370,9 +396,13 @@ def _apply_connection_edit(
 ) -> None:
     if plan["move"]:
         channel.api_base = body.api_base
-    if plan["key"] is not None and plan["rotate"]:
+    if plan["rotate"] or plan["provider"] != channel.provider:
+        service = ChannelService(db)
+        # 密文绑定供应商和租户。切换前用原供应商解密，再按新供应商加密。
+        key = plan["key"] if plan["key"] is not None else service.reveal(channel)
+        channel.provider = plan["provider"]
         (channel.credential_encrypted, channel.credential_sha256, channel.credential_masked) = (
-            ChannelService(db).protect(channel.provider, principal.tenant_id, plan["key"])
+            service.protect(channel.provider, principal.tenant_id, key)
         )
     if body.connection_name is not None:
         channel.extra = {**channel.extra, "connection_name": body.connection_name}
@@ -522,20 +552,23 @@ def maintain(
                     removed = models
                 else:
                     locked_plan = _prepare_connection_edit(channel, models, body)
-                    if manual and locked_plan["check_ids"] != check_ids:
+                    if locked_plan["check_ids"] != check_ids:
                         raise BusinessException("连接已更新，请刷新后重试", BizCode.STATE_CONFLICT)
                     routing_changed = (
                         locked_plan["move"] or locked_plan["rotate"]
                         or (body.is_active is not None and channel.is_active != body.is_active)
                     )
                     _apply_connection_edit(db, principal, channel, body, locked_plan)
-                    removed_ids = set(locked_plan["removed_ids"])
-                    removed = [m for m in models if m.id in removed_ids]
+                    removed = [m for m in models if m.id in locked_plan["removed_ids"]]
             _advance_version(channel)
             for member in removed:
                 member.custom_removed_at = channel.updated_at
                 member.is_active = False
             keep = [m for m in models if m.custom_removed_at is None]
+            new_provider = channel.provider
+            if new_provider != provider:
+                for member in keep:
+                    member.provider = new_provider
             changed = {m.id for m in models}
             if delete and connection is not None:
                 db.delete(channel)
@@ -560,6 +593,8 @@ def maintain(
                 gid for gid, members in binding_groups(db, tenant).items()
                 if any(member.model_id in changed for member in members)
             ] if changed else []
+            if new_provider != provider and groups:
+                raise BusinessException("请先解除模型分组引用", BizCode.RESOURCE_IN_USE)
     except IntegrityError as exc:
         if (
             getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
@@ -570,6 +605,8 @@ def maintain(
             ) from exc
         raise
     notify_channel_change(tenant, provider)
+    if new_provider != provider:
+        notify_channel_change(tenant, new_provider)
     invalidate_workspace_model_options([tenant])
     invalidate_runtime_model_info_batch([*changed, *groups], tenant)
     return result
@@ -584,6 +621,7 @@ async def discover_models(
     require_edit: Callable[[], Awaitable[None]],
 ) -> dict:
     key = body.api_key.get_secret_value() if body.api_key is not None else None
+    channel = None
     if body.connection_id is not None:
         channel = await db.scalar(
             select(ModelChannel).where(
@@ -601,10 +639,13 @@ async def discover_models(
             key = ChannelService(db.sync_session).reveal(channel)
     if key is None:
         raise BusinessException("请填写 API Key", BizCode.INVALID_PARAMETER)
+    base = body.api_base
+    if (channel is None or channel.source == "custom") and base in DASHSCOPE_API_BASES:
+        base = DASHSCOPE_COMPATIBLE_BASE
     await db.rollback()  # 释放权限和连接读取占用的会话，再访问上游
     try:
         async with asyncio.timeout(current_settings().model_validation_connect_timeout):
-            return await _read_pages(client, body.api_base, key)
+            return await _read_pages(client, base, key)
     except InvalidTarget as exc:
         raise BusinessException("不允许的目标地址", BizCode.INVALID_PARAMETER) from exc
     except (TimeoutError, httpx.TimeoutException):
