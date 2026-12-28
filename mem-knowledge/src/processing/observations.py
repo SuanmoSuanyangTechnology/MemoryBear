@@ -3,14 +3,17 @@
 import asyncio
 import json
 import re
+from collections import Counter
 from datetime import datetime
+from hashlib import sha256
 
 import httpx
 
 from ..api.schemas.processing import DocumentTrace, ProcessingObservation
 from ..application.config import KnowledgeSettings
 from .query import elapsed
-from .telemetry import MODEL_PATTERN, OBSERVATION_LABELS, STAGE_LABELS, DocumentTelemetry
+from .summary import MODEL_PATTERN
+from .telemetry import OBSERVATION_LABELS, STAGE_LABELS, DocumentTelemetry
 
 
 def _codes(labels: dict[str, str]) -> dict[str, str]:
@@ -40,7 +43,14 @@ def _observation(row: dict) -> ProcessingObservation:
         if start and end
         else None
     )
-    name = _OBSERVATION_CODES[row["name"]]
+    name = _OBSERVATION_CODES.get(row.get("name"))
+    code = metadata.get("node")
+    if code is not None:
+        if code not in OBSERVATION_LABELS or (name and name != code):
+            raise ValueError("观测编码不一致")
+        name = code
+    if not name:
+        raise ValueError("观测名称不在白名单")
     model = row.get("model")
     stage = metadata.get("stage")
     return ProcessingObservation(
@@ -51,7 +61,12 @@ def _observation(row: dict) -> ProcessingObservation:
         input_tokens=_integer(usage.get("input")),
         output_tokens=_integer(usage.get("output")),
         duration_ms=duration,
-        failed=row.get("level") == "ERROR",
+        failed=row.get("level") == "ERROR"
+        or metadata.get("outcome")
+        in {
+            "failure",
+            "partial_failure",
+        },
     )
 
 
@@ -73,6 +88,121 @@ async def _fetch(settings: KnowledgeSettings, trace_id: str) -> dict:
     return json.loads(data)
 
 
+def _covered(result: DocumentTrace) -> bool:
+    """只要求业务事实能证明执行过的环节，绝不以拿到任意一条调用推断完成。"""
+    nodes = result.observations
+    names = {node.name for node in nodes}
+    if sum(node.name == "document.register" for node in nodes) != 1:
+        return False
+    if result.started_at and "document.process" not in names:
+        return False
+    for stage in result.stages:
+        if stage.status in {"disabled", "pending", "skipped", "not_run", "cancelled"}:
+            continue
+        if stage.status == "unrecorded":
+            return False
+        if stage.code == "parse":
+            if stage.status == "succeeded" and not names & {"stage.parse", "stage.parse_file"}:
+                return False
+            if stage.attempt_count > 1 and not any(
+                n.name == "document.process" and n.attempt == stage.attempt_count for n in nodes
+            ):
+                return False
+        if stage.code == "chunking" and stage.status == "succeeded":
+            if "stage.persist_chunks" not in names:
+                return False
+        if stage.code == "indexing" and not any(
+            n.name == "document.index" and (n.attempt or 1) >= stage.attempt_count for n in nodes
+        ):
+            return False
+        if stage.code == "multimodal" and not names & {
+            "model.llm",
+            "model.image",
+            "model.video",
+            "model.asr",
+        }:
+            return False
+        if stage.code == "postprocess":
+            for child in stage.children:
+                if child.status in {"pending", "skipped", "disabled", "not_run", "cancelled"}:
+                    continue
+                if child.status == "unrecorded":
+                    return False
+                if child.code == "wiki" and "wiki.map" not in names:
+                    return False
+                if child.code == "faq" and "wiki.faq" not in names:
+                    return False
+    return True
+
+
+def _waiting(result: DocumentTrace) -> bool:
+    # 阶段在运行期间，SDK 可能尚未发送结束事件。结束后最多保留一分钟的同步提示。
+    if result.document_status in {"processing", "finalizing"} or (
+        result.document_status == "completed"
+        and result.postprocess_status in {"pending", "running", "retry_wait"}
+    ):
+        return True
+    times = [result.queued_at, result.ingest_finished_at, *(s.ended_at for s in result.stages)]
+    last = max((datetime.fromisoformat(t) for t in times if t), default=None)
+    age = elapsed(last, datetime.fromisoformat(result.server_time))
+    return age is not None and age < 60_000
+
+
+def _read_rows(data: dict, trace_id: str, result: DocumentTrace) -> str:
+    rows = data["data"]
+    if not isinstance(rows, list):
+        raise ValueError("明细格式错误")
+    partial = bool((data.get("meta") or {}).get("cursor")) or len(rows) > _MAX_ROWS
+    run_ref = sha256(str(result.run_id).encode()).hexdigest()[:20]
+    parents, expected = {}, {}
+    missing = False
+    for row in rows[:_MAX_ROWS]:
+        try:
+            if not isinstance(row, dict) or row.get("traceId") != trace_id:
+                partial = True
+                continue
+            metadata = row.get("metadata") or {}
+            if metadata.get("run_ref") not in (None, run_ref):
+                partial = True
+                continue
+            node = _observation(row)
+            uid = row.get("id")
+            parent = row.get("parentObservationId")
+            if (uid is not None and not isinstance(uid, str)) or (
+                parent is not None and not isinstance(parent, str)
+            ):
+                partial = True
+                continue
+            if uid and uid in parents:
+                partial = True
+                continue
+            if not uid or not row.get("endTime"):
+                missing = True
+            if uid:
+                if (node.name == "document.register") != (not parent):
+                    missing = True
+                parents[uid] = parent
+                expected[uid] = _integer(metadata.get("child_count")) or 0
+            result.observations.append(node)
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+            partial = True
+    if partial:
+        return "partial"
+    children = Counter(parents.values())
+    for uid, parent in parents.items():
+        if children[uid] < expected[uid] or (parent and parent not in parents):
+            missing = True
+        seen = {uid}
+        while parent and parent in parents:
+            if parent in seen:
+                return "partial"
+            seen.add(parent)
+            parent = parents[parent]
+    if not missing and _covered(result):
+        return "available"
+    return "syncing" if _waiting(result) else "partial"
+
+
 async def supplement(
     service: DocumentTelemetry, trace_id: str | None, result: DocumentTrace
 ) -> None:
@@ -88,37 +218,7 @@ async def supplement(
     try:
         async with asyncio.timeout(2):
             data = await _fetch(service.settings, trace_id)
-        rows = data["data"]
-        if not isinstance(rows, list):
-            raise ValueError("明细格式错误")
-        partial = bool((data.get("meta") or {}).get("cursor"))
-        for row in rows:
-            if (
-                not isinstance(row, dict)
-                or row.get("traceId") != trace_id
-                or not isinstance(row.get("name"), str)
-                or row.get("name") not in _OBSERVATION_CODES
-            ):
-                continue
-            if len(result.observations) >= _MAX_ROWS:
-                partial = True
-                break
-            try:
-                result.observations.append(_observation(row))
-            except (TypeError, ValueError, AttributeError):
-                partial = True
-        if result.observations:
-            only_dispatch = all(row.name == "document.register" for row in result.observations)
-            result.trace_status = (
-                "partial" if partial or (only_dispatch and result.started_at) else "available"
-            )
-        else:
-            # 仅短暂的导出延迟允许有限次补查。旧轮次可能已过保留期。
-            age = elapsed(
-                datetime.fromisoformat(result.ingest_finished_at or result.queued_at),
-                datetime.fromisoformat(result.server_time),
-            )
-            result.trace_status = "syncing" if age is not None and age < 60000 else "partial"
+        result.trace_status = _read_rows(data, trace_id, result)
     except Exception:
         result.observations = []
         result.trace_status = "unavailable"
