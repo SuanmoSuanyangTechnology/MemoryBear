@@ -96,7 +96,9 @@ class RedBearEmbeddings(Embeddings):
             self._owns_provider_client = self._client is not None
 
     def _create_model(self, config: ResolvedModelConfig):
-        if config.provider in OPENAI_EMBEDDING_PROVIDERS:
+        if config.provider in OPENAI_EMBEDDING_PROVIDERS or (
+            config.provider is ModelProvider.DASHSCOPE and config.protocol == "openai"
+        ):
             clients = self._client_pool.get_http_clients(protocol=config.protocol)
             params = build_openai_embedding_params(config, clients)
             params["chunk_size"] = config.runtime.embedding_batch_size

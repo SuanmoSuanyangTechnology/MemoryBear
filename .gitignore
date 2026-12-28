@@ -16,7 +16,7 @@ examples/*
 AGENTS.md
 CLAUDE.md
 api/tests/
-
+tests/
 # Environment variables
 .env
 .kiro

@@ -1182,7 +1182,7 @@ class ModelConfigService:
 
         model_type_lower = _enum_value(model_type)
         provider_lower = _enum_value(provider)
-        is_qwen3_vl_request = provider_lower == "dashscope" and (
+        is_qwen3_vl_request = custom_channel is None and provider_lower == "dashscope" and (
             (model_type_lower, model_name)
             in {
                 ("embedding", "qwen3-vl-embedding"),
