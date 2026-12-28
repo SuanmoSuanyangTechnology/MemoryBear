@@ -24,7 +24,6 @@ const KNOWN_TYPE_LABELS = new Set<string>([
   ...MODEL_TYPES,
   ...MODEL_CONFIG_TYPES,
   ...COMPOSITE_MODEL_TYPES,
-  'multimodal',
   'vision',
   'audio',
   'chat',
@@ -33,7 +32,7 @@ const KNOWN_TYPE_LABELS = new Set<string>([
 /** Normalize legacy / compatibility plaza catalog type codes. */
 export const normalizePlazaType = (type?: string | null, isOmni?: boolean | null): string => {
   const key = String(type || '').toLowerCase();
-  if (isOmni || key === 'multimodal') return 'omni';
+  if (isOmni || key === 'multimodal' || key === 'omni') return 'llm';
   if (key === 'vision') return 'image';
   if (key === 'audio') return 'asr';
   if (key === 'chat') return 'llm';
@@ -42,7 +41,7 @@ export const normalizePlazaType = (type?: string | null, isOmni?: boolean | null
 
 /** Format a model type into its translated display label. */
 export const formatTypeLabel = (type: string | undefined, t: TFunction): string => {
-  const key = String(type || '').toLowerCase();
+  const key = normalizePlazaType(type);
   if (!key) return '';
   if (KNOWN_TYPE_LABELS.has(key)) {
     return t(`modelNew.typeLabel_${key}`);

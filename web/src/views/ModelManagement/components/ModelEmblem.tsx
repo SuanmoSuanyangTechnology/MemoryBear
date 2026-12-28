@@ -22,8 +22,6 @@ const SIZE_CLASS: Record<EmblemSize, string> = {
 const SIZE_ICON: Record<EmblemSize, number> = { sm: 20, md: 22, lg: 26 };
 
 const TONE_CLASS: Record<string, string> = {
-  omni: 'rb:border-[#6366f138] rb:bg-[#6366f114] rb:text-[#4f46e5]',
-  multimodal: 'rb:border-[#6366f138] rb:bg-[#6366f114] rb:text-[#4f46e5]',
   llm: 'rb:border-[#e5e7ec] rb:bg-[#f4f5f7] rb:text-[#171719]',
   embedding: 'rb:border-[#9c6fff38] rb:bg-[#9c6fff14] rb:text-[#7c4dff]',
   rerank: 'rb:border-[#155eef33] rb:bg-[#155eef12] rb:text-[#155eef]',

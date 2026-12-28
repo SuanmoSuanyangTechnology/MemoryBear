@@ -24,7 +24,7 @@ import { knowledgesChunkPolicy } from '@/api/knowledgeBase';
 import { getKnowledgeBaseDetailV1, getKnowledgeConfigurationOptions } from '@/api/knowledgeBaseV1';
 import { useUploadProgress, type UploadTask, type UploadTaskStatus } from '@/store/uploadProgress';
 import { getFileIconClassByMimeType } from '@/utils/fileIcon';
-import { mediaGroup } from '../../modelOptions';
+import { availableId, mediaGroup } from '../../modelOptions';
 import type {
   DocumentProcessingWrite,
   V1DocumentsItem,
@@ -348,20 +348,24 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
         knowledgesChunkPolicy(knowledgeBaseId),
         documentId ? getDocumentDetailV1(documentId) : null,
       ]),
-      ([kb, options, policy, detail]) => {
+      ([kb, options, policy, detail], models) => {
         const pc = kb.processing_configuration;
         const defaults = options.workspace_models;
-        // Keep inherited IDs out of the document payload. Clearing an override restores inheritance.
-        setInherited({
+        const multimodal: V1MultimodalConfig = {
           vision_model_id: pc?.multimodal?.vision_model_id ?? defaults.vision_model_id,
           audio_model_id: pc?.multimodal?.audio_model_id ?? defaults.audio_model_id,
           video_model_id: pc?.multimodal?.video_model_id ?? defaults.video_model_id,
-        });
+        };
+        // Keep inherited IDs out of the document payload. Clearing an override restores inheritance.
+        setInherited(multimodal);
         const processing: DocumentProcessingWrite = detail?.processing_configuration ?? {
           ...pc?.defaults,
           multimodal: { enabled: pc?.multimodal?.enabled ?? false },
         };
         const values = processingConfigurationToFormValues(processing);
+        if (!values.image2text_id) values.image2text_id = availableId(models.vision, multimodal.vision_model_id);
+        if (!values.audio2text_id) values.audio2text_id = availableId(models.asr, multimodal.audio_model_id);
+        if (!values.video2text_id) values.video2text_id = availableId(models.video, multimodal.video_model_id);
         setIsParentChildMode(policy.parent_child_mode);
         setMaxFileSize(documentId ? null : policy.max_file_size ?? DEFAULT_MAX_FILE_SIZE);
         form.resetFields();
