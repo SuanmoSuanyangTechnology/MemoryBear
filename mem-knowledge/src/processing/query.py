@@ -1,0 +1,312 @@
+"""只读当前轮次和已存在的交接结果。列表按页查询，不调用远程服务。"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import datetime
+from uuid import UUID
+
+from sqlalchemy import String, and_, cast, func, select, tuple_
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..api.dependencies import Principal
+from ..api.schemas.processing import DocumentTrace, ProcessingStage, ProcessingState
+from ..models.owned import Document, WikiDocumentPageTask, WikiDocumentState
+from ..models.owned import DocumentProcessingRun as Run
+from ..models.owned import DocumentProcessingStage as Stage
+from ..models.owned import WikiFAQGenerationJob as Job
+from ..models.owned import WikiPageVersion as Version
+from ..utils.datetime_utils import to_iso_z, utcnow_naive
+from .state import CHILD_STAGES, MAIN_STAGES, OPEN_STAGES
+
+
+def elapsed(start: datetime | None, end: datetime | None) -> int | None:
+    if start is None or end is None or end < start:
+        return None
+    return int((end - start).total_seconds() * 1000)
+
+
+def _stage(
+    code: str,
+    status: str = "unrecorded",
+    start=None,
+    end=None,
+    attempts: int = 0,
+    error: str | None = None,
+) -> ProcessingStage:
+    return ProcessingStage(
+        code=code,
+        status=status,
+        started_at=to_iso_z(start),
+        ended_at=to_iso_z(end),
+        duration_ms=elapsed(start, end),
+        attempt_count=attempts,
+        error_code=error,
+    )
+
+
+def _stored(stage: Stage) -> ProcessingStage:
+    return _stage(
+        stage.stage_code,
+        stage.status,
+        stage.started_at,
+        stage.ended_at,
+        stage.attempt_count,
+        stage.error_code,
+    )
+
+
+def _summary(statuses: set[str]) -> str:
+    if not statuses:
+        return "skipped"
+    for status in ("running", "retry_wait", "pending", "unrecorded"):
+        if status in statuses:
+            return status
+    if "partial_failed" in statuses or {"failed", "succeeded"} <= statuses:
+        return "partial_failed"
+    for status in ("failed", "cancelled", "succeeded", "skipped"):
+        if status in statuses:
+            return status
+    return "disabled"
+
+
+def _scope(model, principal: Principal, kb_id: UUID):
+    return (
+        model.kb_id == kb_id,
+        model.workspace_id == principal.workspace_id,
+        model.tenant_id == principal.tenant_id,
+    )
+
+
+async def _read_postprocess(db: AsyncSession, principal: Principal, kb_id: UUID, runs):
+    """只匹配本篇本版本参与的首发快照，整页两次批量读取，无逐任务 I/O。"""
+    if not runs:
+        return {}
+    wiki_rows = await db.execute(
+        select(
+            WikiDocumentState.document_id,
+            WikiDocumentState.source_task_id,
+            WikiDocumentState.requested_version,
+            WikiDocumentState.status,
+            WikiDocumentState.stage,
+            WikiDocumentState.failure_attempt,
+            WikiDocumentState.updated_at,
+            WikiDocumentState.error_code,
+            Document.pending_handoffs,
+        )
+        .join(Document, Document.id == WikiDocumentState.document_id)
+        .where(
+            *_scope(WikiDocumentState, principal, kb_id), WikiDocumentState.document_id.in_(runs)
+        )
+    )
+    matched = {}
+    for row in wiki_rows:
+        run = runs[row.document_id]
+        if (
+            run.wiki_version == row.requested_version
+            and run.source_batch_id.partition(":")[2] == row.source_task_id
+        ):
+            matched[row.document_id] = row
+    if not matched:
+        return {}
+    task = WikiDocumentPageTask
+    # 用 PG 的 JSONB 包含运算筛选来源，避免把共享页的其他来源/正文带出数据库。
+    source = func.jsonb_build_object(
+        "document_id",
+        cast(task.document_id, String),
+        "version",
+        task.requested_version,
+    )
+    faq_rows = await db.execute(
+        select(
+            task.document_id,
+            Job.status,
+            func.min(Job.created_at).label("started"),
+            func.max(Job.updated_at).label("ended"),
+            func.max(Job.failure_attempt).label("failures"),
+        )
+        .join_from(task, Job, Job.wiki_page_id == task.page_id)
+        .join(Version, Version.id == Job.source_snapshot_id)
+        .where(
+            *_scope(task, principal, kb_id),
+            *_scope(Job, principal, kb_id),
+            *_scope(Version, principal, kb_id),
+            tuple_(task.document_id, task.requested_version).in_(
+                [(row.document_id, row.requested_version) for row in matched.values()]
+            ),
+            task.operation == "upsert",
+            Job.trigger_kind == "first_publish",
+            Version.wiki_page_id == task.page_id,
+            Version.page_version == 1,
+            Version.published_sources.contains(func.jsonb_build_array(source)),
+        )
+        .group_by(task.document_id, Job.status)
+    )
+    jobs = defaultdict(list)
+    for job in faq_rows:
+        jobs[job.document_id].append(job)
+    return {doc_id: (row, jobs[doc_id]) for doc_id, row in matched.items()}
+
+
+def _postprocess(stage: Stage, related) -> ProcessingStage:
+    if stage.status not in OPEN_STAGES or not stage.started_at:
+        result = _stored(stage)
+        result.children = [_stage(key, stage.status) for key in CHILD_STAGES]
+        return result
+    if related is None:
+        result = _stage("postprocess")
+        result.children = [_stage(key) for key in CHILD_STAGES]
+        return result
+    state, jobs = related
+    wiki_status = {"ready": "succeeded"}.get(state.status, state.status)
+    if wiki_status not in (*OPEN_STAGES, "succeeded", "skipped", "failed", "cancelled"):
+        wiki_status = "unrecorded"
+    if (
+        state.stage == "waiting_wiki"
+        and not any(item.startswith("wiki") for item in state.pending_handoffs)
+        and wiki_status == "pending"
+    ):
+        wiki_status = "skipped"
+    wiki_end = state.updated_at if wiki_status not in OPEN_STAGES else None
+    wiki = _stage(
+        "wiki",
+        wiki_status,
+        stage.started_at,
+        wiki_end,
+        state.failure_attempt + int(wiki_status in {"running", "succeeded"}),
+        "KB_WIKI_PROCESSING_FAILED" if wiki_status == "failed" else None,
+    )
+    if jobs:
+        faq_status = _summary({item.status for item in jobs})
+        faq_end = None if faq_status in OPEN_STAGES else max(j.ended for j in jobs)
+        faq = _stage(
+            "faq",
+            faq_status,
+            min(j.started for j in jobs),
+            faq_end,
+            max(j.failures + int(j.status in {"running", "succeeded"}) for j in jobs),
+            "KB_FAQ_PROCESSING_FAILED" if faq_status in {"failed", "partial_failed"} else None,
+        )
+    else:
+        faq_end = None
+        faq = _stage(
+            "faq",
+            "pending"
+            if wiki_status in OPEN_STAGES
+            else "not_run"
+            if wiki_status in {"failed", "cancelled"}
+            else "skipped",
+        )
+    status = _summary({wiki.status, faq.status} - {"not_run"})
+    end = (
+        None
+        if status in (*OPEN_STAGES, "unrecorded")
+        else max((ts for ts in (wiki_end, faq_end) if ts), default=None)
+    )
+    result = _stage(
+        "postprocess",
+        status,
+        stage.started_at,
+        end,
+        max(wiki.attempt_count, faq.attempt_count),
+        wiki.error_code or faq.error_code,
+    )
+    result.children = [wiki, faq]
+    return result
+
+
+async def _read(
+    db: AsyncSession, principal: Principal, kb_id: UUID, ids: list[UUID], *, detail: bool
+):
+    if not ids:
+        return {}
+    latest = (
+        select(Run.run_id)
+        .where(*_scope(Run, principal, kb_id), Run.document_id.in_(ids))
+        .distinct(Run.document_id)
+        .order_by(Run.document_id, Run.run_seq.desc())
+    )
+    query = (
+        select(Run, Stage)
+        .join(Document, and_(Document.id == Run.document_id, Document.kb_id == kb_id))
+        .join(Stage, Stage.run_id == Run.run_id)
+        .where(
+            Run.run_id.in_(latest),
+            Document.chunks_delete_requested_at.is_(None),
+            Run.document_status != "deleting",
+            Run.status_detail.is_distinct_from("superseded"),
+        )
+    )
+    if not detail:
+        query = query.where(Stage.stage_code == "postprocess")
+    runs, stages = {}, defaultdict(dict)
+    for run, stage in await db.execute(query):
+        runs[run.document_id] = run
+        stages[run.document_id][stage.stage_code] = stage
+    post = await _read_postprocess(
+        db,
+        principal,
+        kb_id,
+        {
+            key: run
+            for key, run in runs.items()
+            if run.document_status == "completed"
+            and run.wiki_version is not None
+            and stages[key]["postprocess"].status in OPEN_STAGES
+        },
+    )
+    result = {}
+    for key, run in runs.items():
+        main = stages[key]
+        last = _postprocess(main["postprocess"], post.get(key))
+        state = ProcessingState(
+            run_id=run.run_id,
+            run_seq=run.run_seq,
+            revision=run.revision,
+            document_status=run.document_status,
+            current_stage=run.current_stage,
+            status_detail=run.status_detail,
+            postprocess_status=last.status,
+        )
+        result[key] = run, state, main, last
+    return result
+
+
+async def append_states(
+    db: AsyncSession, principal: Principal, kb_id: UUID, items: list[dict]
+) -> None:
+    data = await _read(
+        db, principal, kb_id, [UUID(str(item["id"])) for item in items], detail=False
+    )
+    for item in items:
+        match = data.get(UUID(str(item["id"])))
+        item["processing_state"] = match[1].model_dump(mode="json") if match else None
+
+
+async def document_trace(
+    db: AsyncSession, principal: Principal, kb_id: UUID, document_id: UUID
+) -> tuple[DocumentTrace, str | None]:
+    data = await _read(db, principal, kb_id, [document_id], detail=True)
+    now = to_iso_z(utcnow_naive())
+    if not data:
+        return DocumentTrace(server_time=now, stages=[_stage(key) for key in MAIN_STAGES]), None
+    run, state, stages, post = data[document_id]
+    total_end = run.ingest_finished_at
+    if post.status in (*OPEN_STAGES, "unrecorded"):
+        total_end = None
+    elif post.ended_at:
+        total_end = datetime.fromisoformat(post.ended_at).replace(tzinfo=None)
+    return DocumentTrace(
+        **state.model_dump(),
+        server_time=now,
+        task_status=run.task_status,
+        queued_at=to_iso_z(run.queued_at),
+        started_at=to_iso_z(run.started_at),
+        ingest_finished_at=to_iso_z(run.ingest_finished_at),
+        queue_duration_ms=elapsed(run.queued_at, run.started_at),
+        ingest_duration_ms=elapsed(run.started_at, run.ingest_finished_at),
+        total_duration_ms=elapsed(run.started_at, total_end),
+        error_code=run.error_code,
+        trace_status="disabled" if not run.trace_id else "syncing",
+        stages=[_stored(stages[key]) for key in MAIN_STAGES[:-1]] + [post],
+    ), run.trace_id
