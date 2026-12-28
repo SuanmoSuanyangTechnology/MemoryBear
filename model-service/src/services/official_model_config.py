@@ -204,28 +204,39 @@ def sync_official_public_configs(
     created: list[ModelConfig] = []
     updated: list[ModelConfig] = []
     claimed: set[uuid.UUID] = set()
-    tenant_id: uuid.UUID | None = None
-    for model in sorted(models, key=lambda row: str(row.id)):
-        upstream = getattr(model, "upstream_catalog_id", None)
-        config = None
+    matched: dict[uuid.UUID, ModelConfig] = {}
+    sorted_models = sorted(models, key=lambda row: str(row.id))
+    # Name/display match wins globally so a stale model_id/upstream link cannot
+    # steal another model's public config row.
+    for model in sorted_models:
         for alias in _model_aliases(model):
             match = next(
                 (row for row in alias_map.get(alias, []) if row.id not in claimed),
                 None,
             )
             if match is not None:
-                config = match
+                matched[model.id] = match
+                claimed.add(match.id)
                 break
-        if config is None:
-            match = by_model_id.get(model.id)
-            if match is not None and match.id not in claimed:
-                config = match
-        if config is None and upstream is not None:
+    for model in sorted_models:
+        if model.id in matched:
+            continue
+        match = by_model_id.get(model.id)
+        if match is not None and match.id not in claimed:
+            matched[model.id] = match
+            claimed.add(match.id)
+            continue
+        upstream = getattr(model, "upstream_catalog_id", None)
+        if upstream is not None:
             match = legacy_by_upstream.get(str(upstream).lower())
             if match is not None and match.id not in claimed:
-                config = match
+                matched[model.id] = match
+                claimed.add(match.id)
+
+    tenant_id: uuid.UUID | None = None
+    for model in sorted_models:
+        config = matched.get(model.id)
         if config is not None:
-            claimed.add(config.id)
             changed = _apply_model_fields(config, model)
             if changed:
                 updated.append(config)
