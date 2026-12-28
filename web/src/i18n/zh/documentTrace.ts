@@ -28,7 +28,7 @@ export const trace = {
     failed: '失败', partial_failed: '部分失败', cancelled: '已取消', skipped: '已跳过', disabled: '未启用',
     not_run: '未执行', unrecorded: '未记录' },
   postWarning: '后处理失败，文档仍可使用', calls: '调用明细', call: '调用', tokens: '输入 / 输出 Token',
-  detail: { unavailable: '调用明细暂不可用，以下为业务记录。', syncing: '调用明细同步中', partial: '仅显示已记录的调用明细',
+  detail: { unavailable: '调用明细暂不可用，当前仅显示本地处理记录', syncing: '调用明细同步中', partial: '仅显示已记录的调用明细',
     disabled: '未启用 Langfuse，展示本地处理记录', unrecorded: '本轮未记录调用明细' },
   queued: '等待 Worker 接管',
   model: { embedding: '向量化', llm: '语言模型', image: '图片识别', video: '视频理解', asr: '音频转写' },
