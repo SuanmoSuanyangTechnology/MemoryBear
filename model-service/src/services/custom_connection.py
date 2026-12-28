@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import defaultdict
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -19,12 +20,14 @@ from sqlalchemy.orm import Session, defer
 from ..api.dependencies import Principal
 from ..config import current_settings
 from ..errors import BizCode, BusinessException
+from ..infrastructure.model_provider_config import get_default_provider_api_base
 from ..infrastructure.redis_cache import (
     invalidate_runtime_model_info_batch,
     invalidate_workspace_model_options,
 )
 from ..models.models_model import ModelChannel, ModelConfig
 from ..schemas.custom_connection import (
+    ConnectionTarget,
     CreateConnection,
     CustomModel,
     DiscoverModels,
@@ -40,6 +43,25 @@ from .model_impact_service import collect_model_impact
 from .model_profile_view import custom_outputs, normalize_type
 
 
+def _connection_api_base(channel: ModelChannel) -> str | None:
+    """历史渠道只回显可用于连接的默认 URL，保留库中跟随供应商默认值的语义。"""
+    if channel.source != "manual" or channel.api_base:
+        return channel.api_base
+    default = get_default_provider_api_base(channel.provider)
+    if default is None:
+        return None
+    try:
+        return ConnectionTarget(protocol="openai", api_base=default).api_base
+    except ValidationError:
+        # Bedrock 的默认值是区域，不能作为 HTTP 地址提交。
+        return None
+
+
+def _same_api_base(channel: ModelChannel, api_base: str) -> bool:
+    current = _connection_api_base(channel)
+    return current is not None and api_base == current.rstrip("/")
+
+
 def _view(channel: ModelChannel, models: list[ModelConfig]) -> dict:
     names = channel.model_names
     order = {name: i for i, name in enumerate(names)}
@@ -48,7 +70,7 @@ def _view(channel: ModelChannel, models: list[ModelConfig]) -> dict:
     return {
         "connection_id": channel.id,
         "connection_name": channel.connection_name,
-        "api_base": channel.api_base,
+        "api_base": _connection_api_base(channel),
         "provider": channel.provider,
         "source": channel.source,
         # 旧连接仅对外展示兼容协议，运行时仍按原供应商和实际地址调用。
@@ -76,6 +98,16 @@ def _view(channel: ModelChannel, models: list[ModelConfig]) -> dict:
     }
 
 
+def _migrated_manual_channel() -> ColumnElement[bool]:
+    migrated = select(ModelConfig.id).where(
+        ModelConfig.tenant_id == ModelChannel.tenant_id,
+        ModelConfig.channel_id == ModelChannel.id,
+        ModelConfig.is_legacy_channel,
+        ModelConfig.custom_removed_at.is_(None),
+    )
+    return (ModelChannel.source == "manual") & migrated.exists()
+
+
 def list_connections(db: Session, tenant_id: UUID) -> dict:
     # 停用的旧 Key 和私有配置也要维护。单行子查询让没有连接的租户也能取到标志。
     legacy_keys = select(ModelChannel.id).where(
@@ -95,21 +127,13 @@ def list_connections(db: Session, tenant_id: UUID) -> dict:
         ),
     )
     inventory = select((legacy_keys.exists() | legacy_models.exists()).label("legacy")).subquery()
-    migrated = select(ModelConfig.channel_id).where(
-        ModelConfig.tenant_id == tenant_id,
-        ModelConfig.is_legacy_channel,
-        ModelConfig.custom_removed_at.is_(None),
-    )
     rows = db.execute(
         select(inventory.c.legacy, ModelChannel)
         .select_from(inventory)
         .outerjoin(
             ModelChannel,
             (ModelChannel.tenant_id == tenant_id)
-            & (
-                (ModelChannel.source == "custom")
-                | ((ModelChannel.source == "manual") & ModelChannel.id.in_(migrated))
-            ),
+            & ((ModelChannel.source == "custom") | _migrated_manual_channel()),
         )
         .options(
             defer(ModelChannel.credential_encrypted),
@@ -184,7 +208,7 @@ def _insert_channel(
 
 def _editable_channel(protocol: str = "openai") -> ColumnElement[bool]:
     custom = (ModelChannel.source == "custom") & (ModelChannel.protocol == protocol)
-    manual = (ModelChannel.source == "manual") & ModelChannel.protocol.is_(None)
+    manual = _migrated_manual_channel() & ModelChannel.protocol.is_(None)
     return custom | manual
 
 
@@ -202,7 +226,7 @@ def _lock_channel(
             ModelChannel.id == connection_id,
             ModelChannel.tenant_id == tenant_id,
             ModelChannel.source == source,
-            ModelChannel.protocol == ("openai" if source == "custom" else None),
+            _editable_channel(),
         )
         .with_for_update()
         .execution_options(populate_existing=True)
@@ -326,11 +350,7 @@ def _prepare_connection_edit(
     rotate = key is not None and (
         not channel.credential_encrypted or credential_sha256(key) != channel.credential_sha256
     )
-    move = (
-        body.api_base is not None and body.api_base != str(channel.api_base).rstrip("/")
-    )
-    if move and not rotate:
-        raise BusinessException("更换服务地址后请重新提供 API Key", BizCode.INVALID_PARAMETER)
+    move = body.api_base is not None and not _same_api_base(channel, body.api_base)
     wanted = {i.upstream_model_id.lower() for i in body.models} if body.models is not None else None
     removed = [m for m in models if wanted is not None and m.name.strip().lower() not in wanted]
     all_members = move or rotate or (
@@ -560,6 +580,8 @@ async def discover_models(
     tenant_id: UUID,
     body: DiscoverModels,
     client: httpx.AsyncClient,
+    *,
+    require_edit: Callable[[], Awaitable[None]],
 ) -> dict:
     key = body.api_key.get_secret_value() if body.api_key is not None else None
     if body.connection_id is not None:
@@ -572,13 +594,13 @@ async def discover_models(
         )
         if channel is None:
             raise BusinessException("连接不存在", BizCode.NOT_FOUND)
-        if body.api_base == str(channel.api_base).rstrip("/"):
-            if key is None and channel.credential_encrypted:
-                key = ChannelService(db.sync_session).reveal(channel)
-        elif key is not None and credential_sha256(key) == channel.credential_sha256:
-            raise BusinessException("更改地址时请使用新凭据", BizCode.INVALID_PARAMETER)
+        if key is None and channel.credential_encrypted:
+            # 只有可编辑连接的用户才能将已存密钥用于尚未保存的新地址。
+            if not _same_api_base(channel, body.api_base):
+                await require_edit()
+            key = ChannelService(db.sync_session).reveal(channel)
     if key is None:
-        raise BusinessException("新建或更改地址时请填写新的 API Key", BizCode.INVALID_PARAMETER)
+        raise BusinessException("请填写 API Key", BizCode.INVALID_PARAMETER)
     await db.rollback()  # 释放权限和连接读取占用的会话，再访问上游
     try:
         async with asyncio.timeout(current_settings().model_validation_connect_timeout):
