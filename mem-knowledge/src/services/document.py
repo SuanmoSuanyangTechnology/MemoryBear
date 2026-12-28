@@ -647,6 +647,7 @@ class ParseDocumentSnapshot:
     file_key: str
     file_name: str
     qa_knowledge_id: uuid.UUID | None = None
+    reserved_task_id: str | None = None
 
 
 @dataclass
@@ -709,13 +710,31 @@ async def dispatch_parse_result(
     try:
         redis = await runtime.redis.client()
         task_key = PARSE_TASK_KEY.format(doc_id=snapshot.document_id)
-        proposed_task_id = str(uuid.uuid4()) if preserve_unknown else None
+        proposed_task_id = snapshot.reserved_task_id or (
+            str(uuid.uuid4()) if preserve_unknown else None
+        )
         claim_value = PARSE_CLAIM_PREFIX + proposed_task_id if proposed_task_id else "CLAIMED"
         claimed = await redis.set(task_key, claim_value, ex=PARSE_TASK_TTL, nx=True)
         if not claimed:
-            result.claim_value = str(await redis.get(task_key) or "unknown")
-            result.task_id = _real_parse_task_id(result.claim_value)
-            return result
+            owner = await redis.get(task_key)
+            if isinstance(owner, bytes):
+                owner = owner.decode()
+            if not snapshot.reserved_task_id or owner in {claim_value, proposed_task_id}:
+                result.claim_value = owner or "unknown"
+                result.task_id = _real_parse_task_id(result.claim_value)
+                return result
+            # 切换模型已在数据库中预留新批次。只替换读到的旧占用，发布前再核对批次。
+            kind = "qa" if snapshot.qa_knowledge_id else "parse"
+            async with runtime.database.async_session() as db:
+                current = await db.scalar(
+                    select(Document.active_batch_id).where(Document.id == snapshot.document_id)
+                )
+            if current != f"{kind}:{proposed_task_id}":
+                return result
+            if not owner or not await redis.eval(
+                _COMPARE_AND_RECORD, 1, task_key, owner, claim_value, PARSE_TASK_TTL
+            ):
+                await redis.set(task_key, claim_value, ex=PARSE_TASK_TTL, nx=True)
         result.claim_value = claim_value
         try:
             result.publication = "unknown"
@@ -724,6 +743,8 @@ async def dispatch_parse_result(
                     {"connect_before_publish": True, "task_id": proposed_task_id}
                     if preserve_unknown else {}
                 )
+                if snapshot.reserved_task_id:
+                    publish_options["reserved_batch"] = True
                 if snapshot.qa_knowledge_id is not None:
                     task_id = await dispatcher.send(
                         "app.core.rag.tasks.import_qa_chunks",
@@ -741,6 +762,13 @@ async def dispatch_parse_result(
                         **publish_options,
                     )
             except KnowledgeError as exc:
+                from .chunk_batches import BatchInProgress
+
+                if preserve_unknown and isinstance(exc, BatchInProgress):
+                    result.publication = "not_attempted"
+                    result.task_id = result.claim_value = exc.task_id
+                    await _release_parse_claim(redis, task_key, claim_value)
+                    return result
                 if not isinstance(exc, TaskNotPublishedError) and exc.code not in {
                     "KB_CONFLICT", "KB_DOCUMENT_NOT_FOUND",
                 }:

@@ -76,6 +76,10 @@ def _all(db: Session, run: Run) -> dict[str, Stage]:
     return {s.stage_code: s for s in db.scalars(select(Stage).where(Stage.run_id == run.run_id))}
 
 
+def has_run(db: Session, document_id: uuid.UUID) -> bool:
+    return db.scalar(select(Run.run_id).where(Run.document_id == document_id).limit(1)) is not None
+
+
 def _find(db: Session, doc: Document, batch: str | None) -> Run | None:
     if not batch:
         return None

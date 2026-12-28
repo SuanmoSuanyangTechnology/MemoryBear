@@ -4,7 +4,7 @@ from collections.abc import Callable
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import inspect, or_, select, update
+from sqlalchemy import and_, inspect, or_, select, update
 from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -222,7 +222,7 @@ class ParserConfigurationRepository:
         current: DocumentConfiguration, knowledge: KnowledgeConfiguration,
         proposed: DocumentConfiguration, *, confirm_group: bool = True,
     ) -> bool:
-        """只更新仍归属原库的空闲文档，失败批次允许换模型后重试。"""
+        """与整篇重解析一致，来源已封口时允许修改下一轮解析配置。"""
         try:
             # 旧版占位首次确认时先以库版本做条件更新，避免拿到文档锁后再回写库。
             if confirm_group and knowledge.chunk_method is None and (
@@ -252,8 +252,14 @@ class ParserConfigurationRepository:
                     Document.kb_id == owner.id,
                     Document.updated_at == document.updated_at,
                     Document.chunks_delete_requested_at.is_(None),
-                    Document.run != 1,
-                    or_(Document.active_batch_id.is_(None), Document.progress < 0),
+                    or_(
+                        and_(Document.run != 1,
+                             or_(Document.active_batch_id.is_(None), Document.progress < 0)),
+                        and_(Document.active_batch_id.is_(None),
+                             Document.last_completed_batch_id.is_not(None)),
+                        and_(Document.active_batch_mode == "replace",
+                             Document.active_batch_sealed_at.is_not(None)),
+                    ),
                     select(Knowledge.id).where(
                         Knowledge.id == owner.id,
                         Knowledge.workspace_id == owner.workspace_id,

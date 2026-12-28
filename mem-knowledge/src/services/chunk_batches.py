@@ -41,7 +41,7 @@ def batch_identity(kind: str, task_id: str) -> str:
     return f"{kind}:{task_id}"
 
 
-def _set_batch(document: Document, batch: str, mode: str) -> None:
+def set_batch(document: Document, batch: str, mode: str) -> None:
     document.active_batch_id = batch
     document.active_batch_mode = mode
     document.active_batch_sealed_at = None
@@ -67,9 +67,18 @@ def processing_busy(run: int | None, batch: str | None, progress: float | None) 
     return run == 1 or (batch is not None and (progress is None or progress >= 0))
 
 
+class BatchInProgress(KnowledgeError):
+    """来源仍在排队或解析，重复请求复用原任务。"""
+
+    def __init__(self, batch: str | None):
+        super().__init__(code="KB_CONFLICT", diagnostic="document busy")
+        self.task_id = batch.partition(":")[2] if batch else None
+
+
 def register_batch(
     runtime: ProcessRuntime, document_id: uuid.UUID, batch: str, mode: str,
     *, existing_document: bool = False, trace: tuple[str, str] | None = None,
+    reserved: bool = False,
     rechunk_scope: DocumentBatchScope | None = None,
 ) -> tuple[str, str] | None:
     """先登记任务 ID 再发布。批量重新解析返回登记时的存储键和文件名。"""
@@ -96,19 +105,34 @@ def register_batch(
             raise BatchRechunkQAError()
         if batch.startswith("qa:"):
             require_chunk_type(document, "qa")
+        if reserved:
+            # 换模型事务已指定新批次。迟到的派发不能接管后一次切换或手工重解析。
+            if (document.active_batch_id != batch or document.status != 1
+                    or document.run != 0 or document.progress != 0
+                    or document.active_batch_mode != "replace" or mode != "replace"):
+                raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="reparse superseded")
+            processing.register(db, document, batch, trace=trace)
+            return
         if batch in {document.active_batch_id, document.last_completed_batch_id}:
-            return None
-        # 整篇替换不等待旧 Wiki 或图谱交接。追加仍依赖上一批，不能抢占。
-        if (
-            processing_busy(document.run, document.active_batch_id, document.progress)
-            or (mode != "replace" and document.pending_handoffs)
+            return
+        # 来源已封口后只剩索引或后处理。整篇替换可以开启新轮次，禁止抢占追加写。
+        busy = document.active_batch_id is not None and document.progress >= 0
+        if mode == "replace":
+            sealed = (document.active_batch_mode == "replace"
+                      and document.active_batch_sealed_at is not None)
+            completed = (document.active_batch_id is None
+                         and document.last_completed_batch_id is not None)
+            if (busy or document.run == 1) and not (sealed or completed):
+                raise BatchInProgress(document.active_batch_id)
+        elif (
+            busy or document.run == 1 or document.pending_handoffs
             or (mode == "append" and (document.run == 2 or document.active_batch_id))
             or (existing_document and document.progress != 1)
         ):
             raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="document busy")
         if not existing_document:
             processing.register(db, document, batch, trace=trace)
-        _set_batch(document, batch, mode)
+        set_batch(document, batch, mode)
         if rechunk_scope is None:
             return None
         # 等待文档锁期间来源同步可能已替换原件。复核库状态时一并读取最新派发参数。
@@ -177,10 +201,11 @@ def start_batch(
         if document.last_completed_batch_id == batch:
             return None
         if document.active_batch_id is None:
-            # 升级前已入队的任务由原任务 ID 接管尚未完成的文档。
-            if document.last_completed_batch_id is not None or document.progress == 1:
+            # 仅允许从未登记过轮次的旧消息接管。新批次派发失败后不允许旧消息复活。
+            if (document.last_completed_batch_id is not None or document.progress == 1
+                    or processing.has_run(db, document_id)):
                 raise BatchSuperseded
-            _set_batch(document, batch, mode)
+            set_batch(document, batch, mode)
         if document.active_batch_id != batch:
             raise BatchSuperseded
         if document.active_batch_sealed_at is not None:

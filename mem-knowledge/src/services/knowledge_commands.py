@@ -9,11 +9,13 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models.owned import Document, File, Knowledge
+from ..errors import KnowledgeError
+from ..models.owned import Document, File
 from ..rag.knowledge_graph.config import is_graph_enabled
 from ..repositories.parser_configuration import document_configuration
 from ..utils.datetime_utils import utcnow_naive
 from ..utils.progress import progress_line
+from .chunk_batches import batch_identity, set_batch
 from .document import ParseDocumentSnapshot, dispatch_parse_result
 
 if TYPE_CHECKING:
@@ -44,26 +46,22 @@ async def stage_reparse(
     changed = []
     missing = 0
     for document, file_key, file_name in result:
-        if document.run == 1 or document.pending_handoffs or (
-            document.active_batch_id and document.progress >= 0
-        ):
-            # 换模型不接管在途批次，保留其进度和下游交接，继续处理其他文档。
-            continue
-        # 失败批次允许用新原件解析替换，不能把失败批次重置为正在排队。
+        if (document.active_batch_mode == "append" and document.active_batch_id
+                and document.progress >= 0):
+            # 追加内容可能只存在于导入消息中，不能用旧原件覆盖，也不能漏掉它后切库。
+            raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="QA append in progress")
         changed.append(document.id)
         document.updated_at = utcnow_naive()
-        document.progress = 0
         document.chunk_num = 0
-        document.process_duration = 0
-        document.run = 0
-        document.progress_msg = progress_line("等待处理")
-        if document.active_batch_id:
-            document.active_batch_id = None
-            document.active_batch_mode = None
-            document.active_batch_sealed_at = None
-            document.active_batch_handoffs = []
+        # 与新索引一起切换来源批次。旧 Worker 在提交、失败和交接时均会复核批次。
+        qa = bool(file_key) and document_configuration(document).doc_type == "qa"
+        task_id = str(uuid.uuid4())
+        set_batch(document, batch_identity("qa" if qa else "parse", task_id), "replace")
+        document.pending_handoffs = []
+        document.chunks_handoff_retry_at = None
         if not file_key:
             missing += 1
+            document.active_batch_id = document.active_batch_mode = None
             document.progress = -1
             document.progress_msg = progress_line("原文件不存在，无法重新解析")
             continue
@@ -71,9 +69,8 @@ async def stage_reparse(
             document_id=document.id,
             file_key=file_key,
             file_name=file_name or document.file_name,
-            qa_knowledge_id=(
-                knowledge_id if document_configuration(document).doc_type == "qa" else None
-            ),
+            qa_knowledge_id=knowledge_id if qa else None,
+            reserved_task_id=task_id,
         ))
     if changed:
         from ..processing.state import supersede
@@ -88,7 +85,7 @@ async def dispatch_reparse_snapshots(
     complete = True
     for snapshot in outcome.reparse_documents:
         result = await dispatch_parse_result(runtime, dispatcher, snapshot, preserve_unknown=True)
-        # 已有任务占用 Redis 时跳过重复派发，不能把在途文档标成失败。
+        # 本轮已发布或已被更新的批次接管。
         if result.dispatched or (result.publication == "not_attempted" and result.error is None):
             continue
         complete = False
@@ -98,28 +95,23 @@ async def dispatch_reparse_snapshots(
             type(result.error).__name__ if result.error else "already_running",
         )
         # 只补记本轮尚未启动的失败。投递结果未知时，消息仍可能被消费。
-        if result.publication in {"not_attempted", "not_published"}:
+        if snapshot.reserved_task_id and result.publication in {"not_attempted", "not_published"}:
             async with runtime.database.async_session() as db, db.begin():
-                # 每次换模型都有独立索引。先锁库再更新文档，避免旧失败覆盖下一轮。
-                current_index = await db.scalar(
-                    select(Knowledge.chunk_index_name)
-                    .where(Knowledge.id == outcome.knowledge_id)
-                    .with_for_update(read=True)
+                batch = batch_identity(
+                    "qa" if snapshot.qa_knowledge_id else "parse", snapshot.reserved_task_id
                 )
-                if not current_index or current_index != outcome.reparse_index_name:
-                    continue
                 await db.execute(
                     update(Document)
                     .where(
                         Document.id == snapshot.document_id,
                         Document.kb_id == outcome.knowledge_id,
                         Document.status == 1,
-                        Document.pending_handoffs == [],
                         Document.chunks_delete_requested_at.is_(None),
-                        Document.active_batch_id.is_(None),
+                        Document.active_batch_id == batch,
                         Document.run == 0, Document.progress == 0,
                     )
-                    .values(progress=-1, progress_msg=progress_line("未能开始重新解析，请重试"))
+                    .values(active_batch_id=None, active_batch_mode=None, progress=-1,
+                            progress_msg=progress_line("未能开始重新解析，请重试"))
                 )
     return complete
 

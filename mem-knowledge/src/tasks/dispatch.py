@@ -59,6 +59,7 @@ class TaskDispatcher:
         task_id: str | None = None,
         headers: Mapping[str, Any] | None = None,
         connect_before_publish: bool = False,
+        reserved_batch: bool = False,
         countdown: int | None = None,
         soft_time_limit: int | None = None,
     ) -> str:
@@ -71,6 +72,7 @@ class TaskDispatcher:
             task_id=task_id,
             headers=dict(headers) if headers is not None else None,
             connect_before_publish=connect_before_publish,
+            reserved_batch=reserved_batch,
             countdown=countdown,
             soft_time_limit=soft_time_limit,
         )
@@ -85,6 +87,7 @@ class TaskDispatcher:
         task_id: str | None = None,
         headers: Mapping[str, Any] | None = None,
         connect_before_publish: bool = False,
+        reserved_batch: bool = False,
         countdown: int | None = None,
         soft_time_limit: int | None = None,
     ) -> str:
@@ -127,6 +130,7 @@ class TaskDispatcher:
                             parent = Parent(root.trace_id, root.id)
                     source = register_batch(
                         self._runtime, doc_id, batch, mode, existing_document=existing,
+                        reserved=reserved_batch,
                         trace=(parent.trace_id, parent.span_id) if parent else None,
                         rechunk_scope=self._rechunk_scope,
                     )

@@ -6,12 +6,12 @@ from collections import defaultdict
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import String, and_, cast, func, select, tuple_
+from sqlalchemy import String, and_, case, cast, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.dependencies import Principal
 from ..api.schemas.processing import DocumentTrace, ProcessingStage, ProcessingState
-from ..models.owned import Document, WikiDocumentPageTask, WikiDocumentState
+from ..models.owned import Chunk, Document, WikiDocumentPageTask, WikiDocumentState
 from ..models.owned import DocumentProcessingRun as Run
 from ..models.owned import DocumentProcessingStage as Stage
 from ..models.owned import WikiFAQGenerationJob as Job
@@ -233,8 +233,28 @@ async def _read(
         .distinct(Run.document_id)
         .order_by(Run.document_id, Run.run_seq.desc())
     )
+    # 兼容只结算旧字段的索引回执。仅在同一批次已经封口且明确失败时核对失败块，
+    # 不把派发待确认、索引重试或上一轮失败投影到当前轮次，也不在读取时补写状态。
+    failed_receipt = case(
+        (
+            and_(
+                Run.document_status == "finalizing",
+                Document.active_batch_id == Run.source_batch_id,
+                Document.active_batch_sealed_at.is_not(None),
+                Document.run == 0,
+                Document.progress < 0,
+            ),
+            select(Chunk.chunk_id).where(
+                Chunk.knowledge_id == kb_id,
+                Chunk.document_id == Run.document_id,
+                Chunk.batch_id == Run.source_batch_id,
+                Chunk.index_status == "failed",
+            ).exists(),
+        ),
+        else_=False,
+    )
     query = (
-        select(Run, Stage)
+        select(Run, Stage, failed_receipt)
         .join(Document, and_(Document.id == Run.document_id, Document.kb_id == kb_id))
         .join(Stage, Stage.run_id == Run.run_id)
         .where(
@@ -247,9 +267,12 @@ async def _read(
     if not detail:
         query = query.where(Stage.stage_code == "postprocess")
     runs, stages = {}, defaultdict(dict)
-    for run, stage in await db.execute(query):
+    index_failures = set()
+    for run, stage, failed in await db.execute(query):
         runs[run.document_id] = run
         stages[run.document_id][stage.stage_code] = stage
+        if failed:
+            index_failures.add(run.document_id)
     post = await _read_postprocess(
         db,
         principal,
@@ -267,7 +290,11 @@ async def _read(
         main = stages[key]
         last = _postprocess(main["postprocess"], post.get(key))
         detail_code = run.status_detail
-        if run.document_status == "completed":
+        if key in index_failures:
+            detail_code = None
+            last = _stage("postprocess", "not_run")
+            last.children = [_stage(code, "not_run") for code in CHILD_STAGES]
+        elif run.document_status == "completed":
             for child in last.children:
                 if child.status in {"failed", "partial_failed"}:
                     detail_code = f"{child.code}_failed"
@@ -276,7 +303,7 @@ async def _read(
             run_id=run.run_id,
             run_seq=run.run_seq,
             revision=run.revision,
-            document_status=run.document_status,
+            document_status="failed" if key in index_failures else run.document_status,
             current_stage=run.current_stage,
             status_detail=detail_code,
             postprocess_status=last.status,
@@ -309,6 +336,12 @@ async def document_trace(
         total_end = None
     elif post.ended_at:
         total_end = datetime.fromisoformat(post.ended_at).replace(tzinfo=None)
+    main = [_stored(stages[key]) for key in MAIN_STAGES[:-1]]
+    error_code = run.error_code
+    if run.document_status == "finalizing" and state.document_status == "failed":
+        error_code = "KB_INDEX_WRITE_FAILED"
+        index = next(item for item in main if item.code == "indexing")
+        index.status, index.error_code = "failed", error_code
     return DocumentTrace(
         **state.model_dump(),
         server_time=now,
@@ -319,7 +352,7 @@ async def document_trace(
         queue_duration_ms=elapsed(run.queued_at, run.started_at),
         ingest_duration_ms=elapsed(run.started_at, run.ingest_finished_at),
         total_duration_ms=elapsed(run.started_at, total_end),
-        error_code=run.error_code,
+        error_code=error_code,
         trace_status="disabled" if not run.trace_id else "syncing",
-        stages=[_stored(stages[key]) for key in MAIN_STAGES[:-1]] + [post],
+        stages=main + [post],
     ), run.trace_id

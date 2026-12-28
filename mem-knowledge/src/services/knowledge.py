@@ -693,7 +693,6 @@ class KnowledgeMutationOutcome:
     wiki_backfill_task_id: str | None = None
     wiki_backfill_upper_at_ms: int | None = None
     reparse_documents: tuple[ParseDocumentSnapshot, ...] = ()
-    reparse_index_name: str | None = None
     missing_sources: int = 0
     graph_enabled_before: bool | None = None
 
@@ -905,7 +904,6 @@ async def apply_knowledge_update(
     outcome = replace(
         await build_knowledge_mutation_outcome(db, knowledge),
         reparse_documents=snapshots,
-        reparse_index_name=knowledge.chunk_index_name if snapshots else None,
         missing_sources=missing_sources,
         graph_enabled_before=(
             current_config.graph_enabled
