@@ -1,3 +1,4 @@
+import { trace } from './documentTrace';
 import { privateWiki } from './privateWiki';
 import { faq } from './faq';
 import { qaLibrary } from './qaLibrary';
@@ -5,6 +6,7 @@ import { qaLibrary } from './qaLibrary';
 export const knowledgeBase = {
     knowledgeBase: {
       privateWiki,
+      trace,
       faq,
       modelsLoadFailed: '暂时无法加载模型或解析配置，请重试。',
       retryOptions: '重试',

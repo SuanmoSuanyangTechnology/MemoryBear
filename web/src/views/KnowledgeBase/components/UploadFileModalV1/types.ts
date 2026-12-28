@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 
-import type { V1DocumentsItem } from '../../typesDocumentV1';
+import type { ProcessingDispatchResult, V1DocumentsItem } from '../../typesDocumentV1';
 
 /** Exposes ref capabilities for the parent to pass files, append files, or rechunk an existing document. */
 export interface UploadFileModalV1Ref {
@@ -11,6 +11,7 @@ export interface UploadFileModalV1Ref {
 
 export interface UploadFileModalV1Props {
   refresh?: () => void;
+  onRechunk?: (id: string, result: ProcessingDispatchResult) => void;
   /** When "Add files" is clicked in the modal, request the parent to open the file picker. */
   onRequestFiles?: () => void;
 }

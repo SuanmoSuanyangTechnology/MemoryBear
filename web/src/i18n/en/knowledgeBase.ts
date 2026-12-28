@@ -1,3 +1,4 @@
+import { trace } from './documentTrace';
 import { privateWiki } from './privateWiki';
 import { faq } from './faq';
 import { qaLibrary } from './qaLibrary';
@@ -5,6 +6,7 @@ import { qaLibrary } from './qaLibrary';
 export const knowledgeBase = {
     knowledgeBase: {
       privateWiki,
+      trace,
       faq,
       modelsLoadFailed: 'Could not load models or processing settings. Please retry.',
       retryOptions: 'Retry',

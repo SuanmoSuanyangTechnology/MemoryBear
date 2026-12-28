@@ -10,7 +10,7 @@ import {
   type SetStateAction,
 } from 'react';
 import { MoreOutlined } from '@ant-design/icons';
-import { App, Button, Dropdown, Flex, Space, Tooltip, Upload } from 'antd';
+import { App, Button, Dropdown, Flex, Tooltip, Upload } from 'antd';
 import type { MenuProps, UploadProps } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import type { UploadRef } from 'antd/es/upload/Upload';
@@ -25,7 +25,7 @@ import {
 } from '@/api/knowledgeBase';
 import { getDocumentListV1Url, rechunkDocumentV1 } from '@/api/knowledgeBaseDocument';
 import SearchInput from '@/components/SearchInput';
-import StatusTag from '@/components/StatusTag';
+import traceStyles from './ProcessingTrace/trace.module.css';
 import Table, { type TableRef } from '@/components/Table';
 import { formatDateTime, formatFileSize } from '@/utils/format';
 import { getFileIconClassByExtension } from '@/utils/fileIcon';
@@ -45,6 +45,9 @@ import { isQaDocument } from '../../../typesDocumentV1'
 import DocumentDetailDrawer, { type DocumentDetailDrawerRef } from './DocumentDetailDrawer';
 import Tag from '@/components/Tag';
 import { usePermission } from '@/hooks/usePermission'
+import { documentStatus, pendingPost } from './ProcessingTrace/processing';
+import { useProcessingRows } from './ProcessingTrace/useProcessingRows';
+import ProcessingTraceDrawer from './ProcessingTrace/ProcessingTraceDrawer';
 
 export interface PrivateFileWorkspaceRef {
   refreshTable: () => void;
@@ -113,6 +116,10 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   // Whether the knowledge base index strategy generates Wiki pages; gates the Wiki column.
   const hasWikiIndex = knowledgeBase.index_strategy === 'wiki' || knowledgeBase.index_strategy === 'rag_wiki';
 
+  const tracking = useProcessingRows(knowledgeBaseId, tableQuery);
+  const [tracedDocumentId, setTracedDocumentId] = useState<string>();
+  const tracedRow = tracedDocumentId ? tracking.rows.get(tracedDocumentId) : undefined;
+
   const refreshTable = useCallback(() => tableRef.current?.loadData(), []);
   // File changes should refresh both the file table and the knowledge base detail (doc_num etc.).
   const refreshAfterFileChange = useCallback(() => {
@@ -121,6 +128,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   }, [onRefreshKnowledgeBase, refreshTable]);
 
   useEffect(() => {
+    setTracedDocumentId(undefined);
     refreshTable();
   }, [apiUrl, refreshTable]);
 
@@ -224,9 +232,15 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
           return;
         }
         return rechunkDocumentV1(item.id)
-          .then(() => {
-            messageApi.success(t('common.operateSuccess'));
-            refreshTable();
+          .then(({ processing }) => {
+            tracking.onDispatch(item.id, processing);
+            if (processing.status === 'dispatch_failed' || processing.status === 'dispatch_unknown') {
+              messageApi.warning(t('knowledgeBase.uploadModal.dispatchIssue'));
+            } else if (processing.status === 'already_processing') {
+              messageApi.info(t('knowledgeBase.processing'));
+            } else {
+              messageApi.success(t('knowledgeBase.uploadModal.rechunkSuccess'));
+            }
           })
       },
     })
@@ -248,7 +262,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   const getOptMenuItems = (row: V1DocumentsItem): MenuProps['items'] => {
     const isQa = isQaDocument(row);
     const options: MenuProps['items'] = [
-      ...(isQa ? [{
+      ...(isQa && hasAction('business.knowledge:download') ? [{
         key: 'exportQaPairs',
         label: t('knowledgeBase.exportQaPairs'),
         onClick: () => void downloadFile(row.file_id ?? '', row.file_name ?? '', false),
@@ -264,9 +278,13 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
         onClick: () => handleDelete(row),
       }] : []),
     ];
-    if (isQa) return options;
     return [
-      ...(hasAction('business.knowledge:reparse') ? [{
+      {
+        key: 'trace',
+        label: t('knowledgeBase.trace.view'),
+        onClick: () => setTracedDocumentId(row.id),
+      },
+      ...(!isQa && hasAction('business.knowledge:reparse') ? [{
         key: 'rechunking',
         label: t('knowledgeBase.reparseTitle'),
         onClick: () => handleRechunking(row),
@@ -326,6 +344,9 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
         }
         // Match the prototype: only "Organized · N" is a clickable link; other states are plain gray text
         const count = record.wiki_count ?? 0;
+        if (pendingPost(record.processing_state) && count === 0) {
+          return <span className="rb:text-gray-600">{t('knowledgeBase.documentWiki.processing')}</span>;
+        }
         if (count > 0) {
           return (
             <button
@@ -349,15 +370,26 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       dataIndex: 'progress',
       key: 'progress',
       width: 120,
-      render: (value, record) => (
-        <StatusTag
-          status={record.run === 0 && typeof value === 'number' && value < 0
-            ? 'error' : value === 1 ? 'success' : value === 0 ? 'warning' : 'default'}
-          text={record.run === 0 && typeof value === 'number' && value < 0
-            ? t('knowledgeBase.failed') : value === 1 ? t('knowledgeBase.completed')
-              : value === 0 ? t('knowledgeBase.pending') : t('knowledgeBase.processing')}
-        />
-      ),
+      render: (_, record) => {
+        const status = documentStatus(t, record);
+        const pending = tracking.awaiting(record.id);
+        const state = record.processing_state;
+        const postFailed = state?.document_status === 'completed' &&
+          ['failed', 'partial_failed'].includes(state.postprocess_status);
+        const openable = !pending && (status.status === 'error' || postFailed);
+        const postKey = state?.status_detail === 'wiki_failed' ? 'wikiFailed' :
+          state?.status_detail === 'faq_failed' ? 'faqFailed' : 'postFailed';
+        const text = pending ? t(pending === 'submitted' ? 'knowledgeBase.pending' : 'knowledgeBase.trace.dispatchUnknown')
+          : postFailed ? t('knowledgeBase.trace.' + postKey) : status.text;
+        return (
+          <Tooltip title={postFailed ? t('knowledgeBase.trace.postWarning') : record.progress_msg || text}>
+            {openable
+              ? <button type="button" className={traceStyles.fileStatus} data-tone={postFailed ? 'warning' : status.status}
+                  onClick={() => setTracedDocumentId(record.id)}><i />{text}</button>
+              : <span className={traceStyles.fileStatus} data-tone={pending ? 'warning' : status.status}><i />{text}</span>}
+          </Tooltip>
+        );
+      },
     },
     {
       title: t('knowledgeBase.processMsg'),
@@ -380,21 +412,17 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       },
     },
     { title: 'ID', dataIndex: 'id', key: 'id' },
-    ...(hasAction('business.knowledge:download') || hasAction('business.knowledge:delete') || hasAction('business.knowledge:reparse')
-      ? [{
-        title: t('common.operation'),
-        key: 'action',
-        fixed: 'right' as const,
-        width: 100,
-        render: (_: unknown, record: V1DocumentsItem) => (
-          <Space size="middle">
-            <Dropdown menu={{ items: getOptMenuItems(record) }} trigger={['click']}>
-              <MoreOutlined className="rb:text-base rb:font-semibold" />
-            </Dropdown>
-          </Space>
-        ),
-      }]
-      : []),
+    {
+      title: t('common.operation'),
+      key: 'action',
+      fixed: 'right',
+      width: 80,
+      render: (_: unknown, record: V1DocumentsItem) => (
+        <Dropdown menu={{ items: getOptMenuItems(record) }} trigger={['click']}>
+          <Button type="text" aria-label={t('common.operation')} icon={<MoreOutlined />} />
+        </Dropdown>
+      ),
+    },
   ];
 
   const createItems: MenuProps['items'] = [
@@ -464,6 +492,9 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
           <Table<V1DocumentsItem, V1DocumentListQuery>
             ref={tableRef}
             apiUrl={apiUrl}
+            onLoad={tracking.onLoad}
+            onChange={() => { setTracedDocumentId(undefined); tracking.reset(); }}
+            projectRows={items => items.flatMap(row => tracking.rows.get(row.id) ?? [])}
             apiParams={tableQuery as V1DocumentListQuery}
             columns={columns}
             rowKey="id"
@@ -472,7 +503,15 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
           />
         </div>
       </Flex>
+      <ProcessingTraceDrawer
+        key={knowledgeBaseId}
+        kbId={knowledgeBaseId}
+        row={tracedRow}
+        onNewState={tracking.refreshRow}
+        onClose={() => setTracedDocumentId(undefined)}
+      />
       <DocumentDetailDrawer
+        liveRows={tracking.rows}
         ref={documentDetailDrawerRef}
         knowledgeBaseId={knowledgeBaseId}
         onStatusChange={refreshTable}
@@ -485,6 +524,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       <UploadFileModalV1
         ref={uploadFileModalRef}
         refresh={refreshAfterFileChange}
+        onRechunk={tracking.onDispatch}
         onRequestFiles={() => openFilePicker('append')}
       />
       <CreateFolderModal ref={createFolderModalRef} refreshTable={onRefreshDirectory} />

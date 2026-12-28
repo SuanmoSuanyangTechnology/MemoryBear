@@ -13,6 +13,7 @@ import DocumentChunkList from '../../../DocumentChunkList';
 import DocumentMetadata from '../../../DocumentMetadata';
 import InfoPanel, { type InfoItem } from '../../../InfoPanel';
 import RbAlert from '@/components/RbAlert';
+import { documentStatus } from '../ProcessingTrace/processing';
 
 interface DocumentInfoSidebarProps {
   detail: V1DocumentsItem;
@@ -75,18 +76,7 @@ const DocumentInfoSidebar = ({
     ? folderPath.map((item) => item.name).join(' / ')
     : t('knowledgeBase.allFiles');
 
-  const statusInfo = useMemo(() => {
-    if (detail.run === 0 && typeof detail.progress === 'number' && detail.progress < 0) {
-      return { text: t('knowledgeBase.failed'), dotClass: 'rb:bg-[#FF5D34]' };
-    }
-    if (detail.progress === 1) {
-      return { text: t('knowledgeBase.completed'), dotClass: 'rb:bg-[#369F21]' };
-    }
-    if (detail.progress === 0) {
-      return { text: t('knowledgeBase.pending'), dotClass: 'rb:bg-[#FF8A4C]' };
-    }
-    return { text: t('knowledgeBase.processing'), dotClass: 'rb:bg-[#155EEF]' };
-  }, [detail, t]);
+  const statusInfo = useMemo(() => documentStatus(t, detail), [detail, t]);
 
   const infoItems = useMemo<InfoItem[]>(() => [
     {

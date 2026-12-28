@@ -120,6 +120,7 @@ export interface RechunkData {
 }
 
 export interface V1DocumentsItem {
+  processing_state?: DocumentProcessingState | null;
   parent_id?: string;
   /**
    * Chunk Num, number of chunks; required.
@@ -346,8 +347,70 @@ export const isQaDocument = (doc?: V1DocumentsItem | null): boolean =>
   Boolean(doc && (doc.parser_id === 'qa' || doc.processing_configuration?.parsing?.document_kind === 'qa'));
 
 /** Whether the document is still queued/parsing (exclude completed progress=1 and failed negative progress). */
-export const isDocumentParsing = (doc?: Pick<V1DocumentsItem, 'progress' | 'run'> | null): boolean => {
-  if (!doc || typeof doc.progress !== 'number') return false;
+export const isDocumentParsing = (doc?: Pick<V1DocumentsItem, 'progress' | 'run' | 'processing_state'> | null): boolean => {
+  if (doc?.processing_state) {
+    return ['pending', 'processing', 'finalizing'].includes(doc.processing_state.document_status);
+  }
+  if (!doc || doc.run === 2 || typeof doc.progress !== 'number') return false;
   if (doc.progress < 0 || doc.progress >= 1) return false;
   return doc.run === 1 || doc.progress > 0;
 };
+
+export type DocumentPhase = 'parse' | 'chunking' | 'multimodal' | 'indexing' | 'postprocess' | 'wiki' | 'faq';
+export type DocumentStageStatus = 'pending' | 'running' | 'retry_wait' | 'succeeded' | 'failed' | 'partial_failed'
+  | 'cancelled' | 'skipped' | 'disabled' | 'not_run' | 'unrecorded';
+
+export interface DocumentProcessingState {
+  run_id: string;
+  run_seq: number;
+  revision: number;
+  document_status: 'pending' | 'processing' | 'finalizing' | 'completed' | 'failed' | 'cancelled';
+  current_stage: DocumentPhase | null;
+  status_detail: string | null;
+  postprocess_status: DocumentStageStatus;
+}
+
+export interface DocumentStage {
+  code: DocumentPhase;
+  status: DocumentStageStatus;
+  started_at: string | null;
+  ended_at: string | null;
+  duration_ms: number | null;
+  attempt_count: number;
+  error_code: string | null;
+  message: string | null;
+  children: DocumentStage[];
+}
+
+export interface TraceObservation {
+  name: string;
+  stage: string | null;
+  attempt: number | null;
+  model: string | null;
+  duration_ms: number | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  failed: boolean;
+}
+
+export interface DocumentTrace {
+  run_id: string | null;
+  run_seq: number | null;
+  revision: number | null;
+  document_status: DocumentProcessingState['document_status'] | null;
+  task_status: string | null;
+  current_stage: DocumentPhase | null;
+  status_detail: string | null;
+  postprocess_status: DocumentStageStatus;
+  trace_status: 'available' | 'syncing' | 'partial' | 'unavailable' | 'disabled' | 'unrecorded';
+  queued_at: string | null;
+  started_at: string | null;
+  ingest_finished_at: string | null;
+  server_time: string;
+  ingest_duration_ms: number | null;
+  queue_duration_ms: number | null;
+  total_duration_ms: number | null;
+  error_code: string | null;
+  stages: DocumentStage[];
+  observations: TraceObservation[];
+}
