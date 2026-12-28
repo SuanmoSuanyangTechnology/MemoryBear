@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import case, select, update
+from sqlalchemy import case, insert, select, update
 from sqlalchemy.orm import Session
 
 from ..models.owned import Document, Knowledge
@@ -30,6 +30,7 @@ DOCUMENT_TRANSITIONS = {
     "cancelled": {"deleting"},
 }
 TASK_TRANSITIONS = {
+    "reserved": {"dispatch_unknown", "cancelled", "failed"},
     "pending": {"dispatch_unknown", "active", "failed", "cancelled"},
     "dispatch_unknown": {"pending", "active", "failed", "cancelled"},
     "active": {"completed", "retry_wait", "failed", "cancelled"},
@@ -92,19 +93,26 @@ def _find(db: Session, doc: Document, batch: str | None) -> Run | None:
     )
 
 
+def active_run(db: Session, doc: Document) -> Run | None:
+    return _find(db, doc, doc.active_batch_id)
+
+
 def _save(db: Session, run: Run) -> None:
     # 与原文档写入共用事务。并发阶段事件只增加版本，不用旧快照覆盖版本。
     run.revision = Run.revision + 1
     db.flush()
 
 
-def register(db: Session, doc: Document, batch: str, *, trace: tuple[str, str] | None) -> None:
+def register(
+    db: Session, doc: Document, batch: str, *, trace: tuple[str, str] | None,
+    publishing: bool = False,
+) -> Run:
     """调用方已按原规则锁定单个文档，不增加知识库锁。"""
     previous = db.scalar(
         select(Run).where(Run.document_id == doc.id).order_by(Run.run_seq.desc()).limit(1)
     )
     if previous and previous.source_batch_id == batch:
-        return
+        return previous
     if previous and previous.document_status in IN_FLIGHT:
         _stop(db, previous, "cancelled", "superseded")
     tenant_id, workspace_id = db.execute(
@@ -119,12 +127,43 @@ def register(db: Session, doc: Document, batch: str, *, trace: tuple[str, str] |
         workspace_id=workspace_id,
         source_batch_id=batch,
         run_seq=previous.run_seq + 1 if previous else 1,
+        task_status="dispatch_unknown" if publishing else "pending",
+        status_detail="dispatch_unknown" if publishing else None,
         trace_id=trace[0] if trace else None,
         parent_span_id=trace[1] if trace else None,
     )
     db.add(run)
     db.flush([run])
     db.add_all(Stage(run_id=run.run_id, stage_code=key) for key in MAIN_STAGES)
+    return run
+
+
+def claim_reserved(
+    db: Session, doc: Document, batch: str, trace: tuple[str, str] | None,
+) -> Run | None:
+    """在原文档锁内取得唯一发布权。发布之前先持久化不确定状态。"""
+    run = _find(db, doc, batch)
+    if not run or run.task_status != "reserved" or run.document_status != "pending":
+        return None
+    _task(run, "dispatch_unknown")
+    run.status_detail = "dispatch_unknown"
+    run.queued_at = utcnow_naive()
+    if trace:
+        run.trace_id, run.parent_span_id = trace
+    _save(db, run)
+    return run
+
+
+def confirm_dispatch(db: Session, run_id: uuid.UUID) -> None:
+    """早到的 Worker、取消或替换可能已经推进状态，迟到确认只认原轮次。"""
+    db.execute(
+        update(Run)
+        .where(
+            Run.run_id == run_id, Run.document_status == "pending",
+            Run.task_status == "dispatch_unknown", Run.attempt == 0,
+        )
+        .values(task_status="pending", status_detail=None, revision=Run.revision + 1)
+    )
 
 
 def dispatch_error(db: Session, doc: Document, batch: str, unpublished: bool) -> None:
@@ -346,17 +385,61 @@ def cancel(db: Session, doc: Document, *, deleting: bool = False) -> None:
         _save(db, run)
 
 
-def supersede(db: Session, document_ids: list[uuid.UUID]) -> None:
-    """换模型清空进度时，列表不能把旧结果误当作下一批的进度。"""
-    latest = (
-        select(Run.run_id)
+def supersede(db: Session, document_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
+    """换模型时批量关闭旧轮次，已完成的文档保留原结论。"""
+    latest = db.execute(
+        select(Run.document_id, Run.run_id, Run.run_seq, Run.document_status)
         .where(Run.document_id.in_(document_ids))
         .distinct(Run.document_id)
         .order_by(Run.document_id, Run.run_seq.desc())
-    )
-    db.execute(
-        update(Run)
-        .where(Run.run_id.in_(latest))
-        .values(status_detail="superseded", revision=Run.revision + 1)
-        .execution_options(synchronize_session=False)
-    )
+    ).all()
+    active = [r.run_id for r in latest if r.document_status in IN_FLIGHT]
+    if active:
+        now = utcnow_naive()
+        db.execute(
+            update(Run).where(Run.run_id.in_(active), Run.document_status.in_(IN_FLIGHT))
+            .values(
+                document_status="cancelled", status_detail="superseded",
+                task_status=case((Run.task_status == "completed", "completed"), else_="cancelled"),
+                error_code="superseded", ingest_finished_at=now, revision=Run.revision + 1,
+            )
+        )
+        db.execute(
+            update(Stage).where(Stage.run_id.in_(active), Stage.status.in_(OPEN_STAGES))
+            .values(
+                status=case((Stage.started_at.is_(None), "not_run"), else_="cancelled"),
+                ended_at=case((Stage.started_at.is_not(None), now), else_=None),
+            )
+        )
+    return {r.document_id: r.run_seq for r in latest}
+
+
+def reserve_reparse(
+    db: Session, kb_id: uuid.UUID, batches: dict[uuid.UUID, tuple[str, bool]]
+) -> None:
+    """换模型原事务中一次登记整批，文档已按 ID 加锁。绝不在事务内访问消息服务。"""
+    previous = supersede(db, list(batches))
+    tenant, workspace = db.execute(
+        select(Workspace.tenant_id, Knowledge.workspace_id)
+        .join_from(Knowledge, Workspace, Knowledge.workspace_id == Workspace.id)
+        .where(Knowledge.id == kb_id)
+    ).one()
+    now = utcnow_naive()
+    runs, stages = [], []
+    for doc_id, (batch, has_source) in batches.items():
+        run_id = uuid.uuid4()
+        record = dict(
+            run_id=run_id, document_id=doc_id, kb_id=kb_id, workspace_id=workspace,
+            tenant_id=tenant, source_batch_id=batch, run_seq=previous.get(doc_id, 0) + 1,
+            queued_at=now, task_status="reserved", status_detail="dispatch_reserved",
+        )
+        if not has_source:
+            record.update(task_status="failed", document_status="failed", status_detail=None,
+                          ingest_finished_at=now, error_code="KB_FILE_STORAGE_KEY_MISSING")
+        runs.append(record)
+        stages.extend(
+            dict(run_id=run_id, stage_code=code, status="pending" if has_source else "not_run")
+            for code in MAIN_STAGES
+        )
+    db.execute(insert(Run), runs)
+    db.execute(insert(Stage), stages)

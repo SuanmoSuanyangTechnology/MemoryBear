@@ -104,13 +104,13 @@ class TaskDispatcher:
                 "KB_TASK_QUEUE_CONFIG_INVALID",
                 f"Invalid queue for knowledge task: {name}",
             )
-        registered = None
+        registered = run = None
         root = parent = None
         if self._runtime is not None and name in {
             "app.core.rag.tasks.parse_document",
             "app.core.rag.tasks.import_qa_chunks",
         }:
-            from ..services.chunk_batches import batch_identity, register_batch
+            from ..services.chunk_batches import BatchInProgress, batch_identity, register_batch
 
             document_id = (kwargs or {}).get("document_id")
             if document_id is None and args and len(args) > 1:
@@ -128,9 +128,9 @@ class TaskDispatcher:
                         root = self._runtime.document_telemetry.begin("document.register")
                         if root:
                             parent = Parent(root.trace_id, root.id)
-                    source = register_batch(
+                    run, source = register_batch(
                         self._runtime, doc_id, batch, mode, existing_document=existing,
-                        reserved=reserved_batch,
+                        reserved=reserved_batch, publishing=True,
                         trace=(parent.trace_id, parent.span_id) if parent else None,
                         rechunk_scope=self._rechunk_scope,
                     )
@@ -138,6 +138,9 @@ class TaskDispatcher:
                         file_key, file_name = source
                         args = [file_key, doc_id, file_name]
                     registered = (doc_id, batch, existing)
+                except BatchInProgress:
+                    finish(root)
+                    raise
                 except KnowledgeError:
                     finish(root, failed=True)
                     raise
@@ -205,6 +208,15 @@ class TaskDispatcher:
                 f"Failed to dispatch knowledge task: {name}",
                 http_status_override=503 if isinstance(exc, OperationalError) else 500,
             ) from exc
+        if run is not None:
+            from ..processing.state import confirm_dispatch
+
+            try:
+                with self._runtime.database.sync_session() as db, db.begin():
+                    confirm_dispatch(db, run.run_id)
+            except Exception as exc:
+                # Broker 已确认。不能因状态补写故障清除占用或再发一次消息。
+                logger.warning("派发确认未写入 run_id=%s cause=%s", run.run_id, type(exc).__name__)
         finish(root)
         return str(result.id)
 

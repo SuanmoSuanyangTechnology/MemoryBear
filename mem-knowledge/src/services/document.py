@@ -6,7 +6,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -23,6 +23,7 @@ from ..models.owned import (
     FILE_ROLE_DERIVED_IMAGE,
     ChunkIndexBuild,
     Document,
+    DocumentProcessingRun,
     File,
     Knowledge,
     KnowledgeMetadataBinding,
@@ -77,6 +78,8 @@ if TYPE_CHECKING:
 PARSE_TASK_KEY = "doc:{doc_id}:parse_task"
 PARSE_CANCEL_KEY = "doc:{doc_id}:parse_cancel"
 PARSE_TASK_TTL = 7200
+# 仅覆盖登记前的短暂占用。登记后由 DB 批次拒绝重复提交，确认发布后仍用原 TTL。
+PARSE_CLAIM_TTL = 60
 PARSE_CANCEL_TTL = 60
 PARSE_TASK_NAME = "app.core.rag.tasks.parse_document"
 
@@ -648,6 +651,7 @@ class ParseDocumentSnapshot:
     file_name: str
     qa_knowledge_id: uuid.UUID | None = None
     reserved_task_id: str | None = None
+    operation: Literal["upload", "reparse", "switch"] = "reparse"
 
 
 @dataclass
@@ -682,6 +686,69 @@ async def _release_parse_claim(
         await redis.delete(task_key)
 
 
+async def _dispatch_state(runtime: ProcessRuntime, doc_id: uuid.UUID):
+    """只读批次归属，释放数据库连接后再访问 Redis。发送前仍通过文档锁复核。"""
+    run = DocumentProcessingRun
+    async with runtime.database.async_session() as db:
+        return (await db.execute(
+            select(
+                Document.active_batch_id, Document.last_completed_batch_id,
+                Document.active_batch_sealed_at, Document.active_batch_mode, Document.progress,
+                run.task_status, run.document_status,
+            )
+            .outerjoin(run, (run.document_id == Document.id)
+                       & (run.source_batch_id == Document.active_batch_id))
+            .where(Document.id == doc_id, Document.chunks_delete_requested_at.is_(None))
+        )).one_or_none()
+
+
+async def _claim_publication(runtime, redis, snapshot, key, value, result) -> bool:
+    """占用不存在时直接领取。只对已核实的旧占用做比较替换，不删除新任务的令牌。"""
+    reserved = snapshot.reserved_task_id
+    ttl = PARSE_CLAIM_TTL if value.startswith(PARSE_CLAIM_PREFIX) else PARSE_TASK_TTL
+    for _ in range(3):
+        if await redis.set(key, value, ex=ttl, nx=True):
+            return True
+        owner = await redis.get(key)
+        if not owner:
+            continue
+        if isinstance(owner, bytes):
+            owner = owner.decode()
+        result.claim_value = owner
+        result.task_id = _real_parse_task_id(owner)
+        state = await _dispatch_state(runtime, snapshot.document_id)
+        if not state:
+            raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
+        batch = state.active_batch_id
+        task = owner.removeprefix(PARSE_CLAIM_PREFIX)
+        if state.task_status == "dispatch_unknown":
+            result.task_id = batch.partition(":")[2]
+            if state.progress < 0 or owner != PARSE_CLAIM_PREFIX + result.task_id:
+                result.publication = "unknown"
+            return False
+        if reserved:
+            kind = "qa" if snapshot.qa_knowledge_id else "parse"
+            if batch != f"{kind}:{reserved}" or state.task_status != "reserved":
+                return False
+            if owner == value:
+                # 已预留、尚未开始投递。并发发布者由同一轮次的状态转换选出一个。
+                return True
+        else:
+            old_batch = batch or state.last_completed_batch_id
+            finished = (
+                (not batch and state.last_completed_batch_id)
+                or state.document_status in ("failed", "cancelled")
+                or (state.active_batch_mode == "replace" and state.active_batch_sealed_at)
+            )
+            if not finished or not old_batch or old_batch.partition(":")[2] != task:
+                return False
+        if await redis.eval(_COMPARE_AND_RECORD, 1, key, owner, value, ttl):
+            result.task_id = None
+            return True
+    result.publication = "unknown"
+    return False
+
+
 async def claim_and_dispatch_parse(
     runtime: ProcessRuntime,
     dispatcher: TaskDispatcher,
@@ -708,33 +775,21 @@ async def dispatch_parse_result(
     """Observe dispatch without changing the legacy claim/failure side effects."""
     result = ParseDispatchResult()
     try:
+        if preserve_unknown and snapshot.operation == "reparse" and not snapshot.reserved_task_id:
+            state = await _dispatch_state(runtime, snapshot.document_id)
+            if state and state.task_status == "reserved":
+                kind, _, current = state.active_batch_id.partition(":")
+                if kind != ("qa" if snapshot.qa_knowledge_id else "parse"):
+                    raise KnowledgeError.from_code("KB_CONFLICT")
+                snapshot = replace(snapshot, reserved_task_id=current, operation="switch")
         redis = await runtime.redis.client()
         task_key = PARSE_TASK_KEY.format(doc_id=snapshot.document_id)
         proposed_task_id = snapshot.reserved_task_id or (
             str(uuid.uuid4()) if preserve_unknown else None
         )
         claim_value = PARSE_CLAIM_PREFIX + proposed_task_id if proposed_task_id else "CLAIMED"
-        claimed = await redis.set(task_key, claim_value, ex=PARSE_TASK_TTL, nx=True)
-        if not claimed:
-            owner = await redis.get(task_key)
-            if isinstance(owner, bytes):
-                owner = owner.decode()
-            if not snapshot.reserved_task_id or owner in {claim_value, proposed_task_id}:
-                result.claim_value = owner or "unknown"
-                result.task_id = _real_parse_task_id(result.claim_value)
-                return result
-            # 切换模型已在数据库中预留新批次。只替换读到的旧占用，发布前再核对批次。
-            kind = "qa" if snapshot.qa_knowledge_id else "parse"
-            async with runtime.database.async_session() as db:
-                current = await db.scalar(
-                    select(Document.active_batch_id).where(Document.id == snapshot.document_id)
-                )
-            if current != f"{kind}:{proposed_task_id}":
-                return result
-            if not owner or not await redis.eval(
-                _COMPARE_AND_RECORD, 1, task_key, owner, claim_value, PARSE_TASK_TTL
-            ):
-                await redis.set(task_key, claim_value, ex=PARSE_TASK_TTL, nx=True)
+        if not await _claim_publication(runtime, redis, snapshot, task_key, claim_value, result):
+            return result
         result.claim_value = claim_value
         try:
             result.publication = "unknown"
@@ -765,9 +820,10 @@ async def dispatch_parse_result(
                 from .chunk_batches import BatchInProgress
 
                 if preserve_unknown and isinstance(exc, BatchInProgress):
-                    result.publication = "not_attempted"
+                    result.publication = "unknown" if exc.uncertain else "not_attempted"
                     result.task_id = result.claim_value = exc.task_id
-                    await _release_parse_claim(redis, task_key, claim_value)
+                    if exc.task_id != proposed_task_id:
+                        await _release_parse_claim(redis, task_key, claim_value)
                     return result
                 if not isinstance(exc, TaskNotPublishedError) and exc.code not in {
                     "KB_CONFLICT", "KB_DOCUMENT_NOT_FOUND",
@@ -786,13 +842,16 @@ async def dispatch_parse_result(
         result.claim_value = task_id
         result.dispatched = True
         result.publication = "published"
-        if preserve_unknown and hasattr(redis, "eval"):
-            # A fast worker may already have finished, or a newer claim may exist.
-            await cast(Any, redis).eval(
-                _COMPARE_AND_RECORD, 1, task_key, claim_value, task_id, PARSE_TASK_TTL,
-            )
-        elif not preserve_unknown or await redis.get(task_key) == claim_value:
-            await redis.set(task_key, task_id, ex=PARSE_TASK_TTL)
+        try:
+            if preserve_unknown and hasattr(redis, "eval"):
+                await redis.eval(
+                    _COMPARE_AND_RECORD, 1, task_key, claim_value, task_id, PARSE_TASK_TTL,
+                )
+            elif not preserve_unknown or await redis.get(task_key) == claim_value:
+                await redis.set(task_key, task_id, ex=PARSE_TASK_TTL)
+        except Exception as exc:
+            logger.warning("消息已提交，Redis 确认未更新 task_id=%s cause=%s",
+                           task_id, type(exc).__name__)
     except Exception as exc:
         result.error = exc
     return result

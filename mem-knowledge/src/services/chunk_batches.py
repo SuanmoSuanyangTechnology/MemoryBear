@@ -70,18 +70,19 @@ def processing_busy(run: int | None, batch: str | None, progress: float | None) 
 class BatchInProgress(KnowledgeError):
     """来源仍在排队或解析，重复请求复用原任务。"""
 
-    def __init__(self, batch: str | None):
+    def __init__(self, batch: str | None, *, uncertain: bool = False):
         super().__init__(code="KB_CONFLICT", diagnostic="document busy")
         self.task_id = batch.partition(":")[2] if batch else None
+        self.uncertain = uncertain
 
 
 def register_batch(
     runtime: ProcessRuntime, document_id: uuid.UUID, batch: str, mode: str,
     *, existing_document: bool = False, trace: tuple[str, str] | None = None,
-    reserved: bool = False,
+    reserved: bool = False, publishing: bool = False,
     rechunk_scope: DocumentBatchScope | None = None,
-) -> tuple[str, str] | None:
-    """先登记任务 ID 再发布。批量重新解析返回登记时的存储键和文件名。"""
+) -> tuple[processing.Run | None, tuple[str, str] | None]:
+    """返回登记的轮次；批量重新解析同时返回锁内复核的存储键和文件名。"""
     try:
         if rechunk_scope is None or document_id not in rechunk_scope.initialized_ids:
             before_batch(runtime, document_id, pickup=True)
@@ -111,30 +112,40 @@ def register_batch(
                     or document.run != 0 or document.progress != 0
                     or document.active_batch_mode != "replace" or mode != "replace"):
                 raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="reparse superseded")
-            processing.register(db, document, batch, trace=trace)
-            return
+            run = processing.claim_reserved(db, document, batch, trace)
+            if not run:
+                raise BatchInProgress(batch)
+            return run, None
         if batch in {document.active_batch_id, document.last_completed_batch_id}:
-            return
+            if publishing:
+                raise BatchInProgress(batch)
+            return None, None
+        if publishing and document.active_batch_id and document.run == 0:
+            # Redis 占用到期也不代表消息未送达。
+            current = processing.active_run(db, document)
+            if current and current.task_status == "dispatch_unknown":
+                raise BatchInProgress(document.active_batch_id, uncertain=True)
         # 来源已封口后只剩索引或后处理。整篇替换可以开启新轮次，禁止抢占追加写。
-        busy = document.active_batch_id is not None and document.progress >= 0
+        busy = processing_busy(document.run, document.active_batch_id, document.progress)
         if mode == "replace":
             sealed = (document.active_batch_mode == "replace"
                       and document.active_batch_sealed_at is not None)
             completed = (document.active_batch_id is None
                          and document.last_completed_batch_id is not None)
-            if (busy or document.run == 1) and not (sealed or completed):
+            if busy and (rechunk_scope is not None or not (sealed or completed)):
                 raise BatchInProgress(document.active_batch_id)
         elif (
-            busy or document.run == 1 or document.pending_handoffs
+            busy or document.pending_handoffs
             or (mode == "append" and (document.run == 2 or document.active_batch_id))
             or (existing_document and document.progress != 1)
         ):
             raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="document busy")
+        run = None
         if not existing_document:
-            processing.register(db, document, batch, trace=trace)
+            run = processing.register(db, document, batch, trace=trace, publishing=publishing)
         set_batch(document, batch, mode)
         if rechunk_scope is None:
-            return None
+            return run, None
         # 等待文档锁期间来源同步可能已替换原件。复核库状态时一并读取最新派发参数。
         db.flush()
         source = db.execute(
@@ -146,12 +157,12 @@ def register_batch(
         ).one_or_none()
         if source is None or not source.file_key or not source.file_key.strip():
             raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
-        return source.file_key, source.file_name
+        return run, (source.file_key, source.file_name)
 
 
 def dispatch_failed(
     runtime: ProcessRuntime, document_id: uuid.UUID, batch: str, *, unpublished: bool,
-    restore_ready: bool = False, record_code: bool = False,
+    restore_ready: bool = False, reserved_only: bool = False, record_code: bool = False,
 ) -> None:
     """发布失败只能修改自己的排队状态，不干扰先到的 Worker 或后续任务。"""
     with runtime.database.sync_session() as db, db.begin():
@@ -159,6 +170,10 @@ def dispatch_failed(
         if (document is None or document.active_batch_id != batch or document.run != 0
                 or document.active_batch_sealed_at or document.chunks_delete_requested_at):
             return
+        if reserved_only:
+            run = processing.active_run(db, document)
+            if not run or run.task_status != "reserved":
+                return
         document.progress = -1.0
         if record_code:
             reason = "KB_TASK_DISPATCH_FAILED" if unpublished else "KB_TASK_DISPATCH_UNKNOWN"

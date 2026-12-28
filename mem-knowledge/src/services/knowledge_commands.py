@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..errors import KnowledgeError
@@ -15,7 +16,7 @@ from ..rag.knowledge_graph.config import is_graph_enabled
 from ..repositories.parser_configuration import document_configuration
 from ..utils.datetime_utils import utcnow_naive
 from ..utils.progress import progress_line
-from .chunk_batches import batch_identity, set_batch
+from .chunk_batches import batch_identity, dispatch_failed, set_batch
 from .document import ParseDocumentSnapshot, dispatch_parse_result
 
 if TYPE_CHECKING:
@@ -44,23 +45,24 @@ async def stage_reparse(
         .execution_options(populate_existing=True)
     )
     snapshots = []
-    changed = []
+    batches = {}
     missing = 0
     for document, file_key, file_name in result:
         if (document.active_batch_mode == "append" and document.active_batch_id
                 and document.progress >= 0):
             # 追加内容可能只存在于导入消息中，不能用旧原件覆盖，也不能漏掉它后切库。
             raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="QA append in progress")
-        changed.append(document.id)
         document.updated_at = utcnow_naive()
         document.chunk_num = 0
         # 与新索引一起切换来源批次。旧 Worker 在提交、失败和交接时均会复核批次。
         qa = bool(file_key) and document_configuration(document).doc_type == "qa"
         task_id = str(uuid.uuid4())
-        set_batch(document, batch_identity("qa" if qa else "parse", task_id), "replace")
+        batch = batch_identity("qa" if qa else "parse", task_id)
+        batches[document.id] = batch, bool(file_key and str(file_key).strip())
+        set_batch(document, batch, "replace")
         document.pending_handoffs = []
         document.chunks_handoff_retry_at = None
-        if not file_key:
+        if not batches[document.id][1]:
             missing += 1
             document.active_batch_id = document.active_batch_mode = None
             document.progress = -1
@@ -72,11 +74,12 @@ async def stage_reparse(
             file_name=file_name or document.file_name,
             qa_knowledge_id=knowledge_id if qa else None,
             reserved_task_id=task_id,
+            operation="switch",
         ))
-    if changed:
-        from ..processing.state import supersede
+    if batches:
+        from ..processing.state import reserve_reparse
 
-        await db.run_sync(supersede, changed)
+        await db.run_sync(reserve_reparse, knowledge_id, batches)
     return tuple(snapshots), missing
 
 
@@ -97,23 +100,13 @@ async def dispatch_reparse_snapshots(
         )
         # 只补记本轮尚未启动的失败。投递结果未知时，消息仍可能被消费。
         if snapshot.reserved_task_id and result.publication in {"not_attempted", "not_published"}:
-            async with runtime.database.async_session() as db, db.begin():
-                batch = batch_identity(
-                    "qa" if snapshot.qa_knowledge_id else "parse", snapshot.reserved_task_id
-                )
-                await db.execute(
-                    update(Document)
-                    .where(
-                        Document.id == snapshot.document_id,
-                        Document.kb_id == outcome.knowledge_id,
-                        Document.status == 1,
-                        Document.chunks_delete_requested_at.is_(None),
-                        Document.active_batch_id == batch,
-                        Document.run == 0, Document.progress == 0,
-                    )
-                    .values(active_batch_id=None, active_batch_mode=None, progress=-1,
-                            progress_msg=progress_line("未能开始重新解析，请重试"))
-                )
+            batch = batch_identity(
+                "qa" if snapshot.qa_knowledge_id else "parse", snapshot.reserved_task_id
+            )
+            await asyncio.to_thread(
+                dispatch_failed, runtime, snapshot.document_id, batch, unpublished=True,
+                reserved_only=True,
+            )
     return complete
 
 

@@ -309,7 +309,9 @@ def processing_status(result: shared.ParseDispatchResult) -> tuple[str, str | No
             task_id = str(parsed) if parsed.int else None
         except (ValueError, TypeError, AttributeError):
             pass
-    if result.error is not None:
+    if result.publication == "unknown":
+        status = "dispatch_unknown"
+    elif result.error is not None:
         status = (
             "dispatch_failed"
             if result.publication in {"not_attempted", "not_published"}
