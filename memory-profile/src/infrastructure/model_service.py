@@ -108,6 +108,10 @@ class ProfileChatModel(RemoteRedBearChatModel):
         another call. Only a provider/model-service rejection of tool calling
         (``NotImplementedError`` or the model-service's fixed capability rejection
         text) falls back to one prompt-only call; every other error propagates.
+
+        With ``include_raw=True`` the result is always the ``raw`` / ``parsed`` /
+        ``parsing_error`` mapping (also on the ``prompt_only`` and fallback paths);
+        otherwise the validated object is returned.
         """
 
         include_raw = bool(kwargs.pop("include_raw", False))
