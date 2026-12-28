@@ -94,6 +94,14 @@ def validate_model_exists_and_active(
     elapsed_ms = (time.time() - start_time) * 1000
     problem = result.problem
     model = result.model
+    if problem is ModelRefProblem.INVALID:
+        raise InvalidConfigError(
+            f"Invalid UUID format for {model_type} model ID: '{model_id}'",
+            field_name=f"{model_type}_model_id",
+            invalid_value=model_id,
+            config_id=config_id,
+            workspace_id=workspace_id,
+        )
     if model is None:
         logger.warning(
             "Model not found",

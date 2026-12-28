@@ -89,6 +89,10 @@ class SqlAlchemyConversationDetailRepository:
 
     def _snapshot(self, session, payload, conversation):
         workspace = session.get(Workspace, UUID(payload["workspace_id"]))
+        if workspace is None:
+            raise DetailFailure(
+                "model_not_found", "Workspace model configuration not found"
+            )
         # Runtime reads the workspace's frozen snapshot column; the legacy
         # global preset is never re-resolved here.
         result = resolve_model_ref(

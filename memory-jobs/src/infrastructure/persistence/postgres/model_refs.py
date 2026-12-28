@@ -58,6 +58,8 @@ def model_problem(
 ) -> ModelRefProblem | None:
     """Return why ``model`` cannot serve ``tenant_id``, or ``None`` when usable."""
 
+    if isinstance(tenant_id, str):
+        tenant_id = tenant_id.strip() or None
     if tenant_id and not model.is_public and str(model.tenant_id) != str(tenant_id):
         return ModelRefProblem.OTHER_TENANT
     if not model.is_active:

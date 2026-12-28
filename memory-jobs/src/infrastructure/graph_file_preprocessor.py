@@ -409,7 +409,13 @@ class GraphFilePreprocessor:
             model_id = self._model_id_for(file.type, memory_config)
             if not model_id:
                 return None
-            result = resolve_model_ref(session, model_id, tenant_id=tenant_id or None)
+            if not tenant_id:
+                logger.warning(
+                    "Perceptual model unavailable: missing tenant for workspace_id=%s",
+                    workspace_id,
+                )
+                return None
+            result = resolve_model_ref(session, model_id, tenant_id=tenant_id)
             model_row = result.model
             unavailable = not result.usable
             if not unavailable and model_row is not None:
