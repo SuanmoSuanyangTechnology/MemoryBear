@@ -2273,6 +2273,17 @@ class ModelBaseService:
 
         if ModelBaseRepository.check_added_by_tenant(db, model_base_id, tenant_id):
             raise BusinessException("模型已添加", BizCode.DUPLICATE_NAME)
+        if (
+            str(model_base.provider) == ModelProvider.SPEEDBEAR.value
+            and bool(getattr(model_base, "is_official", False))
+            and getattr(model_base, "upstream_catalog_id", None) is not None
+        ):
+            from .official_model_config import sync_official_public_configs
+
+            sync_official_public_configs(db, [model_base])
+            db.commit()
+            invalidate_workspace_model_options((), public_catalog_changed=True)
+            raise BusinessException("模型已添加", BizCode.DUPLICATE_NAME)
 
         require_provider_supports_model_type(model_base.provider, model_base.type)
         model_config_data = {

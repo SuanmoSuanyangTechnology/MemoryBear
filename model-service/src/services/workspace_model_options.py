@@ -122,7 +122,7 @@ def _slot_matches(slot: str, model: ModelConfig) -> bool:
         return False
     profile = profile_of(model)
     return model_type in LLM_FAMILY_TYPES and modality in {
-        str(item) for item in profile.input_modalities
+        str(item).lower() for item in profile.input_modalities
     }
 
 

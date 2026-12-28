@@ -186,7 +186,7 @@ def _slot_matches(slot: str, model_type: str, profile: ModelProfile) -> bool:
         return model_type == ModelType.EMBEDDING.value
     if slot == "rerank":
         return model_type == ModelType.RERANK.value
-    # 模态槽位是 llm 族的输入能力分面（条目 type 仍为 llm），生成族/asr 不得入选
+    # Modality slots are LLM-family input capability facets; generation/ASR models are excluded.
     if slot == "vision":
         return model_type in LLM_FAMILY_TYPES and Modality.IMAGE in profile.input_modalities
     if slot == "audio":
