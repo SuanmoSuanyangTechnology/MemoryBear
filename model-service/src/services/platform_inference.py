@@ -127,7 +127,8 @@ def _catalog_price(
             ModelBase.provider == ModelProvider.SPEEDBEAR,
             ModelBase.type == capability,
             ModelBase.billing_type.in_(billing_types),
-            ModelBase.listing_status == "listed",
+            # Local delisting hides new binding entry points, but existing
+            # platform configs stay callable while the upstream is available.
             ModelBase.is_deprecated.is_(False),
             ModelBase.upstream_missing_at.is_(None),
         )
@@ -602,7 +603,6 @@ class PlatformInference:
                     ModelBase.provider == ModelProvider.SPEEDBEAR,
                     ModelBase.type == "tts",
                     ModelBase.billing_type == "tts",
-                    ModelBase.listing_status == "listed",
                     ModelBase.is_deprecated.is_(False),
                     ModelBase.upstream_missing_at.is_(None),
                     ModelBase.upstream_catalog_id.is_not(None),

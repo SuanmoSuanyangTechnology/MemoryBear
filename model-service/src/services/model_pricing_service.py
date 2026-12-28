@@ -510,19 +510,20 @@ class ModelPricingService:
             raise BusinessException("模型当前定价无效", BizCode.MODEL_CONFIG_INVALID)
         cls.finalize_due_for_models(db, [model], commit=True)
         at = timestamp_ms_to_utc(at_ms, "at")
+        # Pick the latest effective version first; a failed finalization must
+        # not silently fall back to an older finalized price.
         row = (
             db.query(ModelPriceVersion)
             .filter(
                 ModelPriceVersion.model_base_id == model.id,
                 ModelPriceVersion.billing_type == billing_type,
-                ModelPriceVersion.finalized_at.isnot(None),
                 ModelPriceVersion.effective_at <= at,
             )
             .order_by(ModelPriceVersion.effective_at.desc(), ModelPriceVersion.version.desc())
             .first()
         )
-        if row is None or row.sale_prices is None:
-            raise BusinessException("暂无有效报价", BizCode.MODEL_CONFIG_INVALID)
+        if row is None or row.finalized_at is None or row.sale_prices is None:
+            raise BusinessException("当前生效报价不可用", BizCode.MODEL_CONFIG_INVALID)
         return {
             "model_base_id": str(model.id),
             "price_version_id": str(row.id),

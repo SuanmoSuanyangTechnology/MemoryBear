@@ -77,12 +77,6 @@ class WorkspaceDefaultModelPreset(Base):
     vision_model_config_id = Column(UUID(as_uuid=True), ForeignKey("model_configs.id"), nullable=True)
     audio_model_config_id = Column(UUID(as_uuid=True), ForeignKey("model_configs.id"), nullable=True)
     video_model_config_id = Column(UUID(as_uuid=True), ForeignKey("model_configs.id"), nullable=True)
-    llm_model_base_id = Column(UUID(as_uuid=True), nullable=True)
-    embedding_model_base_id = Column(UUID(as_uuid=True), nullable=True)
-    rerank_model_base_id = Column(UUID(as_uuid=True), nullable=True)
-    vision_model_base_id = Column(UUID(as_uuid=True), nullable=True)
-    audio_model_base_id = Column(UUID(as_uuid=True), nullable=True)
-    video_model_base_id = Column(UUID(as_uuid=True), nullable=True)
     created_at = Column(DateTime, default=utcnow_naive)
     updated_at = Column(DateTime, default=utcnow_naive, onupdate=utcnow_naive)
 
