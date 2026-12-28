@@ -392,7 +392,6 @@ def _statement_output(statement: StatementData) -> dict[str, Any]:
         "statement_type": statement.stmt_type,
         "temporal_type": statement.temporal_info,
         "speaker": statement.speaker or "user",
-        "has_emotional_state": statement.has_emotional_state,
         "is_permanent": statement.is_permanent,
         "valid_at": valid_at,
         "invalid_at": invalid_at,
