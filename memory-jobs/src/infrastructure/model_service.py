@@ -81,9 +81,11 @@ class SyncChatModel(RemoteRedBearChatModel):
         (``NotImplementedError`` or the model-service's fixed capability rejection
         text) falls back to one prompt-only call; every other error propagates.
 
-        With ``include_raw=True`` the result is always the ``raw`` / ``parsed`` /
-        ``parsing_error`` mapping (also on the ``prompt_only`` and fallback paths);
-        otherwise the validated object is returned.
+        With ``include_raw=True`` the result is the ``raw`` / ``parsed`` /
+        ``parsing_error`` mapping (also on the ``prompt_only`` and fallback paths),
+        unless the provider does not honor ``include_raw``; otherwise the validated
+        object is returned. A parse failure after the paid call raises instead of
+        issuing a second call.
         """
 
         include_raw = bool(kwargs.pop("include_raw", False))
@@ -101,6 +103,8 @@ class SyncChatModel(RemoteRedBearChatModel):
             return _parse_or_wrap(self.invoke(input), schema, include_raw, cause=exc)
         if isinstance(outcome, Mapping):
             return _resolve_outcome(outcome, schema, include_raw)
+        if outcome is None:
+            logger.warning("call_structured: structured output returned no outcome")
         return outcome
 
 
@@ -117,7 +121,12 @@ def _is_structured_output_rejected(exc: BaseException) -> bool:
     if isinstance(exc, NotImplementedError):
         return True
     text = f"{exc} {getattr(exc, 'msg', '') or ''}"
-    return any(message in text for message in _STRUCTURED_UNSUPPORTED_MESSAGES)
+    if not any(message in text for message in _STRUCTURED_UNSUPPORTED_MESSAGES):
+        return False
+    code = getattr(exc, "code", None)
+    if code is None:
+        return True
+    return str(code).upper() in {"1003", "INVALID_PARAMETER"}
 
 
 def _get(obj: Any, key: str) -> Any:
@@ -127,8 +136,10 @@ def _get(obj: Any, key: str) -> Any:
 
 
 def _raw_text(raw: Any) -> str:
-    """Text content of a raw message (AIMessage or Mapping form)."""
+    """Text content of a raw message (string, AIMessage or Mapping form)."""
 
+    if isinstance(raw, str):
+        return raw
     text = _get(raw, "text")
     if isinstance(text, str) and text:
         return text
@@ -161,7 +172,7 @@ def _raw_payloads(raw: Any) -> list[Any]:
                 args = _get(call, "args")
                 if args is None:
                     args = _get(_get(call, "function"), "arguments")
-                if args is not None and args != "":
+                if isinstance(args, (Mapping, str)) and args != "":
                     payloads.append(args)
     text = _raw_text(raw)
     if text.strip():
@@ -208,7 +219,7 @@ def _parse_or_wrap(
     response: Any, schema: Any, include_raw: bool, cause: BaseException | None = None
 ) -> Any:
     try:
-        parsed = response | StructResponse(schema)
+        parsed = _recover_from_raw(response, schema, None)
         error: Exception | None = None
     except Exception as exc:
         parsed, error = None, exc
