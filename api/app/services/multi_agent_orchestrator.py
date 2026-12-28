@@ -521,6 +521,7 @@ class MultiAgentOrchestrator:
         self._loop_supervisor_web_search: bool = False
         # 深度思考 = model_parameters.deep_thinking 且请求 thinking
         self._loop_deep_thinking: bool = False
+        self._loop_request_thinking: bool = False
         # 新会话开场白（入口解析后传入，拼到主管历史末尾；None = 不注入）
         self._loop_opening_statement: Optional[str] = None
         # F5-F8 本轮运行态（建议问题/引用/TTS/情绪）；每轮在 _prepare_turn_chat_features 重置
@@ -555,6 +556,7 @@ class MultiAgentOrchestrator:
         )
 
         self._loop_supervisor_web_search = is_supervisor_web_search_on(self._features, web_search)
+        self._loop_request_thinking = bool(thinking)
         self._loop_deep_thinking = is_deep_thinking_on(self.model_parameters, thinking)
         self._loop_opening_statement = opening_statement or None
         # F5-F8：每轮重置，避免多轮复用同一 orchestrator 时串轮
@@ -2653,6 +2655,15 @@ class MultiAgentOrchestrator:
 
         # 远端模式（G3）：身份/能力取非解密视图（api_key/api_base 恒空），凭据解密、选路与
         # 换渠道全在模型服务（与 Agent 应用构建口径一致）
+        deep_thinking = bool(getattr(self, "_loop_deep_thinking", False))
+        if not deep_thinking and getattr(self, "_loop_request_thinking", False):
+            mp = self.model_parameters if isinstance(self.model_parameters, dict) else {}
+            names = {
+                str(getattr(item, "value", item))
+                for item in (getattr(model_view, "features", None) or ())
+            }
+            if "thinking_only" in names or ("thinking" in names and "deep_thinking" not in mp):
+                deep_thinking = True
         return LangChainAgent(
             model_name=model_view.model_name,
             model_view=model_view,
@@ -2670,10 +2681,10 @@ class MultiAgentOrchestrator:
             # json_output：model_parameters.json_output（前端模型配置开关，模型需支持 json_output 能力，
             # 引擎侧会按模型能力归一化）；缺省 False = 与改动前一致。
             json_output=bool(_get("json_output", False)),
-            deep_thinking=bool(getattr(self, "_loop_deep_thinking", False)),
+            deep_thinking=deep_thinking,
             thinking_budget_tokens=(
                 _get("thinking_budget_tokens", None)
-                if getattr(self, "_loop_deep_thinking", False)
+                if deep_thinking
                 else None
             ),
         )

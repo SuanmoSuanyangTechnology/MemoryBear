@@ -614,12 +614,17 @@ class LLMNode(BaseNode):
         if self.typed_config.search:
             extra_params["enable_search"] = True
 
-        deep_thinking = self.typed_config.thinking.enable
+        feature_set = set(model_info.features or [])
+        if ModelFeature.THINKING_ONLY in feature_set:
+            deep_thinking = True
+        elif "enable" in self.typed_config.thinking.model_fields_set:
+            deep_thinking = self.typed_config.thinking.enable
+        else:
+            deep_thinking = ModelFeature.THINKING in feature_set
         thinking_budget_tokens = self.typed_config.thinking.budget.value if (
             self.typed_config.thinking.budget.enable and self.typed_config.thinking.budget.value is not None
         ) else None
 
-        feature_set = set(model_info.features or [])
         json_output = bool(self.typed_config.json_output)
         response_format_json = (
             self.typed_config.response_format.enable and

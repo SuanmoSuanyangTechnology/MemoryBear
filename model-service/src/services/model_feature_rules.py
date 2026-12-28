@@ -1,4 +1,4 @@
-"""Capability feature normalization shared by catalog sync, overrides and profiles."""
+"""Capability feature normalization shared by catalog sync and model profiles."""
 
 from __future__ import annotations
 
