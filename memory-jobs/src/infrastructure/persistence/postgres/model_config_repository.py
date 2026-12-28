@@ -1,9 +1,8 @@
 """SQLAlchemy implementation of the model-configuration repository.
 
-The statement is the one the service has always used: the effective model id is
-the workspace's own column, falling back to the singleton preset for a
-default-config workspace, and one outer join brings back the model row's
-tenant/active/public flags.
+Runtime always reads the workspace's frozen snapshot model id; the legacy
+global preset is only a write-time template and is never re-resolved here.
+One outer join brings back the model row's tenant/active/public flags.
 """
 
 from __future__ import annotations
@@ -19,20 +18,7 @@ from sqlalchemy.orm import Session
 from src.domain.model_config.model import ModelConfigRow
 from src.domain.shared.ids import ModelConfigId
 from src.infrastructure.persistence.postgres.mappers import to_model_config_row
-from src.models import MemoryConfigRow, ModelConfig, WorkspaceDefaultModelPreset
-
-#: api ``workspace_service.DEFAULT_PRESET_KEY``.
-DEFAULT_PRESET_KEY = "default"
-
-
-_PRESET_COLUMNS = {
-    "llm": WorkspaceDefaultModelPreset.llm_model_config_id,
-    "embedding": WorkspaceDefaultModelPreset.embedding_model_config_id,
-    "rerank": WorkspaceDefaultModelPreset.rerank_model_config_id,
-    "vision": WorkspaceDefaultModelPreset.vision_model_config_id,
-    "audio": WorkspaceDefaultModelPreset.audio_model_config_id,
-    "video": WorkspaceDefaultModelPreset.video_model_config_id,
-}
+from src.models import MemoryConfigRow, ModelConfig
 
 
 def _uuid_literal(value: UUID | None) -> sa.ColumnElement[Any]:
@@ -55,15 +41,15 @@ class SqlAlchemyModelConfigRepository:
         is_default_config: bool,
         workspace_model_id: UUID | None,
     ) -> ModelConfigRow | None:
-        preset_model_id = (
-            select(_PRESET_COLUMNS[slot])
-            .where(WorkspaceDefaultModelPreset.singleton_key == DEFAULT_PRESET_KEY)
-            .limit(1)
-            .scalar_subquery()
-        )
+        """Fetch config existence, the effective model id and its ``model_configs`` row.
+
+        ``workspace_model_id`` is the workspace row's own frozen snapshot column
+        already parsed; the legacy global preset is never re-resolved here.
+        """
+
+        _ = slot, is_default_config
+        # Runtime always reads the workspace's own frozen snapshot column.
         effective_model_id = _uuid_literal(workspace_model_id)
-        if is_default_config:
-            effective_model_id = sa.func.coalesce(preset_model_id, effective_model_id)
 
         config_exists = sa.exists(
             select(1)

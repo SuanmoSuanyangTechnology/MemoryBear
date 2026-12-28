@@ -1,9 +1,10 @@
 """Resolve a workspace's LLM configuration.
 
 The rules and their error messages are carried over verbatim from the service
-that used to own them: a default-config workspace follows the singleton preset,
-the model must exist, be active and belong to the workspace's tenant (public
-models are usable by every tenant).
+that used to own them: runtime reads the workspace's frozen snapshot column
+(the legacy global preset is only a write-time template), the model must exist,
+be active and belong to the workspace's tenant (public models are usable by
+every tenant).
 """
 
 from __future__ import annotations
