@@ -28,6 +28,8 @@ class TaskName(StrEnum):
     publishing tasks.
     """
 
+    FIELD_BACKFILL_DISPATCH = "memory_jobs.field_backfill.dispatch"
+    FIELD_BACKFILL_EXECUTE = "memory_jobs.field_backfill.execute"
     #: Smokes the worker path end to end (no DB, no LLM).
     HEALTH_PING = "memory_jobs.health.ping"
     PREDICTION_REPORT_PDF = "memory_jobs.prediction_report.render_pdf"
@@ -228,6 +230,7 @@ _PROJECTION_TASKS = frozenset(
 _SWEEP_TASKS = frozenset(
     {
         TaskName.WORKSPACE_STATISTICS_SCAN.value,
+        TaskName.FIELD_BACKFILL_DISPATCH.value,
         TaskName.USER_TAGS_SCAN.value,
         TaskName.EXPIRED_END_USER_SCAN.value,
         TaskName.DRAFT_DATA_SCAN.value,

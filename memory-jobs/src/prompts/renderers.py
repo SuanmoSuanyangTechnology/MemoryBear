@@ -94,3 +94,16 @@ def render_metadata_migration_prompt(
         language=language,
         input_json=json.dumps(input_json, ensure_ascii=False),
     )
+
+
+def render_backfill_prompt(
+    scene_name: str, field_key: str, field_label: str, rule: dict, memories: list[str]
+) -> str:
+    return render_prompt(
+        "backfill_user_metadata_v3.0",
+        domain=scene_name,
+        field_key=field_key,
+        field_label=field_label,
+        rule=rule,
+        memories=[{"id": index, "text": memory} for index, memory in enumerate(memories, 1)],
+    )

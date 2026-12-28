@@ -7,6 +7,7 @@ can move between modules without touching callers.
 
 from __future__ import annotations
 
+from src.models.app_model import App
 from src.models.end_user_model import (
     IDENTITY_STATUS_TEMPORARY,
     EndUser,
@@ -28,6 +29,7 @@ from src.models.user_model import User
 from src.models.workspace_model import Workspace
 
 __all__ = [
+    "App",
     "IDENTITY_STATUS_TEMPORARY",
     "EndUser",
     "EndUserInfo",

@@ -661,6 +661,22 @@ class JobsSettings(BaseSettings):
         20, ge=1, validation_alias="JOBS_ELASTICSEARCH_CONNECTIONS_PER_NODE"
     )
 
+    # Only deployments with a scope provider enable the periodic recovery sweep.
+    field_backfill_enabled: bool = Field(False, validation_alias="JOBS_FIELD_BACKFILL_ENABLED")
+    backfill_global_limit: int = Field(
+        100, ge=1, le=1000, validation_alias="JOBS_FIELD_BACKFILL_GLOBAL_LIMIT"
+    )
+    backfill_workspace_limit: int = Field(
+        20, ge=1, le=200, validation_alias="JOBS_FIELD_BACKFILL_WORKSPACE_LIMIT"
+    )
+    # At 5s per message the last unit must still fit inside its 150s lease.
+    backfill_dispatch_batch: int = Field(
+        20, ge=1, le=20, validation_alias="JOBS_FIELD_BACKFILL_DISPATCH_BATCH"
+    )
+    backfill_blocked_timeout_seconds: int = Field(
+        1800, ge=60, validation_alias="JOBS_FIELD_BACKFILL_BLOCKED_TIMEOUT_SECONDS"
+    )
+
     # ------------------------------------------------------- enterprise service
     #: Optional memory-enterprise service. Empty means the open build: enterprise
     #: tables (ontology scene names, ...) are simply unavailable and the fields
