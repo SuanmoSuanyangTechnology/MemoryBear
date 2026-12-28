@@ -94,7 +94,7 @@ def validate_model_exists_and_active(
     elapsed_ms = (time.time() - start_time) * 1000
     problem = result.problem
     model = result.model
-    if problem is ModelRefProblem.NOT_FOUND:
+    if model is None:
         logger.warning(
             "Model not found",
             extra={
@@ -111,7 +111,6 @@ def validate_model_exists_and_active(
             message=f"{model_type.title()} model {model_id} not found",
         )
     if problem is ModelRefProblem.OTHER_TENANT:
-        assert model is not None
         logger.warning(
             "Model belongs to different tenant",
             extra={
@@ -136,7 +135,6 @@ def validate_model_exists_and_active(
             "The model is not public and cannot be accessed from this workspace.",
         )
     if problem is ModelRefProblem.INACTIVE:
-        assert model is not None
         logger.warning(
             "Model inactive",
             extra={
@@ -153,7 +151,6 @@ def validate_model_exists_and_active(
             workspace_id=workspace_id,
             message=f"{model_type.title()} model {model_id} ({model.name}) is inactive",
         )
-    assert model is not None
     logger.debug(
         "Model validation successful",
         extra={"model_id": str(model_id), "model_name": model.name, "elapsed_ms": elapsed_ms},

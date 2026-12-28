@@ -100,7 +100,10 @@ class SqlAlchemyConversationDetailRepository:
             )
         model_id = result.model_id
         model = result.model
-        assert model_id is not None and model is not None
+        if model_id is None or model is None:
+            raise DetailFailure(
+                "model_not_found", "Workspace model configuration not found"
+            )
         rows = session.scalars(self.messages_statement(conversation.id)).all()
         messages = []
         for row in rows:

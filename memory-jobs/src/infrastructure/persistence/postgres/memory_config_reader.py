@@ -153,7 +153,10 @@ class PostgresMemoryConfigReader:
             )
         if result.problem is ModelRefProblem.INACTIVE:
             raise MemoryConfigRejected(f"embedding model {model_uuid} is inactive")
-        assert result.model is not None
+        if result.model is None:
+            raise MemoryConfigRejected(
+                f"embedding model {model_uuid} is not available for this workspace"
+            )
         return str(result.model.name or "")
 
     def embedding_target(self, config_id: str) -> tuple[str, str] | None:
@@ -194,7 +197,10 @@ class PostgresMemoryConfigReader:
                 raise MemoryConfigRejected(
                     f"embedding model {result.model_id} is inactive"
                 )
-            assert result.model_id is not None
+            if result.model_id is None:
+                raise MemoryConfigRejected(
+                    f"embedding model not configured for config {parsed}"
+                )
             return str(tenant), str(result.model_id)
 
     def settings(self, config_id: str) -> MemoryConfigSettings:
