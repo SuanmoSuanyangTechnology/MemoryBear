@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Any
 
+from error_core.codes import BizCode, coerce_code
+
 from .. import __version__
 
 MODEL_PATTERN = re.compile(
@@ -136,13 +138,18 @@ def failure_category(exc: BaseException) -> str:
         if isinstance(exc, ConnectionError):
             return "连接失败"
         status = getattr(exc, "http_status", None) or getattr(exc, "status_code", None)
-        if status == 429 or getattr(exc, "remote_code", getattr(exc, "code", None)) == 10004:
+        code = coerce_code(getattr(exc, "remote_code", getattr(exc, "code", None)))
+        if code == BizCode.MODEL_NOT_FOUND:
+            return "模型不存在"
+        if status == 402 or code in {BizCode.QUOTA_EXCEEDED, BizCode.API_KEY_QUOTA_EXCEEDED}:
+            return "额度不足"
+        if status == 429 or code == BizCode.RATE_LIMITED:
             return "限流"
-        if status in {401, 403}:
+        if status in {401, 403} or code == BizCode.FORBIDDEN:
             return "鉴权失败"
         if status in {408, 504}:
             return "超时"
-        if status == 503:
+        if status == 503 or code == BizCode.SERVICE_UNAVAILABLE:
             return "服务不可用"
         cause = exc.__cause__ or exc.__context__
         if not cause:

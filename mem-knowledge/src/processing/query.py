@@ -235,24 +235,27 @@ async def _read(
     )
     # 兼容只结算旧字段的索引回执。仅在同一批次已经封口且明确失败时核对失败块，
     # 不把派发待确认、索引重试或上一轮失败投影到当前轮次，也不在读取时补写状态。
-    failed_receipt = case(
-        (
-            and_(
-                Run.document_status == "finalizing",
-                Document.active_batch_id == Run.source_batch_id,
-                Document.active_batch_sealed_at.is_not(None),
-                Document.run == 0,
-                Document.progress < 0,
-            ),
-            select(Chunk.chunk_id).where(
-                Chunk.knowledge_id == kb_id,
-                Chunk.document_id == Run.document_id,
-                Chunk.batch_id == Run.source_batch_id,
-                Chunk.index_status == "failed",
-            ).exists(),
-        ),
-        else_=False,
+    legacy_failure = and_(
+        Run.document_status == "finalizing",
+        Document.active_batch_id == Run.source_batch_id,
+        Document.active_batch_sealed_at.is_not(None),
+        Document.run == 0,
+        Document.progress < 0,
     )
+    failed_chunks = select(Chunk.index_attempts).where(
+        Chunk.knowledge_id == kb_id,
+        Chunk.document_id == Run.document_id,
+        Chunk.batch_id == Run.source_batch_id,
+        Chunk.index_status == "failed",
+    )
+    if detail:
+        # 仅对抽屉中的索引行聚合一次。多块并行时取最多尝试次数，不累加分块数。
+        attempts = failed_chunks.with_only_columns(func.max(Chunk.index_attempts))
+        failed_receipt = case(
+            (and_(legacy_failure, Stage.stage_code == "indexing"), attempts.scalar_subquery())
+        )
+    else:
+        failed_receipt = case((legacy_failure, failed_chunks.exists()), else_=False)
     query = (
         select(Run, Stage, failed_receipt)
         .join(Document, and_(Document.id == Run.document_id, Document.kb_id == kb_id))
@@ -267,12 +270,14 @@ async def _read(
     if not detail:
         query = query.where(Stage.stage_code == "postprocess")
     runs, stages = {}, defaultdict(dict)
-    index_failures = set()
+    index_failures = {}
     for run, stage, failed in await db.execute(query):
         runs[run.document_id] = run
         stages[run.document_id][stage.stage_code] = stage
-        if failed:
-            index_failures.add(run.document_id)
+        if detail and failed is not None:
+            index_failures[run.document_id] = failed
+        elif not detail and failed:
+            index_failures[run.document_id] = None
     post = await _read_postprocess(
         db,
         principal,
@@ -308,7 +313,7 @@ async def _read(
             status_detail=detail_code,
             postprocess_status=last.status,
         )
-        result[key] = run, state, main, last
+        result[key] = run, state, main, last, index_failures.get(key)
     return result
 
 
@@ -330,7 +335,7 @@ async def document_trace(
     now = to_iso_z(utcnow_naive())
     if not data:
         return DocumentTrace(server_time=now, stages=[_stage(key) for key in MAIN_STAGES]), None
-    run, state, stages, post = data[document_id]
+    run, state, stages, post, failed_attempts = data[document_id]
     total_end = run.ingest_finished_at
     if post.status in (*OPEN_STAGES, "unrecorded"):
         total_end = None
@@ -342,6 +347,7 @@ async def document_trace(
         error_code = "KB_INDEX_WRITE_FAILED"
         index = next(item for item in main if item.code == "indexing")
         index.status, index.error_code = "failed", error_code
+        index.attempt_count = max(index.attempt_count, failed_attempts or 0)
     return DocumentTrace(
         **state.model_dump(),
         server_time=now,
