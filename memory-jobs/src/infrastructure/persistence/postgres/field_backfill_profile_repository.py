@@ -31,7 +31,6 @@ from src.models import (
     EndUser,
     EndUserInfo,
     Workspace,
-    WorkspaceDefaultModelPreset,
 )
 
 
@@ -159,17 +158,11 @@ class BackfillRepository:
         )
         if workspace is None:
             raise ValueError("Backfill workspace is unavailable")
-        preset = None
-        if workspace.is_default_config:
-            preset = session.scalar(
-                select(WorkspaceDefaultModelPreset).where(
-                    WorkspaceDefaultModelPreset.singleton_key == "default",
-                )
-            )
-        # 默认配置优先使用当前预设，沿用 memory-jobs 对租户、公开模型及启用状态的校验。
+        # Runtime reads the workspace's frozen snapshot columns; the legacy
+        # global preset is only a write-time template and is never re-resolved.
         return tuple(
             validate_and_resolve_model_id(
-                getattr(preset, kind + "_model_config_id") if preset else getattr(workspace, kind),
+                getattr(workspace, kind),
                 kind,
                 session,
                 tenant_id=task.tenant_id,
