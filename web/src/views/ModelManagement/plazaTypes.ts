@@ -5,6 +5,38 @@
 
 export type PendingAction = 'add' | 'remove';
 
+export type PlazaPriceMethod = 'token' | 'multimodal' | 'tier' | 'fixed';
+
+export type PlazaPriceUnit =
+  | 'per_1m_tokens'
+  | 'per_1k_tokens'
+  | 'per_token'
+  | 'per_call'
+  | 'per_image'
+  | 'per_second'
+  | 'per_minute'
+  | 'per_character';
+
+export interface PlazaPriceTierValue {
+  max_tokens: number | null;
+  values: Record<string, number>;
+}
+
+export interface PlazaPriceVariantValue {
+  spec?: string;
+  unit: PlazaPriceUnit;
+  price: number;
+}
+
+export interface PlazaPriceValue {
+  method: PlazaPriceMethod;
+  unit: PlazaPriceUnit;
+  values?: Record<string, number>;
+  tiers?: PlazaPriceTierValue[];
+  base_price?: number;
+  variants?: PlazaPriceVariantValue[];
+}
+
 export interface PendingState {
   id: string;
   action: PendingAction;
@@ -34,6 +66,7 @@ export interface PlazaModel {
   output_modalities?: string[];
   sale_input?: number | null;
   sale_output?: number | null;
+  price?: PlazaPriceValue | null;
   released_at?: number;
 }
 

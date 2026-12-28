@@ -9,23 +9,29 @@ import { virtualMemoryBrickPlugin } from './plugins/virtualMemoryBrick'
 // https://vite.dev/config/
 export default defineConfig({
   server: {
-    host: '0.0.0.0', // 支持通过IP地址访问
+    host: '0.0.0.0', // allow access via IP address
     port: 5175,
     proxy: {
-      // 主要API代理，支持 /api 和 /api/* 格式
+      // Main API proxy, supporting /api and /api/* patterns
       '/api': {
         target: 'http://localhost:5175',
         changeOrigin: true,
 
-        // 匹配所有以/api开头的请求，包括/api/token
+        // Match all requests starting with /api, including /api/token
         configure: (proxy) => {
-          // 确保能够匹配/api/token这样的路径
+          // Ensure paths like /api/token are matched
           proxy.on('error', (err) => {
             console.log('代理错误:', err)
           })
         }
       },
     },
+  },
+  // Pre-bundle the PPTX renderer eagerly: it is a large dependency imported via a
+  // lazily-loaded route, so without this Vite re-optimizes on first visit and the
+  // browser receives a transient 504 (Outdated Optimize Dep) that breaks the route.
+  optimizeDeps: {
+    include: ['@aiden0z/pptx-renderer'],
   },
   plugins: [
     virtualMemoryBrickPlugin({ root: __dirname }),
@@ -51,18 +57,18 @@ export default defineConfig({
       'x6-html-shape/dist/utils.js': resolve(__dirname, 'src/vendor/x6-html-shape/utils.js'),
     },
   },
-  base: './', // 使用相对路径，确保资源能正确加载
+  base: './', // use a relative path so assets load correctly
   build: {
     outDir: 'dist',
     emptyOutDir: true,
-    assetsDir: 'assets', // 静态资源目录
-    sourcemap: false, // 生产环境不生成 sourcemap
+    assetsDir: 'assets', // static asset directory
+    sourcemap: false, // no sourcemap in production
     rollupOptions: {
       input: {
         main: resolve(__dirname, 'index.html'),
       },
       output: {
-        // 分块策略
+        // chunking strategy
         manualChunks: (id) => {
           if (id.includes('node_modules')) {
             if (id.includes('react') || id.includes('react-dom')) {
@@ -77,22 +83,22 @@ export default defineConfig({
             if (id.includes('echarts')) {
               return 'echarts-vendor';
             }
-            // 其他第三方库
+            // other third-party libraries
             return 'vendor';
           }
         },
-        // 输出文件命名
+        // output file naming
         chunkFileNames: 'assets/js/[name]-[hash].js',
         entryFileNames: 'assets/js/[name]-[hash].js',
         assetFileNames: 'assets/[ext]/[name]-[hash].[ext]',
       },
     },
-    // 压缩配置
+    // minification config
     minify: 'terser',
     terserOptions: {
       compress: {
-        drop_console: false, // 移除 console
-        drop_debugger: true, // 移除 debugger
+        drop_console: false, // remove console
+        drop_debugger: true, // remove debugger
       },
     },
   },
