@@ -1,7 +1,6 @@
 """Read-only PostgreSQL repository for working-memory queries.
 
-Mirrors the monolith's read paths for T01–T04 without adding any
-workspace or user-ownership validation beyond what the monolith already does.
+Mirrors the monolith's read paths with scoped source statistics.
 The boundary script enforces that this file never issues writes.
 """
 
@@ -11,11 +10,13 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 
 from src.infrastructure.postgres import PostgresManager
+from src.models.references import EndUser, Workspace
 from src.models.references.conversation_model import Conversation, Message
 from src.models.references.memory_statistics_model import MemoryMessage
+from src.repositories.end_user import scoped_end_user_select
 
 #: Sources accepted by T03/T04 — same set as the monolith's
 #: ``MemoryMessageRepository._API_MCP_SOURCES``.
@@ -171,34 +172,44 @@ class WorkingMemoryRepository:
     async def working_memory_source_stats(
         self,
         end_user_id: str,
-    ) -> list[dict[str, Any]]:
-        """Per-source message count and latest timestamp.
-
-        Mirrors ``MemoryMessageRepository.get_working_memory_sources_async``.
-        """
+        *,
+        workspace_id: uuid.UUID,
+        tenant_id: uuid.UUID,
+    ) -> list[dict[str, Any]] | None:
+        """Return None for an inaccessible user, [] for one without sources."""
+        user_id = uuid.UUID(end_user_id)
+        owner = scoped_end_user_select(
+            EndUser.id, end_user_id=user_id, workspace_id=workspace_id
+        ).where(Workspace.tenant_id == tenant_id).subquery()
 
         async with self.postgres.session() as session:
             stmt = (
                 select(
                     MemoryMessage.source,
-                    func.count().label("message_count"),
+                    func.count(MemoryMessage.id).label("message_count"),
                     func.max(MemoryMessage.created_at).label("latest_at"),
                 )
-                .where(
-                    MemoryMessage.end_user_id == end_user_id,
-                    MemoryMessage.conversation_id.is_(None),
-                    MemoryMessage.source.in_(API_MCP_SOURCES),
+                .select_from(owner)
+                .outerjoin(
+                    MemoryMessage,
+                    and_(
+                        MemoryMessage.end_user_id == str(user_id),
+                        MemoryMessage.conversation_id.is_(None),
+                        MemoryMessage.source.in_(API_MCP_SOURCES),
+                    ),
                 )
                 .group_by(MemoryMessage.source)
             )
-            result = await session.execute(stmt)
+            rows = (await session.execute(stmt)).all()
+            if not rows:
+                return None
             return [
                 {
                     "source": row.source,
                     "message_count": int(row.message_count),
                     "latest_at": row.latest_at,
                 }
-                for row in result.all()
+                for row in rows if row.source is not None
             ]
 
     # ── T04: source_messages ─────────────────────────────────────────────────
