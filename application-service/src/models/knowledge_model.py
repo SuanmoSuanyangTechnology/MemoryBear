@@ -1,7 +1,7 @@
 import datetime
 import uuid
 import enum
-from sqlalchemy import Column, Integer, String, JSON, DateTime, ForeignKey
+from sqlalchemy import Column, Index, Integer, String, JSON, DateTime, ForeignKey
 from sqlalchemy.dialects.postgresql import UUID
 from .cross_domain_base import CrossDomainBase as Base
 from ..utils.datetime_utils import utcnow_naive
@@ -41,6 +41,16 @@ class PermissionType(enum.StrEnum):
 
 class Knowledge(Base):
     __tablename__ = "knowledges"
+    __table_args__ = (
+        # Dashboard counters filter top-level active KBs per workspace and created_at.
+        Index(
+            "ix_knowledges_workspace_status_parent_created",
+            "workspace_id",
+            "status",
+            "parent_id",
+            "created_at",
+        ),
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     external_id = Column(String(36), nullable=True, index=True, unique=False,

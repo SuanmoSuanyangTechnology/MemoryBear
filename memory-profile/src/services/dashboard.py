@@ -10,6 +10,7 @@ from uuid import UUID
 
 from src.common.errors import BizCode, ProfileError
 from src.common.normalization import datetime_to_epoch_ms
+from src.common.redis_cache import redis_cache
 from src.middleware.auth import MemoryPrincipal
 from src.repositories.dashboard import DashboardRepository
 from src.repositories.rag_memory import RAGMemoryRepository
@@ -296,6 +297,15 @@ class DashboardService:
             "generated": bool(row["memory_insight"]),
         }
 
+    @redis_cache(
+        ttl=60,
+        prefix="dashboard_common",
+        skip_args=["self", "now"],
+        id_arg="workspace_id",
+    )
+    async def _common_counters(self, workspace_id: UUID, today: datetime, now: datetime):
+        return await self.repo.common_counters(workspace_id, today, now)
+
     async def dashboard_data(
         self,
         context: MemoryPrincipal,
@@ -349,7 +359,7 @@ class DashboardService:
             except Exception:
                 logger.warning("dashboard total unavailable", exc_info=True)
             try:
-                common = await self.repo.common_counters(context.workspace_id, today, now)
+                common = await self._common_counters(context.workspace_id, today, now)
                 metrics.update(
                     {key: common[key] for key in ("total_app", "total_knowledge", "total_api_call")}
                 )

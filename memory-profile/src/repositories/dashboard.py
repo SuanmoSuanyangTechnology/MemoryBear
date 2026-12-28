@@ -196,60 +196,83 @@ class DashboardRepository:
 
         Legacy app-total deduplicates shared source apps, whereas app-change
         counts active share rows. Keep that intentional asymmetry.
+
+        Each table is scanned once with filtered aggregates instead of one
+        scalar subquery per counter: API logs, knowledge bases, apps and app
+        shares used to be scanned two or three times each per request.
         """
 
-        def count(model, *filters):
-            return select(func.count()).select_from(model).where(*filters)
-
-        shares = (
-            DashboardAppShare.target_workspace_id == workspace_id,
-            DashboardAppShare.is_active.is_(True),
-        )
-        own = (DashboardApp.workspace_id == workspace_id, DashboardApp.is_active.is_(True))
-        knowledge = (
-            DashboardKnowledge.workspace_id == workspace_id,
-            DashboardKnowledge.status == 1,
-            DashboardKnowledge.parent_id == DashboardKnowledge.workspace_id,
-        )
-        shared_ids = select(DashboardAppShare.source_app_id).where(*shares)
-        key_ids = select(DashboardApiKey.id).where(DashboardApiKey.workspace_id == workspace_id)
-        logs = (DashboardApiKeyLog.api_key_id.in_(key_ids),)
-        counters = {
-            "total_app": count(
-                DashboardApp,
-                DashboardApp.is_active.is_(True),
-                or_(DashboardApp.workspace_id == workspace_id, DashboardApp.id.in_(shared_ids)),
-            ).scalar_subquery(),
-            "total_knowledge": count(DashboardKnowledge, *knowledge).scalar_subquery(),
-            "total_api_call": count(DashboardApiKeyLog, *logs).scalar_subquery(),
-            "app_change_today": count(DashboardApp, *own).scalar_subquery()
-            + count(DashboardAppShare, *shares).scalar_subquery(),
-            "app_yesterday": count(
-                DashboardApp, *own, DashboardApp.created_at < today
-            ).scalar_subquery()
-            + count(
-                DashboardAppShare, *shares, DashboardAppShare.created_at < today
-            ).scalar_subquery(),
-            "knowledge_yesterday": count(
-                DashboardKnowledge, *knowledge, DashboardKnowledge.created_at < today
-            ).scalar_subquery(),
-            "api_until_now": count(
-                DashboardApiKeyLog, *logs, DashboardApiKeyLog.created_at < now
-            ).scalar_subquery(),
-            "api_yesterday": count(
-                DashboardApiKeyLog, *logs, DashboardApiKeyLog.created_at < today
-            ).scalar_subquery(),
-        }
-        async with self.postgres.session() as session:
-            row = (
-                (
-                    await session.execute(
-                        select(*(value.label(key) for key, value in counters.items()))
-                    )
-                )
-                .mappings()
-                .one()
+        own_apps = (
+            select(
+                func.count().label("total"),
+                func.count()
+                .filter(DashboardApp.created_at < today)
+                .label("yesterday"),
             )
+            .where(
+                DashboardApp.workspace_id == workspace_id,
+                DashboardApp.is_active.is_(True),
+            )
+            .subquery()
+        )
+        shares = (
+            select(
+                func.count().label("total"),
+                func.count()
+                .filter(DashboardAppShare.created_at < today)
+                .label("yesterday"),
+                func.count(func.distinct(DashboardApp.id))
+                .filter(
+                    DashboardApp.is_active.is_(True),
+                    DashboardApp.workspace_id != workspace_id,
+                )
+                .label("shared_total"),
+            )
+            .select_from(DashboardAppShare)
+            .outerjoin(DashboardApp, DashboardApp.id == DashboardAppShare.source_app_id)
+            .where(
+                DashboardAppShare.target_workspace_id == workspace_id,
+                DashboardAppShare.is_active.is_(True),
+            )
+            .subquery()
+        )
+        knowledge = (
+            select(
+                func.count().label("total"),
+                func.count()
+                .filter(DashboardKnowledge.created_at < today)
+                .label("yesterday"),
+            )
+            .where(
+                DashboardKnowledge.workspace_id == workspace_id,
+                DashboardKnowledge.status == 1,
+                DashboardKnowledge.parent_id == DashboardKnowledge.workspace_id,
+            )
+            .subquery()
+        )
+        api = (
+            select(
+                func.count().label("total"),
+                func.count().filter(DashboardApiKeyLog.created_at < now).label("until_now"),
+                func.count().filter(DashboardApiKeyLog.created_at < today).label("yesterday"),
+            )
+            .select_from(DashboardApiKeyLog)
+            .join(DashboardApiKey, DashboardApiKey.id == DashboardApiKeyLog.api_key_id)
+            .where(DashboardApiKey.workspace_id == workspace_id)
+            .subquery()
+        )
+        stmt = select(
+            (own_apps.c.total + shares.c.shared_total).label("total_app"),
+            knowledge.c.total.label("total_knowledge"),
+            api.c.total.label("total_api_call"),
+            (own_apps.c.total + shares.c.total).label("app_change_today"),
+            (own_apps.c.yesterday + shares.c.yesterday).label("app_yesterday"),
+            knowledge.c.yesterday.label("knowledge_yesterday"),
+            api.c.until_now.label("api_until_now"),
+            api.c.yesterday.label("api_yesterday"),
+        )
+        async with self.postgres.session() as session:
+            row = (await session.execute(stmt)).mappings().one()
         return {key: int(value or 0) for key, value in row.items()}
 
     async def total_only(self, workspace_id: UUID, user_id: UUID | None) -> int:

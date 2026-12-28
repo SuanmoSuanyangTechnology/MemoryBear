@@ -2,7 +2,7 @@
 import datetime
 import uuid
 
-from sqlalchemy import Column, String, Boolean, DateTime, Integer, ForeignKey, Text, text
+from sqlalchemy import Column, String, Boolean, DateTime, Index, Integer, ForeignKey, Text, text
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import relationship
 from enum import StrEnum
@@ -70,6 +70,10 @@ class ApiKey(Base):
 class ApiKeyLog(Base):
     """API Key 使用日志表"""
     __tablename__ = "api_key_logs"
+    __table_args__ = (
+        # Dashboard counters count logs per key with created_at cutoffs.
+        Index("ix_api_key_logs_key_created", "api_key_id", "created_at"),
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
 
