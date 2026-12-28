@@ -9,8 +9,8 @@ import {
   type Dispatch,
   type SetStateAction,
 } from 'react';
-import { MoreOutlined } from '@ant-design/icons';
-import { App, Button, Dropdown, Flex, Tooltip, Upload } from 'antd';
+import { LoadingOutlined, MoreOutlined } from '@ant-design/icons';
+import { App, Button, Dropdown, Flex, Upload } from 'antd';
 import type { MenuProps, UploadProps } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import type { UploadRef } from 'antd/es/upload/Upload';
@@ -45,7 +45,7 @@ import { isQaDocument } from '../../../typesDocumentV1'
 import DocumentDetailDrawer, { type DocumentDetailDrawerRef } from './DocumentDetailDrawer';
 import Tag from '@/components/Tag';
 import { usePermission } from '@/hooks/usePermission'
-import { documentStatus, pendingPost } from './ProcessingTrace/processing';
+import { documentStatus, inProgress, pendingPost } from './ProcessingTrace/processing';
 import { useProcessingRows } from './ProcessingTrace/useProcessingRows';
 import ProcessingTraceDrawer from './ProcessingTrace/ProcessingTraceDrawer';
 
@@ -350,7 +350,12 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
         // Match the prototype: only "Organized · N" is a clickable link; other states are plain gray text
         const count = record.wiki_count ?? 0;
         if (pendingPost(record.processing_state) && count === 0) {
-          return <span className="rb:text-gray-600">{t('knowledgeBase.documentWiki.processing')}</span>;
+          return (
+            <span className={traceStyles.fileStatus}>
+              <LoadingOutlined aria-hidden className={traceStyles.loading} />
+              {t('knowledgeBase.documentWiki.processing')}
+            </span>
+          );
         }
         if (count > 0) {
           return (
@@ -374,7 +379,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       title: t('knowledgeBase.status'),
       dataIndex: 'progress',
       key: 'progress',
-      width: 120,
+      width: 160,
       render: (_, record) => {
         const status = documentStatus(t, record);
         const pending = tracking.awaiting(record.id);
@@ -386,33 +391,22 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
           state?.status_detail === 'faq_failed' ? 'faqFailed' : 'postFailed';
         const text = pending ? t(pending === 'submitted' ? 'knowledgeBase.pending' : 'knowledgeBase.trace.dispatchUnknown')
           : postFailed ? t('knowledgeBase.trace.' + postKey) : status.text;
+        if (openable) {
+          return (
+            <button type="button" className={traceStyles.fileStatus} data-tone={postFailed ? 'warning' : status.status}
+              onClick={() => setTracedDocumentId(record.id)}>
+              <i aria-hidden />{text}
+            </button>
+          );
+        }
+        const loading = pending ? pending === 'submitted'
+          : state ? inProgress(state) && state.status_detail !== 'dispatch_unknown'
+            : record.run === 1 && record.progress !== 1;
         return (
-          <Tooltip title={postFailed ? t('knowledgeBase.trace.postWarning') : record.progress_msg || text}>
-            {openable
-              ? <button type="button" className={traceStyles.fileStatus} data-tone={postFailed ? 'warning' : status.status}
-                  onClick={() => setTracedDocumentId(record.id)}><i />{text}</button>
-              : <span className={traceStyles.fileStatus} data-tone={pending ? 'warning' : status.status}><i />{text}</span>}
-          </Tooltip>
-        );
-      },
-    },
-    {
-      title: t('knowledgeBase.processMsg'),
-      dataIndex: 'progress_msg',
-      key: 'progress_msg',
-      width: 320,
-      render: (value) => {
-        if (!value) return '-';
-        const formattedText = value.replace(/\\n/g, '\n');
-        return (
-          <Tooltip
-            placement="topLeft"
-            title={<pre className="rb:m-0 rb:max-h-50 rb:overflow-y-auto rb:whitespace-pre-wrap">{formattedText}</pre>}
-          >
-            <div className="rb:max-w-80 rb:line-clamp-2 rb:wrap-break-word rb:whitespace-pre-wrap rb:leading-normal">
-              {formattedText}
-            </div>
-          </Tooltip>
+          <span className={traceStyles.fileStatus} data-tone={pending ? 'warning' : status.status}>
+            {loading ? <LoadingOutlined aria-hidden className={traceStyles.loading} /> : <i aria-hidden />}
+            {text}
+          </span>
         );
       },
     },
@@ -503,7 +497,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
             apiParams={tableQuery as V1DocumentListQuery}
             columns={columns}
             rowKey="id"
-            scrollX={1500}
+            scrollX={1180}
             fillHeight
           />
         </div>

@@ -54,10 +54,29 @@ button.row { cursor: pointer; }
 .callRow { display: grid; grid-template-columns: 2fr 1fr 1.3fr; gap: 8px; padding: 10px 0; font-size: 12px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .callRow small { display: block; color: var(--subtle); }
 .callRow:first-of-type { color: var(--subtle); }
-.fileStatus { display: inline-flex; gap: 6px; align-items: center; padding: 0; font: inherit; border: 0; background: transparent; white-space: nowrap; }
+.fileStatus {
+  display: inline-grid;
+  grid-template-columns: 14px minmax(0, auto);
+  gap: 6px;
+  align-items: center;
+  vertical-align: middle;
+  max-width: 100%;
+  padding: 0;
+  font: inherit;
+  text-align: start;
+  border: 0;
+  background: transparent;
+  white-space: normal;
+}
 button.fileStatus { cursor: pointer; }
 button.fileStatus:hover { color: #155eef; }
-.fileStatus i { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.fileStatus i { width: 7px; height: 7px; border-radius: 50%; justify-self: center; }
+.fileStatus .loading { position: relative; font-size: 14px; color: #155eef; }
+.fileStatus .loading::before { content: ''; position: absolute; inset: 0; border: 1px solid currentColor; opacity: .22; border-radius: 50%; animation: none; }
+.fileStatus[data-tone="warning"] .loading { color: #ee791b; }
+@media (prefers-reduced-motion: reduce) {
+  .fileStatus .loading { animation: none; }
+}
 .fileStatus[data-tone="success"] i { background: #369f21; }
 .fileStatus[data-tone="error"] i { background: #ff5d34; }
 .fileStatus[data-tone="warning"] i { background: #ff8a4c; }

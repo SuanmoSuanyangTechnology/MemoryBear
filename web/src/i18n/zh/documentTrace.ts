@@ -31,5 +31,15 @@ export const trace = {
   detail: { unavailable: '调用明细暂不可用，当前仅显示本地处理记录', syncing: '调用明细同步中', partial: '仅显示已记录的调用明细',
     disabled: '未启用 Langfuse，展示本地处理记录', unrecorded: '本轮未记录调用明细' },
   queued: '等待 Worker 接管',
-  model: { embedding: '向量化', llm: '语言模型', image: '图片识别', video: '视频理解', asr: '音频转写' },
+  observation: {
+    document: { register: '登记并派发文档任务', process: '处理文档', index: '建立检索索引' },
+    wiki: { map: '提取 Wiki 内容', reduce: '生成 Wiki 页面', faq: '生成常见问答' },
+    stage: {
+      load_snapshot: '读取文档配置', preflight: '检查解析条件', download_file: '下载源文件',
+      estimate_pages: '估算文档页数', parse: '解析文档', prepare_chunks: '生成分块',
+      generate_qa: '生成分块问答', persist_chunks: '保存分块', load_document: '读取问答文档',
+      load_contents: '读取问答内容', parse_file: '解析问答文件',
+    },
+    model: { embedding: '向量化', llm: '调用语言模型', image: '图片识别', video: '视频理解', asr: '音频转写' },
+  },
 };

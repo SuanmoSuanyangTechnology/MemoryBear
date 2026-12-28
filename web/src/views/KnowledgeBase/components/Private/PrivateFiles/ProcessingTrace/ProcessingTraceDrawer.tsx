@@ -183,7 +183,7 @@ function Timeline({ trace }: { trace: DocumentTrace }) {
           <div className={styles.callRow}><span>{t(key + 'call')}</span><span>{t(key + 'time')}</span><span>{t(key + 'tokens')}</span></div>
           {trace.observations.map((item, i) => (
             <div className={styles.callRow} key={i}>
-              <span>{item.name.startsWith('model.') ? t(key + item.name) : item.name}
+              <span>{t(key + 'observation.' + item.name, { defaultValue: item.name })}
                 {item.failed && <strong> · {t(key + 'status.failed')}</strong>}
                 {item.model && <small>{item.model}</small>}
               </span>

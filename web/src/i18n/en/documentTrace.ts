@@ -31,5 +31,15 @@ export const trace = {
   detail: { unavailable: 'Call details unavailable. Showing recorded stages.', syncing: 'Syncing call details', partial: 'Only recorded calls are shown',
     disabled: 'Langfuse is off. Showing local stage records.', unrecorded: 'No calls recorded for this run' },
   queued: 'Waiting for a worker',
-  model: { embedding: 'Embedding', llm: 'Language model', image: 'Image recognition', video: 'Video analysis', asr: 'Audio transcription' },
+  observation: {
+    document: { register: 'Register and dispatch document task', process: 'Process document', index: 'Build search index' },
+    wiki: { map: 'Extract Wiki content', reduce: 'Generate Wiki page', faq: 'Generate FAQ' },
+    stage: {
+      load_snapshot: 'Load document settings', preflight: 'Check parsing requirements', download_file: 'Download source file',
+      estimate_pages: 'Estimate page count', parse: 'Parse document', prepare_chunks: 'Prepare chunks',
+      generate_qa: 'Generate questions and answers', persist_chunks: 'Save chunks', load_document: 'Load Q&A document',
+      load_contents: 'Read Q&A content', parse_file: 'Parse Q&A file',
+    },
+    model: { embedding: 'Embedding', llm: 'Language model', image: 'Image recognition', video: 'Video analysis', asr: 'Audio transcription' },
+  },
 };

@@ -14,7 +14,7 @@ type Watch = { checks: number; previous?: string; submitted?: 'submitted' | 'dis
 function progressKey(row: Row) {
   const s = row.processing_state;
   return [s?.run_seq, s?.revision, s?.document_status, s?.current_stage, s?.status_detail, s?.postprocess_status, row.run, row.progress,
-    row.progress_msg, row.chunk_num, row.wiki_count].join('|');
+    row.chunk_num, row.wiki_count].join('|');
 }
 
 export function useProcessingRows(kbId: string, query: object) {
