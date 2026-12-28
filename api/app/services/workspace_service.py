@@ -186,13 +186,13 @@ def _slot_matches(slot: str, model_type: str, profile: ModelProfile) -> bool:
         return model_type == ModelType.EMBEDDING.value
     if slot == "rerank":
         return model_type == ModelType.RERANK.value
-    # Modality slots follow the model's declared input modalities.
+    # Modality slots are LLM-family input capability facets; generation/ASR models are excluded.
     if slot == "vision":
-        return Modality.IMAGE in profile.input_modalities
+        return model_type in LLM_FAMILY_TYPES and Modality.IMAGE in profile.input_modalities
     if slot == "audio":
-        return Modality.AUDIO in profile.input_modalities
+        return model_type in LLM_FAMILY_TYPES and Modality.AUDIO in profile.input_modalities
     if slot == "video":
-        return Modality.VIDEO in profile.input_modalities
+        return model_type in LLM_FAMILY_TYPES and Modality.VIDEO in profile.input_modalities
     return False
 
 

@@ -130,7 +130,7 @@ def _slot_matches(slot: str, model: ModelBase) -> bool:
     modality = _MODALITY_BY_SLOT.get(slot)
     if modality is None:
         return False
-    return modality in {
+    return model_type in LLM_FAMILY_TYPES and modality in {
         str(item).lower() for item in (getattr(model, "input_modalities", None) or [])
     }
 

@@ -121,7 +121,9 @@ def _slot_matches(slot: str, model: ModelConfig) -> bool:
     if modality is None:
         return False
     profile = profile_of(model)
-    return modality in {str(item).lower() for item in profile.input_modalities}
+    return model_type in LLM_FAMILY_TYPES and modality in {
+        str(item).lower() for item in profile.input_modalities
+    }
 
 
 def _distinguish_connections(
