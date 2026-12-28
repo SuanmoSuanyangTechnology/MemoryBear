@@ -263,9 +263,6 @@ class LlmGraphExtractor:
                         invalid_at=None if invalid_at == "NULL" else invalid_at,
                     ),
                     has_unsolved_reference=classification.has_unsolved_reference,
-                    has_emotional_state=bool(
-                        getattr(stmt, "has_emotional_state", False)
-                    ),
                     is_permanent=bool(getattr(stmt, "is_permanent", False)),
                     dialog_at=input_data.dialog_at or "",
                 )

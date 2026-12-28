@@ -5,9 +5,9 @@
 === Tasks ===
 
 {% if language == "zh" %}
-你的任务是从目标文本中提取候选记忆陈述句。每条只输出 statement_text、is_permanent、has_emotional_state、valid_at、invalid_at 五个字段，严格遵守文末 schema。
+你的任务是从目标文本中提取候选记忆陈述句。每条只输出 statement_text、is_permanent、valid_at、invalid_at 四个字段，严格遵守文末 schema。
 {% else %}
-Extract candidate memory statements from the target text. Each statement must contain only statement_text, is_permanent, has_emotional_state, valid_at, and invalid_at under the schema at the end.
+Extract candidate memory statements from the target text. Each statement must contain only statement_text, is_permanent, valid_at, and invalid_at under the schema at the end.
 {% endif %}
 
 === Inputs ===
@@ -46,7 +46,7 @@ Extract candidate memory statements from the target text. Each statement must co
 3. **过滤候选**：按后文 Extraction Rules 过滤问题、问候、对话填充、纯操作指令、无值字段及其他不成立的候选。先区分两类缺口：人物/事件引用无法唯一消解时保留最小必要引用；属性、联系方式或标识的语法值只有“这/这个/它”且没有具体字面值时，该候选在生成 statement 前直接删除。表达用户计划、委托、分工或安排的祈使式说法不是纯操作指令。`<input-file-summary>` 按其专门规则处理。
 4. **受限使用上下文**：候选确定后，context 只能消解 target 已有的代词、省略、人物/角色/事件槽位，解析 target 已有的时间表达，或按永久记忆规则修改现有候选的 `is_permanent`。除合法短回答外，context 不能增加候选数量，也不能增加 target 中没有的事实值、谓词、动作、属性、任务、计划或源时间表达。执行指代消解时，应把它视为对 target 占位表达的局部替换；不得把用于推理的整句 context 拼接、复述或合并进 statement。
 5. **处理冲突与下文**：User 原始消息与 Assistant 总结冲突时，以 User 原始消息为准。`after_msgs` 只能消解 target 已有的指代或槽位，不能提供新事实、日期或事件锚点，也不能反向修正短回答。成员身份只有在下文明示“谁对应哪个槽位”时才能绑定职责；仅列出成员姓名不能按顺序分配角色。
-6. **生成最终对象**：完成条件保留、指代消解和时间改写后，再逐条生成时间字段、情感字段和 `is_permanent`。可解析的相对时间必须在 `statement_text` 中替换为解析结果，并与 `valid_at` / `invalid_at` 一致；最后按输出 schema 生成 JSON。
+6. **生成最终对象**：完成条件保留、指代消解和时间改写后，再逐条生成时间字段和 `is_permanent`。可解析的相对时间必须在 `statement_text` 中替换为解析结果，并与 `valid_at` / `invalid_at` 一致；最后按输出 schema 生成 JSON。
 
 前序 Assistant 简短回答补全（普通来源规则的唯一例外）：
 
@@ -110,7 +110,7 @@ Follow this sequence exactly. It is the single authoritative flow for source con
 3. **Filter candidates**: apply the Extraction Rules below to remove questions, greetings, conversational filler, pure operational instructions, valueless fields, and other invalid candidates. Distinguish two gaps before output: a person/event reference that cannot be uniquely resolved keeps the minimal necessary reference; an attribute, contact detail, or identifier whose grammatical value is only `this/that/it` with no concrete literal value is deleted before statement generation. Imperative wording that expresses the user's plan, delegation, assignment, or arrangement is not a pure operational instruction. Handle `<input-file-summary>` under its dedicated rule.
 4. **Use context under strict limits**: after candidates are fixed, context may only resolve references, ellipsis, person/role/event slots already present in the target; resolve temporal expressions already present in the target; or change `is_permanent` under its dedicated rule. Except for a valid short answer, context cannot increase candidate count or add any factual value, predicate, action, attribute, task, plan, or source temporal expression absent from the target. Treat reference resolution as a local substitution for a placeholder in the target; never concatenate, restate, or merge the contextual sentence used as reasoning evidence into the statement.
 5. **Resolve conflicts and later context**: prefer original User messages over conflicting Assistant summaries. `after_msgs` may only resolve a reference or slot already present in the target; it cannot supply a new fact, date, or event anchor, and cannot repair a short answer. Bind members to responsibilities only when later context explicitly states who maps to which slot; a list of member names alone never authorizes assignment by order.
-6. **Build final objects**: after preserving conditions and completing reference and temporal rewriting, determine time fields, emotion fields, and `is_permanent` for each statement. Replace every resolvable relative time inside `statement_text` with its resolved expression and keep it consistent with `valid_at` / `invalid_at`; then generate JSON under the output schema.
+6. **Build final objects**: after preserving conditions and completing reference and temporal rewriting, determine time fields and `is_permanent` for each statement. Replace every resolvable relative time inside `statement_text` with its resolved expression and keep it consistent with `valid_at` / `invalid_at`; then generate JSON under the output schema.
 
 Short-answer completion from a preceding Assistant question (the only exception to the ordinary source rule):
 
@@ -239,7 +239,7 @@ All branches must obey these limits: the question must come from an original Ass
 
 阶段边界：
 
-- 本阶段负责提取、过滤、条件和来源保留、指代消解、时间解析、情感和永久保留意图判断。
+- 本阶段负责提取、过滤、条件和来源保留、指代消解、时间解析和永久保留意图判断。
 - 三个分类字段由后续分类阶段判断；statement_id、speaker、dialog_at 由代码补齐。本阶段不输出这六个字段。
 - 不得因为引用判断交给后续阶段而省略指代消解；仍无法消解的人物或事件引用按原规则保留，不编造实体。
 
@@ -307,16 +307,6 @@ All branches must obey these limits: the question must come from an original Ass
 - 如果 statement 表达“用户计划/安排/决定/让 某人在某日执行某任务”，且文本中有具体执行日期，则这是有执行日期的计划任务，`valid_at` / `invalid_at` 应对齐该执行日期；不要仅因句子包含“计划”就使用 `dialog_at`。
 - 如果 statement 的核心只是“用户希望/期望某人在某日前完成某事”，且执行时间不是确定事件日而是愿望或截止语义，可以使用 `dialog_at` 表示愿望提出时间。
 - 只有当 statement 只表达“用户当前提出/希望/计划了某事”，且无法可靠得到执行时间或开始时间时，才使用 `dialog_at` 作为 `valid_at`。
-
-情感状态判断：
-
-- `has_emotional_state` 只用于判断当前 statement 是否反映了用户的情感状态。
-- 如果根据当前 statement 和 supporting_context，可以判断用户当前存在某种情感状态，则输出 `true`。
-- 该字段不是情绪分类字段，不要求输出具体情绪类型。
-- 明确情绪表达例如“开心”“难过”“紧张”“有压力”通常应标为 `true`。
-- 即使没有明确情绪词，只要语义足以表明用户当前具有情感状态，也可以标为 `true`，例如“我很好”。
-- 普通评价、偏好、难易判断、能力判断或事实安排不自动代表用户当前情绪；例如“李教授讲课清晰透彻”“这个项目有点难”本身不应仅因是评价就标为 `true`。
-- 如果只是客观事实、动作描述或安排，且无法从当前上下文稳定判断用户情感状态，则输出 `false`。
 
 永久记忆判断：
 
@@ -443,7 +433,7 @@ Perceptual memory file summary handling:
 
 Stage boundary:
 
-- This stage performs extraction, filtering, condition/source preservation, reference resolution, temporal parsing, emotion detection, and permanent-retention intent detection.
+- This stage performs extraction, filtering, condition/source preservation, reference resolution, temporal parsing, and permanent-retention intent detection.
 - A later stage produces the three classification fields; code adds statement_id, speaker, and dialog_at. Do not output any of these six fields here.
 - Delegating reference classification does not remove reference resolution from this stage. Preserve an unresolved person/event reference under the rules above; never invent an entity.
 
@@ -511,16 +501,6 @@ Temporal rules:
 - If the statement says the user plans, arranges, decides, or asks someone to perform a task on a concrete date, treat it as a planned task with an execution date and align `valid_at` / `invalid_at` to that execution date; do not use `dialog_at` merely because the sentence contains “plans.”
 - If the statement's core is only that the user hopes or wants someone to finish something by/before a time, and the execution date is a wish or deadline rather than a confirmed event date, `dialog_at` may be used as the time when the wish was stated.
 - Use `dialog_at` as `valid_at` only when the statement merely says the user currently raised, hopes for, or plans something and no reliable execution/start time is available.
-
-Emotional-state detection:
-
-- `has_emotional_state` is used only to judge whether the current statement reflects the user's emotional state.
-- If the current statement plus supporting context is sufficient to infer that the user currently has some emotional state, output `true`.
-- This field is not an emotion category field. Do not infer or output a specific emotion label here.
-- Explicit emotion wording such as “happy”, “sad”, “nervous”, or “under pressure” should usually be marked `true`.
-- Statements without explicit emotion words may still be `true` if the user's emotional state is reasonably inferable, such as “I am fine.”
-- Ordinary evaluations, preferences, difficulty judgments, ability judgments, or factual arrangements do not automatically indicate the user's current emotional state; for example, “Professor Li explains things clearly” or “this project is difficult” should not be marked `true` merely because they are evaluations.
-- If the statement is only an objective fact or action description and the user's emotional state cannot be stably inferred from the current context, output `false`.
 
 Permanent-memory detection:
 
@@ -616,21 +596,18 @@ Rewrite boundary:
   "statements": [
     {
       "statement_text": "李教授这学期要求很严。",
-      "has_emotional_state": false,
       "is_permanent": false,
       "valid_at": "2023-09-04T18:00:00Z",
       "invalid_at": "NULL"
     },
     {
       "statement_text": "李教授讲课清晰透彻。",
-      "has_emotional_state": false,
       "is_permanent": false,
       "valid_at": "NULL",
       "invalid_at": "NULL"
     },
     {
       "statement_text": "用户每次被李教授点名都有点发怵。",
-      "has_emotional_state": true,
       "is_permanent": false,
       "valid_at": "2023-09-04T18:00:00Z",
       "invalid_at": "NULL"
@@ -664,21 +641,18 @@ Rewrite boundary:
   "statements": [
     {
       "statement_text": "用户截至2026年4月1日之前的最近一段时间在学Python。",
-      "has_emotional_state": false,
       "is_permanent": false,
       "valid_at": "NULL",
       "invalid_at": "NULL"
     },
     {
       "statement_text": "用户截至2026年4月1日之前的最近一段时间每晚都会练一个小时Python。",
-      "has_emotional_state": false,
       "is_permanent": false,
       "valid_at": "NULL",
       "invalid_at": "NULL"
     },
     {
       "statement_text": "用户计划在2026年3月30日至2026年4月5日先复习Python的基础语法和函数部分。",
-      "has_emotional_state": false,
       "is_permanent": false,
       "valid_at": "2026-03-30T00:00:00Z",
       "invalid_at": "2026-04-05T23:59:59Z"
@@ -717,21 +691,18 @@ Rewrite boundary:
   "statements": [
     {
       "statement_text": "用户觉得2025年冬天老师布置的那两个项目有点难。",
-      "has_emotional_state": false,
       "is_permanent": false,
       "valid_at": "NULL",
       "invalid_at": "NULL"
     },
     {
       "statement_text": "用户2026年3月31日晚上看了半天那两个项目还是没太搞明白。",
-      "has_emotional_state": false,
       "is_permanent": false,
       "valid_at": "2026-03-31T00:00:00Z",
       "invalid_at": "2026-03-31T23:59:59Z"
     },
     {
       "statement_text": "如果到2026年4月4日至2026年4月5日还弄不出来，用户可能会去问助教。",
-      "has_emotional_state": false,
       "is_permanent": false,
       "valid_at": "2026-04-01T00:00:00Z",
       "invalid_at": "NULL"
@@ -776,21 +747,18 @@ Example Output: {
   "statements": [
     {
       "statement_text": "Professor Li is very strict this semester.",
-      "has_emotional_state": false,
       "is_permanent": false,
       "valid_at": "2023-09-04T18:00:00Z",
       "invalid_at": "NULL"
     },
     {
       "statement_text": "Professor Li explains things clearly.",
-      "has_emotional_state": false,
       "is_permanent": false,
       "valid_at": "NULL",
       "invalid_at": "NULL"
     },
     {
       "statement_text": "The user gets nervous every time Professor Li calls on the user.",
-      "has_emotional_state": true,
       "is_permanent": false,
       "valid_at": "2023-09-04T18:00:00Z",
       "invalid_at": "NULL"
@@ -824,21 +792,18 @@ Example Output: {
   "statements": [
     {
       "statement_text": "The user has been learning Python recently before April 1, 2026.",
-      "has_emotional_state": false,
       "is_permanent": false,
       "valid_at": "NULL",
       "invalid_at": "NULL"
     },
     {
       "statement_text": "The user has been practicing Python for an hour every night recently before April 1, 2026.",
-      "has_emotional_state": false,
       "is_permanent": false,
       "valid_at": "NULL",
       "invalid_at": "NULL"
     },
     {
       "statement_text": "The user plans to review Python basic syntax and functions first during 2026-03-30 to 2026-04-05.",
-      "has_emotional_state": false,
       "is_permanent": false,
       "valid_at": "2026-03-30T00:00:00Z",
       "invalid_at": "2026-04-05T23:59:59Z"
@@ -877,21 +842,18 @@ Example Output: {
   "statements": [
     {
       "statement_text": "The user thinks the two projects assigned in winter 2025 are difficult.",
-      "has_emotional_state": false,
       "is_permanent": false,
       "valid_at": "NULL",
       "invalid_at": "NULL"
     },
     {
       "statement_text": "The user spent a long time on the evening of 2026-03-31 looking at those two projects but still did not really understand them.",
-      "has_emotional_state": false,
       "is_permanent": false,
       "valid_at": "2026-03-31T00:00:00Z",
       "invalid_at": "2026-03-31T23:59:59Z"
     },
     {
       "statement_text": "If the user still cannot finish them by 2026-04-04 to 2026-04-05, the user may ask the TA.",
-      "has_emotional_state": false,
       "is_permanent": false,
       "valid_at": "2026-04-01T00:00:00Z",
       "invalid_at": "NULL"
@@ -919,13 +881,19 @@ Example Output: {
 - Do not output non-ISO values such as `2026/04/01`, `2026-04-01 00:00:00`, `yesterday evening`, or `下周三`.
 - When only a date is known, still output an ISO 8601 UTC datetime boundary ending with `Z`.
 
+{% if language == "zh" %}
+**输出前检查**：保留目标文本中用户明确表达且有记忆价值的情绪，将它和对应的事实、计划写进 `statement_text`。例如，“我明天去上海，想到这件事我很开心”要保留去上海的计划以及用户对行程感到开心。相对日期应按 `dialog_at` 改写进陈述文本。
+{% else %}
+**Before returning**: Preserve any memorable emotion the user explicitly states in `statement_text`, alongside the associated facts or plans. For example, “I am going to Shanghai tomorrow. I feel happy about the trip” supports both the travel plan and the user's happiness about it. Resolve relative dates from `dialog_at` in the statement text.
+{% endif %}
+
 **SCHEMA HARD CONSTRAINT:**
 
-- Every statement object must include exactly these five fields: `statement_text`, `is_permanent`, `has_emotional_state`, `valid_at`, `invalid_at`.
-- Do not omit any of the five required fields; `statement_text` must be a non-empty string.
+- Every statement object must include exactly these four fields: `statement_text`, `is_permanent`, `valid_at`, `invalid_at`.
+- Do not omit any of the four required fields; `statement_text` must be a non-empty string.
 - Do not output extra fields.
 - Do not output `statement_id`, `speaker`, `dialog_at`, `statement_type`, `temporal_type`, or `has_unsolved_reference`.
-- `has_emotional_state` and `is_permanent` must be JSON booleans, not strings.
+- `is_permanent` must be a JSON boolean, not a string.
 - Missing time must be the string `"NULL"`, not JSON null.
 
 **LANGUAGE REQUIREMENT:**
