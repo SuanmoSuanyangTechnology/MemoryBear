@@ -15,27 +15,45 @@ from urllib.parse import urlsplit
 from ..application.config import KnowledgeSettings
 
 logger = logging.getLogger(__name__)
-MODEL_TYPES = {"embedding", "llm", "asr", "video", "image"}
-STAGE_NAMES = {
-    "load_snapshot",
-    "preflight",
-    "download_file",
-    "estimate_pages",
-    "parse",
-    "prepare_chunks",
-    "generate_qa",
-    "persist_chunks",
-    "load_document",
-    "load_contents",
-    "parse_file",
+# 内部仍使用稳定事件编码。只在 Langfuse 上报边界使用固定中文名称。
+_STEP_LABELS = {
+    "load_snapshot": "读取文档配置",
+    "preflight": "检查解析条件",
+    "download_file": "下载源文件",
+    "estimate_pages": "估算文档页数",
+    "parse": "解析文档",
+    "prepare_chunks": "生成分块",
+    "generate_qa": "生成分块问答",
+    "persist_chunks": "保存分块",
+    "load_document": "读取问答文档",
+    "load_contents": "读取问答内容",
+    "parse_file": "解析问答文件",
 }
-TASK_NAMES = {
-    "document.register",
-    "document.process",
-    "document.index",
-    "wiki.map",
-    "wiki.reduce",
-    "wiki.faq",
+_MODEL_LABELS = {
+    "embedding": "向量化",
+    "llm": "调用语言模型",
+    "asr": "音频转写",
+    "video": "视频理解",
+    "image": "图片识别",
+}
+OBSERVATION_LABELS = {
+    "document.register": "登记并派发文档任务",
+    "document.process": "处理文档",
+    "document.index": "建立检索索引",
+    "wiki.map": "提取 Wiki 内容",
+    "wiki.reduce": "生成 Wiki 页面",
+    "wiki.faq": "生成常见问答",
+    **{f"stage.{code}": label for code, label in _STEP_LABELS.items()},
+    **{f"model.{code}": label for code, label in _MODEL_LABELS.items()},
+}
+STAGE_LABELS = {
+    **_STEP_LABELS,
+    "indexing": "建立检索索引",
+    "multimodal": "多模态处理",
+    "chunking": "文档分块",
+    "wiki": "生成 Wiki",
+    "faq": "生成常见问答",
+    "postprocess": "后处理",
 }
 MODEL_PATTERN = re.compile(r"(?!.*://)[\w./:-]{1,100}")
 
@@ -141,12 +159,19 @@ class DocumentTelemetry:
         count: int | None = None,
         model: str | None = None,
     ):
+        label = OBSERVATION_LABELS.get(name)
+        if label is None:
+            return None
         client = self._get_client()
         if client is None:
             return None
         metadata = {
             k: v
-            for k, v in {"stage": stage, "attempt": attempt, "count": count}.items()
+            for k, v in {
+                "stage": STAGE_LABELS.get(stage) if stage else None,
+                "attempt": attempt,
+                "count": count,
+            }.items()
             if v is not None
         }
         try:
@@ -156,7 +181,7 @@ class DocumentTelemetry:
             )
             span = Context().run(
                 client.start_observation,
-                name=name,
+                name=label,
                 trace_context=context,
                 as_type="generation" if model else "span",
                 metadata=metadata,
@@ -211,7 +236,7 @@ def observe(link: Link | None, name: str, *, count: int | None = None, stage: st
 
 
 def task_stage(name: str):
-    link = _current.get() if name in STAGE_NAMES else None
+    link = _current.get() if name in _STEP_LABELS else None
     return observe(link, "stage." + name, stage=name)
 
 
@@ -255,7 +280,7 @@ class Generation:
         callback = _embedding.get() if kind == "embedding" else None
         self._after_embedding = callback if callback and callback(True) else None
         link = _current.get()
-        if link and kind in MODEL_TYPES:
+        if link and kind in _MODEL_LABELS:
             self.span = link.service.begin(
                 "model." + kind,
                 parent=link.parent,

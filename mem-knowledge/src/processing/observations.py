@@ -10,10 +10,16 @@ import httpx
 from ..api.schemas.processing import DocumentTrace, ProcessingObservation
 from ..application.config import KnowledgeSettings
 from .query import elapsed
-from .telemetry import MODEL_PATTERN, MODEL_TYPES, STAGE_NAMES, TASK_NAMES, DocumentTelemetry
+from .telemetry import MODEL_PATTERN, OBSERVATION_LABELS, STAGE_LABELS, DocumentTelemetry
 
-_ALLOWED = TASK_NAMES | {"model." + k for k in MODEL_TYPES} | {"stage." + k for k in STAGE_NAMES}
-_STAGE = STAGE_NAMES | {"indexing", "multimodal", "chunking", "wiki", "faq", "postprocess"}
+
+def _codes(labels: dict[str, str]) -> dict[str, str]:
+    """新中文名称与历史英文编码共用白名单，管理端契约始终返回原编码。"""
+    return {name: code for code, label in labels.items() for name in (code, label)}
+
+
+_OBSERVATION_CODES = _codes(OBSERVATION_LABELS)
+_STAGE_CODES = _codes(STAGE_LABELS)
 _MAX_ROWS = 100
 _MAX_BYTES = 2 * 1024 * 1024
 
@@ -34,12 +40,12 @@ def _observation(row: dict) -> ProcessingObservation:
         if start and end
         else None
     )
-    name = row["name"]
+    name = _OBSERVATION_CODES[row["name"]]
     model = row.get("model")
     stage = metadata.get("stage")
     return ProcessingObservation(
         name=name,
-        stage=stage if stage in _STAGE else None,
+        stage=_STAGE_CODES.get(stage) if isinstance(stage, str) else None,
         attempt=_integer(metadata.get("attempt")),
         model=model if isinstance(model, str) and MODEL_PATTERN.fullmatch(model) else None,
         input_tokens=_integer(usage.get("input")),
@@ -91,7 +97,7 @@ async def supplement(
                 not isinstance(row, dict)
                 or row.get("traceId") != trace_id
                 or not isinstance(row.get("name"), str)
-                or row.get("name") not in _ALLOWED
+                or row.get("name") not in _OBSERVATION_CODES
             ):
                 continue
             if len(result.observations) >= _MAX_ROWS:
