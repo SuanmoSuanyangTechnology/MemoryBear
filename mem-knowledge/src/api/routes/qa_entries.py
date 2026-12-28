@@ -141,7 +141,7 @@ async def export_entries(
                     raise qa.conflict("导出期间库已变化，请重试")
                 stmt = qa.readable_entries(lib, keyword, is_enabled)
                 if cursor:
-                    stmt = stmt.where(tuple_(QAEntry.updated_at, QAEntry.id) < cursor)
+                    stmt = stmt.where(tuple_(QAEntry.created_at, QAEntry.id) > cursor)
                 rows = (await db.scalars(stmt.limit(EXPORT_BATCH))).all()
                 page = [
                     dict(
@@ -157,7 +157,7 @@ async def export_entries(
                 ]
                 header = cursor is None
                 if rows:
-                    cursor = rows[-1].updated_at, rows[-1].id
+                    cursor = rows[-1].created_at, rows[-1].id
             yield await asyncio.to_thread(csv_block, page, header=header)
             if len(rows) < EXPORT_BATCH:
                 return

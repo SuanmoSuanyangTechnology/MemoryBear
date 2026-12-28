@@ -2,9 +2,9 @@
 
 Every normalization rule mirrors the monolith's ``memory_working_controller``
 and the repositories it calls: same silent page clamp, same keyword stripping,
-same inclusive/exclusive timestamp window, same ``hasnext`` arithmetic.  No
-workspace or user-ownership validation is added beyond what the monolith
-already does.  Transport concerns (envelope, msg strings) stay in the module
+same inclusive/exclusive timestamp window, same ``hasnext`` arithmetic.
+Source statistics additionally enforce tenant and workspace ownership.
+Transport concerns (envelope, msg strings) stay in the module
 handler; business validation failures raise :class:`ProfileError` carrying the
 monolith's exact code/message so the handler can reproduce the legacy
 ``fail(...)`` envelope.
@@ -33,6 +33,7 @@ from src.schemas.working_memory import (
     SourceMessagesData,
     SourceStatItem,
 )
+from src.services.end_user import EndUserService
 
 logger = logging.getLogger(__name__)
 
@@ -250,8 +251,19 @@ class WorkingMemoryService:
 
     # ── T03: sources ─────────────────────────────────────────────────────────
 
-    async def source_stats(self, *, end_user_id: str) -> list[SourceStatItem]:
-        rows = await self.repo.working_memory_source_stats(end_user_id)
+    async def source_stats(
+        self, *, context: MemoryPrincipal, end_user_id: str
+    ) -> list[SourceStatItem]:
+        user = await EndUserService.from_postgres(self.runtime.postgres).resolve_in_workspace(
+            end_user_id, context.workspace_id
+        )
+        if user is None:
+            raise ProfileError(BizCode.USER_NOT_FOUND, "用户不存在")
+        rows = await self.repo.working_memory_source_stats(
+            str(user.id), workspace_id=context.workspace_id, tenant_id=context.tenant_id
+        )
+        if rows is None:
+            raise ProfileError(BizCode.USER_NOT_FOUND, "用户不存在")
         return [
             SourceStatItem(
                 source=row["source"],

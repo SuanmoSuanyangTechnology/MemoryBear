@@ -20,7 +20,6 @@ export default function usePermanentMemoryDrop(contentKey: string, loading: bool
 
     const engine = Engine.create({ enableSleeping: true, positionIterations: 10, velocityIterations: 8 })
     engine.gravity.y = 0.8
-    const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
     let bodies: Body[] = []
     let ceiling: Body | undefined
     let frame = 0
@@ -99,7 +98,7 @@ export default function usePermanentMemoryDrop(contentKey: string, loading: bool
       const nextHeight = viewport.clientHeight
       if (!nextWidth || !nextHeight) return
       if (!force && Math.abs(width - nextWidth) < 1 && Math.abs(height - nextHeight) < 1) return
-      const animate = !motion.matches && (!width || bodies.some(body => !body.isSleeping))
+      const animate = !width || bodies.some(body => !body.isSleeping)
       cancelAnimationFrame(frame)
       frame = 0
       Composite.clear(engine.world, false)
@@ -155,11 +154,9 @@ export default function usePermanentMemoryDrop(contentKey: string, loading: bool
       cancelAnimationFrame(resizeFrame)
       resizeFrame = requestAnimationFrame(() => layout())
     })
-    const changeMotion = () => layout(true)
     observer.observe(viewport)
     observer.observe(column)
     document.addEventListener('visibilitychange', resume)
-    motion.addEventListener('change', changeMotion)
     layout()
 
     return () => {
@@ -168,7 +165,6 @@ export default function usePermanentMemoryDrop(contentKey: string, loading: bool
       cancelAnimationFrame(frame)
       cancelAnimationFrame(resizeFrame)
       document.removeEventListener('visibilitychange', resume)
-      motion.removeEventListener('change', changeMotion)
       Composite.clear(engine.world, false)
       Engine.clear(engine)
     }
