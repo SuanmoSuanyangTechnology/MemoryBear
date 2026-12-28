@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Mapping
 from typing import Any
 from uuid import UUID
 
 import httpx
 import json_repair
 from langchain_core.messages import AIMessage
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from memorybear_grpc.client import SyncChannelPool
 from redbear_model.errors import provider_http_status
 from redbear_model.runtime.grpc_remote import GrpcSyncInvokeTransport
@@ -77,10 +79,11 @@ class SyncChatModel(RemoteRedBearChatModel):
 
         The structured chain is invoked with ``include_raw=True`` (unless the caller
         asked for it) so a parse failure or a missing tool call is recovered from the
-        already-returned raw message. Only a request rejected by the model service /
-        provider as unsupported (``NotImplementedError``, HTTP 400/422,
-        ``INVALID_PARAMETER``) falls back to one prompt-only ``invoke``; rate limits,
-        auth, timeouts and network errors propagate without a second call.
+        already-returned raw message. Only a request rejected because the provider /
+        model service does not support tool calling (``NotImplementedError`` or an
+        ``INVALID_PARAMETER`` whose detail names tools/function calling) falls back to
+        one prompt-only ``invoke``; rate limits, auth, content filters, timeouts and
+        network errors propagate without a second call.
         """
 
         if prompt_only:
@@ -95,44 +98,61 @@ class SyncChatModel(RemoteRedBearChatModel):
             logger.warning(
                 "call_structured: structured output rejected; falling back to prompt-only JSON",
             )
-            return self.invoke(input) | StructResponse(schema)
-        if include_raw:
-            return outcome
-        if not isinstance(outcome, dict):
-            return outcome
-        parsed = outcome.get("parsed")
-        if parsed is not None:
-            return parsed
-        return _parse_raw_structured(outcome, schema)
+            return _parse_or_wrap(self.invoke(input), schema, include_raw)
+        if isinstance(outcome, dict) and "parsed" in outcome and "raw" in outcome:
+            if include_raw:
+                return outcome
+            parsed = outcome.get("parsed")
+            if parsed is not None:
+                return parsed
+            return _parse_raw_structured(outcome, schema)
+        return outcome
 
 
-#: 服务侧把不可解析的结构化请求归到 INVALID_PARAMETER（1003），仅这类拒止值得降级。
+#: 服务侧能力拒止与供应商工具拒止都归到 INVALID_PARAMETER（1003）。
 _INVALID_PARAMETER_CODE = 1003
 _STRUCTURED_REJECTION_STATUSES = frozenset({400, 422})
+_TOOL_CAPABILITY_MARKERS = (
+    "模型未声明请求所需的能力",
+    "tool",
+    "function calling",
+    "function_call",
+    "工具调用",
+    "工具",
+)
 
 
-def _is_structured_output_rejected(exc: BaseException) -> bool:
-    """True only when the structured-output request itself was rejected as unsupported."""
-
-    if isinstance(exc, NotImplementedError):
-        return True
-    status = provider_http_status(exc)
-    if status is None:
-        status = getattr(exc, "http_status", None)
-    if isinstance(status, int) and status in _STRUCTURED_REJECTION_STATUSES:
-        return True
+def _error_code(exc: BaseException) -> int | None:
     for attr in ("code", "biz_code"):
         value = getattr(exc, attr, None)
-        if isinstance(value, bool):
+        if isinstance(value, bool) or value is None:
             continue
         if isinstance(value, str):
             value = value.strip()
-            if value == "INVALID_PARAMETER":
-                return True
-            value = int(value) if value.isdigit() else None
-        if value == _INVALID_PARAMETER_CODE:
-            return True
-    return False
+            if value.upper() == "INVALID_PARAMETER":
+                return _INVALID_PARAMETER_CODE
+            if value.isdigit():
+                return int(value)
+            continue
+        if isinstance(value, int):
+            return value
+    return None
+
+
+def _is_structured_output_rejected(exc: BaseException) -> bool:
+    """True only when the request was rejected for lacking tool-calling support."""
+
+    if isinstance(exc, NotImplementedError):
+        return True
+    if not any(marker in str(exc).lower() for marker in _TOOL_CAPABILITY_MARKERS):
+        return False
+    code = _error_code(exc)
+    if code is not None:
+        return code == _INVALID_PARAMETER_CODE
+    status = provider_http_status(exc)
+    if status is None:
+        status = getattr(exc, "http_status", None)
+    return status in _STRUCTURED_REJECTION_STATUSES
 
 
 def _validate_schema(value: Any, schema: Any) -> Any:
@@ -141,33 +161,71 @@ def _validate_schema(value: Any, schema: Any) -> Any:
     return value
 
 
+def _tool_name(schema: Any) -> str | None:
+    try:
+        return convert_to_openai_tool(schema)["function"]["name"]
+    except Exception:
+        name = getattr(schema, "__name__", None)
+        return name if isinstance(name, str) and name else None
+
+
+def _call_field(call: Any, name: str) -> Any:
+    if isinstance(call, Mapping):
+        return call.get(name)
+    return getattr(call, name, None)
+
+
+def _matching_calls(raw: Any, attr: str, tool_name: str | None) -> list[Any]:
+    calls = getattr(raw, attr, None) or []
+    if not tool_name:
+        return list(calls)
+    return [call for call in calls if _call_field(call, "name") == tool_name]
+
+
 def _parse_raw_structured(outcome: dict[str, Any], schema: Any) -> Any:
     """Recover a structured result from the raw message of the single paid call."""
 
     raw = outcome.get("raw")
-    last_error = outcome.get("parsing_error")
-    for call in getattr(raw, "tool_calls", None) or []:
-        args = call.get("args") if isinstance(call, dict) else None
-        if isinstance(args, dict) and args:
+    tool_name = _tool_name(schema)
+    initial_error = outcome.get("parsing_error")
+    validation_error: Exception | None = None
+    for call in _matching_calls(raw, "tool_calls", tool_name):
+        args = _call_field(call, "args")
+        if isinstance(args, Mapping):
             try:
-                return _validate_schema(args, schema)
+                return _validate_schema(dict(args), schema)
             except Exception as exc:
-                last_error = last_error or exc
-    for call in getattr(raw, "invalid_tool_calls", None) or []:
-        args = call.get("args") if isinstance(call, dict) else None
+                validation_error = exc
+    for call in _matching_calls(raw, "invalid_tool_calls", tool_name):
+        args = _call_field(call, "args")
         if isinstance(args, str) and args.strip():
             try:
-                return args | StructResponse(schema)
+                return StructResponse(schema)._convert(args)
             except Exception as exc:
-                last_error = last_error or exc
+                validation_error = exc
     if raw is not None:
         try:
             return raw | StructResponse(schema)
         except Exception as exc:
-            last_error = last_error or exc
-    if last_error is not None:
-        raise last_error
+            if validation_error is None and initial_error is None:
+                initial_error = exc
+    error = validation_error or initial_error
+    if error is not None:
+        raise error
     raise ValueError("structured output returned no parsable content")
+
+
+def _parse_or_wrap(response: Any, schema: Any, include_raw: bool) -> Any:
+    try:
+        parsed = response | StructResponse(schema)
+        error: Exception | None = None
+    except Exception as exc:
+        parsed, error = None, exc
+    if include_raw:
+        return {"raw": response, "parsed": parsed, "parsing_error": error}
+    if error is not None:
+        raise error
+    return parsed
 
 
 class ModelServiceManager:
