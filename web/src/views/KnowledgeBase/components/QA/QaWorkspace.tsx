@@ -286,7 +286,7 @@ export default function QaWorkspace({ initial }: QaWorkspaceProps) {
           </Flex>
         )}
       </Flex>
-      {data && data.page.total > (data.page.pagesize * state.page) && (
+      {data && data.page.total > data.page.pagesize && (
         <Pagination
           align="end"
           size="small"
