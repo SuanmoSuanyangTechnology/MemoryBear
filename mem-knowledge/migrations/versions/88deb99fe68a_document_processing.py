@@ -1,14 +1,14 @@
 """track document processing runs and stages
 
 Revision ID: 88deb99fe68a
-Revises: d518a5ae07e3
+Revises: e7b2d4c9a1f3
 """
 
 import sqlalchemy as sa
 from alembic import op
 
 revision = "88deb99fe68a"
-down_revision = "d518a5ae07e3"
+down_revision = "e7b2d4c9a1f3"
 branch_labels = None
 depends_on = None
 
