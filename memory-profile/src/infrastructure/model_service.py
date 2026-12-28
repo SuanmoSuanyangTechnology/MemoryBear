@@ -189,6 +189,14 @@ def _is_structured_output_rejected(exc: BaseException) -> bool:
 def _validate_schema(value: Any, schema: Any) -> Any:
     if isinstance(schema, type) and hasattr(schema, "model_validate"):
         return schema.model_validate(value)
+    if isinstance(schema, Mapping):
+        try:
+            import jsonschema
+        except ModuleNotFoundError:
+            # ``jsonschema`` is not a hard dependency; JSON-Schema callers can
+            # still pass through, matching StructResponse's unvalidated return.
+            return value
+        jsonschema.validate(value, schema)
     return value
 
 
@@ -200,28 +208,63 @@ def _tool_name(schema: Any) -> str | None:
         return name if isinstance(name, str) and name else None
 
 
+_WIRE_FUNCTION_FIELDS = {"name": "name", "args": "arguments"}
+
+
 def _call_field(call: Any, name: str) -> Any:
     if isinstance(call, Mapping):
-        return call.get(name)
+        if name in call:
+            return call[name]
+        function = call.get("function")
+        if isinstance(function, Mapping):
+            return function.get(_WIRE_FUNCTION_FIELDS.get(name, name))
+        return None
     return getattr(call, name, None)
+
+
+def _content_text(content: Any) -> str | None:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, Mapping):
+                text = block.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "".join(parts)
+    return None
 
 
 def _raw_text(raw: Any) -> str | None:
     if isinstance(raw, Mapping):
-        content = raw.get("content")
-        return content if isinstance(content, str) else None
+        return _content_text(raw.get("content"))
     text = getattr(raw, "text", None)
     if isinstance(text, str) and text:
         return text
-    content = getattr(raw, "content", None)
-    return content if isinstance(content, str) else None
+    return _content_text(getattr(raw, "content", None))
+
+
+def _raw_calls(raw: Any, attr: str) -> list[Any]:
+    calls = _call_field(raw, attr) or []
+    if calls:
+        return list(calls)
+    if attr == "tool_calls":
+        additional = _call_field(raw, "additional_kwargs")
+        if isinstance(additional, Mapping):
+            wire_calls = additional.get("tool_calls")
+            if wire_calls:
+                return list(wire_calls)
+    return []
 
 
 def _matching_calls(raw: Any, attr: str, tool_name: str | None) -> list[Any]:
-    calls = _call_field(raw, attr) or []
     if not tool_name:
-        return list(calls)
-    return [call for call in calls if _call_field(call, "name") == tool_name]
+        return []
+    return [
+        call for call in _raw_calls(raw, attr)
+        if _call_field(call, "name") == tool_name
+    ]
 
 
 def _parse_raw_structured(outcome: Mapping[str, Any], schema: Any) -> Any:
@@ -231,20 +274,19 @@ def _parse_raw_structured(outcome: Mapping[str, Any], schema: Any) -> Any:
     tool_name = _tool_name(schema)
     initial_error = outcome.get("parsing_error")
     validation_error: Exception | None = None
-    for call in _matching_calls(raw, "tool_calls", tool_name):
-        args = _call_field(call, "args")
-        if isinstance(args, Mapping):
-            try:
-                return _validate_schema(dict(args), schema)
-            except Exception as exc:
-                validation_error = exc
-    for call in _matching_calls(raw, "invalid_tool_calls", tool_name):
-        args = _call_field(call, "args")
-        if isinstance(args, str) and args.strip():
-            try:
-                return args | StructResponse(schema)
-            except Exception as exc:
-                validation_error = exc
+    for attr in ("tool_calls", "invalid_tool_calls"):
+        for call in _matching_calls(raw, attr, tool_name):
+            args = _call_field(call, "args")
+            if isinstance(args, Mapping):
+                try:
+                    return _validate_schema(dict(args), schema)
+                except Exception as exc:
+                    validation_error = exc
+            elif isinstance(args, str) and args.strip():
+                try:
+                    return args | StructResponse(schema)
+                except Exception as exc:
+                    validation_error = exc
     raw_text = _raw_text(raw)
     if raw_text and raw_text.strip():
         try:
@@ -254,6 +296,8 @@ def _parse_raw_structured(outcome: Mapping[str, Any], schema: Any) -> Any:
                 initial_error = exc
     error = validation_error or initial_error
     if error is not None:
+        if initial_error is not None and error is not initial_error:
+            raise error from initial_error
         raise error
     raise ValueError("structured output returned no parsable content")
 
