@@ -10,6 +10,8 @@ import logging
 import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Any, cast
@@ -33,6 +35,7 @@ from ..integrations.model.vision import QWenCV as ImageQWenCV
 from ..models.owned import Document, Knowledge
 from ..models.references import Workspace
 from ..parser_configuration import to_runtime
+from ..processing.recorder import recording
 from ..rag.chunk.context import (
     ChunkOutputMode,
     build_chunk_context,
@@ -436,6 +439,7 @@ def parse_document_chunks(
     vision_model,
     *,
     preview: bool = False,
+    on_source_parsed=None,
 ):
     output_mode = (
         ChunkOutputMode.PARENT_CHILD if snapshot.parent_child_mode else ChunkOutputMode.NORMAL
@@ -458,6 +462,7 @@ def parse_document_chunks(
         source_file_name=snapshot.source_file_name,
         runtime=runtime,
         preview=preview,
+        on_source_parsed=on_source_parsed,
     )
     parsed = FileTypeRouter().route(snapshot.file_name).run(context)
     # 预览、自动问答和持久化共用解析结果，保留父子块类型与索引关系。
@@ -663,7 +668,7 @@ def _generate_qa_map(
     qa_map: dict[int, list[dict[str, str]]] = {}
     indexed_items = list(enumerate(items))
     with ThreadPoolExecutor(max_workers=runtime.settings.auto_questions_max_workers) as executor:
-        futures = [executor.submit(generate, item) for item in indexed_items]
+        futures = [executor.submit(copy_context().run, generate, item) for item in indexed_items]
         for future in futures:
             index, pairs = future.result()
             if pairs is None or isinstance(pairs, str):
@@ -762,6 +767,7 @@ def process_document(
     normalized_document_id: uuid.UUID | None = None
     all_chunks: list[DocumentChunk] = []
     batch = batch_identity("parse", run.context.task_id)
+    tracking = ExitStack()
     try:
         normalized_document_id = uuid.UUID(str(document_id))
         started = start_batch(
@@ -770,6 +776,7 @@ def process_document(
         if started is None:
             run.finish(BusinessOutcome.SUCCESS)
             return "Document source already committed."
+        recorder = tracking.enter_context(recording(runtime, started.attempt))
         with run.stage("load_snapshot"):
             snapshot = _load_snapshot(
                 runtime,
@@ -805,7 +812,8 @@ def process_document(
             progress_lines.append(progress_line(
                 f"文档共 {estimated_pages} 页，超过 {runtime.settings.max_document_pages} 页的上限，请拆分后上传"
             ))
-            fail_batch(runtime, normalized_document_id, batch, merge_progress(None, progress_lines))
+            fail_batch(runtime, normalized_document_id, batch, merge_progress(None, progress_lines),
+                       code="KB_DOC_PAGE_LIMIT_EXCEEDED")
             run.finish(
                 BusinessOutcome.FAILURE,
                 error_code="KB_DOC_PAGE_LIMIT_EXCEEDED",
@@ -843,13 +851,14 @@ def process_document(
         failure_stage = "解析文档"
         progress_lines.append(progress_line(f"开始解析文档{pages}"))
         with run.stage("parse"):
-            parsed = parse_document_chunks(
-                runtime,
-                snapshot,
-                file_binary,
-                progress_callback,
-                preflight.vision_model,
-            )
+            try:
+                parsed = parse_document_chunks(
+                    runtime, snapshot, file_binary, progress_callback, preflight.vision_model,
+                    on_source_parsed=recorder.parsed,
+                )
+                recorder.parsed()
+            finally:
+                recorder.flush_media()
         if snapshot.parent_child_mode:
             child_result, parent_result, parent_id_map = parsed
             if isinstance(child_result, GroupedChildChunks):
@@ -920,7 +929,8 @@ def process_document(
         progress_lines.append(progress_line("开始建立检索索引" if snapshot.rag_enabled else "开始保存分块"))
         with run.stage("persist_chunks"):
             persist_batch(runtime, normalized_document_id, batch, all_chunks,
-                          message=merge_progress(None, progress_lines), handoffs=handoffs)
+                          message=merge_progress(None, progress_lines), handoffs=handoffs,
+                          media_enabled=preflight.vision_model is not None)
         run.finish(
             BusinessOutcome.SUCCESS,
             counts={"chunks": total_chunks},
@@ -963,6 +973,7 @@ def process_document(
         )
         return f"parse document '{document_label}' failed."
     finally:
+        tracking.close()
         with run.stage("cleanup"):
             _clear_parse_state(runtime, normalized_document_id or document_id)
 

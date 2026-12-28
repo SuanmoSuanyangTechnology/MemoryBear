@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
 from ..models.owned import FILE_ROLE_SOURCE, Chunk, Document, File, Knowledge
+from ..processing import state as processing
 from ..rag.models.chunk import DocumentChunk
 from ..repositories.chunks import (
     BatchSuperseded,
@@ -68,7 +69,8 @@ def processing_busy(run: int | None, batch: str | None, progress: float | None) 
 
 def register_batch(
     runtime: ProcessRuntime, document_id: uuid.UUID, batch: str, mode: str,
-    *, existing_document: bool = False, rechunk_scope: DocumentBatchScope | None = None,
+    *, existing_document: bool = False, trace: tuple[str, str] | None = None,
+    rechunk_scope: DocumentBatchScope | None = None,
 ) -> tuple[str, str] | None:
     """先登记任务 ID 再发布。批量重新解析返回登记时的存储键和文件名。"""
     try:
@@ -104,6 +106,8 @@ def register_batch(
             or (existing_document and document.progress != 1)
         ):
             raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="document busy")
+        if not existing_document:
+            processing.register(db, document, batch, trace=trace)
         _set_batch(document, batch, mode)
         if rechunk_scope is None:
             return None
@@ -140,6 +144,7 @@ def dispatch_failed(
                 else "暂时无法确认任务是否已提交，请稍后刷新，避免重复提交"
             )
         document.progress_msg = progress_line(reason)
+        processing.dispatch_error(db, document, batch, unpublished)
         if unpublished:
             document.active_batch_id = None
             document.active_batch_mode = None
@@ -150,6 +155,7 @@ def dispatch_failed(
 @dataclass(frozen=True)
 class BatchStart:
     wiki: bool
+    attempt: processing.Attempt | None = None
 
 
 def start_batch(
@@ -180,6 +186,7 @@ def start_batch(
         if document.active_batch_sealed_at is not None:
             # 重投同一个已封口的任务时只补失败的修订，不能重解析或重复追加 QA。
             if document.progress < 0 and document.run == 0:
+                processing.resume_index(db, document, batch)
                 db.execute(
                     update(Chunk)
                     .where(
@@ -206,7 +213,11 @@ def start_batch(
             document.process_begin_at = utcnow_naive()
             document.run = 1
             document.progress_msg = message
-        return BatchStart(wiki=wiki is not None)
+        attempt = processing.pickup(
+            db, document, batch,
+            wiki_version=wiki["requested_version"] if wiki and wiki.get("wiki_enabled") else None,
+        )
+        return BatchStart(wiki=wiki is not None, attempt=attempt)
 
 
 def _check_batch(document: Document | None, batch: str) -> Document:
@@ -255,6 +266,7 @@ def persist_batch(
     *,
     message: str,
     handoffs: list[str],
+    media_enabled: bool = False,
 ) -> None:
     records = _stable_chunks(document_id, batch, chunks)
     edits = edit_batch_id(batch)
@@ -262,9 +274,12 @@ def persist_batch(
     records.sort(key=lambda row: (not row.reference_only, row.sort_id, row.chunk_id))
     # 首批写入前检查整批角色，避免非法末项造成合法前缀已经落库。
     kinds = {row.chunk_type for row in records}
-    for page in batched(records, runtime.settings.kb_chunk_pg_write_batch_size):
+    pages = batched(records, runtime.settings.kb_chunk_pg_write_batch_size)
+    for page_number, page in enumerate(pages):
         with runtime.database.sync_session() as db, db.begin():
             document = _check_batch(document_for_update(db, document_id), batch)
+            if page_number == 0:
+                processing.first_chunk(db, document, batch)
             for kind in kinds:
                 require_chunk_type(document, kind)
             base = 0
@@ -350,10 +365,19 @@ def persist_batch(
         document.progress = 0.8
         document.progress_msg = message
         db.flush()
+        index_work = bool(records) or db.scalar(
+            select(Chunk.chunk_id).where(
+                Chunk.document_id == document_id, Chunk.deleted, outstanding()
+            ).limit(1)
+        ) is not None
+        processing.seal(db, document, batch, media_enabled=media_enabled, index_work=index_work)
         complete_batch(db, document)
 
 
-def fail_batch(runtime: ProcessRuntime, document_id: uuid.UUID, batch: str, message: str) -> None:
+def fail_batch(
+    runtime: ProcessRuntime, document_id: uuid.UUID, batch: str, message: str,
+    *, code: str = "KB_DOC_PROCESSING_FAILED",
+) -> None:
     with runtime.database.sync_session() as db, db.begin():
         document = document_for_update(db, document_id)
         if (
@@ -366,11 +390,13 @@ def fail_batch(runtime: ProcessRuntime, document_id: uuid.UUID, batch: str, mess
             document.run = 0
             document.progress = -1.0
             document.progress_msg = message.replace("\x00", "")
+            processing.fail(db, document, batch, code)
 
 
 def cancel_batch(db: Session, document: Document) -> None:
     if document.active_batch_id:
         _retire_batch_rows(db, document, document.active_batch_id)
+        processing.cancel(db, document)
         document.active_batch_id = None
         document.active_batch_mode = None
         document.active_batch_sealed_at = None
@@ -428,6 +454,7 @@ def complete_batch(db: Session, document: Document) -> None:
         select(Chunk.index_error).where(*pending, Chunk.index_status == "failed").limit(1)
     ).first()
     if failed is not None:
+        processing.fail(db, document, batch, "KB_INDEX_WRITE_FAILED")
         document.run = 0
         document.progress = -1.0
         document.progress_msg = add_progress(
@@ -479,6 +506,7 @@ def complete_batch(db: Session, document: Document) -> None:
     # 文档状态只表示源文档解析、分块和索引是否完成。Wiki 是完成分块后的
     # 异步交接，不能阻塞文档及其分块列表变为可见。
     document.progress = 1.0
+    processing.complete(db, document, batch)
     if document.process_begin_at is not None:
         document.process_duration = (utcnow_naive() - document.process_begin_at).total_seconds()
     result = f"分块处理完成，共 {document.chunk_num} 个分块"

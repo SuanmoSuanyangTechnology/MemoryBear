@@ -6,6 +6,8 @@ import io
 import re
 from collections.abc import Callable
 
+from ...processing.recorder import media_call
+
 
 def _clean_markdown_block(text: str) -> str:
     cleaned = re.sub(r"^\s*```markdown\s*\n?", "", text, flags=re.IGNORECASE)
@@ -29,10 +31,10 @@ def vision_llm_chunk(
                 image_binary.seek(0)
                 image_binary.truncate()
                 image.save(image_binary, format="PNG")
-            description, _token_count = vision_model.describe_with_prompt(
-                image_binary.getvalue(),
-                prompt,
-            )
+            with media_call():
+                description, _token_count = vision_model.describe_with_prompt(
+                    image_binary.getvalue(), prompt,
+                )
         return _clean_markdown_block(str(description or ""))
     except Exception as exc:  # noqa: BLE001 - preserve best-effort visual enhancement.
         callback(-1, f"Vision model failed: {type(exc).__name__}")

@@ -18,6 +18,7 @@ from ..errors.mapping import (
 )
 from ..integrations.model.errors import ModelInvokeFailedError
 from ..models.owned import Chunk, Document
+from ..processing.state import index_receipts
 from ..rag.vdb.snapshot import iter_snapshot, require_complete
 from ..repositories.chunks import (
     Claim,
@@ -236,5 +237,6 @@ def project_group(
             else:
                 settle_count(doc, row)
         db.flush()
+        index_receipts(db, doc, (row for row, _, _ in owned))
         complete_batch(db, doc)
     return not errors and len(owned) == len(claims)

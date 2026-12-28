@@ -26,6 +26,7 @@ from ..integrations.model.invoke_backend import ref_from_view
 from ..integrations.model.views import is_qwen3_vl_embedding_view
 from ..models.owned import Chunk, Document, Knowledge
 from ..models.references import Workspace
+from ..processing.state import index_receipts
 from ..rag.models.chunk import DocumentChunk
 from ..rag.models.retrieval_unit import build_retrieval_units
 from ..rag.models.task_runtime import TaskModelFactory
@@ -369,6 +370,7 @@ def acknowledge(
             db.flush([row])
         else:
             note_index_retry(document, row)
+        index_receipts(db, document, (row,))
         complete_batch(db, document)
         return error is None
 

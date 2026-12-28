@@ -358,6 +358,7 @@ class Claim:
     deleted: bool
     recovery_only: bool
     issued: tuple[str, ...] = ()
+    batch_id: str | None = None
 
 
 def claim_chunks(
@@ -417,6 +418,7 @@ def lease_chunks(
                 row.deleted,
                 recovery,
                 tuple(row.es_issued_slots),
+                batch_id=row.batch_id,
             )
         )
     return claimed

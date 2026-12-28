@@ -6,10 +6,12 @@ import csv
 import io
 import logging
 import uuid
+from contextlib import ExitStack
 from dataclasses import dataclass
 
 from ..application.runtime import ProcessRuntime
 from ..models.owned import Document
+from ..processing.recorder import recording
 from ..rag.models.chunk import DocumentChunk
 from ..repositories.chunks import BatchSuperseded
 from ..tasks.observability import BusinessOutcome, TaskRun
@@ -196,6 +198,7 @@ def process_qa_import(
     normalized_document_id: uuid.UUID | None = None
     chunks: list[DocumentChunk] = []
     batch = batch_identity("qa", run.context.task_id)
+    tracking = ExitStack()
     error_code = "KB_QA_PROCESSING_FAILED"
     try:
         try:
@@ -214,6 +217,7 @@ def process_qa_import(
                 return {"source_already_committed": True}
         ensure_document_active(runtime, normalized_document_id)
 
+        recorder = tracking.enter_context(recording(runtime, started.attempt))
         with run.stage("load_contents"):
             loaded_contents = _load_contents(runtime, contents, file_key)
         error_code = "KB_QA_FILE_PARSE_FAILED"
@@ -228,6 +232,7 @@ def process_qa_import(
             logger.warning("No valid QA pairs found: document=%s", normalized_document_id)
             raise _SafeQAImportError("No valid QA pairs found")
         ensure_document_active(runtime, normalized_document_id)
+        recorder.parsed()
         summary = f"已识别 {len(pairs)} 组问答"
         if failed_rows:
             # 多工作表没有可靠的全局行号，只对 CSV 展示记录序号。
@@ -293,7 +298,8 @@ def process_qa_import(
         if normalized_document_id is not None:
             hint = _IMPORT_HINTS.get(str(safe_error), failure("问答导入"))
             progress_lines.append(progress_line(hint))
-            fail_batch(runtime, normalized_document_id, batch, merge_progress(None, progress_lines))
+            fail_batch(runtime, normalized_document_id, batch, merge_progress(None, progress_lines),
+                       code=error_code)
         run.finish(
             BusinessOutcome.FAILURE,
             error_code=error_code,
@@ -301,6 +307,7 @@ def process_qa_import(
         )
         return {"error": str(safe_error), "imported": 0}
     finally:
+        tracking.close()
         if clear_parse_task:
             try:
                 from ..tasks.state import release_parse_task

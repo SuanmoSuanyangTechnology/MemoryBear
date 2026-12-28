@@ -41,6 +41,7 @@ async def stage_reparse(
         .execution_options(populate_existing=True)
     )
     snapshots = []
+    changed = []
     missing = 0
     for document, file_key, file_name in result:
         if document.run == 1 or document.pending_handoffs or (
@@ -49,6 +50,7 @@ async def stage_reparse(
             # 换模型不接管在途批次，保留其进度和下游交接，继续处理其他文档。
             continue
         # 失败批次允许用新原件解析替换，不能把失败批次重置为正在排队。
+        changed.append(document.id)
         document.updated_at = utcnow_naive()
         document.progress = 0
         document.chunk_num = 0
@@ -73,6 +75,10 @@ async def stage_reparse(
                 knowledge_id if document_configuration(document).doc_type == "qa" else None
             ),
         ))
+    if changed:
+        from ..processing.state import supersede
+
+        await db.run_sync(supersede, changed)
     return tuple(snapshots), missing
 
 
