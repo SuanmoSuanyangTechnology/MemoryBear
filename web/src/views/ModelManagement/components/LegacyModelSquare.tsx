@@ -83,7 +83,7 @@ const LegacyModelSquare: FC<LegacyModelSquareProps> = ({ actions }) => {
         <div className={plazaCls.titleGroup}>
           <h1 className={plazaCls.title}>{t('modelNew.square')}</h1>
         </div>
-        <div className={plazaCls.headerActions}>
+        <Flex gap={10} className={plazaCls.headerActions}>
           <SearchInput
             maxLength={50}
             variant="outlined"
@@ -94,7 +94,7 @@ const LegacyModelSquare: FC<LegacyModelSquareProps> = ({ actions }) => {
             className="rb:w-60!"
           />
           {actions}
-        </div>
+        </Flex>
       </header>
 
       {loading && list.length === 0 ? (

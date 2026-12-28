@@ -118,8 +118,6 @@ export const model = {
       colAction: 'Action',
       vector: 'Vector',
       score: 'Score',
-      typeLabel_multimodal: 'Multimodal',
-      typeLabel_omni: 'Multimodal',
       typeLabel_llm: 'Text & Code',
       typeLabel_chat: 'Text & Code',
       typeLabel_vision: 'Image',

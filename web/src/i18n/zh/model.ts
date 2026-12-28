@@ -118,8 +118,6 @@ export const model = {
       colAction: '操作',
       vector: '向量',
       score: '排序分',
-      typeLabel_multimodal: '多模态',
-      typeLabel_omni: '多模态',
       typeLabel_llm: '文本与代码',
       typeLabel_chat: '文本与代码',
       typeLabel_vision: '图像',
