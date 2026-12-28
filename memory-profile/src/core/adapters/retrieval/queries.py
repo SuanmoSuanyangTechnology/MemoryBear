@@ -2,7 +2,8 @@
 
 Ported from the read subset of ``api/app/core/memory/storage/custom`` (node and
 relationship queries) plus the two PostgreSQL facts the read path needs
-(``end_user_info.meta_data`` for the L0 profile, ``conversations`` /
+(``end_user_info.meta_data_new`` for the L0 profile with a SQL-NULL fallback
+to ``meta_data``, ``conversations`` /
 ``memory_messages`` for RECENT). Everything is read-only: graph reads go through
 :class:`ReadStorage`, SQL reads through ``PostgresManager.session``.
 
@@ -24,6 +25,7 @@ import uuid
 from typing import Any
 
 from sqlalchemy import select
+from task_bridge.metadata_migration import metadata_read_expression
 
 from src.core.adapters.retrieval.constants import (
     EXCLUDED_APP_ID,
@@ -325,7 +327,12 @@ class RetrievalQueries:
         except (ValueError, TypeError, AttributeError):
             return {}
         statement = (
-            select(EndUserInfo.meta_data)
+            select(
+                metadata_read_expression(
+                    EndUserInfo.meta_data,
+                    EndUserInfo.meta_data_new,
+                )
+            )
             .where(EndUserInfo.end_user_id == user_uuid)
             .limit(1)
         )
