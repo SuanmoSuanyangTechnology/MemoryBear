@@ -1746,6 +1746,13 @@ class AgentRunService:
                 agent_config=agent_config,
                 model_parameters_override=model_parameters_override,
             )
+            ModelParameterMerger.apply_thinking_default(
+                effective_params,
+                api_key_config.get("features"),
+                getattr(model_config, "config", None),
+                getattr(agent_config, "model_parameters", None),
+                model_parameters_override,
+            )
 
             if sub_agent:
                 variables = self.prepare_variables_for_cluster(variables, agent_config.variables)
@@ -2389,6 +2396,13 @@ class AgentRunService:
                 model_config=model_config,
                 agent_config=agent_config,
                 model_parameters_override=model_parameters_override,
+            )
+            ModelParameterMerger.apply_thinking_default(
+                effective_params,
+                api_key_config.get("features"),
+                getattr(model_config, "config", None),
+                getattr(agent_config, "model_parameters", None),
+                model_parameters_override,
             )
 
             items_params = variables

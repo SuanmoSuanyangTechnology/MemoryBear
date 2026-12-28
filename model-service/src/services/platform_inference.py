@@ -810,7 +810,7 @@ class PlatformInference:
                 raise InvokeFailure(
                     code=BizCode.QUOTA_EXCEEDED if quota else BizCode.SERVICE_UNAVAILABLE,
                     message="额度不足" if quota else "平台推理请求失败",
-                    msg=quota,
+                    msg=quota or "平台推理请求失败",
                     silent=disconnected,
                     retryable=False,
                     http_status=402
