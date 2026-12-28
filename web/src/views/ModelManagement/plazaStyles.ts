@@ -66,7 +66,7 @@ export const plazaCls = {
   actionBtn: 'rb:relative rb:inline-flex rb:h-[30px] rb:w-[30px] rb:shrink-0 rb:items-center rb:justify-center rb:rounded-lg rb:border rb:text-[13px] rb:transition-[background-color,border-color,color] rb:duration-150 rb:focus-visible:outline-2 rb:focus-visible:outline-offset-2 rb:focus-visible:outline-[#155eef]',
   actionBtnDefault: 'rb:border-[#dfe4ed] rb:bg-white rb:text-[#5b6167]',
   actionBtnButton: 'rb:cursor-pointer rb:disabled:cursor-wait rb:disabled:opacity-70',
-  actionBtnHoverDark: 'rb:enabled:hover:border-[#171719] rb:enabled:hover:bg-[#171719] rb:enabled:hover:text-white',
+  actionBtnHoverDark: 'rb:enabled:hover:border-primary-600 rb:enabled:hover:bg-primary-600 rb:enabled:hover:text-white',
   actionBtnAdded: 'rb:border-[#369f2147] rb:bg-[#369f2114] rb:text-[#2b8a1e]',
   actionBtnHoverAdded: 'rb:enabled:hover:border-[#ff5d3466] rb:enabled:hover:bg-[#ff5d3414] rb:enabled:hover:text-[#ff5d34]',
   actionBtnLocked: 'rb:cursor-default rb:border-[#369f2147] rb:bg-[#369f2114] rb:text-[#2b8a1e]',
