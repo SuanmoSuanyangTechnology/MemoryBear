@@ -648,7 +648,10 @@ class ModelBaseRepository:
     def check_added_by_tenant(db: Session, model_base_id: uuid.UUID, tenant_id: uuid.UUID) -> bool:
         return db.query(ModelConfig).filter(
             ModelConfig.model_id == model_base_id,
-            ModelConfig.tenant_id == tenant_id,
+            or_(
+                ModelConfig.tenant_id == tenant_id,
+                ModelConfig.is_public.is_(True),
+            ),
             ModelConfig.custom_removed_at.is_(None),
         ).first() is not None
 
@@ -660,8 +663,11 @@ class ModelBaseRepository:
         if not model_base_ids:
             return set()
         rows = db.query(ModelConfig.model_id).filter(
-            ModelConfig.tenant_id == tenant_id,
             ModelConfig.model_id.in_(model_base_ids),
             ModelConfig.custom_removed_at.is_(None),
+            or_(
+                ModelConfig.tenant_id == tenant_id,
+                ModelConfig.is_public.is_(True),
+            ),
         ).distinct().all()
         return {row[0] for row in rows}

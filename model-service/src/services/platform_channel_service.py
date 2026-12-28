@@ -183,7 +183,9 @@ class PlatformChannelService:
             created = ModelPlazaService.add_missing_official_models(db, active)
         if missing or links:
             notify_channel_change(None, PROVIDER)
-        if created or missing:
+        if created:
+            invalidate_workspace_model_options((), public_catalog_changed=True)
+        elif missing:
             invalidate_workspace_model_options(active)
         return {str(tid): statuses[tid] for tid in ids}
 

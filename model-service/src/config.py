@@ -86,6 +86,11 @@ class ModelServiceSettings(BaseSettings):
         default=SecretStr(""),
         validation_alias="SPEEDBEAR_AUTH_KEY",
     )
+    # Public official SpeedBear model rows reuse the platform system tenant anchor.
+    speedbear_system_tenant_id: str = Field(
+        default="00000000-0000-0000-0000-000000000000",
+        validation_alias="SPEEDBEAR_SYSTEM_TENANT_ID",
+    )
     # 平台代管模型上游（SpeedBear 网关管理面）调用超时
     speedbear_timeout: float = Field(
         default=30.0,

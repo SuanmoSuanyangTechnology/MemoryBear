@@ -143,6 +143,14 @@ class ModelConfig(BaseModel):
             unique=True,
             postgresql_where=text("channel_id IS NULL"),
         ),
+        Index(
+            "uq_platform_public_model",
+            "model_id",
+            unique=True,
+            postgresql_where=text(
+                "channel_id IS NULL AND is_public AND model_id IS NOT NULL"
+            ),
+        ),
     )
 
     custom_removed_at: Mapped[datetime | None] = mapped_column(DateTime)
