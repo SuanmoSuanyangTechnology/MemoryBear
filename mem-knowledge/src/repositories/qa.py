@@ -259,7 +259,7 @@ def readable_entries(lib, keyword, is_enabled):
                 contains_item(QAEntry.negative_questions),
             )
         )
-    return stmt.order_by(QAEntry.updated_at.desc(), QAEntry.id.desc())
+    return stmt.order_by(QAEntry.created_at.asc(), QAEntry.id.asc())
 
 
 async def get_entry(db, lib, entry_id):

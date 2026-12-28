@@ -41,10 +41,10 @@ class QAEntry(KnowledgeBase):
     __tablename__ = "qa_entries"
     __table_args__ = (
         Index(
-            "ix_qa_list",
+            "ix_qa_list_created",
             "kb_id",
             "dataset_id",
-            "updated_at",
+            "created_at",
             "id",
             postgresql_where=text("deleted_at IS NULL"),
         ),
