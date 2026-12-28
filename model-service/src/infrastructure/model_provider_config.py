@@ -2,6 +2,8 @@
 
 from typing import Optional
 
+from redbear_model.providers.dashscope import DASHSCOPE_COMPATIBLE_BASE, DASHSCOPE_NATIVE_BASE
+
 from ..config import current_settings
 from ..errors import BizCode, BusinessException
 from ..models.models_model import ModelProvider, ModelType
@@ -17,7 +19,7 @@ _LOCAL_DEPLOYMENT_PROVIDERS = frozenset(
 _DEFAULT_API_BASES = {
     ModelProvider.OPENAI.value: "https://api.openai.com/v1",
     ModelProvider.MINIMAX.value: "https://api.minimaxi.com/v1",
-    ModelProvider.DASHSCOPE.value: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    ModelProvider.DASHSCOPE.value: DASHSCOPE_COMPATIBLE_BASE,
     ModelProvider.BEDROCK.value: "us-east-1",
     ModelProvider.VOLCANO.value: "https://ark.cn-beijing.volces.com/api/v3",
 }
@@ -26,7 +28,7 @@ _DEFAULT_API_BASES = {
 # 自行拼接 /services/{task_group}/{task}/{function}，故用户只能给基地址；
 # 完整服务端点会二次拼接服务路径（404），仅在此白名单中额外放行原生基地址。
 _NATIVE_SDK_BASE_ADDRESSES = {
-    ModelProvider.DASHSCOPE.value: "https://dashscope.aliyuncs.com/api/v1",
+    ModelProvider.DASHSCOPE.value: DASHSCOPE_NATIVE_BASE,
 }
 
 # 标准校验模型表（provider 级密钥保存时活体探测的锚点，spec D3）：
