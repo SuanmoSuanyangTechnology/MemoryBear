@@ -6,6 +6,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import httpx
@@ -22,6 +23,7 @@ from .enterprise_loader import get_platform_semantics
 from .model_feature_rules import normalize_features
 from .model_pricing_rules import (
     ensure_supported_dimensions,
+    format_decimal,
     parse_decimal,
     pricing_signature,
     sale_price_schema,
@@ -216,7 +218,6 @@ def _prepare_entry(item: dict[str, Any], index: int) -> PreparedCatalogEntry:
         "capability_tags": raw_tags,
         "lifecycle": lifecycle,
         "upstream_updated_at": item.get("updated_at"),
-        "upstream_features": list(features),
         "pricing_valid": pricing_error is None,
         "pricing_error": pricing_error,
     }
@@ -289,9 +290,10 @@ def _listing_status(model: Any) -> str:
     return str(getattr(model, "listing_status", "not_listed") or "not_listed")
 
 
-def _feature_override(metadata: dict[str, Any]) -> list[str] | None:
-    value = metadata.get("feature_override")
-    return list(value) if isinstance(value, list) else None
+def _markup_rate_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    return format_decimal(Decimal(str(value)), min_places=0, max_places=9)
 
 
 def serialize_catalog_model(
@@ -302,7 +304,6 @@ def serialize_catalog_model(
         price_schema = sale_price_schema(getattr(model, "cost_prices", None), getattr(model, "billing_type", None))
     except BusinessException:
         price_schema = None
-    override = _feature_override(metadata)
     return {
         "model_base_id": str(model.id),
         "name": model.name,
@@ -325,8 +326,6 @@ def serialize_catalog_model(
         "input_modalities": list(getattr(model, "input_modalities", None) or []),
         "output_modalities": list(getattr(model, "output_modalities", None) or []),
         "features": list(getattr(model, "features", None) or []),
-        "feature_overrides": override,
-        "features_overridden": override is not None,
         "is_omni": bool(getattr(model, "is_omni", False)),
         "cost_prices": getattr(model, "cost_prices", None),
         "sale_price_schema": price_schema,
@@ -342,11 +341,8 @@ def serialize_catalog_model(
     }
 
 
-def _entry_signature(entry: PreparedCatalogEntry, feature_override: list[str] | None = None) -> dict[str, Any]:
+def _entry_signature(entry: PreparedCatalogEntry) -> dict[str, Any]:
     metadata = entry.metadata
-    effective_features = (
-        normalize_features(feature_override) if feature_override is not None else list(entry.features)
-    )
     return {
         "name": entry.name,
         "type": entry.type,
@@ -355,8 +351,7 @@ def _entry_signature(entry: PreparedCatalogEntry, feature_override: list[str] | 
         "tags": entry.tags,
         "input_modalities": entry.input_modalities,
         "output_modalities": entry.output_modalities,
-        "features": effective_features,
-        "upstream_features": list(entry.features),
+        "features": list(entry.features),
         "is_omni": entry.is_omni,
         "is_official": entry.is_official,
         "billing_type": entry.billing_type,
@@ -376,7 +371,6 @@ def _entry_signature(entry: PreparedCatalogEntry, feature_override: list[str] | 
 
 def _model_signature(model: Any) -> dict[str, Any]:
     metadata = _metadata(model)
-    features = list(getattr(model, "features", None) or [])
     return {
         "name": model.name,
         "type": model.type,
@@ -385,8 +379,7 @@ def _model_signature(model: Any) -> dict[str, Any]:
         "tags": list(getattr(model, "tags", None) or []),
         "input_modalities": list(getattr(model, "input_modalities", None) or []),
         "output_modalities": list(getattr(model, "output_modalities", None) or []),
-        "features": features,
-        "upstream_features": list(metadata.get("upstream_features", features) or []),
+        "features": list(getattr(model, "features", None) or []),
         "is_omni": bool(getattr(model, "is_omni", False)),
         "is_official": bool(getattr(model, "is_official", False)),
         "billing_type": getattr(model, "billing_type", None),
@@ -490,15 +483,6 @@ def _sync_platform_config_capabilities(db: Session, models: list[ModelBase]) -> 
 
 
 def _apply_entry_to_model(model: ModelBase, entry: PreparedCatalogEntry, now: datetime) -> None:
-    metadata = dict(entry.metadata)
-    metadata["upstream_features"] = list(entry.features)
-    override = _feature_override(_metadata(model))
-    if override is not None:
-        metadata["feature_override"] = normalize_features(override)
-        features = normalize_features(override)
-    else:
-        metadata.pop("feature_override", None)
-        features = list(entry.features)
     model.name = entry.name
     model.type = entry.type or model.type
     model.description = entry.description
@@ -506,14 +490,14 @@ def _apply_entry_to_model(model: ModelBase, entry: PreparedCatalogEntry, now: da
     model.tags = list(entry.tags)
     model.input_modalities = list(entry.input_modalities)
     model.output_modalities = list(entry.output_modalities)
-    model.features = features
+    model.features = list(entry.features)
     model.is_omni = entry.is_omni
     model.is_official = entry.is_official
     model.upstream_provider = entry.vendor
     model.billing_type = entry.billing_type
     model.cost_prices = entry.cost_prices
     model.cost_synced_at = now
-    model.upstream_metadata = metadata
+    model.upstream_metadata = dict(entry.metadata)
     model.context_length = entry.context_length
     model.max_output_tokens = entry.max_output_tokens
     model.upstream_missing_at = None
@@ -576,7 +560,11 @@ class ModelCatalogService:
         if not model:
             raise BusinessException("模型目录不存在", BizCode.MODEL_NOT_FOUND)
         versions = ModelPricingService.current_versions_for_models(db, [model])
-        return serialize_catalog_model(model, versions.get(model.id))
+        version = versions.get(model.id)
+        payload = serialize_catalog_model(model, version)
+        payload["pricing_mode"] = version.pricing_mode if version else None
+        payload["markup_rate"] = _markup_rate_text(version.markup_rate) if version else None
+        return payload
 
     @staticmethod
     def update_metadata(
@@ -609,80 +597,6 @@ class ModelCatalogService:
         return {
             "model_base_id": str(model.id),
             "published_at": to_timestamp_ms(model.published_at),
-            "updated_at": to_timestamp_ms(model.updated_at),
-        }
-
-    @staticmethod
-    def update_features(
-        db: Session,
-        *,
-        model_id: uuid.UUID,
-        features: list[str] | None,
-        expected_updated_at_ms: int | None = None,
-    ) -> dict[str, Any]:
-        model = db.query(ModelBase).filter(ModelBase.id == model_id).with_for_update().first()
-        if not model or (
-            getattr(model, "provider", None) != PROVIDER_SPEEDBEAR
-            and getattr(model, "upstream_catalog_id", None) is None
-        ):
-            raise BusinessException("模型目录不存在", BizCode.MODEL_NOT_FOUND)
-        if (
-            expected_updated_at_ms is not None
-            and to_timestamp_ms(model.updated_at) != expected_updated_at_ms
-        ):
-            raise BusinessException("模型目录已更新，请刷新后重试", BizCode.STATE_CONFLICT)
-        metadata = _metadata(model)
-        current_override = _feature_override(metadata)
-        upstream = metadata.get("upstream_features")
-        if not isinstance(upstream, list):
-            upstream = list(model.features or []) if current_override is None else []
-        upstream = normalize_features(upstream)
-        metadata["upstream_features"] = upstream
-        if features is None:
-            metadata.pop("feature_override", None)
-            effective = upstream
-        else:
-            effective = normalize_features(features)
-            metadata["feature_override"] = effective
-        model.features = effective
-        model.upstream_metadata = metadata
-        now = utcnow_naive()
-        if model.updated_at is not None:
-            now = max(now, model.updated_at + timedelta(microseconds=1))
-        model.updated_at = now
-        db.execute(
-            update(ModelConfig)
-            .where(
-                ModelConfig.model_id == model.id,
-                ModelConfig.provider == PROVIDER_SPEEDBEAR,
-                ModelConfig.channel_id.is_(None),
-            )
-            .values(features=list(effective))
-            .execution_options(synchronize_session=False)
-        )
-        db.commit()
-        db.refresh(model)
-        tenant_ids = [
-            row[0]
-            for row in db.query(ModelConfig.tenant_id)
-            .filter(
-                ModelConfig.model_id == model.id,
-                ModelConfig.provider == PROVIDER_SPEEDBEAR,
-                ModelConfig.channel_id.is_(None),
-            )
-            .distinct()
-            .all()
-        ]
-        if tenant_ids:
-            from .channel_registry import notify_channel_change
-
-            for tenant_id in tenant_ids:
-                notify_channel_change(tenant_id, PROVIDER_SPEEDBEAR)
-        return {
-            "model_base_id": str(model.id),
-            "features": list(model.features or []),
-            "feature_overrides": _feature_override(metadata),
-            "features_overridden": _feature_override(metadata) is not None,
             "updated_at": to_timestamp_ms(model.updated_at),
         }
 
@@ -1248,10 +1162,7 @@ class ModelCatalogSyncService:
 
             previous_version = current_versions.get(existing.id)
             recovered = getattr(existing, "upstream_missing_at", None) is not None
-            existing_override = _feature_override(_metadata(existing))
-            has_changed = recovered or _model_signature(existing) != _entry_signature(
-                entry, existing_override
-            )
+            has_changed = recovered or _model_signature(existing) != _entry_signature(entry)
             if not has_changed:
                 existing.cost_synced_at = now
                 continue

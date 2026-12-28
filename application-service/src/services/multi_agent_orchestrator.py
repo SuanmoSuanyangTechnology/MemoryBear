@@ -690,6 +690,7 @@ class MultiAgentOrchestrator:
         self._loop_supervisor_web_search: bool = False
         # Deep thinking = model_parameters.deep_thinking and thinking requested
         self._loop_deep_thinking: bool = False
+        self._loop_request_thinking: bool = False
         # Opening statement for a new conversation (passed in after entry
         # parsing; appended to the end of the supervisor history; None = not injected)
         self._loop_opening_statement: Optional[str] = None
@@ -736,6 +737,7 @@ class MultiAgentOrchestrator:
         )
 
         self._loop_supervisor_web_search = is_supervisor_web_search_on(self._features, web_search)
+        self._loop_request_thinking = bool(thinking)
         self._loop_deep_thinking = is_deep_thinking_on(self.model_parameters, thinking)
         self._loop_opening_statement = opening_statement or None
         # Reset every turn so reusing the same orchestrator across turns does not leak state
@@ -2991,6 +2993,15 @@ class MultiAgentOrchestrator:
         # (api_key/api_base always empty); credential decryption, routing and
         # channel switching all live in the model service (consistent with
         # Agent-app construction).
+        deep_thinking = bool(getattr(self, "_loop_deep_thinking", False))
+        if not deep_thinking and getattr(self, "_loop_request_thinking", False):
+            mp = self.model_parameters if isinstance(self.model_parameters, dict) else {}
+            names = {
+                str(getattr(item, "value", item))
+                for item in (getattr(model_view, "features", None) or ())
+            }
+            if "thinking_only" in names or ("thinking" in names and "deep_thinking" not in mp):
+                deep_thinking = True
         return LangChainAgent(
             model_name=model_view.model_name,
             model_view=model_view,
@@ -3010,10 +3021,10 @@ class MultiAgentOrchestrator:
             # switch; the model must support the json_output capability, and the
             # engine normalizes by model capability); default False = same as before.
             json_output=bool(_get("json_output", False)),
-            deep_thinking=bool(getattr(self, "_loop_deep_thinking", False)),
+            deep_thinking=deep_thinking,
             thinking_budget_tokens=(
                 _get("thinking_budget_tokens", None)
-                if getattr(self, "_loop_deep_thinking", False)
+                if deep_thinking
                 else None
             ),
         )
