@@ -17,6 +17,7 @@ export const trace = {
   elapsed: 'Ingestion', queue: 'In queue', total: 'Total time', finished: 'Stages complete',
   seconds: '{{value}} s', ms: '{{value}} ms', minute: '{{minutes}} m {{seconds}} s',
   dispatchFailed: 'Submission failed', dispatchUnknown: 'Unconfirmed', building: 'Indexing',
+  dispatchReserved: 'Awaiting dispatch', callAttempt: 'Attempt {{count}}',
   embedding: 'Embedding', indexRetry: 'Awaiting index retry', attempt: 'Attempts: {{count}}',
   stage: { parse: 'Parsing', chunking: 'Chunking', multimodal: 'Multimodal', indexing: 'Embedding',
     postprocess: 'Post-processing', wiki: 'Wiki generation', faq: 'FAQ generation' },

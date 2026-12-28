@@ -140,7 +140,11 @@ function Timeline({ trace }: { trace: DocumentTrace }) {
   const start = stamp(trace.started_at);
   const ingest = trace.ingest_duration_ms ?? (inProgress(trace) ? now - start : null);
   const total = trace.total_duration_ms ?? ((inProgress(trace) || pendingPost(trace)) ? now - start : null);
-  const queue = trace.queue_duration_ms ?? (trace.document_status === 'pending' ? now - stamp(trace.queued_at) : null);
+  const dispatch = trace.status_detail === 'dispatch_reserved' ? 'dispatchReserved' :
+    trace.status_detail === 'dispatch_unknown' ? 'dispatchUnknown' : 'queued';
+  const queue = dispatch === 'queued'
+    ? trace.queue_duration_ms ?? (trace.document_status === 'pending' ? now - stamp(trace.queued_at) : null)
+    : null;
   const applicable = trace.stages.filter(item => !['disabled', 'skipped', 'unrecorded'].includes(item.status));
   const finished = applicable.filter(item => item.status === 'succeeded').length;
   const { span, labels } = timeScale(Math.max(1, Number.isFinite(total) ? Number(total) : 0,
@@ -162,7 +166,7 @@ function Timeline({ trace }: { trace: DocumentTrace }) {
         <Tooltip title={timing}><span>{t(key + 'total')} <b>{duration(total)}</b></span></Tooltip>
         <span>{t(key + 'finished')} <b>{applicable.length ? `${finished} / ${applicable.length}` : '—'}</b></span>
         {failed.length > 0 && <span className={styles.failure}>{t(key + 'status.failed')} {failed.length}</span>}
-        {trace.document_status === 'pending' && <span>{t(key + 'queued')}</span>}
+        {trace.document_status === 'pending' && <span>{t(key + dispatch)}</span>}
       </div>
       <section className={styles.timeline} aria-label={t(key + 'timelineLabel')}>
         <div className={styles.tableHead}>
@@ -184,6 +188,8 @@ function Timeline({ trace }: { trace: DocumentTrace }) {
           {trace.observations.map((item, i) => (
             <div className={styles.callRow} key={i}>
               <span>{t(key + 'observation.' + item.name, { defaultValue: item.name })}
+                {item.attempt != null && (item.attempt > 1 || item.failed) &&
+                  <> · {t(key + 'callAttempt', { count: item.attempt })}</>}
                 {item.failed && <strong> · {t(key + 'status.failed')}</strong>}
                 {item.model && <small>{item.model}</small>}
               </span>

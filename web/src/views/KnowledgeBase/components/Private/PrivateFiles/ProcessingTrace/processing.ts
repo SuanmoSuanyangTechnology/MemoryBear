@@ -39,6 +39,7 @@ export function documentStatus(t: TFunction, doc: V1DocumentsItem, state: State 
     return label('error', current_stage ? `trace.failure.${current_stage}` : 'trace.dispatchFailed');
   }
   if (status_detail === 'dispatch_unknown') return label('warning', 'trace.dispatchUnknown');
+  if (status_detail === 'dispatch_reserved') return label('warning', 'trace.dispatchReserved');
   if (status_detail === 'retry_wait') {
     return label('warning', current_stage === 'indexing' ? 'trace.indexRetry' : 'trace.status.retry_wait');
   }

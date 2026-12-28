@@ -400,7 +400,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
           );
         }
         const loading = pending ? pending === 'submitted'
-          : state ? inProgress(state) && state.status_detail !== 'dispatch_unknown'
+          : state ? inProgress(state) && !['dispatch_reserved', 'dispatch_unknown'].includes(state.status_detail ?? '')
             : record.run === 1 && record.progress !== 1;
         return (
           <span className={traceStyles.fileStatus} data-tone={pending ? 'warning' : status.status}>

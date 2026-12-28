@@ -9,7 +9,12 @@ const PAGE_LIMIT = 100;
 const LEGACY_CHECKS = 5;
 
 type Row = V1DocumentsItem;
-type Watch = { checks: number; previous?: string; submitted?: 'submitted' | 'dispatch_unknown' };
+type Watch = { checks: number; previous?: string; revision?: number; submitted?: 'submitted' | 'dispatch_unknown' };
+
+function hasAdvanced(row: Row, watch: Watch) {
+  const state = row.processing_state;
+  return state && (state.run_id !== watch.previous || state.revision > (watch.revision ?? 0));
+}
 
 function progressKey(row: Row) {
   const s = row.processing_state;
@@ -47,7 +52,7 @@ export function useProcessingRows(kbId: string, query: object) {
       const watch = watches.current.get(item.id);
       const keep = prev && item.processing_state && isOlder(item.processing_state, prev.processing_state);
       next.set(item.id, keep ? prev : item);
-      if (watch && item.processing_state && item.processing_state.run_id !== watch.previous) {
+      if (watch && hasAdvanced(item, watch)) {
         watches.current.delete(item.id);
       }
     }
@@ -68,6 +73,7 @@ export function useProcessingRows(kbId: string, query: object) {
     cancel.current();
     watches.current.set(id, {
       previous: row.processing_state?.run_id,
+      revision: row.processing_state?.revision,
       submitted: result?.status === 'submitted' || result?.status === 'dispatch_unknown' ? result.status : undefined,
       checks: LEGACY_CHECKS,
     });
@@ -129,7 +135,7 @@ export function useProcessingRows(kbId: string, query: object) {
               continue;
             }
             if (watch) {
-              const waiting = watch.submitted && (!row.processing_state || row.processing_state.run_id === watch.previous);
+              const waiting = watch.submitted && !hasAdvanced(row, watch);
               if (waiting && --watch.checks > 0) continue;
               watches.current.delete(id);
               changed = true;

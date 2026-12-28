@@ -55,7 +55,9 @@ export function useTrace(kbId: string, row: V1DocumentsItem, onNewState: () => v
           late = 0;
           timer = window.setTimeout(read, INTERVAL);
         } else if (['syncing', 'partial'].includes(next.trace_status) && late++ < LATE_READS) {
-          timer = window.setTimeout(read, INTERVAL);
+          // 终态只补查两次，最后一次跨过服务端的明细同步宽限期。
+          const wait = next.trace_status === 'syncing' && late === LATE_READS ? 60_000 : INTERVAL;
+          timer = window.setTimeout(read, wait);
         }
       } catch (e) {
         if (!active || controller.signal.aborted) return;

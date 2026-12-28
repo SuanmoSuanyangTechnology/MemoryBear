@@ -17,6 +17,7 @@ export const trace = {
   elapsed: '入库耗时', queue: '排队耗时', total: '总耗时', finished: '已完成阶段',
   seconds: '{{value}} 秒', ms: '{{value}} 毫秒', minute: '{{minutes}} 分 {{seconds}} 秒',
   dispatchFailed: '提交失败', dispatchUnknown: '提交待确认', building: '建立索引中',
+  dispatchReserved: '等待派发', callAttempt: '第 {{count}} 次',
   embedding: '向量化中', indexRetry: '索引等待重试', attempt: '已尝试 {{count}} 次',
   stage: { parse: '解析', chunking: '分块', multimodal: '多模态处理', indexing: '向量化',
     postprocess: '后处理', wiki: 'Wiki 生成', faq: 'FAQ 生成' },
