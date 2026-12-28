@@ -304,6 +304,13 @@ class DashboardService:
         id_arg="workspace_id",
     )
     async def _common_counters(self, workspace_id: UUID, today: datetime, now: datetime):
+        """Cache common counters for 60s per workspace and UTC day.
+
+        ``today`` must be the day-boundary truncation of ``now`` (UTC naive);
+        it stays in the cache key so a day rollover misses automatically.
+        ``now`` is skipped to keep the key stable within the TTL, which means
+        ``api_until_now`` (and the derived change ratio) may lag up to 60s.
+        """
         return await self.repo.common_counters(workspace_id, today, now)
 
     async def dashboard_data(

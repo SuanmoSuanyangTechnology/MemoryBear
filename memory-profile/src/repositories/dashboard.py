@@ -194,12 +194,24 @@ class DashboardRepository:
     async def common_counters(self, workspace_id: UUID, today: datetime, now: datetime):
         """One snapshot for app/knowledge/API totals and their yesterday baselines.
 
-        Legacy app-total deduplicates shared source apps, whereas app-change
-        counts active share rows. Keep that intentional asymmetry.
+        ``today`` is the UTC day boundary used for ``< today`` cutoffs;
+        ``now`` is the snapshot instant for ``api_until_now``. Callers that cache
+        this snapshot must treat ``now`` as approximate (up to the cache TTL).
 
-        Each table is scanned once with filtered aggregates instead of one
-        scalar subquery per counter: API logs, knowledge bases, apps and app
-        shares used to be scanned two or three times each per request.
+        Counter definitions (kept identical to the legacy implementation):
+        - ``total_app`` = active own apps + distinct active apps shared into this
+          workspace from another workspace (same-workspace source apps are
+          excluded so they are not counted twice; dangling shares are ignored).
+        - ``app_change_today`` / ``app_yesterday`` count active share rows
+          (own app count + share count), so they intentionally differ from
+          ``total_app`` when a share points at an inactive app.
+        - ``total_api_call`` counts logs joined to this workspace's API keys
+          (only depends on the existing api_key_id foreign key).
+
+        ``apps`` is read twice: once in ``own_apps`` and once joined in
+        ``shares`` for the shared distinct count; every other table is scanned
+        once, with filtered aggregates replacing the per-counter scalar
+        subqueries.
         """
 
         own_apps = (

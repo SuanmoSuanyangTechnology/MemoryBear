@@ -1,7 +1,7 @@
 import datetime
 import uuid
 import enum
-from sqlalchemy import Column, Index, Integer, String, JSON, DateTime, ForeignKey, CheckConstraint
+from sqlalchemy import Column, Integer, String, JSON, DateTime, ForeignKey, CheckConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from app.db import Base
 from app.core.utils.datetime_utils import utcnow_naive
@@ -54,14 +54,6 @@ class Knowledge(Base):
             "(type <> 'Folder' AND index_strategy IS NOT NULL "
             "AND index_strategy IN ('rag', 'wiki', 'rag_wiki')))",
             name="ck_knowledges_index_strategy",
-        ),
-        # Dashboard counters filter top-level active KBs per workspace and created_at.
-        Index(
-            "ix_knowledges_workspace_status_parent_created",
-            "workspace_id",
-            "status",
-            "parent_id",
-            "created_at",
         ),
     )
 

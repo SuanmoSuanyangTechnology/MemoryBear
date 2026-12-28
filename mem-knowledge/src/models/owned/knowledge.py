@@ -52,11 +52,12 @@ class Knowledge(KnowledgeBase):
         CheckConstraint(SOURCE_TYPE_CHECK, name="ck_knowledges_source_type"),
         CheckConstraint(INDEX_STRATEGY_CHECK, name="ck_knowledges_index_strategy"),
         # Dashboard counters filter top-level active KBs per workspace and created_at.
+        # Equality columns first, range column last.
         Index(
-            "ix_knowledges_workspace_status_parent_created",
+            "ix_knowledges_workspace_parent_status_created",
             "workspace_id",
-            "status",
             "parent_id",
+            "status",
             "created_at",
         ),
     )
