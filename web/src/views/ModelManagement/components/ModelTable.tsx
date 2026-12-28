@@ -7,10 +7,10 @@ import { Flex } from 'antd';
 import { useTranslation } from 'react-i18next';
 
 import { CAPABILITY_ORDER } from '../plazaConstants';
+import { formatPlazaPrice, summarizePlazaPrice } from '../plazaPricing';
 import { plazaCls } from '../plazaStyles';
 import {
   formatModalityArrow,
-  formatPrice,
   formatTokens,
   formatTypeLabel,
 } from '../plazaUtils';
@@ -57,8 +57,7 @@ const ModelTable = ({
             const capabilities = CAPABILITY_ORDER.filter(capability => model.capability?.includes(capability));
             const modalityArrow = formatModalityArrow(model.input_modalities, model.output_modalities, t) || '—';
             const lastRow = index === models.length - 1;
-            const hasOutputPrice = model.sale_output !== null && model.sale_output !== undefined;
-            const hasInputPrice = model.sale_input !== null && model.sale_input !== undefined;
+            const priceSummary = summarizePlazaPrice(model.price);
 
             return (
               <tr key={model.id} className={plazaCls.tr} onClick={() => onOpen(model)}>
@@ -91,14 +90,55 @@ const ModelTable = ({
                   ) : null}
                 </td>
                 <td className={clsx(plazaCls.td, plazaCls.tableNumeric, lastRow && 'rb:border-b-0')}>
-                  <span>{formatPrice(model.sale_input)}</span>
-                  {hasOutputPrice ? (
+                  {priceSummary.kind === 'multimodal' ? (
                     <>
-                      <span className={plazaCls.metricSep}>/</span>
-                      <span>{formatPrice(model.sale_output)}</span>
+                      <span>{t('modelNew.priceDimensions', { count: priceSummary.dimensionCount })}</span>
+                      <span className={plazaCls.metricUnit}>{` ${t('modelNew.multimodalPricing')}`}</span>
                     </>
-                  ) : null}
-                  {hasInputPrice && <span className={plazaCls.metricUnit}>{t('modelNew.perMillionShort')}</span>}
+                  ) : priceSummary.kind === 'tier' ? (
+                    <>
+                      <span>
+                        {priceSummary.input !== undefined
+                          ? formatPlazaPrice(priceSummary.input, priceSummary.unit)
+                          : '—'}
+                      </span>
+                      {priceSummary.output !== undefined && (
+                        <>
+                          <span className={plazaCls.metricSep}>/</span>
+                          <span>{formatPlazaPrice(priceSummary.output, priceSummary.unit)}</span>
+                        </>
+                      )}
+                      <span className={plazaCls.metricUnit}>
+                        {`${t(`modelNew.unitSlash_${priceSummary.unit}`)} ${t('modelNew.priceFrom')} · ${t('modelNew.tierCount', { count: priceSummary.tierCount })}`}
+                      </span>
+                    </>
+                  ) : priceSummary.kind === 'fixed' ? (
+                    <>
+                      <span>{formatPlazaPrice(priceSummary.amount, priceSummary.unit)}</span>
+                      <span className={plazaCls.metricUnit}>
+                        {priceSummary.hasMultiple
+                          ? `${t(`modelNew.unitSlash_${priceSummary.unit}`)} ${t('modelNew.priceFrom')} · ${t('modelNew.tierCount', { count: priceSummary.variantCount })}`
+                          : t(`modelNew.unitSlash_${priceSummary.unit}`)}
+                      </span>
+                    </>
+                  ) : priceSummary.kind === 'token' ? (
+                    <>
+                      <span>
+                        {priceSummary.input !== undefined
+                          ? formatPlazaPrice(priceSummary.input, priceSummary.unit)
+                          : '—'}
+                      </span>
+                      {priceSummary.output !== undefined && (
+                        <>
+                          <span className={plazaCls.metricSep}>/</span>
+                          <span>{formatPlazaPrice(priceSummary.output, priceSummary.unit)}</span>
+                        </>
+                      )}
+                      <span className={plazaCls.metricUnit}>{t(`modelNew.unitSlash_${priceSummary.unit}`)}</span>
+                    </>
+                  ) : (
+                    <span>—</span>
+                  )}
                 </td>
                 <td className={clsx(plazaCls.td, lastRow && 'rb:border-b-0')}>
                   <Flex align="center" wrap gap={4}>

@@ -25,7 +25,7 @@ import type {
   CustomModelListData,
   ModelConfigItem,
   ModelProviderGroup,
-} from '@/api/modelManagement';
+} from '../types';
 import {
   mapCompositeGroups,
   mapCustomModelList,

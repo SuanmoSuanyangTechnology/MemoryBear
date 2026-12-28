@@ -109,15 +109,15 @@ const ModelConfigModal = forwardRef<ModelConfigModalRef, ModelConfigModalProps>(
   /** Handle model selection change */
   const handleChange: SelectProps['onChange'] = (_value, option) => {
     const model = option as Model | undefined
-    const isThinkingOnly = model?.features?.includes('thinking_only')
+    const isThinking = model?.features?.includes('thinking_only') || model?.features?.includes('thinking')
     const newValues: ModelConfigForm = {
       features: model?.features || [],
       json_output: false,
       structured_output: false,
       thinking: {
-        enable: isThinkingOnly || values?.thinking?.enable || false,
+        enable: isThinking || values?.thinking?.enable || false,
         budget: {
-          enable: isThinkingOnly || values?.thinking?.budget?.enable || false,
+          enable: isThinking || values?.thinking?.budget?.enable || false,
           value: values?.thinking?.budget?.value as number,
         }
       }
