@@ -42,12 +42,14 @@ def is_supervisor_web_search_on(features: Dict[str, Any], request_web_search: bo
     return bool(web_cfg.get("enabled")) and bool(request_web_search)
 
 
-def is_deep_thinking_on(model_parameters: Any, request_thinking: bool) -> bool:
-    """Deep thinking: both cluster model_parameters.deep_thinking and request thinking must be true (same rule as the Agent entry)."""
+def is_deep_thinking_on(model_parameters: Any, request_thinking: bool = True) -> bool:
+    """Deep thinking: decided solely by the cluster's model_parameters.deep_thinking
+    (same rule as the Agent entry). ``request_thinking`` is kept for call
+    compatibility and no longer gates the switch."""
     mp = _to_dict(model_parameters)
     if not mp and model_parameters is not None and not isinstance(model_parameters, dict):
         mp = {"deep_thinking": getattr(model_parameters, "deep_thinking", False)}
-    return bool(mp.get("deep_thinking")) and bool(request_thinking)
+    return bool(mp.get("deep_thinking"))
 
 
 def resolve_opening(
