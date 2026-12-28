@@ -111,6 +111,12 @@ def _update_public_config(conn, config_id: uuid.UUID, model, now) -> None:
                 input_modalities = :input_modalities,
                 output_modalities = :output_modalities,
                 features = :features,
+                config = CASE
+                    WHEN config IS NULL THEN config
+                    WHEN json_typeof(config) = 'object'
+                        THEN (config::jsonb - 'upstream_model_id')::json
+                    ELSE config
+                END,
                 is_public = true,
                 is_composite = false,
                 is_active = true,
@@ -195,7 +201,7 @@ def upgrade() -> None:
     public_rows = conn.execute(
         sa.text(
             """
-            SELECT id, tenant_id, model_id, config, created_at
+            SELECT id, tenant_id, model_id, name, display_name, config, created_at
             FROM model_configs
             WHERE provider = :provider AND channel_id IS NULL AND is_public = true
             ORDER BY created_at NULLS LAST, id
@@ -203,21 +209,26 @@ def upgrade() -> None:
         ),
         {"provider": _PROVIDER},
     ).mappings().all()
+    model_by_alias: dict[str, dict] = {}
+    for model in models:
+        for alias in (model.name, _display_name(model.upstream_metadata, model.name)):
+            key = str(alias or "").strip().lower()
+            if key:
+                model_by_alias.setdefault(key, model)
     public_by_model: dict[str, object] = {}
-    legacy_by_upstream: dict[str, object] = {}
+    legacy_by_model: dict[str, object] = {}
     for row in public_rows:
         if row["model_id"] is not None:
             public_by_model.setdefault(str(row["model_id"]), row["id"])
             continue
-        payload = row["config"]
-        if isinstance(payload, str):
-            try:
-                payload = json.loads(payload)
-            except ValueError:
-                payload = None
-        upstream = payload.get("upstream_model_id") if isinstance(payload, dict) else None
-        if upstream is not None:
-            legacy_by_upstream.setdefault(str(upstream).strip().lower(), row["id"])
+        matched = None
+        for value in (row["name"], row["display_name"]):
+            key = str(value or "").strip().lower()
+            if key and key in model_by_alias:
+                matched = model_by_alias[key]
+                break
+        if matched is not None:
+            legacy_by_model.setdefault(str(matched.id), row["id"])
 
     tenant_copies = conn.execute(
         sa.text(
@@ -239,10 +250,7 @@ def upgrade() -> None:
         for model in models
         if model.listing_status == "listed"
         or str(model.id) in tenant_models
-        or (
-            model.upstream_catalog_id is not None
-            and str(model.upstream_catalog_id).lower() in legacy_by_upstream
-        )
+        or str(model.id) in legacy_by_model
     ]
     if not targets:
         return
@@ -251,9 +259,7 @@ def upgrade() -> None:
     public_by_model_id: dict[str, uuid.UUID] = {}
     for model in targets:
         key = str(model.id)
-        public_id = public_by_model.get(key)
-        if public_id is None and model.upstream_catalog_id is not None:
-            public_id = legacy_by_upstream.pop(str(model.upstream_catalog_id).lower(), None)
+        public_id = public_by_model.get(key) or legacy_by_model.get(key)
         if public_id is not None:
             _update_public_config(conn, public_id, model, now)
         else:

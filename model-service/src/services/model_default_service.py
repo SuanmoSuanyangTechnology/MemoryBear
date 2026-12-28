@@ -54,35 +54,18 @@ def _base_ids_from_preset(
         .all()
     )
     config_to_base: dict[uuid.UUID, uuid.UUID | None] = {}
-    unresolved: dict[uuid.UUID, tuple[set[str], str | None]] = {}
-    for config_id, model_id, provider, config, name, display_name in config_rows:
-        if model_id is not None:
-            config_to_base[config_id] = model_id
-            continue
-        if provider != ModelProvider.SPEEDBEAR.value:
-            continue
-        aliases = {
-            str(value).strip().lower()
-            for value in (name, display_name)
-            if value is not None and str(value).strip()
-        }
-        upstream = None
-        if isinstance(config, dict):
-            raw = config.get("upstream_model_id")
-            if raw is not None:
-                try:
-                    upstream = str(uuid.UUID(str(raw))).lower()
-                except (TypeError, ValueError, AttributeError):
-                    upstream = None
-        unresolved[config_id] = (aliases, upstream)
-    if unresolved:
+    has_speedbear = any(
+        provider == ModelProvider.SPEEDBEAR.value
+        for _, _, provider, _, _, _ in config_rows
+    )
+    by_alias: dict[str, uuid.UUID] = {}
+    by_upstream: dict[str, uuid.UUID] = {}
+    if has_speedbear:
         bases = (
             db.query(ModelBase)
             .filter(ModelBase.provider == ModelProvider.SPEEDBEAR.value)
             .all()
         )
-        by_alias: dict[str, uuid.UUID] = {}
-        by_upstream: dict[str, uuid.UUID] = {}
         for base in bases:
             for alias in (getattr(base, "name", None), _display_name(base)):
                 key = str(alias or "").strip().lower()
@@ -91,15 +74,28 @@ def _base_ids_from_preset(
             upstream_id = getattr(base, "upstream_catalog_id", None)
             if upstream_id is not None:
                 by_upstream.setdefault(str(upstream_id).lower(), base.id)
-        for config_id, (aliases, upstream) in unresolved.items():
-            base_id = None
-            for alias in aliases:
-                base_id = by_alias.get(alias)
-                if base_id is not None:
-                    break
-            if base_id is None and upstream is not None:
-                base_id = by_upstream.get(upstream)
-            config_to_base[config_id] = base_id
+    for config_id, model_id, provider, config, name, display_name in config_rows:
+        if provider != ModelProvider.SPEEDBEAR.value:
+            config_to_base[config_id] = model_id
+            continue
+        base_id = None
+        for value in (name, display_name):
+            alias = str(value or "").strip().lower()
+            if alias and alias in by_alias:
+                base_id = by_alias[alias]
+                break
+        if base_id is None and model_id is not None:
+            base_id = model_id
+        if base_id is None and isinstance(config, dict):
+            raw = config.get("upstream_model_id")
+            if raw is not None:
+                try:
+                    upstream = str(uuid.UUID(str(raw))).lower()
+                except (TypeError, ValueError, AttributeError):
+                    upstream = None
+                if upstream is not None:
+                    base_id = by_upstream.get(upstream)
+        config_to_base[config_id] = base_id
     for slot in WORKSPACE_MODEL_SLOTS:
         config_id = getattr(preset, f"{slot}_model_config_id", None)
         result[slot] = config_to_base.get(config_id) if config_id else None
@@ -249,8 +245,7 @@ def _link_preset_configs(db: Session, preset: WorkspaceDefaultModelPreset) -> No
         return
     rows = db.query(ModelConfig).filter(ModelConfig.id.in_(config_ids)).all()
     if not any(
-        getattr(row, "model_id", None) is None
-        and str(getattr(row, "provider", "") or "").lower()
+        str(getattr(row, "provider", "") or "").lower()
         == ModelProvider.SPEEDBEAR.value
         for row in rows
     ):
@@ -266,9 +261,9 @@ def _link_preset_configs(db: Session, preset: WorkspaceDefaultModelPreset) -> No
             key = str(alias or "").strip().lower()
             if key:
                 by_alias.setdefault(key, base)
-    occupied = {
-        row.model_id
-        for row in db.query(ModelConfig.model_id)
+    occupied_by: dict[uuid.UUID, uuid.UUID] = {}
+    for config_id, model_id in (
+        db.query(ModelConfig.id, ModelConfig.model_id)
         .filter(
             ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
             ModelConfig.channel_id.is_(None),
@@ -276,12 +271,11 @@ def _link_preset_configs(db: Session, preset: WorkspaceDefaultModelPreset) -> No
             ModelConfig.model_id.is_not(None),
         )
         .all()
-    }
+    ):
+        occupied_by.setdefault(model_id, config_id)
     now = utcnow_naive()
     changed = False
     for row in rows:
-        if getattr(row, "model_id", None) is not None:
-            continue
         if str(getattr(row, "provider", "") or "").lower() != ModelProvider.SPEEDBEAR.value:
             continue
         base = None
@@ -290,9 +284,26 @@ def _link_preset_configs(db: Session, preset: WorkspaceDefaultModelPreset) -> No
             if key and key in by_alias:
                 base = by_alias[key]
                 break
-        if base is None or base.id in occupied:
+        if base is None:
             continue
+        current_model_id = getattr(row, "model_id", None)
+        if current_model_id == base.id:
+            payload = getattr(row, "config", None)
+            if isinstance(payload, dict) and "upstream_model_id" in payload:
+                row.config = {
+                    key: value for key, value in payload.items() if key != "upstream_model_id"
+                }
+                if hasattr(row, "updated_at"):
+                    row.updated_at = now
+                changed = True
+            continue
+        owner = occupied_by.get(base.id)
+        if owner is not None and owner != row.id:
+            continue
+        if current_model_id is not None and occupied_by.get(current_model_id) == row.id:
+            occupied_by.pop(current_model_id, None)
         row.model_id = base.id
+        occupied_by[base.id] = row.id
         payload = getattr(row, "config", None)
         if isinstance(payload, dict) and "upstream_model_id" in payload:
             row.config = {
@@ -300,7 +311,6 @@ def _link_preset_configs(db: Session, preset: WorkspaceDefaultModelPreset) -> No
             }
         if hasattr(row, "updated_at"):
             row.updated_at = now
-        occupied.add(base.id)
         changed = True
     if changed:
         db.flush()
