@@ -55,7 +55,6 @@ class StatementStepOutput(BaseModel):
     temporal_type: str    # STATIC / DYNAMIC / ATEMPORAL
     # relevance: str        # RELEVANT / IRRELEVANT
     speaker: str          # "user" / "assistant"
-    has_emotional_state: bool = False  # Whether statement reflects user's emotional state
     is_permanent: bool = False  # Permanent-memory candidate from the LLM
     valid_at: str         # ISO 8601 or "NULL"
     invalid_at: str       # ISO 8601 or "NULL"

@@ -15,7 +15,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 
 class _ExtractedStatement(BaseModel):
-    """Raw statement returned by the LLM (stage-1 five fields only).
+    """Raw statement returned by the LLM (stage-1 four fields only).
 
     statement_type / temporal_type / has_unsolved_reference 已被拆到阶段 2
     （小模型分类器 + 备用 LLM 兜底），statement_id / speaker / dialog_at
@@ -24,12 +24,8 @@ class _ExtractedStatement(BaseModel):
 
     statement: str = Field(
         ...,
-        validation_alias=AliasChoices("statement", "statement_text"),
+        validation_alias=AliasChoices("statement_text", "statement"),
         description="The extracted statement text",
-    )
-    has_emotional_state: bool = Field(
-        False,
-        description="Whether the statement reflects user's emotional state",
     )
     is_permanent: bool = Field(
         False,
