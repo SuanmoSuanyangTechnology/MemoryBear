@@ -109,6 +109,7 @@ def build_router(prefix: str, surface: Surface) -> APIRouter:
         response_model=ObjectResponse,
         dependencies=user_memory_dependencies,
     )
+    @mark_external
     async def suggestions(request: Request, context: Context, body: EmotionSuggestionsRequest):
         return await _handler(request).read(
             "suggestions", context, body, get_request_language(request), surface
@@ -167,6 +168,7 @@ def build_router(prefix: str, surface: Surface) -> APIRouter:
         )
 
     @router.post("/generate_suggestions", response_model=ApiResponse[EmotionSuggestionsResult])
+    @mark_external
     async def generate_suggestions(
         request: Request, context: Context, body: GenerateSuggestionsRequest
     ):
