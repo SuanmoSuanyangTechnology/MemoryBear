@@ -571,13 +571,17 @@ const ToolCallRecall: FC<{
 }
 
 const MemoryRecall: FC<MemoryRecallProps> = ({ retrieval, assistantContent, isStreaming = false, stepId, stepSeq, className = '' }) => {
-  const calls = retrieval.tool_calls.filter(call => {
-    if (call.name !== 'long_term_memory') return false
-    // Prefer seq (persisted key); fall back to step_id (streaming), else keep the call.
-    if (stepSeq != null && typeof call.seq === 'number') return call.seq === stepSeq
-    if (stepId && call.step_id) return call.step_id === stepId
-    return true
-  })
+  const calls = retrieval.tool_calls
+    .filter(call => {
+      if (call.name !== 'long_term_memory') return false
+      // Prefer seq (persisted key); fall back to step_id (streaming), else keep the call.
+      if (stepSeq != null && typeof call.seq === 'number') return call.seq === stepSeq
+      if (stepId && call.step_id) return call.step_id === stepId
+      return true
+    })
+    .map((call, index) => ({ call, index }))
+    .sort((a, b) => (a.call.seq ?? a.index) - (b.call.seq ?? b.index))
+    .map(({ call }) => call)
   if (calls.length === 0) return null
 
   return (

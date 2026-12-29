@@ -269,7 +269,7 @@ const RuntimeNodeList: FC<Props> = ({ source, list, showIcon, outlined, grouped 
     )
   }
 
-  return <div className={grouped ? 'rb:mb-2' : 'rb:mb-4'}>{renderChild(list)}</div>
+  return <div className={grouped ? 'rb:mb-2' : 'rb:mb-2'}>{renderChild(list)}</div>
 }
 
 export default RuntimeNodeList
