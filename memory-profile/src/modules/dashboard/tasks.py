@@ -51,7 +51,7 @@ async def publish_dashboard_tasks(
                 continue
         except Exception:
             logger.exception(
-                "Dashboard throttle failed trace=%s workspace=%s hosts=%s",
+                "Dashboard throttle failed trace=%s workspace=%s hosts=%s group=%s",
                 *log_args,
                 group,
             )
