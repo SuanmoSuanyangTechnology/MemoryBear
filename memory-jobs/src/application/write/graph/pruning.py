@@ -476,7 +476,15 @@ def prune_messages(
                     "message_seq": seq,
                     "source": pr.source,
                     "type": "assistant_pruning",
-                    "input": {"msgs": [{"role": "Assistant", "msg": content}]},
+                    "input": {
+                        "msgs": [
+                            {
+                                "role": "User",
+                                "msg": _prev_user_content(messages, idx),
+                            },
+                            {"role": "Assistant", "msg": content},
+                        ]
+                    },
                     "output": {
                         "assistant_memory_hint": pr.pruned_content,
                         "assistant_memory_type": pr.memory_type,
