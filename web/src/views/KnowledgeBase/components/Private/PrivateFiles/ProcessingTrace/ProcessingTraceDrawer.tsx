@@ -46,7 +46,7 @@ function useClock(trace: DocumentTrace) {
 
 function timeScale(ms: number) {
   const seconds = ms / 1000;
-  const unit = seconds <= 4 ? 1 : seconds <= 20 ? 5 : seconds <= 60 ? 15 : Math.ceil(seconds / 240) * 60;
+  const unit = [1, 5, 10, 15, 20, 30, 45].find(step => step * 4 >= seconds) ?? Math.ceil(seconds / 240) * 60;
   return { span: unit * 4000, labels: [0, 1, 2, 3, 4].map(i => unit >= 60 ? i * unit / 60 + 'm' : i * unit + 's') };
 }
 
@@ -92,25 +92,22 @@ function OutputLine({ item, position }: { item: WikiPageTrace | FAQBatchTrace; p
   const elapsed = duration(timing.length);
   const tag = batch ? 'FAQ' : 'Wiki';
   const questions = batch ? item.questions : [];
-  const lines = questions.length ? questions : [item.title];
+  const grouped = questions.length > 1;
+  const title = questions.length === 1 ? questions[0] : item.title;
   const label = [batch ? t(key + 'batchSource') : tag, item.title, status, elapsed, t(key + 'timeBasis')].join(' · ');
   const empty = batch && !questions.length && item.status === 'succeeded';
   return (
     <div className={[styles.row, styles.child, styles.outputRow, batch ? styles.batchRow : '', styles[tone(item.status)]].join(' ')}
       role="group" aria-label={label}>
       <div className={styles.stageLabel}>
-        <div className={styles.outputLines}>
-          {lines.map((line, i) => (
-            <div className={styles.stageName} key={i}>
-              <span className={styles.dot} />
-              <span className={styles.outputTag}>{tag}</span>
-              <span className={styles.outputText}>
-                {line}
-                {(empty || item.status !== 'succeeded') &&
-                  <span className={styles.outputStatus}>{empty ? t(key + 'noQuestions') : status}</span>}
-              </span>
-            </div>
-          ))}
+        <div className={styles.stageName}>
+          <span className={styles.dot} />
+          <span className={styles.outputTag}>{tag}</span>
+          <span className={styles.outputText}>
+            {title}
+            {(empty || item.status !== 'succeeded') &&
+              <span className={styles.outputStatus}>{empty ? t(key + 'noQuestions') : status}</span>}
+          </span>
         </div>
         <Tooltip title={label}>
           <span className={styles.duration}>
@@ -119,6 +116,11 @@ function OutputLine({ item, position }: { item: WikiPageTrace | FAQBatchTrace; p
         </Tooltip>
       </div>
       <Track timing={timing} hint={status} />
+      {grouped && (
+        <ol className={styles.questions} aria-label={item.title}>
+          {questions.map((question, i) => <li key={i}>{question}</li>)}
+        </ol>
+      )}
     </div>
   );
 }
@@ -160,7 +162,8 @@ function StageLine({ stage, origin, span, now, level, expanded, toggle, details 
       </Tooltip>
       {canToggle && expanded && (
         <div className={styles.children} role="group" aria-label={t(key + 'children')}>
-          {stage.children.map(child => {
+          {/* 图谱独立于问答数量，始终放在长列表之前。 */}
+          {[...stage.children].sort((a, b) => Number(b.code === 'graph') - Number(a.code === 'graph')).map(child => {
             const items = child.code === 'wiki' ? details?.wiki_pages : child.code === 'faq' ? details?.faq_batches : undefined;
             if (items?.length) return items.map((item: WikiPageTrace | FAQBatchTrace) => <OutputLine
               key={'job_id' in item ? item.job_id : item.page_id} item={item} position={position}

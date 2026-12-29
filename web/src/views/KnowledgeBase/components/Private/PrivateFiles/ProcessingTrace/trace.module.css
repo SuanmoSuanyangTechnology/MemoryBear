@@ -50,7 +50,7 @@ button.row { cursor: pointer; }
 .children .stageLabel::before { content: ''; position: absolute; left: 34px; top: 0; bottom: 0; border-left: 1px solid var(--line); }
 .children .row:last-child .stageLabel::before { bottom: 50%; }
 .children .dot { width: 6px; height: 6px; }
-.outputRow .stageLabel, .outputLines { min-width: 0; }
+.outputRow .stageLabel, .outputRow .stageName { min-width: 0; }
 .batchRow + .batchRow .stageLabel::after {
   content: '';
   position: absolute;
@@ -61,14 +61,27 @@ button.row { cursor: pointer; }
 }
 .batchRow .outputTag { background: #f0f5ff; color: #3458a1; }
 .batchRow:hover { background: #f9fbff; }
-.outputLines { display: flex; flex: 1; flex-direction: column; }
-.outputLines .stageName { min-height: 36px; gap: 7px; padding-block: 6px; }
+.outputRow .stageName { min-height: 36px; gap: 7px; padding-block: 6px; }
 .outputTag { flex: none; background: #f2f4f7; color: #475467; padding: 0 5px; border-radius: 3px; font-size: 11px; line-height: 17px; }
 .outputText { min-width: 0; line-height: 18px; overflow-wrap: anywhere; }
 .outputStatus { margin-left: 6px; color: var(--dot); }
 .outputRow .duration { text-align: end; font-variant-numeric: tabular-nums; padding-block: 4px; }
 .outputRow .duration small { display: block; font-size: 10px; line-height: 14px; color: var(--subtle); }
-.outputRow:last-child .stageLabel:has(.stageName + .stageName)::before { bottom: 18px; }
+.questions {
+  grid-column: 1 / -1;
+  margin: 0 0 0 34px;
+  padding: 2px 14px 8px 53px;
+  border-left: 1px solid var(--line);
+  color: #344054;
+  line-height: 19px;
+  list-style: decimal;
+}
+.questions li { padding: 4px 0 4px 4px; overflow-wrap: anywhere; }
+.questions li::marker { font-size: 11px; color: var(--subtle); font-variant-numeric: tabular-nums; }
+.batchRow:last-child .questions { border-color: transparent; }
+.batchRow:has(.questions) .outputText { font-weight: 500; }
+.batchRow:has(.questions) .stageLabel { padding-block: 2px; }
+
 .row:focus-visible, .fileStatus:focus-visible { outline: 2px solid #155eef; outline-offset: -2px; }
 .hint { color: var(--subtle); font-size: 12px; margin-top: 12px; }
 .calls { margin-top: 20px; }
@@ -117,4 +130,5 @@ button.fileStatus:hover { color: #155eef; }
   .children .stageName { padding-left: 28px; }
   .stageName { padding-left: 14px; }
   .axis { font-size: 10px; }
+  .questions { margin-left: 31px; padding-left: 28px; padding-right: 4px; }
 }
