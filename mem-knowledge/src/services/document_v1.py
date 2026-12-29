@@ -147,9 +147,14 @@ async def patch_document_configuration(
     )
     # 渠道检查可能访问模型服务，必须在文档条件更新之前完成。
     await validate_models(db, proposed, knowledge, principal, runtime, document.file_name)
+    selects_group = bool(
+        nested.get("chunking")
+        or (nested.get("qa") or {}).get("questions_per_chunk") is not None
+        or (nested.get("parsing") or {}).get("document_kind")
+    )
     saved = await db.run_sync(
         lambda session: ParserConfigurationRepository(session).update_document_configuration(
-            document, owner, current, knowledge, proposed,
+            document, owner, current, knowledge, proposed, confirm_group=selects_group,
         )
     )
     if not saved:

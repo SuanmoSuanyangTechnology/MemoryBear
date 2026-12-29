@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..errors import KnowledgeError
 from ..models.owned import Document, Knowledge, PermissionType
-from ..parser_configuration import DocumentConfiguration, KnowledgeConfiguration
+from ..parser_configuration import ConfigurationError, DocumentConfiguration, KnowledgeConfiguration
 from ..parser_configuration.fields import Scope, fields_for
 from ..repositories.parser_configuration import (
     ParserConfigurationRepository,
@@ -40,9 +40,14 @@ async def inherited_configuration(
 
 async def effective_parent_child_mode(db: AsyncSession, owner: Knowledge) -> bool | None:
     if owner.permission_id == PermissionType.Share:
-        owner = await db.run_sync(
-            lambda session: ParserConfigurationRepository(session).effective_owner(owner.id)
-        )
+        try:
+            owner = await db.run_sync(
+                lambda session: ParserConfigurationRepository(session).effective_owner(owner.id)
+            )
+        except ConfigurationError as exc:
+            raise KnowledgeError.from_code("KB_SHARE_SOURCE_UNAVAILABLE") from exc
+        if owner.status == 2:
+            raise KnowledgeError.from_code("KB_SHARE_SOURCE_UNAVAILABLE")
     if owner.configuration is None:
         raise KnowledgeError.from_code("KB_KNOWLEDGE_PARSER_CONFIG_INVALID")
     config = await inherited_configuration(db, owner.id, knowledge_configuration(owner))

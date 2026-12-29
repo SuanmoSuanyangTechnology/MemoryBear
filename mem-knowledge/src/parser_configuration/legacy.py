@@ -193,6 +193,10 @@ def document_configuration_from_legacy(
         raise KnowledgeError.from_code("KB_PARSER_CONFIG_OBJECT_REQUIRED")
     try:
         if current is not None:
+            data = {
+                key: value for key, value in data.items()
+                if value is not None or key not in {"parent_child_mode", "parent_chunk_mode"}
+            }
             # 只覆盖客户端明确提交的字段。旧客户端也可只用 parent_chunk_mode 选父子组。
             inherited = to_legacy(current)
             if "parent_chunk_mode" in data and "parent_child_mode" not in data:

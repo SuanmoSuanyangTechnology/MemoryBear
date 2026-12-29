@@ -863,13 +863,13 @@ async def apply_knowledge_update(
         await validate_requested_knowledge_models(db, {"llm_id": llm_id}, principal.tenant_id)
     if plan.write_input_error is not None:
         raise plan.write_input_error
-    # 已确认分组仅复核库级值；首次选父子还须排除准备后刚入库的 QA。
+    # 仅首次选组需要复核准备后提交的文档，使用 EXISTS，避免在锁内做全库去重。
     if current_config.chunk_method is not None:
         await _check_chunk_mode(db, knowledge, current_config, next_config)
-    elif next_config.chunk_method == "parent_child":
+    elif not knowledge.is_folder and next_config.chunk_method is not None:
         await db.run_sync(
-            lambda session: ParserConfigurationRepository(session).check_qa_reservations(
-                knowledge.id,
+            lambda session: ParserConfigurationRepository(session).check_initial_group(
+                knowledge.id, parent=next_config.chunk_method == "parent_child",
             )
         )
     if not current_config.graph_enabled and next_config.graph_enabled:

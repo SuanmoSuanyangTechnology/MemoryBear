@@ -425,7 +425,14 @@ async def apply_document_update(
                 ),
             )
         repository = AsyncParserConfigurationRepository(db)
-        if current_knowledge.chunk_method is None and (
+        # 仅改解析器等非分块参数时，保留首次选组的机会。
+        selects_group = any(
+            parser_config.get(key) is not None for key in (
+                "parent_child_mode", "parent_chunk_mode", "chunk_token_num", "delimiter",
+                "chunk_overlap", "auto_questions", "doc_type",
+            )
+        )
+        if current_knowledge.chunk_method is None and selects_group and (
             document.chunk_policy_pending
             or current_document.chunk_method != next_document.chunk_method
         ):

@@ -220,12 +220,12 @@ class ParserConfigurationRepository:
     def update_document_configuration(
         self, document: Document, owner: Knowledge,
         current: DocumentConfiguration, knowledge: KnowledgeConfiguration,
-        proposed: DocumentConfiguration,
+        proposed: DocumentConfiguration, *, confirm_group: bool = True,
     ) -> bool:
         """只更新仍归属原库的空闲文档，失败批次允许换模型后重试。"""
         try:
             # 旧版占位首次确认时先以库版本做条件更新，避免拿到文档锁后再回写库。
-            if knowledge.chunk_method is None and (
+            if confirm_group and knowledge.chunk_method is None and (
                 document.chunk_policy_pending or current.chunk_method != proposed.chunk_method
             ):
                 updated = self.session.scalar(
@@ -312,14 +312,20 @@ class ParserConfigurationRepository:
             })
             self._write(owner, confirmed, exists=True)
 
-    def check_qa_reservations(self, kb_id: UUID) -> None:
-        """仅在首次确认父子模式时复核准备阶段之后可能提交的 QA 文档。"""
-        qa = (
-            select(Document.id)
-            .join(DocumentParserConfig, DocumentParserConfig.document_id == Document.id)
-            .where(Document.kb_id == kb_id, DocumentParserConfig.doc_type == "qa")
+    def check_initial_group(self, kb_id: UUID, *, parent: bool) -> None:
+        """在已有写入事务内检查有无异组文档。文档类型可变，不能只看 QA 标记。"""
+        config = DocumentParserConfig
+        conflict = (
+            or_(config.chunk_method.is_distinct_from("parent_child"), config.doc_type == "qa")
+            if parent else
+            or_(config.chunk_method.is_(None), config.chunk_method == "parent_child")
         )
-        if self.session.scalar(select(qa.exists())):
+        incompatible = (
+            select(Document.id)
+            .outerjoin(config, config.document_id == Document.id)
+            .where(Document.kb_id == kb_id, Document.chunk_policy_pending.is_not(True), conflict)
+        )
+        if self.session.scalar(select(incompatible.exists())):
             raise KnowledgeError.from_code("KB_DOCUMENT_CHUNK_MODE_CHANGE_FORBIDDEN")
 
     def confirm_chunk_method(
@@ -339,8 +345,7 @@ class ParserConfigurationRepository:
         # 待投递 QA 的文档本身就是普通组证据；投递失败只需撤销该文档。
         if defer_qa and document.doc_type == "qa":
             return current
-        if parent:
-            self.check_qa_reservations(owner.id)
+        self.check_initial_group(owner.id, parent=parent)
         updates: dict[str, Any] = {
             "chunk_method": document.chunk_method,
             "auto_questions": current.auto_questions or 0,
