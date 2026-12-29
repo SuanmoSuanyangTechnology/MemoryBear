@@ -429,7 +429,8 @@ async def apply_document_update(
         selects_group = any(
             parser_config.get(key) is not None for key in (
                 "parent_child_mode", "parent_chunk_mode", "chunk_token_num", "delimiter",
-                "chunk_overlap", "auto_questions", "doc_type",
+                "chunk_overlap", "parent_chunk_token_num", "parent_chunk_delimiter",
+                "auto_questions", "doc_type",
             )
         )
         if current_knowledge.chunk_method is None and selects_group and (

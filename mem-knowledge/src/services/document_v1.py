@@ -16,6 +16,7 @@ from ..errors import KnowledgeError
 from ..models.owned import Document, Knowledge
 from ..parser_configuration import DocumentConfiguration, Scope, from_api, new_configuration, to_api
 from ..parser_configuration.api import configuration_error
+from ..parser_configuration.conversion import get_path
 from ..parser_configuration.entities import ConfigurationError, KnowledgeConfiguration
 from ..repositories.parser_configuration import (
     ParserConfigurationRepository,
@@ -147,10 +148,14 @@ async def patch_document_configuration(
     )
     # 渠道检查可能访问模型服务，必须在文档条件更新之前完成。
     await validate_models(db, proposed, knowledge, principal, runtime, document.file_name)
-    selects_group = bool(
-        nested.get("chunking")
-        or (nested.get("qa") or {}).get("questions_per_chunk") is not None
-        or (nested.get("parsing") or {}).get("document_kind")
+    # 空分组和关键词等辅助参数不代表已选择切分规则。0 是有效的重叠量和问题数。
+    selects_group = any(
+        get_path(nested, path, None) is not None
+        for path in (
+            "chunking.method", "chunking.max_tokens", "chunking.overlap_tokens",
+            "chunking.delimiters", "chunking.parent.mode", "chunking.parent.max_tokens",
+            "chunking.parent.delimiters", "qa.questions_per_chunk", "parsing.document_kind",
+        )
     )
     saved = await db.run_sync(
         lambda session: ParserConfigurationRepository(session).update_document_configuration(
