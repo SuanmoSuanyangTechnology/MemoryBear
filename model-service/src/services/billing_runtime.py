@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import String, case, cast, or_, select
+from sqlalchemy import String, case, cast, or_, select, true
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import aliased
 
@@ -115,17 +115,18 @@ def _resume(row, terminal, detail):
 def _scope(states=('ready', 'review')):
     meta = Record.metering_detail
     return (Record.metering_state.in_(states),
+            meta['settled_at'].as_string().is_(None),
             cast(meta['billing_version'], String) == '1',
-            meta['source'].as_string() == 'platform', meta['ledger_mode'].as_string() == 'local',
-            meta['settled_at'].as_string().is_(None))
+            meta['source'].as_string() == 'platform', meta['ledger_mode'].as_string() == 'local')
 
 
 class BillingLeases:
     """Short row locks fence ownership; no transaction spans a deduction request."""
     ttl = timedelta(seconds=30)
 
-    def __init__(self, sessions):
+    def __init__(self, sessions, *, max_call_seconds=1800):
         self.sessions = sessions
+        self.fallback_age = timedelta(seconds=max(1800, max_call_seconds))
 
     async def scan_overdue(self, limit: int, *, max_retries=5, grace=timedelta(minutes=15)) -> int:
         """Flag stale attempts, including completed batches without a logical outcome.
@@ -148,7 +149,8 @@ class BillingLeases:
         retries = (select(Issue).join(Record, Record.id == Issue.usage_record_id)
                    .where(*stale, Issue.reason == 'missing_terminal', Issue.status.in_(['open', 'retrying']),
                           Issue.tenant_id == Record.tenant_id, Issue.event_id == Record.event_id,
-                          Issue.updated_at <= cutoff)
+                          # Cap bookkeeping, not recovery: _claim still checks for a late terminal.
+                          Issue.retry_count < max_retries, Issue.updated_at <= cutoff)
                    .order_by(Issue.updated_at, Issue.id).limit(limit)
                    .with_for_update(of=(Record, Issue), skip_locked=True))
         query = (select(Record.id, Record.tenant_id, Record.event_id)
@@ -176,7 +178,10 @@ class BillingLeases:
                      reason='missing_terminal', last_error='missing_terminal', updated_at=now,
                      status='open')
                 for row in rows]).on_conflict_do_nothing().returning(Issue.id))
-            return len(due) + len(inserted.all())
+            created = len(inserted.all())
+            if max_retries == 0 and created:
+                logging.getLogger(__name__).error('Billing missing terminal count=%s retries disabled', created)
+            return len(due) + created
 
     async def claim(self, owner: str, limit: int) -> list[Usage]:
         return await self._claim(owner, limit, pending=False)
@@ -186,6 +191,70 @@ class BillingLeases:
 
     async def claim_events(self, owner, invocations, limit=200):
         return await self._claim(owner, limit, pending=False, invocations=invocations)
+
+    async def claim_fallback(self, owner: str, limit: int) -> list[Usage]:
+        """Only reconcile independent, non-stream attempts. Never synthesize a call result."""
+        if not owner or not 1 <= limit <= 100:
+            raise ValueError('invalid fallback claim')
+        now = utcnow_naive()
+        cutoff = now - self.fallback_age
+        sibling, other = aliased(Record), aliased(Issue)
+        expires = Record.metering_detail['lease_until'].as_string()
+        # Drive the scan from unresolved issues, not the historical usage table.
+        # Any sibling (including pending, another batch or a late terminal) rules out inference.
+        related = select(sibling.id).where(
+            sibling.tenant_id == Record.tenant_id, sibling.invocation_id == Record.invocation_id,
+            sibling.id != Record.id).exists()
+        blocked = select(other.id).where(other.usage_record_id == Record.id, other.id != Issue.id,
+            other.status != 'resolved', or_(other.tenant_id != Record.tenant_id,
+            other.event_id != Record.event_id, other.status == 'manual', Detail.id.is_(None),
+            other.reason.not_in(['deduct_failed', 'ledger_config', 'batch_unconfirmed', 'invalid_receipt']),
+            other.updated_at > now - timedelta(seconds=256))).correlate(Record, Issue, Detail).exists()
+        query = (select(Record, Issue, Detail).select_from(Issue)
+                 .join(Record, Record.id == Issue.usage_record_id)
+                 .outerjoin(Detail, Detail.usage_record_id == Record.id)
+                 .where(Issue.reason == 'missing_terminal', Issue.status.in_(['open', 'retrying']),
+                        Issue.retry_count >= 5, Issue.tenant_id == Record.tenant_id,
+                        Issue.event_id == Record.event_id, Record.created_at < cutoff,
+                        Record.invocation_id.is_not(None), Record.call_status.is_(None),
+                        Record.call_completed_at.is_(None), Record.stream.is_(False),
+                        Record.attempts == 1, Record.batch_index == 1, *_scope(),
+                        or_(expires.is_(None), expires <= now.isoformat()),
+                        or_(Detail.id.is_(None), Detail.status == 'pending'),
+                        or_(Issue.last_error != 'fallback_quarantined', Issue.last_error.is_(None),
+                            Issue.updated_at < now - timedelta(minutes=30)),
+                        ~blocked, ~related)
+                 .order_by(Issue.updated_at, Issue.id).limit(limit)
+                 .with_for_update(of=(Record, Issue), skip_locked=True))
+        async with self.sessions.begin() as db:
+            rows = (await db.execute(query)).all()
+            versions = {_version(r) for r, _, d in rows if d is None and r.status == 'ok'} - {None}
+            prices = {p.id: p for p in await db.scalars(select(Price).where(Price.id.in_(versions)))} if versions else {}
+            result = []
+            for row, issue, detail in rows:
+                meta = row.metering_detail
+                receipt = meta.get('receipt')
+                item = None
+                if (row.status == 'ok' and row.metering_state == 'ready' and not row.error_type
+                        and isinstance(receipt, dict) and 'reason' not in receipt
+                        and type(meta.get('cutover_version')) is int and meta['cutover_version'] > 0):
+                    item = (_resume(row, None, detail) if detail is not None
+                            else _adapt(row, prices.get(_version(row)), None))
+                elif (row.status == 'failed' and detail is None and isinstance(receipt, dict)
+                      and receipt.get('reason') == 'not_sent' and meta.get('dispatch_state') == 'unsent'
+                      and row.input_tokens is None and row.output_tokens is None and row.images_count is None):
+                    item = _adapt(row, None, None)
+                if item is None or item.problem:
+                    if issue.last_error != 'fallback_quarantined':
+                        logging.getLogger(__name__).error('Billing fallback quarantined usage=%s reason=%s',
+                            row.id, item.problem if item else 'insufficient_evidence')
+                    issue.last_error = 'fallback_quarantined'
+                    issue.updated_at = now
+                    continue
+                row.metering_detail = dict(meta, lease_owner=owner, lease_until=(utcnow_naive() + self.ttl).isoformat(),
+                                           fallback_basis='status_ok' if row.status == 'ok' else 'not_sent')
+                result.append(item)
+            return result
 
     async def _claim(self, owner: str, limit: int, *, pending: bool, invocations=None) -> list[Usage]:
         if not owner or not 1 <= limit <= 200:
@@ -203,10 +272,14 @@ class BillingLeases:
             Issue.status != 'resolved', or_(Issue.tenant_id != Record.tenant_id, Issue.event_id != Record.event_id,
                 Issue.status == 'manual', Issue.reason.not_in(recoverable),
                 (Issue.reason != 'missing_terminal') & (Issue.updated_at > cutoff)))
-        query = (select(Record, terminal.call_status)
-                 .join(terminal, (terminal.tenant_id == Record.tenant_id)
-                       & (terminal.invocation_id == Record.invocation_id)
-                       & terminal.call_status.is_not(None) & terminal.call_completed_at.is_not(None))
+        # Probe the unique invocation result only for candidates. Keep the batch limit
+        # outside this join so missing outcomes never crowd out later eligible rows.
+        outcome = (select(terminal.call_status).where(
+            terminal.tenant_id == Record.tenant_id, terminal.invocation_id == Record.invocation_id,
+            terminal.call_status.is_not(None), terminal.call_completed_at.is_not(None),
+        ).correlate(Record).limit(1).lateral())
+        query = (select(Record, outcome.c.call_status)
+                 .join_from(Record, outcome, true())
                  .where(*_scope(), or_(expires.is_(None), expires <= utcnow_naive().isoformat()),
                         ~blocked.exists())
                  .limit(limit).with_for_update(of=Record, skip_locked=True))

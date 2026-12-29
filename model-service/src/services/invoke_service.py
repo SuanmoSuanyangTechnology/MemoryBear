@@ -1417,7 +1417,7 @@ async def invoke(
             resolved = resolved.model_copy(update={"runtime": options})
         if resolved.protocol and entry.provider is ModelProvider.COMPOSITE:
             _check_custom_request(resolved.profile, request)
-        attempts = call.begin_attempt() if call is not None else attempts + 1
+        attempts = call.begin_attempt(platform=False) if call is not None else attempts + 1
         last_resolved = resolved
         if diagnostics is not None:
             diagnostics.start_candidate(resolved, attempts)
@@ -1584,6 +1584,7 @@ async def invoke(
                     call.switched = True
                 raise _not_found(request.config_id)
 
+            closing_previous = False
             try:
                 if not isinstance(request, EmbeddingInvokeRequest) or request.params.input is None:
                     return await send()
@@ -1604,11 +1605,16 @@ async def invoke(
                 data = _embedding_data(vectors)
                 if isinstance(result, InvokeOutcome):
                     if call.previous is not None:
+                        closing_previous = True
                         await protected_write(call.end_previous(success=True))
                     return replace(result, data=data)
                 return replace(result, result=data)
             except InvokeFailure as failure:
+                # Never turn an unconfirmed success into a second, failed terminal.
+                if closing_previous:
+                    raise
                 if call.previous is not None:
+                    closing_previous = True
                     failure.usage_event = await protected_write(call.end_previous())
                     failure.attempts = call.attempts
                     failure.channel_id = failure.usage_event.channel_id
@@ -1618,7 +1624,7 @@ async def invoke(
                     await record_failure(failure, "ChannelSwitchExhaustedError")
                 raise
             finally:
-                if call.previous is not None:
+                if call.previous is not None and not closing_previous:
                     await protected_write(call.end_previous())
 
         if entry.provider is ModelProvider.COMPOSITE:

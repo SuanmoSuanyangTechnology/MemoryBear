@@ -262,6 +262,12 @@ async def protected_write[T](work: Coroutine[Any, Any, T]) -> T:
         raise
 
 
+async def _confirm_write(write: Callable[[], Awaitable[bool]]) -> None:
+    # Replay the same receipt and timestamp before dispatching any further batch.
+    if not await write() and not await write():
+        raise _unavailable("平台用量状态未确认")
+
+
 async def _publish(event: UsageEvent) -> None:
     try:
         async with asyncio.timeout(1):
@@ -292,14 +298,15 @@ class PlatformCall:
     more_batches: bool = False
     dimension: int | None = None
     previous: tuple[usage.Attempt, UsageEvent] | None = None
-    deferred: Callable[[], Awaitable[bool]] | None = None
 
     def __post_init__(self) -> None:
         if self.attribution.invocation_id is not None:
             self.invocation_id = self.attribution.invocation_id
 
-    def begin_attempt(self) -> int:
-        self.previous = None
+    def begin_attempt(self, *, platform: bool = True) -> int:
+        # Private routes do not write a platform terminal for this invocation.
+        if platform:
+            self.previous = None
         self.attempts += 1
         return self.attempts
 
@@ -324,15 +331,7 @@ class PlatformCall:
         self.binding = current
         return current
 
-    async def repair_batch(self) -> None:
-        # 每批最多保留上一笔未确认的回执，不保留原始向量或输入。
-        if self.deferred is not None:
-            write, self.deferred = self.deferred, None
-            if not await write():
-                raise _unavailable("平台用量状态未确认")
-
     async def end_previous(self, *, success: bool = False) -> UsageEvent:
-        await self.repair_batch()
         assert self.previous is not None
         attempt, event = self.previous
         if not success and event.status != UsageStatus.FAILED:
@@ -343,9 +342,9 @@ class PlatformCall:
                     "error_type": "InvokeFailure",
                 }
             )
-        await usage.complete_call(
-            self.db, attempt, event.status.value, datetime.now(UTC).replace(tzinfo=None)
-        )
+        await _confirm_write(partial(
+            usage.complete_call, self.db, attempt, event.status.value, datetime.now(UTC).replace(tzinfo=None)
+        ))
         self.previous = None
         await _publish(event)
         return event
@@ -680,20 +679,24 @@ class PlatformInference:
                 except Exception:
                     logger.warning("platform speech response close failed")
                 finally:
-                    await protected_write(
-                        usage.finish(
-                            call.db,
-                            attempt,
-                            status="ok" if complete else "failed",
-                            state="ready" if complete and "quantity" in receipt else "review",
-                            input_tokens=None,
-                            output_tokens=None,
-                            latency_ms=int((time.monotonic() - start) * 1000),
-                            error_type=None if complete else "SpeechInterrupted",
-                            receipt=receipt,
-                            completed_at=datetime.now(UTC).replace(tzinfo=None),
-                        )
+                    write = partial(
+                        usage.finish, call.db, attempt,
+                        status="ok" if complete else "failed",
+                        state="ready" if complete and "quantity" in receipt else "review",
+                        input_tokens=None,
+                        output_tokens=None,
+                        latency_ms=int((time.monotonic() - start) * 1000),
+                        error_type=None if complete else "SpeechInterrupted",
+                        receipt=receipt,
+                        completed_at=datetime.now(UTC).replace(tzinfo=None),
                     )
+                    try:
+                        await protected_write(_confirm_write(write))
+                    except InvokeFailure:
+                        if complete:
+                            raise
+                        # Preserve the original stream failure, cancellation or GeneratorExit.
+                        logger.error('speech usage unconfirmed event=%s', attempt.event.event_id)
 
     async def invoke(
         self,
@@ -1041,30 +1044,35 @@ class PlatformInference:
         ok = result.data is not None
         status = UsageStatus.OK if ok else UsageStatus.FAILED
         terminal = UsageStatus.FALLBACK_SUCCEEDED if ok and call.switched else status
+        # Validation reserves a local usage record like ordinary inference. Only
+        # inspection creates a non-billable probe attempt without a reservation.
+        inspection = attempt.source == "probe"
         state = "ready" if ok and "reason" not in result.receipt else "review"
         write = partial(
             usage.finish,
             call.db,
             attempt,
             status=status.value,
-            state="not_applicable" if attempt.source == "probe" else state,
+            state="not_applicable" if inspection else state,
             input_tokens=result.input_tokens,
             output_tokens=result.output_tokens,
             latency_ms=elapsed,
             error_type=result.error_type,
             receipt=result.receipt,
             completed_at=None
-            if continuing or call.probe
+            if continuing or inspection
             else datetime.now(UTC).replace(tzinfo=None),
             call_status=terminal.value,
         )
-        await call.repair_batch()
-        recorded = await write()
-        if not recorded and ok:
-            if call.more_batches:
-                call.deferred = write
-            elif not call.probe:
-                raise _unavailable("平台用量状态未确认")
+        if inspection:
+            await write()
+        else:
+            try:
+                await _confirm_write(write)
+            except InvokeFailure:
+                if result.error_type == 'CancelledError':
+                    raise asyncio.CancelledError
+                raise
         event = attempt.event.model_copy(
             update={
                 "input_tokens": result.input_tokens
@@ -1079,7 +1087,7 @@ class PlatformInference:
                 "ts_ms": int(time.time() * 1000),
             }
         )
-        if call.probe:
+        if inspection:
             return event
         if continuing:
             call.previous = (attempt, event)
