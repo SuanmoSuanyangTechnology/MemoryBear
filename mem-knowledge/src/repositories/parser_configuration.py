@@ -107,7 +107,7 @@ class ParserConfigurationRepository:
     def get_knowledge(self, owner_id: UUID) -> KnowledgeConfiguration | None:
         return self._read(owner_id, Scope.KNOWLEDGE, self._knowledge(owner_id))
 
-    def get_effective_knowledge(self, owner_id: UUID) -> KnowledgeConfiguration | None:
+    def effective_owner(self, owner_id: UUID) -> Knowledge:
         owner = self._knowledge(owner_id)
         if owner.permission_id == "Share":
             source_id = self.session.execute(
@@ -115,8 +115,12 @@ class ParserConfigurationRepository:
             ).scalar_one_or_none()
             if source_id is None:
                 raise ConfigurationError("shared_source_not_found")
-            return self.get_knowledge(source_id)
-        return self._read(owner_id, Scope.KNOWLEDGE, owner)
+            return self._knowledge(source_id)
+        return owner
+
+    def get_effective_knowledge(self, owner_id: UUID) -> KnowledgeConfiguration | None:
+        owner = self.effective_owner(owner_id)
+        return self._read(owner.id, Scope.KNOWLEDGE, owner)
 
     def get_document(self, owner_id: UUID) -> DocumentConfiguration | None:
         return self._read(owner_id, Scope.DOCUMENT)
@@ -339,3 +343,24 @@ class AsyncParserConfigurationRepository:
                 knowledge_id, owner, data
             )
         )
+
+
+async def document_chunk_groups(db: AsyncSession, kb_id: UUID) -> set[bool | None]:
+    """只读取库内已有的分块组，保留缺少配置或组别冲突的记录。"""
+    config = DocumentParserConfig
+    rows = await db.execute(
+        select(config.chunk_method, config.doc_type)
+        .select_from(Document)
+        .outerjoin(config, config.document_id == Document.id)
+        .where(Document.kb_id == kb_id)
+        .distinct()
+    )
+    groups: set[bool | None] = set()
+    for method, doc_type in rows:
+        if method in {"default", "custom"}:
+            groups.add(False)
+        elif method == "parent_child" and doc_type != "qa":
+            groups.add(True)
+        else:
+            groups.add(None)
+    return groups

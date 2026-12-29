@@ -29,7 +29,6 @@ from ..parser_configuration import to_runtime
 from ..parser_configuration.legacy import (
     document_configuration_from_legacy,
     reflect_first_document,
-    validate_document_chunk_mode,
 )
 from ..rag.knowledge_graph import (
     GraphPipeline,
@@ -52,6 +51,7 @@ from ..tasks.state import PARSE_CLAIM_PREFIX
 from ..utils.datetime_utils import utcnow_naive
 from . import file as file_service
 from . import knowledge as knowledge_service
+from .chunk_policy import validate_document_chunk_mode
 from .document_mutation_guard import (
     DocumentMutationLeaseLost,
     async_document_mutation_guard,
@@ -235,7 +235,7 @@ async def create_document(
         raise KnowledgeError.from_code("KB_FILE_NOT_FOUND")
     current_knowledge = knowledge_configuration(knowledge)
     configuration = document_configuration_from_legacy(parser_config, current_knowledge)
-    validate_document_chunk_mode(current_knowledge, configuration)
+    await validate_document_chunk_mode(db, knowledge.id, current_knowledge, configuration)
     payload = create_data.model_copy(
         update={"created_by": principal.actor_id, "parser_config": parser_config}
     )
@@ -307,7 +307,9 @@ async def prepare_document_update(
         next_document = document_configuration_from_legacy(
             parser_config, current_knowledge, current=current_document
         )
-        validate_document_chunk_mode(current_knowledge, next_document, current=current_document)
+        await validate_document_chunk_mode(
+            db, knowledge.id, current_knowledge, next_document, current=current_document,
+        )
         if current_knowledge.chunk_method is not None and (
             (current_knowledge.chunk_method == "parent_child")
             != (current_document.chunk_method == "parent_child")
@@ -366,8 +368,8 @@ async def apply_document_update(
         )
         # Only preserve a mismatch that existed when this request was prepared;
         # a concurrent first-document update must still recheck the KB's mode.
-        validate_document_chunk_mode(
-            current_knowledge, next_document,
+        await validate_document_chunk_mode(
+            db, knowledge.id, current_knowledge, next_document,
             current=(
                 current_document
                 if plan.existing_chunk_method == current_document.chunk_method

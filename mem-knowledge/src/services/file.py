@@ -35,7 +35,6 @@ from ..parser_configuration import DocumentConfiguration, Scope, to_legacy
 from ..parser_configuration.fields import fields_for
 from ..parser_configuration.legacy import (
     document_configuration_from_legacy,
-    validate_document_chunk_mode,
 )
 from ..rag.knowledge_graph import GraphPipelineConfigError
 from ..rag.parser_config import normalize_document_parser_config
@@ -47,6 +46,7 @@ from ..repositories.parser_configuration import (
     knowledge_configuration,
 )
 from . import knowledge as knowledge_service
+from .chunk_policy import validate_document_chunk_mode
 from .folder_hierarchy import validate_file_hierarchy
 from .knowledge_file_storage import KnowledgeFileStorage, generate_kb_file_key
 from .legacy_projection import document_to_data as document_to_data
@@ -357,7 +357,7 @@ async def upload_content(
         raise KnowledgeError.from_code("KB_DOCUMENT_PARSER_CONFIG_INVALID") from exc
     current_knowledge = knowledge_configuration(knowledge)
     configuration = document_configuration_from_legacy(normalized_parser_config, current_knowledge)
-    validate_document_chunk_mode(current_knowledge, configuration)
+    await validate_document_chunk_mode(db, knowledge.id, current_knowledge, configuration)
     await require_parent_folder(db, kb_id, parent_id, principal)
     file_id = uuid.uuid4()
     digest = (await to_thread(sha256, content)).hexdigest() if record_fingerprint else None
@@ -396,14 +396,14 @@ async def persist_uploaded_content(
     await require_parent_folder(db, plan.kb_id, plan.parent_id, principal)
     try:
         current = knowledge_configuration(knowledge)
-        validate_document_chunk_mode(current, plan.configuration)
+        await validate_document_chunk_mode(db, plan.kb_id, current, plan.configuration)
         if plan.enforce_chunk_mode and current.chunk_method is None:
             if runtime is None:
                 raise RuntimeError("upload configuration initialization requires runtime")
             async with knowledge_configuration_init_lease(runtime, plan.kb_id):
                 await db.refresh(knowledge)
                 current = knowledge_configuration(knowledge)
-                validate_document_chunk_mode(current, plan.configuration)
+                await validate_document_chunk_mode(db, plan.kb_id, current, plan.configuration)
                 if current.chunk_method is None:
                     defaults = {
                         spec.column: deepcopy(getattr(plan.configuration, spec.column))

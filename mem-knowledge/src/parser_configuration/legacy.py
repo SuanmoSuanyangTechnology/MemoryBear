@@ -215,20 +215,6 @@ def document_configuration_from_legacy(
         raise KnowledgeError.from_code("KB_DOCUMENT_PARSER_CONFIG_INVALID") from exc
 
 
-def validate_document_chunk_mode(
-    knowledge: KnowledgeConfiguration,
-    document: DocumentConfiguration,
-    *,
-    current: DocumentConfiguration | None = None,
-) -> None:
-    if current is not None and document.chunk_method == current.chunk_method:
-        return
-    if knowledge.chunk_method is not None and (
-        (knowledge.chunk_method == "parent_child") != (document.chunk_method == "parent_child")
-    ):
-        raise KnowledgeError.from_code("KB_DOCUMENT_CHUNK_MODE_CHANGE_FORBIDDEN")
-
-
 def reflect_first_document(
     knowledge: KnowledgeConfiguration,
     data: dict[str, Any],

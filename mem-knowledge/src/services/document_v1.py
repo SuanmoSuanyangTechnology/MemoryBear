@@ -17,7 +17,6 @@ from ..models.owned import Document, Knowledge
 from ..parser_configuration import DocumentConfiguration, Scope, from_api, new_configuration, to_api
 from ..parser_configuration.api import configuration_error
 from ..parser_configuration.entities import ConfigurationError, KnowledgeConfiguration
-from ..parser_configuration.legacy import validate_document_chunk_mode
 from ..repositories.parser_configuration import (
     ParserConfigurationRepository,
     document_configuration,
@@ -28,6 +27,7 @@ from ..tasks.dispatch import TaskDispatcher
 from . import document as shared
 from . import file as file_service
 from . import knowledge as knowledge_service
+from .chunk_policy import validate_document_chunk_mode
 from .document_models import DOCUMENT_MEDIA_FIELDS, load_workspace_media_models_async
 from .document_processing import document_media_field
 from .document_upload_policy import validate_document_upload_extension
@@ -123,7 +123,7 @@ async def patch_document_configuration(
     knowledge = knowledge_configuration(owner)
     current = document_configuration(document)
     proposed = merge_configuration(current, nested, knowledge)
-    validate_document_chunk_mode(knowledge, proposed, current=current)
+    await validate_document_chunk_mode(db, owner.id, knowledge, proposed, current=current)
     # 渠道检查可能访问模型服务，必须在文档条件更新之前完成。
     await validate_models(db, proposed, knowledge, principal, runtime, document.file_name)
     saved = await db.run_sync(
@@ -218,7 +218,7 @@ async def prepare_upload(
     await file_service.require_parent_folder(db, kb_id, parent_id, principal)
     preset = knowledge_configuration(knowledge)
     configuration = merge_configuration(document_preset(preset), nested, preset)
-    validate_document_chunk_mode(preset, configuration)
+    await validate_document_chunk_mode(db, kb_id, preset, configuration)
     await validate_models(db, configuration, preset, principal, runtime, filename)
     file_id = uuid4()
     return file_service.UploadPlan(
