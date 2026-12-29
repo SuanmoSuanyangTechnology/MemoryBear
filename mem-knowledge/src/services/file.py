@@ -31,8 +31,7 @@ from ..models.owned import (
     Knowledge,
     UploadFingerprint,
 )
-from ..parser_configuration import DocumentConfiguration, Scope, to_legacy
-from ..parser_configuration.fields import fields_for
+from ..parser_configuration import DocumentConfiguration, to_legacy
 from ..parser_configuration.legacy import (
     document_configuration_from_legacy,
 )
@@ -41,17 +40,16 @@ from ..rag.parser_config import normalize_document_parser_config
 from ..repositories import document as document_repository
 from ..repositories import file as file_repository
 from ..repositories.parser_configuration import (
-    AsyncParserConfigurationRepository,
+    QAInitialization,
     document_configuration,
     knowledge_configuration,
 )
 from . import knowledge as knowledge_service
-from .chunk_policy import validate_document_chunk_mode
+from .chunk_policy import inherited_configuration, validate_document_chunk_mode
 from .folder_hierarchy import validate_file_hierarchy
 from .knowledge_file_storage import KnowledgeFileStorage, generate_kb_file_key
 from .legacy_projection import document_to_data as document_to_data
 from .qa_export import cleanup_export_file, iter_export_file
-from .upload_leases import knowledge_configuration_init_lease
 from .write_validation import validate_file_size_text, validate_write_fields
 
 logger = logging.getLogger(__name__)
@@ -95,7 +93,7 @@ class UploadPlan:
     parser_id: str
     configuration: DocumentConfiguration
     digest: str | None = None
-    enforce_chunk_mode: bool = False
+    chunk_policy_pending: bool = False
 
     @property
     def parser_config(self) -> dict[str, Any]:
@@ -107,6 +105,7 @@ class UploadOutcome:
     file_id: uuid.UUID
     document_id: uuid.UUID
     document_data: dict[str, Any]
+    qa_init: QAInitialization | None = None
 
 
 @dataclass
@@ -311,8 +310,8 @@ async def create_folder(
     )
 
 
-def _document_parser_config(knowledge: Knowledge, *, inherit: bool) -> dict[str, Any]:
-    config = {
+def _document_parser_config() -> dict[str, Any]:
+    return {
         "layout_recognize": "plain",
         "chunk_token_num": 128,
         "delimiter": "\n",
@@ -320,9 +319,6 @@ def _document_parser_config(knowledge: Knowledge, *, inherit: bool) -> dict[str,
         "auto_questions": 0,
         "html4excel": "false",
     }
-    if inherit:
-        config.update(to_legacy(knowledge_configuration(knowledge)))
-    return config
 
 
 async def upload_content(
@@ -347,15 +343,17 @@ async def upload_content(
     knowledge = await knowledge_service.get_knowledge(db, kb_id, principal)
     if knowledge is None:
         raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
+    current_knowledge = knowledge_configuration(knowledge)
+    pending = parser_config is None and current_knowledge.chunk_method is None
+    if parser_config is None:
+        parser_config = _document_parser_config()
+        preset = await inherited_configuration(db, kb_id, current_knowledge)
+        if inherit_parser_config or preset.chunk_method == "parent_child":
+            parser_config.update(to_legacy(preset))
     try:
-        normalized_parser_config = normalize_document_parser_config(
-            parser_config
-            if parser_config is not None
-            else _document_parser_config(knowledge, inherit=inherit_parser_config)
-        )
+        normalized_parser_config = normalize_document_parser_config(parser_config)
     except (ValueError, GraphPipelineConfigError) as exc:
         raise KnowledgeError.from_code("KB_DOCUMENT_PARSER_CONFIG_INVALID") from exc
-    current_knowledge = knowledge_configuration(knowledge)
     configuration = document_configuration_from_legacy(normalized_parser_config, current_knowledge)
     await validate_document_chunk_mode(db, knowledge.id, current_knowledge, configuration)
     await require_parent_folder(db, kb_id, parent_id, principal)
@@ -373,6 +371,7 @@ async def upload_content(
         parser_id=parser_id,
         configuration=configuration,
         digest=digest,
+        chunk_policy_pending=pending,
     )
 
 
@@ -397,24 +396,6 @@ async def persist_uploaded_content(
     try:
         current = knowledge_configuration(knowledge)
         await validate_document_chunk_mode(db, plan.kb_id, current, plan.configuration)
-        if plan.enforce_chunk_mode and current.chunk_method is None:
-            if runtime is None:
-                raise RuntimeError("upload configuration initialization requires runtime")
-            async with knowledge_configuration_init_lease(runtime, plan.kb_id):
-                await db.refresh(knowledge)
-                current = knowledge_configuration(knowledge)
-                await validate_document_chunk_mode(db, plan.kb_id, current, plan.configuration)
-                if current.chunk_method is None:
-                    defaults = {
-                        spec.column: deepcopy(getattr(plan.configuration, spec.column))
-                        for spec in fields_for(Scope.KNOWLEDGE)
-                        if spec.scope == Scope.COMMON
-                    }
-                    await AsyncParserConfigurationRepository(db).write_knowledge(
-                        knowledge,
-                        lambda _: current.model_copy(update=defaults),
-                        lock=False,
-                    )
         db_file = await file_repository.add_file_async(
             db,
             FileCreate(
@@ -428,6 +409,7 @@ async def persist_uploaded_content(
             ),
             file_id=plan.file_id,
         )
+        qa_init = QAInitialization() if plan.configuration.doc_type == "qa" else None
         document = await document_repository.add_document_async(
             db,
             DocumentCreate(
@@ -442,6 +424,8 @@ async def persist_uploaded_content(
                 parser_config=deepcopy(plan.parser_config),
             ),
             configuration=plan.configuration,
+            qa_init=qa_init,
+            chunk_policy_pending=plan.chunk_policy_pending and current.chunk_method is None,
         )
         save_result.document_id = cast(uuid.UUID, document.id)
         if plan.digest is not None:
@@ -451,6 +435,7 @@ async def persist_uploaded_content(
             file_id=db_file.id,
             document_id=document.id,
             document_data=document_to_data(document),
+            qa_init=qa_init,
         )
         save_result.outcome = outcome
         if commit:

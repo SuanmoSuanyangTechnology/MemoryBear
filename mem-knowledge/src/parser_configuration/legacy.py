@@ -213,39 +213,3 @@ def document_configuration_from_legacy(
         )
     except ValueError as exc:
         raise KnowledgeError.from_code("KB_DOCUMENT_PARSER_CONFIG_INVALID") from exc
-
-
-def reflect_first_document(
-    knowledge: KnowledgeConfiguration,
-    data: dict[str, Any],
-) -> KnowledgeConfiguration:
-    merged = to_legacy(knowledge)
-    merged.update(normalize_document_parser_config(data))
-    if "parent_child_mode" in merged:
-        merged["parent_child_mode"] = _parent_child_enabled(merged["parent_child_mode"])
-    try:
-        validate_legacy_qa(merged, knowledge=True)
-        config = cast(
-            KnowledgeConfiguration,
-            from_legacy(
-                merged,
-                Scope.KNOWLEDGE,
-                context=KnowledgeContext(
-                    knowledge_type=knowledge.knowledge_type,
-                    image2text_id=knowledge.image2text_id,
-                    audio2text_id=knowledge.audio2text_id,
-                    video2text_id=knowledge.video2text_id,
-                ),
-                source_config=knowledge if knowledge.source_issues() else None,
-            ).config,
-        )
-    except ValueError as exc:
-        raise KnowledgeError.from_code("KB_KNOWLEDGE_PARSER_CONFIG_INVALID") from exc
-    if config.third_party_platform != knowledge.third_party_platform:
-        raise immutable_field("third_party_platform")
-    return config.model_copy(
-        update={
-            "index_strategy": knowledge.index_strategy,
-            "multimodal_enabled": knowledge.multimodal_enabled,
-        }
-    )

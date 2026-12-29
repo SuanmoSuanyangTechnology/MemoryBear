@@ -28,7 +28,6 @@ from ..models.owned import (
 from ..parser_configuration import to_runtime
 from ..parser_configuration.legacy import (
     document_configuration_from_legacy,
-    reflect_first_document,
 )
 from ..rag.knowledge_graph import (
     GraphPipeline,
@@ -42,6 +41,7 @@ from ..repositories import document as document_repository
 from ..repositories.file import bindable_file
 from ..repositories.parser_configuration import (
     AsyncParserConfigurationRepository,
+    ParserConfigurationRepository,
     document_configuration,
     knowledge_configuration,
 )
@@ -308,7 +308,8 @@ async def prepare_document_update(
             parser_config, current_knowledge, current=current_document
         )
         await validate_document_chunk_mode(
-            db, knowledge.id, current_knowledge, next_document, current=current_document,
+            db, knowledge.id, current_knowledge, next_document,
+            current=None if document.chunk_policy_pending else current_document,
         )
         if current_knowledge.chunk_method is not None and (
             (current_knowledge.chunk_method == "parent_child")
@@ -368,20 +369,27 @@ async def apply_document_update(
         )
         # Only preserve a mismatch that existed when this request was prepared;
         # a concurrent first-document update must still recheck the KB's mode.
-        await validate_document_chunk_mode(
-            db, knowledge.id, current_knowledge, next_document,
-            current=(
-                current_document
-                if plan.existing_chunk_method == current_document.chunk_method
-                else None
-            ),
-        )
+        if current_knowledge.chunk_method is not None:
+            await validate_document_chunk_mode(
+                db, knowledge.id, current_knowledge, next_document,
+                current=(
+                    current_document
+                    if plan.existing_chunk_method == current_document.chunk_method
+                    else None
+                ),
+            )
         repository = AsyncParserConfigurationRepository(db)
-        if current_knowledge.chunk_method is None:
-            await repository.write_knowledge(knowledge, lambda _: reflect_first_document(
-                current_knowledge, parser_config
-            ))
+        if current_knowledge.chunk_method is None and (
+            document.chunk_policy_pending
+            or current_document.chunk_method != next_document.chunk_method
+        ):
+            await db.run_sync(
+                lambda session: ParserConfigurationRepository(session).confirm_chunk_method(
+                    knowledge, next_document,
+                )
+            )
         await repository.write_document(plan.knowledge_id, document, lambda _: next_document)
+        document.chunk_policy_pending = False
     graph_config = to_runtime(knowledge_configuration(knowledge))
     for name in _EDITABLE_FIELDS.intersection(plan.update_fields) - {"parser_config"}:
         setattr(document, name, plan.update_fields[name])

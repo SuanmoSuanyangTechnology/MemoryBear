@@ -13,6 +13,7 @@ from ..api.dependencies import Principal
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
 from ..models.owned import FILE_ROLE_SOURCE, Document, File, UploadFingerprint
+from ..repositories.parser_configuration import ParserConfigurationRepository
 from . import file as file_service
 from .knowledge_file_storage import KnowledgeFileStorage
 
@@ -170,6 +171,12 @@ async def discard_unpublished_qa_upload(
 ) -> None:
     try:
         async with runtime.database.async_session() as db:
+            if outcome.qa_init is not None:
+                await db.run_sync(
+                    lambda session: ParserConfigurationRepository(session).undo_qa_initialization(
+                        plan.kb_id, outcome.document_id, outcome.qa_init,
+                    )
+                )
             await db.execute(delete(Document).where(
                 Document.id == outcome.document_id, Document.file_id == outcome.file_id,
             ))

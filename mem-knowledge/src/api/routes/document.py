@@ -19,6 +19,7 @@ from ...errors import KnowledgeError
 from ...infrastructure.streaming import ClosingStreamingResponse
 from ...services import document as document_service
 from ...services import file as file_service
+from ...services.chunk_policy import confirm_pending_document
 from ...services.knowledge_file_storage import KnowledgeFileStorage
 from ...services.knowledge_metadata import KnowledgeMetadataService
 from ...tasks.dispatch import TaskDispatcher
@@ -268,6 +269,9 @@ async def parse_documents(
                 if document_service.document_configuration(document).doc_type == "qa" else None
             ),
         )
+        if document.chunk_policy_pending:
+            await confirm_pending_document(db, document)
+            await db.commit()
     result = await document_service.claim_and_dispatch_parse(
         runtime,
         TaskDispatcher(runtime=runtime),

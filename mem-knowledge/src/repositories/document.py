@@ -14,7 +14,7 @@ from ..models.owned import Document, Knowledge
 from ..parser_configuration import DocumentConfiguration
 from ..utils.datetime_utils import utcnow_naive
 from ..utils.progress import progress_line
-from .parser_configuration import AsyncParserConfigurationRepository
+from .parser_configuration import AsyncParserConfigurationRepository, QAInitialization
 
 logger = logging.getLogger(__name__)
 
@@ -60,17 +60,23 @@ async def add_document_async(
     document: DocumentCreate,
     *,
     configuration: DocumentConfiguration | None = None,
+    chunk_policy_pending: bool = False,
+    qa_init: QAInitialization | None = None,
 ) -> Document:
     """Add a document row without taking ownership of the transaction."""
 
     values = document.model_dump()
     data = values.pop("parser_config")
-    db_document = Document(**values, chunks_initialized=True)
+    db_document = Document(
+        **values, chunks_initialized=True, chunk_policy_pending=chunk_policy_pending,
+    )
     repository = AsyncParserConfigurationRepository(db)
     if configuration is None:
         await repository.write_legacy_document(document.kb_id, db_document, data)
     else:
-        await repository.write_document(document.kb_id, db_document, lambda _: configuration)
+        await repository.write_document(
+            document.kb_id, db_document, lambda _: configuration, qa_init=qa_init,
+        )
     return db_document
 
 

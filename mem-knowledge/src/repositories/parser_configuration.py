@@ -1,6 +1,8 @@
 """Configuration and rollback snapshots written inside the caller's transaction."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, cast
 from uuid import UUID
 
@@ -9,6 +11,7 @@ from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from ..errors import KnowledgeError
 from ..models.owned import (
     Document,
     DocumentParserConfig,
@@ -25,6 +28,14 @@ from ..utils.datetime_utils import utcnow_naive
 
 KnowledgeChange = Callable[[KnowledgeConfiguration | None], KnowledgeConfiguration]
 DocumentChange = Callable[[DocumentConfiguration | None], DocumentConfiguration]
+
+
+@dataclass
+class QAInitialization:
+    """仅用于确定未投递时的补偿，版本变化后禁止还原。"""
+
+    version: datetime | None = None
+    previous_questions: int | None = None
 
 
 def _hide_configuration_values(error: Exception) -> None:
@@ -223,6 +234,27 @@ class ParserConfigurationRepository:
     ) -> bool:
         """只更新仍归属原库的空闲文档，失败批次允许换模型后重试。"""
         try:
+            # 旧版占位首次确认时先以库版本做条件更新，避免拿到文档锁后再回写库。
+            if knowledge.chunk_method is None and (
+                document.chunk_policy_pending or current.chunk_method != proposed.chunk_method
+            ):
+                updated = self.session.scalar(
+                    update(Knowledge)
+                    .where(
+                        Knowledge.id == owner.id,
+                        Knowledge.workspace_id == owner.workspace_id,
+                        Knowledge.updated_at == owner.updated_at,
+                        Knowledge.status != 2,
+                    )
+                    .values(updated_at=utcnow_naive())
+                    .returning(Knowledge.id)
+                )
+                if updated is None:
+                    return False
+                self.session.refresh(owner)
+                if knowledge_configuration(owner) != knowledge:
+                    return False
+                knowledge = self.confirm_chunk_method(owner, proposed)
             changed = self.session.scalar(
                 update(Document)
                 .where(
@@ -238,7 +270,7 @@ class ParserConfigurationRepository:
                         Knowledge.status != 2,
                     ).exists(),
                 )
-                .values(updated_at=utcnow_naive())
+                .values(updated_at=utcnow_naive(), chunk_policy_pending=False)
                 .returning(Document.id)
             )
             if changed is None:
@@ -253,17 +285,53 @@ class ParserConfigurationRepository:
             _hide_configuration_values(exc)
             raise
 
+    def confirm_chunk_method(
+        self, owner: Knowledge, document: DocumentConfiguration,
+    ) -> KnowledgeConfiguration:
+        """在已有的库写事务中复核组别，只用最新配置补齐尚未确定的分块参数。"""
+        current = knowledge_configuration(owner)
+        parent = document.chunk_method == "parent_child"
+        if owner.status == 2:
+            raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
+        if (parent and document.doc_type == "qa") or (
+            current.chunk_method is not None and parent != (current.chunk_method == "parent_child")
+        ):
+            raise KnowledgeError.from_code("KB_DOCUMENT_CHUNK_MODE_CHANGE_FORBIDDEN")
+        if current.chunk_method is not None:
+            return current
+        updates: dict[str, Any] = {
+            "chunk_method": document.chunk_method,
+            "auto_questions": current.auto_questions or 0,
+        }
+        if document.doc_type != "qa":
+            for spec in fields_for(Scope.DOCUMENT):
+                if spec.api_path.startswith("chunking.") or spec.column == "auto_questions":
+                    updates[spec.column] = getattr(document, spec.column)
+        confirmed = current.model_copy(update=updates)
+        self._write(owner, confirmed, exists=True)
+        return confirmed
+
     def write_document(
-        self, knowledge_id: UUID, owner: Document | UUID, change: DocumentChange
+        self, knowledge_id: UUID, owner: Document | UUID, change: DocumentChange,
+        *, qa_init: QAInitialization | None = None,
     ) -> DocumentConfiguration:
         try:
             with self.session.no_autoflush:
-                self._knowledge(knowledge_id, lock=True)
+                knowledge = self._knowledge(knowledge_id, lock=True)
+                initial = None
                 if isinstance(owner, Document) and (
                     inspect(owner).transient or inspect(owner).pending
                 ):
                     if owner.kb_id != knowledge_id:
                         raise ConfigurationError("document_knowledge_mismatch")
+                    initial = change(None)
+                    # 沿用写文档已有的锁，提交顺序始终是库、库配置、文档、文档配置。
+                    if owner.chunk_policy_pending is False:
+                        before = knowledge_configuration(knowledge) if qa_init is not None else None
+                        self.confirm_chunk_method(knowledge, initial)
+                        if qa_init is not None and before and before.chunk_method is None:
+                            qa_init.version = knowledge.configuration.updated_at
+                            qa_init.previous_questions = before.auto_questions
                     self.session.add(owner)
                     self.session.flush([owner])
                 owner_id = cast(UUID, owner.id) if isinstance(owner, Document) else owner
@@ -276,13 +344,45 @@ class ParserConfigurationRepository:
                 if locked is None:
                     raise ConfigurationError("document_not_found")
                 current = self._read(owner_id, Scope.DOCUMENT)
-                config = change(current)
+                config = initial if initial is not None else change(current)
                 self._write(locked, config, current is not None)
                 return config
         except Exception as exc:
             _hide_configuration_values(exc)
             self.session.rollback()
             raise
+
+    def undo_qa_initialization(
+        self, kb_id: UUID, document_id: UUID, ticket: QAInitialization,
+    ) -> None:
+        if ticket.version is None:
+            return
+        # 仅补偿仍是本次初始化的版本。与配置保存保持库行在前的顺序。
+        changed = self.session.scalar(
+            update(Knowledge).where(
+                Knowledge.id == kb_id, Knowledge.status != 2,
+                select(KnowledgeParserConfig.knowledge_id).where(
+                    KnowledgeParserConfig.knowledge_id == kb_id,
+                    KnowledgeParserConfig.updated_at == ticket.version,
+                ).exists(),
+            ).values(updated_at=utcnow_naive()).returning(Knowledge.id)
+        )
+        if changed is None:
+            return
+        owner = self._knowledge(kb_id)
+        self.session.refresh(owner, ["configuration"])
+        if owner.configuration.updated_at != ticket.version:
+            return
+        others = select(Document.id).where(
+            Document.kb_id == kb_id, Document.id != document_id,
+            Document.chunk_policy_pending.is_not(True),
+        )
+        if self.session.scalar(select(others.exists())):
+            return
+        original = knowledge_configuration(owner).model_copy(
+            update={"chunk_method": None, "auto_questions": ticket.previous_questions},
+        )
+        self._write(owner, original, exists=True)
 
     def write_legacy_document(
         self, knowledge_id: UUID, owner: Document | UUID, data: dict[str, Any],
@@ -327,11 +427,12 @@ class AsyncParserConfigurationRepository:
         )
 
     async def write_document(
-        self, knowledge_id: UUID, owner: Document | UUID, change: DocumentChange
+        self, knowledge_id: UUID, owner: Document | UUID, change: DocumentChange,
+        *, qa_init: QAInitialization | None = None,
     ) -> DocumentConfiguration:
         return await self.session.run_sync(
             lambda session: ParserConfigurationRepository(session).write_document(
-                knowledge_id, owner, change
+                knowledge_id, owner, change, qa_init=qa_init,
             )
         )
 
@@ -345,22 +446,33 @@ class AsyncParserConfigurationRepository:
         )
 
 
-async def document_chunk_groups(db: AsyncSession, kb_id: UUID) -> set[bool | None]:
-    """只读取库内已有的分块组，保留缺少配置或组别冲突的记录。"""
+async def document_chunk_groups(
+    db: AsyncSession, kb_ids: set[UUID],
+) -> dict[UUID, set[bool | None]]:
+    return await db.run_sync(load_document_chunk_groups, kb_ids)
+
+
+def load_document_chunk_groups(
+    db: Session, kb_ids: set[UUID],
+) -> dict[UUID, set[bool | None]]:
+    """仅在库级策略未确定时批量读取历史证据，不把旧版上传占位当作确认。"""
+    if not kb_ids:
+        return {}
     config = DocumentParserConfig
-    rows = await db.execute(
-        select(config.chunk_method, config.doc_type)
+    rows = db.execute(
+        select(Document.kb_id, config.chunk_method, config.doc_type)
         .select_from(Document)
         .outerjoin(config, config.document_id == Document.id)
-        .where(Document.kb_id == kb_id)
+        .where(Document.kb_id.in_(kb_ids), Document.chunk_policy_pending.is_not(True))
         .distinct()
     )
-    groups: set[bool | None] = set()
-    for method, doc_type in rows:
+    result: dict[UUID, set[bool | None]] = {}
+    for kb_id, method, doc_type in rows:
+        groups = result.setdefault(kb_id, set())
         if method in {"default", "custom"}:
             groups.add(False)
         elif method == "parent_child" and doc_type != "qa":
             groups.add(True)
         else:
             groups.add(None)
-    return groups
+    return result
