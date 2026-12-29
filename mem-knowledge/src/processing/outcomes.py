@@ -3,21 +3,22 @@
 from __future__ import annotations
 
 from collections import OrderedDict, defaultdict
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from threading import BoundedSemaphore
 from uuid import UUID
 
-from sqlalchemy import and_, event, inspect, or_, select, tuple_
+from sqlalchemy import and_, event, func, inspect, or_, select, tuple_
 from sqlalchemy.orm import Session
 
-from ..models.owned import Document
+from ..models.owned import Chunk, Document
 from ..models.owned import DocumentProcessingRun as Run
 from ..models.owned import DocumentProcessingStage as Stage
 from ..models.owned import WikiDocumentState as Wiki
 from ..models.owned import WikiFAQGenerationJob as Job
 from ..models.owned import WikiPageVersion as Version
-from .query import postprocess_stage, read_postprocess
+from .query import postprocess_stage, read_postprocess, sealed_index_failure
 from .state import OPEN_STAGES
 from .telemetry import STAGE_LABELS, VERDICTS, DocumentTelemetry, Link, Parent, _failure, finish
 
@@ -39,12 +40,14 @@ class _Changes:
     sources: set[tuple[UUID, int]] = field(default_factory=set)
     batches: set[tuple[UUID, str]] = field(default_factory=set)
     snapshots: set[UUID] = field(default_factory=set)
+    receipts: dict[UUID, int] = field(default_factory=dict)
 
     def merge(self, child: _Changes):
         self.runs.update(child.runs)
         self.sources.update(child.sources)
         self.batches.update(child.batches)
         self.snapshots.update(child.snapshots)
+        self.receipts.update(child.receipts)
 
 
 def _transaction(db: Session):
@@ -98,6 +101,54 @@ def _changed(db: Session, _context):
 
 def _rollback(db: Session):
     db.info.get("trace_changes", {}).pop(_transaction(db), None)
+
+
+def _index_receipts(db: Session, revisions: Mapping[UUID, int]):
+    """仅查已确认失败的同批回执。没有执行端证据时不推断模型、耗时和请求标识。"""
+    missing = Chunk.index_error.in_(
+        (
+            '{"model_message": "模型不存在"}',
+            '{"model_message":"模型不存在"}',
+        )
+    )
+    rows = db.execute(
+        select(
+            Run,
+            func.count(),
+            func.max(Chunk.index_attempts),
+            func.count().filter(missing),
+        )
+        .join(Document, and_(Document.id == Run.document_id, Document.kb_id == Run.kb_id))
+        .join(
+            Chunk,
+            and_(
+                Chunk.knowledge_id == Run.kb_id,
+                Chunk.document_id == Run.document_id,
+                Chunk.batch_id == Run.source_batch_id,
+                Chunk.index_status == "failed",
+            ),
+        )
+        .where(
+            tuple_(Run.run_id, Run.revision).in_(list(revisions.items())),
+            sealed_index_failure(),
+            Document.chunks_delete_requested_at.is_(None),
+            Run.trace_id.is_not(None),
+            Run.parent_span_id.is_not(None),
+        )
+        .group_by(Run.run_id)
+    )
+    for run, count, attempts, not_found in rows:
+        fields = {
+            "入库": "失败",
+            "后处理": "未执行",
+            "依据": "同批分块失败回执",
+            "失败分块数": count,
+        }
+        if not_found:
+            fields["模型不存在的分块数"] = not_found
+        if not_found == count:
+            fields["错误分类"] = "模型不存在"
+        yield run, ("failure", "indexing", attempts, "KB_INDEX_WRITE_FAILED", fields)
 
 
 def _targets(db: Session, changes: _Changes):
@@ -226,6 +277,7 @@ class OutcomeReporter:
     def watch(self, db: Session):
         try:
             db.info["trace_graph_result"] = _graph
+            db.info["trace_index_receipts"] = self._receipts
             event.listen(db, "after_flush", _changed)
             event.listen(db, "after_commit", self._committed)
             event.listen(db, "after_rollback", _rollback)
@@ -242,6 +294,16 @@ class OutcomeReporter:
             if tx.nested:
                 pending.setdefault(tx.parent, _Changes()).merge(changes)
                 return
+            self._submit(changes)
+        except Exception as exc:
+            _failure("提取结算摘要", exc)
+
+    def _receipts(self, revisions: dict[UUID, int]):
+        if revisions:
+            self._submit(_Changes(receipts=revisions))
+
+    def _submit(self, changes: _Changes):
+        try:
             if not self.capacity.acquire(blocking=False):
                 _failure("结算队列已满", BufferError())
                 return
@@ -253,12 +315,23 @@ class OutcomeReporter:
         except Exception as exc:
             _failure("提交结算摘要", exc)
 
+    def _results(self, db: Session, changes: _Changes):
+        if changes.receipts:
+            pending = {
+                key: version
+                for key, version in changes.receipts.items()
+                if key not in self._recent or self._recent[key][0] != version
+            }
+            if pending:
+                yield from _index_receipts(db, pending)
+        for run, stages, source, diagnostics in _targets(db, changes):
+            yield run, _verdict(run, stages, source, diagnostics)
+
     def _report(self, changes: _Changes):
         try:
             results = []
             with self.database.sync_session() as db:
-                for run, stages, source, diagnostics in _targets(db, changes):
-                    verdict = _verdict(run, stages, source, diagnostics)
+                for run, verdict in self._results(db, changes):
                     if verdict:
                         link = Link(
                             self.telemetry,

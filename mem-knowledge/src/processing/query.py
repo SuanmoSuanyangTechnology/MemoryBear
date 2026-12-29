@@ -343,6 +343,17 @@ def postprocess_stage(
     return result
 
 
+def sealed_index_failure():
+    """仅接受当前来源批次已封口、旧进度已结算的索引失败。另须核对失败分块。"""
+    return and_(
+        Run.document_status == "finalizing",
+        Document.active_batch_id == Run.source_batch_id,
+        Document.active_batch_sealed_at.is_not(None),
+        Document.run == 0,
+        Document.progress < 0,
+    )
+
+
 async def _read(
     db: AsyncSession, principal: Principal, kb_id: UUID, ids: list[UUID], *, detail: bool
 ):
@@ -356,13 +367,7 @@ async def _read(
     )
     # 兼容只结算旧字段的索引回执。仅在同一批次已经封口且明确失败时核对失败块，
     # 不把派发待确认、索引重试或上一轮失败投影到当前轮次，也不在读取时补写状态。
-    legacy_failure = and_(
-        Run.document_status == "finalizing",
-        Document.active_batch_id == Run.source_batch_id,
-        Document.active_batch_sealed_at.is_not(None),
-        Document.run == 0,
-        Document.progress < 0,
-    )
+    legacy_failure = sealed_index_failure()
     failed_chunks = select(Chunk.index_attempts).where(
         Chunk.knowledge_id == kb_id,
         Chunk.document_id == Run.document_id,
@@ -399,6 +404,13 @@ async def _read(
             index_failures[run.document_id] = failed
         elif not detail and failed:
             index_failures[run.document_id] = None
+    # 部分执行进程只留下分块回执。已有鉴权查询发现确证的失败时，
+    # 仅将本轮标识交给观测端，不在读取事务中回写状态、调用模型或请求 Langfuse。
+    if index_failures and (notify := db.info.get("trace_index_receipts")):
+        notify({
+            r.run_id: r.revision for key, r in runs.items()
+            if key in index_failures and r.trace_id and r.parent_span_id
+        })
     post = await db.run_sync(
         read_postprocess,
         principal,
