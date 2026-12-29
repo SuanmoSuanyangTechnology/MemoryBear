@@ -136,7 +136,7 @@ const mapCustomModelView = (
     catalog_model_id: model.model_id ?? null,
     name: model.display_name || model.upstream_model_id,
     model_id: model.upstream_model_id,
-    type: model.type || '',
+    type: normalizePlazaType(model.type),
     provider: connection.provider,
     connection_id: connection.connection_id,
     connection_name: connection.connection_name,
