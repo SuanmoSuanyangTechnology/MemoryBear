@@ -65,6 +65,7 @@ const Share: FC = () => {
   }, [location.state]);
   const formatInfoItems = (data: V1KnowledgeListItem): InfoItem[] => {
     const multimodalEnabled = data.processing_configuration?.multimodal?.enabled === true;
+    const isQa = isQaLibrary(data.type);
     const items: InfoItem[] = [
       { 
         key: 'name',
@@ -72,18 +73,27 @@ const Share: FC = () => {
         value: data.name ?? '-',
         icon: kbNameIcon,
       },
-      {
-        key: 'doc_num',
-        label: t('knowledgeBase.doc_num'),
-        value: data.doc_num ?? 0,
-        icon: kbDataIcon,
-      },
-      {
-        key: 'chunk_num',
-        label: t('knowledgeBase.chunk_num'),
-        value: data.chunk_num ?? 0,
-        icon: kbSizeIcon,
-      },
+      ...(isQa
+        ? [{
+            key: 'qa_count',
+            label: t('knowledgeBase.qa_count'),
+            value: data.qa_count ?? 0,
+            icon: kbDataIcon,
+          }]
+        : [
+            {
+              key: 'doc_num',
+              label: t('knowledgeBase.doc_num'),
+              value: data.doc_num ?? 0,
+              icon: kbDataIcon,
+            },
+            {
+              key: 'chunk_num',
+              label: t('knowledgeBase.chunk_num'),
+              value: data.chunk_num ?? 0,
+              icon: kbSizeIcon,
+            },
+          ]),
       {
         key: 'embedding_id',
         label: t('knowledgeBase.embedding_id') + ' ' + 'model',
@@ -178,6 +188,14 @@ const Share: FC = () => {
     );
   }
 
+  const getCreatorLabel = () => {
+    const user = knowledgeBase.created_user;
+    const workspaceName = user?.current_workspace_name;
+    const username = user?.username;
+    if (workspaceName && username) return `${workspaceName} · ${username}`;
+    return username || workspaceName || '-';
+  };
+
   return (
     <Flex vertical className="rb:h-full rb:max-h-full rb:overflow-hidden">
       <Flex align="center" gap={8} className="rb:w-full rb:mb-2!">
@@ -203,7 +221,7 @@ const Share: FC = () => {
       </Flex>
       <Flex align="center" gap={8} className="rb:w-full rb:mb-3!">
         <img src={shareUserIcon} className='rb:size-4 rb:ml-2' />
-          <span className='rb:text-gray-500 rb:text-xs'>{knowledgeBase.created_by}</span>
+          <span className='rb:text-gray-500 rb:text-xs'>{getCreatorLabel()}</span>
           <img src={timestampIcon} className='rb:size-4 rb:ml-2' />
           <span className='rb:text-gray-500 rb:text-xs'>{formatDateTime(knowledgeBase.created_at)}</span>
       </Flex>
