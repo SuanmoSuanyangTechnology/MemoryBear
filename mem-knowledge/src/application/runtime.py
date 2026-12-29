@@ -195,6 +195,12 @@ class ProcessRuntime:
         self.storage = StorageManager(self.settings)
         self.model_runtime = ModelInvokeRuntime(self.settings)
         self.document_telemetry = DocumentTelemetry(self.settings)
+        self._outcomes = None
+        if self.document_telemetry.enabled:
+            from ..processing.outcomes import OutcomeReporter
+
+            self._outcomes = OutcomeReporter(self.database, self.document_telemetry)
+            self.database.on_session_open = self._outcomes.watch
 
     @property
     def pid(self) -> int:
@@ -332,6 +338,8 @@ class ProcessRuntime:
                 errors.append(exc)
 
     def _close_sync_resources(self, errors: list[Exception]) -> None:
+        if self._outcomes:
+            self._outcomes.close()
         self.document_telemetry.flush()
         for close in (
             self.redis.close_sync,

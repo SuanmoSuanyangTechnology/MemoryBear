@@ -37,7 +37,7 @@ from redbear_model.runtime.remote import (
 )
 
 from ...application.config import KnowledgeSettings
-from ...processing.telemetry import Generation
+from ...processing.telemetry import Generation, model_request_id
 from .errors import ModelInvokeProtocolError, ModelInvokeUnavailableError, to_invoke_error
 from .usage_context import get_usage_resource
 
@@ -84,7 +84,7 @@ def invoke_target(context: ModelCallContext) -> InvokeTarget:
         workspace_id=context.workspace_id,
         resource_type=resource.resource_type if resource else None,
         resource_id=_uuid_or_none(resource.resource_id) if resource else None,
-        trace_id=context.trace_id or get_trace_id() or None,
+        trace_id=context.trace_id or get_trace_id() or model_request_id(),
     )
 
 

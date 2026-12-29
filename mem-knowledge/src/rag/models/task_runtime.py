@@ -18,6 +18,7 @@ from redbear_model import (
     ModelConfigSnapshot,
 )
 
+from ...processing.telemetry import resolved_model
 from ...repositories.model_registry import SyncSQLModelRegistry
 
 if TYPE_CHECKING:
@@ -41,6 +42,7 @@ class TaskModelFactory:
             config = SyncSQLModelRegistry(session).get_model_config(
                 model_config_id, tenant_id
             )
+        resolved_model(model_config_id, getattr(config, "name", None))
         if config is None:
             raise ModelConfigNotFoundError(model_config_id)
         if config.is_deprecated:

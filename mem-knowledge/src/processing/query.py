@@ -8,6 +8,7 @@ from uuid import UUID
 
 from sqlalchemy import String, and_, case, cast, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from ..api.dependencies import Principal
 from ..api.schemas.processing import (
@@ -85,7 +86,7 @@ def _summary(statuses: set[str]) -> str:
     return "disabled"
 
 
-def _scope(model, principal: Principal, kb_id: UUID):
+def _scope(model, principal: Principal | Run, kb_id: UUID):
     return (
         model.kb_id == kb_id,
         model.workspace_id == principal.workspace_id,
@@ -106,11 +107,13 @@ def _first_publish_source():
     )
 
 
-async def _read_postprocess(db: AsyncSession, principal: Principal, kb_id: UUID, runs):
+def read_postprocess(
+    db: Session, principal: Principal | Run, kb_id: UUID, runs, *, diagnostics=None,
+):
     """只匹配本篇本版本参与的首发快照，整页两次批量读取，无逐任务 I/O。"""
     if not runs:
         return {}
-    wiki_rows = await db.execute(
+    wiki_rows = db.execute(
         select(
             WikiDocumentState.document_id,
             WikiDocumentState.source_task_id,
@@ -138,8 +141,14 @@ async def _read_postprocess(db: AsyncSession, principal: Principal, kb_id: UUID,
     if not matched:
         return {}
     task = WikiDocumentPageTask
+    # 仅在详细追踪结算时附带失败的真实业务码和最大尝试数，不改变列表查询。
+    extra = () if diagnostics is None else (
+        func.max(Job.error_code).filter(Job.status == "failed").label("job_error"),
+        func.max(task.error_code).filter(task.status == "failed").label("page_error"),
+        func.max(task.failure_attempt).filter(task.status == "failed").label("page_attempts"),
+    )
     # 左连接保留未发布或失败的页面。列表只读取分组状态，不读取标题和问题。
-    task_rows = await db.execute(
+    task_rows = db.execute(
         select(
             task.document_id,
             task.status.label("page_status"),
@@ -147,6 +156,7 @@ async def _read_postprocess(db: AsyncSession, principal: Principal, kb_id: UUID,
             func.min(Job.created_at).label("started"),
             func.max(Job.updated_at).label("ended"),
             func.max(Job.failure_attempt).label("failures"),
+            *extra,
         )
         .select_from(task)
         .outerjoin(Version, and_(*_scope(Version, principal, kb_id), _first_publish_source()))
@@ -170,6 +180,8 @@ async def _read_postprocess(db: AsyncSession, principal: Principal, kb_id: UUID,
     jobs = defaultdict(list)
     for row in task_rows:
         pages[row.document_id].add(row.page_status)
+        if diagnostics is not None:
+            diagnostics[row.document_id].append(row)
         if row.status:
             jobs[row.document_id].append(row)
     return {doc_id: (row, pages[doc_id], jobs[doc_id]) for doc_id, row in matched.items()}
@@ -305,7 +317,7 @@ def _wiki_children(stage: Stage, related) -> list[ProcessingStage]:
     return [wiki, faq]
 
 
-def _postprocess(
+def postprocess_stage(
     stage: Stage, related, graph: Stage | None, *, wiki_enabled: bool,
 ) -> ProcessingStage:
     if stage.status not in OPEN_STAGES or not stage.started_at:
@@ -387,8 +399,8 @@ async def _read(
             index_failures[run.document_id] = failed
         elif not detail and failed:
             index_failures[run.document_id] = None
-    post = await _read_postprocess(
-        db,
+    post = await db.run_sync(
+        read_postprocess,
         principal,
         kb_id,
         {
@@ -402,7 +414,7 @@ async def _read(
     result = {}
     for key, run in runs.items():
         main = stages[key]
-        last = _postprocess(
+        last = postprocess_stage(
             main["postprocess"], post.get(key), main.get("graph"),
             wiki_enabled=run.wiki_version is not None,
         )

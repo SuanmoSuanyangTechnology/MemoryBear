@@ -71,10 +71,13 @@ def _observation(row: dict) -> ProcessingObservation:
 
 
 async def _fetch(settings: KnowledgeSettings, trace_id: str) -> dict:
-    auth = (
-        settings.langfuse_public_key.get_secret_value(),
-        settings.langfuse_secret_key.get_secret_value(),
-    )
+    public = settings.langfuse_read_public_key
+    secret = settings.langfuse_read_secret_key
+    if public is None and secret is None:
+        public, secret = settings.langfuse_public_key, settings.langfuse_secret_key
+    if not public or not secret:
+        raise ValueError("Langfuse 回查密钥不完整")
+    auth = (public.get_secret_value(), secret.get_secret_value())
     url = settings.langfuse_host.rstrip("/") + "/api/public/v2/observations"
     params = {"traceId": trace_id, "fields": "core,basic,metadata,model,usage", "limit": _MAX_ROWS}
     async with httpx.AsyncClient(timeout=2, auth=auth, trust_env=False) as client:
@@ -164,6 +167,9 @@ def _read_rows(data: dict, trace_id: str, result: DocumentTrace) -> str:
             metadata = row.get("metadata") or {}
             if metadata.get("run_ref") not in (None, run_ref):
                 partial = True
+                continue
+            # 结论是给 Langfuse 的业务摘要，抽屉直接读业务状态，不能算成一次实际调用。
+            if metadata.get("node") == "document.outcome":
                 continue
             node = _observation(row)
             uid = row.get("id")

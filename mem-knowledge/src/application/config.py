@@ -43,6 +43,13 @@ class KnowledgeSettings(BaseSettings):
     langfuse_secret_key: SecretStr | None = Field(
         default=None, validation_alias="LANGFUSE_SECRET_KEY",
     )
+    # 仅 API 进程需要回查权限。未单独配置时沿用原项目密钥。
+    langfuse_read_public_key: SecretStr | None = Field(
+        default=None, validation_alias="LANGFUSE_READ_PUBLIC_KEY",
+    )
+    langfuse_read_secret_key: SecretStr | None = Field(
+        default=None, validation_alias="LANGFUSE_READ_SECRET_KEY",
+    )
 
     kb_knowledge_folder_max_depth: int = Field(
         default=3, ge=1, validation_alias="KB_KNOWLEDGE_FOLDER_MAX_DEPTH",

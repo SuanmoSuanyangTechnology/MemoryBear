@@ -395,13 +395,17 @@ def graph_event(
     stmt = update(Stage).where(Stage.run_id == run_id, *conditions)
     if status == "running":
         stmt = stmt.values(attempt_count=Stage.attempt_count + 1)
-    return db.scalar(
+    updated = db.scalar(
         stmt.values(
             status=status, error_code=error_code,
             ended_at=None if status in OPEN_STAGES else utcnow_naive(),
         ).returning(Stage.attempt_count)
         .execution_options(synchronize_session=False)
     )
+    # 图谱由条件 UPDATE 结算，不经过 ORM 的对象变更事件。
+    if updated is not None and status not in OPEN_STAGES and db.info.get("trace_graph_result"):
+        db.info["trace_graph_result"](db, run_id)
+    return updated
 
 
 def _stop(db: Session, run: Run, status: str, error: str | None) -> None:

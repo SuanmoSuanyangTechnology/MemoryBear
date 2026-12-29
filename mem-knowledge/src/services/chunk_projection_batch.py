@@ -20,6 +20,7 @@ from ..integrations.model.errors import ModelInvokeFailedError
 from ..models.owned import Chunk, Document
 from ..processing.links import record_index_receipts
 from ..processing.state import index_receipts
+from ..processing.telemetry import note
 from ..rag.vdb.snapshot import iter_snapshot, require_complete
 from ..repositories.chunks import (
     Claim,
@@ -205,6 +206,7 @@ def project_group(
         if api_loop is not None or not model_admission_denied(exc):
             raise
         terminal = True
+        note(exc=exc)
         detail = json.dumps({"model_message": model_progress_reason(exc)}, ensure_ascii=False)
         errors = {c.data.chunk_id: detail for c in reserved}
     else:
@@ -217,6 +219,7 @@ def project_group(
                     runtime.elasticsearch.sync_client(), group.index, first, keys, errors
                 )
         except (ApiError, TransportError, RuntimeError) as exc:
+            note(exc=exc)
             # 成批断网不能触发同一轮按条重发。保留版本与位置，下轮整批幂等重试。
             errors = {c.data.chunk_id: type(exc).__name__ for c in reserved}
     # 旧版新增按整批确认。部分失败由请求方撤回，不能先结算成功的子集。

@@ -51,7 +51,7 @@ _NUMERIC = frozenset(
     "参与分块数 批量规划 确认数 失败数 重试数 跳过数 文本条数 向量数 向量维度 消息数 "
     "输入字符数 输出字符数 "
     "音轨数 音频数 使用备用模型 图片数 流式 输入Token 输出Token 返回长度 上游状态码 "
-    "可重试 问题数上限 "
+    "可重试 问题数上限 上游尝试次数 "
     "已截断 共享调用".split()
 )
 _CODES = re.compile(r"(?:KB|WIKI|MODEL)_[A-Z0-9_]{1,68}")
@@ -122,11 +122,61 @@ def mode_for(settings, kb_id=None) -> str:
     return "summary" if mode == "summary" else "off"
 
 
-def failure_category(exc: BaseException) -> str:
-    """仅返回固定类别，不上报错误正文、请求、响应或地址。"""
+_FAILURES = {
+    "KB_RETRIEVAL_MODEL_NOT_FOUND": "模型不存在或不可访问",
+    "KB_RETRIEVAL_MODEL_INACTIVE": "模型未启用",
+    "KB_DOC_PAGE_LIMIT_EXCEEDED": "文档页数超限",
+    "KB_INDEX_WRITE_FAILED": "索引写入失败",
+    "KB_MODEL_UNAVAILABLE": "模型服务不可用",
+    "KB_WIKI_MODEL_TIMEOUT": "模型调用超时",
+    "WIKI_MODEL_TIMEOUT": "模型调用超时",
+    "KB_TASK_DISPATCH_FAILED": "任务派发失败",
+    "KB_MODEL_RESULT_INVALID": "模型返回格式异常",
+}
+
+
+def _causes(exc: BaseException | None):
+    """诊断只读取固定字段，限制跨 Wiki、模型适配层的异常链深度。"""
     for _ in range(6):
+        if not exc:
+            break
+        yield exc
+        exc = exc.__cause__ or exc.__context__
+
+
+def _remote_code(exc: BaseException) -> int | None:
+    value = getattr(exc, "remote_code", getattr(exc, "code", None))
+    if isinstance(value, str) and len(value) > 80:
+        return None
+    code = coerce_code(value)
+    return code if code is not None and 0 < code <= 999999 else None
+
+
+def failure_category(error: BaseException | None, fallback: str | None = None) -> str:
+    """只识别固定类别，不上报错误正文、请求、响应或地址。"""
+    category = _FAILURES.get(fallback)
+    for exc in _causes(error):
+        name = type(exc).__name__
         if isinstance(exc, socket.gaierror):
             return "域名解析失败"
+        if name == "ModelConfigNotFoundError":
+            return "模型不存在或不可访问"
+        if name in {"ModelConfigInactiveError", "ModelConfigDeprecatedError"}:
+            return "模型未启用或已下线"
+        if name in {"ModelInvokeFailedError", "RemoteInvokeFailedError"}:
+            # 跨进程后通常只剩供应商的诊断字符串。没有 DNS 证据时保留连接失败分类。
+            detail = getattr(exc, "message", None)
+            if isinstance(detail, str):
+                text = detail[:2048].lower()
+                if any(key in text for key in (
+                    "name or service not known", "temporary failure in name resolution",
+                    "nodename nor servname provided", "getaddrinfo failed",
+                )):
+                    return "域名解析失败"
+                if any(key in text for key in (
+                    "connection error", "connecterror", "connection refused", "connection reset",
+                )):
+                    category = "上游连接失败"
         if isinstance(exc, TimeoutError) or type(exc).__name__ in {
             "RemoteInvokeIdleTimeoutError",
             "ModelInvokeTimeoutError",
@@ -138,24 +188,51 @@ def failure_category(exc: BaseException) -> str:
         if isinstance(exc, ConnectionError):
             return "连接失败"
         status = getattr(exc, "http_status", None) or getattr(exc, "status_code", None)
-        code = coerce_code(getattr(exc, "remote_code", getattr(exc, "code", None)))
+        code = _remote_code(exc)
         if code == BizCode.MODEL_NOT_FOUND:
             return "模型不存在"
         if status == 402 or code in {BizCode.QUOTA_EXCEEDED, BizCode.API_KEY_QUOTA_EXCEEDED}:
             return "额度不足"
-        if status == 429 or code == BizCode.RATE_LIMITED:
+        if status == 429 or code in {
+            BizCode.RATE_LIMITED, BizCode.API_KEY_RATE_LIMIT_EXCEEDED, BizCode.RATE_LIMIT_EXCEEDED,
+        }:
             return "限流"
         if status in {401, 403} or code == BizCode.FORBIDDEN:
             return "鉴权失败"
         if status in {408, 504}:
             return "超时"
-        if status == 503 or code == BizCode.SERVICE_UNAVAILABLE:
-            return "服务不可用"
-        cause = exc.__cause__ or exc.__context__
-        if not cause:
-            break
-        exc = cause
-    return "执行异常"
+        if status in {502, 503} or code == BizCode.SERVICE_UNAVAILABLE:
+            category = category or "服务不可用"
+        if code == BizCode.UPSTREAM_UNKNOWN:
+            category = category or "上游调用异常"
+        key = getattr(exc, "code", None)
+        if isinstance(key, str) and key in _FAILURES:
+            category = category or _FAILURES[key]
+    return category or "执行异常"
+
+
+def _diagnostics(exc: BaseException | None, code: str | None) -> dict:
+    values = {"错误分类": failure_category(exc, code)}
+    for cause in _causes(exc):
+        status = getattr(cause, "http_status", None) or getattr(cause, "status_code", None)
+        if type(status) is int and 400 <= status <= 599:
+            values.setdefault("上游状态码", status)
+        retry = getattr(cause, "retryable", None)
+        if isinstance(retry, bool):
+            values.setdefault("可重试", retry)
+        if type(cause).__name__ in {"ModelInvokeFailedError", "RemoteInvokeFailedError"}:
+            remote = _remote_code(cause)
+            if remote is not None:
+                values.setdefault("上游错误码", remote)
+            attempts = getattr(cause, "attempts", None)
+            if type(attempts) is int and 0 < attempts < 10000:
+                values.setdefault("上游尝试次数", attempts)
+        ref = identifier(getattr(cause, "trace_id", None)) or identifier(
+            getattr(cause, "request_id", None)
+        )
+        if ref:
+            values.setdefault("上游请求标识", ref)
+    return values
 
 
 @dataclass
@@ -176,13 +253,9 @@ class Summary:
         if self.mode == "off":
             return
         if exc is not None:
-            self.outputs["错误分类"] = failure_category(exc)
-            status = getattr(exc, "http_status", None)
-            if type(status) is int and 400 <= status <= 599:
-                self.outputs["上游状态码"] = status
-            retry = getattr(exc, "retryable", None)
-            if isinstance(retry, bool):
-                self.outputs["可重试"] = retry
+            self.outputs.update(_diagnostics(exc, self.code))
+        elif self.code in _FAILURES and result in ("partial_failure", "failure", "retry"):
+            self.outputs.setdefault("错误分类", _FAILURES[self.code])
         for data, values in ((self.inputs, inputs), (self.outputs, outputs)):
             for key, v in (values or {}).items():
                 if key in _NUMERIC and type(v) in (bool, int) and 0 <= v < 2**53:

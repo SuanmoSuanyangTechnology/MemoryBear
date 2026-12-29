@@ -57,6 +57,13 @@ STAGE_LABELS = {
     "faq": "生成常见问答",
     "postprocess": "后处理",
 }
+VERDICTS = {
+    "failure": "入库失败",
+    "success": "处理成功",
+    "post_failure": "已入库，后处理失败",
+    "partial_failure": "已入库，后处理部分失败",
+    "cancelled": "已取消",
+}
 
 
 @dataclass(frozen=True)
@@ -89,6 +96,7 @@ class Observation:
     summary: Summary
     metadata: dict
     _guard: Lock = field(default_factory=Lock)
+    models: dict[str, str] = field(default_factory=dict)
 
     def expect_child(self):
         # 部分多模态调用由复制了上下文的并行任务发出。
@@ -200,8 +208,11 @@ class DocumentTelemetry:
         model: str | None = None,
         link: Link | None = None,
         inputs: dict | None = None,
+        verdict: str | None = None,
     ) -> Observation | None:
         label = OBSERVATION_LABELS.get(name)
+        if name == "document.outcome" and verdict in VERDICTS:
+            label = "本轮结果 · " + VERDICTS[verdict]
         if label is None:
             return None
         client = self._get_client()
@@ -229,6 +240,8 @@ class DocumentTelemetry:
                 detail.annotate(inputs=inputs)
             if link and link.shared:
                 metadata["shared"] = True
+            if verdict in VERDICTS:
+                metadata["verdict"] = VERDICTS[verdict]
             # 不继承 Web 请求、其他任务的 OTel baggage 和自动采集字段。
             context = (
                 {"trace_id": parent.trace_id, "parent_span_id": parent.span_id} if parent else None
@@ -268,6 +281,11 @@ def finish(
     try:
         span.record(result="failure" if failed else result, code=code, exc=exc)
         span.metadata["outcome"] = span.summary.result
+        if span.summary.result in {"failure", "partial_failure", "retry"}:
+            for key, label in (("upstream_trace_id", "上游请求标识"), ("attempt", "尝试次数")):
+                value = span.metadata.get(key)
+                if value is not None and span.summary.mode != "off":
+                    span.summary.outputs.setdefault(label, value)
         if span.summary.code:
             span.metadata["error_code"] = span.summary.code
         span.span.update(metadata=span.metadata, **span.summary.fields(), **(usage or {}))
@@ -285,6 +303,27 @@ def note(*, inputs=None, outputs=None, result=None, code=None, exc=None) -> None
     link = _current.get()
     if link and link.node:
         link.node.record(inputs=inputs, outputs=outputs, result=result, code=code, exc=exc)
+
+
+def model_request_id() -> str | None:
+    """无 HTTP 请求上下文的后台线程也让模型服务收到相同的关联标识。"""
+    link = _current.get()
+    return uuid.uuid4().hex if link and link.node else None
+
+
+def resolved_model(config_id: uuid.UUID, name: str | None) -> None:
+    """只复用本次处理已解析的模型名，失败时不额外查询模型配置。"""
+    link = _current.get()
+    if not link or not link.node or not isinstance(config_id, uuid.UUID):
+        return
+    node = link.node
+    key = str(config_id)
+    with node._guard:
+        if isinstance(name, str) and MODEL_PATTERN.fullmatch(name):
+            node.models[key] = name
+            node.record(inputs={"模型": name})
+        if node.summary.mode != "off":
+            node.summary.inputs["模型配置标识"] = key
 
 
 def source_result(outcome, error_code, counts, exc) -> None:
@@ -450,18 +489,25 @@ class Generation:
             params = getattr(request, "params", None) or {}
             if kind == "embedding" and isinstance(params.get("input"), list):
                 self.expected = len(params["input"])
+            config = str(request.config_id)
+            model = link.node.models.get(config) if link.node else None
             self.span = link.service.begin(
                 "model." + kind,
                 link=link,
                 parent=link.parent,
                 stage=link.stage,
                 attempt=link.attempt,
-                model=str(request.config_id),
+                model=model or config,
                 inputs=_model_input(params, self.streaming) if link.service.enabled else None,
             )
             upstream = identifier(getattr(target, "trace_id", None))
             if self.span and upstream:
                 self.span.metadata["upstream_trace_id"] = upstream
+            if self.span and self.span.summary.mode != "off":
+                if identifier(config):
+                    self.span.summary.inputs["模型配置标识"] = config
+                if model:
+                    self.span.record(inputs={"模型": model})
         except Exception as exc:
             _failure("提取模型信息", exc)
 

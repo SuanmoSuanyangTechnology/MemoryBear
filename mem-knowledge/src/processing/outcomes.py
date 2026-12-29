@@ -1,0 +1,303 @@
+"""在已有业务结算提交后补一条本轮结论。没有轮询、补偿或业务回写。"""
+
+from __future__ import annotations
+
+from collections import OrderedDict, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from threading import BoundedSemaphore
+from uuid import UUID
+
+from sqlalchemy import and_, event, inspect, or_, select, tuple_
+from sqlalchemy.orm import Session
+
+from ..models.owned import Document
+from ..models.owned import DocumentProcessingRun as Run
+from ..models.owned import DocumentProcessingStage as Stage
+from ..models.owned import WikiDocumentState as Wiki
+from ..models.owned import WikiFAQGenerationJob as Job
+from ..models.owned import WikiPageVersion as Version
+from .query import postprocess_stage, read_postprocess
+from .state import OPEN_STAGES
+from .telemetry import STAGE_LABELS, VERDICTS, DocumentTelemetry, Link, Parent, _failure, finish
+
+_LABELS = {
+    "succeeded": "成功",
+    "failed": "失败",
+    "partial_failed": "部分失败",
+    "skipped": "已跳过",
+    "disabled": "未启用",
+    "not_run": "未执行",
+    "cancelled": "已取消",
+}
+_CHILDREN = {"wiki": "Wiki", "faq": "FAQ", "graph": "知识图谱"}
+
+
+@dataclass
+class _Changes:
+    runs: set[UUID] = field(default_factory=set)
+    sources: set[tuple[UUID, int]] = field(default_factory=set)
+    batches: set[tuple[UUID, str]] = field(default_factory=set)
+    snapshots: set[UUID] = field(default_factory=set)
+
+    def merge(self, child: _Changes):
+        self.runs.update(child.runs)
+        self.sources.update(child.sources)
+        self.batches.update(child.batches)
+        self.snapshots.update(child.snapshots)
+
+
+def _transaction(db: Session):
+    return db.get_nested_transaction() or db.get_transaction()
+
+
+def _changes(db: Session) -> _Changes:
+    return db.info.setdefault("trace_changes", {}).setdefault(_transaction(db), _Changes())
+
+
+def _graph(db: Session, run_id: UUID):
+    _changes(db).runs.add(run_id)
+
+
+def _changed(db: Session, _context):
+    # after_flush 只提取已加载的标识，不触发懒加载或新 SQL。
+    try:
+        for obj in db.dirty:
+            if not isinstance(obj, (Run, Wiki, Job, Document)):
+                continue
+            state = inspect(obj)
+            data = state.dict
+            if isinstance(obj, Document):
+                # 交接时关闭 Wiki 的来源停在 waiting_wiki，通过交接回执判断已跳过。
+                previous = state.attrs.pending_handoffs.history.deleted
+                if (
+                    data.get("last_completed_batch_id")
+                    and any(k.startswith("wiki") for keys in previous for k in (keys or []))
+                    and not any(k.startswith("wiki") for k in data.get("pending_handoffs") or [])
+                ):
+                    _changes(db).batches.add((data["id"], data["last_completed_batch_id"]))
+                continue
+            column = "document_status" if isinstance(obj, Run) else "status"
+            if not state.attrs[column].history.has_changes():
+                continue
+            status = data.get(column)
+            if isinstance(obj, Run):
+                if data.get("trace_id") and status in {"completed", "failed", "cancelled"}:
+                    _changes(db).runs.add(data["run_id"])
+            elif isinstance(obj, Wiki):
+                if status in {"ready", "failed", "skipped", "cancelled"}:
+                    _changes(db).sources.add((data["document_id"], data["requested_version"]))
+            elif (
+                status in {"succeeded", "failed", "cancelled"}
+                and data.get("trigger_kind") == "first_publish"
+            ):
+                _changes(db).snapshots.add(data["source_snapshot_id"])
+    except Exception as exc:
+        _failure("收集结算标识", exc)
+
+
+def _rollback(db: Session):
+    db.info.get("trace_changes", {}).pop(_transaction(db), None)
+
+
+def _targets(db: Session, changes: _Changes):
+    if changes.snapshots:
+        for sources in db.scalars(
+            select(Version.published_sources).where(
+                Version.id.in_(changes.snapshots),
+                Version.page_version == 1,
+            )
+        ):
+            for row in sources or ():
+                try:
+                    changes.sources.add((UUID(str(row["document_id"])), int(row["version"])))
+                except (ValueError, TypeError, KeyError):
+                    continue
+    filters = []
+    if changes.runs:
+        filters.append(Run.run_id.in_(changes.runs))
+    if changes.batches:
+        filters.append(tuple_(Run.document_id, Run.source_batch_id).in_(changes.batches))
+    if changes.sources:
+        filters.append(tuple_(Run.document_id, Run.wiki_version).in_(changes.sources))
+    if not filters:
+        return
+    # 只保留本轮所属的当前批次。共享页面按发布来源扇出结论，不重复上报模型调用。
+    rows = db.execute(
+        select(Run, Stage)
+        .join(Document, and_(Document.id == Run.document_id, Document.kb_id == Run.kb_id))
+        .join(Stage, Stage.run_id == Run.run_id)
+        .where(
+            or_(*filters),
+            Run.trace_id.is_not(None),
+            Run.parent_span_id.is_not(None),
+            Run.status_detail.is_distinct_from("superseded"),
+            Run.document_status.in_(("completed", "failed", "cancelled")),
+            Document.chunks_delete_requested_at.is_(None),
+            or_(
+                Run.document_status != "completed",
+                and_(
+                    Document.last_completed_batch_id == Run.source_batch_id,
+                    Document.active_batch_id.is_(None),
+                ),
+            ),
+        )
+    )
+    groups = defaultdict(dict)
+    stages = defaultdict(dict)
+    for run, stage in rows:
+        groups[run.kb_id, run.workspace_id, run.tenant_id][run.document_id] = run
+        stages[run.run_id][stage.stage_code] = stage
+    for runs in groups.values():
+        scope = next(iter(runs.values()))
+        linked = {
+            did: r
+            for did, r in runs.items()
+            if r.wiki_version is not None
+            and r.document_status == "completed"
+            and stages[r.run_id]["postprocess"].status in OPEN_STAGES
+        }
+        diagnostics = defaultdict(list)
+        related = read_postprocess(db, scope, scope.kb_id, linked, diagnostics=diagnostics)
+        for run in runs.values():
+            source = related.get(run.document_id)
+            if run.document_id in linked and source is None:
+                continue
+            yield run, stages[run.run_id], source, diagnostics[run.document_id]
+
+
+def _verdict(run, stages, source, diagnostics):
+    if run.document_status != "completed":
+        stage = stages.get(run.current_stage)
+        return (
+            "cancelled" if run.document_status == "cancelled" else "failure",
+            run.current_stage,
+            stage.attempt_count if stage else run.attempt,
+            run.error_code,
+            {
+                "入库": "已取消" if run.document_status == "cancelled" else "失败",
+                "后处理": "未执行",
+            },
+        )
+    post = postprocess_stage(
+        stages["postprocess"],
+        source,
+        stages.get("graph"),
+        wiki_enabled=run.wiki_version is not None,
+    )
+    if post.status not in _LABELS:
+        return None
+    fields = {"入库": "成功", "后处理": _LABELS[post.status]}
+    for child in post.children:
+        fields[_CHILDREN[child.code]] = _LABELS.get(child.status, "未记录")
+    failed = [c for c in post.children if c.status in {"failed", "partial_failed"}]
+    if not failed:
+        return ("cancelled" if post.status == "cancelled" else "success", None, None, None, fields)
+    primary = next((c for c in failed if c.status == "failed"), failed[0])
+    code = primary.error_code
+    attempts = primary.attempt_count
+    if source and primary.code == "wiki":
+        code = source[0].error_code or next(
+            (d.page_error for d in diagnostics if d.page_error), code
+        )
+        attempts = max([attempts, *(d.page_attempts or 0 for d in diagnostics)])
+    elif source and primary.code == "faq":
+        code = next((d.job_error for d in diagnostics if d.job_error), code)
+    return (
+        "partial_failure" if post.status == "partial_failed" else "post_failure",
+        primary.code,
+        attempts or None,
+        code,
+        fields,
+    )
+
+
+class OutcomeReporter:
+    """单进程有界异步读取，事务回调只交接主键。关闭或上报失败均不改变业务结果。"""
+
+    def __init__(self, database, telemetry: DocumentTelemetry):
+        self.database = database
+        self.telemetry = telemetry
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kb-trace")
+        self.capacity = BoundedSemaphore(256)
+        # 多页在同一进程接连完成时，多个提交回调可能读到同一份结论。
+        self._recent = OrderedDict()
+
+    def watch(self, db: Session):
+        try:
+            db.info["trace_graph_result"] = _graph
+            event.listen(db, "after_flush", _changed)
+            event.listen(db, "after_commit", self._committed)
+            event.listen(db, "after_rollback", _rollback)
+        except Exception as exc:
+            _failure("绑定结算事件", exc)
+
+    def _committed(self, db: Session):
+        try:
+            tx = _transaction(db)
+            pending = db.info.get("trace_changes", {})
+            changes = pending.pop(tx, None)
+            if not changes:
+                return
+            if tx.nested:
+                pending.setdefault(tx.parent, _Changes()).merge(changes)
+                return
+            if not self.capacity.acquire(blocking=False):
+                _failure("结算队列已满", BufferError())
+                return
+            try:
+                self.pool.submit(self._report, changes)
+            except Exception:
+                self.capacity.release()
+                raise
+        except Exception as exc:
+            _failure("提交结算摘要", exc)
+
+    def _report(self, changes: _Changes):
+        try:
+            results = []
+            with self.database.sync_session() as db:
+                for run, stages, source, diagnostics in _targets(db, changes):
+                    verdict = _verdict(run, stages, source, diagnostics)
+                    if verdict:
+                        link = Link(
+                            self.telemetry,
+                            Parent(run.trace_id, run.parent_span_id),
+                            run_id=run.run_id,
+                            task_id=run.source_batch_id.partition(":")[2],
+                        )
+                        results.append((link, run.run_seq, run.revision, verdict))
+            for link, seq, revision, verdict in results:
+                if self._recent.get(link.run_id) == (revision, verdict):
+                    continue
+                kind, stage, attempts, code, fields = verdict
+                span = self.telemetry.begin(
+                    "document.outcome",
+                    parent=link.parent,
+                    link=link,
+                    verdict=kind,
+                    inputs={"轮次": seq},
+                    stage=stage,
+                    attempt=attempts,
+                )
+                if not span:
+                    continue
+                if span.summary.mode != "off":
+                    span.summary.outputs.update(fields)
+                    span.summary.outputs["本轮结果"] = VERDICTS[kind]
+                    label = STAGE_LABELS.get(stage) or _CHILDREN.get(stage)
+                    if label and kind != "cancelled":
+                        span.summary.outputs["失败环节"] = label
+                        span.metadata["stage"] = label
+                result = {"post_failure": "failure", "cancelled": "aborted"}.get(kind, kind)
+                finish(span, result=result, code=code)
+                self._recent[link.run_id] = (revision, verdict)
+                if len(self._recent) > 1024:
+                    self._recent.popitem(last=False)
+        except Exception as exc:
+            _failure("上报处理结果", exc)
+        finally:
+            self.capacity.release()
+
+    def close(self):
+        self.pool.shutdown(wait=True)
