@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from src.infrastructure.postgres import PostgresManager
 from src.models.references import EndUser
@@ -52,7 +52,15 @@ class MemoryPerceptualRepository:
         if perceptual_type is not None:
             filters.append(MemoryPerceptual.perceptual_type == perceptual_type)
         if keyword:
-            filters.append(MemoryPerceptual.file_name.icontains(keyword, autoescape=True))
+            filters.append(
+                or_(
+                    MemoryPerceptual.file_name.icontains(keyword, autoescape=True),
+                    MemoryPerceptual.summary.icontains(keyword, autoescape=True),
+                    MemoryPerceptual.meta_data["content"]["keywords"].astext.icontains(
+                        keyword, autoescape=True
+                    ),
+                )
+            )
         if start_at is not None:
             filters.append(MemoryPerceptual.created_time >= start_at)
         if end_at_exclusive is not None:
