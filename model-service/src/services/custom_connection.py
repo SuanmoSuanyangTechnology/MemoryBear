@@ -791,7 +791,10 @@ async def _read_pages(client: httpx.AsyncClient, base: str, key: str) -> dict:
             name = item["id"].strip()
             if not name or len(name) > 255 or key in name:
                 continue
-            candidate = {"upstream_model_id": name}
+            owner = item.get("owned_by")
+            candidate = {"upstream_model_id": name, "owned_by": None}
+            if isinstance(owner, str) and 0 < len(owner.strip()) <= 255 and key not in owner:
+                candidate["owned_by"] = owner.strip()
             label = item.get("name") or item.get("display_name")
             if isinstance(label, str) and 0 < len(label.strip()) <= 255 and key not in label:
                 candidate["upstream_name"] = label.strip()

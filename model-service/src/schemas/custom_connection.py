@@ -47,6 +47,8 @@ class ModelDeclaration(BaseModel):
 class CustomModel(ModelDeclaration):
     upstream_model_id: Identifier
     upstream_name: Identifier | None = None
+    # 兼容直接回传的发现结果，保存时供应商仍取自连接。
+    owned_by: Identifier | None = Field(default=None, exclude=True)
 
 
 Address = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=512)]
