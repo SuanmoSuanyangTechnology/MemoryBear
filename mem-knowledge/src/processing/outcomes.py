@@ -41,6 +41,7 @@ class _Changes:
     batches: set[tuple[UUID, str]] = field(default_factory=set)
     snapshots: set[UUID] = field(default_factory=set)
     receipts: dict[UUID, int] = field(default_factory=dict)
+    missing_post: tuple[UUID, int, str] | None = None
 
     def merge(self, child: _Changes):
         self.runs.update(child.runs)
@@ -269,6 +270,7 @@ class OutcomeReporter:
     def __init__(self, database, telemetry: DocumentTelemetry):
         self.database = database
         self.telemetry = telemetry
+        telemetry.on_missing_post_result = self._missing_post
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kb-trace")
         self.capacity = BoundedSemaphore(256)
         # 多页在同一进程接连完成时，多个提交回调可能读到同一份结论。
@@ -302,6 +304,9 @@ class OutcomeReporter:
         if revisions:
             self._submit(_Changes(receipts=revisions))
 
+    def _missing_post(self, run_id: UUID, revision: int, trace_id: str):
+        self._submit(_Changes(runs={run_id}, missing_post=(run_id, revision, trace_id)))
+
     def _submit(self, changes: _Changes):
         try:
             if not self.capacity.acquire(blocking=False):
@@ -325,7 +330,14 @@ class OutcomeReporter:
             if pending:
                 yield from _index_receipts(db, pending)
         for run, stages, source, diagnostics in _targets(db, changes):
-            yield run, _verdict(run, stages, source, diagnostics)
+            verdict = _verdict(run, stages, source, diagnostics)
+            if changes.missing_post:
+                if changes.missing_post != (run.run_id, run.revision, run.trace_id):
+                    continue
+                if not verdict or verdict[0] not in {"post_failure", "partial_failure"}:
+                    continue
+                verdict[-1]["依据"] = "本轮后处理回执"
+            yield run, verdict
 
     def _report(self, changes: _Changes):
         try:
@@ -373,4 +385,5 @@ class OutcomeReporter:
             self.capacity.release()
 
     def close(self):
+        self.telemetry.on_missing_post_result = None
         self.pool.shutdown(wait=True)

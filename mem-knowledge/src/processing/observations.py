@@ -13,7 +13,7 @@ from ..api.schemas.processing import DocumentTrace, ProcessingObservation
 from ..application.config import KnowledgeSettings
 from .query import elapsed
 from .summary import MODEL_PATTERN
-from .telemetry import OBSERVATION_LABELS, STAGE_LABELS, DocumentTelemetry
+from .telemetry import OBSERVATION_LABELS, STAGE_LABELS, DocumentTelemetry, _failure
 
 
 def _codes(labels: dict[str, str]) -> dict[str, str]:
@@ -228,3 +228,24 @@ async def supplement(
     except Exception:
         result.observations = []
         result.trace_status = "unavailable"
+        return
+    # 与未接入当前跟踪的执行进程混用时，可能只有业务回执。复用本次已鉴权回查，
+    # 不二次访问 Langfuse，不补造模型调用，不把 partial 变成 available。
+    try:
+        notify = service.on_missing_post_result
+        if (
+            not notify or result.document_status != "completed" or result.revision is None
+            or result.postprocess_status not in {"failed", "partial_failed"}
+            or _waiting(result) or (data.get("meta") or {}).get("cursor")
+            or len(data["data"]) > _MAX_ROWS
+        ):
+            return
+        ref = sha256(str(result.run_id).encode()).hexdigest()[:20]
+        nodes = {
+            (row.get("metadata") or {}).get("node") for row in data["data"]
+            if row.get("traceId") == trace_id and (row.get("metadata") or {}).get("run_ref") == ref
+        }
+        if "document.register" in nodes and "document.outcome" not in nodes:
+            notify(result.run_id, result.revision, trace_id)
+    except Exception as exc:
+        _failure("核对后处理结论", exc)

@@ -141,6 +141,7 @@ class DocumentTelemetry:
         self._initialized = False
         self._client = None
         self._provider = None
+        self.on_missing_post_result: Callable[[uuid.UUID, int, str], None] | None = None
 
     @property
     def enabled(self) -> bool:
