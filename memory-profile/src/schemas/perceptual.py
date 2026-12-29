@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, RootModel
 
+from src.common.pagination import PageData
+
 
 class PerceptualType(IntEnum):
     VISION = 1
@@ -67,12 +69,8 @@ class TimelineItem(BaseModel):
     created_time: int
 
 
-class MemoryTimeline(BaseModel):
-    total: int
-    page: int
-    page_size: int
-    total_pages: int
-    memories: list[TimelineItem]
+class MemoryTimeline(PageData[TimelineItem]):
+    """Standard paginated timeline payload: metadata under page, rows under items."""
 
 
 class LatestMemoryBase(BaseModel):
