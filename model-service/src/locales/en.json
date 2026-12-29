@@ -22,7 +22,6 @@
       "connection_forbidden": "This API key does not have permission to list models.",
       "connection_timeout": "The model list request timed out. Changes were not saved. Try again later.",
       "connection_unavailable": "Could not retrieve the full model list. Check the base URL and the model list endpoint.",
-      "connection_missing": "This connection does not list {models}. Check the model IDs and API key permissions.",
       "manual_channel_credentials": "Manage credentials in the original manual channel linked to this model.",
       "quota_exceeded": "{resource} quota exceeded"
     },
