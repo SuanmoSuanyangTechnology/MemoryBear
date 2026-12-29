@@ -49,6 +49,13 @@ async def timeline(
     perceptual_type: Annotated[PerceptualType | None, Query(description="感知类型过滤")] = None,
     page: Annotated[int, Query(ge=1, description="页码")] = 1,
     page_size: Annotated[int, Query(ge=1, le=100, description="每页大小")] = 10,
+    start_time: Annotated[
+        int | None, Query(ge=0, description="起始时间（毫秒 UTC，闭区间）")
+    ] = None,
+    end_time: Annotated[
+        int | None, Query(ge=0, description="结束时间（毫秒 UTC，闭区间）")
+    ] = None,
+    keyword: Annotated[str | None, Query(description="文件名关键词")] = None,
 ) -> TimelineApiResponse:
     return await _handler(request).timeline(
         context,
@@ -56,6 +63,9 @@ async def timeline(
         perceptual_type=perceptual_type,
         page=page,
         page_size=page_size,
+        start_time=start_time,
+        end_time=end_time,
+        keyword=keyword,
     )
 
 

@@ -232,13 +232,23 @@ async def get_last_text_memory(
 
 @router.get("/{end_user_id}/timeline", response_model=ApiResponse)
 @memory_profile_proxy(
-    query_fields=("perceptual_type", "page", "page_size"),
+    query_fields=(
+        "perceptual_type",
+        "page",
+        "page_size",
+        "start_time",
+        "end_time",
+        "keyword",
+    ),
 )
 async def get_memory_time_line(
         end_user_id: uuid.UUID,
         perceptual_type: Optional[PerceptualType] = Query(None, description="感知类型过滤"),
         page: int = Query(1, ge=1, description="页码"),
         page_size: int = Query(10, ge=1, le=100, description="每页大小"),
+        start_time: Optional[int] = Query(None, ge=0, description="起始时间（毫秒 UTC，闭区间）"),
+        end_time: Optional[int] = Query(None, ge=0, description="结束时间（毫秒 UTC，闭区间）"),
+        keyword: Optional[str] = Query(None, description="文件名关键词"),
         current_user: User = Depends(get_current_user),
         request: Request = None,
 ):
@@ -249,6 +259,9 @@ async def get_memory_time_line(
         perceptual_type: Optional filter for perceptual type
         page: Page number for pagination
         page_size: Number of items per page
+        start_time: Optional inclusive UTC start time in milliseconds
+        end_time: Optional inclusive UTC end time in milliseconds
+        keyword: Optional filename keyword (contains match)
         current_user: Current authenticated user
         db: Database session
 

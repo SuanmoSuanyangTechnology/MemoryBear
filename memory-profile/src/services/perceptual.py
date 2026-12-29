@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from src.common.normalization import datetime_to_epoch_ms
+from src.common.normalization import datetime_to_epoch_ms, epoch_ms_to_datetime
 from src.repositories.perceptual import (
     MemoryPerceptualRepository,
 )
@@ -62,13 +63,25 @@ class PerceptualMemoryService:
         perceptual_type: PerceptualType | None,
         page: int,
         page_size: int,
+        start_time: int | None = None,
+        end_time: int | None = None,
+        keyword: str | None = None,
     ) -> MemoryTimeline:
+        normalized_keyword = keyword.strip() if keyword is not None else None
+        if not normalized_keyword:
+            normalized_keyword = None
+        start_at = epoch_ms_to_datetime(start_time)
+        end_at = epoch_ms_to_datetime(end_time)
+        end_at_exclusive = end_at + timedelta(milliseconds=1) if end_at is not None else None
         rows, total = await self.repository.timeline(
             end_user_id=end_user_id,
             workspace_id=workspace_id,
             perceptual_type=(int(perceptual_type) if perceptual_type is not None else None),
             page=page,
             page_size=page_size,
+            keyword=normalized_keyword,
+            start_at=start_at,
+            end_at_exclusive=end_at_exclusive,
         )
         return MemoryTimeline.model_validate(
             {

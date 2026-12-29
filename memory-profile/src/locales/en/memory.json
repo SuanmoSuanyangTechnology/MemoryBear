@@ -28,6 +28,7 @@
     "error": {
       "count_failed": "Failed to fetch memory statistics",
       "timeline_failed": "Failed to fetch perceptual memory timeline",
+      "invalid_time_window": "start_time must not be greater than end_time",
       "latest_visual_failed": "Failed to fetch latest visual memory",
       "latest_audio_failed": "Failed to fetch latest audio memory",
       "latest_text_failed": "Failed to fetch latest text memory"
