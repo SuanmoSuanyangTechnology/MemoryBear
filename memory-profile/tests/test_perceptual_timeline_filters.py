@@ -255,6 +255,8 @@ async def test_repository_applies_type_keyword_time_and_exists():
     sql = _sql(postgres.statements[1])
     assert "memory_perceptual.perceptual_type = 1" in sql
     assert "memory_perceptual.file_name ILIKE" in sql
+    assert "memory_perceptual.summary ILIKE" in sql
+    assert "->> 'keywords'" in sql
     assert "ESCAPE '/'" in sql
     assert "100/%%/_a" in sql
     assert "memory_perceptual.created_time >= '2026-01-01 00:00:00'" in sql

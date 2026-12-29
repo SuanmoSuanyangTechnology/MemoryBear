@@ -248,7 +248,9 @@ async def get_memory_time_line(
         pagesize: int = Query(10, ge=1, le=100, description="每页大小"),
         start_time: Optional[int] = Query(None, ge=0, description="起始时间（毫秒 UTC，闭区间）"),
         end_time: Optional[int] = Query(None, ge=0, description="结束时间（毫秒 UTC，闭区间）"),
-        keyword: Optional[str] = Query(None, description="文件名关键词"),
+        keyword: Optional[str] = Query(
+            None, description="关键词过滤，匹配文件名、摘要（summary）和内容关键词（keywords）"
+        ),
         current_user: User = Depends(get_current_user),
         request: Request = None,
 ):
@@ -261,7 +263,7 @@ async def get_memory_time_line(
         pagesize: Number of items per page
         start_time: Optional inclusive UTC start time in milliseconds
         end_time: Optional inclusive UTC end time in milliseconds
-        keyword: Optional filename keyword (contains match)
+        keyword: Optional keyword (matches file_name, summary and content keywords)
         current_user: Current authenticated user
         db: Database session
 
