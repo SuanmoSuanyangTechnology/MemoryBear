@@ -4,6 +4,7 @@ import logging
 import traceback
 from time import perf_counter
 from datetime import timedelta
+from functools import partial
 from typing import Protocol
 from uuid import UUID, uuid4
 
@@ -231,7 +232,7 @@ class BillingWorker:
         lanes = [('claim_pending', self.leases.claim_pending), ('claim', self.leases.claim)]
         fallback = getattr(self.leases, 'claim_fallback', None)
         if callable(fallback):
-            lanes.append(('claim_fallback', fallback))
+            lanes.append(('claim_fallback', partial(fallback, max_retries=self.max_retries)))
         for lane, claim in lanes:
             started = perf_counter()
             try:

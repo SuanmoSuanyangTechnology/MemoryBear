@@ -1071,6 +1071,7 @@ class PlatformInference:
                 await _confirm_write(write)
             except InvokeFailure:
                 if result.error_type == 'CancelledError':
+                    logger.error('platform usage unconfirmed after cancellation event=%s', attempt.event.event_id)
                     raise asyncio.CancelledError
                 raise
         event = attempt.event.model_copy(

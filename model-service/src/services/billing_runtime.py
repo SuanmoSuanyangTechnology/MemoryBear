@@ -192,9 +192,9 @@ class BillingLeases:
     async def claim_events(self, owner, invocations, limit=200):
         return await self._claim(owner, limit, pending=False, invocations=invocations)
 
-    async def claim_fallback(self, owner: str, limit: int) -> list[Usage]:
+    async def claim_fallback(self, owner: str, limit: int, *, max_retries: int = 5) -> list[Usage]:
         """Only reconcile independent, non-stream attempts. Never synthesize a call result."""
-        if not owner or not 1 <= limit <= 100:
+        if not owner or not 1 <= limit <= 100 or max_retries < 0:
             raise ValueError('invalid fallback claim')
         now = utcnow_naive()
         cutoff = now - self.fallback_age
@@ -214,7 +214,7 @@ class BillingLeases:
                  .join(Record, Record.id == Issue.usage_record_id)
                  .outerjoin(Detail, Detail.usage_record_id == Record.id)
                  .where(Issue.reason == 'missing_terminal', Issue.status.in_(['open', 'retrying']),
-                        Issue.retry_count >= 5, Issue.tenant_id == Record.tenant_id,
+                        Issue.retry_count >= max_retries, Issue.tenant_id == Record.tenant_id,
                         Issue.event_id == Record.event_id, Record.created_at < cutoff,
                         Record.invocation_id.is_not(None), Record.call_status.is_(None),
                         Record.call_completed_at.is_(None), Record.stream.is_(False),
