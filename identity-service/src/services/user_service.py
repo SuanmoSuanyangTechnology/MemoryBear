@@ -202,7 +202,9 @@ def deactivate_user(
     )
 
     try:
-        db_user = management.get_user_by_id(db, user_id_to_deactivate)
+        db_user = management.get_user_by_id(
+            db, user_id_to_deactivate, tenant_id=current_user.tenant_id
+        )
         if not db_user:
             logger.warning("用户不存在: %s", user_id_to_deactivate)
             raise BusinessException(
@@ -249,7 +251,9 @@ def deactivate_user(
                 },
             ) from exc
 
-        if db_user.is_superuser and management.check_superuser_only(db):
+        if db_user.is_superuser and management.check_superuser_only(
+            db, tenant_id=current_user.tenant_id
+        ):
             logger.warning(
                 "停用超级管理员用户: %s (ID: %s)",
                 db_user.username,
@@ -305,7 +309,9 @@ def activate_user(
     )
 
     try:
-        db_user = management.get_user_by_id_regardless_active(db, user_id_to_activate)
+        db_user = management.get_user_by_id_regardless_active(
+            db, user_id_to_activate, tenant_id=current_user.tenant_id
+        )
         if not db_user:
             logger.warning("用户不存在: %s", user_id_to_activate)
             raise BusinessException("用户不存在", code=BizCode.USER_NOT_FOUND)
@@ -363,7 +369,9 @@ def get_user(db: Session, user_id: uuid.UUID, current_user: User) -> User:
     try:
         # 详情读用不过滤 is_active 的查询：用户详情里承载「启用/禁用」按钮，
         # 若按 is_active 过滤，账号一停用就查不到、也点不到启用（死锁）。
-        db_user = management.get_user_by_id_including_inactive(db, user_id)
+        db_user = management.get_user_by_id_including_inactive(
+            db, user_id, tenant_id=current_user.tenant_id
+        )
         if not db_user:
             logger.warning("用户不存在: %s", user_id)
             raise BusinessException("用户不存在", code=BizCode.USER_NOT_FOUND)
@@ -737,21 +745,13 @@ def admin_change_password(
         raise BusinessException(str(exc), code=BizCode.FORBIDDEN) from exc
 
     try:
-        target_user = management.get_user_by_id(db, target_user_id)
-        if not target_user:
+        target_user = management.get_user_by_id(
+            db, target_user_id, tenant_id=current_user.tenant_id
+        )
+        if not target_user or not current_user.tenant_id or target_user.tenant_id != current_user.tenant_id:
             logger.warning("目标用户不存在: %s", target_user_id)
             raise BusinessException(
                 translate("auth.user.not_found"), code=BizCode.USER_NOT_FOUND
-            )
-
-        if current_user.tenant_id != target_user.tenant_id:
-            logger.warning(
-                "跨租户密码修改尝试: admin_tenant=%s, target_tenant=%s",
-                current_user.tenant_id,
-                target_user.tenant_id,
-            )
-            raise BusinessException(
-                translate("auth.password.change_failed"), code=BizCode.FORBIDDEN
             )
 
         actual_password = new_password if new_password else generate_random_password()

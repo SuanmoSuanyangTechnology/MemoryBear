@@ -1535,6 +1535,7 @@ async def _check_workspace_member_permission_async(db: AsyncSession, workspace_i
         select(WorkspaceMember).where(
             WorkspaceMember.user_id == user.id,
             WorkspaceMember.workspace_id == workspace_id,
+            WorkspaceMember.is_active.is_(True),
         )
     )
     workspace_memberships = {workspace_id} if member else set()
@@ -1614,6 +1615,7 @@ async def _check_workspace_admin_permission_async(
         select(WorkspaceMember).where(
             WorkspaceMember.user_id == user.id,
             WorkspaceMember.workspace_id == workspace_id,
+            WorkspaceMember.is_active.is_(True),
         )
     )
     workspace_memberships = (
