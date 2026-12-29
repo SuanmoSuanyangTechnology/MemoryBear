@@ -5,9 +5,7 @@
 import type { ProviderProtocol } from './plazaTypes';
 
 /** Platform model types shown in the rail filter, in display order. */
-/** Plaza catalog type filters (includes the omni multimodal category). */
 export const MODEL_TYPES = [
-  'omni',
   'llm',
   'image',
   'video',

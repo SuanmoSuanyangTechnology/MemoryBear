@@ -1,5 +1,6 @@
-import { type FC, type ReactNode } from 'react'
+import { type FC, type ReactNode, useState } from 'react'
 import { Flex } from 'antd'
+import clsx from 'clsx'
 import { useTranslation } from 'react-i18next'
 
 import Markdown from '@/components/Markdown'
@@ -12,6 +13,7 @@ import {
   getStepStatus,
   isMemoryStageStep,
   nodeIconMap,
+  sortTimelineSteps,
   type TimelineChatItem,
   type TimelineStep,
 } from '../utils/logTimeline'
@@ -48,16 +50,15 @@ type TimelineBlock =
   | { kind: 'single'; step: TimelineStep }
   | { kind: 'tools'; steps: TimelineStep[]; hasFollowingContent: boolean }
 
-/** Persisted text steps may carry only `length` when hydration did not fill `content`. */
+/** Persisted text/reasoning steps may carry only `length` when hydration did not fill `content`. */
 const hasTextContent = (step: TimelineStep) =>
   Boolean(step.content?.trim()) || (typeof step.length === 'number' && step.length > 0)
 
 /**
  * Split the ordered steps into standalone cards and batches of consecutive tool
- * calls. A text segment means the model emitted content, so it ends a batch;
- * agent cards and memory recall panels keep their own place in the timeline.
- * Each batch also records whether body content appears after it, which decides
- * when it may fold.
+ * calls. Text and reasoning segments end a batch; agent cards and memory recall
+ * panels keep their own place in the timeline. Each batch also records whether
+ * body content appears after it, which decides when it may fold.
  */
 const buildTimelineBlocks = (steps: TimelineStep[], retrieval?: MemoryRetrieval): TimelineBlock[] => {
   const blocks: TimelineBlock[] = []
@@ -72,7 +73,7 @@ const buildTimelineBlocks = (steps: TimelineStep[], retrieval?: MemoryRetrieval)
   }
 
   steps.forEach(step => {
-    if (step.type === 'text' || step.type === 'agent' || isMemoryStageStep(step, retrieval)) {
+    if (step.type === 'text' || step.type === 'reasoning' || step.type === 'agent' || isMemoryStageStep(step, retrieval)) {
       flushTools()
       blocks.push({ kind: 'single', step })
       return
@@ -100,12 +101,63 @@ interface LogDetailTimelineProps {
   isStreaming?: boolean
 }
 
+/** Collapsible deep-thinking block for one reasoning segment in the timeline. */
+const ReasoningStep: FC<{ content: string; label: string; expanded: boolean; onToggle: () => void }> = ({
+  content,
+  label,
+  expanded,
+  onToggle,
+}) => (
+  <div className={clsx('rb:mb-2 rb-border rb:rounded-xl rb:px-4 rb:pt-2 rb:bg-white', {
+    'rb:hover:bg-gray-100 rb:w-64': !expanded,
+  })}>
+    <Flex align="center" justify="space-between" className="rb:font-medium rb:pb-2! rb:text-[12px]">
+      <span>{label}</span>
+      <Flex
+        align="center"
+        justify="center"
+        className={clsx('rb:size-6.5 rb:cursor-pointer rb-border rb:rounded-lg', {
+          'rb:hover:bg-gray-100!': expanded,
+        })}
+        onClick={onToggle}
+      >
+        <div
+          className={clsx('rb:size-4 rb:bg-cover', {
+            'rb:bg-[url("@/assets/images/conversation/compress.svg")]': expanded,
+            'rb:bg-[url("@/assets/images/conversation/expand.svg")]': !expanded,
+          })}
+        />
+      </Flex>
+    </Flex>
+    {expanded && (
+      <Markdown content={content} className="rb:text-gray-600 rb:text-[12px]" />
+    )}
+  </div>
+)
+
 /** Renders one assistant message as ordered text chunks and runtime tool / agent steps. */
 const LogDetailTimeline: FC<LogDetailTimelineProps> = ({ item, source, isStreaming = false }) => {
   const { t } = useTranslation()
-  const steps = item.timeline?.steps || []
+  const steps = sortTimelineSteps(item.timeline?.steps || [])
   const retrieval = item.meta_data?.memory_retrieval
   const blocks = buildTimelineBlocks(steps, retrieval)
+  const [expandedReasoning, setExpandedReasoning] = useState<Set<string>>(new Set())
+  const [toggledReasoning, setToggledReasoning] = useState<Set<string>>(new Set())
+
+  const hasTextStep = steps.some(step => step.type === 'text')
+  const isReasoningExpanded = (key: string, hasTextAfter: boolean) => {
+    if (toggledReasoning.has(key)) return expandedReasoning.has(key)
+    return !hasTextAfter
+  }
+  const toggleReasoning = (key: string) => {
+    setToggledReasoning(prev => new Set(prev).add(key))
+    setExpandedReasoning(prev => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
 
   const renderStep = (step: TimelineStep, grouped = false): ReactNode => {
     const key = `step-${step.seq}`
@@ -114,6 +166,18 @@ const LogDetailTimeline: FC<LogDetailTimelineProps> = ({ item, source, isStreami
         <div key={key} className="rb:leading-6">
           <Markdown content={step.content || ''} />
         </div>
+      )
+    }
+    if (step.type === 'reasoning') {
+      const reasoningKey = `reasoning-${step.seq}`
+      return (
+        <ReasoningStep
+          key={key}
+          content={step.content || ''}
+          label={t('memoryConversation.reasoning_content')}
+          expanded={isReasoningExpanded(reasoningKey, hasTextStep)}
+          onToggle={() => toggleReasoning(reasoningKey)}
+        />
       )
     }
     // long_term_memory carrying memory_stage frames: show the recall panel

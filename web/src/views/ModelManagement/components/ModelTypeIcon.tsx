@@ -4,7 +4,6 @@
 
 import {
   AppstoreOutlined,
-  BlockOutlined,
   FontSizeOutlined,
   PictureOutlined,
   ShareAltOutlined,
@@ -16,8 +15,6 @@ import type { ComponentType } from 'react';
 
 const TYPE_ICONS: Record<string, ComponentType> = {
   all: AppstoreOutlined,
-  omni: BlockOutlined,
-  multimodal: BlockOutlined,
   llm: FontSizeOutlined,
   image: PictureOutlined,
   vision: PictureOutlined,
