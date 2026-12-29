@@ -17,7 +17,7 @@ import {
 /* ------------------------------------------------------------------ */
 export interface TimelineStep {
   seq: number
-  type?: 'text' | 'agent' | 'tool'
+  type?: 'text' | 'reasoning' | 'agent' | 'tool'
   step_id?: string
   name?: string
   content?: string
@@ -82,6 +82,23 @@ export const appendTimelineChunkToItem = (current: ChatItem, content: string, se
 /** Append an incremental text chunk to the step owning this seq. */
 export const appendTimelineMessage = (prev: ChatList, content: string, seq: number): ChatList =>
   mapLastVersion(prev, current => appendTimelineChunkToItem(current, content, seq))
+
+/** Append an incremental reasoning chunk to the step owning this seq (single item). */
+export const appendTimelineReasoningChunkToItem = (current: ChatItem, content: string, seq: number): ChatItem =>
+  applyTimelineToItem(current, timeline => {
+    const steps = [...(timeline?.steps || [])]
+    const index = steps.findIndex(step => step.seq === seq && step.type === 'reasoning')
+    if (index >= 0) {
+      steps[index] = { ...steps[index], content: (steps[index].content || '') + content }
+    } else {
+      steps.push({ seq, type: 'reasoning', content })
+    }
+    return { ...(timeline || { schema_version: 1 }), steps: sortSteps(steps) }
+  })
+
+/** Append an incremental reasoning chunk to the step owning this seq. */
+export const appendTimelineReasoning = (prev: ChatList, content: string, seq: number): ChatList =>
+  mapLastVersion(prev, current => appendTimelineReasoningChunkToItem(current, content, seq))
 
 /** Create or update a tool step on a single item. */
 export const updateTimelineToolOnItem = (current: ChatItem, payload: any, status: string): ChatItem => {
@@ -241,9 +258,21 @@ export const finishTimelineItem = (current: ChatItem, payload: any): ChatItem =>
     if (index >= 0) steps[index] = { ...steps[index], content: lastMessage.content || '' }
     else steps.push({ seq: lastMessage.seq, type: 'text', content: lastMessage.content || '' })
   }
+  const rawError = payload?.error
+  const errorText = typeof rawError === 'string'
+    ? rawError
+    : rawError && typeof rawError === 'object'
+      ? (typeof rawError.msg === 'string' && rawError.msg) || (typeof rawError.message === 'string' && rawError.message) || undefined
+      : undefined
+  const messageFailure = typeof payload?.msg === 'string' && payload.msg.length > 0 ? payload.msg : undefined
+  const failed = payload?.status === 'failed'
+    || payload?.status === 'error'
+    || Boolean(errorText)
+    || Boolean(messageFailure)
   return {
     ...current,
-    status: 'completed',
+    status: failed ? 'failed' : 'completed',
+    ...(failed ? { error: messageFailure || errorText } : {}),
     timeline: { ...timeline, steps: sortSteps(steps) },
     subContent: sortSteps(steps),
     content: '',
@@ -283,7 +312,8 @@ export const finalizeTimelineError = (prev: ChatList, payload: any): ChatList =>
 export const isTimelineStart = (item: SSEMessage): boolean => {
   const payload = item.data as any
   if (typeof payload?.seq === 'number') return true
-  if (item.event === 'end' && (typeof payload?.last_seq === 'number' || payload?.last_message?.seq != null)) return true
+  if ((item.event === 'end' || item.event === 'workflow_end')
+    && (typeof payload?.last_seq === 'number' || payload?.last_message?.seq != null)) return true
   return false
 }
 
@@ -309,7 +339,8 @@ export const createTimelineAwareStreamHandler = (
     data.forEach(item => {
       const payload = item.data as any
       if (!hasTimeline && isTimelineStart(item)) hasTimeline = true
-      if (!hasTimeline) {
+      const isEndEvent = item.event === 'end' || item.event === 'workflow_end'
+      if (!hasTimeline && !isEndEvent) {
         baseHandler([item])
         return
       }
@@ -320,6 +351,12 @@ export const createTimelineAwareStreamHandler = (
             setChatList(prev => appendTimelineMessage(prev, payload.content || '', payload.seq))
           } else {
             baseHandler([item])
+          }
+          break
+        case 'reasoning':
+          baseHandler([item])
+          if (typeof payload?.seq === 'number') {
+            setChatList(prev => appendTimelineReasoning(prev, payload.content || '', payload.seq))
           }
           break
         case 'tool_start':
@@ -346,6 +383,7 @@ export const createTimelineAwareStreamHandler = (
           setChatList(prev => finalizeTimelineError(prev, payload))
           break
         case 'end':
+        case 'workflow_end':
           // Keep base handling for ids, audio polling, citations and spinner cleanup.
           baseHandler([item])
           setChatList(prev => finalizeTimelineEnd(prev, payload))

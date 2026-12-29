@@ -162,20 +162,21 @@ const TestChat: FC<TestChatProps> = ({
       config,
     })(data)
 
-  /** Agent / cluster runs get a timeline-aware wrapper; workflows keep their own handler. */
+  /** All four run modes share the seq-driven timeline; legacy events keep their own handler. */
   const createStreamHandler = (mode: 'agent' | 'cluster' | 'workflow' | 'pure_workflow') => {
-    if (mode === 'workflow' || mode === 'pure_workflow') return handleWorkflowStreamMessage
-    const baseHandler = mode === 'cluster'
-      ? createTestClusterStreamHandler({
-        conversationId,
-        setConversationId,
-        setChatList,
-        setLoading,
-        setStreamLoading,
-        streamLoadingRef,
-        audioPollingRef,
-      })
-      : handleStreamMessage
+    const baseHandler = mode === 'workflow' || mode === 'pure_workflow'
+      ? handleWorkflowStreamMessage
+      : mode === 'cluster'
+        ? createTestClusterStreamHandler({
+          conversationId,
+          setConversationId,
+          setChatList,
+          setLoading,
+          setStreamLoading,
+          streamLoadingRef,
+          audioPollingRef,
+        })
+        : handleStreamMessage
     return createTimelineAwareStreamHandler(baseHandler, {
       setChatList,
       setLoading,
@@ -310,7 +311,7 @@ const TestChat: FC<TestChatProps> = ({
     setLoading(true)
 
     const handler = isWorkflow
-      ? handleWorkflowStreamMessage
+      ? createStreamHandler('workflow')
       : createStreamHandler(isCluster ? 'cluster' : 'agent')
     draftRunRegenerate(application.id, vo.id, handler, (abort) => { abortRef.current = abort })
       .catch(() => {

@@ -5,6 +5,7 @@ import type { ChatData } from '../../types/config'
 import { mapModelLastVersion } from './helpers'
 import {
   appendTimelineChunkToItem,
+  appendTimelineReasoningChunkToItem,
   completeTimelineAgentOnItem,
   failTimelineItem,
   finishTimelineItem,
@@ -88,8 +89,13 @@ export const createCompareTimelineStreamHandler = (
           mapColumn(modelId, current => completeTimelineAgentOnItem(current, payload))
           break
         case 'start':
+          baseHandler([item])
+          break
         case 'reasoning':
           baseHandler([item])
+          if (isSeqEvent) {
+            mapColumn(modelId, current => appendTimelineReasoningChunkToItem(current, payload.content || '', payload.seq), payload.conversation_id)
+          }
           break
         case 'error':
           baseHandler([item])

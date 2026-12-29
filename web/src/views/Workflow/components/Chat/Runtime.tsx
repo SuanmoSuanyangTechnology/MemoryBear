@@ -36,8 +36,8 @@ const Runtime: FC<{ source: string; item: ChatItem; index: number;}> = ({
   return (
     <div
       key={index}
-      className={clsx("rb:mb-4 rb-border rb:rounded-xl rb:px-4 rb:pt-3 rb:bg-white rb:max-w-full", {
-        'rb:hover:bg-[#F6F6F6] rb:w-64': !expanded
+      className={clsx("rb:mb-2 rb-border rb:rounded-xl rb:px-4 rb:pt-3 rb:bg-white rb:max-w-full", {
+        'rb:hover:bg-gray-100 rb:w-64': !expanded
       })}
     >
       <Flex align="center" justify="space-between" className="rb:font-medium rb:pb-3!">
