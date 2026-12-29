@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from uuid import UUID
 
 import httpx
+from anyio import from_thread
 from pydantic import ValidationError
 from redbear_model.bindings.model import groups as binding_groups
 from redbear_model.crypto import credential_sha256
@@ -20,7 +21,7 @@ from sqlalchemy.orm import Session, defer
 
 from ..api.dependencies import Principal
 from ..config import current_settings
-from ..errors import BizCode, BusinessException
+from ..errors import BizCode, BusinessException, I18nException
 from ..infrastructure.model_provider_config import get_default_provider_api_base
 from ..infrastructure.redis_cache import (
     invalidate_runtime_model_info_batch,
@@ -37,7 +38,12 @@ from ..schemas.custom_connection import (
     ModelDeclaration,
 )
 from ..utils.datetime_utils import utcnow_naive
-from .channel_registry import affected_config_ids, notify_channel_change, supports_custom_profile
+from .channel_registry import (
+    affected_config_ids,
+    has_manual_channel_dependency,
+    notify_channel_change,
+    supports_custom_profile,
+)
 from .channel_service import ChannelService
 from .custom_references import check_references
 from .model_impact_service import collect_model_impact
@@ -99,16 +105,6 @@ def _view(channel: ModelChannel, models: list[ModelConfig]) -> dict:
     }
 
 
-def _migrated_manual_channel() -> ColumnElement[bool]:
-    migrated = select(ModelConfig.id).where(
-        ModelConfig.tenant_id == ModelChannel.tenant_id,
-        ModelConfig.channel_id == ModelChannel.id,
-        ModelConfig.is_legacy_channel,
-        ModelConfig.custom_removed_at.is_(None),
-    )
-    return (ModelChannel.source == "manual") & migrated.exists()
-
-
 def list_connections(db: Session, tenant_id: UUID) -> dict:
     # 停用的旧 Key 和私有配置也要维护。单行子查询让没有连接的租户也能取到标志。
     legacy_keys = select(ModelChannel.id).where(
@@ -134,7 +130,7 @@ def list_connections(db: Session, tenant_id: UUID) -> dict:
         .outerjoin(
             ModelChannel,
             (ModelChannel.tenant_id == tenant_id)
-            & ((ModelChannel.source == "custom") | _migrated_manual_channel()),
+            & ModelChannel.source.in_(("custom", "manual")),
         )
         .options(
             defer(ModelChannel.credential_encrypted),
@@ -214,7 +210,7 @@ def _insert_channel(
 
 def _editable_channel(protocol: str = "openai") -> ColumnElement[bool]:
     custom = (ModelChannel.source == "custom") & (ModelChannel.protocol == protocol)
-    manual = _migrated_manual_channel() & ModelChannel.protocol.is_(None)
+    manual = (ModelChannel.source == "manual") & ModelChannel.protocol.is_(None)
     return custom | manual
 
 
@@ -310,7 +306,13 @@ def _add_models(
     return models
 
 
-def create_connection(db: Session, tenant_id: UUID, actor_id: UUID, body: CreateConnection) -> dict:
+def create_connection(
+    db: Session, tenant_id: UUID, actor_id: UUID, body: CreateConnection, client: httpx.AsyncClient
+) -> dict:
+    _validate_save(
+        client, body.api_base, body.api_key.get_secret_value(),
+        [item.upstream_model_id for item in body.models],
+    )
     with db.begin():
         channel = _insert_channel(db, tenant_id, actor_id, body)
         models = _add_models(db, channel, body.models, [])
@@ -436,12 +438,63 @@ def _update_coverage(
         channel.model_names = names
 
 
+def _manual_history(db: Session, channel: ModelChannel, *, lock: bool) -> list[UUID]:
+    # 已移除的配置仍保留原渠道 ID，需用这些 ID 反查业务引用。
+    query = (
+        select(ModelConfig.id, ModelConfig.custom_removed_at)
+        .where(ModelConfig.tenant_id == channel.tenant_id, ModelConfig.channel_id == channel.id)
+        .order_by(ModelConfig.id)
+    )
+    if lock:
+        query = query.with_for_update()
+    ids = []
+    for model_id, removed_at in db.execute(query):
+        if removed_at is None:
+            raise BusinessException("请先移除渠道绑定的模型", BizCode.RESOURCE_IN_USE)
+        ids.append(model_id)
+    return ids
+
+
+def _delete_manual_connection(db: Session, principal: Principal, channel: ModelChannel) -> dict:
+    tenant = principal.tenant_id
+    channel_id, version = channel.id, channel.updated_at
+    ids = _manual_history(db, channel, lock=False)
+    db.rollback()
+    if ids:
+        check_references(db, principal, ids)
+        impact = collect_model_impact(db, ids, tenant_id=tenant)
+        db.rollback()
+        if impact["total"]:
+            raise BusinessException("请先解除模型引用", BizCode.RESOURCE_IN_USE)
+
+    with db.begin():
+        channel = _lock_channel(db, tenant, channel_id, version, source="manual")
+        if _manual_history(db, channel, lock=True) != ids:
+            raise BusinessException("连接已更新，请刷新后重试", BizCode.STATE_CONFLICT)
+        if has_manual_channel_dependency(db, channel, set(ids)):
+            raise I18nException(
+                "errors.api.manual_channel_in_use",
+                status_code=409,
+                biz_code=BizCode.RESOURCE_IN_USE,
+            )
+        provider = channel.provider
+        affected = affected_config_ids(
+            db, tenant_id=tenant, provider=provider, model_names=channel.model_names or None
+        )
+        db.delete(channel)
+    notify_channel_change(tenant, provider)
+    invalidate_runtime_model_info_batch(affected, tenant)
+    invalidate_workspace_model_options([tenant])
+    return {}
+
+
 def maintain(
     db: Session,
     principal: Principal,
     target: UUID,
     body: EditModel | EditConnection,
     *,
+    client: httpx.AsyncClient | None = None,
     delete: bool = False,
 ) -> dict:
     tenant = principal.tenant_id
@@ -456,10 +509,12 @@ def maintain(
                     _editable_channel(),
                 )
             )
-            if channel is None or (delete and channel.source != "custom"):
+            if channel is None:
                 raise BusinessException("连接不存在", BizCode.NOT_FOUND)
             if body.version is not None and channel.updated_at != body.version:
                 raise BusinessException("连接已更新，请刷新后重试", BizCode.STATE_CONFLICT)
+            if delete and channel.source == "manual":
+                return _delete_manual_connection(db, principal, channel)
             snapshot_models = list(
                 db.scalars(
                     select(ModelConfig)
@@ -505,6 +560,25 @@ def maintain(
             snapshot_models = [snapshot_model]
         channel_id, source = channel.id, channel.source
         manual = source == "manual"
+        # 删除和单独停用不依赖上游可用性。其余编辑校验最终保留的模型。
+        validate = not delete and not (
+            body.model_fields_set == {"version", "is_active"} and body.is_active is False
+        )
+        if validate:
+            base = (
+                connection.api_base if connection is not None and plan["move"]
+                else _connection_api_base(channel)
+            )
+            names = (
+                [item.upstream_model_id for item in connection.models]
+                if connection is not None and connection.models is not None
+                else [m.name for m in snapshot_models]
+            )
+            key = plan["key"] if connection is not None else None
+            if key is None:
+                if not channel.credential_encrypted:
+                    raise BusinessException("请补录 API Key", BizCode.INVALID_PARAMETER)
+                key = ChannelService(db).reveal(channel)
         pairs = []
         if manual and check_ids:
             checked = set(check_ids)
@@ -518,6 +592,10 @@ def maintain(
                 db.rollback()
                 if impact["total"]:
                     raise BusinessException("请先解除模型引用", BizCode.RESOURCE_IN_USE)
+
+        if validate:
+            assert client is not None
+            _validate_save(client, base, key, names, manual=manual)
 
         with db.begin():
             channel = _lock_channel(db, tenant, channel_id, body.version, source=source)
@@ -639,10 +717,39 @@ async def discover_models(
             key = ChannelService(db.sync_session).reveal(channel)
     if key is None:
         raise BusinessException("请填写 API Key", BizCode.INVALID_PARAMETER)
-    base = body.api_base
-    if (channel is None or channel.source == "custom") and base in DASHSCOPE_API_BASES:
-        base = DASHSCOPE_COMPATIBLE_BASE
+    manual = channel is not None and channel.source == "manual"
     await db.rollback()  # 释放权限和连接读取占用的会话，再访问上游
+    return await _fetch_models(client, body.api_base, key, manual)
+
+
+def _validate_save(
+    client: httpx.AsyncClient, base: str | None, key: str, names: list[str], *, manual: bool = False
+) -> None:
+    if not base:
+        raise I18nException(
+            "errors.api.connection_unavailable", biz_code=BizCode.MODEL_CONFIG_INVALID
+        )
+    # 管理接口运行在 FastAPI 工作线程，复用主事件循环上的受限出站客户端。
+    result = from_thread.run(_fetch_models, client, base.rstrip("/"), key, manual)
+    reason = result["reason"]
+    if reason not in (None, "empty"):
+        if reason not in ("authentication_failed", "forbidden", "timeout"):
+            reason = "unavailable"
+        raise I18nException(
+            f"errors.api.connection_{reason}", biz_code=BizCode.MODEL_CONFIG_INVALID
+        )
+    available = {item["upstream_model_id"].lower() for item in result["models"]}
+    missing = [name for name in dict.fromkeys(names) if name.strip().lower() not in available]
+    if missing:
+        raise I18nException(
+            "errors.api.connection_missing", biz_code=BizCode.MODEL_CONFIG_INVALID,
+            models=", ".join(name if key not in name else "***" for name in missing[:5]),
+        )
+
+
+async def _fetch_models(client: httpx.AsyncClient, base: str, key: str, manual: bool) -> dict:
+    if not manual and base in DASHSCOPE_API_BASES:
+        base = DASHSCOPE_COMPATIBLE_BASE
     try:
         async with asyncio.timeout(current_settings().model_validation_connect_timeout):
             return await _read_pages(client, base, key)
@@ -672,7 +779,11 @@ async def _read_pages(client: httpx.AsyncClient, base: str, key: str) -> dict:
             )
             return {"models": [], "reason": reason}
         page = response.json()
-        if not isinstance(page, dict) or not isinstance(page.get("data"), list):
+        if (
+            not isinstance(page, dict) or page.get("error")
+            or not isinstance(page.get("data"), list)
+            or not isinstance(page.get("has_more", False), bool)
+        ):
             raise ValueError("Invalid model list")
         for item in page["data"]:
             if not isinstance(item, dict) or not isinstance(item.get("id"), str):
