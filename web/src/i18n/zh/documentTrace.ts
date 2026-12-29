@@ -1,7 +1,17 @@
 export const trace = {
+  post: {
+    graph: { pending: '等待生成图谱', running: '图谱生成中', retry_wait: '图谱等待重试', failed: '图谱失败' },
+    wiki: { pending: '等待生成 Wiki', running: 'Wiki 生成中', retry_wait: 'Wiki 等待重试', failed: 'Wiki 失败', partial_failed: 'Wiki 部分失败' },
+    faq: { pending: '等待生成 FAQ', running: 'FAQ 生成中', retry_wait: 'FAQ 等待重试', failed: 'FAQ 失败', partial_failed: 'FAQ 部分失败' },
+  },
+  batchTime: '整批', timeBasis: '耗时包含排队和重试等待', batchSource: 'FAQ 来源页',
+  noQuestions: '暂无可展示的问题', partialWarning: '后处理部分失败，文档仍可使用',
+  partialWiki: '部分 Wiki 页面生成失败，其他已生成页面可正常使用。',
+  partialFaq: '部分 FAQ 批次生成失败，已生成的问题仍可查看。',
   lastRefresh: '最近刷新', noMedia: '未开启多模态处理', notGenerated: '未生成', timelineLabel: '文档处理阶段与耗时',
   children: '后处理产出明细', wikiFailed: 'Wiki 失败', faqFailed: 'FAQ 失败', postFailed: '后处理失败',
   reason: {
+    graph: '文件已入库，知识图谱生成失败。请检查图谱配置和模型服务。',
     pageLimit: '文件页数超过了解析上限，请拆分后上传。', emptyFile: '未读取到文件内容，请检查原文件。',
     encrypted: 'PDF 已加密，请解除密码保护后上传。', unreadable: '无法读取 PDF，请检查原文件。',
     modelLength: '内容超出嵌入模型输入限制，请调整分块长度。', wikiTimeout: '文件已入库，Wiki 生成时模型响应超时。',
@@ -20,7 +30,7 @@ export const trace = {
   dispatchReserved: '等待派发', callAttempt: '第 {{count}} 次',
   embedding: '向量化中', indexRetry: '索引等待重试', attempt: '已尝试 {{count}} 次',
   stage: { parse: '解析', chunking: '分块', multimodal: '多模态处理', indexing: '向量化',
-    postprocess: '后处理', wiki: 'Wiki 生成', faq: 'FAQ 生成' },
+    postprocess: '后处理', graph: '知识图谱', wiki: 'Wiki 生成', faq: 'FAQ 生成' },
   active: { parse: '解析中', chunking: '分块中', multimodal: '多模态处理中', indexing: '建立索引中',
     postprocess: '后处理中', wiki: '整理中', faq: '生成中' },
   failure: { parse: '解析失败', chunking: '分块失败', multimodal: '多模态处理失败', indexing: '索引建立失败',

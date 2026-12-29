@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getDocumentListV1 } from '@/api/knowledgeBaseDocument';
 import type { ProcessingDispatchResult, V1DocumentListResponse, V1DocumentsItem } from '@/views/KnowledgeBase/typesDocumentV1';
-import { inProgress, isInaccessible, isOlder, pendingPost } from './processing';
+import { inProgress, isInaccessible, isOlder, pendingPost, postprocessKey } from './processing';
 
 const REFRESH_MS = 1500;
 const MAX_BACKOFF_MS = 15000;
@@ -18,8 +18,8 @@ function hasAdvanced(row: Row, watch: Watch) {
 
 function progressKey(row: Row) {
   const s = row.processing_state;
-  return [s?.run_seq, s?.revision, s?.document_status, s?.current_stage, s?.status_detail, s?.postprocess_status, row.run, row.progress,
-    row.chunk_num, row.wiki_count].join('|');
+  return [s?.run_seq, s?.revision, s?.document_status, s?.current_stage, s?.status_detail,
+    postprocessKey(s), row.run, row.progress, row.chunk_num, row.wiki_count].join('|');
 }
 
 export function useProcessingRows(kbId: string, query: object) {

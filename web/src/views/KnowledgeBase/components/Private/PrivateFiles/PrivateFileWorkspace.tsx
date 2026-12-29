@@ -10,7 +10,7 @@ import {
   type SetStateAction,
 } from 'react';
 import { LoadingOutlined, MoreOutlined } from '@ant-design/icons';
-import { App, Button, Dropdown, Flex, Upload } from 'antd';
+import { App, Button, Dropdown, Flex, Tooltip, Upload } from 'antd';
 import type { MenuProps, UploadProps } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import type { UploadRef } from 'antd/es/upload/Upload';
@@ -45,7 +45,7 @@ import { isQaDocument } from '../../../typesDocumentV1'
 import DocumentDetailDrawer, { type DocumentDetailDrawerRef } from './DocumentDetailDrawer';
 import Tag from '@/components/Tag';
 import { usePermission } from '@/hooks/usePermission'
-import { documentStatus, inProgress, pendingPost } from './ProcessingTrace/processing';
+import { documentStatus, inProgress, pendingPost, pendingWiki } from './ProcessingTrace/processing';
 import { useProcessingRows } from './ProcessingTrace/useProcessingRows';
 import ProcessingTraceDrawer from './ProcessingTrace/ProcessingTraceDrawer';
 
@@ -349,7 +349,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
         }
         // Match the prototype: only "Organized · N" is a clickable link; other states are plain gray text
         const count = record.wiki_count ?? 0;
-        if (pendingPost(record.processing_state) && count === 0) {
+        if (pendingWiki(record.processing_state) && count === 0) {
           return (
             <span className={traceStyles.fileStatus}>
               <LoadingOutlined aria-hidden className={traceStyles.loading} />
@@ -384,30 +384,25 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
         const status = documentStatus(t, record);
         const pending = tracking.awaiting(record.id);
         const state = record.processing_state;
-        const postFailed = state?.document_status === 'completed' &&
-          ['failed', 'partial_failed'].includes(state.postprocess_status);
-        const openable = !pending && (status.status === 'error' || postFailed);
-        const postKey = state?.status_detail === 'wiki_failed' ? 'wikiFailed' :
-          state?.status_detail === 'faq_failed' ? 'faqFailed' : 'postFailed';
         const text = pending ? t(pending === 'submitted' ? 'knowledgeBase.pending' : 'knowledgeBase.trace.dispatchUnknown')
-          : postFailed ? t('knowledgeBase.trace.' + postKey) : status.text;
-        if (openable) {
+          : status.text;
+        const loading = pending ? pending === 'submitted' : state
+          ? (inProgress(state) && !['dispatch_reserved', 'dispatch_unknown'].includes(state.status_detail ?? ''))
+            || (pendingPost(state) && status.status === 'default')
+          : record.run === 1 && record.progress !== 1;
+        const tone = pending ? 'warning' : status.status;
+        const indicator = loading ? <LoadingOutlined aria-hidden className={traceStyles.loading} /> : <i aria-hidden />;
+        if (pending || status.status !== 'success') {
           return (
-            <button type="button" className={traceStyles.fileStatus} data-tone={postFailed ? 'warning' : status.status}
-              onClick={() => setTracedDocumentId(record.id)}>
-              <i aria-hidden />{text}
-            </button>
+            <Tooltip title={text + ' · ' + t('knowledgeBase.trace.view')}>
+              <button type="button" className={traceStyles.fileStatus} data-tone={tone}
+                onClick={() => setTracedDocumentId(record.id)}>
+                {indicator}{text}
+              </button>
+            </Tooltip>
           );
         }
-        const loading = pending ? pending === 'submitted'
-          : state ? inProgress(state) && !['dispatch_reserved', 'dispatch_unknown'].includes(state.status_detail ?? '')
-            : record.run === 1 && record.progress !== 1;
-        return (
-          <span className={traceStyles.fileStatus} data-tone={pending ? 'warning' : status.status}>
-            {loading ? <LoadingOutlined aria-hidden className={traceStyles.loading} /> : <i aria-hidden />}
-            {text}
-          </span>
-        );
+        return <span className={traceStyles.fileStatus} data-tone={tone}>{indicator}{text}</span>;
       },
     },
     { title: 'ID', dataIndex: 'id', key: 'id' },

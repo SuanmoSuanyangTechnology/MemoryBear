@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getDocumentTrace } from '@/api/knowledgeBaseDocument';
 import type { DocumentTrace, V1DocumentsItem } from '@/views/KnowledgeBase/typesDocumentV1';
-import { inProgress, isInaccessible, isOlder, pendingPost } from './processing';
+import { inProgress, isInaccessible, isOlder, pendingPost, postprocessKey } from './processing';
 
 const INTERVAL = 3000;
 const LATE_READS = 2;
@@ -48,7 +48,10 @@ export function useTrace(kbId: string, row: V1DocumentsItem, onNewState: () => v
         previous.current = next;
         setTrace(next);
         setError(undefined);
-        if (isOlder(current.current, next) && (!inProgress(current.current) || !inProgress(next))) {
+        // Wiki 和 FAQ 来自业务回执，同一文档轮次和版本下也会推进。
+        const changedPost = next.document_status === 'completed'
+          && postprocessKey(next) !== postprocessKey(current.current);
+        if (changedPost || (isOlder(current.current, next) && (!inProgress(current.current) || !inProgress(next)))) {
           notify.current();
         }
         if (inProgress(next) || pendingPost(next)) {

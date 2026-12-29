@@ -356,7 +356,8 @@ export const isDocumentParsing = (doc?: Pick<V1DocumentsItem, 'progress' | 'run'
   return doc.run === 1 || doc.progress > 0;
 };
 
-export type DocumentPhase = 'parse' | 'chunking' | 'multimodal' | 'indexing' | 'postprocess' | 'wiki' | 'faq';
+export type PostprocessPhase = 'wiki' | 'faq' | 'graph';
+export type DocumentPhase = 'parse' | 'chunking' | 'multimodal' | 'indexing' | 'postprocess' | PostprocessPhase;
 export type DocumentStageStatus = 'pending' | 'running' | 'retry_wait' | 'succeeded' | 'failed' | 'partial_failed'
   | 'cancelled' | 'skipped' | 'disabled' | 'not_run' | 'unrecorded';
 
@@ -368,6 +369,7 @@ export interface DocumentProcessingState {
   current_stage: DocumentPhase | null;
   status_detail: string | null;
   postprocess_status: DocumentStageStatus;
+  postprocess_states?: Partial<Record<PostprocessPhase, DocumentStageStatus>>;
 }
 
 export interface DocumentStage {
@@ -380,6 +382,16 @@ export interface DocumentStage {
   error_code: string | null;
   message: string | null;
   children: DocumentStage[];
+}
+
+export interface WikiPageTrace extends Pick<DocumentStage, 'status' | 'started_at' | 'ended_at' | 'duration_ms'> {
+  page_id: string;
+  title: string;
+}
+
+export interface FAQBatchTrace extends WikiPageTrace {
+  job_id: string;
+  questions: string[];
 }
 
 export interface TraceObservation {
@@ -402,6 +414,8 @@ export interface DocumentTrace {
   current_stage: DocumentPhase | null;
   status_detail: string | null;
   postprocess_status: DocumentStageStatus;
+  postprocess_states?: DocumentProcessingState['postprocess_states'];
+  postprocess_details?: { wiki_pages: WikiPageTrace[]; faq_batches: FAQBatchTrace[] };
   trace_status: 'available' | 'syncing' | 'partial' | 'unavailable' | 'disabled' | 'unrecorded';
   queued_at: string | null;
   started_at: string | null;

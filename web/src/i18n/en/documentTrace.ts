@@ -1,7 +1,17 @@
 export const trace = {
+  post: {
+    graph: { pending: 'Graph queued', running: 'Building graph', retry_wait: 'Graph retry pending', failed: 'Graph failed' },
+    wiki: { pending: 'Wiki queued', running: 'Generating Wiki', retry_wait: 'Wiki retry pending', failed: 'Wiki failed', partial_failed: 'Some Wiki pages failed' },
+    faq: { pending: 'FAQ queued', running: 'Generating FAQ', retry_wait: 'FAQ retry pending', failed: 'FAQ failed', partial_failed: 'Some FAQ batches failed' },
+  },
+  batchTime: 'Batch', timeBasis: 'Includes queue and retry wait time', batchSource: 'FAQ source page',
+  noQuestions: 'No questions to display', partialWarning: 'File ready. Some post-processing tasks failed.',
+  partialWiki: 'Some Wiki pages failed. Other generated pages are still available.',
+  partialFaq: 'Some FAQ batches failed. Other generated questions are still available.',
   lastRefresh: 'Last updated', noMedia: 'Multimodal processing is off', notGenerated: 'Not generated', timelineLabel: 'Document stages and timing',
   children: 'Post-processing details', wikiFailed: 'Wiki failed', faqFailed: 'FAQ failed', postFailed: 'Post-processing failed',
   reason: {
+    graph: 'File ready. Knowledge graph generation failed. Check the graph configuration and model service.',
     pageLimit: 'The page limit was exceeded. Split the document before uploading.', emptyFile: 'No content was read. Check your file.',
     encrypted: 'Remove the PDF password before uploading.', unreadable: 'Could not read this PDF. Check the original file.',
     modelLength: 'The embedding input was too long. Adjust the chunk size.', wikiTimeout: 'File ready. The Wiki model timed out.',
@@ -20,7 +30,7 @@ export const trace = {
   dispatchReserved: 'Awaiting dispatch', callAttempt: 'Attempt {{count}}',
   embedding: 'Embedding', indexRetry: 'Awaiting index retry', attempt: 'Attempts: {{count}}',
   stage: { parse: 'Parsing', chunking: 'Chunking', multimodal: 'Multimodal', indexing: 'Embedding',
-    postprocess: 'Post-processing', wiki: 'Wiki generation', faq: 'FAQ generation' },
+    postprocess: 'Post-processing', graph: 'Knowledge graph', wiki: 'Wiki generation', faq: 'FAQ generation' },
   active: { parse: 'Parsing', chunking: 'Chunking', multimodal: 'Processing media', indexing: 'Indexing',
     postprocess: 'Post-processing', wiki: 'Organizing', faq: 'Generating' },
   failure: { parse: 'Parsing failed', chunking: 'Chunking failed', multimodal: 'Media processing failed', indexing: 'Indexing failed',
