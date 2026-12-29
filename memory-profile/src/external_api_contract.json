@@ -7706,6 +7706,20 @@
           "default": true,
           "in": "query",
           "required": false
+        },
+        "query:sort": {
+          "annotation": "str",
+          "constraints": [],
+          "default": "default",
+          "in": "query",
+          "required": false
+        },
+        "query:order": {
+          "annotation": "str | None",
+          "constraints": [],
+          "default": null,
+          "in": "query",
+          "required": false
         }
       },
       "response": {

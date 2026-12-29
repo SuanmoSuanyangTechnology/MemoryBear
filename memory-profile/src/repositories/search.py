@@ -179,6 +179,24 @@ class MemorySearchRepository:
     def __init__(self, elasticsearch: ElasticsearchManager) -> None:
         self.elasticsearch = elasticsearch
 
+    async def active_counts(self, ids: list[str]) -> dict[str, int]:
+        client = await self.elasticsearch.client()
+        response = await client.search(
+            index=[_INDEX_STATEMENT, "chunk_current", "extracted_entity_current"],
+            size=0,
+            query={
+                "bool": {
+                    "filter": [{"terms": {"end_user_id": ids}}],
+                    "must_not": [{"exists": {"field": "delete_at"}}],
+                }
+            },
+            aggregations={"by_end_user": {"terms": {"field": "end_user_id", "size": len(ids)}}},
+            allow_partial_search_results=False,
+            ignore_unavailable=False,
+        )
+        buckets = _parse_buckets(response, "active memory counts")
+        return {uid: counts[0] for uid, counts in buckets.items()}
+
     async def scene_community_counts(
         self, end_user_ids: Sequence[str],
     ) -> tuple[dict[str, int], set[str]]:
