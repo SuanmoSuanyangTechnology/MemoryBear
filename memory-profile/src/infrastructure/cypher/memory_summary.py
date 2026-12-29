@@ -214,22 +214,31 @@ def build_implicit_summary_list_query(*, filter_start: bool, filter_end: bool) -
 
 
 # The portal uses MemorySummary element IDs, not SceneCommunity business IDs.
-SUMMARY_OVERVIEW_QUERY = """
-MATCH (s:MemorySummary {end_user_id: $uid})
+# Only pass native temporal values to datetime(). The repository parses legacy
+# strings individually because one invalid date would abort the whole query.
+_SUMMARY_CREATED_AT = """
+CASE WHEN s.created_at IS NULL THEN null
+     WHEN s.created_at IS :: LOCAL DATETIME | ZONED DATETIME
+       THEN datetime({datetime: s.created_at, timezone: 'UTC'}).epochMillis
+     ELSE coalesce(toIntegerOrNull(toStringOrNull(s.created_at)), toStringOrNull(s.created_at))
+END
+"""
+
+SUMMARY_OVERVIEW_QUERY = f"""
+MATCH (s:MemorySummary {{end_user_id: $uid}})
 WHERE s.delete_at IS NULL
-WITH s, coalesce(toIntegerOrNull(toString(s.created_at)),
-                 datetime(toString(s.created_at)).epochMillis) AS created
-ORDER BY created DESC, elementId(s)
+WITH s, {_SUMMARY_CREATED_AT} AS created
 RETURN count(s) AS total_all,
-       collect(CASE WHEN ($since IS NULL OR created >= $since)
+       collect(CASE WHEN ($since IS NULL OR created IS :: STRING NOT NULL OR created >= $since)
                      AND ($episodic_type = 'all' OR s.memory_type = $episodic_type)
                      AND ($keyword = '' OR toLower(s.name) CONTAINS toLower($keyword))
-                THEN {id: elementId(s), title: coalesce(nullIf(s.name, ''), '未命名'),
-                      type: coalesce(s.memory_type, ''), created_at: created}
+                THEN {{id: elementId(s), title: coalesce(nullIf(s.name, ''), '未命名'),
+                      type: coalesce(s.memory_type, ''), created_at: created}}
                END) AS episodic_memories
 """
 
-SUMMARY_DETAILS_QUERY = """
+SUMMARY_DETAILS_QUERY = (
+    """
 MATCH (s:MemorySummary {end_user_id: $uid})
 WHERE elementId(s) = $summary_id AND s.delete_at IS NULL
 CALL (s) {
@@ -253,8 +262,9 @@ CALL (s) {
     WITH st ORDER BY st.emotion_intensity DESC, elementId(st) LIMIT 1
     RETURN head(collect(st.emotion_type)) AS emotion
 }
-RETURN elementId(s) AS id, coalesce(s.memory_type, '') AS episodic_type,
-       coalesce(toIntegerOrNull(toString(s.created_at)),
-                datetime(toString(s.created_at)).epochMillis) AS created_at,
+"""
+    f"""RETURN elementId(s) AS id, coalesce(s.memory_type, '') AS episodic_type,
+       {_SUMMARY_CREATED_AT} AS created_at,
        involved_objects, content_records, emotion
 """
+)
