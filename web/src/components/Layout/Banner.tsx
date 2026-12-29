@@ -1,191 +1,173 @@
-import { useEffect, useRef, useState, type FC } from 'react';
-import { Alert, Flex } from 'antd';
-import { ExclamationCircleFilled } from '@ant-design/icons';
+import { useEffect, useState, type FC } from 'react';
+import { Alert, App, Button, Flex } from 'antd';
+import { ExclamationCircleFilled, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import Marquee from 'react-fast-marquee';
 import { useTranslation } from 'react-i18next';
 
 import {
+  buildNotificationScopeKey,
   useNotification,
 } from '@/store/notification';
-import { isPrivateAvailable } from '@/utils/private'
+import { useUser } from '@/store/user';
+import { isPrivateAvailable } from '@/utils/private';
+import { formatDateTime } from '@/utils/format';
 import RbMarkdown from '@/components/Markdown';
 import RbModal from '@/components/RbModal';
-import type { ModalMessage } from '@/store/notification/types';
+import styles from './Banner.module.css';
 
-type ModalMode = 'confirm' | 'warning';
-
-interface ActiveModalState {
-  mode: ModalMode;
-  message: ModalMessage;
-  token: symbol;
-}
-
-const Banners: FC<{ className?: string }> = ({
-  className
-}) => {
-  if (!isPrivateAvailable) return;
-
+const BannersInner: FC<{ className?: string }> = ({ className }) => {
   const { t } = useTranslation();
+  const { message } = App.useApp();
+  const user = useUser((state) => state.user);
+
   const {
     bannerMessages,
     modalMessages,
-    confirmMessage,
     closeBanner,
-    snoozeModalMessage,
-    markAsRead,
-    setupRealtime,
+    dismissModals,
+    markModalsRead,
+    setScope,
     teardownRealtime,
   } = useNotification();
 
-  // Single-instance lock + active modal identity for cleanup / stale-close guard.
-  const openModalRef = useRef(false);
-  const currentModalRef = useRef<{ id: string; token: symbol } | null>(null);
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [submittingRead, setSubmittingRead] = useState(false);
 
-  /** Controlled <RbModal> state (replaces imperative modal.confirm / .warning). */
-  const [activeModal, setActiveModal] = useState<ActiveModalState | null>(null);
+  const scopeKey = buildNotificationScopeKey(user as Record<string, unknown>);
 
+  // Bind realtime lifecycle & cross-tab scope to current tenant + account
   useEffect(() => {
-    setupRealtime();
-  }, [setupRealtime]);
+    setScope(scopeKey);
+  }, [scopeKey, setScope]);
 
-  /**
-   * Close the currently displayed modal, but only if the caller still owns the
-   * token (i.e. a subsequent message hasn't already replaced it).
-   */
-  const closeActiveModal = (token: symbol) => {
-    if (currentModalRef.current?.token !== token) return;
-    openModalRef.current = false;
-    currentModalRef.current = null;
-    setActiveModal((current) => (current?.token === token ? null : current));
-  };
-
-  useEffect(() => {
-    if (openModalRef.current) {
-      const currentModal = currentModalRef.current;
-      const currentMessageStillExists = currentModal
-        ? modalMessages.some((message) => message.id === currentModal.id)
-        : false;
-      if (currentMessageStillExists) return;
-
-      const token = currentModal?.token;
-      openModalRef.current = false;
-      currentModalRef.current = null;
-      if (token) {
-        setActiveModal((current) => (current?.token === token ? null : current));
-      }
-    }
-
-    if (modalMessages.length === 0) return;
-    const next = modalMessages[0];
-    const modalToken = Symbol(next.id);
-
-    const isConfirmRequired = Boolean(next.requires_confirmation);
-    openModalRef.current = true;
-    currentModalRef.current = { id: next.id, token: modalToken };
-
-    setActiveModal({
-      mode: isConfirmRequired ? 'confirm' : 'warning',
-      message: next,
-      token: modalToken,
-    });
-  }, [modalMessages, confirmMessage, snoozeModalMessage, markAsRead]);
-
-  // When the Banners host unmounts (e.g. route change), ensure the dangling
-  // imperative modal is torn down and the global lock is reset.
+  // Tear down realtime when the layout host unmounts
   useEffect(() => {
     return () => {
-      openModalRef.current = false;
-      currentModalRef.current = null;
       teardownRealtime();
     };
   }, [teardownRealtime]);
 
-  /* ----------------------------- Render helpers ----------------------------- */
+  // Clamp modal page index whenever the pending modal queue shrinks or resets
+  useEffect(() => {
+    if (modalMessages.length === 0) {
+      setCurrentIndex(0);
+      return;
+    }
+    setCurrentIndex((prev) => Math.min(prev, modalMessages.length - 1));
+  }, [modalMessages]);
 
-  const handleConfirmOk = async () => {
-    if (!activeModal || activeModal.mode !== 'confirm') return;
+  const activeModal = modalMessages[currentIndex] ?? modalMessages[0] ?? null;
+  const isMulti = modalMessages.length > 1;
+
+  // Closing via X, "关闭" button, or Esc hides this batch for the same (id, version)
+  // without marking unread announcements as read (PRD §12.3 / §12.4 + Prototype AC59/AC62).
+  const handleCloseModal = () => {
+    if (submittingRead || modalMessages.length === 0) return;
+    dismissModals(modalMessages.map((item) => ({ id: item.id, version: item.version })));
+  };
+
+  // Single modal -> "标为已读"; Multi modal -> "一键已读（N）"
+  const handleMarkModalRead = async () => {
+    if (submittingRead || modalMessages.length === 0) return;
+    const targets = isMulti
+      ? modalMessages.map((item) => ({ id: item.id, version: item.version }))
+      : activeModal
+        ? [{ id: activeModal.id, version: activeModal.version }]
+        : [];
+    if (targets.length === 0) return;
+
+    setSubmittingRead(true);
     try {
-      await confirmMessage(activeModal.message.id);
+      const result = await markModalsRead(targets);
+      if (result.marked > 0) {
+        message.success(
+          t('notificationCenter.messages.markedModalsReadCount', { count: result.marked }),
+        );
+      }
+      if (result.failed > 0) {
+        message.error(t('notificationCenter.messages.markReadFailed'));
+      }
     } finally {
-      closeActiveModal(activeModal.token);
+      setSubmittingRead(false);
     }
   };
 
-  const handleConfirmCancel = () => {
-    if (!activeModal || activeModal.mode !== 'confirm') return;
-    // Handles both the 稍后 button AND closable=true X-close; requires_confirmation
-    // uses okCancel=true so onCancel is only fired by those two interactions.
-    snoozeModalMessage(activeModal.message.id, 1);
-    closeActiveModal(activeModal.token);
-  };
-
-  const handleWarningOk = async () => {
-    if (!activeModal || activeModal.mode !== 'warning') return;
-    try {
-      await markAsRead(activeModal.message.id);
-    } finally {
-      closeActiveModal(activeModal.token);
-    }
-  };
-
-  const handleWarningCancel = () => {
-    if (!activeModal || activeModal.mode !== 'warning') return;
-    closeActiveModal(activeModal.token);
-  };
-
-  const renderRbModal = () => {
+  const renderAnnouncementModal = () => {
     if (!activeModal) return null;
-    const { mode, message } = activeModal;
-    const confirmOkText = t('notificationCenter.actions.confirm');
-    const remindLaterText = t('notificationCenter.actions.remindLater');
-    const title = (
-      <Flex gap={12}>
-        <span className="rb:text-[#faad14] rb:text-[18px]">
-        <ExclamationCircleFilled />
-        </span>
-        {message.title}
-      </Flex>
-    )
-    const content = (
-      <RbMarkdown content={message.content} />
-    )
 
-    if (mode === 'confirm') {
-      return (
-        <RbModal
-          open
-          title={title}
-          maskClosable={false}
-          closable={false}
-          keyboard={false}
-          centered
-          okText={confirmOkText}
-          cancelText={remindLaterText}
-          onOk={handleConfirmOk}
-          onCancel={handleConfirmCancel}
-        >
-          {content}
-        </RbModal>
-      );
-    }
+    const modalTitle = (
+      <Flex align="flex-start" gap={12} className={styles.title} aria-live="polite">
+        <ExclamationCircleFilled className={styles.noticeIcon} aria-hidden="true" />
+        <div className={styles.heading}>
+          {activeModal.title}
+          {activeModal.published_at && (
+            <div className={styles.publishedAt}>
+              {formatDateTime(activeModal.published_at, 'YYYY-MM-DD HH:mm')}
+            </div>
+          )}
+        </div>
+      </Flex>
+    );
+
+    const footer = (
+      <Flex align="center" wrap gap={8}>
+        {isMulti && (
+          <Flex align="center" gap={4} className={styles.pager}>
+            <Button
+              type="text"
+              aria-label={t('notificationCenter.actions.prevAnnouncement')}
+              icon={<LeftOutlined />}
+              disabled={currentIndex <= 0 || submittingRead}
+              onClick={() => setCurrentIndex((prev) => Math.max(0, prev - 1))}
+            />
+            <span className={styles.counter} aria-live="polite">
+              {currentIndex + 1} / {modalMessages.length}
+            </span>
+            <Button
+              type="text"
+              aria-label={t('notificationCenter.actions.nextAnnouncement')}
+              icon={<RightOutlined />}
+              disabled={currentIndex >= modalMessages.length - 1 || submittingRead}
+              onClick={() => setCurrentIndex((prev) => Math.min(modalMessages.length - 1, prev + 1))}
+            />
+          </Flex>
+        )}
+        <Flex gap={8} className={styles.actions}>
+          <Button disabled={submittingRead} onClick={handleCloseModal}>
+            {t('notificationCenter.actions.close')}
+          </Button>
+          <Button
+            type="primary"
+            loading={submittingRead}
+            onClick={() => void handleMarkModalRead()}
+          >
+            {isMulti
+              ? t('notificationCenter.actions.markAllModalsRead', { count: modalMessages.length })
+              : t('notificationCenter.actions.markRead')}
+          </Button>
+        </Flex>
+      </Flex>
+    );
 
     return (
       <RbModal
         open
-        title={title}
-        closable={false}
-        okText={confirmOkText}
-        onOk={handleWarningOk}
-        onCancel={handleWarningCancel}
-        cancelButtonProps={{ style: { display: 'none' } }}
-        className="rb-banner-warning-modal"
+        title={modalTitle}
+        closable
+        maskClosable={false}
+        keyboard
+        centered
+        footer={footer}
+        onCancel={handleCloseModal}
       >
-        {content}
+        <div className={styles.content}>
+          <RbMarkdown content={activeModal.content} skipHtml isNeedCopy={false} />
+        </div>
       </RbModal>
     );
   };
 
-  /* ------------------------------- Top Alert -------------------------------- */
+  /* ------------------------------- Top Banner ------------------------------- */
 
   const firstBanner = bannerMessages[0];
 
@@ -194,23 +176,29 @@ const Banners: FC<{ className?: string }> = ({
       {firstBanner && (
         <Alert
           key={firstBanner.id}
-          type={firstBanner.theme === 'orange' ? 'warning' : 'error'}
+          type={!firstBanner.theme || firstBanner.theme === 'orange' ? 'warning' : 'error'}
           banner
           message={
             <Marquee pauseOnHover gradient={false}>
-                {firstBanner.title} {firstBanner.summary}
+              {firstBanner.title}
+              {firstBanner.summary ? ` ${firstBanner.summary}` : ''}
             </Marquee>
           }
           closable
           onClose={() => {
             void closeBanner(firstBanner.id);
           }}
-          className={className || `rb:mb-3!`}
+          className={className || 'rb:mb-3!'}
         />
       )}
-      {renderRbModal()}
+      {renderAnnouncementModal()}
     </>
   );
+};
+
+const Banners: FC<{ className?: string }> = (props) => {
+  if (!isPrivateAvailable) return null;
+  return <BannersInner {...props} />;
 };
 
 export default Banners;

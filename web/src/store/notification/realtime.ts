@@ -1,13 +1,7 @@
 import { notificationsEvents, notificationSync } from '@/api/notification';
 import type { SSEMessage } from '@/utils/stream';
-import type {
-  NotificationGeneration,
-  NotificationSyncPayload,
-} from './types';
-import {
-  isNotificationGeneration,
-  isNotificationSyncPayload,
-} from './utils';
+import type { NotificationSyncPayload } from './types';
+import { isNotificationSyncPayload, isRecord, normalizeStats } from './utils';
 import { createSSESyncScheduler } from './sseSyncScheduler';
 
 interface RealtimeBridge {
@@ -18,37 +12,39 @@ interface RealtimeBridge {
 type NotificationBroadcastMessage =
   | {
       type: 'sync';
+      scopeKey: string;
       payload: NotificationSyncPayload;
       targetTabId?: string;
     }
   | {
       type: 'state.request';
+      scopeKey: string;
       senderTabId: string;
     };
 
 const BROADCAST_CHANNEL_NAME = 'memorybear:notifications:sync';
-const SSE_LEADER_LOCK_NAME = 'memorybear:notifications:sse-leader';
+const SSE_LEADER_LOCK_PREFIX = 'memorybear:notifications:sse-leader:';
 const MAX_CHANNEL_ID_LENGTH = 256;
-const MAX_CURSOR_LENGTH = 4_096;
 
 /** Delay before reconnecting after a graceful `server.shutdown` event. */
 const SSE_RECONNECT_DELAY_MS = 30_000;
 /** Interval for the notification sync polling fallback (SSE disconnected). */
 const SYNC_POLL_INTERVAL_MS = 30_000;
 /** Window used to coalesce bursts of SSE events into one sync request. */
-const SSE_SYNC_BATCH_WINDOW_MS = 3_000;
+const SSE_SYNC_BATCH_WINDOW_MS = 1_500;
+/** Delay before cursorless recovery sync when server returns degraded unread=null. */
+const DEGRADED_COUNT_RESYNC_DELAY_MS = 5_000;
+/** Minimum gap between foreground visibilitychange syncs. */
+const VISIBILITY_SYNC_THROTTLE_MS = 3_000;
 /**
  * SSE heartbeat watchdog window.
  *
  * The server emits a comment line (`: heartbeat`) roughly every 60s.
- * If nothing has been received for ~2.5× that window the stream is treated as
+ * If nothing has been received for ~2.5x that window the stream is treated as
  * silently dead (half-open TCP / stuck proxy) and forcefully reconnected.
  */
 const SSE_HEARTBEAT_WATCHDOG_MS = 150_000;
-/**
- * Reconnect delay when the heartbeat watchdog fires.
- * Users have already waited the full watchdog window, so we reconnect fast.
- */
+/** Reconnect delay when the heartbeat watchdog fires. */
 const SSE_HEARTBEAT_RECONNECT_DELAY_MS = 2_000;
 
 const TAB_ID = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -56,8 +52,7 @@ const TAB_ID = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'fu
   : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 interface PendingSyncRequest {
-  targetCursor: string | null;
-  allowResponseCursor: boolean;
+  useCursor: boolean;
 }
 
 type FailureReason = 'server.shutdown' | 'heartbeat.timeout';
@@ -69,6 +64,8 @@ let sseAbort: (() => void) | null = null;
 let sseStarted = false;
 let sseConnected = false;
 let realtimeEnabled = false;
+let activeScopeKey = '';
+let scopeEpoch = 0;
 let isSSELeader = false;
 let leaderElectionStarted = false;
 let leaderElectionController: AbortController | null = null;
@@ -76,40 +73,37 @@ let releaseSSELeadership: (() => void) | null = null;
 let sseConnectionId = 0;
 let sseReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let syncPollTimer: ReturnType<typeof setInterval> | null = null;
-let pollCursor: string | null = null;
-let pollGeneration: NotificationGeneration | null = null;
+let degradedResyncTimer: ReturnType<typeof setTimeout> | null = null;
+let syncCursor: string | null = null;
 let syncInFlight: Promise<void> | null = null;
 let pendingSyncRequest: PendingSyncRequest | null = null;
 let syncRetryBlockedUntil = 0;
 let heartbeatWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
+let lastVisibilitySyncAt = 0;
+let visibilityListenerAttached = false;
 
 /* -------------------------------------------------------------------------- */
 /*                               Type predicates                              */
 /* -------------------------------------------------------------------------- */
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 const isChannelId = (value: unknown): value is string =>
   typeof value === 'string'
   && value.length > 0
   && value.length <= MAX_CHANNEL_ID_LENGTH;
 
-/**
- * True when `connectionId` matches the current SSE session AND this tab is the
- * elected SSE leader AND realtime has been enabled.
- *
- * Use this guard everywhere before mutating connection-scoped state so stale
- * callbacks from retired connections are a no-op.
- */
-const isActiveConnection = (connectionId: number): boolean =>
-  realtimeEnabled && isSSELeader && connectionId === sseConnectionId;
+const isActiveConnection = (connectionId: number, epoch: number): boolean =>
+  realtimeEnabled && isSSELeader && connectionId === sseConnectionId && epoch === scopeEpoch;
 
 const parseBroadcastMessage = (value: unknown): NotificationBroadcastMessage | null => {
   if (!isRecord(value)) return null;
+  if (typeof value.scopeKey !== 'string' || !value.scopeKey) return null;
 
   if (value.type === 'state.request' && isChannelId(value.senderTabId)) {
-    return { type: 'state.request', senderTabId: value.senderTabId };
+    return {
+      type: 'state.request',
+      scopeKey: value.scopeKey,
+      senderTabId: value.senderTabId,
+    };
   }
 
   if (
@@ -119,6 +113,7 @@ const parseBroadcastMessage = (value: unknown): NotificationBroadcastMessage | n
   ) {
     return {
       type: 'sync',
+      scopeKey: value.scopeKey,
       payload: value.payload,
       targetTabId: value.targetTabId,
     };
@@ -156,10 +151,16 @@ const broadcastSyncPayload = (
   payload: NotificationSyncPayload,
   targetTabId?: string,
 ) => {
+  if (!activeScopeKey) return;
   const activeChannel = getBroadcastChannel();
   if (!activeChannel) return;
   try {
-    activeChannel.postMessage({ type: 'sync', payload, targetTabId });
+    activeChannel.postMessage({
+      type: 'sync',
+      scopeKey: activeScopeKey,
+      payload,
+      targetTabId,
+    });
   } catch { /* noop */ }
 };
 
@@ -176,101 +177,103 @@ const parseEventData = (value: unknown): unknown => {
   }
 };
 
-const extractEventValue = (data: SSEMessage['data'], key: 'cursor' | 'generation') => {
-  let current: unknown = data;
-  for (let depth = 0; depth < 2; depth += 1) {
-    current = parseEventData(current);
-    if (!isRecord(current)) return null;
-    if (current[key] !== undefined) return current[key];
-    current = current.data;
-  }
-  return null;
-};
-
-const extractEventCursor = (data: SSEMessage['data']): string | null => {
-  const cursor = extractEventValue(data, 'cursor');
-  return typeof cursor === 'string'
-    && cursor.length > 0
-    && cursor.length <= MAX_CURSOR_LENGTH
-    ? cursor
-    : null;
-};
-
-const extractEventGeneration = (
-  data: SSEMessage['data'],
-): NotificationGeneration | null => {
-  const generation = extractEventValue(data, 'generation');
-  return isNotificationGeneration(generation) ? generation : null;
+const extractEventPayload = (data: SSEMessage['data']): Record<string, unknown> | null => {
+  let current: unknown = parseEventData(data);
+  if (!isRecord(current)) return null;
+  if (isRecord(current.data)) return current.data;
+  return current;
 };
 
 /* -------------------------------------------------------------------------- */
 /*                          notificationSync orchestration                    */
 /* -------------------------------------------------------------------------- */
 
+const clearDegradedResyncTimer = () => {
+  if (!degradedResyncTimer) return;
+  clearTimeout(degradedResyncTimer);
+  degradedResyncTimer = null;
+};
+
+export const scheduleDegradedCountResync = () => {
+  if (!realtimeEnabled || degradedResyncTimer) return;
+  const expectedEpoch = scopeEpoch;
+  degradedResyncTimer = setTimeout(() => {
+    degradedResyncTimer = null;
+    if (!realtimeEnabled || expectedEpoch !== scopeEpoch) return;
+    void requestNotificationSync(false);
+  }, DEGRADED_COUNT_RESYNC_DELAY_MS);
+};
+
 const isNotificationSyncRetryBlocked = () => Date.now() < syncRetryBlockedUntil;
 
 export const performNotificationSync = async (
-  targetCursor: string | null,
-  allowResponseCursor: boolean,
+  useCursor: boolean,
 ): Promise<boolean> => {
+  const expectedEpoch = scopeEpoch;
+  if (!activeScopeKey) return false;
+
   try {
-    const response: unknown = await notificationSync();
+    const queryCursor = useCursor ? syncCursor : null;
+    const response: unknown = await notificationSync(queryCursor);
+    if (expectedEpoch !== scopeEpoch) return false;
+
     if (!isNotificationSyncPayload(response)) {
       syncRetryBlockedUntil = Date.now() + SYNC_POLL_INTERVAL_MS;
       return false;
     }
 
-    const cursor = targetCursor
-      ?? (allowResponseCursor && !sseConnected ? response.cursor : pollCursor ?? '');
-    const payload = { ...response, cursor };
-    bridge?.applySync(payload);
-    broadcastSyncPayload(payload);
+    // Per API contract: adopt new cursor ONLY when unread stats object is returned.
+    // When changed=true && unread=null, preserve old count & old cursor and schedule cursorless resync.
+    const hasValidUnread = response.unread !== undefined && response.unread !== null && Boolean(normalizeStats(response.unread));
+    if (hasValidUnread && response.cursor) {
+      syncCursor = response.cursor;
+      clearDegradedResyncTimer();
+    } else if (response.changed && response.unread === null) {
+      scheduleDegradedCountResync();
+    }
+
+    bridge?.applySync(response);
+    broadcastSyncPayload(response);
     syncRetryBlockedUntil = 0;
     return true;
   } catch {
-    syncRetryBlockedUntil = Date.now() + SYNC_POLL_INTERVAL_MS;
-    // Wait for the next polling window instead of retrying immediately.
+    if (expectedEpoch === scopeEpoch) {
+      syncRetryBlockedUntil = Date.now() + SYNC_POLL_INTERVAL_MS;
+    }
     return false;
   }
 };
 
-const requestNotificationSync = (
-  targetCursor: string | null = null,
-  allowResponseCursor = false,
+export const requestNotificationSync = (
+  useCursor = false,
+  options?: { force?: boolean },
 ) => {
-  if (!allowResponseCursor && isNotificationSyncRetryBlocked()) {
-    return syncInFlight ?? Promise.resolve();
-  }
+  if (!activeScopeKey) return Promise.resolve();
 
-  if (!allowResponseCursor && targetCursor && targetCursor === pollCursor) {
+  if (!options?.force && useCursor && isNotificationSyncRetryBlocked()) {
     return syncInFlight ?? Promise.resolve();
   }
 
   if (syncInFlight) {
-    if (targetCursor) {
-      pendingSyncRequest = { targetCursor, allowResponseCursor: false };
-    } else if (!pendingSyncRequest?.targetCursor) {
-      pendingSyncRequest = {
-        targetCursor: null,
-        allowResponseCursor:
-          allowResponseCursor || pendingSyncRequest?.allowResponseCursor === true,
-      };
+    if (!pendingSyncRequest) {
+      pendingSyncRequest = { useCursor };
+    } else if (!useCursor) {
+      // Upgrade pending incremental sync to full cursorless sync
+      pendingSyncRequest = { useCursor: false };
     }
     return syncInFlight;
   }
 
+  const expectedEpoch = scopeEpoch;
   syncInFlight = (async () => {
-    let request: PendingSyncRequest | null = { targetCursor, allowResponseCursor };
-    while (request) {
-      const synchronized = await performNotificationSync(
-        request.targetCursor,
-        request.allowResponseCursor,
-      );
-      if (!synchronized) {
+    let req: PendingSyncRequest | null = { useCursor };
+    while (req && expectedEpoch === scopeEpoch) {
+      const ok = await performNotificationSync(req.useCursor);
+      if (!ok || expectedEpoch !== scopeEpoch) {
         pendingSyncRequest = null;
         break;
       }
-      request = pendingSyncRequest;
+      req = pendingSyncRequest;
       pendingSyncRequest = null;
     }
   })().finally(() => {
@@ -282,48 +285,69 @@ const requestNotificationSync = (
 
 const sseSyncScheduler = createSSESyncScheduler(
   SSE_SYNC_BATCH_WINDOW_MS,
-  (targetCursor) => {
-    if (!realtimeEnabled || !isSSELeader || isNotificationSyncRetryBlocked()) return;
-    void requestNotificationSync(targetCursor);
+  (useCursor) => {
+    if (!realtimeEnabled || !isSSELeader) return;
+    if (useCursor && isNotificationSyncRetryBlocked()) return;
+    void requestNotificationSync(useCursor);
   },
 );
 
-const GENERATION_EVENTS = new Set([
+const LEGACY_SYNC_EVENTS = new Set([
+  'sync',
+  'unread.changed',
+  'banner.changed',
   'notification.published',
   'notification.withdrawn',
   'notification.expired',
 ]);
-const USER_STATE_EVENTS = new Set(['unread.changed', 'banner.changed']);
 
-const handleSSEMessages = (items: SSEMessage[]) => {
-  let shouldSync = false;
-  let targetCursor: string | null = null;
+const handleSSEMessages = (
+  items: SSEMessage[],
+  connectionId: number,
+  epoch: number,
+): number | null => {
+  let retryAfterMs: number | null = null;
 
-  items.forEach((message) => {
-    if (message.event && USER_STATE_EVENTS.has(message.event)) {
-      const eventCursor = extractEventCursor(message.data);
-      if (eventCursor === null || eventCursor === pollCursor) return;
-      shouldSync = true;
-      targetCursor = eventCursor;
-      return;
+  for (const message of items) {
+    if (message.event === 'error') {
+      const payload = extractEventPayload(message.data);
+      const retrySec = payload && typeof payload.retry_after_seconds === 'number'
+        ? payload.retry_after_seconds
+        : null;
+      if (retrySec && retrySec > 0) {
+        retryAfterMs = retrySec * 1_000;
+      }
+      continue;
     }
 
-    if (message.event === 'notification.sync' || message.event === 'sync') {
-      shouldSync = true;
-      return;
+    if (message.event === 'server.shutdown') {
+      handleServerShutdown(connectionId, epoch, 'server.shutdown');
+      continue;
     }
 
-    if (message.event && GENERATION_EVENTS.has(message.event)) {
-      const eventGeneration = extractEventGeneration(message.data);
-      if (eventGeneration !== null && eventGeneration !== pollGeneration) {
-        shouldSync = true;
+    if (message.event === 'notification.sync') {
+      const payload = extractEventPayload(message.data);
+      if (payload?.reason === 'connected') {
+        // Initial SSE connected event -> immediate cursorless calibration
+        markSSEConnected(connectionId, epoch);
+        void requestNotificationSync(false, { force: true });
+      } else {
+        // Business event coalesced as notification.sync -> incremental sync with cursor
+        if (!isNotificationSyncRetryBlocked()) {
+          sseSyncScheduler.schedule(true);
+        }
+      }
+      continue;
+    }
+
+    if (message.event && LEGACY_SYNC_EVENTS.has(message.event)) {
+      if (!isNotificationSyncRetryBlocked()) {
+        sseSyncScheduler.schedule(true);
       }
     }
-  });
-
-  if (shouldSync && !isNotificationSyncRetryBlocked()) {
-    sseSyncScheduler.schedule(targetCursor);
   }
+
+  return retryAfterMs;
 };
 
 /* -------------------------------------------------------------------------- */
@@ -344,7 +368,7 @@ const stopNotificationSyncPolling = () => {
 
 const pollWhileSSEDisconnected = () => {
   if (!realtimeEnabled || !isSSELeader || sseConnected) return;
-  void requestNotificationSync(null, true);
+  void requestNotificationSync(false);
 };
 
 const startNotificationSyncPolling = () => {
@@ -359,38 +383,64 @@ const clearHeartbeatWatchdog = () => {
   heartbeatWatchdogTimer = null;
 };
 
-/**
- * Reset the heartbeat watchdog after any server activity (comment or event).
- * If it fires, `handleServerShutdown` is invoked with `heartbeat.timeout` so
- * the aggressive reconnect + sync policy kicks in.
- */
-const kickHeartbeatWatchdog = (connectionId: number) => {
+const kickHeartbeatWatchdog = (connectionId: number, epoch: number) => {
   clearHeartbeatWatchdog();
   heartbeatWatchdogTimer = setTimeout(() => {
     heartbeatWatchdogTimer = null;
-    if (isActiveConnection(connectionId) && sseConnected) {
-      handleServerShutdown(connectionId, 'heartbeat.timeout');
+    if (isActiveConnection(connectionId, epoch) && sseConnected) {
+      handleServerShutdown(connectionId, epoch, 'heartbeat.timeout');
     }
   }, SSE_HEARTBEAT_WATCHDOG_MS);
+};
+
+/* -------------------------------------------------------------------------- */
+/*                          Foreground visibility sync                        */
+/* -------------------------------------------------------------------------- */
+
+const handleVisibilityChange = () => {
+  if (typeof document === 'undefined' || document.visibilityState !== 'visible') return;
+  if (!realtimeEnabled || !activeScopeKey) return;
+  const now = Date.now();
+  if (now - lastVisibilitySyncAt < VISIBILITY_SYNC_THROTTLE_MS) return;
+  lastVisibilitySyncAt = now;
+  // Returning to foreground -> cursorless calibration
+  if (isSSELeader) {
+    void requestNotificationSync(false, { force: true });
+  } else {
+    const activeChannel = getBroadcastChannel();
+    activeChannel?.postMessage({
+      type: 'state.request',
+      scopeKey: activeScopeKey,
+      senderTabId: TAB_ID,
+    });
+  }
+};
+
+const attachVisibilityListener = () => {
+  if (typeof document === 'undefined' || visibilityListenerAttached) return;
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+  visibilityListenerAttached = true;
+};
+
+const detachVisibilityListener = () => {
+  if (typeof document === 'undefined' || !visibilityListenerAttached) return;
+  document.removeEventListener('visibilitychange', handleVisibilityChange);
+  visibilityListenerAttached = false;
 };
 
 /* -------------------------------------------------------------------------- */
 /*                          SSE connection lifecycle                          */
 /* -------------------------------------------------------------------------- */
 
-const markSSEConnected = (connectionId: number) => {
-  if (!isActiveConnection(connectionId)) return;
-  if (sseConnected) return;
-  sseConnected = true;
-  stopNotificationSyncPolling();
+const markSSEConnected = (connectionId: number, epoch: number) => {
+  if (!isActiveConnection(connectionId, epoch)) return;
+  if (!sseConnected) {
+    sseConnected = true;
+    stopNotificationSyncPolling();
+  }
+  kickHeartbeatWatchdog(connectionId, epoch);
 };
 
-/**
- * Shared teardown steps: abort the stream, clear timers/watches, bump the
- * connection id so any pending callbacks become stale.
- *
- * Callers layer on the *recovery* policy (polling + reconnect delay) on top.
- */
 const teardownSSERuntime = () => {
   sseConnected = false;
   sseConnectionId += 1;
@@ -409,38 +459,33 @@ const teardownSSERuntime = () => {
 const stopSSEConnection = () => {
   teardownSSERuntime();
   stopNotificationSyncPolling();
+  clearDegradedResyncTimer();
 };
 
 const scheduleSSEReconnect = (delayMs: number = SSE_RECONNECT_DELAY_MS) => {
   clearSSEReconnectTimer();
   if (!realtimeEnabled || !isSSELeader) return;
+  const expectedEpoch = scopeEpoch;
 
   sseReconnectTimer = setTimeout(() => {
     sseReconnectTimer = null;
-    if (isSSELeader) startSSEConnection();
+    if (realtimeEnabled && isSSELeader && expectedEpoch === scopeEpoch) {
+      startSSEConnection();
+    }
   }, delayMs);
 };
 
-/**
- * Teardown the active SSE stream and decide how aggressively to recover.
- *
- * - `heartbeat.timeout` → immediate sync + fast SSE reconnect (2s).
- *   Users have already waited the full watchdog window.
- * - `server.shutdown`  → sync fallback polling + graceful 30s reconnect.
- */
 function handleServerShutdown(
   connectionId: number,
+  epoch: number,
   reason: FailureReason = 'server.shutdown',
 ) {
-  if (!isActiveConnection(connectionId)) return;
+  if (!isActiveConnection(connectionId, epoch)) return;
 
   teardownSSERuntime();
   startNotificationSyncPolling();
 
   if (reason === 'heartbeat.timeout') {
-    // startNotificationSyncPolling already fired pollWhileSSEDisconnected()
-    // which runs requestNotificationSync(null, true) once immediately, so no
-    // second fire is required here.
     scheduleSSEReconnect(SSE_HEARTBEAT_RECONNECT_DELAY_MS);
   } else {
     scheduleSSEReconnect();
@@ -448,39 +493,46 @@ function handleServerShutdown(
 }
 
 function startSSEConnection() {
-  if (!realtimeEnabled || !isSSELeader || sseStarted || sseAbort) return;
+  if (!realtimeEnabled || !isSSELeader || sseStarted || sseAbort || !activeScopeKey) return;
 
   clearSSEReconnectTimer();
   const connectionId = ++sseConnectionId;
+  const epoch = scopeEpoch;
   sseStarted = true;
+  let customRetryDelayMs: number | null = null;
 
   void notificationsEvents(
     (messages) => {
-      if (!isActiveConnection(connectionId)) return;
+      if (!isActiveConnection(connectionId, epoch)) return;
+      const list = Array.isArray(messages) ? messages : [];
 
-      const hasHeartbeat = hasComment(messages, 'heartbeat');
-      const hasConnected = hasComment(messages, 'connected');
-      const hasAnyActivity = hasHeartbeat || hasConnected || messages.length > 0;
+      const hasHeartbeat = hasComment(list, 'heartbeat');
+      const hasConnected = hasComment(list, 'connected');
+      const hasAnyActivity = hasHeartbeat || hasConnected || list.length > 0;
 
-      if (hasAnyActivity) kickHeartbeatWatchdog(connectionId);
-      if (hasHeartbeat || hasConnected) markSSEConnected(connectionId);
+      if (hasAnyActivity) kickHeartbeatWatchdog(connectionId, epoch);
+      if (hasHeartbeat || hasConnected) markSSEConnected(connectionId, epoch);
 
-      handleSSEMessages(messages);
-      if (messages.some((message) => message.event === 'server.shutdown')) {
-        handleServerShutdown(connectionId, 'server.shutdown');
+      const maybeRetryMs = handleSSEMessages(list, connectionId, epoch);
+      if (maybeRetryMs !== null) {
+        customRetryDelayMs = maybeRetryMs;
       }
     },
     (abort) => {
-      if (isActiveConnection(connectionId)) sseAbort = abort;
+      if (isActiveConnection(connectionId, epoch)) {
+        sseAbort = abort;
+      } else {
+        try { abort(); } catch { /* noop */ }
+      }
     },
     () => {
-      markSSEConnected(connectionId);
+      markSSEConnected(connectionId, epoch);
     },
   ).catch(() => undefined).finally(() => {
-    if (connectionId !== sseConnectionId) return;
+    if (connectionId !== sseConnectionId || epoch !== scopeEpoch) return;
     teardownSSERuntime();
     startNotificationSyncPolling();
-    scheduleSSEReconnect();
+    scheduleSSEReconnect(customRetryDelayMs ?? SSE_RECONNECT_DELAY_MS);
   });
 }
 
@@ -496,8 +548,8 @@ const becomeSSELeaderWithoutLock = () => {
   startSSEConnection();
 };
 
-const startSSELeaderElection = () => {
-  if (!realtimeEnabled || isSSELeader || leaderElectionStarted) return;
+const startSSELeaderElection = (epoch: number) => {
+  if (!realtimeEnabled || isSSELeader || leaderElectionStarted || !activeScopeKey) return;
 
   const lockManager = typeof navigator !== 'undefined' ? navigator.locks : undefined;
   if (!lockManager) {
@@ -508,12 +560,13 @@ const startSSELeaderElection = () => {
   leaderElectionStarted = true;
   const controller = new AbortController();
   leaderElectionController = controller;
+  const lockName = `${SSE_LEADER_LOCK_PREFIX}${activeScopeKey}`;
 
   void lockManager.request(
-    SSE_LEADER_LOCK_NAME,
+    lockName,
     { mode: 'exclusive', signal: controller.signal },
     async () => {
-      if (!realtimeEnabled || controller.signal.aborted) return;
+      if (!realtimeEnabled || controller.signal.aborted || epoch !== scopeEpoch) return;
 
       isSSELeader = true;
       sseConnected = false;
@@ -539,12 +592,17 @@ const startSSELeaderElection = () => {
   ).catch((error: unknown) => {
     if (
       realtimeEnabled
+      && epoch === scopeEpoch
       && (!(error instanceof DOMException) || error.name !== 'AbortError')
-    ) becomeSSELeaderWithoutLock();
+    ) {
+      becomeSSELeaderWithoutLock();
+    }
   }).finally(() => {
     if (leaderElectionController === controller) leaderElectionController = null;
     leaderElectionStarted = false;
-    if (realtimeEnabled && !isSSELeader) startSSELeaderElection();
+    if (realtimeEnabled && !isSSELeader && epoch === scopeEpoch) {
+      startSSELeaderElection(epoch);
+    }
   });
 };
 
@@ -556,26 +614,49 @@ export const configureNotificationRealtime = (nextBridge: RealtimeBridge) => {
   bridge = nextBridge;
 };
 
-export const updateNotificationRealtimeState = (
-  cursor: string | null,
-  generation: NotificationGeneration | null,
-) => {
-  pollCursor = cursor;
-  pollGeneration = generation;
+export const updateNotificationRealtimeCursor = (cursor: string | null) => {
+  syncCursor = cursor;
 };
 
-export const setupNotificationRealtime = () => {
+export const setupNotificationRealtime = (scopeKey: string) => {
+  if (!scopeKey) {
+    teardownNotificationRealtime();
+    return;
+  }
+
+  if (realtimeEnabled && activeScopeKey === scopeKey) {
+    return;
+  }
+
+  // Tear down any previous scope first so cross-account state never leaks
+  teardownNotificationRealtime();
+
+  scopeEpoch += 1;
+  activeScopeKey = scopeKey;
+  syncCursor = null;
+  syncRetryBlockedUntil = 0;
+  pendingSyncRequest = null;
   realtimeEnabled = true;
+
+  attachVisibilityListener();
+
   const activeChannel = getBroadcastChannel();
   if (activeChannel) {
     activeChannel.onmessage = (event: MessageEvent<unknown>) => {
       const message = parseBroadcastMessage(event.data);
-      if (!message) return;
+      if (!message || message.scopeKey !== activeScopeKey) return;
 
       if (
         message.type === 'sync'
         && (!message.targetTabId || message.targetTabId === TAB_ID)
       ) {
+        // Keep cursor in sync across follower tabs as well
+        const hasValidUnread = message.payload.unread !== undefined
+          && message.payload.unread !== null
+          && Boolean(normalizeStats(message.payload.unread));
+        if (hasValidUnread && message.payload.cursor) {
+          syncCursor = message.payload.cursor;
+        }
         bridge?.applySync(message.payload);
         return;
       }
@@ -587,13 +668,26 @@ export const setupNotificationRealtime = () => {
         }
       }
     };
-    activeChannel.postMessage({ type: 'state.request', senderTabId: TAB_ID });
+    activeChannel.postMessage({
+      type: 'state.request',
+      scopeKey: activeScopeKey,
+      senderTabId: TAB_ID,
+    });
   }
-  startSSELeaderElection();
+
+  startSSELeaderElection(scopeEpoch);
 };
 
 export const teardownNotificationRealtime = () => {
+  scopeEpoch += 1;
   realtimeEnabled = false;
+  activeScopeKey = '';
+  syncCursor = null;
+  syncRetryBlockedUntil = 0;
+  pendingSyncRequest = null;
+
+  detachVisibilityListener();
+
   if (leaderElectionController) {
     try { leaderElectionController.abort(); } catch { /* noop */ }
   }
