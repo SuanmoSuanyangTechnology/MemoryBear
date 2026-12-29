@@ -1,15 +1,16 @@
 """MCP market config table access (port of the monolith repository).
 
 Returns ORM objects; response schema validation happens in the route layer.
-``get_by_id`` keeps the host's tenant-blind read (parity legacy), while the
-by-market lookup is tenant-scoped and backs both the duplicate check and the
-``/mcp_market_id/{mcp_market_id}`` route.
+All configuration lookups and mutations are tenant-scoped. The by-market
+lookup backs both the duplicate check and the ``/mcp_market_id/{mcp_market_id}``
+route.
 """
 
 from __future__ import annotations
 
 import uuid
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from ..models.mcp_market_config_model import McpMarketConfig
@@ -41,10 +42,17 @@ class McpMarketConfigRepository:
             raise
         return config
 
-    def get_by_id(self, mcp_market_config_id: uuid.UUID) -> McpMarketConfig | None:
+    def get_by_id(
+        self,
+        mcp_market_config_id: uuid.UUID,
+        tenant_id: uuid.UUID,
+    ) -> McpMarketConfig | None:
         return (
             self.db.query(McpMarketConfig)
-            .filter(McpMarketConfig.id == mcp_market_config_id)
+            .filter(
+                McpMarketConfig.id == mcp_market_config_id,
+                McpMarketConfig.tenant_id == tenant_id,
+            )
             .first()
         )
 
@@ -60,12 +68,32 @@ class McpMarketConfigRepository:
             .first()
         )
 
-    def delete_by_id(self, mcp_market_config_id: uuid.UUID) -> None:
+    def update_by_id(
+        self,
+        mcp_market_config_id: uuid.UUID,
+        tenant_id: uuid.UUID,
+        changes: dict[str, str | int],
+    ) -> McpMarketConfig | None:
+        statement = (
+            update(McpMarketConfig)
+            .where(
+                McpMarketConfig.id == mcp_market_config_id,
+                McpMarketConfig.tenant_id == tenant_id,
+            )
+            .values(**changes)
+            .returning(McpMarketConfig)
+            .execution_options(populate_existing=True)
+        )
+        return self.db.scalar(statement)
+
+    def delete_by_id(self, mcp_market_config_id: uuid.UUID, tenant_id: uuid.UUID) -> int:
         try:
-            self.db.query(McpMarketConfig).filter(
-                McpMarketConfig.id == mcp_market_config_id
-            ).delete()
+            result = self.db.query(McpMarketConfig).filter(
+                McpMarketConfig.id == mcp_market_config_id,
+                McpMarketConfig.tenant_id == tenant_id,
+            ).delete(synchronize_session=False)
             self.db.commit()
+            return result
         except Exception:
             self.db.rollback()
             raise
