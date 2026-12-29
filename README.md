@@ -146,7 +146,7 @@ The internal version scored **95.00%** LLM-judge accuracy on LongMemEval and **9
 
 > **LoCoMo overall metrics**: Overall Judge is **91.54%**, and Overall F1 is **67.49**.
 >
-> **Evaluation scope**: MemoryBear is evaluated on **446 adversarial questions**, achieving **94.39%** accuracy. The other baselines cover 1,540 non-adversarial questions, so their overall scores are calculated over the four non-adversarial categories.
+> **Evaluation scope**: MemoryBear is evaluated on **446 adversarial questions**, achieving **94.39%** accuracy. The other baselines cover 1,540 non-adversarial questions, so their overall scores are calculated over the four non-adversarial categories. On that same 1,540-question subset, MemoryBear’s published per-category results yield **90.71%** LLM-judge accuracy (1,397/1,540) and **59.69** scored F1. The 1,986-question overall score is not a like-for-like comparison against 1,540-question baselines.
 
 ### Evaluation Setup and Reproduction
 
@@ -401,7 +401,31 @@ The Community Edition is open source, supports self-hosting and customization, a
 
 ### Which version produced the published benchmark results?
 
-The published LongMemEval and LoCoMo results were obtained using a full internal version of MemoryBear that includes algorithms and features not yet released in the open-source edition. Results from an open-source deployment depend on its version, model configuration, and runtime environment. See the [MemoryBearBenchmark FAQ](https://github.com/SuanmoSuanyangTechnology/MemoryBearBenchmark#faq) for evaluation and reproduction details.
+The published LongMemEval and LoCoMo results were obtained using a full internal version of MemoryBear that includes algorithms and features not released in the Community Edition. This repository is available under the [Apache-2.0 license](LICENSE); it does not include every Enterprise Edition extension or internal research capability. It is not a claim that the Community Edition reproduces the internal scores. Results depend on the exact version, models, configuration, and runtime environment. See the [evaluation setup](https://github.com/SuanmoSuanyangTechnology/MemoryBearBenchmark/blob/main/docs/results.md).
+
+### What can be independently reproduced from the published benchmark artifacts?
+
+The [evaluation pipeline](https://github.com/SuanmoSuanyangTechnology/MemoryBearBenchmark/blob/main/docs/pipeline.md) has four stages: ingestion, retrieval, answer generation, and scoring. The one-command replay scripts consume the released per-question retrieved contexts and independently rerun **answer generation and scoring**. They do not rerun memory ingestion, consolidation, or retrieval. The benchmark repository also documents service-dependent scripts for the earlier stages, but reproducing the reported internal-run pipeline requires access to the corresponding service and configuration. Ingestion manifests are not included; a third-party end-to-end replication of the reported internal version is not established by the released artifacts.
+
+The [per-question artifacts](https://huggingface.co/datasets/redbearai/MemoryBear_eval_result) enable inspection of the actual contexts, answers, judgments and aggregate scores. To validate memory-system performance end to end, a separate run must start with an empty store, ingest the original timestamped conversations, wait for writing/indexing, retrieve each question and independently score the answers, with the version, model, parameters and timing recorded.
+
+### Are the LoCoMo comparisons on equal terms?
+
+Not across the headline overall numbers. The internal MemoryBear run covers all 1,986 questions, including 446 adversarial questions; the listed baselines cover only the 1,540 non-adversarial questions. On those same four categories, MemoryBear's published [metrics](https://github.com/SuanmoSuanyangTechnology/MemoryBearBenchmark/blob/main/results/locomo/memorybear/memorybear_locomo_metrics.json) give 90.71% judge accuracy (1,397/1,540) and 59.69 scored F1, rather than 91.54% and 67.49. Even this subset comparison requires aligned question IDs, corrected reference answers, reader and judge models, retrieval budgets and scoring rules.
+
+The repository currently includes LoCoMo artifacts for [MemoryBear](https://github.com/SuanmoSuanyangTechnology/MemoryBearBenchmark/tree/main/results/locomo/memorybear), [Mem0](https://github.com/SuanmoSuanyangTechnology/MemoryBearBenchmark/tree/main/results/locomo/mem0), and [MemOS](https://github.com/SuanmoSuanyangTechnology/MemoryBearBenchmark/tree/main/results/locomo/memos), not per-question artifacts for every reported baseline. Letta and a full-context reader baseline are not included in the published comparison. These are limitations of the current evidence, not grounds for claiming superiority over untested systems or settings. We welcome matched evaluations with these baselines.
+
+### Do GitHub stars or Issues measure actual adoption?
+
+Stars, public Issues and Discussions describe different forms of public engagement; none measures active installations, paying customers, or the geographic reach of the community. A small Issue count is not evidence of broad production adoption or absence of defects. We welcome independent reproduction reports, bug reports, use cases and constructive criticism through [Issues](https://github.com/SuanmoSuanyangTechnology/MemoryBear/issues) and [Discussions](https://github.com/SuanmoSuanyangTechnology/MemoryBear/discussions).
+
+### How should security reports and fixes be evaluated?
+
+Security findings should be evaluated against an affected version and configuration, not dismissed because the code is open source. For example, [@28Hus](https://github.com/28Hus) reported an unsafe default signing-key configuration in [#2760](https://github.com/SuanmoSuanyangTechnology/MemoryBear/issues/2760). The startup validation fix was merged in [#2926](https://github.com/SuanmoSuanyangTechnology/MemoryBear/pull/2926) and acknowledged in [v0.5.8](https://github.com/SuanmoSuanyangTechnology/MemoryBear/releases/tag/v0.5.8). A merged fix does not prove that every installation has been upgraded or that other authorization and dependency risks have been resolved. Consult the [security policy](SECURITY.md), published [security advisories](https://github.com/SuanmoSuanyangTechnology/MemoryBear/security/advisories), and version-specific release notes; report new suspected vulnerabilities privately.
+
+### Do benchmark scores or marketing figures establish guaranteed recall accuracy or paid-enterprise adoption?
+
+No. A 100% score on an individual benchmark category is not a guarantee of perfect recall on every workload. Benchmark metrics are scoped to datasets, versions, and evaluation settings. Commercial figures should separately define paying organizations, individual subscriptions and accounts, their measurement period, and how duplicates are handled. This README does not provide an audited customer count and benchmark scores must not be used as a substitute for verified customer adoption or production reliability.
 
 ### Why might newly written memories take time to become searchable?
 
@@ -468,9 +492,12 @@ Thanks to everyone who contributes to MemoryBear! We welcome contributions throu
   <a href="https://github.com/lpisu98">
     <img src="./assets/contributors/lpisu98.png" width="59" height="59" align="bottom" alt="@lpisu98" title="@lpisu98" />
   </a>
+  <a href="https://github.com/28Hus">
+    <img src="./assets/contributors/28Hus.png" width="59" height="59" align="bottom" alt="@28Hus" title="@28Hus" />
+  </a>
 </p>
 
-**Special thanks to our community contributors:** [@dlwlgnsrhy](https://github.com/dlwlgnsrhy) · [@h55n](https://github.com/h55n) · [@kbkb628](https://github.com/kbkb628) · [@octo-patch](https://github.com/octo-patch) · [@lpisu98](https://github.com/lpisu98)
+**Special thanks to our community contributors:** [@dlwlgnsrhy](https://github.com/dlwlgnsrhy) · [@h55n](https://github.com/h55n) · [@kbkb628](https://github.com/kbkb628) · [@octo-patch](https://github.com/octo-patch) · [@lpisu98](https://github.com/lpisu98) · [@28Hus](https://github.com/28Hus)
 
 - **Bug Reports & Feature Requests**: [GitHub Issues](https://github.com/SuanmoSuanyangTechnology/MemoryBear/issues)
 - **Contribute**: Please read our Contributing Guide ([English](CONTRIBUTING_EN.md) | [中文](CONTRIBUTING.md)). Submit [Pull Requests](https://github.com/SuanmoSuanyangTechnology/MemoryBear/pulls) on a feature branch following Conventional Commits format

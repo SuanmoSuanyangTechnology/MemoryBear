@@ -146,7 +146,7 @@ API 和 Jobs 各有独立的 Beat 排期，每套排期运行一个 Beat 实例�
 
 > **LoCoMo 综合指标**：Overall Judge 为 **91.54%**，Overall F1 为 **67.49**。
 >
-> **评测口径**：MemoryBear 覆盖了 **446 道对抗性问题**并取得 **94.39%** 准确率；其他基线系统仅覆盖 1,540 道非对抗性问题，因此其综合成绩按四类非对抗性问题计算。
+> **评测口径**：MemoryBear 覆盖了 **446 道对抗性问题**并取得 **94.39%** 准确率；其他基线系统仅覆盖 1,540 道非对抗性问题，因此其综合成绩按四类非对抗性问题计算。按公开分项指标重新汇总，MemoryBear 在同一 1,540 道非对抗题上的 LLM Judge 准确率为 **90.71%**（1,397/1,540），计分 F1 为 **59.69**。1,986 道题的综合成绩不能直接与 1,540 道题的基线成绩作同口径比较。
 
 ### 评测配置与复现
 
@@ -401,7 +401,31 @@ MemoryBear 社区版开源，支持自主部署和二次开发，包含[核心�
 
 ### 公开的 Benchmark 成绩对应哪个版本？
 
-当前公布的 LongMemEval 和 LoCoMo 成绩来自 MemoryBear 内部完整版本，其中包含部分尚未随开源版发布的算法与功能。开源版的实测结果取决于具体版本、模型配置和运行环境。评测方法和复现范围请参阅 [MemoryBearBenchmark FAQ](https://github.com/SuanmoSuanyangTechnology/MemoryBearBenchmark/blob/main/README.zh-CN.md#faq)。
+当前公布的 LongMemEval 和 LoCoMo 成绩来自 MemoryBear 内部完整版本，其中包含部分未随社区版发布的算法与功能。本仓库采用 [Apache-2.0 许可证](LICENSE)，不包含全部企业版扩展或内部研究能力。这不代表社区版能够复现内部版本的成绩；实测结果取决于具体版本、模型、配置和运行环境。详见[评测配置及结果](https://github.com/SuanmoSuanyangTechnology/MemoryBearBenchmark/blob/main/docs/results.md)。
+
+### 公开评测材料可以独立复现哪些环节？
+
+[评测流程](https://github.com/SuanmoSuanyangTechnology/MemoryBearBenchmark/blob/main/docs/pipeline.md)分为写入、检索、回答生成和评分四个阶段。一键复现脚本使用公开的逐题检索上下文，独立重跑的是**回答生成和评分**，而不是重新执行记忆写入、整合和检索。仓库也记录了前两个阶段依赖 MemoryBear 服务的脚本，但复现已公布的内部版本完整流程仍需对应服务及配置，写入映射清单尚未公开。现有材料不能证明第三方已完成内部版本的端到端闭环复现。
+
+[逐题评测产物](https://huggingface.co/datasets/redbearai/MemoryBear_eval_result)支持检查检索上下文、回答、判定及汇总成绩。如需独立验证记忆系统本身，应从空记忆库开始，依照原始时间戳写入对话、等待写入及索引完成、逐题检索并独立评分，同时记录版本、模型、参数和耗时。
+
+### LoCoMo 不同系统的对比是否采用相同口径？
+
+综合成绩并非完全同口径。MemoryBear 内部评测覆盖 1,986 道题（含 446 道对抗题）；表中其他基线仅覆盖 1,540 道非对抗题。根据公开[分项指标](https://github.com/SuanmoSuanyangTechnology/MemoryBearBenchmark/blob/main/results/locomo/memorybear/memorybear_locomo_metrics.json)，MemoryBear 在相同四类非对抗题上的 Judge 准确率为 90.71%（1,397/1,540），计分 F1 为 59.69，而非全量的 91.54% 和 67.49。即使采用同一子集，仍需对齐具体题目、修正后的参考答案、Reader/Judge 模型、检索预算和评分规则。
+
+目前仓库提供 [MemoryBear](https://github.com/SuanmoSuanyangTechnology/MemoryBearBenchmark/tree/main/results/locomo/memorybear)、[Mem0](https://github.com/SuanmoSuanyangTechnology/MemoryBearBenchmark/tree/main/results/locomo/mem0) 和 [MemOS](https://github.com/SuanmoSuanyangTechnology/MemoryBearBenchmark/tree/main/results/locomo/memos) 的 LoCoMo 评测产物，并非所有已列基线均有逐题材料。现有对比没有纳入 Letta 和全上下文 Reader 基线。这些属于现阶段评测证据的局限，不能据此宣称优于未测试的系统或配置。欢迎社区在统一口径下补充对比。
+
+### GitHub Star 和公开 Issue 数量能代表实际使用规模吗？
+
+Star、公开 Issue 和 Discussions 反映的是不同类型的公开社区互动，均不直接等于活跃部署数、付费客户数或海外用户规模。Issue 数量较少不代表已得到广泛生产验证，也不意味着没有缺陷。欢迎通过 [Issues](https://github.com/SuanmoSuanyangTechnology/MemoryBear/issues) 和 [Discussions](https://github.com/SuanmoSuanyangTechnology/MemoryBear/discussions) 提交独立复现、问题反馈、使用案例及有依据的批评。
+
+### 如何看待安全研究报告和修复情况？
+
+开源并不意味着没有安全风险，应结合受影响版本及配置判断每一项报告。例如 [@28Hus](https://github.com/28Hus) 在 [#2760](https://github.com/SuanmoSuanyangTechnology/MemoryBear/issues/2760) 中报告默认签名密钥配置的安全风险，启动校验修复已在 [#2926](https://github.com/SuanmoSuanyangTechnology/MemoryBear/pull/2926) 合并，并在 [v0.5.8](https://github.com/SuanmoSuanyangTechnology/MemoryBear/releases/tag/v0.5.8) 发布说明中致谢。修复合并不等于所有部署已升级，也不代表其他权限隔离和依赖风险全部解决。请参考[安全政策](SECURITY.md)、已发布的[安全公告](https://github.com/SuanmoSuanyangTechnology/MemoryBear/security/advisories)及对应版本发布说明；发现新的疑似漏洞请通过私密渠道报告。
+
+### 评测成绩和商业宣传数字能代表百分之百的记忆召回或企业付费规模吗？
+
+不能。某个评测分项达到 100%，不代表所有实际场景的记忆召回都准确。评测指标只适用于特定数据集、版本和运行配置。商业数据也应区分付费企业主体、个人订阅及账号数，明确统计周期和去重口径。本 README 不提供经审计的客户数量，评测成绩也不能代替客户实际采用情况或生产可靠性的证据。
 
 ### 为什么写入记忆后暂时无法检索到对应内容？
 
@@ -468,9 +492,12 @@ MemoryBear 社区版开源，支持自主部署和二次开发，包含[核心�
   <a href="https://github.com/lpisu98">
     <img src="./assets/contributors/lpisu98.png" width="59" height="59" align="bottom" alt="@lpisu98" title="@lpisu98" />
   </a>
+  <a href="https://github.com/28Hus">
+    <img src="./assets/contributors/28Hus.png" width="59" height="59" align="bottom" alt="@28Hus" title="@28Hus" />
+  </a>
 </p>
 
-**特别感谢社区贡献者：** [@dlwlgnsrhy](https://github.com/dlwlgnsrhy) · [@h55n](https://github.com/h55n) · [@kbkb628](https://github.com/kbkb628) · [@octo-patch](https://github.com/octo-patch) · [@lpisu98](https://github.com/lpisu98)
+**特别感谢社区贡献者：** [@dlwlgnsrhy](https://github.com/dlwlgnsrhy) · [@h55n](https://github.com/h55n) · [@kbkb628](https://github.com/kbkb628) · [@octo-patch](https://github.com/octo-patch) · [@lpisu98](https://github.com/lpisu98) · [@28Hus](https://github.com/28Hus)
 
 - **问题反馈**：请提交 [Issue](https://github.com/SuanmoSuanyangTechnology/MemoryBear/issues)
 - **贡献代码**：请阅读 [贡献指南](CONTRIBUTING.md)，提交 [Pull Request](https://github.com/SuanmoSuanyangTechnology/MemoryBear/pulls) 前请先创建功能分支并遵循 Conventional Commits 格式
