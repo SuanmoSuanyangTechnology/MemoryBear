@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from src.common.normalization import datetime_to_epoch_ms, epoch_ms_to_datetime
+from src.common.errors import BizCode, LocalizedProfileError
+from src.common.normalization import datetime_to_epoch_ms
 from src.repositories.perceptual import (
     MemoryPerceptualRepository,
 )
@@ -25,6 +26,21 @@ from src.schemas.perceptual import (
 
 if TYPE_CHECKING:
     from src.runtime import ProfileRuntime
+
+_MAX_EPOCH_MS = 253402300799999
+_EPOCH_NAIVE = datetime(1970, 1, 1)
+
+
+def _epoch_ms_to_naive_utc(value: int, name: str) -> datetime:
+    if value < 0 or value > _MAX_EPOCH_MS:
+        raise LocalizedProfileError(
+            BizCode.INVALID_PARAMETER,
+            "memory.perceptual.error.invalid_time_bound",
+            message_params={"name": name},
+            detail=f"{name}={value}",
+            status_code=400,
+        )
+    return _EPOCH_NAIVE + timedelta(milliseconds=value)
 
 
 class PerceptualMemoryService:
@@ -70,9 +86,16 @@ class PerceptualMemoryService:
         normalized_keyword = keyword.strip() if keyword is not None else None
         if not normalized_keyword:
             normalized_keyword = None
-        start_at = epoch_ms_to_datetime(start_time)
-        end_at = epoch_ms_to_datetime(end_time)
-        end_at_exclusive = end_at + timedelta(milliseconds=1) if end_at is not None else None
+        start_at = (
+            _epoch_ms_to_naive_utc(start_time, "start_time")
+            if start_time is not None
+            else None
+        )
+        end_at_exclusive = None
+        if end_time is not None:
+            end_at = _epoch_ms_to_naive_utc(end_time, "end_time")
+            if end_time < _MAX_EPOCH_MS:
+                end_at_exclusive = end_at + timedelta(milliseconds=1)
         rows, total = await self.repository.timeline(
             end_user_id=end_user_id,
             workspace_id=workspace_id,

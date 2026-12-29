@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.dialects import postgresql
 
+from src.common.errors import BizCode, LocalizedProfileError
 from src.error_handlers import register_error_handlers
 from src.i18n import LanguageMiddleware, configure_i18n
 from src.middleware.auth import MemoryPrincipal
@@ -148,6 +149,68 @@ async def test_service_treats_blank_keyword_as_omitted():
     assert repository.timeline.await_args.kwargs["keyword"] is None
     assert repository.timeline.await_args.kwargs["start_at"] is None
     assert repository.timeline.await_args.kwargs["end_at_exclusive"] is None
+
+
+async def test_service_converts_small_millisecond_bounds_as_milliseconds():
+    repository = SimpleNamespace(timeline=AsyncMock(return_value=([], 0)))
+    service = PerceptualMemoryService(repository=repository)
+
+    await service.timeline(
+        end_user_id=uuid4(),
+        workspace_id=uuid4(),
+        perceptual_type=None,
+        page=1,
+        page_size=10,
+        start_time=1000,
+        end_time=1000,
+    )
+
+    kwargs = repository.timeline.await_args.kwargs
+    assert kwargs["start_at"] == datetime(1970, 1, 1, 0, 0, 1)
+    assert kwargs["end_at_exclusive"] == datetime(1970, 1, 1, 0, 0, 1, 1000)
+
+
+async def test_service_handles_max_end_time_without_overflow():
+    repository = SimpleNamespace(timeline=AsyncMock(return_value=([], 0)))
+    service = PerceptualMemoryService(repository=repository)
+
+    await service.timeline(
+        end_user_id=uuid4(),
+        workspace_id=uuid4(),
+        perceptual_type=None,
+        page=1,
+        page_size=10,
+        start_time=253402300799999,
+        end_time=253402300799999,
+    )
+
+    kwargs = repository.timeline.await_args.kwargs
+    assert kwargs["start_at"] == datetime(9999, 12, 31, 23, 59, 59, 999000)
+    assert kwargs["end_at_exclusive"] is None
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("start_time", 253402300800000), ("end_time", 253402300800000), ("start_time", -1)],
+)
+async def test_service_rejects_out_of_range_time_bounds(field, value):
+    repository = SimpleNamespace(timeline=AsyncMock(return_value=([], 0)))
+    service = PerceptualMemoryService(repository=repository)
+    params = {
+        "end_user_id": uuid4(),
+        "workspace_id": uuid4(),
+        "perceptual_type": None,
+        "page": 1,
+        "page_size": 10,
+        field: value,
+    }
+
+    with pytest.raises(LocalizedProfileError) as exc_info:
+        await service.timeline(**params)
+
+    assert exc_info.value.code == BizCode.INVALID_PARAMETER
+    assert exc_info.value.status_code == 400
+    repository.timeline.assert_not_awaited()
 
 
 class _CapturePostgres:
