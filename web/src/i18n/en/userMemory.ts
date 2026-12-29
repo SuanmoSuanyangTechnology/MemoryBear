@@ -183,6 +183,13 @@ export const userMemory = {
       memoryNum: 'memories',
       memory_config_name: 'Memory Engine',
       searchPlaceholder: 'Search memory store name',
+      sortField: 'Sort by',
+      sortDefault: 'Default order',
+      sortByTotal: 'Memory count',
+      sortByUsage: 'Capacity usage',
+      sortByName: 'Name',
+      sortAsc: 'Ascending',
+      sortDesc: 'Descending',
 
       communityNetwork: 'Community Graph',
       community: 'Community',
