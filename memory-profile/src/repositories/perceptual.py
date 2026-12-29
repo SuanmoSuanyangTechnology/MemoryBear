@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -39,7 +40,10 @@ class MemoryPerceptualRepository:
         workspace_id: UUID,
         perceptual_type: int | None,
         page: int,
-        page_size: int,
+        pagesize: int,
+        keyword: str | None = None,
+        start_at: datetime | None = None,
+        end_at_exclusive: datetime | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         filters = [
             MemoryPerceptual.end_user_id == end_user_id,
@@ -47,6 +51,12 @@ class MemoryPerceptualRepository:
         ]
         if perceptual_type is not None:
             filters.append(MemoryPerceptual.perceptual_type == perceptual_type)
+        if keyword:
+            filters.append(MemoryPerceptual.file_name.icontains(keyword, autoescape=True))
+        if start_at is not None:
+            filters.append(MemoryPerceptual.created_time >= start_at)
+        if end_at_exclusive is not None:
+            filters.append(MemoryPerceptual.created_time < end_at_exclusive)
         async with self.postgres.session() as session:
             total = int(
                 (await session.scalar(select(func.count(MemoryPerceptual.id)).where(*filters))) or 0
@@ -57,8 +67,8 @@ class MemoryPerceptualRepository:
                 select(MemoryPerceptual)
                 .where(*filters)
                 .order_by(MemoryPerceptual.created_time.desc())
-                .offset((page - 1) * page_size)
-                .limit(page_size)
+                .offset((page - 1) * pagesize)
+                .limit(pagesize)
             )
             rows = (await session.execute(statement)).scalars().all()
             return [self._row_to_dict(row) for row in rows], total

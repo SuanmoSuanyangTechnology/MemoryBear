@@ -28,6 +28,8 @@
     "error": {
       "count_failed": "感知记忆统计查询失败",
       "timeline_failed": "感知记忆时间线查询失败",
+      "invalid_time_window": "start_time 不能大于 end_time",
+      "invalid_time_bound": "{name} 超出有效时间范围",
       "latest_visual_failed": "最新视觉记忆查询失败",
       "latest_audio_failed": "最新音频记忆查询失败",
       "latest_text_failed": "最新文本记忆查询失败"
