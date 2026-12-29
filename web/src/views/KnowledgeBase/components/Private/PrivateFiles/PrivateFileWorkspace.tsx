@@ -215,21 +215,21 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
 
   const handleRechunking = (item: V1DocumentsItem) => {
     const canConfigure = mediaGroup(item.file_name) && hasAction('business.knowledge:save_config');
-    modal.confirm({
-      title: t('knowledgeBase.reparseTitle'),
-      content: t(canConfigure ? 'knowledgeBase.mediaReparse' : 'knowledgeBase.reparseConfirmContent', { name: item.file_name }),
-      onOk: () => {
-        if (canConfigure) {
-          uploadFileModalRef.current?.handleRechunk(item, knowledgeBaseId);
-          return;
-        }
-        return rechunkDocumentV1(item.id)
-          .then(() => {
-            messageApi.success(t('common.operateSuccess'));
-            refreshTable();
-          })
-      },
-    })
+    if (canConfigure) {
+      uploadFileModalRef.current?.handleRechunk(item, knowledgeBaseId);
+    } else {
+      modal.confirm({
+        title: t('knowledgeBase.reparseTitle'),
+        content: t(canConfigure ? 'knowledgeBase.mediaReparse' : 'knowledgeBase.reparseConfirmContent', { name: item.file_name }),
+        onOk: () => {
+          return rechunkDocumentV1(item.id)
+            .then(() => {
+              messageApi.success(t('common.operateSuccess'));
+              refreshTable();
+            })
+        },
+      })
+    }
   };
 
   const handleDelete = (item: V1DocumentsItem) => {
