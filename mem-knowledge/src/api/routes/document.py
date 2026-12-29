@@ -158,7 +158,7 @@ async def get_document(
         document = await document_service.get_document(db, document_id, principal)
         if document is None:
             raise document_service._not_found()
-        data = document_service.document_to_data(document)
+        data = await document_service.document_detail_data(db, document, principal)
     return _success(
         request,
         data,
@@ -196,7 +196,7 @@ async def update_document(
         document, wiki_pages, wiki_delivery, graph_config = (
             await document_service.apply_document_update(db, plan, principal)
         )
-        data = document_service.document_to_data(document)
+        data = await document_service.document_detail_data(db, document, principal)
     from ...services.wiki.execution import publish_map, publish_pages
 
     await asyncio.to_thread(publish_pages, runtime, plan.knowledge_id, wiki_pages)

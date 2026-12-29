@@ -140,6 +140,13 @@ def update_knowledge_configuration(
                 ):
                     raise immutable_field("third_party_platform")
             data = normalize_knowledge_parser_config_update(data, requested)
+            if "parent_child_mode" in requested:
+                # 旧接口允许只传开关，转换层以这两个字段区分未设置、普通和父子。
+                data.setdefault("auto_questions", 0)
+                if _parent_child_enabled(requested["parent_child_mode"]):
+                    data.setdefault("parent_chunk_mode", current.parent_chunk_mode)
+                elif "parent_chunk_mode" not in requested:
+                    data.pop("parent_chunk_mode", None)
         if data.get("wiki", {}).get("enabled", False) != (
             current.index_strategy in {"wiki", "rag_wiki"}
         ):
@@ -186,18 +193,10 @@ def document_configuration_from_legacy(
         raise KnowledgeError.from_code("KB_PARSER_CONFIG_OBJECT_REQUIRED")
     try:
         if current is not None:
-            # 旧客户端只保存解析参数时，保留文件类型和已有分块规则。
-            saved = to_legacy(current, include_extras=False)
-            inherited = {
-                spec.legacy_path: saved[spec.legacy_path]
-                for spec in fields_for(Scope.DOCUMENT)
-                if spec.legacy_path in saved and (
-                    spec.api_path.startswith("chunking.")
-                    or spec.column in {"doc_type", "auto_questions"}
-                )
-            }
-            if "parent_chunk_mode" not in data:
-                inherited["parent_child_mode"] = current.chunk_method == "parent_child"
+            # 只覆盖客户端明确提交的字段。旧客户端也可只用 parent_chunk_mode 选父子组。
+            inherited = to_legacy(current)
+            if "parent_chunk_mode" in data and "parent_child_mode" not in data:
+                inherited.pop("parent_child_mode", None)
             data = {**inherited, **data}
         validate_legacy_qa(data)
         normalized = normalize_document_parser_config(data)

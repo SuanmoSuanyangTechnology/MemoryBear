@@ -58,24 +58,20 @@ async def get_document(db: AsyncSession, document_id: UUID, principal: Principal
     return document
 
 
-def document_to_data(document: Document) -> dict[str, Any]:
-    data = shared.document_to_data(document)
+def document_to_data(
+    document: Document, configuration: DocumentConfiguration | None = None,
+) -> dict[str, Any]:
+    effective = configuration or document_configuration(document)
+    data = shared.document_to_data(document, effective)
     data.pop("parser_config")
-    data["processing_configuration"] = to_api(document_configuration(document))
+    data["processing_configuration"] = to_api(effective)
     return data
 
 
 async def document_detail_data(
     db: AsyncSession, document: Document, principal: Principal,
 ) -> dict[str, Any]:
-    data = document_to_data(document)
-    if document.chunk_policy_pending:
-        owner = await require_knowledge(db, cast(UUID, document.kb_id), principal)
-        preset = await inherited_configuration(db, owner.id, knowledge_configuration(owner))
-        effective = inherit_pending_chunking(document_configuration(document), preset)
-        data["processing_configuration"] = to_api(effective)
-        data["parent_child_mode"] = effective.chunk_method == "parent_child"
-    return data
+    return await shared.document_detail_data(db, document, principal, project=document_to_data)
 
 
 def document_preset(knowledge: KnowledgeConfiguration) -> DocumentConfiguration:

@@ -30,11 +30,11 @@ def with_inherited_method(
 
 
 async def inherited_configuration(
-    db: AsyncSession, kb_id: UUID, config: KnowledgeConfiguration,
+    db: AsyncSession, kb_id: UUID, config: KnowledgeConfiguration, *, for_placeholder: bool = False,
 ) -> KnowledgeConfiguration:
     if config.chunk_method is not None:
         return config
-    groups = await document_chunk_groups(db, {kb_id})
+    groups = await document_chunk_groups(db, {kb_id}, for_placeholder=for_placeholder)
     return with_inherited_method(config, groups.get(kb_id, set()))
 
 

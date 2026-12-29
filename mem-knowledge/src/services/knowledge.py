@@ -36,6 +36,7 @@ from ..repositories.knowledge_share import (
 )
 from ..repositories.parser_configuration import (
     AsyncParserConfigurationRepository,
+    ParserConfigurationRepository,
     knowledge_configuration,
 )
 from ..repositories.reference import ReferenceRepository
@@ -862,9 +863,15 @@ async def apply_knowledge_update(
         await validate_requested_knowledge_models(db, {"llm_id": llm_id}, principal.tenant_id)
     if plan.write_input_error is not None:
         raise plan.write_input_error
-    # 历史证据已在准备阶段校验。并发首次确认会原子设置库级方法，锁内只复核最新值。
+    # 已确认分组仅复核库级值；首次选父子还须排除准备后刚入库的 QA。
     if current_config.chunk_method is not None:
         await _check_chunk_mode(db, knowledge, current_config, next_config)
+    elif next_config.chunk_method == "parent_child":
+        await db.run_sync(
+            lambda session: ParserConfigurationRepository(session).check_qa_reservations(
+                knowledge.id,
+            )
+        )
     if not current_config.graph_enabled and next_config.graph_enabled:
         # 并发关闭图谱后，本次保存可能变成未经授权的开启操作。
         if not plan.enables_graph:

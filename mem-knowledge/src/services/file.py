@@ -40,7 +40,6 @@ from ..rag.parser_config import normalize_document_parser_config
 from ..repositories import document as document_repository
 from ..repositories import file as file_repository
 from ..repositories.parser_configuration import (
-    QAInitialization,
     document_configuration,
     knowledge_configuration,
 )
@@ -94,6 +93,7 @@ class UploadPlan:
     configuration: DocumentConfiguration
     digest: str | None = None
     chunk_policy_pending: bool = False
+    defer_qa: bool = False
 
     @property
     def parser_config(self) -> dict[str, Any]:
@@ -105,7 +105,6 @@ class UploadOutcome:
     file_id: uuid.UUID
     document_id: uuid.UUID
     document_data: dict[str, Any]
-    qa_init: QAInitialization | None = None
 
 
 @dataclass
@@ -336,6 +335,7 @@ async def upload_content(
     parser_id: str = "naive",
     parser_config: dict[str, Any] | None = None,
     record_fingerprint: bool = False,
+    defer_qa: bool = False,
 ) -> UploadPlan:
     """Validate an upload and return a scalar plan without writing rows."""
 
@@ -347,7 +347,9 @@ async def upload_content(
     pending = False
     if parser_config is None:
         parser_config = _document_parser_config()
-        preset = await inherited_configuration(db, kb_id, current_knowledge)
+        preset = await inherited_configuration(
+            db, kb_id, current_knowledge, for_placeholder=True,
+        )
         # 存量文档已确定分组时，上传直接继承，只有真正未选组的文件才是占位。
         pending = preset.chunk_method is None
         if inherit_parser_config or preset.chunk_method == "parent_child":
@@ -374,6 +376,7 @@ async def upload_content(
         configuration=configuration,
         digest=digest,
         chunk_policy_pending=pending,
+        defer_qa=defer_qa,
     )
 
 
@@ -411,7 +414,6 @@ async def persist_uploaded_content(
             ),
             file_id=plan.file_id,
         )
-        qa_init = QAInitialization() if plan.configuration.doc_type == "qa" else None
         document = await document_repository.add_document_async(
             db,
             DocumentCreate(
@@ -426,7 +428,7 @@ async def persist_uploaded_content(
                 parser_config=deepcopy(plan.parser_config),
             ),
             configuration=plan.configuration,
-            qa_init=qa_init,
+            defer_qa=plan.defer_qa,
             chunk_policy_pending=plan.chunk_policy_pending and current.chunk_method is None,
         )
         save_result.document_id = cast(uuid.UUID, document.id)
@@ -437,7 +439,6 @@ async def persist_uploaded_content(
             file_id=db_file.id,
             document_id=document.id,
             document_data=document_to_data(document),
-            qa_init=qa_init,
         )
         save_result.outcome = outcome
         if commit:

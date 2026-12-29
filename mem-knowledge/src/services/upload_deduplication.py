@@ -13,7 +13,6 @@ from ..api.dependencies import Principal
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
 from ..models.owned import FILE_ROLE_SOURCE, Document, File, UploadFingerprint
-from ..repositories.parser_configuration import ParserConfigurationRepository
 from . import file as file_service
 from .knowledge_file_storage import KnowledgeFileStorage
 
@@ -171,25 +170,38 @@ async def discard_unpublished_qa_upload(
 ) -> None:
     try:
         async with runtime.database.async_session() as db:
-            ticket = outcome.qa_init
-            if ticket is not None and ticket.version is not None:
-                # 补偿旧策略失败时只撤销该步，继续清理明确未投递的文件、文档和指纹。
-                try:
-                    async with db.begin_nested():
-                        await db.run_sync(
-                            lambda session: ParserConfigurationRepository(session)
-                            .undo_qa_initialization(plan.kb_id, outcome.document_id, ticket)
-                        )
-                except Exception:
-                    logger.exception(
-                        "还原未派发问答的分块策略失败 kb_id=%s document_id=%s",
-                        plan.kb_id, outcome.document_id,
-                    )
-            await db.execute(delete(Document).where(
-                Document.id == outcome.document_id, Document.file_id == outcome.file_id,
-            ))
-            # The fingerprint is removed by the file FK's ON DELETE CASCADE.
-            await db.execute(delete(File).where(File.id == outcome.file_id))
+            # 和复用原件的创建路径保持文件在前。等待 DELETE 期间可能有新引用提交，
+            # 因此在删除生效后以新语句复核；若出现引用，仅回滚原件与指纹的删除。
+            refs = select(Document.id).where(
+                Document.file_id == outcome.file_id, Document.id != outcome.document_id,
+            ).exists()
+            async with db.begin_nested() as savepoint:
+                deleted = await db.scalar(
+                    delete(File).where(
+                        File.id == outcome.file_id,
+                        File.kb_id == plan.kb_id,
+                        File.file_key == plan.file_key,
+                        ~refs,
+                    ).returning(File.id)
+                )
+                if deleted is not None and await db.scalar(select(refs)):
+                    await savepoint.rollback()
+                    deleted = None
+            removed = await db.scalar(
+                delete(Document).where(
+                    Document.kb_id == plan.kb_id, Document.id == outcome.document_id,
+                    Document.file_id == outcome.file_id,
+                    # 已被重新派发、开始处理或交给删除任务的记录不再归本次补偿。
+                    Document.active_batch_id.is_(None),
+                    Document.last_completed_batch_id.is_(None),
+                    Document.chunks_delete_requested_at.is_(None),
+                    Document.run == 0,
+                    Document.progress <= 0,
+                ).returning(Document.id)
+            )
+            if removed is None:
+                await db.rollback()
+                return
             await db.commit()
     except Exception:
         logger.exception(
@@ -197,4 +209,5 @@ async def discard_unpublished_qa_upload(
             plan.kb_id, outcome.document_id, outcome.file_id,
         )
         return
-    await file_service.compensate_storage_upload(storage, plan.file_key)
+    if deleted is not None:
+        await file_service.compensate_storage_upload(storage, plan.file_key)
