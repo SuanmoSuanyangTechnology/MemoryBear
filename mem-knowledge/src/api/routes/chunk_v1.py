@@ -25,9 +25,11 @@ RequestPrincipal = Annotated[Principal, Depends(get_principal)]
 Runtime = Annotated[ProcessRuntime, Depends(get_runtime)]
 
 
-async def _snapshot(runtime, kb_id, document_id, principal):
+async def _snapshot(runtime, kb_id, document_id, principal, *, writes_qa: bool = False):
     async with runtime.database.async_session() as db:
-        return await get_chunk_document_snapshot(db, kb_id, document_id, principal)
+        return await get_chunk_document_snapshot(
+            db, kb_id, document_id, principal, for_qa_import=writes_qa,
+        )
 
 
 @router.get(
@@ -86,7 +88,9 @@ async def create_chunk(
     runtime: Runtime,
     request_id: UUID | None = None,
 ):
-    snapshot = await _snapshot(runtime, kb_id, document_id, principal)
+    snapshot = await _snapshot(
+        runtime, kb_id, document_id, principal, writes_qa=create_data.is_qa,
+    )
     result = await service.mutate_chunks(
         runtime, snapshot, items=[create_data], versioned=True,
         create_identity=(principal.actor_id, request_id) if request_id else None,
@@ -106,7 +110,10 @@ async def create_chunks_batch(
     principal: RequestPrincipal,
     runtime: Runtime,
 ):
-    snapshot = await _snapshot(runtime, kb_id, document_id, principal)
+    snapshot = await _snapshot(
+        runtime, kb_id, document_id, principal,
+        writes_qa=any(item.is_qa for item in batch_data.items),
+    )
     result = await service.mutate_chunks(
         runtime,
         snapshot,
@@ -132,7 +139,9 @@ async def update_chunk(
     principal: RequestPrincipal,
     runtime: Runtime,
 ):
-    snapshot = await _snapshot(runtime, kb_id, document_id, principal)
+    snapshot = await _snapshot(
+        runtime, kb_id, document_id, principal, writes_qa=update_data.is_qa,
+    )
     result = await service.mutate_chunks(
         runtime,
         snapshot,

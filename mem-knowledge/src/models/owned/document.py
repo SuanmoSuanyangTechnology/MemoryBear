@@ -59,6 +59,8 @@ class Document(KnowledgeBase):
         comment="start to run processing or cancel.(1: run it; 2: cancel)",
     )
     status = Column(Integer, default=1, comment="is it validate(0: wasted, 1: validate)")
+    # 仅旧版先上传后配置的文件暂不决定分块组。历史记录为 NULL。
+    chunk_policy_pending = Column(Boolean, nullable=True)
     chunks_initialized = Column(Boolean, nullable=False, server_default=text("false"))
     active_batch_id = Column(String(128))
     active_batch_mode = Column(String(8))

@@ -37,7 +37,7 @@ async def get_document(
     check_query(request, set())
     async with runtime.database.async_session() as db:
         document = await service.get_document(db, document_id, principal)
-        data = service.document_to_data(document)
+        data = await service.document_detail_data(db, document, principal)
         if is_manager_request(request):
             data["file_folder"] = await get_document_folder(db, document.kb_id, document.file_id)
         return success(data)

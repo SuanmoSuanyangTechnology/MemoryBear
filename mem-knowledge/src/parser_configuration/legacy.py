@@ -140,6 +140,13 @@ def update_knowledge_configuration(
                 ):
                     raise immutable_field("third_party_platform")
             data = normalize_knowledge_parser_config_update(data, requested)
+            if "parent_child_mode" in requested:
+                # 旧接口允许只传开关，转换层以这两个字段区分未设置、普通和父子。
+                data.setdefault("auto_questions", 0)
+                if _parent_child_enabled(requested["parent_child_mode"]):
+                    data.setdefault("parent_chunk_mode", current.parent_chunk_mode)
+                elif "parent_chunk_mode" not in requested:
+                    data.pop("parent_chunk_mode", None)
         if data.get("wiki", {}).get("enabled", False) != (
             current.index_strategy in {"wiki", "rag_wiki"}
         ):
@@ -185,6 +192,16 @@ def document_configuration_from_legacy(
     if not isinstance(data, dict):
         raise KnowledgeError.from_code("KB_PARSER_CONFIG_OBJECT_REQUIRED")
     try:
+        if current is not None:
+            data = {
+                key: value for key, value in data.items()
+                if value is not None or key not in {"parent_child_mode", "parent_chunk_mode"}
+            }
+            # 只覆盖客户端明确提交的字段。旧客户端也可只用 parent_chunk_mode 选父子组。
+            inherited = to_legacy(current)
+            if "parent_chunk_mode" in data and "parent_child_mode" not in data:
+                inherited.pop("parent_child_mode", None)
+            data = {**inherited, **data}
         validate_legacy_qa(data)
         normalized = normalize_document_parser_config(data)
         if knowledge.index_strategy == "wiki" and float(normalized.get("auto_questions") or 0) > 0:
@@ -213,53 +230,3 @@ def document_configuration_from_legacy(
         )
     except ValueError as exc:
         raise KnowledgeError.from_code("KB_DOCUMENT_PARSER_CONFIG_INVALID") from exc
-
-
-def validate_document_chunk_mode(
-    knowledge: KnowledgeConfiguration,
-    document: DocumentConfiguration,
-    *,
-    current: DocumentConfiguration | None = None,
-) -> None:
-    if current is not None and document.chunk_method == current.chunk_method:
-        return
-    if knowledge.chunk_method is not None and (
-        (knowledge.chunk_method == "parent_child") != (document.chunk_method == "parent_child")
-    ):
-        raise KnowledgeError.from_code("KB_DOCUMENT_CHUNK_MODE_CHANGE_FORBIDDEN")
-
-
-def reflect_first_document(
-    knowledge: KnowledgeConfiguration,
-    data: dict[str, Any],
-) -> KnowledgeConfiguration:
-    merged = to_legacy(knowledge)
-    merged.update(normalize_document_parser_config(data))
-    if "parent_child_mode" in merged:
-        merged["parent_child_mode"] = _parent_child_enabled(merged["parent_child_mode"])
-    try:
-        validate_legacy_qa(merged, knowledge=True)
-        config = cast(
-            KnowledgeConfiguration,
-            from_legacy(
-                merged,
-                Scope.KNOWLEDGE,
-                context=KnowledgeContext(
-                    knowledge_type=knowledge.knowledge_type,
-                    image2text_id=knowledge.image2text_id,
-                    audio2text_id=knowledge.audio2text_id,
-                    video2text_id=knowledge.video2text_id,
-                ),
-                source_config=knowledge if knowledge.source_issues() else None,
-            ).config,
-        )
-    except ValueError as exc:
-        raise KnowledgeError.from_code("KB_KNOWLEDGE_PARSER_CONFIG_INVALID") from exc
-    if config.third_party_platform != knowledge.third_party_platform:
-        raise immutable_field("third_party_platform")
-    return config.model_copy(
-        update={
-            "index_strategy": knowledge.index_strategy,
-            "multimodal_enabled": knowledge.multimodal_enabled,
-        }
-    )

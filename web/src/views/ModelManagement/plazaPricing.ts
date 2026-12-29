@@ -44,6 +44,8 @@ const NON_PRICE_KEYS = new Set([
   'base_price',
 ]);
 
+const UNSUPPORTED_PRICE_KEYS = new Set(['cache_write', 'cache_write_5m']);
+
 const PRICE_DECIMALS: Record<PlazaPriceUnit, number> = {
   per_1m_tokens: 2,
   per_1k_tokens: 2,
@@ -72,7 +74,7 @@ const toFiniteNumber = (value: unknown): number | undefined => {
 const extractValues = (source: Record<string, unknown>): Record<string, number> => {
   const pairs: Array<[string, number]> = [];
   Object.entries(source).forEach(([key, raw]) => {
-    if (NON_PRICE_KEYS.has(key)) return;
+    if (NON_PRICE_KEYS.has(key) || UNSUPPORTED_PRICE_KEYS.has(key)) return;
     const value = toFiniteNumber(raw);
     if (value !== undefined) pairs.push([key, value]);
   });
@@ -84,7 +86,7 @@ const extractValues = (source: Record<string, unknown>): Record<string, number> 
 export const plazaPriceEntries = (values?: Record<string, number> | null): Array<[string, number]> => {
   if (!values) return [];
   return Object.entries(values)
-    .filter(([, value]) => typeof value === 'number' && Number.isFinite(value))
+    .filter(([key, value]) => !UNSUPPORTED_PRICE_KEYS.has(key) && typeof value === 'number' && Number.isFinite(value))
     .sort(([a], [b]) => dimensionRank(a) - dimensionRank(b));
 };
 

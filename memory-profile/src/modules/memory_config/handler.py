@@ -54,7 +54,6 @@ from src.schemas.memory_config import (
     ReflectionMutationData,
     SceneCommunityConfigData,
     SceneConfigData,
-    SimpleSceneData,
     ValidateConfigResult,
     WorkspaceActiveConfigData,
 )
@@ -194,20 +193,6 @@ class MemoryConfigHandler:
                 request, error, "memory_config.error.query_failed"
             )
         return success(data)
-
-    async def list_simple_scenes(
-        self, principal: MemoryPrincipal, request: Request
-    ) -> ApiResponse[list[SimpleSceneData]] | JSONResponse:
-        try:
-            data = await self.query.simple_scenes(principal.workspace_id)
-        except Exception:
-            logger.exception("list_simple_scenes failed")
-            return error_response(
-                request,
-                200,
-                failure(BizCode.INTERNAL_ERROR, "查询失败", "场景查询失败，请稍后重试"),
-            )
-        return success(data, "查询成功")
 
     async def read_confidence_calibration(
         self, principal: MemoryPrincipal, config_id: UUID, request: Request

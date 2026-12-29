@@ -26,23 +26,23 @@ from ..models.owned import Knowledge, KnowledgeType, PermissionType
 from ..models.references import ModelBase, ModelConfig, ModelProvider, User
 from ..parser_configuration import KnowledgeConfiguration, to_legacy, to_runtime
 from ..parser_configuration.api import patch_configuration
-from ..parser_configuration.conversion import get_path
 from ..parser_configuration.legacy import update_knowledge_configuration
 from ..rag.knowledge_graph.config import GraphPipeline
 from ..repositories import knowledge as knowledge_repository
 from ..repositories.chunk_builds import switch_embedding_index
-from ..repositories.document import has_documents_by_kb_id_async
 from ..repositories.knowledge_share import (
     get_knowledgeshare_by_id_async,
     get_knowledgeshare_by_target_kb_id_in_source_workspace_async,
 )
 from ..repositories.parser_configuration import (
     AsyncParserConfigurationRepository,
+    ParserConfigurationRepository,
     knowledge_configuration,
 )
 from ..repositories.reference import ReferenceRepository
 from ..repositories.wiki.deliveries import clear_deliveries_for_knowledge
 from ..utils.datetime_utils import to_timestamp_ms, utcnow_naive
+from .chunk_policy import validate_chunk_method
 from .folder_hierarchy import validate_knowledge_hierarchy
 from .knowledge_model_validation import (
     matches_knowledge_model_field,
@@ -774,32 +774,18 @@ async def prepare_knowledge_update(
         plan = replace(
             plan, enables_graph=not current_config.graph_enabled and next_config.graph_enabled,
         )
-        await _check_chunk_mode(db, knowledge, plan, current_config, next_config)
+        await _check_chunk_mode(db, knowledge, current_config, next_config)
     return plan
 
 
 async def _check_chunk_mode(
     db: AsyncSession,
     knowledge: Knowledge,
-    plan: KnowledgeUpdatePlan,
     current: KnowledgeConfiguration,
     proposed: KnowledgeConfiguration,
 ) -> None:
-    if (
-        not knowledge.is_folder
-        and (
-            plan.parser_config_update is not None
-            or get_path(plan.processing_configuration or {}, "defaults.chunking.method", None)
-            is not None
-        )
-        and proposed.chunk_method != current.chunk_method
-        and {proposed.chunk_method, current.chunk_method} != {"default", "custom"}
-        and (
-            current.chunk_method is not None
-            or await has_documents_by_kb_id_async(db, knowledge.id)
-        )
-    ):
-        raise KnowledgeError.from_code("KB_DOCUMENT_CHUNK_MODE_CHANGE_FORBIDDEN")
+    if not knowledge.is_folder and proposed.chunk_method != current.chunk_method:
+        await validate_chunk_method(db, knowledge.id, current, proposed.chunk_method)
 
 
 async def apply_knowledge_update(
@@ -877,7 +863,15 @@ async def apply_knowledge_update(
         await validate_requested_knowledge_models(db, {"llm_id": llm_id}, principal.tenant_id)
     if plan.write_input_error is not None:
         raise plan.write_input_error
-    await _check_chunk_mode(db, knowledge, plan, current_config, next_config)
+    # 仅首次选组需要复核准备后提交的文档，使用 EXISTS，避免在锁内做全库去重。
+    if current_config.chunk_method is not None:
+        await _check_chunk_mode(db, knowledge, current_config, next_config)
+    elif not knowledge.is_folder and next_config.chunk_method is not None:
+        await db.run_sync(
+            lambda session: ParserConfigurationRepository(session).check_initial_group(
+                knowledge.id, parent=next_config.chunk_method == "parent_child",
+            )
+        )
     if not current_config.graph_enabled and next_config.graph_enabled:
         # 并发关闭图谱后，本次保存可能变成未经授权的开启操作。
         if not plan.enables_graph:

@@ -32,6 +32,8 @@ async def stage_reparse(
         .where(
             Document.kb_id == knowledge_id,
             Document.status == 1,
+            # 旧上传尚未确认的原件不能因换模型而提前派发。
+            Document.chunk_policy_pending.is_not(True),
             Document.chunks_delete_requested_at.is_(None),
         )
         .order_by(Document.id)

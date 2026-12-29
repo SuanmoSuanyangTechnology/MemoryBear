@@ -37,6 +37,7 @@ from ...services import file as file_service
 from ...services import graph as graph_service
 from ...services import knowledge as knowledge_service
 from ...services import knowledge_copy as knowledge_copy_service
+from ...services.chunk_policy import effective_parent_child_mode
 from ...services.document_upload_policy import DOCUMENT_UPLOAD_EXTENSIONS
 from ...services.knowledge_commands import (
     dispatch_graph_transition,
@@ -404,12 +405,7 @@ async def get_knowledge_chunk_policy(
         knowledge = await knowledge_service.get_knowledge(db, knowledge_id, principal)
         if knowledge is None:
             raise knowledge_service._not_found()
-        config = await AsyncParserConfigurationRepository(db).get_effective_knowledge(knowledge_id)
-        if config is None:
-            raise KnowledgeError.from_code("KB_KNOWLEDGE_PARSER_CONFIG_INVALID")
-        parent_child_mode = (
-            None if config.chunk_method is None else config.chunk_method == "parent_child"
-        )
+        parent_child_mode = await effective_parent_child_mode(db, knowledge)
         allowed_extensions = [] if knowledge.is_folder else list(DOCUMENT_UPLOAD_EXTENSIONS)
     return _success(
         request,

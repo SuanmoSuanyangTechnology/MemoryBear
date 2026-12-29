@@ -22,10 +22,11 @@ from ..parser_configuration.legacy import immutable_field
 from ..repositories import knowledge as repository
 from ..repositories import knowledge_v1 as directory_repository
 from ..repositories import qa
-from ..repositories.parser_configuration import knowledge_configuration
+from ..repositories.parser_configuration import document_chunk_groups, knowledge_configuration
 from ..repositories.reference import ReferenceRepository
 from ..utils.datetime_utils import to_timestamp_ms
 from . import knowledge as shared
+from .chunk_policy import with_inherited_method
 from .folder_hierarchy import validate_knowledge_hierarchy
 from .knowledge_model_validation import (
     validate_requested_knowledge_model_availability,
@@ -136,6 +137,11 @@ async def project_knowledges(
         for parent_id in parent_ids
     }
     qa_data = await qa.summaries(db, {source.id for source in effective.values() if source.is_qa})
+    groups = await document_chunk_groups(db, {
+        source.id for source in effective.values()
+        if not source.is_qa and not source.is_folder and source.configuration is not None
+        and source.configuration.chunk_method is None
+    })
     result = []
     for owner in owners:
         user = users_by_id.get(owner.created_by)
@@ -143,7 +149,9 @@ async def project_knowledges(
             raise KnowledgeError.from_code("KB_KNOWLEDGE_CREATOR_NOT_FOUND")
         source = effective[owner.id]
         is_shared = owner.permission_id == PermissionType.Share
-        config = knowledge_configuration(source)
+        config = with_inherited_method(
+            knowledge_configuration(source), groups.get(source.id, set()),
+        )
         item = {field: getattr(owner, field) for field in SUMMARY_FIELDS}
         if is_shared:
             for field in ("name", "description", "avatar", "doc_num", "chunk_num"):

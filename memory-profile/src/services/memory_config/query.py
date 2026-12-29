@@ -41,7 +41,6 @@ from src.repositories.memory_config import (
     WORKSPACE_MODEL_COLUMNS,
     MemoryConfigReadRepository,
 )
-from src.repositories.scene import SceneRepository
 from src.repositories.workspace import WorkspaceRepository
 from src.schemas.memory_config import (
     ConfidenceCalibrationData,
@@ -54,7 +53,6 @@ from src.schemas.memory_config import (
     ReflectionConfigData,
     SceneCommunityConfigData,
     SceneConfigData,
-    SimpleSceneData,
 )
 from src.schemas.retrieval_engine_config import RetrievalEngineData
 from src.schemas.spatiotemporal_anchor_config import SpatiotemporalAnchorData
@@ -96,14 +94,6 @@ class MemoryConfigQueryService:
     def __init__(self, postgres: PostgresManager) -> None:
         self.repository = MemoryConfigReadRepository(postgres)
         self.workspaces = WorkspaceRepository(postgres)
-        self.scenes = SceneRepository(postgres)
-
-    async def simple_scenes(self, workspace_id: UUID) -> list[SimpleSceneData]:
-        rows = await self.scenes.list_visible_simple_scenes(workspace_id)
-        return [
-            SimpleSceneData(scene_id=row["scene_id"], scene_name=row["scene_name"])
-            for row in rows
-        ]
 
     async def confidence_calibration(
         self, config_id: UUID, workspace_id: UUID
