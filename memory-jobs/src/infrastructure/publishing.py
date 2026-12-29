@@ -66,6 +66,20 @@ class CeleryUnitPublisher(UnitPublisher):
             priority=int(TaskPriority.BACKGROUND),
         )
 
+    def publish_ai_personality(
+        self, *, end_user_id: str, workspace_id: str, expected_source_version: str, lock_token: str
+    ) -> None:
+        self._sender().send_task(
+            TaskName.AI_PERSONALITY_EXTRACT.value,
+            kwargs={
+                "end_user_id": end_user_id,
+                "workspace_id": workspace_id,
+                "expected_source_version": expected_source_version,
+                "lock_token": lock_token,
+            },
+            priority=int(TaskPriority.BACKGROUND),
+        )
+
     def publish_user_tags(
         self, *, end_user_id: str, workspace_id: str, inflight_token: str, dispatch_index: int
     ) -> None:

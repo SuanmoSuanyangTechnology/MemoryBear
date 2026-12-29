@@ -173,6 +173,17 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             priority=TaskPriority.BACKGROUND,
         ),
         PeriodicTask(
+            key="extract-ai-personality",
+            task=TaskName.AI_PERSONALITY_SCAN.value,
+            schedule=crontab(
+                hour=settings.ai_personality_extraction_hour,
+                minute=settings.ai_personality_extraction_minute,
+            ),
+            enabled=bool(settings.memory_enterprise_base_url),
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        PeriodicTask(
             key="scan-implicit-emotions-storage",
             task=TaskName.IMPLICIT_EMOTIONS_SCAN.value,
             schedule=crontab(

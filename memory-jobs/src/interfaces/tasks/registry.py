@@ -36,6 +36,7 @@ from src.application.jobs import (
     ScanProfileCachesJob,
     WriteGraphJob,
 )
+from src.application.jobs.ai_personality import ExtractPersonalityJob, ScanPersonalityJob
 from src.application.jobs.automatic_forgetting import RunAutomaticForgettingJob
 from src.application.jobs.background import ScanBackgroundJob
 from src.application.jobs.conversation_detail_generate import GenerateConversationDetailJob
@@ -49,8 +50,8 @@ from src.application.jobs.implicit_emotions import (
     InitializeImplicitEmotionsJob,
     RefreshImplicitEmotionsJob,
 )
-from src.application.jobs.prediction_report import PredictionPdfJob
 from src.application.jobs.memory_increment import WriteAllWorkspacesMemoryJob, WriteTotalMemoryJob
+from src.application.jobs.prediction_report import PredictionPdfJob
 from src.application.jobs.rag_profile_generate import GenerateRAGProfileJob
 from src.application.jobs.reembed import (
     ProcessReembedEndUserJob,
@@ -82,8 +83,8 @@ from src.interfaces.tasks.workspace_statistics import run_snapshot
 from src.runtime import get_runtime
 
 
-def _run_write_total_memory(task: Any, handler: WriteTotalMemoryJob, payload: dict) -> dict:
-    # Dashboard already supplies task_id outside result. Keep the original result fields.
+def _run_with_own_result(task: Any, handler: JobHandler, payload: dict) -> dict:
+    # Preserve the original result fields, including responses that omit task_id.
     return serialize(handler.handle(payload, attempt_token=str(task.request.id or "")))
 
 
@@ -300,7 +301,7 @@ JOBS: tuple[JobRegistration, ...] = (
         time_limit=3600,
         soft_time_limit=3000,
         retry_policy=TaskRetryPolicy((), 0),
-        run_attempt=_run_write_total_memory,
+        run_attempt=_run_with_own_result,
     ),
     JobRegistration(
         name=TaskName.MEMORY_INCREMENT_WRITE_ALL_WORKSPACES.value,
@@ -340,6 +341,25 @@ JOBS: tuple[JobRegistration, ...] = (
         soft_time_limit=270,
         retry_policy=TaskRetryPolicy((), 3),
         run_attempt=run_emotion_sync,
+    ),
+    JobRegistration(
+        name=TaskName.AI_PERSONALITY_SCAN.value,
+        spec=ScanPersonalityJob.spec,
+        build=lambda: ScanPersonalityJob(_container().ai_personality),
+        time_limit=600,
+        soft_time_limit=540,
+        bind_payload=ScanBackgroundJob.bind_payload,
+        retry_policy=TaskRetryPolicy((), 0),
+    ),
+    JobRegistration(
+        name=TaskName.AI_PERSONALITY_EXTRACT.value,
+        spec=ExtractPersonalityJob.spec,
+        build=lambda: ExtractPersonalityJob(_container().ai_personality),
+        time_limit=180,
+        soft_time_limit=150,
+        bind_payload=ExtractPersonalityJob.bind_payload,
+        retry_policy=TaskRetryPolicy((), 0),
+        run_attempt=_run_with_own_result,
     ),
     JobRegistration(
         name=TaskName.IMPLICIT_EMOTIONS_SCAN.value,

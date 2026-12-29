@@ -258,13 +258,13 @@ try:
 except ImportError:
     _HAS_NOTIFICATION_TASKS = False
 
-# 企业版 AI 人格模块存在时才安排扫描，纯社区部署不投递该任务。
-try:
-    import premium.memory.ai_personality  # noqa: F401
-
-    _HAS_AI_PERSONALITY = True
-except ImportError:
-    _HAS_AI_PERSONALITY = False
+# AI 人格扫描已迁移至 memory-jobs，回滚时恢复此段。
+# try:
+#     import premium.memory.ai_personality  # noqa: F401
+#
+#     _HAS_AI_PERSONALITY = True
+# except ImportError:
+#     _HAS_AI_PERSONALITY = False
 
 # Celery Beat schedule for periodic tasks
 # memory_increment_schedule = crontab(hour=settings.MEMORY_INCREMENT_HOUR, minute=settings.MEMORY_INCREMENT_MINUTE)
@@ -451,15 +451,16 @@ celery_app.conf.beat_schedule = _apply_workflow_scan_gate(
     beat_schedule_config, settings.ENABLE_MONOLITH_WORKFLOW_SCAN
 )
 
-if _HAS_AI_PERSONALITY:
-    celery_app.conf.beat_schedule["extract-ai-personality"] = {
-        "task": "app.tasks.scan_extract_ai_personality",
-        "schedule": crontab(
-            hour=settings.AI_PERSONALITY_EXTRACTION_HOUR,
-            minute=settings.AI_PERSONALITY_EXTRACTION_MINUTE,
-        ),
-        "options": {"queue": "periodic_tasks"},
-    }
+# AI 人格扫描已迁移至 memory-jobs，回滚时恢复此段。
+# if _HAS_AI_PERSONALITY:
+#     celery_app.conf.beat_schedule["extract-ai-personality"] = {
+#         "task": "app.tasks.scan_extract_ai_personality",
+#         "schedule": crontab(
+#             hour=settings.AI_PERSONALITY_EXTRACTION_HOUR,
+#             minute=settings.AI_PERSONALITY_EXTRACTION_MINUTE,
+#         ),
+#         "options": {"queue": "periodic_tasks"},
+#     }
 
 # 消息通知中心定时任务（每秒/每分钟扫描到期排期与到期下架）
 # 通过 settings 读取环境变量 NOTIFICATION_SCAN_INTERVAL_SECONDS（默认 60 秒）

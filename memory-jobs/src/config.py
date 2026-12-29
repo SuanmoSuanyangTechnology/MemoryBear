@@ -308,6 +308,12 @@ class JobsSettings(BaseSettings):
     scene_community_scan_minute_utc: int = Field(
         0, ge=0, le=59, validation_alias="JOBS_SCENE_COMMUNITY_SCAN_MINUTE_UTC"
     )
+    ai_personality_extraction_hour: int = Field(
+        19, ge=0, le=23, validation_alias="AI_PERSONALITY_EXTRACTION_HOUR"
+    )
+    ai_personality_extraction_minute: int = Field(
+        0, ge=0, le=59, validation_alias="AI_PERSONALITY_EXTRACTION_MINUTE"
+    )
     implicit_emotions_update_hour: int = Field(
         2, ge=0, le=23, validation_alias="IMPLICIT_EMOTIONS_UPDATE_HOUR"
     )

@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import Boolean, Column, DateTime, Float, Integer, String
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
+from sqlalchemy.orm import deferred
 
 from src.models.base import Base
 
@@ -27,6 +28,7 @@ class MemoryConfigRow(Base):
     workspace_id = Column(UUID(as_uuid=True), nullable=True)
     updated_at = Column(DateTime, nullable=True)
     config_id_old = Column(Integer, nullable=True)
+    personality_anchor_enabled = deferred(Column(Boolean))
     enable_llm_summary = Column(Boolean, nullable=True)
     forgetting_threshold = Column(Float, nullable=True)
     batch_trigger_count = Column(Integer, nullable=True)

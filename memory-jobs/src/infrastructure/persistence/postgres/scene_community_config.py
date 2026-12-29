@@ -141,22 +141,32 @@ class SqlAlchemySceneCommunityConfiguration(SceneCommunityConfiguration):
                 .where(WorkspaceDefaultModelPreset.singleton_key == "default")
                 .limit(1)
             )
-        models = {}
-        for slot, preset_column, required in _MODEL_SLOTS:
-            # A present preset replaces even empty optional model slots.
-            raw = getattr(preset, preset_column) if preset is not None else getattr(workspace, slot)
-            models[slot] = resolve_scene_model(
-                session, raw, slot, workspace.tenant_id, required=required
-            )
-        return build_memory_config_snapshot(
-            memory_config_row=config,
-            workspace=workspace,
-            **{
-                field: value
-                for slot, model in models.items()
-                for field, value in (
-                    (f"{slot}_uuid", model.id if model is not None else None),
-                    (f"{slot}_name", model.name if model is not None else None),
-                )
-            },
+        return resolve_workspace_snapshot(session, config, workspace, preset)
+
+
+def resolve_workspace_snapshot(
+    session: Session,
+    config: MemoryConfigRow,
+    workspace: Workspace,
+    preset: WorkspaceDefaultModelPreset | None = None,
+) -> MemoryConfigSnapshot:
+    """Validate the selected model slots and build the full workspace snapshot."""
+    models = {}
+    for slot, preset_column, required in _MODEL_SLOTS:
+        # A present preset replaces even empty optional model slots.
+        raw = getattr(preset, preset_column) if preset is not None else getattr(workspace, slot)
+        models[slot] = resolve_scene_model(
+            session, raw, slot, workspace.tenant_id, required=required
         )
+    return build_memory_config_snapshot(
+        memory_config_row=config,
+        workspace=workspace,
+        **{
+            field: value
+            for slot, model in models.items()
+            for field, value in (
+                (f"{slot}_uuid", model.id if model is not None else None),
+                (f"{slot}_name", model.name if model is not None else None),
+            )
+        },
+    )

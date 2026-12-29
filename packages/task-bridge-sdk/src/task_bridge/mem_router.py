@@ -49,6 +49,8 @@ class TaskName(StrEnum):
     REEMBED_SCAN = "memory_jobs.reembed.scan"
     REEMBED_RUN_JOB = "memory_jobs.reembed.run_job"
     REEMBED_END_USER = "memory_jobs.reembed.end_user"
+    AI_PERSONALITY_SCAN = "memory_jobs.ai_personality.scan"
+    AI_PERSONALITY_EXTRACT = "memory_jobs.ai_personality.extract_for_user"
     USER_TAGS_SCAN = "memory_jobs.user_tags.scan"
     USER_TAGS_REFRESH = "memory_jobs.user_tags.refresh"
     #: Periodic sweep dispatching soft deletion of expired temporary end users.
@@ -228,6 +230,7 @@ _PROJECTION_TASKS = frozenset(
 _SWEEP_TASKS = frozenset(
     {
         TaskName.WORKSPACE_STATISTICS_SCAN.value,
+        TaskName.AI_PERSONALITY_SCAN.value,
         TaskName.USER_TAGS_SCAN.value,
         TaskName.EXPIRED_END_USER_SCAN.value,
         TaskName.DRAFT_DATA_SCAN.value,
