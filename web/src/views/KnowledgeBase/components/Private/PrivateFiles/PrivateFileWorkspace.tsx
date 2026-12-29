@@ -3,7 +3,6 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
-  useMemo,
   useRef,
   useState,
   type Dispatch,
@@ -36,7 +35,6 @@ import type {
 } from '@/views/KnowledgeBase/types';
 import type { V1KnowledgeListItem } from '@/views/KnowledgeBase/typesV1'
 import DirectoryToggle from '../DirectoryToggle';
-import RelatedWikiDrawer, { type RelatedWikiDrawerRef } from './RelatedWikiDrawer';
 import CreateFolderModal from '../../CreateFolderModal';
 import { mediaGroup } from '../../../modelOptions';
 import UploadFileModalV1, { type UploadFileModalV1Ref } from '../../UploadFileModalV1';
@@ -45,7 +43,7 @@ import { isQaDocument } from '../../../typesDocumentV1'
 import DocumentDetailDrawer, { type DocumentDetailDrawerRef } from './DocumentDetailDrawer';
 import Tag from '@/components/Tag';
 import { usePermission } from '@/hooks/usePermission'
-import { documentStatus, inProgress, pendingPost, pendingWiki } from './ProcessingTrace/processing';
+import { documentStatus, inProgress, pendingPost } from './ProcessingTrace/processing';
 import { useProcessingRows } from './ProcessingTrace/useProcessingRows';
 import ProcessingTraceDrawer from './ProcessingTrace/ProcessingTraceDrawer';
 
@@ -79,7 +77,7 @@ interface PrivateFileWorkspaceProps {
   onToggleDirectory: () => void;
   onRefreshKnowledgeBase: (silent?: boolean) => Promise<V1KnowledgeListItem | null>;
   onRefreshDirectory: () => Promise<void>;
-  onOpenWikiPage: (pageId: string) => void;
+  onOpenWikiPage: (pageId: string) => Promise<boolean>;
 }
 
 const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWorkspaceProps>(({
@@ -100,7 +98,6 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   const { modal, message: messageApi } = App.useApp();
   const tableRef = useRef<TableRef>(null);
   const documentDetailDrawerRef = useRef<DocumentDetailDrawerRef>(null);
-  const relatedWikiDrawerRef = useRef<RelatedWikiDrawerRef>(null);
   const createFolderModalRef = useRef<CreateFolderModalRef>(null);
   const uploadFileModalRef = useRef<UploadFileModalV1Ref>(null);
   const uploadRef = useRef<UploadRef>(null);
@@ -112,11 +109,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   const [isSyncing, setIsSyncing] = useState(false);
   const [acceptFileTypes, setAcceptFileTypes] = useState<string>(DEFAULT_ALLOWED_EXTENSIONS.join(','));
   const apiUrl = getDocumentListV1Url(knowledgeBaseId);
-  const tableQuery = useMemo(() => ({ ...query, include_wiki_count: true }), [query]);
-  // Whether the knowledge base index strategy generates Wiki pages; gates the Wiki column.
-  const hasWikiIndex = knowledgeBase.index_strategy === 'wiki' || knowledgeBase.index_strategy === 'rag_wiki';
-
-  const tracking = useProcessingRows(knowledgeBaseId, tableQuery);
+  const tracking = useProcessingRows(knowledgeBaseId, query);
   const [tracedDocumentId, setTracedDocumentId] = useState<string>();
   const tracedRow = tracedDocumentId ? tracking.rows.get(tracedDocumentId) : undefined;
 
@@ -335,47 +328,6 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       render: (value) => <span>{formatDateTime(value)}</span>,
     },
     {
-      title: t('knowledgeBase.wikiColumn'),
-      key: 'wiki',
-      width: 120,
-      render: (_, record) => {
-        // When the index strategy does not include Wiki, the column is fixed to "disabled".
-        if (!hasWikiIndex) {
-          return (
-            <span className="rb:text-gray-500">
-              {t('knowledgeBase.documentWiki.disabled')}
-            </span>
-          );
-        }
-        // Match the prototype: only "Organized · N" is a clickable link; other states are plain gray text
-        const count = record.wiki_count ?? 0;
-        if (pendingWiki(record.processing_state) && count === 0) {
-          return (
-            <span className={traceStyles.fileStatus}>
-              <LoadingOutlined aria-hidden className={traceStyles.loading} />
-              {t('knowledgeBase.documentWiki.processing')}
-            </span>
-          );
-        }
-        if (count > 0) {
-          return (
-            <button
-              type="button"
-              onClick={() => relatedWikiDrawerRef.current?.handleOpen(record)}
-              className="rb:p-0! rb:border-0 rb:bg-transparent rb:cursor-pointer rb:text-primary-600 rb:whitespace-nowrap rb:hover:underline"
-            >
-              {t('knowledgeBase.documentWiki.ready', { count })}
-            </button>
-          );
-        }
-        return (
-          <span className="rb:text-gray-600">
-            {t('knowledgeBase.documentWiki.pending')}
-          </span>
-        );
-      },
-    },
-    {
       title: t('knowledgeBase.status'),
       dataIndex: 'progress',
       key: 'progress',
@@ -489,7 +441,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
             onLoad={tracking.onLoad}
             onChange={() => { setTracedDocumentId(undefined); tracking.reset(); }}
             projectRows={items => items.flatMap(row => tracking.rows.get(row.id) ?? [])}
-            apiParams={tableQuery as V1DocumentListQuery}
+            apiParams={query as V1DocumentListQuery}
             columns={columns}
             rowKey="id"
             scrollX={1180}
@@ -502,6 +454,11 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
         kbId={knowledgeBaseId}
         row={tracedRow}
         onNewState={tracking.refreshRow}
+        onOpenWikiPage={async (pageId) => {
+          if (await onOpenWikiPage(pageId)) {
+            setTracedDocumentId(current => current === tracedDocumentId ? undefined : current);
+          }
+        }}
         onClose={() => setTracedDocumentId(undefined)}
       />
       <DocumentDetailDrawer
@@ -509,11 +466,6 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
         ref={documentDetailDrawerRef}
         knowledgeBaseId={knowledgeBaseId}
         onStatusChange={refreshTable}
-      />
-      <RelatedWikiDrawer
-        ref={relatedWikiDrawerRef}
-        knowledgeBaseId={knowledgeBaseId}
-        onOpenWikiPage={onOpenWikiPage}
       />
       <UploadFileModalV1
         ref={uploadFileModalRef}

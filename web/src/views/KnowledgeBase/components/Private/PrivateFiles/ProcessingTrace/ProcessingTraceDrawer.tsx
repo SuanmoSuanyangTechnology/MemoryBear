@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { Button, Drawer, Empty, Skeleton, Tooltip } from 'antd';
 import { DownOutlined, FileTextOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -16,6 +16,7 @@ interface Props {
   row?: V1DocumentsItem;
   onClose: () => void;
   onNewState: (id: string) => void;
+  onOpenWikiPage: (pageId: string) => void;
 }
 
 const key = 'knowledgeBase.trace.';
@@ -84,7 +85,9 @@ function Track({ timing, hint }: { timing: ReturnType<typeof range>; hint: strin
   </span>;
 }
 
-function OutputLine({ item, position }: { item: WikiPageTrace | FAQBatchTrace; position: Position }) {
+function OutputLine({ item, position, onOpenWikiPage }: {
+  item: WikiPageTrace | FAQBatchTrace; position: Position; onOpenWikiPage: Props['onOpenWikiPage'];
+}) {
   const { t } = useTranslation();
   const batch = 'job_id' in item;
   const timing = range(item, position);
@@ -104,15 +107,18 @@ function OutputLine({ item, position }: { item: WikiPageTrace | FAQBatchTrace; p
           <span className={styles.dot} />
           <span className={styles.outputTag}>{tag}</span>
           <span className={styles.outputText}>
-            {title}
+            {!batch && item.status === 'succeeded' && item.page_id
+              ? <button type="button" className={styles.wikiLink}
+                  aria-label={t(key + 'openWiki', { title })} onClick={() => onOpenWikiPage(item.page_id)}>
+                  {title}
+                </button>
+              : title}
             {(empty || item.status !== 'succeeded') &&
               <span className={styles.outputStatus}>{empty ? t(key + 'noQuestions') : status}</span>}
           </span>
         </div>
         <Tooltip title={label}>
-          <span className={styles.duration}>
-            {batch && <small>{t(key + 'batchTime')}</small>}{elapsed}
-          </span>
+          <span className={styles.duration}>{elapsed}</span>
         </Tooltip>
       </div>
       <Track timing={timing} hint={status} />
@@ -125,7 +131,8 @@ function OutputLine({ item, position }: { item: WikiPageTrace | FAQBatchTrace; p
   );
 }
 
-function StageLine({ stage, origin, span, now, level, expanded, toggle, details }: {
+function StageLine({ stage, origin, span, now, level, expanded, toggle, details, onOpenWikiPage }: {
+  onOpenWikiPage: Props['onOpenWikiPage'];
   stage: DocumentStage; origin: number; span: number; now: number; level: 0 | 1 | 2;
   expanded?: boolean; toggle?: () => void; details?: DocumentTrace['postprocess_details'];
 }) {
@@ -135,7 +142,8 @@ function StageLine({ stage, origin, span, now, level, expanded, toggle, details 
   const { length } = timing;
   const title = level === 0 ? t(key + 'title') : t(key + 'stage.' + stage.code);
   const hint = stageHint(t, stage);
-  const label = [title, hint, duration(length)].join(' · ');
+  const label = [title, hint, duration(length), stage.code === 'wiki_map' && t(key + 'mapTimeBasis')]
+    .filter(Boolean).join(' · ');
   const canToggle = level === 1 && stage.code === 'postprocess' && stage.children.length > 0;
   const content = (
     <>
@@ -144,7 +152,7 @@ function StageLine({ stage, origin, span, now, level, expanded, toggle, details 
           {canToggle && <span className={styles.chevron}>{expanded ? <DownOutlined /> : <RightOutlined />}</span>}
           <span className={styles.dot} />
           <span>{title}</span>
-          {stage.attempt_count > 1 && <small>{t(key + 'attempt', { count: stage.attempt_count })}</small>}
+          {stage.attempt_count > 1 && stage.code !== 'wiki_map' && <small>{t(key + 'attempt', { count: stage.attempt_count })}</small>}
         </span>
         <span className={styles.duration}>{duration(length)}</span>
       </span>
@@ -165,10 +173,17 @@ function StageLine({ stage, origin, span, now, level, expanded, toggle, details 
           {/* 图谱独立于问答数量，始终放在长列表之前。 */}
           {[...stage.children].sort((a, b) => Number(b.code === 'graph') - Number(a.code === 'graph')).map(child => {
             const items = child.code === 'wiki' ? details?.wiki_pages : child.code === 'faq' ? details?.faq_batches : undefined;
-            if (items?.length) return items.map((item: WikiPageTrace | FAQBatchTrace) => <OutputLine
-              key={'job_id' in item ? item.job_id : item.page_id} item={item} position={position}
-            />);
-            return <StageLine key={child.code} stage={child} {...position} level={2} />;
+            const map = child.code === 'wiki' && child.children?.find(step => step.code === 'wiki_map');
+            if (map || items?.length) return (
+              <Fragment key={child.code}>
+                {map && <StageLine stage={map} {...position} level={2} onOpenWikiPage={onOpenWikiPage} />}
+                {items?.map((item: WikiPageTrace | FAQBatchTrace) => (
+                  <OutputLine key={'job_id' in item ? item.job_id : item.page_id}
+                    item={item} position={position} onOpenWikiPage={onOpenWikiPage} />
+                ))}
+              </Fragment>
+            );
+            return <StageLine key={child.code} stage={child} {...position} level={2} onOpenWikiPage={onOpenWikiPage} />;
           })}
         </div>
       )}
@@ -198,7 +213,9 @@ function Failure({ trace, stage }: { trace: DocumentTrace; stage?: DocumentStage
   );
 }
 
-function Timeline({ trace }: { trace: DocumentTrace }) {
+function Timeline({ trace, onOpenWikiPage }: {
+  trace: DocumentTrace; onOpenWikiPage: Props['onOpenWikiPage'];
+}) {
   const { t } = useTranslation();
   const failed = trace.stages.filter(stage => warning(stage) || stage.children.some(warning));
   const postError = failed.some(s => s.code === 'postprocess');
@@ -247,35 +264,15 @@ function Timeline({ trace }: { trace: DocumentTrace }) {
             {labels.map(label => <span key={label}>{label}</span>)}
           </div>
         </div>
-        <StageLine stage={root} origin={start} span={span} now={now} level={0} />
+        <StageLine stage={root} onOpenWikiPage={onOpenWikiPage} origin={start} span={span} now={now} level={0} />
         {trace.stages.map(stage => <StageLine key={stage.code} stage={stage} origin={start} span={span} now={now} level={1}
-          details={trace.postprocess_details} expanded={stage.code === 'postprocess' && expanded} toggle={() => setExpanded(v => !v)} />)}
+          onOpenWikiPage={onOpenWikiPage} details={trace.postprocess_details} expanded={stage.code === 'postprocess' && expanded} toggle={() => setExpanded(v => !v)} />)}
       </section>
-      {['unavailable', 'syncing', 'partial'].includes(trace.trace_status) &&
-        <div className={styles.hint}>{t(key + 'detail.' + trace.trace_status)}</div>}
-      {trace.observations.length > 0 && (
-        <details className={styles.calls}>
-          <summary>{t(key + 'calls')} · {trace.observations.length}</summary>
-          <div className={styles.callRow}><span>{t(key + 'call')}</span><span>{t(key + 'time')}</span><span>{t(key + 'tokens')}</span></div>
-          {trace.observations.map((item, i) => (
-            <div className={styles.callRow} key={i}>
-              <span>{t(key + 'observation.' + item.name, { defaultValue: item.name })}
-                {item.attempt != null && (item.attempt > 1 || item.failed) &&
-                  <> · {t(key + 'callAttempt', { count: item.attempt })}</>}
-                {item.failed && <strong> · {t(key + 'status.failed')}</strong>}
-                {item.model && <small>{item.model}</small>}
-              </span>
-              <span>{duration(item.duration_ms)}</span>
-              <span>{item.input_tokens ?? '—'} / {item.output_tokens ?? '—'}</span>
-            </div>
-          ))}
-        </details>
-      )}
     </>
   );
 }
 
-function TraceBody({ row, kbId, onNewState }: Required<Omit<Props, 'onClose'>>) {
+function TraceBody({ row, kbId, onNewState, onOpenWikiPage }: Required<Omit<Props, 'onClose'>>) {
   const { t } = useTranslation();
   const { trace, error, refreshing, refresh } = useTrace(kbId, row, () => onNewState(row.id));
   const state = trace?.run_id ? trace : row.processing_state;
@@ -309,18 +306,18 @@ function TraceBody({ row, kbId, onNewState }: Required<Omit<Props, 'onClose'>>) 
       </div>}
       {!trace && !error && <Skeleton active paragraph={{ rows: 5 }} />}
       {trace && (trace.run_id
-        ? <Timeline key={trace.run_id} trace={trace} />
+        ? <Timeline key={trace.run_id} trace={trace} onOpenWikiPage={onOpenWikiPage} />
         : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={<><b>{t(key + 'missing')}</b><p>{t(key + 'missingHint')}</p></>} />)}
     </div>
   );
 }
 
-export default function ProcessingTraceDrawer({ kbId, row, onClose, onNewState }: Props) {
+export default function ProcessingTraceDrawer({ kbId, row, onClose, onNewState, onOpenWikiPage }: Props) {
   const { t } = useTranslation();
   return (
     <Drawer open={!!row} onClose={onClose} title={t(key + 'title')} width="min(880px, 100vw)" footer={null}
       styles={{ body: { padding: '20px 24px' }, header: { padding: '18px 24px' } }} destroyOnHidden>
-      {row && <TraceBody key={row.id + ':' + (row.processing_state?.run_id ?? '')} kbId={kbId} row={row} onNewState={onNewState} />}
+      {row && <TraceBody key={row.id + ':' + (row.processing_state?.run_id ?? '')} kbId={kbId} row={row} onNewState={onNewState} onOpenWikiPage={onOpenWikiPage} />}
     </Drawer>
   );
 }

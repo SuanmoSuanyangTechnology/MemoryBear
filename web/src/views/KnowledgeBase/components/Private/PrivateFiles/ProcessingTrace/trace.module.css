@@ -18,7 +18,7 @@
 .refresh { display: flex; gap: 8px; margin-left: auto; align-items: center; color: var(--subtle); font-size: 12px; white-space: nowrap; }
 .summary { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-top: 12px; color: var(--subtle); font-size: 12px; line-height: 18px; }
 .summary b { color: var(--ink); margin-left: 5px; font-weight: 600; }
-.failure, .callRow strong { color: #c4412c; }
+.failure { color: #c4412c; }
 .issue { margin: 16px 0; background: #fdf5f2; color: #bf3e2a; padding: 12px 16px; border-radius: 8px; overflow-wrap: anywhere; }
 .issue code { margin-left: 8px; font-size: 12px; }
 .issue p { margin: 6px 0 0; color: var(--ink); }
@@ -66,7 +66,18 @@ button.row { cursor: pointer; }
 .outputText { min-width: 0; line-height: 18px; overflow-wrap: anywhere; }
 .outputStatus { margin-left: 6px; color: var(--dot); }
 .outputRow .duration { text-align: end; font-variant-numeric: tabular-nums; padding-block: 4px; }
-.outputRow .duration small { display: block; font-size: 10px; line-height: 14px; color: var(--subtle); }
+.wikiLink {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #155eef;
+  font: inherit;
+  overflow-wrap: anywhere;
+  text-align: start;
+  cursor: pointer;
+}
+.wikiLink:hover, .wikiLink:focus-visible { text-decoration: underline; text-underline-offset: 2px; }
+.wikiLink:focus-visible { outline: 2px solid #155eef; outline-offset: 2px; border-radius: 2px; }
 .questions {
   grid-column: 1 / -1;
   margin: 0 0 0 34px;
@@ -83,12 +94,6 @@ button.row { cursor: pointer; }
 .batchRow:has(.questions) .stageLabel { padding-block: 2px; }
 
 .row:focus-visible, .fileStatus:focus-visible { outline: 2px solid #155eef; outline-offset: -2px; }
-.hint { color: var(--subtle); font-size: 12px; margin-top: 12px; }
-.calls { margin-top: 20px; }
-.calls summary { font-weight: 500; cursor: pointer; color: #344054; padding-bottom: 8px; }
-.callRow { display: grid; grid-template-columns: 2fr 1fr 1.3fr; gap: 8px; padding: 10px 0; font-size: 12px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-.callRow small { display: block; color: var(--subtle); }
-.callRow:first-of-type { color: var(--subtle); }
 .fileStatus {
   display: inline-grid;
   grid-template-columns: 14px minmax(0, auto);

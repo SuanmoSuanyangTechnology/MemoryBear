@@ -373,7 +373,7 @@ export interface DocumentProcessingState {
 }
 
 export interface DocumentStage {
-  code: DocumentPhase;
+  code: DocumentPhase | 'wiki_map';
   status: DocumentStageStatus;
   started_at: string | null;
   ended_at: string | null;

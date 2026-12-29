@@ -9,9 +9,6 @@ export const inProgress = (state?: State | null) =>
 export const pendingPost = (state?: State | null) =>
   state?.document_status === 'completed' && ['pending', 'running', 'retry_wait'].includes(state.postprocess_status);
 
-export const pendingWiki = (state?: State | null) =>
-  pendingPost(state) && (!state?.postprocess_states || ['pending', 'running', 'retry_wait'].includes(state.postprocess_states.wiki ?? ''));
-
 const phases: PostprocessPhase[] = ['wiki', 'faq', 'graph'];
 
 export function postprocessKey(state?: State | null) {

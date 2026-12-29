@@ -30,7 +30,7 @@ interface PrivateKnowledgeBaseWorkspaceProps {
   onToggleDirectory: () => void;
   fileDirectory: ReactNode;
   /** File tab content; pass a function to receive the callback for opening a Wiki page across tabs */
-  fileContent: ReactNode | ((openWikiPage: (pageId: string) => void) => ReactNode);
+  fileContent: ReactNode | ((openWikiPage: (pageId: string) => Promise<boolean>) => ReactNode);
   onRefreshFiles: () => void;
   onCopyKnowledgeBaseId: () => void;
   onKnowledgeBaseStatusChange: (checked: boolean) => void;
@@ -137,7 +137,7 @@ const PrivateKnowledgeBaseWorkspace: FC<PrivateKnowledgeBaseWorkspaceProps> = ({
     } else {
       try {
         const detail = await getKnowledgeWikiPageDetail(knowledgeBaseId, pageId);
-        if (requestId !== navigationRequest.current) return;
+        if (requestId !== navigationRequest.current) return false;
         nextMode = detail.type === 'summary' ? 'summary' : 'wiki';
         setOpenedDetail(detail);
         setOpenedPage({
@@ -153,12 +153,13 @@ const PrivateKnowledgeBaseWorkspace: FC<PrivateKnowledgeBaseWorkspaceProps> = ({
           importance: 0,
         });
       } catch {
-        return;
+        return false;
       }
     }
     setSelectedPageId(pageId);
     setDirectoryTab(nextMode);
     setMode(nextMode);
+    return true;
   };
 
   const handleModeChange = (nextMode: WikiWorkspaceMode, fromTabs = false) => {

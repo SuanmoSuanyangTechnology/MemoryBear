@@ -19,7 +19,7 @@ function hasAdvanced(row: Row, watch: Watch) {
 function progressKey(row: Row) {
   const s = row.processing_state;
   return [s?.run_seq, s?.revision, s?.document_status, s?.current_stage, s?.status_detail,
-    postprocessKey(s), row.run, row.progress, row.chunk_num, row.wiki_count].join('|');
+    postprocessKey(s), row.run, row.progress, row.chunk_num].join('|');
 }
 
 export function useProcessingRows(kbId: string, query: object) {
@@ -117,7 +117,7 @@ export function useProcessingRows(kbId: string, query: object) {
         for (let i = 0; i < ids.length; i += PAGE_LIMIT) {
           const group = ids.slice(i, i + PAGE_LIMIT);
           const { items } = await getDocumentListV1(kbId, {
-            document_ids: group.join(','), page: 1, pagesize: group.length, include_wiki_count: true,
+            document_ids: group.join(','), page: 1, pagesize: group.length,
           }, controller.signal);
           if (disposed || controller.signal.aborted) return;
           const incoming = new Map(items.map(row => [row.id, row]));
