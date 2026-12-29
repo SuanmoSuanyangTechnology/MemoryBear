@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import ModelChannel
 from ..models import ModelUsageRecord as Record
+from ..models.model_usage_record import UNSETTLED_USAGE_FILTER
 from ..services.billing_stream import publish_terminal
 
 logger = logging.getLogger(__name__)
@@ -93,15 +94,14 @@ class AdmissionLimit(Exception):
     """The tenant already has the maximum number of unsettled attempts."""
 
 
-def _unsettled(tenant_id: UUID):
+def _unsettled(tenant_id: UUID) -> Select:
     meta = Record.metering_detail
     return select(Record.id).where(
         Record.tenant_id == tenant_id,
-        Record.metering_state.in_(['pending', 'ready', 'review']),
+        UNSETTLED_USAGE_FILTER,
         meta['source'].as_string() == 'platform',
         # Match billing_runtime._scope: JSON number 1, not the quoted string "1".
         cast(meta['billing_version'], String) == '1',
-        meta['settled_at'].as_string().is_(None),
     ).limit(MAX_UNSETTLED)
 
 
@@ -172,12 +172,16 @@ async def reserve(
         output_tokens=None,
     )
     table = Record.__table__
+    error_type = sqlstate = None
     try:
         async with asyncio.timeout(3), db.begin():
             await db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
-            await db.execute(text("SET LOCAL lock_timeout = '1s'"))
+            await db.execute(text("SET LOCAL lock_timeout = '2s'"))
             # 先锁定该租户唯一平台渠道。下一条语句才看到等待期间其他副本提交的登记。
             if await db.scalar(authorized) is None:
+                logger.warning(
+                    "platform usage denied event=%s reason=binding changed", event.event_id
+                )
                 return 0
             await reclaim_unsent(db, MAX_UNSETTLED, tenant_id=event.tenant_id)
             occupied = await db.scalar(select(func.count()).select_from(_unsettled(event.tenant_id).subquery()))
@@ -200,14 +204,19 @@ async def reserve(
             raise AdmissionLimit
         if inserted == event.event_id:
             return occupied + 1
-    except (SQLAlchemyError, OSError, TimeoutError):
+    except (SQLAlchemyError, OSError, TimeoutError) as exc:
         await db.rollback()
+        error_type = type(exc).__name__
+        sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
     try:
         existing = await _read(db, event)
         reason = "duplicate or ambiguous commit" if existing is not None else "not inserted"
     except (SQLAlchemyError, OSError, TimeoutError):
         reason = "unknown commit"
-    logger.warning("platform usage denied event=%s reason=%s", event.event_id, reason)
+    logger.warning(
+        "platform usage denied event=%s reason=%s error=%s sqlstate=%s",
+        event.event_id, reason, error_type, sqlstate,
+    )
     return 0
 
 
