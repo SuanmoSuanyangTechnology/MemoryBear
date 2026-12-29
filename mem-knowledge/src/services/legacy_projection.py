@@ -7,12 +7,15 @@ from ..api.schemas.document import Document as DocumentData
 from ..api.schemas.knowledge import Knowledge as KnowledgeData
 from ..api.schemas.knowledge import ModelConfigSummary, UserSummary
 from ..models.owned import Document, Knowledge
-from ..parser_configuration import to_legacy
+from ..parser_configuration import DocumentConfiguration, to_legacy
 from ..repositories.parser_configuration import document_configuration, knowledge_configuration
 
 
-def project_document(document: Document) -> DocumentData:
+def project_document(
+    document: Document, configuration: DocumentConfiguration | None = None,
+) -> DocumentData:
     """Capture public fields while loaded; serialization needs no ORM session."""
+    configuration = configuration or document_configuration(document)
     return DocumentData.model_validate({
         "id": document.id,
         "kb_id": document.kb_id,
@@ -23,8 +26,8 @@ def project_document(document: Document) -> DocumentData:
         "file_size": document.file_size,
         "file_meta": deepcopy(document.file_meta),
         "parser_id": document.parser_id,
-        "parser_config": to_legacy(document_configuration(document)),
-        "parent_child_mode": document.parent_child_mode,
+        "parser_config": to_legacy(configuration),
+        "parent_child_mode": configuration.chunk_method == "parent_child",
         "chunk_num": document.chunk_num,
         "progress": document.progress,
         "progress_msg": document.progress_msg,
@@ -37,8 +40,10 @@ def project_document(document: Document) -> DocumentData:
     })
 
 
-def document_to_data(document: Document) -> dict[str, Any]:
-    return project_document(document).model_dump(mode="json")
+def document_to_data(
+    document: Document, configuration: DocumentConfiguration | None = None,
+) -> dict[str, Any]:
+    return project_document(document, configuration).model_dump(mode="json")
 
 
 def project_knowledge(

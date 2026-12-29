@@ -44,6 +44,12 @@ from ..utils.datetime_utils import to_timestamp_ms
 from . import document as document_service
 from . import file as file_service
 from . import knowledge as knowledge_service
+from .chunk_policy import (
+    confirm_pending_document,
+    inherit_pending_chunking,
+    inherited_configuration,
+    validate_chunk_method,
+)
 from .document_models import load_workspace_media_models_async, resolve_document_models
 from .document_processing import (
     ParseDocumentSnapshot,
@@ -75,6 +81,7 @@ class ChunkDocumentSnapshot:
     workspace_id: uuid.UUID
     tenant_id: uuid.UUID
     rag_enabled: bool
+    chunk_policy_pending: bool = False
     index_name: str | None = None
     image2text_id: uuid.UUID | None = None
     audio2text_id: uuid.UUID | None = None
@@ -91,6 +98,7 @@ async def get_chunk_document_snapshot(
     principal: Principal,
     *,
     include_file: bool = False,
+    for_qa_import: bool = False,
 ) -> ChunkDocumentSnapshot:
     knowledge = await knowledge_service.get_knowledge(db, knowledge_id, principal)
     if knowledge is None:
@@ -122,6 +130,14 @@ async def get_chunk_document_snapshot(
     if workspace is None:
         raise ValueError(f"Workspace {knowledge.workspace_id} not found")
     saved = document_configuration(document)
+    if document.chunk_policy_pending:
+        preset = await inherited_configuration(db, knowledge_id, configuration)
+        saved = inherit_pending_chunking(saved, preset)
+    if for_qa_import:
+        # 存量普通文档可能位于父子库，追加问答须同时满足文档和库的限制。
+        if saved.chunk_method == "parent_child":
+            raise KnowledgeError.from_code("KB_PARENT_CHILD_CHUNK_TYPE_REQUIRED")
+        await validate_chunk_method(db, knowledge_id, configuration, "custom")
     workspace_models = await load_workspace_media_models_async(db, saved, configuration, workspace)
     models = resolve_document_models(
         saved, configuration, workspace_models=workspace_models,
@@ -134,6 +150,7 @@ async def get_chunk_document_snapshot(
         file_name=document.file_name,
         file_created_at=document.created_at,
         parent_child_mode=saved.chunk_method == "parent_child",
+        chunk_policy_pending=bool(document.chunk_policy_pending),
         configuration=saved,
         parser_config=to_runtime(saved),
         embedding_id=knowledge.embedding_id,
@@ -147,6 +164,15 @@ async def get_chunk_document_snapshot(
         file_key=file_key,
         workspace_media_models=workspace_models,
     )
+
+
+async def confirm_pending_snapshot(db: AsyncSession, snapshot: ChunkDocumentSnapshot) -> None:
+    pending = await db.get(Document, snapshot.document_id)
+    if pending is None or pending.kb_id != snapshot.knowledge_id:
+        raise _not_found("KB_DOCUMENT_NOT_FOUND")
+    if not pending.chunk_policy_pending or pending.file_id != snapshot.file_id:
+        raise KnowledgeError.from_code("KB_CONFLICT")
+    await confirm_pending_document(db, pending, expected=snapshot.configuration)
 
 
 def validate_chunk_create(
