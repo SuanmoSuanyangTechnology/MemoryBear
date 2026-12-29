@@ -229,6 +229,12 @@ def _next_assistant_content(messages: Sequence[Mapping[str, Any]], i: int) -> st
     return ""
 
 
+def _prev_user_content(messages: Sequence[Mapping[str, Any]], i: int) -> str:
+    if i - 1 >= 0 and messages[i - 1].get("role") == "user":
+        return str(messages[i - 1].get("content", ""))
+    return ""
+
+
 def _call_llm_prune(
     pruner: SemanticPruner, *, content: str, user_content: str
 ) -> PruneResult:
@@ -380,7 +386,11 @@ def prune_messages(
             )
         elif role == "assistant":
             prune_tasks.append(
-                (i, "assistant", {"content": content, "user_content": ""})
+                (
+                    i,
+                    "assistant",
+                    {"content": content, "user_content": _prev_user_content(messages, i)},
+                )
             )
         else:
             result[i] = msg
