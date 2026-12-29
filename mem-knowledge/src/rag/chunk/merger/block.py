@@ -1,10 +1,8 @@
-import logging
 import uuid
 from copy import deepcopy
 from dataclasses import dataclass
-from html import escape
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString, Tag
 
 from ..context import (
     ChunkContext,
@@ -32,7 +30,7 @@ from ..parser.markdown_preprocessor import (
     STEP_LIST_PATTERN,
     UNORDERED_LIST_PATTERN,
 )
-from ..token_utils import get_encoder, num_tokens_from_string
+from ..token_utils import get_encoder, num_tokens_from_string, split_by_token_limit
 from .base import ChunkMerger
 from .structured_stream import (
     BlockSpan,
@@ -555,10 +553,15 @@ class BlockMerger(ChunkMerger):
                 strict=True,
             )
         elif block_type is ParsedBlockType.TABLE:
-            pieces = self._split_table_content(content, token_num, strict=True)
+            pieces = self._split_table_content(content, token_num)
 
         total = len(pieces)
-        if any(num_tokens_from_string(piece) > token_num for piece in pieces):
+        # 极小上限可能小于一个 Unicode 字符，仅表格降级文本允许保留这个完整字符。
+        if any(
+            num_tokens_from_string(piece) > token_num
+            and not (block_type is ParsedBlockType.TABLE and len(piece) == 1)
+            for piece in pieces
+        ):
             raise ValueError(f"Structured content cannot fit within token limit {token_num}.")
         split_units: list[_StreamUnit] = []
         for index, piece in enumerate(pieces):
@@ -1074,7 +1077,11 @@ class BlockMerger(ChunkMerger):
                 chunk_metadata["table_part_total"] = total
             result.append(
                 LogicalChunk(
-                    type=LogicalChunkType.TABLE,
+                    type=(
+                        LogicalChunkType.TABLE
+                        if self._is_valid_table_content(content)
+                        else LogicalChunkType.TEXT
+                    ),
                     content=content,
                     image=block.image,
                     positions=deepcopy(block.positions),
@@ -1085,7 +1092,7 @@ class BlockMerger(ChunkMerger):
 
     def _split_logical_table_chunk(self, chunk: LogicalChunk, token_num: int) -> list[LogicalChunk]:
         contents = self._split_table_content(str(chunk.content), token_num)
-        if len(contents) == 1:
+        if len(contents) == 1 and contents[0] == str(chunk.content):
             return [deepcopy(chunk)]
 
         result: list[LogicalChunk] = []
@@ -1096,7 +1103,11 @@ class BlockMerger(ChunkMerger):
             metadata["table_part_total"] = total
             result.append(
                 LogicalChunk(
-                    type=LogicalChunkType.TABLE,
+                    type=(
+                        LogicalChunkType.TABLE
+                        if self._is_valid_table_content(content)
+                        else LogicalChunkType.TEXT
+                    ),
                     content=content,
                     image=chunk.image,
                     positions=deepcopy(chunk.positions),
@@ -1105,72 +1116,26 @@ class BlockMerger(ChunkMerger):
             )
         return result
 
-    def _split_table_content(
-        self,
-        content: str,
-        token_num: int,
-        *,
-        strict: bool = False,
-    ) -> list[str]:
+    def _split_table_content(self, content: str, token_num: int) -> list[str]:
         if num_tokens_from_string(content) <= token_num:
             return [content]
 
         table = BeautifulSoup(content, "html.parser").find("table")
         if table is None:
-            return self._hard_split_wrapped(
-                content,
-                token_num,
-                lambda piece: piece,
-                strict=strict,
-            )
-
-        if strict:
-            return self._split_strict_table(table, token_num)
-
-        header_html, row_htmls = self._extract_table_parts(table)
-        if not row_htmls:
-            return self._hard_split_wrapped(
-                content,
-                token_num,
-                lambda piece: piece,
-                strict=strict,
-            )
-
-        chunks = self._split_table_rows(
-            header_html,
-            row_htmls,
-            token_num,
-            strict=False,
-        )
-        return chunks or [content]
+            return self._split_table_plaintext(content, token_num)
+        return self._split_strict_table(table, token_num)
 
     def _split_table_rows(
-        self,
-        header_html: str,
-        row_htmls: list[str],
-        token_num: int,
-        *,
-        strict: bool,
+        self, header_html: str, row_htmls: list[str], token_num: int
     ) -> list[str]:
-
         chunks: list[str] = []
         current_rows: list[str] = []
 
         for row_html in row_htmls:
             single_row_table = self._build_table_html(header_html, [row_html])
             if num_tokens_from_string(single_row_table) > token_num:
-                if current_rows:
-                    chunks.append(self._build_table_html(header_html, current_rows))
-                    current_rows = []
-                chunks.extend(
-                    self._split_oversized_table_row(
-                        header_html,
-                        row_html,
-                        token_num,
-                        strict=strict,
-                    )
-                )
-                continue
+                # 放弃试切结果，调用方会从原表开始，表头只保留一次。
+                return []
 
             candidate_rows = [*current_rows, row_html]
             candidate = self._build_table_html(header_html, candidate_rows)
@@ -1185,183 +1150,72 @@ class BlockMerger(ChunkMerger):
 
         return chunks
 
-    def _split_strict_table(self, table, token_num: int) -> list[str]:
+    def _split_strict_table(self, table: Tag, token_num: int) -> list[str]:
+        rows = table.find_all("tr")
+        if not rows:
+            return self._split_table_text(table, token_num)
+
         thead = table.find("thead")
-        if not table.find_all("tr"):
-            table_text = table.get_text(" ", strip=True)
-            if table_text:
-                container = self._rowless_table_container(table)
-
-                def wrap_rowless(piece: str) -> str:
-                    payload = escape(piece)
-                    if container:
-                        payload = f"<{container}>{payload}</{container}>"
-                    return f"<table>{payload}</table>"
-
-                return self._hard_split_wrapped(
-                    table_text,
-                    token_num,
-                    wrap_rowless,
-                    strict=True,
-                )
-
-            section = next(
-                (name for name in ("thead", "tbody", "tfoot") if table.find(name) is not None),
-                None,
-            )
-            empty_table = (
-                f"<table><{section}></{section}></table>" if section else "<table></table>"
-            )
-            if num_tokens_from_string(empty_table) <= token_num:
-                return [empty_table]
-            raise ValueError(f"Structured wrapper cannot fit within token limit {token_num}.")
-
         if thead is not None:
-            header_html = str(thead)
-            body_rows = [row for row in table.find_all("tr") if row.find_parent("thead") is None]
-            if (
-                body_rows
-                and num_tokens_from_string(
-                    self._build_table_html(
-                        header_html,
-                        ["<tr><td></td></tr>"],
-                    )
-                )
-                <= token_num
-            ):
-                return self._split_table_rows(
-                    header_html,
-                    [str(row) for row in body_rows],
-                    token_num,
-                    strict=True,
-                )
-            section_rows = [("thead", row) for row in thead.find_all("tr")]
-            section_rows.extend(("tbody", row) for row in body_rows)
+            header_rows = thead.find_all("tr")
+            body_rows = [row for row in rows if row.find_parent("thead") is None]
+        elif len(rows) > 1:
+            header_rows, body_rows = rows[:1], rows[1:]
         else:
-            rows = table.find_all("tr")
-            if len(rows) > 1:
-                header_html = f"<thead>{rows[0]}</thead>"
-                if (
-                    num_tokens_from_string(
-                        self._build_table_html(
-                            header_html,
-                            ["<tr><td></td></tr>"],
-                        )
-                    )
-                    <= token_num
-                ):
-                    return self._split_table_rows(
-                        header_html,
-                        [str(row) for row in rows[1:]],
-                        token_num,
-                        strict=True,
-                    )
-                section_rows = [
-                    ("thead", rows[0]),
-                    *(("tbody", row) for row in rows[1:]),
-                ]
-            else:
-                section_rows = [("tbody", row) for row in rows]
+            header_rows, body_rows = [], rows
+
+        # 只有表头和实际数据行放得下时才重复表头。否则按原顺序独立切表头和正文。
+        if header_rows and body_rows:
+            header = str(thead) if thead else f"<thead>{header_rows[0]}</thead>"
+            body = [str(row) for row in body_rows]
+            grouped = self._split_table_rows(header, body, token_num)
+            if grouped:
+                return grouped
 
         chunks: list[str] = []
-        for section, row in section_rows:
-            wrapped_row = self._build_section_table_html(section, str(row))
-            if num_tokens_from_string(wrapped_row) <= token_num:
-                chunks.append(wrapped_row)
-            else:
-                chunks.extend(
-                    self._split_strict_table_row(
-                        row,
-                        section,
-                        token_num,
-                    )
-                )
-
-        if not chunks or any(
-            not self._is_valid_table_content(chunk) or num_tokens_from_string(chunk) > token_num
-            for chunk in chunks
-        ):
-            raise ValueError(f"Structured wrapper cannot fit within token limit {token_num}.")
-        return chunks
-
-    @staticmethod
-    def _rowless_table_container(table) -> str | None:
-        direct_text = "".join(
-            str(child).strip() for child in table.children if getattr(child, "name", None) is None
-        )
-        containers = [
-            child
-            for child in table.find_all(
-                ["caption", "thead", "tbody", "tfoot"],
-                recursive=False,
-            )
-            if child.get_text(" ", strip=True)
-        ]
-        if direct_text or len(containers) != 1:
-            return None
-        return str(containers[0].name)
-
-    def _split_strict_table_row(
-        self,
-        row,
-        section: str,
-        token_num: int,
-        *,
-        header_html: str = "",
-    ) -> list[str]:
-        cells = row.find_all(["th", "td"], recursive=False)
-        if not cells:
-            raise ValueError(f"Structured wrapper cannot fit within token limit {token_num}.")
-
-        chunks: list[str] = []
-        for cell in cells:
-            cell_name = str(cell.name or "td").lower()
-            images = cell.find_all("img", src=True)
-
-            def wrap_cell(
-                piece: str,
-                cell_name: str = cell_name,
-                *,
-                is_html: bool = False,
-                keep_header: bool = True,
-            ) -> str:
-                if not is_html:
-                    piece = escape(piece)
-                row_fragment = f"<tr><{cell_name}>{piece}</{cell_name}></tr>"
-                if header_html and keep_header:
-                    return self._build_table_html(header_html, [row_fragment])
-                return self._build_section_table_html(section, row_fragment)
-
-            if images:
-                cell_html = wrap_cell(cell.decode_contents(), is_html=True)
-                if num_tokens_from_string(cell_html) <= token_num:
-                    chunks.append(cell_html)
+        for section, section_rows in (("thead", header_rows), ("tbody", body_rows)):
+            for row in section_rows:
+                wrapped = self._build_section_table_html(section, str(row))
+                if num_tokens_from_string(wrapped) <= token_num:
+                    chunks.append(wrapped)
                     continue
-
-            cell_text = cell.get_text(" ", strip=True)
-            if cell_text or not images:
-                chunks.extend(
-                    self._hard_split_wrapped(cell_text, token_num, wrap_cell, strict=True)
-                )
-            # 长单元格的文字分段后，图片标签仍需完整保留。
-            for image in images:
-                img_markup = str(image)
-                img_html = wrap_cell(img_markup, is_html=True)
-                img_tokens = num_tokens_from_string(img_html)
-                if img_tokens > token_num and header_html:
-                    img_html = wrap_cell(img_markup, is_html=True, keep_header=False)
-                    img_tokens = num_tokens_from_string(img_html)
-                if img_tokens <= token_num:
-                    chunks.append(img_html)
-                else:
-                    logging.getLogger(__name__).warning(
-                        "表格图片超出分块上限 image_tokens=%s token_limit=%s", img_tokens, token_num
-                    )
-        if header_html and not any(header_html in chunk for chunk in chunks):
-            chunks.insert(0, f"<table>{header_html}</table>")
-        if not chunks:
-            chunks.append(self._build_section_table_html(section, "<tr><td></td></tr>"))
+                # 单行已超限，直接切正文，不再为每段强制拼装表格标签。
+                chunks.extend(self._split_table_text(row, token_num))
         return chunks
+
+    def _split_table_text(self, node: Tag, token_num: int) -> list[str]:
+        chunks: list[str] = []
+        text: list[str] = []
+
+        def flush() -> None:
+            if text:
+                chunks.extend(self._split_table_plaintext("".join(text), token_num))
+                text.clear()
+
+        for child in node.descendants:
+            if type(child) is NavigableString and child.strip():
+                text.append(str(child))
+            elif isinstance(child, Tag) and child.name in {"td", "th", "br"} and text:
+                text.append(" | " if child.name != "br" else "\n")
+            elif isinstance(child, Tag) and child.name == "img" and child.get("src"):
+                flush()
+                # 能单独保存的图片不随长文本截断。
+                image = self._build_section_table_html("tbody", f"<tr><td>{child}</td></tr>")
+                if num_tokens_from_string(image) <= token_num:
+                    chunks.append(image)
+                else:
+                    text.append(str(child.get("alt") or child["src"]))
+        flush()
+        return chunks or self._split_table_plaintext(str(node), token_num)
+
+    def _split_table_plaintext(self, text: str, token_num: int) -> list[str]:
+        # 先按 token 切长文本，只对跨 UTF-8 边界的超限片段按字符细分。
+        pieces = self._hard_split_wrapped(text, token_num, lambda piece: piece)
+        return [
+            part
+            for piece in pieces
+            for part in split_by_token_limit(piece, token_num)
+        ]
 
     @staticmethod
     def _build_section_table_html(section: str, row_html: str) -> str:
@@ -1375,49 +1229,11 @@ class BlockMerger(ChunkMerger):
             return False
         return BeautifulSoup(stripped, "html.parser").find("table") is not None
 
-    def _extract_table_parts(self, table) -> tuple[str, list[str]]:
-        thead = table.find("thead")
-        if thead is not None:
-            header_html = str(thead)
-            rows = [str(row) for row in table.find_all("tr") if row.find_parent("thead") is None]
-            return header_html, rows
-
-        rows = table.find_all("tr")
-        if not rows:
-            return "", []
-        header_html = f"<thead>{rows[0]}</thead>"
-        return header_html, [str(row) for row in rows[1:]]
-
     def _build_table_html(self, header_html: str, row_htmls: list[str]) -> str:
         body = "".join(row_htmls)
         if header_html:
             return f"<table>{header_html}<tbody>{body}</tbody></table>"
         return f"<table><tbody>{body}</tbody></table>"
-
-    def _split_oversized_table_row(
-        self,
-        header_html: str,
-        row_html: str,
-        token_num: int,
-        *,
-        strict: bool = False,
-    ) -> list[str]:
-        row = BeautifulSoup(row_html, "html.parser").find("tr")
-        if strict and row is not None and row.find(["th", "td"], recursive=False):
-            return self._split_strict_table_row(row, "tbody", token_num, header_html=header_html)
-
-        row_text = row.get_text(" | ", strip=True) if row is not None else row_html
-
-        def wrap(piece: str) -> str:
-            row_fragment = f"<tr><td>{escape(piece)}</td></tr>"
-            return self._build_table_html(header_html, [row_fragment])
-
-        return self._hard_split_wrapped(
-            row_text,
-            token_num,
-            wrap,
-            strict=strict,
-        )
 
     def _split_code_content(
         self,
