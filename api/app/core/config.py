@@ -502,6 +502,16 @@ class Settings:
     MAX_CHUNK_BATCH_SIZE: int = int(os.getenv("MAX_CHUNK_BATCH_SIZE", "8"))
     FILE_PATH: str = os.getenv("FILE_PATH", "/files")
     FILE_URL_EXPIRES: int = int(os.getenv("FILE_URL_EXPIRES", "3600"))
+    FILE_INFO_ALLOW_PRIVATE_NETWORKS: bool = os.getenv(
+        "FILE_INFO_ALLOW_PRIVATE_NETWORKS", "false"
+    ).lower() in {"true", "1", "yes", "on"}
+    FILE_INFO_MAX_RESPONSE_BYTES: int = int(
+        os.getenv("FILE_INFO_MAX_RESPONSE_BYTES", str(10 * 1024 * 1024))
+    )
+    FILE_INFO_TOTAL_TIMEOUT_SECONDS: float = float(
+        os.getenv("FILE_INFO_TOTAL_TIMEOUT_SECONDS", "10")
+    )
+    FILE_INFO_MAX_REDIRECTS: int = int(os.getenv("FILE_INFO_MAX_REDIRECTS", "5"))
 
     # Skill Package（Agent Skills 标准包导入）
     SKILL_PACKAGE_INLINE_LIMIT: int = int(os.getenv("SKILL_PACKAGE_INLINE_LIMIT", str(2 * 1024 * 1024)))  # 单文件超限走对象存储

@@ -3,15 +3,40 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import aiofiles
 import aiofiles.os
+import aiofiles.tempfile
 
 from .config import LocalStorageConfig
 from .errors import StorageDeleteError, StorageDownloadError, StorageUploadError
 from .interface import StorageBackend
+from .path_safety import validate_storage_key
+
+
+@asynccontextmanager
+async def atomic_write(path: Path):
+    """Publish a complete file at a validated local path, preserving any prior file on failure."""
+    await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
+    temporary = None
+    try:
+        async with aiofiles.tempfile.NamedTemporaryFile(
+            mode="wb", dir=path.parent, delete=False
+        ) as handle:
+            temporary = Path(handle.name)
+            yield handle
+        await aiofiles.os.replace(temporary, path)
+    except BaseException:
+        if temporary is not None:
+            try:
+                await asyncio.to_thread(temporary.unlink, missing_ok=True)
+            except OSError as exc:
+                logging.getLogger(__name__).warning("Upload cleanup failed: %s", type(exc).__name__)
+        raise
 
 
 class LocalStorage(StorageBackend):
@@ -35,7 +60,7 @@ class LocalStorage(StorageBackend):
             self._ready = True
 
     def _path(self, file_key: str) -> Path:
-        return self.root_path / file_key
+        return validate_storage_key(self.root_path, file_key)
 
     async def upload(
         self,
@@ -46,15 +71,12 @@ class LocalStorage(StorageBackend):
         await self._ensure_ready()
         path = self._path(file_key)
         try:
-            await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
-            async with aiofiles.open(path, "wb") as handle:
+            async with atomic_write(path) as handle:
                 await handle.write(content)
             return str(path)
         except Exception as exc:
             raise StorageUploadError(
-                f"Failed to upload file: {exc}",
-                file_key=file_key,
-                cause=exc,
+                "Failed to upload file", file_key=file_key,
             ) from exc
 
     async def upload_stream(
@@ -66,9 +88,8 @@ class LocalStorage(StorageBackend):
         await self._ensure_ready()
         path = self._path(file_key)
         try:
-            await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
             total = 0
-            async with aiofiles.open(path, "wb") as handle:
+            async with atomic_write(path) as handle:
                 async for chunk in stream:
                     if not chunk:
                         continue
@@ -77,9 +98,7 @@ class LocalStorage(StorageBackend):
             return total
         except Exception as exc:
             raise StorageUploadError(
-                f"Failed to stream upload file: {exc}",
-                file_key=file_key,
-                cause=exc,
+                "Failed to stream upload file", file_key=file_key,
             ) from exc
 
     async def download(self, file_key: str) -> bytes:
@@ -133,9 +152,7 @@ class LocalStorage(StorageBackend):
             return False
         except Exception as exc:
             raise StorageDeleteError(
-                f"Failed to delete file: {exc}",
-                file_key=file_key,
-                cause=exc,
+                "Failed to delete file", file_key=file_key,
             ) from exc
 
     async def exists(self, file_key: str) -> bool:

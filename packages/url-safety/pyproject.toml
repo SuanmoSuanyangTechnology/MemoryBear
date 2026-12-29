@@ -1,0 +1,13 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mem-url-safety"
+version = "0.1.0"
+description = "Shared public URL validation and bounded metadata probing"
+requires-python = ">=3.12,<3.13"
+dependencies = ["httpx>=0.28,<1"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mem_url_safety"]

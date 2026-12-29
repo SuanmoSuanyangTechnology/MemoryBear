@@ -382,7 +382,9 @@ def register_error_handlers(application: FastAPI) -> None:
     async def knowledge_error_handler(request: Request, exc: KnowledgeError):
         if is_knowledge_upload(request):
             status = _UPLOAD_ERROR_STATUSES.get(exc.code, exc.status_code)
-            code = exc.response_code if exc.code == "KB_FILE_FORMAT_UNSUPPORTED" else None
+            code = exc.response_code if exc.response_code in {
+                BizCode.KB_FILE_FORMAT_UNSUPPORTED, BizCode.INVALID_PARAMETER,
+            } else None
             return render_upload_error(request, exc, status=status, cause=exc.code, code=code)
         return render_error(request, exc)
 

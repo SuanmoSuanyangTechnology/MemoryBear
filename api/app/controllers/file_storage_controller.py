@@ -13,16 +13,18 @@ Routes:
 
 import os
 import uuid
-from typing import Any
-import httpx
 import mimetypes
-from urllib.parse import urlparse, unquote, quote
+from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.error_codes import BizCode
+from app.core.exceptions import BusinessException
 from app.core.logging_config import get_api_logger
 from app.core.response_utils import success
 from app.core.storage import LocalStorage, MinIOStorage
@@ -31,6 +33,7 @@ from app.core.storage_exceptions import (
     StorageDeleteError,
     StorageUploadError,
 )
+from mem_url_safety import PublicUrlError, fetch_file_info
 from app.db import get_db
 from app.dependencies import get_current_user, get_share_user_id, ShareTokenData
 from app.models.file_metadata_model import FileMetadata
@@ -300,82 +303,20 @@ async def get_file_info_by_url(
     Returns:
         ApiResponse with file information.
     """
-    api_logger.info(f"File info by URL request: url={url}")
-
+    api_logger.info("File info by URL request")
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            # Try HEAD request first
-            response = await client.head(url, follow_redirects=True)
-
-            # If HEAD fails, try GET request (some servers don't support HEAD)
-            if response.status_code != 200:
-                api_logger.info(f"HEAD request failed with {response.status_code}, trying GET request")
-                response = await client.get(url, follow_redirects=True)
-                
-                if response.status_code != 200:
-                    api_logger.error(f"Failed to fetch file info: HTTP {response.status_code}")
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail=f"Unable to access file: HTTP {response.status_code}"
-                    )
-
-            # Get file size from Content-Length header or actual content
-            file_size = response.headers.get("Content-Length")
-            if file_size:
-                file_size = int(file_size)
-            elif hasattr(response, 'content'):
-                file_size = len(response.content)
-            else:
-                file_size = None
-
-            # Get content type from Content-Type header
-            content_type = response.headers.get("Content-Type", "application/octet-stream")
-            # Remove charset and other parameters from content type
-            content_type = content_type.split(';')[0].strip()
-
-            # Extract filename from Content-Disposition or URL
-            file_name = None
-            content_disposition = response.headers.get("Content-Disposition")
-            if content_disposition and "filename=" in content_disposition:
-                parts = content_disposition.split("filename=")
-                if len(parts) > 1:
-                    file_name = parts[1].strip('"').strip("'")
-
-            if not file_name:
-                parsed_url = urlparse(url)
-                file_name = unquote(os.path.basename(parsed_url.path)) or "unknown"
-
-            # Extract file extension from filename
-            _, file_ext = os.path.splitext(file_name)
-            
-            # If no extension found, infer from content type
-            if not file_ext:
-                ext = mimetypes.guess_extension(content_type)
-                if ext:
-                    file_ext = ext
-                    file_name = f"{file_name}{file_ext}"
-
-            api_logger.info(f"File info retrieved: name={file_name}, size={file_size}, type={content_type}")
-
-            return success(
-                data={
-                    "url": url,
-                    "file_name": file_name,
-                    "file_ext": file_ext.lower() if file_ext else "",
-                    "file_size": file_size,
-                    "content_type": content_type,
-                },
-                msg="File information retrieved successfully"
-            )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        api_logger.error(f"Unexpected error: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to retrieve file information: {str(e)}"
+        data = await fetch_file_info(
+            url,
+            allow_private_networks=settings.FILE_INFO_ALLOW_PRIVATE_NETWORKS,
+            max_redirects=settings.FILE_INFO_MAX_REDIRECTS,
+            max_response_bytes=settings.FILE_INFO_MAX_RESPONSE_BYTES,
+            total_timeout_seconds=settings.FILE_INFO_TOTAL_TIMEOUT_SECONDS,
         )
+        return success(data=data, msg="File information retrieved successfully")
+    except PublicUrlError as exc:
+        api_logger.warning("File info by URL rejected reason=%s", exc.reason)
+        code = BizCode.INVALID_PARAMETER if exc.is_invalid_parameter else BizCode.BAD_REQUEST
+        raise BusinessException("Unable to access file URL", code) from None
 
 
 @router.get("/files/{file_id}", response_model=Any)
@@ -392,7 +333,10 @@ async def download_file(
     api_logger.info(f"Storage download request: file_id={file_id}")
 
     # Query file metadata from database
-    file_metadata = db.query(FileMetadata).filter(FileMetadata.id == file_id).first()
+    file_metadata = db.query(FileMetadata).filter(
+        FileMetadata.id == file_id,
+        FileMetadata.tenant_id == current_user.tenant_id,
+    ).first()
     if not file_metadata:
         api_logger.warning(f"File not found in database: file_id={file_id}")
         raise HTTPException(
@@ -478,43 +422,39 @@ async def delete_file(
         f"Storage delete request: file_id={file_id}, username={current_user.username}"
     )
 
-    # Query file metadata from database
-    file_metadata = db.query(FileMetadata).filter(FileMetadata.id == file_id).first()
-    if not file_metadata:
-        api_logger.warning(f"File not found in database: file_id={file_id}")
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="The file does not exist"
-        )
-
-    file_key = file_metadata.file_key
-
-    # Delete file from storage
     try:
-        deleted = await storage_service.delete_file(file_key)
-        if deleted:
-            api_logger.info(f"File deleted from storage: file_key={file_key}")
-        else:
-            api_logger.info(f"File did not exist in storage: file_key={file_key}")
-    except StorageDeleteError as e:
-        api_logger.error(f"Storage delete failed: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete file from storage: {str(e)}"
+        file_key = db.scalar(
+            delete(FileMetadata)
+            .where(
+                FileMetadata.id == file_id,
+                FileMetadata.tenant_id == current_user.tenant_id,
+            )
+            .returning(FileMetadata.file_key)
         )
-
-    # Delete database record
-    try:
-        db.delete(file_metadata)
+        if file_key is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="The file does not exist",
+            )
+        await storage_service.delete_file(file_key)
         db.commit()
-        api_logger.info(f"File record deleted from database: file_id={file_id}")
-    except Exception as e:
-        api_logger.error(f"Database delete failed: {e}")
+    except HTTPException:
         db.rollback()
+        raise
+    except StorageDeleteError as exc:
+        db.rollback()
+        api_logger.error("Storage delete failed: %s", type(exc).__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete file record: {str(e)}"
-        )
+            detail="Failed to delete file from storage",
+        ) from None
+    except Exception as exc:
+        db.rollback()
+        api_logger.error("File record delete failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to delete file record",
+        ) from None
 
     return success(msg="File deleted successfully")
 

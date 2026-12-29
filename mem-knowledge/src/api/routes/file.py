@@ -7,6 +7,8 @@ import uuid
 from typing import Annotated, Any
 from urllib.parse import quote
 
+from error_core.codes import BizCode
+from error_core.knowledge_upload import InvalidUploadFilename, validate_upload_filename
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
@@ -164,6 +166,10 @@ async def custom_text(
     kb_id: uuid.UUID,
     parent_id: uuid.UUID,
 ) -> SuccessEnvelope[dict[str, Any]]:
+    try:
+        validate_upload_filename(f"{create_data.title}.txt")
+    except InvalidUploadFilename:
+        raise KnowledgeError.from_code("KB_VALIDATION_ERROR", response_code=BizCode.INVALID_PARAMETER) from None
     content = create_data.content.encode("utf-8")
     if not content:
         raise KnowledgeError.from_code("KB_UPLOAD_CONTENT_EMPTY")

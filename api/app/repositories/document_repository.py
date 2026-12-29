@@ -103,30 +103,47 @@ async def get_documents_paginated_async(
         raise
 
 
-def create_document(db: Session, document: document_schema.DocumentCreate) -> Document:
+def create_document(
+    db: Session,
+    document: document_schema.DocumentCreate,
+    *,
+    commit: bool = True,
+) -> Document:
     db_logger.debug(f"Create a document record: file_name={document.file_name}")
     
     try:
         db_document = Document(**document.model_dump())
         db.add(db_document)
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         db_logger.info(f"Document record created successfully: {document.file_name} (ID: {db_document.id})")
         return db_document
     except Exception as e:
-        db_logger.error(f"Failed to create a document record: title={document.file_name} - {str(e)}")
-        db.rollback()
+        db_logger.error("Failed to create document record kb_id=%s error_type=%s", document.kb_id, type(e).__name__)
+        if commit:
+            db.rollback()
         raise
 
 
-async def create_document_async(db: AsyncSession, document: document_schema.DocumentCreate) -> Document:
+async def create_document_async(
+    db: AsyncSession,
+    document: document_schema.DocumentCreate,
+    *,
+    commit: bool = True,
+) -> Document:
     """Async version of create_document."""
     db_logger.debug(f"Create a document record (async): file_name={document.file_name}")
 
     try:
         db_document = Document(**document.model_dump())
         db.add(db_document)
-        await db.commit()
-        await db.refresh(db_document)
+        if commit:
+            await db.commit()
+            await db.refresh(db_document)
+        else:
+            await db.flush()
         db_logger.info(f"Document record created successfully (async): {document.file_name} (ID: {db_document.id})")
         return db_document
     except Exception as e:

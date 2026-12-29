@@ -17,6 +17,8 @@ dependencies = [
     "fastapi>=0.119,<1",
     "httpx>=0.28,<1",
     "mem-permission",
+    "mem-storage-core",
+    "mem-url-safety",
     "minio>=7.2,<8",
     "observability-core",
     "oss2>=2.19,<3",
@@ -39,6 +41,8 @@ auth-sdk = { path = "../packages/auth-sdk" }
 error-core = { path = "../packages/error-core" }
 mem-permission = { path = "../packages/permission-core" }
 observability-core = { path = "../packages/observability-core" }
+mem-storage-core = { path = "../packages/storage-core" }
+mem-url-safety = { path = "../packages/url-safety" }
 
 [tool.ruff.lint.isort]
 known-first-party = ["src"]
