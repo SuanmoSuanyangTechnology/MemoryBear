@@ -1000,8 +1000,8 @@ class ModelConfigService:
     def get_composite_list(
         db: Session, tenant_id: uuid.UUID, search: str | None = None
     ) -> list[dict]:
-        """按分组返回有序成员摘要，保留停用分组和暂不可用的成员。"""
-        query = ModelConfigQuery(provider=ModelProvider.COMPOSITE, search=search)
+        """只列出启用的组合模型，保留组内暂不可用的成员。"""
+        query = ModelConfigQuery(provider=ModelProvider.COMPOSITE, search=search, is_active=True)
         groups = ModelConfigRepository.get_list(db, query, tenant_id=tenant_id)
         if not groups:
             return []
