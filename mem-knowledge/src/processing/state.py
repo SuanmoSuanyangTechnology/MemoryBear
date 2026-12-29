@@ -344,11 +344,64 @@ def complete(db: Session, doc: Document, batch: str) -> None:
     if stages["indexing"].status in OPEN_STAGES:
         _end(stages["indexing"], now, "succeeded")
     post = stages["postprocess"]
-    if any(s.startswith("wiki") for s in doc.pending_handoffs):
+    if "graph" in doc.pending_handoffs:
+        # 图谱没有独立的文档任务历史表，只在确实交接时记录本轮子阶段。
+        db.add(Stage(
+            run_id=run.run_id, stage_code="graph", parent_stage_code="postprocess",
+            status="pending", started_at=now,
+        ))
+    if any(s.startswith("wiki") or s == "graph" for s in doc.pending_handoffs):
         post.started_at = now
     else:
         _end(post, now, "disabled" if not run.wiki_version else "skipped")
     _save(db, run)
+
+
+def graph_event(
+    db: Session, kb_id: uuid.UUID, document_id: uuid.UUID, batch: str, status: str,
+    *, attempt: int | None = None, error_code: str | None = None,
+) -> int | None:
+    """只跟踪仍属于本轮的交接。旧执行的失败不能覆盖新尝试或已确认的成功。"""
+    conditions = [
+        Stage.stage_code == "graph",
+        Stage.status.in_(("pending", "running", "retry_wait", "failed")),
+    ]
+    if status != "running":
+        if attempt is not None:
+            conditions.extend((Stage.attempt_count == attempt, Stage.status == "running"))
+        elif status not in {"succeeded", "skipped"}:
+            return None
+    # 与封口和取消保持相同的写入顺序，先轮次、后阶段。
+    current = (
+        select(Document.id).where(
+            Document.id == document_id, Document.kb_id == kb_id,
+            Document.last_completed_batch_id == batch, Document.active_batch_id.is_(None),
+            Document.chunks_delete_requested_at.is_(None), Document.pending_handoffs.any("graph"),
+        ).exists()
+    )
+    run_id = db.scalar(
+        update(Run)
+        .where(
+            Run.document_id == document_id, Run.kb_id == kb_id, Run.source_batch_id == batch,
+            Run.document_status == "completed", current,
+            select(Stage.run_id).where(Stage.run_id == Run.run_id, *conditions).exists(),
+        )
+        .values(revision=Run.revision + 1)
+        .returning(Run.run_id)
+        .execution_options(synchronize_session=False)
+    )
+    if run_id is None:
+        return None
+    stmt = update(Stage).where(Stage.run_id == run_id, *conditions)
+    if status == "running":
+        stmt = stmt.values(attempt_count=Stage.attempt_count + 1)
+    return db.scalar(
+        stmt.values(
+            status=status, error_code=error_code,
+            ended_at=None if status in OPEN_STAGES else utcnow_naive(),
+        ).returning(Stage.attempt_count)
+        .execution_options(synchronize_session=False)
+    )
 
 
 def _stop(db: Session, run: Run, status: str, error: str | None) -> None:

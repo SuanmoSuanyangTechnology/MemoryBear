@@ -19,6 +19,7 @@ from redbear_model.errors import (
 from ..application.bootstrap import get_settings
 from ..application.runtime import get_worker_runtime
 from ..integrations.model.usage_context import bind_usage
+from ..processing.state import graph_event
 from ..rag.knowledge_graph.config import (
     GraphDocumentDeletionPending,
     GraphPipelineConfigError,
@@ -29,6 +30,7 @@ from .observability import (
     BusinessOutcome,
     CeleryStateSink,
     StructuredLogSink,
+    TaskEvent,
     TaskRun,
     observe_task,
     task_context_from_current_task,
@@ -500,11 +502,40 @@ def _run_guarded_rebuild(
     return result
 
 
+class _DocumentGraphSink:
+    """沿用图谱 Worker 的原始业务事件。成功由交接确认事务写入。"""
+
+    def __init__(self, batch: str):
+        self.batch = batch
+        self.attempt: int | None = None
+
+    def emit(self, event: TaskEvent) -> None:
+        if event.event == "kb_task_started":
+            status = "running"
+        elif event.business_outcome == BusinessOutcome.RETRY:
+            status = "retry_wait"
+        elif event.business_outcome == BusinessOutcome.FAILURE:
+            status = "failed"
+        elif event.business_outcome == BusinessOutcome.SKIPPED and event.detail in {
+            "pipeline_changed", "graph_disabled",
+        }:
+            status = "skipped"
+        else:
+            return
+        with get_worker_runtime().database.sync_session() as db, db.begin():
+            self.attempt = graph_event(
+                db, uuid.UUID(str(event.context.knowledge_id)),
+                uuid.UUID(str(event.context.document_id)), self.batch, status,
+                attempt=self.attempt, error_code=event.error_code,
+            )
+
+
 def _observe_graph_task(
     task: Any,
     *,
     knowledge_id: object,
     document_id: object | None = None,
+    source_batch_id: str | None = None,
 ) -> TaskRun:
     context = task_context_from_current_task(
         role="graphrag_worker",
@@ -516,6 +547,7 @@ def _observe_graph_task(
         sinks=[
             StructuredLogSink(),
             CeleryStateSink(task.update_state, task_id=context.task_id),
+            *([_DocumentGraphSink(source_batch_id)] if source_batch_id else []),
         ],
         heartbeat_seconds=get_settings().kb_task_heartbeat_seconds,
     )
@@ -571,6 +603,7 @@ def sync_evidence_graph_document(
         self,
         knowledge_id=knowledge_id,
         document_id=document_id,
+        source_batch_id=source_batch_id if not document_deleted else None,
     ) as run:
         runtime = get_worker_runtime()
         return _run_observed(
