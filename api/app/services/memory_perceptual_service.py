@@ -27,6 +27,7 @@ from app.schemas.memory_perceptual_schema import (
     PerceptualMemoryItem,
     AudioModal, Content, VideoModal, TextModal
 )
+from app.schemas.response_schema import PageMeta
 from app.schemas.model_schema import ModelInfo
 from app.services.model_service import ModelConfigService
 from app.services.multimodal_service import MultimodalService
@@ -172,7 +173,7 @@ class MemoryPerceptualService:
         try:
             if query.page < 1:
                 raise BusinessException("Page number must be greater than 0", BizCode.INVALID_PARAMETER)
-            if query.page_size < 1 or query.page_size > 100:
+            if query.pagesize < 1 or query.pagesize > 100:
                 raise BusinessException("Page size must be between 1 and 100", BizCode.INVALID_PARAMETER)
 
             total_count, memories = self.repository.get_timeline(end_user_id, query)
@@ -210,11 +211,13 @@ class MemoryPerceptualService:
                 memory_items.append(memory_item)
 
             timeline_response = PerceptualTimelineResponse(
-                total=total_count,
-                page=query.page,
-                page_size=query.page_size,
-                total_pages=(total_count + query.page_size - 1) // query.page_size,
-                memories=memory_items
+                page=PageMeta(
+                    page=query.page,
+                    pagesize=query.pagesize,
+                    total=total_count,
+                    hasnext=(query.page * query.pagesize) < total_count,
+                ),
+                items=memory_items,
             )
 
             business_logger.info(f"Perceptual memory timeline retrieved successfully: "

@@ -45,11 +45,13 @@ def client():
     service = SimpleNamespace(
         timeline=AsyncMock(
             return_value={
-                "total": 0,
-                "page": 1,
-                "page_size": 10,
-                "total_pages": 0,
-                "memories": [],
+                "page": {
+                    "page": 1,
+                    "pagesize": 10,
+                    "total": 0,
+                    "hasnext": False,
+                },
+                "items": [],
             }
         )
     )
@@ -78,7 +80,7 @@ def test_timeline_forwards_filters(client, monkeypatch):
         params={
             "perceptual_type": 1,
             "page": 2,
-            "page_size": 20,
+            "pagesize": 20,
             "start_time": 1767225600000,
             "end_time": 1767312000000,
             "keyword": " test.mp4 ",
@@ -89,7 +91,7 @@ def test_timeline_forwards_filters(client, monkeypatch):
     kwargs = service.timeline.await_args.kwargs
     assert kwargs["perceptual_type"] == 1
     assert kwargs["page"] == 2
-    assert kwargs["page_size"] == 20
+    assert kwargs["pagesize"] == 20
     assert kwargs["start_time"] == 1767225600000
     assert kwargs["end_time"] == 1767312000000
     assert kwargs["keyword"] == " test.mp4 "
@@ -121,7 +123,7 @@ async def test_service_normalizes_keyword_and_inclusive_window():
         workspace_id=uuid4(),
         perceptual_type=None,
         page=1,
-        page_size=10,
+        pagesize=10,
         start_time=1767225600000,
         end_time=1767225600000,
         keyword="  report  ",
@@ -142,7 +144,7 @@ async def test_service_treats_blank_keyword_as_omitted():
         workspace_id=uuid4(),
         perceptual_type=None,
         page=1,
-        page_size=10,
+        pagesize=10,
         keyword="   ",
     )
 
@@ -160,7 +162,7 @@ async def test_service_converts_small_millisecond_bounds_as_milliseconds():
         workspace_id=uuid4(),
         perceptual_type=None,
         page=1,
-        page_size=10,
+        pagesize=10,
         start_time=1000,
         end_time=1000,
     )
@@ -179,19 +181,19 @@ async def test_service_handles_max_end_time_without_overflow():
         workspace_id=uuid4(),
         perceptual_type=None,
         page=1,
-        page_size=10,
-        start_time=253402300799999,
-        end_time=253402300799999,
+        pagesize=10,
+        start_time=253402300799998,
+        end_time=253402300799998,
     )
 
     kwargs = repository.timeline.await_args.kwargs
-    assert kwargs["start_at"] == datetime(9999, 12, 31, 23, 59, 59, 999000)
-    assert kwargs["end_at_exclusive"] is None
+    assert kwargs["start_at"] == datetime(9999, 12, 31, 23, 59, 59, 998000)
+    assert kwargs["end_at_exclusive"] == datetime(9999, 12, 31, 23, 59, 59, 999000)
 
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("start_time", 253402300800000), ("end_time", 253402300800000), ("start_time", -1)],
+    [("start_time", 253402300799999), ("end_time", 253402300799999), ("start_time", -1)],
 )
 async def test_service_rejects_out_of_range_time_bounds(field, value):
     repository = SimpleNamespace(timeline=AsyncMock(return_value=([], 0)))
@@ -201,7 +203,7 @@ async def test_service_rejects_out_of_range_time_bounds(field, value):
         "workspace_id": uuid4(),
         "perceptual_type": None,
         "page": 1,
-        "page_size": 10,
+        "pagesize": 10,
         field: value,
     }
 
@@ -244,7 +246,7 @@ async def test_repository_applies_type_keyword_time_and_exists():
         workspace_id=uuid4(),
         perceptual_type=1,
         page=1,
-        page_size=10,
+        pagesize=10,
         keyword="100%_a",
         start_at=datetime(2026, 1, 1),
         end_at_exclusive=datetime(2026, 1, 2),
@@ -268,7 +270,7 @@ async def test_repository_omits_filters_when_not_requested():
         workspace_id=uuid4(),
         perceptual_type=None,
         page=1,
-        page_size=10,
+        pagesize=10,
     )
 
     sql = _sql(postgres.statements[1])

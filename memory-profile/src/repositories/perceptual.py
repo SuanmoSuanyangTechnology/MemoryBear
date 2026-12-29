@@ -40,7 +40,7 @@ class MemoryPerceptualRepository:
         workspace_id: UUID,
         perceptual_type: int | None,
         page: int,
-        page_size: int,
+        pagesize: int,
         keyword: str | None = None,
         start_at: datetime | None = None,
         end_at_exclusive: datetime | None = None,
@@ -67,8 +67,8 @@ class MemoryPerceptualRepository:
                 select(MemoryPerceptual)
                 .where(*filters)
                 .order_by(MemoryPerceptual.created_time.desc())
-                .offset((page - 1) * page_size)
-                .limit(page_size)
+                .offset((page - 1) * pagesize)
+                .limit(pagesize)
             )
             rows = (await session.execute(statement)).scalars().all()
             return [self._row_to_dict(row) for row in rows], total

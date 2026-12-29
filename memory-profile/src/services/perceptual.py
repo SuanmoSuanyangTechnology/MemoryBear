@@ -27,7 +27,7 @@ from src.schemas.perceptual import (
 if TYPE_CHECKING:
     from src.runtime import ProfileRuntime
 
-_MAX_EPOCH_MS = 253402300799999
+_MAX_EPOCH_MS = 253402300799998
 _EPOCH_NAIVE = datetime(1970, 1, 1)
 
 
@@ -78,7 +78,7 @@ class PerceptualMemoryService:
         workspace_id: UUID,
         perceptual_type: PerceptualType | None,
         page: int,
-        page_size: int,
+        pagesize: int,
         start_time: int | None = None,
         end_time: int | None = None,
         keyword: str | None = None,
@@ -94,26 +94,22 @@ class PerceptualMemoryService:
         end_at_exclusive = None
         if end_time is not None:
             end_at = _epoch_ms_to_naive_utc(end_time, "end_time")
-            if end_time < _MAX_EPOCH_MS:
-                end_at_exclusive = end_at + timedelta(milliseconds=1)
+            end_at_exclusive = end_at + timedelta(milliseconds=1)
         rows, total = await self.repository.timeline(
             end_user_id=end_user_id,
             workspace_id=workspace_id,
             perceptual_type=(int(perceptual_type) if perceptual_type is not None else None),
             page=page,
-            page_size=page_size,
+            pagesize=pagesize,
             keyword=normalized_keyword,
             start_at=start_at,
             end_at_exclusive=end_at_exclusive,
         )
-        return MemoryTimeline.model_validate(
-            {
-                "total": total,
-                "page": page,
-                "page_size": page_size,
-                "total_pages": (total + page_size - 1) // page_size,
-                "memories": [self._timeline_item(row) for row in rows],
-            }
+        return MemoryTimeline.create(
+            page=page,
+            pagesize=pagesize,
+            total=total,
+            items=[self._timeline_item(row) for row in rows],
         )
 
     async def latest(
