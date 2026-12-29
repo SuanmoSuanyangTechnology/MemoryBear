@@ -27,6 +27,7 @@ import type { Variable } from '../VariableList/types'
 import LabelWrapper from '@/components/FormItem/LabelWrapper'
 import { ContextEngine } from '@redbear/memory-brick';
 import PrivateWrap from '@/components/PrivateWrap'
+import { useUser } from '@/store/user';
 
 interface FeaturesConfigModalProps {
   refresh: (value: FeaturesConfigForm) => void;
@@ -44,6 +45,8 @@ const FeaturesConfigModal = forwardRef<FeaturesConfigModalRef, FeaturesConfigMod
   chatVariables
 }, ref) => {
   const { t } = useTranslation();
+  const { storageType } = useUser();
+  const showEmotionReply = storageType === 'neo4j';
   const [visible, setVisible] = useState(false);
   const [form] = Form.useForm<FeaturesConfigForm>();
   const values = Form.useWatch([], form)
@@ -178,13 +181,16 @@ const FeaturesConfigModal = forwardRef<FeaturesConfigModalRef, FeaturesConfigMod
                 />
               </div>
 
-              <div className="rb:relative rb:border rb:border-gray-400 rb:p-3 rb:rounded-lg rb:bg-[#f5f7fc]">
-                <SwitchFormItem
-                  title={t('application.emotion_reply')}
-                  desc={t('application.emotion_reply_desc')}
-                  name={['emotion_reply', "enabled"]}
-                />
-              </div>
+              {showEmotionReply && (
+                <div className="rb:relative rb:border rb:border-gray-400 rb:p-3 rb:rounded-lg rb:bg-[#f5f7fc]">
+                  <SwitchFormItem
+                    title={t('application.emotion_reply')}
+                    desc={t('application.emotion_reply_desc')}
+                    name={['emotion_reply', "enabled"]}
+                  />
+                </div>
+              )}
+              <Form.Item name="emotion_reply" hidden />
             </>}
             <div className="rb:relative rb:border rb:border-gray-400 rb:p-3 rb:rounded-lg rb:bg-[#f5f7fc]">
               <SwitchFormItem
