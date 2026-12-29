@@ -16,7 +16,8 @@ from ..models.references import Workspace
 from ..utils.datetime_utils import utcnow_naive
 
 MAIN_STAGES = ("parse", "chunking", "multimodal", "indexing", "postprocess")
-CHILD_STAGES = ("wiki", "faq")
+WIKI_STAGES = ("wiki", "faq")
+CHILD_STAGES = (*WIKI_STAGES, "graph")
 IN_FLIGHT = ("pending", "processing", "finalizing")
 OPEN_STAGES = ("pending", "running", "retry_wait")
 

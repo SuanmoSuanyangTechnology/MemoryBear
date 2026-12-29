@@ -33,7 +33,7 @@ from ..models.owned import WikiFAQGenerationJob as Job
 from ..models.owned import WikiPageVersion as Version
 from ..rag.faq.contracts import readable_faq_text
 from ..utils.datetime_utils import to_iso_z, utcnow_naive
-from .state import CHILD_STAGES, MAIN_STAGES, OPEN_STAGES
+from .state import CHILD_STAGES, MAIN_STAGES, OPEN_STAGES, WIKI_STAGES
 
 
 def elapsed(start: datetime | None, end: datetime | None) -> int | None:
@@ -264,7 +264,7 @@ async def _postprocess_details(
 
 def _wiki_children(stage: Stage, related) -> list[ProcessingStage]:
     if related is None:
-        return [_stage(key) for key in CHILD_STAGES]
+        return [_stage(key) for key in WIKI_STAGES]
     state, pages, jobs = related
     wiki_status = {"ready": "succeeded"}.get(state.status, state.status)
     if wiki_status not in (*OPEN_STAGES, "succeeded", "skipped", "failed", "cancelled"):
@@ -294,6 +294,15 @@ def _wiki_children(stage: Stage, related) -> list[ProcessingStage]:
         state.failure_attempt + int(wiki_status in {"running", "succeeded"}),
         wiki_error,
     )
+    if (
+        not pages
+        and state.stage in {"waiting_source", "waiting_wiki", "map_pending", "materials"}
+        and wiki_status in (*OPEN_STAGES, "failed")
+    ):
+        # 页面计划生成前，沿用本轮来源的等待、执行、重试或失败状态。
+        wiki.children = [_stage(
+            "wiki_map", wiki_status, stage.started_at, wiki_end, wiki.attempt_count, wiki_error,
+        )]
     if jobs:
         faq_status = _summary({item.status for item in jobs})
         faq_end = None if faq_status in OPEN_STAGES else max(j.ended for j in jobs)
@@ -326,10 +335,10 @@ def postprocess_stage(
         return result
     children = (
         _wiki_children(stage, related) if wiki_enabled
-        else [_stage(key, "disabled") for key in CHILD_STAGES]
+        else [_stage(key, "disabled") for key in WIKI_STAGES]
     )
-    if graph is not None:
-        children.append(_stored(graph))
+    # 图谱只有实际交接时才写阶段表。未交接的轮次不创建任务或计入耗时。
+    children.append(_stored(graph) if graph is not None else _stage("graph", "disabled"))
     status = _summary({item.status for item in children} - {"not_run"})
     end = None
     if status not in (*OPEN_STAGES, "unrecorded"):
@@ -466,6 +475,21 @@ async def append_states(
         item["processing_state"] = match[1].model_dump(mode="json") if match else None
 
 
+def _attach_wiki_map(post: ProcessingStage, details: PostprocessDetails) -> None:
+    """Map 计入首个有效页面任务创建前的等待、提取、规划和重试。"""
+    wiki = next((child for child in post.children if child.code == "wiki"), None)
+    if not wiki or not wiki.started_at or not details.wiki_pages:
+        return
+    # 页面按创建时间排序，查询已校验来源任务、版本、租户和空间。页面失败不反推 Map 失败。
+    boundary = details.wiki_pages[0].started_at
+    if not boundary:
+        return
+    start, end = datetime.fromisoformat(wiki.started_at), datetime.fromisoformat(boundary)
+    if end < start or (wiki.ended_at and end > datetime.fromisoformat(wiki.ended_at)):
+        return
+    wiki.children = [_stage("wiki_map", "succeeded", start, end, wiki.attempt_count)]
+
+
 async def document_trace(
     db: AsyncSession, principal: Principal, kb_id: UUID, document_id: UUID
 ) -> tuple[DocumentTrace, str | None]:
@@ -483,6 +507,7 @@ async def document_trace(
         and post.status not in {"disabled", "not_run", "unrecorded"}
     ):
         details = await _postprocess_details(db, principal, kb_id, run)
+        _attach_wiki_map(post, details)
     total_end = run.ingest_finished_at
     if post.status in (*OPEN_STAGES, "unrecorded"):
         total_end = None
