@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from elasticsearch import NotFoundError
 
+from src.infrastructure.cypher.memory_summary import SUMMARY_DETAILS_QUERY, SUMMARY_OVERVIEW_QUERY
 from src.infrastructure.cypher.scene_community import (
     COMMUNITY_DETAILS_QUERY,
     COMMUNITY_OVERVIEW_QUERY,
@@ -70,6 +71,22 @@ class EpisodicMemoryRepository:
         self.elasticsearch = elasticsearch
         self.neo4j = neo4j
         self.read_backend = read_backend.strip().lower()
+
+    async def summary_overview(
+        self, uid: str, since: int | None, episodic_type: str, keyword: str
+    ) -> dict:
+        rows = await self.neo4j.read_query(
+            SUMMARY_OVERVIEW_QUERY,
+            uid=uid,
+            since=since,
+            episodic_type=episodic_type,
+            keyword=keyword,
+        )
+        return rows[0]
+
+    async def summary_details(self, uid: str, summary_id: str) -> dict | None:
+        rows = await self.neo4j.read_query(SUMMARY_DETAILS_QUERY, uid=uid, summary_id=summary_id)
+        return rows[0] if rows else None
 
     @staticmethod
     def _ensure_complete_response(result):

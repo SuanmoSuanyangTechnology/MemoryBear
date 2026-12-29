@@ -9927,6 +9927,936 @@
         "model": "src.schemas.short_memory.ShortTermResponse",
         "status_code": 200
       }
+    },
+    "GET /internal/v1/memory/explicit-memory/episodics": {
+      "endpoint": "get_episodic_memory_list",
+      "parameters": {
+        "query:end_user_id": {
+          "in": "query",
+          "annotation": "str",
+          "required": true,
+          "default": null,
+          "constraints": []
+        },
+        "query:page": {
+          "in": "query",
+          "annotation": "int",
+          "required": false,
+          "default": 1,
+          "constraints": [
+            "Gt(gt=0)"
+          ]
+        },
+        "query:pagesize": {
+          "in": "query",
+          "annotation": "int",
+          "required": false,
+          "default": 10,
+          "constraints": [
+            "Gt(gt=0)",
+            "Le(le=100)"
+          ]
+        },
+        "query:start_date": {
+          "in": "query",
+          "annotation": "int | None",
+          "required": false,
+          "default": null,
+          "constraints": []
+        },
+        "query:end_date": {
+          "in": "query",
+          "annotation": "int | None",
+          "required": false,
+          "default": null,
+          "constraints": []
+        },
+        "query:episodic_type": {
+          "in": "query",
+          "annotation": "str",
+          "required": false,
+          "default": "all",
+          "constraints": []
+        }
+      },
+      "response": {
+        "model": "src.common.responses.ApiResponse[EpisodicListData]",
+        "status_code": 200,
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "required": false,
+            "default": 0,
+            "constraints": []
+          },
+          "msg": {
+            "annotation": "str",
+            "required": false,
+            "default": "OK",
+            "constraints": []
+          },
+          "data": {
+            "annotation": "src.schemas.explicit_memory.EpisodicListData",
+            "required": true,
+            "default": null,
+            "constraints": [],
+            "fields": {
+              "total": {
+                "annotation": "int",
+                "required": true,
+                "default": null,
+                "constraints": []
+              },
+              "items": {
+                "annotation": "list[src.schemas.explicit_memory.EpisodicListItem]",
+                "required": true,
+                "default": null,
+                "constraints": [],
+                "fields": {
+                  "id": {
+                    "annotation": "str",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "title": {
+                    "annotation": "Any",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "memory_type": {
+                    "annotation": "Any",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "content": {
+                    "annotation": "Any",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "created_at": {
+                    "annotation": "int | None",
+                    "required": false,
+                    "default": null,
+                    "constraints": []
+                  }
+                }
+              },
+              "page": {
+                "annotation": "src.schemas.explicit_memory.EpisodicPageInfo",
+                "required": true,
+                "default": null,
+                "constraints": [],
+                "fields": {
+                  "page": {
+                    "annotation": "int",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "pagesize": {
+                    "annotation": "int",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "total": {
+                    "annotation": "int",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "hasnext": {
+                    "annotation": "bool",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  }
+                }
+              }
+            }
+          },
+          "error": {
+            "annotation": "str",
+            "required": false,
+            "default": "",
+            "constraints": []
+          },
+          "time": {
+            "annotation": "int",
+            "required": false,
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "constraints": []
+          }
+        }
+      }
+    },
+    "GET /internal/v1/memory/implicit-memory/check-data/{end_user_id}": {
+      "endpoint": "check_data",
+      "parameters": {
+        "path:end_user_id": {
+          "in": "path",
+          "annotation": "str",
+          "required": true,
+          "default": null,
+          "constraints": []
+        }
+      },
+      "response": {
+        "model": "src.common.responses.ApiResponse[ProfileExists]",
+        "status_code": 200,
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "required": false,
+            "default": 0,
+            "constraints": []
+          },
+          "msg": {
+            "annotation": "str",
+            "required": false,
+            "default": "OK",
+            "constraints": []
+          },
+          "data": {
+            "annotation": "src.schemas.implicit_memory.ProfileExists",
+            "required": true,
+            "default": null,
+            "constraints": [],
+            "fields": {
+              "exists": {
+                "annotation": "bool",
+                "required": true,
+                "default": null,
+                "constraints": []
+              }
+            }
+          },
+          "error": {
+            "annotation": "str",
+            "required": false,
+            "default": "",
+            "constraints": []
+          },
+          "time": {
+            "annotation": "int",
+            "required": false,
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "constraints": []
+          }
+        }
+      }
+    },
+    "GET /internal/v1/memory/implicit-memory/habits/{end_user_id}": {
+      "endpoint": "habits",
+      "parameters": {
+        "query:confidence_level": {
+          "in": "query",
+          "annotation": "Literal[high, medium, low] | None",
+          "required": false,
+          "default": null,
+          "constraints": []
+        },
+        "query:frequency_pattern": {
+          "in": "query",
+          "annotation": "Literal[daily, weekly, monthly, seasonal, occasional, event_triggered] | None",
+          "required": false,
+          "default": null,
+          "constraints": []
+        },
+        "query:time_period": {
+          "in": "query",
+          "annotation": "Literal[current, past] | None",
+          "required": false,
+          "default": null,
+          "constraints": []
+        },
+        "path:end_user_id": {
+          "in": "path",
+          "annotation": "str",
+          "required": true,
+          "default": null,
+          "constraints": []
+        }
+      },
+      "response": {
+        "model": "src.common.responses.ApiResponse[list[Any]]",
+        "status_code": 200,
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "required": false,
+            "default": 0,
+            "constraints": []
+          },
+          "msg": {
+            "annotation": "str",
+            "required": false,
+            "default": "OK",
+            "constraints": []
+          },
+          "data": {
+            "annotation": "list[Any]",
+            "required": true,
+            "default": null,
+            "constraints": []
+          },
+          "error": {
+            "annotation": "str",
+            "required": false,
+            "default": "",
+            "constraints": []
+          },
+          "time": {
+            "annotation": "int",
+            "required": false,
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "constraints": []
+          }
+        }
+      }
+    },
+    "GET /internal/v1/memory/implicit-memory/interest-areas/{end_user_id}": {
+      "endpoint": "interest_areas",
+      "parameters": {
+        "query:include_trends": {
+          "in": "query",
+          "annotation": "bool",
+          "required": false,
+          "default": false,
+          "constraints": []
+        },
+        "path:end_user_id": {
+          "in": "path",
+          "annotation": "str",
+          "required": true,
+          "default": null,
+          "constraints": []
+        }
+      },
+      "response": {
+        "model": "src.common.responses.ApiResponse[SnapshotSection]",
+        "status_code": 200,
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "required": false,
+            "default": 0,
+            "constraints": []
+          },
+          "msg": {
+            "annotation": "str",
+            "required": false,
+            "default": "OK",
+            "constraints": []
+          },
+          "data": {
+            "annotation": "src.schemas.implicit_memory.SnapshotSection",
+            "required": true,
+            "default": null,
+            "constraints": [],
+            "fields": {
+              "root": {
+                "annotation": "Any",
+                "required": true,
+                "default": null,
+                "constraints": []
+              }
+            }
+          },
+          "error": {
+            "annotation": "str",
+            "required": false,
+            "default": "",
+            "constraints": []
+          },
+          "time": {
+            "annotation": "int",
+            "required": false,
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "constraints": []
+          }
+        }
+      }
+    },
+    "GET /internal/v1/memory/implicit-memory/portrait/{end_user_id}": {
+      "endpoint": "portrait",
+      "parameters": {
+        "query:include_history": {
+          "in": "query",
+          "annotation": "bool",
+          "required": false,
+          "default": false,
+          "constraints": []
+        },
+        "path:end_user_id": {
+          "in": "path",
+          "annotation": "str",
+          "required": true,
+          "default": null,
+          "constraints": []
+        }
+      },
+      "response": {
+        "model": "src.common.responses.ApiResponse[SnapshotSection]",
+        "status_code": 200,
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "required": false,
+            "default": 0,
+            "constraints": []
+          },
+          "msg": {
+            "annotation": "str",
+            "required": false,
+            "default": "OK",
+            "constraints": []
+          },
+          "data": {
+            "annotation": "src.schemas.implicit_memory.SnapshotSection",
+            "required": true,
+            "default": null,
+            "constraints": [],
+            "fields": {
+              "root": {
+                "annotation": "Any",
+                "required": true,
+                "default": null,
+                "constraints": []
+              }
+            }
+          },
+          "error": {
+            "annotation": "str",
+            "required": false,
+            "default": "",
+            "constraints": []
+          },
+          "time": {
+            "annotation": "int",
+            "required": false,
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "constraints": []
+          }
+        }
+      }
+    },
+    "GET /internal/v1/memory/implicit-memory/preferences/{end_user_id}": {
+      "endpoint": "preferences",
+      "parameters": {
+        "query:confidence_threshold": {
+          "in": "query",
+          "annotation": "float",
+          "required": false,
+          "default": 0.5,
+          "constraints": [
+            "Ge(ge=0.0)",
+            "Le(le=1.0)"
+          ]
+        },
+        "query:tag_category": {
+          "in": "query",
+          "annotation": "str | None",
+          "required": false,
+          "default": null,
+          "constraints": []
+        },
+        "query:start_date": {
+          "in": "query",
+          "annotation": "datetime.datetime | None",
+          "required": false,
+          "default": null,
+          "constraints": []
+        },
+        "query:end_date": {
+          "in": "query",
+          "annotation": "datetime.datetime | None",
+          "required": false,
+          "default": null,
+          "constraints": []
+        },
+        "path:end_user_id": {
+          "in": "path",
+          "annotation": "str",
+          "required": true,
+          "default": null,
+          "constraints": []
+        }
+      },
+      "response": {
+        "model": "src.common.responses.ApiResponse[list[Any]]",
+        "status_code": 200,
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "required": false,
+            "default": 0,
+            "constraints": []
+          },
+          "msg": {
+            "annotation": "str",
+            "required": false,
+            "default": "OK",
+            "constraints": []
+          },
+          "data": {
+            "annotation": "list[Any]",
+            "required": true,
+            "default": null,
+            "constraints": []
+          },
+          "error": {
+            "annotation": "str",
+            "required": false,
+            "default": "",
+            "constraints": []
+          },
+          "time": {
+            "annotation": "int",
+            "required": false,
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "constraints": []
+          }
+        }
+      }
+    },
+    "POST /internal/v1/memory/episodic-memory/details": {
+      "endpoint": "summary_details",
+      "parameters": {
+        "body:body": {
+          "in": "body",
+          "annotation": "src.modules.episodic_memory.schemas.SummaryDetailsRequest",
+          "required": true,
+          "default": null,
+          "constraints": [],
+          "fields": {
+            "end_user_id": {
+              "annotation": "str",
+              "required": true,
+              "default": null,
+              "constraints": []
+            },
+            "summary_id": {
+              "annotation": "str",
+              "required": true,
+              "default": null,
+              "constraints": [
+                "MinLen(min_length=1)"
+              ]
+            }
+          }
+        }
+      },
+      "response": {
+        "model": "src.common.responses.ApiResponse[SummaryDetailsData]",
+        "status_code": 200,
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "required": false,
+            "default": 0,
+            "constraints": []
+          },
+          "msg": {
+            "annotation": "str",
+            "required": false,
+            "default": "OK",
+            "constraints": []
+          },
+          "data": {
+            "annotation": "src.schemas.episodic_memory.SummaryDetailsData",
+            "required": true,
+            "default": null,
+            "constraints": [],
+            "fields": {
+              "id": {
+                "annotation": "str",
+                "required": true,
+                "default": null,
+                "constraints": []
+              },
+              "created_at": {
+                "annotation": "int | None",
+                "required": true,
+                "default": null,
+                "constraints": []
+              },
+              "involved_objects": {
+                "annotation": "list[str]",
+                "required": true,
+                "default": null,
+                "constraints": []
+              },
+              "episodic_type": {
+                "annotation": "str",
+                "required": true,
+                "default": null,
+                "constraints": []
+              },
+              "content_records": {
+                "annotation": "list[str]",
+                "required": true,
+                "default": null,
+                "constraints": []
+              },
+              "emotion": {
+                "annotation": "str",
+                "required": true,
+                "default": null,
+                "constraints": []
+              }
+            }
+          },
+          "error": {
+            "annotation": "str",
+            "required": false,
+            "default": "",
+            "constraints": []
+          },
+          "time": {
+            "annotation": "int",
+            "required": false,
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "constraints": []
+          }
+        }
+      }
+    },
+    "POST /internal/v1/memory/episodic-memory/overview": {
+      "endpoint": "summary_overview",
+      "parameters": {
+        "body:body": {
+          "in": "body",
+          "annotation": "src.modules.episodic_memory.schemas.SummaryOverviewRequest",
+          "required": true,
+          "default": null,
+          "constraints": [],
+          "fields": {
+            "end_user_id": {
+              "annotation": "str",
+              "required": true,
+              "default": null,
+              "constraints": []
+            },
+            "time_range": {
+              "annotation": "Literal[all, today, this_week, this_month]",
+              "required": false,
+              "default": "all",
+              "constraints": []
+            },
+            "episodic_type": {
+              "annotation": "Literal[all, conversation, dialogue, project_work, learning, decision, important_event]",
+              "required": false,
+              "default": "all",
+              "constraints": []
+            },
+            "title_keyword": {
+              "annotation": "str | None",
+              "required": false,
+              "default": null,
+              "constraints": []
+            }
+          }
+        }
+      },
+      "response": {
+        "model": "src.common.responses.ApiResponse[SummaryOverviewData]",
+        "status_code": 200,
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "required": false,
+            "default": 0,
+            "constraints": []
+          },
+          "msg": {
+            "annotation": "str",
+            "required": false,
+            "default": "OK",
+            "constraints": []
+          },
+          "data": {
+            "annotation": "src.schemas.episodic_memory.SummaryOverviewData",
+            "required": true,
+            "default": null,
+            "constraints": [],
+            "fields": {
+              "total": {
+                "annotation": "int",
+                "required": true,
+                "default": null,
+                "constraints": []
+              },
+              "total_all": {
+                "annotation": "int",
+                "required": true,
+                "default": null,
+                "constraints": []
+              },
+              "episodic_memories": {
+                "annotation": "list[src.schemas.episodic_memory.SummaryItem]",
+                "required": true,
+                "default": null,
+                "constraints": [],
+                "fields": {
+                  "id": {
+                    "annotation": "str",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "title": {
+                    "annotation": "str",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "type": {
+                    "annotation": "str",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "created_at": {
+                    "annotation": "int | None",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  }
+                }
+              }
+            }
+          },
+          "error": {
+            "annotation": "str",
+            "required": false,
+            "default": "",
+            "constraints": []
+          },
+          "time": {
+            "annotation": "int",
+            "required": false,
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "constraints": []
+          }
+        }
+      }
+    },
+    "POST /internal/v1/memory/explicit-memory/details": {
+      "endpoint": "get_explicit_memory_details",
+      "parameters": {
+        "body:body": {
+          "in": "body",
+          "annotation": "src.schemas.explicit_memory.DetailsRequest",
+          "required": true,
+          "default": null,
+          "constraints": [],
+          "fields": {
+            "end_user_id": {
+              "annotation": "str",
+              "required": true,
+              "default": null,
+              "constraints": []
+            },
+            "memory_id": {
+              "annotation": "str",
+              "required": true,
+              "default": null,
+              "constraints": []
+            },
+            "language_type": {
+              "annotation": "str | None",
+              "required": false,
+              "default": "zh",
+              "constraints": []
+            }
+          }
+        }
+      },
+      "response": {
+        "model": "src.common.responses.ApiResponse[Annotated[Union[EpisodicDetails, SemanticDetails], FieldInfo(annotation=NoneType, required=True, discriminator='memory_type')]]",
+        "status_code": 200,
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "required": false,
+            "default": 0,
+            "constraints": []
+          },
+          "msg": {
+            "annotation": "str",
+            "required": false,
+            "default": "OK",
+            "constraints": []
+          },
+          "data": {
+            "annotation": "src.schemas.explicit_memory.EpisodicDetails | src.schemas.explicit_memory.SemanticDetails",
+            "required": true,
+            "default": null,
+            "constraints": [],
+            "variants": {
+              "src.schemas.explicit_memory.EpisodicDetails": {
+                "fields": {
+                  "memory_type": {
+                    "annotation": "Literal[episodic]",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "title": {
+                    "annotation": "Any",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "content": {
+                    "annotation": "Any",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "emotion": {
+                    "annotation": "Any",
+                    "required": false,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "created_at": {
+                    "annotation": "int | None",
+                    "required": false,
+                    "default": null,
+                    "constraints": []
+                  }
+                }
+              },
+              "src.schemas.explicit_memory.SemanticDetails": {
+                "fields": {
+                  "memory_type": {
+                    "annotation": "Literal[semantic]",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "name": {
+                    "annotation": "Any",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "core_definition": {
+                    "annotation": "Any",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "detailed_notes": {
+                    "annotation": "Any",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "created_at": {
+                    "annotation": "int | None",
+                    "required": false,
+                    "default": null,
+                    "constraints": []
+                  }
+                }
+              }
+            }
+          },
+          "error": {
+            "annotation": "str",
+            "required": false,
+            "default": "",
+            "constraints": []
+          },
+          "time": {
+            "annotation": "int",
+            "required": false,
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "constraints": []
+          }
+        }
+      }
+    },
+    "POST /internal/v1/memory/implicit-memory/generate_profile": {
+      "endpoint": "generate_profile",
+      "parameters": {
+        "body:body": {
+          "in": "body",
+          "annotation": "src.schemas.implicit_memory_generation.GenerateProfileRequest",
+          "required": true,
+          "default": null,
+          "constraints": [],
+          "fields": {
+            "end_user_id": {
+              "annotation": "str",
+              "required": true,
+              "default": null,
+              "constraints": []
+            }
+          }
+        }
+      },
+      "response": {
+        "model": "src.common.responses.ApiResponse[SnapshotSection]",
+        "status_code": 200,
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "required": false,
+            "default": 0,
+            "constraints": []
+          },
+          "msg": {
+            "annotation": "str",
+            "required": false,
+            "default": "OK",
+            "constraints": []
+          },
+          "data": {
+            "annotation": "src.schemas.implicit_memory.SnapshotSection",
+            "required": true,
+            "default": null,
+            "constraints": [],
+            "fields": {
+              "root": {
+                "annotation": "Any",
+                "required": true,
+                "default": null,
+                "constraints": []
+              }
+            }
+          },
+          "error": {
+            "annotation": "str",
+            "required": false,
+            "default": "",
+            "constraints": []
+          },
+          "time": {
+            "annotation": "int",
+            "required": false,
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "constraints": []
+          }
+        }
+      }
     }
   },
   "schema": 1

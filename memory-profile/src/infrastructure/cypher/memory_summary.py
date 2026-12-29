@@ -211,3 +211,50 @@ def build_implicit_summary_list_query(*, filter_start: bool, filter_end: bool) -
         LIMIT $limit
         """
     return query
+
+
+# The portal uses MemorySummary element IDs, not SceneCommunity business IDs.
+SUMMARY_OVERVIEW_QUERY = """
+MATCH (s:MemorySummary {end_user_id: $uid})
+WHERE s.delete_at IS NULL
+WITH s, coalesce(toIntegerOrNull(toString(s.created_at)),
+                 datetime(toString(s.created_at)).epochMillis) AS created
+ORDER BY created DESC, elementId(s)
+RETURN count(s) AS total_all,
+       collect(CASE WHEN ($since IS NULL OR created >= $since)
+                     AND ($episodic_type = 'all' OR s.memory_type = $episodic_type)
+                     AND ($keyword = '' OR toLower(s.name) CONTAINS toLower($keyword))
+                THEN {id: elementId(s), title: coalesce(nullIf(s.name, ''), '未命名'),
+                      type: coalesce(s.memory_type, ''), created_at: created}
+               END) AS episodic_memories
+"""
+
+SUMMARY_DETAILS_QUERY = """
+MATCH (s:MemorySummary {end_user_id: $uid})
+WHERE elementId(s) = $summary_id AND s.delete_at IS NULL
+CALL (s) {
+    MATCH (s)-[:DERIVED_FROM_STATEMENT]->(st:Statement {end_user_id: $uid})
+    WHERE st.delete_at IS NULL AND st.statement <> ''
+    WITH DISTINCT st ORDER BY st.created_at, elementId(st)
+    RETURN collect(st.statement) AS content_records
+}
+CALL (s) {
+    MATCH (s)-[:DERIVED_FROM_STATEMENT]->(st:Statement {end_user_id: $uid})
+          -[:REFERENCES_ENTITY]->(e:ExtractedEntity {end_user_id: $uid})
+    WHERE st.delete_at IS NULL AND e.delete_at IS NULL
+      AND e.name <> '' AND e.activation_value IS NOT NULL
+    WITH e.name AS name, max(e.activation_value) AS score
+    ORDER BY score DESC, name LIMIT 3
+    RETURN collect(name) AS involved_objects
+}
+CALL (s) {
+    MATCH (s)-[:DERIVED_FROM_STATEMENT]->(st:Statement {end_user_id: $uid})
+    WHERE st.delete_at IS NULL AND st.emotion_type <> '' AND st.emotion_intensity IS NOT NULL
+    WITH st ORDER BY st.emotion_intensity DESC, elementId(st) LIMIT 1
+    RETURN head(collect(st.emotion_type)) AS emotion
+}
+RETURN elementId(s) AS id, coalesce(s.memory_type, '') AS episodic_type,
+       coalesce(toIntegerOrNull(toString(s.created_at)),
+                datetime(toString(s.created_at)).epochMillis) AS created_at,
+       involved_objects, content_records, emotion
+"""

@@ -3,16 +3,33 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 from src.common.errors import BizCode, ProfileError
 from src.common.normalization import datetime_to_epoch_ms
+from src.common.vocabulary import normalize_emotion_type_or_raw
 from src.repositories.episodic_memory import EpisodicMemoryRepository
 from src.runtime import ProfileRuntime
-from src.schemas.episodic_memory import DetailsData, OverviewData
+from src.schemas.episodic_memory import (
+    DetailsData,
+    OverviewData,
+    SummaryDetailsData,
+    SummaryOverviewData,
+)
 from src.services.end_user import EndUserService
+
+
+def _summary_since(time_range: str) -> int | None:
+    if time_range == "all":
+        return None
+    start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    if time_range == "this_week":
+        start -= timedelta(days=start.weekday())
+    elif time_range == "this_month":
+        start = start.replace(day=1)
+    return datetime_to_epoch_ms(start)
 
 
 def _community(row: dict[str, Any]) -> dict[str, Any]:
@@ -48,6 +65,38 @@ class EpisodicMemoryService:
         if not await self.users.exists_in_workspace(user_id, workspace_id):
             raise ProfileError(BizCode.USER_NOT_FOUND, "终端用户不存在或不可访问")
         return user_id
+
+    async def summary_overview(
+        self,
+        workspace_id: UUID,
+        end_user_id: str,
+        time_range: str,
+        episodic_type: str,
+        title_keyword: str | None,
+    ) -> SummaryOverviewData:
+        user_id = await self._authorize(end_user_id, workspace_id)
+        async with asyncio.timeout(5):
+            result = await self.repo.summary_overview(
+                str(user_id),
+                _summary_since(time_range),
+                episodic_type,
+                (title_keyword or "").strip(),
+            )
+        items = result["episodic_memories"]
+        return SummaryOverviewData(
+            total=len(items), total_all=result["total_all"], episodic_memories=items
+        )
+
+    async def summary_details(
+        self, workspace_id: UUID, end_user_id: str, summary_id: str
+    ) -> SummaryDetailsData:
+        user_id = await self._authorize(end_user_id, workspace_id)
+        async with asyncio.timeout(5):
+            row = await self.repo.summary_details(str(user_id), summary_id)
+        if row is None:
+            raise ProfileError(BizCode.INVALID_PARAMETER, "情景记忆不存在")
+        row["emotion"] = normalize_emotion_type_or_raw(row["emotion"]) or ""
+        return SummaryDetailsData.model_validate(row)
 
     async def overview(
         self,
