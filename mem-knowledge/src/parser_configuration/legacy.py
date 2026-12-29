@@ -185,6 +185,20 @@ def document_configuration_from_legacy(
     if not isinstance(data, dict):
         raise KnowledgeError.from_code("KB_PARSER_CONFIG_OBJECT_REQUIRED")
     try:
+        if current is not None:
+            # 旧客户端只保存解析参数时，保留文件类型和已有分块规则。
+            saved = to_legacy(current, include_extras=False)
+            inherited = {
+                spec.legacy_path: saved[spec.legacy_path]
+                for spec in fields_for(Scope.DOCUMENT)
+                if spec.legacy_path in saved and (
+                    spec.api_path.startswith("chunking.")
+                    or spec.column in {"doc_type", "auto_questions"}
+                )
+            }
+            if "parent_chunk_mode" not in data:
+                inherited["parent_child_mode"] = current.chunk_method == "parent_child"
+            data = {**inherited, **data}
         validate_legacy_qa(data)
         normalized = normalize_document_parser_config(data)
         if knowledge.index_strategy == "wiki" and float(normalized.get("auto_questions") or 0) > 0:

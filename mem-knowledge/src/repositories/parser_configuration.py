@@ -270,7 +270,13 @@ class ParserConfigurationRepository:
                         Knowledge.status != 2,
                     ).exists(),
                 )
-                .values(updated_at=utcnow_naive(), chunk_policy_pending=False)
+                .values(
+                    updated_at=utcnow_naive(),
+                    chunk_policy_pending=(
+                        False if knowledge.chunk_method is not None
+                        else document.chunk_policy_pending
+                    ),
+                )
                 .returning(Document.id)
             )
             if changed is None:

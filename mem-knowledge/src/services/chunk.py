@@ -48,6 +48,7 @@ from .chunk_policy import (
     confirm_pending_document,
     inherit_pending_chunking,
     inherited_configuration,
+    validate_chunk_method,
 )
 from .document_models import load_workspace_media_models_async, resolve_document_models
 from .document_processing import (
@@ -97,6 +98,7 @@ async def get_chunk_document_snapshot(
     principal: Principal,
     *,
     include_file: bool = False,
+    for_qa_import: bool = False,
 ) -> ChunkDocumentSnapshot:
     knowledge = await knowledge_service.get_knowledge(db, knowledge_id, principal)
     if knowledge is None:
@@ -131,6 +133,11 @@ async def get_chunk_document_snapshot(
     if document.chunk_policy_pending:
         preset = await inherited_configuration(db, knowledge_id, configuration)
         saved = inherit_pending_chunking(saved, preset)
+    if for_qa_import:
+        # 存量普通文档可能位于父子库，追加问答须同时满足文档和库的限制。
+        if saved.chunk_method == "parent_child":
+            raise KnowledgeError.from_code("KB_PARENT_CHILD_CHUNK_TYPE_REQUIRED")
+        await validate_chunk_method(db, knowledge_id, configuration, "custom")
     workspace_models = await load_workspace_media_models_async(db, saved, configuration, workspace)
     models = resolve_document_models(
         saved, configuration, workspace_models=workspace_models,

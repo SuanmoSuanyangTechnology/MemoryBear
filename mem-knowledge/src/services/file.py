@@ -344,10 +344,12 @@ async def upload_content(
     if knowledge is None:
         raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
     current_knowledge = knowledge_configuration(knowledge)
-    pending = parser_config is None and current_knowledge.chunk_method is None
+    pending = False
     if parser_config is None:
         parser_config = _document_parser_config()
         preset = await inherited_configuration(db, kb_id, current_knowledge)
+        # 存量文档已确定分组时，上传直接继承，只有真正未选组的文件才是占位。
+        pending = preset.chunk_method is None
         if inherit_parser_config or preset.chunk_method == "parent_child":
             parser_config.update(to_legacy(preset))
     try:

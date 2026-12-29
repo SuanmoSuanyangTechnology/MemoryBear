@@ -25,7 +25,7 @@ from ..models.owned import (
     Knowledge,
     KnowledgeMetadataBinding,
 )
-from ..parser_configuration import to_runtime
+from ..parser_configuration import to_legacy, to_runtime
 from ..parser_configuration.legacy import (
     document_configuration_from_legacy,
 )
@@ -51,7 +51,11 @@ from ..tasks.state import PARSE_CLAIM_PREFIX
 from ..utils.datetime_utils import utcnow_naive
 from . import file as file_service
 from . import knowledge as knowledge_service
-from .chunk_policy import validate_document_chunk_mode
+from .chunk_policy import (
+    inherit_pending_chunking,
+    inherited_configuration,
+    validate_document_chunk_mode,
+)
 from .document_mutation_guard import (
     DocumentMutationLeaseLost,
     async_document_mutation_guard,
@@ -302,10 +306,17 @@ async def prepare_document_update(
             parser_config = normalize_document_parser_config(parser_config)
         except (ValueError, GraphPipelineConfigError) as exc:
             raise KnowledgeError.from_code("KB_DOCUMENT_PARSER_CONFIG_INVALID") from exc
-        update_fields["parser_config"] = parser_config
         current_document = document_configuration(document)
+        initial = current_document
+        if document.chunk_policy_pending:
+            preset = await inherited_configuration(db, knowledge.id, current_knowledge)
+            initial = inherit_pending_chunking(current_document, preset)
         next_document = document_configuration_from_legacy(
-            parser_config, current_knowledge, current=current_document
+            parser_config, current_knowledge, current=initial
+        )
+        # 把已校验的占位分组带入提交阶段，避免持锁重新扫描历史记录。
+        update_fields["parser_config"] = (
+            to_legacy(next_document) if document.chunk_policy_pending else parser_config
         )
         await validate_document_chunk_mode(
             db, knowledge.id, current_knowledge, next_document,
@@ -374,7 +385,8 @@ async def apply_document_update(
                 db, knowledge.id, current_knowledge, next_document,
                 current=(
                     current_document
-                    if plan.existing_chunk_method == current_document.chunk_method
+                    if not document.chunk_policy_pending
+                    and plan.existing_chunk_method == current_document.chunk_method
                     else None
                 ),
             )
@@ -389,7 +401,8 @@ async def apply_document_update(
                 )
             )
         await repository.write_document(plan.knowledge_id, document, lambda _: next_document)
-        document.chunk_policy_pending = False
+        if knowledge_configuration(knowledge).chunk_method is not None:
+            document.chunk_policy_pending = False
     graph_config = to_runtime(knowledge_configuration(knowledge))
     for name in _EDITABLE_FIELDS.intersection(plan.update_fields) - {"parser_config"}:
         setattr(document, name, plan.update_fields[name])

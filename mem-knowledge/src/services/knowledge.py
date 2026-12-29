@@ -26,7 +26,6 @@ from ..models.owned import Knowledge, KnowledgeType, PermissionType
 from ..models.references import ModelBase, ModelConfig, ModelProvider, User
 from ..parser_configuration import KnowledgeConfiguration, to_legacy, to_runtime
 from ..parser_configuration.api import patch_configuration
-from ..parser_configuration.conversion import get_path
 from ..parser_configuration.legacy import update_knowledge_configuration
 from ..rag.knowledge_graph.config import GraphPipeline
 from ..repositories import knowledge as knowledge_repository
@@ -774,26 +773,17 @@ async def prepare_knowledge_update(
         plan = replace(
             plan, enables_graph=not current_config.graph_enabled and next_config.graph_enabled,
         )
-        await _check_chunk_mode(db, knowledge, plan, current_config, next_config)
+        await _check_chunk_mode(db, knowledge, current_config, next_config)
     return plan
 
 
 async def _check_chunk_mode(
     db: AsyncSession,
     knowledge: Knowledge,
-    plan: KnowledgeUpdatePlan,
     current: KnowledgeConfiguration,
     proposed: KnowledgeConfiguration,
 ) -> None:
-    if (
-        not knowledge.is_folder
-        and (
-            plan.parser_config_update is not None
-            or get_path(plan.processing_configuration or {}, "defaults.chunking.method", None)
-            is not None
-        )
-        and proposed.chunk_method != current.chunk_method
-    ):
+    if not knowledge.is_folder and proposed.chunk_method != current.chunk_method:
         await validate_chunk_method(db, knowledge.id, current, proposed.chunk_method)
 
 
@@ -874,7 +864,7 @@ async def apply_knowledge_update(
         raise plan.write_input_error
     # 历史证据已在准备阶段校验。并发首次确认会原子设置库级方法，锁内只复核最新值。
     if current_config.chunk_method is not None:
-        await _check_chunk_mode(db, knowledge, plan, current_config, next_config)
+        await _check_chunk_mode(db, knowledge, current_config, next_config)
     if not current_config.graph_enabled and next_config.graph_enabled:
         # 并发关闭图谱后，本次保存可能变成未经授权的开启操作。
         if not plan.enables_graph:

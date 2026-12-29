@@ -171,12 +171,20 @@ async def discard_unpublished_qa_upload(
 ) -> None:
     try:
         async with runtime.database.async_session() as db:
-            if outcome.qa_init is not None:
-                await db.run_sync(
-                    lambda session: ParserConfigurationRepository(session).undo_qa_initialization(
-                        plan.kb_id, outcome.document_id, outcome.qa_init,
+            ticket = outcome.qa_init
+            if ticket is not None and ticket.version is not None:
+                # 补偿旧策略失败时只撤销该步，继续清理明确未投递的文件、文档和指纹。
+                try:
+                    async with db.begin_nested():
+                        await db.run_sync(
+                            lambda session: ParserConfigurationRepository(session)
+                            .undo_qa_initialization(plan.kb_id, outcome.document_id, ticket)
+                        )
+                except Exception:
+                    logger.exception(
+                        "还原未派发问答的分块策略失败 kb_id=%s document_id=%s",
+                        plan.kb_id, outcome.document_id,
                     )
-                )
             await db.execute(delete(Document).where(
                 Document.id == outcome.document_id, Document.file_id == outcome.file_id,
             ))

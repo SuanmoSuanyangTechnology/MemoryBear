@@ -389,9 +389,8 @@ async def import_qa_chunks(
             kb_id,
             document_id,
             principal,
+            for_qa_import=True,
         )
-        if snapshot.parent_child_mode:
-            raise KnowledgeError.from_code("KB_PARENT_CHILD_CHUNK_TYPE_REQUIRED")
         if snapshot.chunk_policy_pending:
             await chunk_service.confirm_pending_snapshot(db, snapshot)
             await db.commit()
