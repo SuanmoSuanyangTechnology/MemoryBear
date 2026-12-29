@@ -176,8 +176,8 @@ class KBGrpcAsyncInvokeTransport(GrpcAsyncInvokeTransport):
     async def call(self, request: InvokeRequest, target: InvokeTarget) -> Any:
         try:
             with Generation(request, target) as generation:
-                result = await super().call(request, target)
-                generation.capture(result)
+                result, usage = await super()._call_with_usage(request, target)
+                generation.capture(result, usage=usage)
                 return result
         except RemoteInvokeError as exc:
             raise to_invoke_error(exc) from exc
@@ -200,8 +200,8 @@ class KBGrpcSyncInvokeTransport(GrpcSyncInvokeTransport):
     def call(self, request: InvokeRequest, target: InvokeTarget) -> Any:
         try:
             with Generation(request, target) as generation:
-                result = super().call(request, target)
-                generation.capture(result)
+                result, usage = super()._call_with_usage(request, target)
+                generation.capture(result, usage=usage)
                 return result
         except RemoteInvokeError as exc:
             raise to_invoke_error(exc) from exc

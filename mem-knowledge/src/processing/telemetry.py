@@ -10,11 +10,14 @@ from contextvars import Context, ContextVar
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from threading import Lock
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from ..application.config import KnowledgeSettings
 from .summary import MODEL_PATTERN, Summary, identifier, mode_for, process_identity
+
+if TYPE_CHECKING:
+    from redbear_model.runtime.remote import InvokeUsageFrame
 
 logger = logging.getLogger(__name__)
 # 内部仍使用稳定事件编码。只在 Langfuse 上报边界使用固定中文名称。
@@ -551,7 +554,27 @@ class Generation:
             self.span.record(inputs={"模型": model})
         self.span.record(outputs=outputs)
 
-    def capture(self, value: Any) -> None:
+    def _usage_event(self, event: dict, *, fallback: bool) -> None:
+        # 不透传计量事件中的租户、渠道或原始报文。使用事件标识区分同一请求内的多次调用。
+        if event_id := identifier(event.get("event_id")):
+            self.span.metadata["usage_event_id"] = event_id
+        if not fallback:
+            # 流式用量帧维持原有提取规则，最终帧可覆盖先前的分片统计。
+            self._result(event)
+            return
+        existing = self.usage.get("usage_details", {})
+        extra = {}
+        for key in ("input", "output"):
+            value = event.get(key + "_tokens")
+            # 文本向量化没有输出 Token，未计量时的默认 0 也不能作为实测值。
+            if key in existing or (self.expected is not None and value == 0):
+                continue
+            extra[key + "_tokens"] = value
+        if "model" not in self.usage:
+            extra["model_name"] = event.get("model_name")
+        self._result(extra)
+
+    def capture(self, value: Any, *, usage: InvokeUsageFrame | None = None) -> None:
         if self.span is None:
             return
         try:
@@ -562,11 +585,18 @@ class Generation:
                 self.span.record(outputs={"使用备用模型": True})
             elif status is not None and status != "ok":
                 self.span.record(result="failure", code="KB_MODEL_INVOKE_FAILED")
-            data = getattr(value, "event", None) or getattr(value, "message", None)
+            event = getattr(value, "event", None)
+            if isinstance(event, dict):
+                self._usage_event(event, fallback=False)
+                return
+            data = getattr(value, "message", None)
             if data is None:
                 data = getattr(value, "data", value)
             if isinstance(data, dict):
                 self._result(data)
+            if usage is not None:
+                # 非流式结果和独立用量帧描述同一次调用，按字段补缺，不重复累加。
+                self._usage_event(usage.event, fallback=True)
         except Exception as exc:
             _failure("提取模型统计", exc)
 
