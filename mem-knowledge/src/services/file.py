@@ -38,7 +38,7 @@ from ..parser_configuration.legacy import (
     document_configuration_from_legacy,
 )
 from ..rag.knowledge_graph import GraphPipelineConfigError
-from ..rag.parser_config import normalize_document_parser_config
+from ..rag.parser_config import DEFAULT_CHUNK_TOKEN_NUM, normalize_document_parser_config
 from ..repositories import document as document_repository
 from ..repositories import file as file_repository
 from ..repositories.parser_configuration import (
@@ -316,7 +316,7 @@ async def create_folder(
 def _document_parser_config() -> dict[str, Any]:
     return {
         "layout_recognize": "plain",
-        "chunk_token_num": 128,
+        "chunk_token_num": DEFAULT_CHUNK_TOKEN_NUM,
         "delimiter": "\n",
         "auto_keywords": 0,
         "auto_questions": 0,

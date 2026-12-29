@@ -204,6 +204,9 @@ def document_configuration_from_legacy(
             data = {**inherited, **data}
         validate_legacy_qa(data)
         normalized = normalize_document_parser_config(data)
+        if current is None:
+            # 新文档缺省时沿用知识库配置，历史快照仍按原版本的缺省值解读。
+            normalized.setdefault("chunk_token_num", knowledge.chunk_token_num)
         if knowledge.index_strategy == "wiki" and float(normalized.get("auto_questions") or 0) > 0:
             raise ValueError("wiki_qa_conflict")
         config = cast(DocumentConfiguration, from_legacy(normalized, Scope.DOCUMENT).config)
