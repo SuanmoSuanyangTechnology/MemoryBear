@@ -29,19 +29,11 @@ class WorkspaceDefaultModelPreset(ReadOnlyBase):
 
     id = Column(UUID(as_uuid=True), primary_key=True)
     singleton_key = Column(String, nullable=False)
-    # Legacy config-id slots remain readable during the compatibility window.
     llm_model_config_id = Column(UUID(as_uuid=True), nullable=True)
     embedding_model_config_id = Column(UUID(as_uuid=True), nullable=True)
     rerank_model_config_id = Column(UUID(as_uuid=True), nullable=True)
     vision_model_config_id = Column(UUID(as_uuid=True), nullable=True)
     audio_model_config_id = Column(UUID(as_uuid=True), nullable=True)
     video_model_config_id = Column(UUID(as_uuid=True), nullable=True)
-    # Directory-id slots are the target write shape for new workspaces.
-    llm_model_base_id = Column(UUID(as_uuid=True), nullable=True)
-    embedding_model_base_id = Column(UUID(as_uuid=True), nullable=True)
-    rerank_model_base_id = Column(UUID(as_uuid=True), nullable=True)
-    vision_model_base_id = Column(UUID(as_uuid=True), nullable=True)
-    audio_model_base_id = Column(UUID(as_uuid=True), nullable=True)
-    video_model_base_id = Column(UUID(as_uuid=True), nullable=True)
     created_at = Column(DateTime, nullable=True)
     updated_at = Column(DateTime, nullable=True)

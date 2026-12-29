@@ -14,10 +14,15 @@ from redbear_model.contracts import (
 )
 from redbear_model.errors import ProviderDependencyMissingError
 
+DASHSCOPE_COMPATIBLE_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+DASHSCOPE_NATIVE_BASE = "https://dashscope.aliyuncs.com/api/v1"
+DASHSCOPE_API_BASES = frozenset({DASHSCOPE_COMPATIBLE_BASE, DASHSCOPE_NATIVE_BASE})
+
 
 def is_qwen3_vl_embedding(config: ResolvedModelConfig) -> bool:
     return (
         config.provider is ModelProvider.DASHSCOPE
+        and config.protocol is None
         and config.profile.type is ModelType.EMBEDDING
         and config.model_name == "qwen3-vl-embedding"
         and Modality.IMAGE in config.profile.input_modalities

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import Any
 
@@ -10,11 +11,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from ..errors import BizCode, BusinessException
-from ..infrastructure.redis_cache import invalidate_workspace_model_options
+from ..infrastructure.redis_cache import (
+    invalidate_runtime_model_info,
+    invalidate_workspace_model_options,
+)
 from ..models.models_model import (
     LLM_FAMILY_TYPES,
     ModelBase,
-    ModelChannel,
     ModelConfig,
     ModelProvider,
 )
@@ -23,6 +26,9 @@ from .model_catalog_service import _display_name, _listing_status, _metadata
 from .model_impact_service import collect_model_impact
 from .model_pricing_service import ModelPricingService
 from .model_profile_view import normalize_type
+from .official_model_config import sync_official_public_configs as _sync_public_configs
+
+logger = logging.getLogger(__name__)
 
 _PLAZA_TYPE_KEYS = ("llm", "omni", "image", "video", "asr", "embedding", "rerank")
 _PLAZA_TYPE_ALIASES = {
@@ -169,7 +175,7 @@ class ModelPlazaService:
         model_type: str | None = None,
         is_official: bool | None = None,
     ) -> dict[str, Any]:
-        added_exists = (
+        added_exists = or_(
             db.query(ModelConfig.id)
             .filter(
                 ModelConfig.tenant_id == tenant_id,
@@ -177,13 +183,22 @@ class ModelPlazaService:
                 ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
                 ModelConfig.channel_id.is_(None),
             )
-            .exists()
+            .exists(),
+            db.query(ModelConfig.id)
+            .filter(
+                ModelConfig.model_id == ModelBase.id,
+                ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
+                ModelConfig.channel_id.is_(None),
+                ModelConfig.is_public.is_(True),
+            )
+            .exists(),
         )
-        base_filters = [ModelBase.provider == ModelProvider.SPEEDBEAR.value]
+        base_filters = [
+            ModelBase.provider == ModelProvider.SPEEDBEAR.value,
+            ModelBase.listing_status == "listed",
+        ]
         if only_added:
             base_filters.append(added_exists)
-        else:
-            base_filters.append(ModelBase.listing_status == "listed")
         if keyword and keyword.strip():
             pattern = f"%{keyword.strip()}%"
             base_filters.append(
@@ -221,10 +236,14 @@ class ModelPlazaService:
             db.query(func.count(func.distinct(ModelConfig.model_id)))
             .join(ModelBase, ModelConfig.model_id == ModelBase.id)
             .filter(
-                ModelConfig.tenant_id == tenant_id,
                 ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
                 ModelConfig.channel_id.is_(None),
                 ModelBase.provider == ModelProvider.SPEEDBEAR.value,
+                ModelBase.listing_status == "listed",
+                or_(
+                    ModelConfig.tenant_id == tenant_id,
+                    ModelConfig.is_public.is_(True),
+                ),
             )
             .all()
         )
@@ -250,10 +269,13 @@ class ModelPlazaService:
         config_rows = (
             db.query(ModelConfig)
             .filter(
-                ModelConfig.tenant_id == tenant_id,
                 ModelConfig.model_id.in_(model_ids),
                 ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
                 ModelConfig.channel_id.is_(None),
+                or_(
+                    ModelConfig.tenant_id == tenant_id,
+                    ModelConfig.is_public.is_(True),
+                ),
             )
             .order_by(
                 ModelConfig.is_active.desc(), ModelConfig.created_at.asc(), ModelConfig.id.asc()
@@ -262,8 +284,14 @@ class ModelPlazaService:
         )
         config_by_model: dict[uuid.UUID, ModelConfig] = {}
         for config in config_rows:
-            if config.model_id is not None:
-                config_by_model.setdefault(config.model_id, config)
+            if config.model_id is None:
+                continue
+            current = config_by_model.get(config.model_id)
+            if current is None or (
+                bool(getattr(config, "is_public", False))
+                and not bool(getattr(current, "is_public", False))
+            ):
+                config_by_model[config.model_id] = config
         items = [
             _public_model_payload(
                 row,
@@ -302,14 +330,24 @@ class ModelPlazaService:
         existing = (
             db.query(ModelConfig)
             .filter(
-                ModelConfig.tenant_id == tenant_id,
                 ModelConfig.model_id == model.id,
                 ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
                 ModelConfig.channel_id.is_(None),
+                or_(
+                    ModelConfig.tenant_id == tenant_id,
+                    ModelConfig.is_public.is_(True),
+                ),
             )
             .first()
         )
         if existing is not None:
+            raise BusinessException("模型已添加", BizCode.RESOURCE_ALREADY_EXISTS)
+        if bool(getattr(model, "is_official", False)):
+            # Official models are shared public configs; repair a missing row, then
+            # report the model as already added.
+            _sync_public_configs(db, [model])
+            db.commit()
+            invalidate_workspace_model_options((), public_catalog_changed=True)
             raise BusinessException("模型已添加", BizCode.RESOURCE_ALREADY_EXISTS)
 
         config = _build_tenant_platform_config(model, tenant_id=tenant_id)
@@ -342,17 +380,22 @@ class ModelPlazaService:
         }
 
     @staticmethod
+    def _invalidate_official_configs(result) -> None:
+        for config in (*result.created, *result.updated):
+            try:
+                invalidate_runtime_model_info(config.id)
+            except Exception:
+                logger.warning("Official model runtime cache invalidation failed", exc_info=True)
+        invalidate_workspace_model_options((), public_catalog_changed=True)
+
+    @staticmethod
     def provision_official_model_for_tenants(
         db: Session,
         model_base_id: uuid.UUID,
         *,
         batch_size: int = 500,
     ) -> int:
-        """Backfill an official, listed model to tenants with a platform channel.
-
-        Existing tenant configs are never modified or reactivated. Each batch
-        uses one existence query and one bulk insert, then commits separately.
-        """
+        """Ensure the shared public config for one official, listed model."""
         return ModelPlazaService.provision_official_models_for_tenants(
             db, [model_base_id], batch_size=batch_size
         )
@@ -364,10 +407,11 @@ class ModelPlazaService:
         *,
         batch_size: int = 500,
     ) -> int:
-        """Backfill official, listed models to tenants with a platform channel.
+        """Ensure shared public configs for official, listed models.
 
-        Existing tenant configs are never modified or reactivated. Each tenant
-        batch uses one existence query and one bulk insert, then commits separately.
+        Official configs are not per-tenant copies: one public row is created or a
+        legacy public row is adopted in place, and stale per-tenant official copies
+        are removed.
         """
         if not model_base_ids:
             return 0
@@ -380,107 +424,50 @@ class ModelPlazaService:
         models = [model for model in models if _official_model_available(model)]
         if not models:
             return 0
-        tenant_rows = (
-            db.query(ModelChannel.tenant_id)
-            .filter(
-                ModelChannel.provider == ModelProvider.SPEEDBEAR.value,
-                ModelChannel.source == "platform",
-                ModelChannel.is_active.is_(True),
-            )
-            .distinct()
-            .all()
-        )
-        tenant_ids = sorted({row[0] for row in tenant_rows if row and row[0] is not None}, key=str)
         created = 0
-        for offset in range(0, len(tenant_ids), batch_size):
-            batch = tenant_ids[offset : offset + batch_size]
-            # 与开户、存量补齐按相同次序锁渠道，再复核配置是否已存在。
-            batch = [row[0] for row in db.query(ModelChannel.tenant_id).filter(
-                ModelChannel.tenant_id.in_(batch),
-                ModelChannel.provider == ModelProvider.SPEEDBEAR.value,
-                ModelChannel.source == "platform",
-                ModelChannel.is_active.is_(True),
-                ModelChannel.api_base.is_(None),
-                ~ModelChannel.extra.op("?")("revoked"),
-            ).order_by(ModelChannel.tenant_id).with_for_update().all()]
-            existing = set(
-                db.query(ModelConfig.tenant_id, ModelConfig.model_id)
-                .filter(
-                    ModelConfig.model_id.in_([model.id for model in models]),
-                    ModelConfig.tenant_id.in_(batch),
-                    ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
-                    ModelConfig.channel_id.is_(None),
-                )
-                .all()
-            )
-            missing = [
-                _build_tenant_platform_config(model, tenant_id=tenant_id)
-                for tenant_id in batch
-                for model in models
-                if (tenant_id, model.id) not in existing
-            ]
-            if not missing:
-                db.commit()
-                continue
-            db.add_all(missing)
+        for offset in range(0, len(models), batch_size):
+            batch = models[offset : offset + batch_size]
+            result = _sync_public_configs(db, batch)
             db.commit()
-            created += len(missing)
-            invalidated = tuple(sorted({config.tenant_id for config in missing}, key=str))
-            invalidate_workspace_model_options(invalidated, public_catalog_changed=False)
+            created += len(result.created)
+            if result.created or result.updated or result.deleted_tenant_configs:
+                ModelPlazaService._invalidate_official_configs(result)
         return created
 
     @staticmethod
-    def add_missing_official_models(
-        db: Session, tenant_ids: list[uuid.UUID], *, batch_size: int = 200
-    ) -> int:
-        """调用方已按租户顺序锁定有效平台渠道，配置与渠道在同一事务内提交。"""
-        if not tenant_ids:
-            return 0
+    def _listed_official_models(db: Session) -> list[ModelBase]:
         models = db.query(ModelBase).filter(
             ModelBase.is_official.is_(True),
             ModelBase.listing_status == "listed",
             ModelBase.is_deprecated.is_(False),
         ).order_by(ModelBase.id).all()
-        models = [model for model in models if _official_model_available(model)]
+        return [model for model in models if _official_model_available(model)]
+
+    @staticmethod
+    def add_missing_official_models(
+        db: Session, tenant_ids: list[uuid.UUID], *, batch_size: int = 200
+    ) -> int:
+        """Official models are shared public configs; callers commit the transaction."""
+        models = ModelPlazaService._listed_official_models(db)
         created = 0
         for offset in range(0, len(models), batch_size):
-            batch = models[offset : offset + batch_size]
-            existing = set(
-                db.query(ModelConfig.tenant_id, ModelConfig.model_id).filter(
-                    ModelConfig.tenant_id.in_(tenant_ids),
-                    ModelConfig.model_id.in_([model.id for model in batch]),
-                    ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
-                    ModelConfig.channel_id.is_(None),
-                ).all()
-            )
-            missing = [
-                _build_tenant_platform_config(model, tenant_id=tenant_id)
-                for tenant_id in tenant_ids
-                for model in batch
-                if (tenant_id, model.id) not in existing
-            ]
-            if missing:
-                db.bulk_save_objects(missing)
-                created += len(missing)
+            result = _sync_public_configs(db, models[offset : offset + batch_size])
+            created += len(result.created)
         return created
 
     @staticmethod
     def provision_official_models_for_tenant(
         db: Session, tenant_id: uuid.UUID, *, batch_size: int = 200
     ) -> int:
-        """开通与上架共用渠道行锁，不重复写入，也不恢复已停用的配置。"""
-        from .platform_channel_service import _locked_channel
-
-        with db.begin():
-            channel = _locked_channel(db, tenant_id)
-            if (channel is None or not channel.is_active or "revoked" in channel.extra
-                    or channel.api_base is not None):
-                raise BusinessException("平台渠道不可用", BizCode.FORBIDDEN)
-            created = ModelPlazaService.add_missing_official_models(
-                db, [tenant_id], batch_size=batch_size
-            )
-        if created:
-            invalidate_workspace_model_options((tenant_id,), public_catalog_changed=False)
+        """Maintain shared official configs for a tenant onboarding hook."""
+        models = ModelPlazaService._listed_official_models(db)
+        created = 0
+        for offset in range(0, len(models), batch_size):
+            result = _sync_public_configs(db, models[offset : offset + batch_size])
+            db.commit()
+            created += len(result.created)
+            if result.created or result.updated or result.deleted_tenant_configs:
+                ModelPlazaService._invalidate_official_configs(result)
         return created
 
     @staticmethod
@@ -492,13 +479,21 @@ class ModelPlazaService:
             .options(joinedload(ModelConfig.model_base))
             .filter(
                 ModelConfig.id == model_config_id,
-                ModelConfig.tenant_id == tenant_id,
+                or_(
+                    ModelConfig.tenant_id == tenant_id,
+                    ModelConfig.is_public.is_(True),
+                ),
+                ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
+                ModelConfig.model_id.is_not(None),
                 ModelConfig.channel_id.is_(None),
+                ModelConfig.custom_removed_at.is_(None),
             )
             .first()
         )
         if model_config is None:
             raise BusinessException("模型配置不存在", BizCode.MODEL_NOT_FOUND)
+        if bool(getattr(model_config, "is_public", False)):
+            raise BusinessException("公共模型不可取消", BizCode.STATE_CONFLICT)
         base = model_config.model_base
         if base is not None and bool(getattr(base, "is_official", False)):
             raise BusinessException("官方模型不可取消", BizCode.STATE_CONFLICT)
@@ -530,7 +525,11 @@ class ModelPlazaService:
                     .filter(
                         ModelConfig.id == model_config_id,
                         ModelConfig.tenant_id == tenant_id,
+                        ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
+                        ModelConfig.is_public.is_(False),
+                        ModelConfig.model_id.is_not(None),
                         ModelConfig.channel_id.is_(None),
+                        ModelConfig.custom_removed_at.is_(None),
                     )
                     .with_for_update(of=ModelConfig)
                     .first()

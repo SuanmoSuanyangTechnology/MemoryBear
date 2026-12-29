@@ -4,25 +4,33 @@ from __future__ import annotations
 
 import logging
 import uuid
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import httpx
-from sqlalchemy import Text, and_, cast, or_, update
+from sqlalchemy import and_, case, func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..errors import BizCode, BusinessException
 from ..models.model_supply import ModelCatalogSyncItem, ModelCatalogSyncJob, ModelPriceVersion
-from ..models.models_model import ModelBase, ModelType
+from ..models.models_model import ModelBase, ModelConfig, ModelType
 from ..sensitive import SensitiveDataFilter
 from ..utils.datetime_utils import to_timestamp_ms, utcnow_naive
 from .enterprise_loader import get_platform_semantics
+from .model_feature_rules import normalize_features
 from .model_pricing_rules import (
+    currency_of,
     ensure_supported_dimensions,
+    format_decimal,
+    markup_sale_prices,
     parse_decimal,
     pricing_signature,
+    sale_price_schema,
+    unit_bases_for,
 )
 from .model_pricing_service import (
     ModelPricingService,
@@ -143,7 +151,7 @@ def _mapped_features(tags: list[str]) -> list[str]:
         mapped = _FEATURE_BY_TAG.get(tag.strip().lower())
         if mapped and mapped not in result:
             result.append(mapped)
-    return result
+    return normalize_features(result)
 
 
 def _default_modalities(model_type: str | None) -> tuple[list[str], list[str]]:
@@ -205,6 +213,7 @@ def _prepare_entry(item: dict[str, Any], index: int) -> PreparedCatalogEntry:
     )
     display_name = str(item.get("model_name") or "").strip() or None
     lifecycle = item.get("lifecycle") if isinstance(item.get("lifecycle"), dict) else None
+    features = _mapped_features(raw_tags)
     metadata = {
         "display_name": display_name,
         "category": item.get("category"),
@@ -234,7 +243,7 @@ def _prepare_entry(item: dict[str, Any], index: int) -> PreparedCatalogEntry:
         tags=_string_list(item.get("domain_tags")),
         input_modalities=input_modalities,
         output_modalities=output_modalities,
-        features=_mapped_features(raw_tags),
+        features=features,
         is_omni=str(item.get("category") or "").strip().lower() == "omni",
         metadata=metadata,
         blocking_error=blocking_error,
@@ -285,10 +294,20 @@ def _listing_status(model: Any) -> str:
     return str(getattr(model, "listing_status", "not_listed") or "not_listed")
 
 
+def _markup_rate_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    return format_decimal(Decimal(str(value)), min_places=0, max_places=9)
+
+
 def serialize_catalog_model(
     model: ModelBase, price_version: ModelPriceVersion | None = None
 ) -> dict[str, Any]:
     metadata = _metadata(model)
+    try:
+        price_schema = sale_price_schema(getattr(model, "cost_prices", None), getattr(model, "billing_type", None))
+    except BusinessException:
+        price_schema = None
     return {
         "model_base_id": str(model.id),
         "name": model.name,
@@ -313,6 +332,7 @@ def serialize_catalog_model(
         "features": list(getattr(model, "features", None) or []),
         "is_omni": bool(getattr(model, "is_omni", False)),
         "cost_prices": getattr(model, "cost_prices", None),
+        "sale_price_schema": price_schema,
         "sale_prices": price_version.sale_prices if price_version else None,
         "unit_bases": (price_version.unit_bases if price_version else None),
         "currency": (price_version.currency if price_version else None),
@@ -335,7 +355,7 @@ def _entry_signature(entry: PreparedCatalogEntry) -> dict[str, Any]:
         "tags": entry.tags,
         "input_modalities": entry.input_modalities,
         "output_modalities": entry.output_modalities,
-        "features": entry.features,
+        "features": list(entry.features),
         "is_omni": entry.is_omni,
         "is_official": entry.is_official,
         "billing_type": entry.billing_type,
@@ -394,6 +414,7 @@ def _projected_sale_prices(
         return markup_sale_prices(
             model.cost_prices,
             parse_decimal(current_version.markup_rate, "markup_rate", allow_zero=False),
+            model.billing_type,
         )
     return None
 
@@ -433,6 +454,57 @@ def _entry_snapshot(
         "lifecycle": entry.metadata.get("lifecycle"),
         "pricing_error": entry.metadata.get("pricing_error"),
     }
+
+
+def _sync_platform_config_capabilities(db: Session, models: list[ModelBase]) -> None:
+    """Mirror catalog fields to platform configs read directly by sibling services."""
+    if not models:
+        return
+    ids = [model.id for model in models]
+    values: dict[str, Any] = {
+        "name": case({model.id: model.name for model in models}, value=ModelConfig.model_id),
+        "display_name": case(
+            {model.id: _display_name(model) for model in models}, value=ModelConfig.model_id
+        ),
+        "type": case({model.id: model.type for model in models}, value=ModelConfig.model_id),
+        "logo": case(
+            {model.id: getattr(model, "logo", None) for model in models}, value=ModelConfig.model_id
+        ),
+        "description": case(
+            {model.id: getattr(model, "description", None) for model in models},
+            value=ModelConfig.model_id,
+        ),
+        "capability": case(
+            {model.id: list(model.capability or []) for model in models},
+            value=ModelConfig.model_id,
+        ),
+        "is_omni": case(
+            {model.id: bool(getattr(model, "is_omni", False)) for model in models},
+            value=ModelConfig.model_id,
+        ),
+        "features": case(
+            {model.id: list(model.features or []) for model in models},
+            value=ModelConfig.model_id,
+        ),
+        "input_modalities": case(
+            {model.id: list(model.input_modalities or []) for model in models},
+            value=ModelConfig.model_id,
+        ),
+        "output_modalities": case(
+            {model.id: list(model.output_modalities or []) for model in models},
+            value=ModelConfig.model_id,
+        ),
+    }
+    db.execute(
+        update(ModelConfig)
+        .where(
+            ModelConfig.model_id.in_(ids),
+            ModelConfig.provider == PROVIDER_SPEEDBEAR,
+            ModelConfig.channel_id.is_(None),
+        )
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    )
 
 
 def _apply_entry_to_model(model: ModelBase, entry: PreparedCatalogEntry, now: datetime) -> None:
@@ -479,12 +551,11 @@ class ModelCatalogService:
         if keyword and keyword.strip():
             pattern = f"%{keyword.strip()}%"
             query = query.filter(
-                or_(
-                    ModelBase.name.ilike(pattern),
-                    ModelBase.description.ilike(pattern),
-                    cast(ModelBase.tags, Text).ilike(pattern),
-                    cast(ModelBase.upstream_metadata, Text).ilike(pattern),
-                )
+                func.coalesce(
+                    ModelBase.upstream_metadata["display_name"].as_string(),
+                    ModelBase.name,
+                    "",
+                ).ilike(pattern)
             )
         total = query.count()
         rows = (
@@ -514,7 +585,11 @@ class ModelCatalogService:
         if not model:
             raise BusinessException("模型目录不存在", BizCode.MODEL_NOT_FOUND)
         versions = ModelPricingService.current_versions_for_models(db, [model])
-        return serialize_catalog_model(model, versions.get(model.id))
+        version = versions.get(model.id)
+        payload = serialize_catalog_model(model, version)
+        payload["pricing_mode"] = version.pricing_mode if version else None
+        payload["markup_rate"] = _markup_rate_text(version.markup_rate) if version else None
+        return payload
 
     @staticmethod
     def update_metadata(
@@ -999,6 +1074,92 @@ class ModelCatalogSyncService:
         )
 
     @staticmethod
+    def _auto_configure_official_models(
+        db: Session,
+        models: list[ModelBase],
+        current_versions: dict[uuid.UUID, ModelPriceVersion],
+        *,
+        actor_id: uuid.UUID | None,
+        now: datetime,
+    ) -> None:
+        """Auto-price and auto-list synced official models without overriding manual state."""
+        candidates = [
+            model
+            for model in models
+            if model.provider == PROVIDER_SPEEDBEAR
+            and bool(getattr(model, "is_official", False))
+            and getattr(model, "upstream_catalog_id", None) is not None
+        ]
+        if not candidates:
+            return
+        ids = [model.id for model in candidates]
+        priced_ids = {
+            row[0]
+            for row in db.query(ModelPriceVersion.model_base_id)
+            .filter(ModelPriceVersion.model_base_id.in_(ids))
+            .distinct()
+            .all()
+        }
+        effective_versions = dict(current_versions)
+        rate = Decimal("1")
+        for model in candidates:
+            if model.id in priced_ids:
+                continue
+            if ModelCatalogService._listing_eligibility_error(model) is not None:
+                continue
+            try:
+                sale_prices = markup_sale_prices(
+                    model.cost_prices or {}, rate, model.billing_type
+                )
+                unit_bases = unit_bases_for(model.cost_prices, model.billing_type)
+                currency = currency_of(model.cost_prices)
+            except BusinessException:
+                logger.info("Skip official auto pricing for invalid cost model_id=%s", model.id)
+                continue
+            row = ModelPriceVersion(
+                model_base_id=model.id,
+                version=1,
+                billing_type=model.billing_type,
+                pricing_mode="markup",
+                markup_rate=rate,
+                cost_prices=deepcopy(model.cost_prices),
+                cost_synced_at=model.cost_synced_at,
+                sale_prices=sale_prices,
+                unit_bases=unit_bases,
+                currency=currency,
+                effective_at=now,
+                finalized_at=now,
+                created_by=actor_id,
+                created_at=now,
+                remark="official auto price",
+            )
+            db.add(row)
+            priced_ids.add(model.id)
+            effective_versions[model.id] = row
+
+        for model in candidates:
+            if _listing_status(model) == "listed":
+                continue
+            if (
+                getattr(model, "listed_at", None) is not None
+                or getattr(model, "listed_by", None) is not None
+            ):
+                continue
+            if ModelCatalogService._listing_eligibility_error(model) is not None:
+                continue
+            if (
+                ModelCatalogService._listing_price_error(
+                    model, effective_versions.get(model.id)
+                )
+                is not None
+            ):
+                continue
+            model.listing_status = "listed"
+            model.listed_at = now
+            model.listed_by = actor_id
+            model.updated_at = now
+
+    @staticmethod
     def apply_prepared(
         db: Session,
         *,
@@ -1055,7 +1216,8 @@ class ModelCatalogSyncService:
         changed = 0
         missing = 0
         cost_changed_models: list[ModelBase] = []
-        official_backfill_models: list[ModelBase] = []
+        official_candidates: list[ModelBase] = []
+        mirror_changed_models: list[ModelBase] = []
         deferred_items: list[dict[str, Any]] = []
 
         for entry in entries:
@@ -1097,6 +1259,8 @@ class ModelCatalogSyncService:
                 db.add(model)
                 by_upstream[entry.upstream_catalog_id] = model
                 by_pair[(model.name, model.provider)] = model
+                if bool(getattr(model, "is_official", False)):
+                    official_candidates.append(model)
                 added += 1
                 deferred_items.append(
                     {
@@ -1114,16 +1278,17 @@ class ModelCatalogSyncService:
             has_changed = recovered or _model_signature(existing) != _entry_signature(entry)
             if not has_changed:
                 existing.cost_synced_at = now
+                if bool(getattr(existing, "is_official", False)):
+                    official_candidates.append(existing)
                 continue
 
             old_cost_signature = pricing_signature(getattr(existing, "cost_prices", None))
             old_billing_type = getattr(existing, "billing_type", None)
-            was_official = bool(getattr(existing, "is_official", False))
-            was_listed = _listing_status(existing) == "listed"
             before_snapshot = _model_snapshot(existing, previous_version)
             _apply_entry_to_model(existing, entry, now)
-            if entry.is_official and not was_official and was_listed:
-                official_backfill_models.append(existing)
+            mirror_changed_models.append(existing)
+            if bool(getattr(existing, "is_official", False)):
+                official_candidates.append(existing)
             cost_changed = old_cost_signature != pricing_signature(entry.cost_prices)
             if (
                 cost_changed
@@ -1166,9 +1331,22 @@ class ModelCatalogSyncService:
             model.updated_at = now
 
         db.flush()
+        _sync_platform_config_capabilities(db, mirror_changed_models)
         ModelPricingService.record_cost_changes_batch(
             db, cost_changed_models, current_versions, now=now
         )
+        ModelCatalogSyncService._auto_configure_official_models(
+            db,
+            official_candidates,
+            current_versions,
+            actor_id=getattr(job, "requested_by", None),
+            now=now,
+        )
+        official_public_ids = [
+            model.id
+            for model in official_candidates
+            if _listing_status(model) == "listed"
+        ]
         db.add_all([ModelCatalogSyncItem(job_id=job.id, **item) for item in deferred_items])
         job.counts = {"added": added, "changed": changed, "missing": missing}
         job.status = "succeeded"
@@ -1177,14 +1355,25 @@ class ModelCatalogSyncService:
         job.lease_owner = None
         job.lease_until = None
         db.commit()
-        for model in official_backfill_models:
+        if official_public_ids:
             try:
                 from .model_plaza_service import ModelPlazaService
 
-                ModelPlazaService.provision_official_model_for_tenants(db, model.id)
+                ModelPlazaService.provision_official_models_for_tenants(db, official_public_ids)
             except Exception:
                 db.rollback()
-                logger.exception("Official model backfill failed for %s", model.id)
+                logger.exception(
+                    "Official model public config sync failed for %s", official_public_ids
+                )
+            try:
+                from .model_default_service import backfill_default_model_preset
+
+                filled = backfill_default_model_preset(db)
+                if filled:
+                    logger.info("Default model preset backfilled slots=%s", filled)
+            except Exception:
+                db.rollback()
+                logger.exception("Default model preset backfill failed")
         return True
 
 

@@ -12,6 +12,7 @@ import logging
 import uuid
 from typing import Any, Optional
 
+import httpx
 from error_core.diagnostics import format_diagnostics
 from error_core.messages import user_message
 from fastapi import APIRouter, Depends, Query, Request, Response, status
@@ -191,15 +192,22 @@ def list_custom_connections(
     return success(data=custom_connection.list_connections(db, principal.tenant_id))
 
 
+async def _custom_client(runtime: ProcessRuntime = Depends(get_runtime)) -> httpx.AsyncClient:
+    return runtime.model_runtime.pool.custom_clients().async_client
+
+
 @router.post("/custom/discover", response_model=ApiResponse, dependencies=_discover)
 async def discover_custom_models(
-    body: DiscoverModels, runtime: ProcessRuntime = Depends(get_runtime),
+    request: Request, body: DiscoverModels, client: httpx.AsyncClient = Depends(_custom_client),
     db: AsyncSession = Depends(get_async_db),
     principal: Principal = Depends(get_principal),
+    user: Any = Depends(get_permission_user),
 ) -> dict:
-    client = runtime.model_runtime.pool.custom_clients().async_client
+    async def require_edit() -> None:
+        await _update_model(request, user, db)
+
     return success(data=await custom_connection.discover_models(
-        db, principal.tenant_id, body, client
+        db, principal.tenant_id, body, client, require_edit=require_edit
     ))
 
 
@@ -207,10 +215,11 @@ async def discover_custom_models(
 def create_custom_connection(
     body: CreateConnection, db: Session = Depends(get_sync_db),
     principal: Principal = Depends(get_principal),
+    client: httpx.AsyncClient = Depends(_custom_client),
 ) -> dict | JSONResponse:
     try:
         return success(data=custom_connection.create_connection(
-            db, principal.tenant_id, principal.actor_id, body
+            db, principal.tenant_id, principal.actor_id, body, client
         ))
     except BusinessException as exc:
         if exc.code != BizCode.RESOURCE_ALREADY_EXISTS:
@@ -223,16 +232,18 @@ def create_custom_connection(
 def edit_custom_connection(
     connection_id: uuid.UUID, body: EditConnection, db: Session = Depends(get_sync_db),
     principal: Principal = Depends(get_principal),
+    client: httpx.AsyncClient = Depends(_custom_client),
 ) -> dict:
-    return success(data=custom_connection.maintain(db, principal, connection_id, body))
+    return success(data=custom_connection.maintain(db, principal, connection_id, body, client=client))
 
 
 @router.patch("/custom/models/{config_id}", response_model=ApiResponse, dependencies=_custom_edit)
 def edit_custom_model(
     config_id: uuid.UUID, body: EditModel, db: Session = Depends(get_sync_db),
     principal: Principal = Depends(get_principal),
+    client: httpx.AsyncClient = Depends(_custom_client),
 ) -> dict:
-    return success(data=custom_connection.maintain(db, principal, config_id, body))
+    return success(data=custom_connection.maintain(db, principal, config_id, body, client=client))
 
 
 @router.delete("/custom/models/{config_id}", response_model=ApiResponse, dependencies=_custom_delete)

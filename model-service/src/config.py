@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal
 from urllib.parse import quote_plus
 
-from pydantic import Field, Json, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 
@@ -86,6 +86,11 @@ class ModelServiceSettings(BaseSettings):
         default=SecretStr(""),
         validation_alias="SPEEDBEAR_AUTH_KEY",
     )
+    # Public official SpeedBear model rows reuse the platform system tenant anchor.
+    speedbear_system_tenant_id: str = Field(
+        default="00000000-0000-0000-0000-000000000000",
+        validation_alias="SPEEDBEAR_SYSTEM_TENANT_ID",
+    )
     # 平台代管模型上游（SpeedBear 网关管理面）调用超时
     speedbear_timeout: float = Field(
         default=30.0,
@@ -119,9 +124,6 @@ class ModelServiceSettings(BaseSettings):
         validation_alias="EMBEDDING_MAX_WORKERS",
     )
     model_concurrency: int = Field(default=5, ge=1, validation_alias="MODEL_CONCURRENCY")
-    model_custom_private_targets: Json[tuple[str, ...]] | tuple[str, ...] = Field(
-        default=(), validation_alias="MODEL_CUSTOM_PRIVATE_TARGETS"
-    )
     model_http_max_connections: int = Field(
         default=300,
         ge=1,

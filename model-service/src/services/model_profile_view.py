@@ -27,6 +27,7 @@ from ..errors import BizCode, BusinessException
 from ..models.models_model import LEGACY_CHAT_TYPE
 from ..models.models_model import ModelType as HostModelType
 from ..schemas import model_schema
+from .model_feature_rules import normalize_features
 
 
 def normalize_type(value) -> str | None:
@@ -44,6 +45,20 @@ def _enum_str(values: Sequence[Any] | None) -> list[str]:
     return [str(getattr(item, "value", item)) for item in values or ()]
 
 
+def capability_source(row: Any) -> Any:
+    """Platform model configs follow the catalog ModelBase capability declaration."""
+    base = getattr(row, "model_base", None)
+    provider = str(getattr(row, "provider", "") or "").strip().lower()
+    if (
+        base is not None
+        and getattr(row, "channel_id", None) is None
+        and provider == "speedbear"
+        and hasattr(base, "features")
+    ):
+        return base
+    return row
+
+
 def profile_of(row: Any) -> ModelProfile:
     """ORM 行 / 替身 → profile（ModelConfig 与 ModelBase 通用，getattr 容错）。
 
@@ -54,14 +69,19 @@ def profile_of(row: Any) -> ModelProfile:
     members: tuple[CompositeMember, ...] = ()
     if isinstance(config, dict) and getattr(row, "provider", None) == "composite":
         members = tuple(model_schema.parse_member_specs(config))
+    source = capability_source(row)
+    try:
+        features = normalize_features(_row_list(source, "features"))
+    except BusinessException:
+        features = _row_list(source, "features")
     return ModelProfile.from_stored_fields(
         model_id=getattr(row, "id", None),
         tenant_id=getattr(row, "tenant_id", None),
         type=getattr(row, "type", None),
         provider=getattr(row, "provider", None),
-        input_modalities=_row_list(row, "input_modalities"),
-        output_modalities=_row_list(row, "output_modalities"),
-        features=_row_list(row, "features"),
+        input_modalities=_row_list(source, "input_modalities"),
+        output_modalities=_row_list(source, "output_modalities"),
+        features=features,
         capabilities=_row_list(row, "capability"),
         is_omni=bool(getattr(row, "is_omni", False)),
         members=members,

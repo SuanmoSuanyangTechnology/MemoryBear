@@ -19,7 +19,7 @@ import PageEmpty from '@/components/Empty/PageEmpty';
 import SearchInput from '@/components/SearchInput';
 import { isPrivateAvailable } from '@/utils/private';
 
-import type { PlazaListData, PlazaModelItem } from '@/api/modelManagement';
+import type { PlazaListData, PlazaModelItem } from './types';
 import { MODEL_TYPES } from './plazaConstants';
 import { plazaCls } from './plazaStyles';
 import { formatTypeLabel } from './plazaUtils';
@@ -128,17 +128,19 @@ const PrivateModelManagement: FC = () => {
     plazaListRef.current?.refresh();
   };
 
-  const handleAddModel = (model: PlazaModel) => {
+  const handleAddModel = (model: PlazaModel): Promise<boolean> => (
     addModel(model).then((changed) => {
       if (changed) refreshPlaza();
-    });
-  };
+      return changed;
+    })
+  );
 
-  const handleRemoveModel = (model: PlazaModel) => {
+  const handleRemoveModel = (model: PlazaModel): Promise<boolean> => (
     removeModel(model).then((changed) => {
       if (changed) refreshPlaza();
-    });
-  };
+      return changed;
+    })
+  );
 
   const typeRail = useMemo(() => ([
     { key: 'all', label: t('common.all'), count: typeCounts?.all ?? 0 },

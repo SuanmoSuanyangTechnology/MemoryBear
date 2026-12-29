@@ -139,6 +139,30 @@ def _meter(row, billing_type, terminal):
     return unit, dimensions, quantities
 
 
+def _usage_cache_read(quantities, receipt):
+    total_input = quantities.get('input_tokens')
+    cached = receipt.get('cached_tokens', 0)
+    if (
+        type(total_input) is not int
+        or type(cached) is not int
+        or cached < 0
+        or cached > total_input
+    ):
+        raise BillingError('usage_missing')
+    return (
+        {
+            'input_tokens': total_input - cached,
+            'output_tokens': quantities['output_tokens'],
+            'cache_read_tokens': cached,
+        },
+        {
+            'input_tokens': 'input',
+            'output_tokens': 'output',
+            'cache_read_tokens': 'cache_read',
+        },
+    )
+
+
 def _project(row, price, terminal):
     if price is None or price.finalized_at is None or not isinstance(price.sale_prices, dict):
         raise BillingError('missing_price')
@@ -154,9 +178,10 @@ def _project(row, price, terminal):
     if sale.get('tiers') and 'input_tokens' not in quantities:
         raise BillingError('review')
     selected = _tier(sale, quantities.get('input_tokens'))
-    # The current producer records aggregate tokens only. Never assume zero cache hits.
-    if any(not isinstance(key, str) or key.startswith('cache_') for key in sale.keys() | selected.keys()):
-        raise BillingError('review')
+    if kind == 'usage' and isinstance(selected, dict) and 'cache_read' in selected:
+        quantities, dimensions = _usage_cache_read(quantities, meta['receipt'])
+    # Cache write counters are not reported by upstream; cache_write_* sale keys
+    # stay display-only and legacy price versions may still carry them.
     rates = {}
     for name, key in dimensions.items():
         sale_key = key

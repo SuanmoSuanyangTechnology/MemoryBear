@@ -76,12 +76,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, joinedload
 
 from ..config import current_settings
+from ..errors import BusinessException
 from ..infrastructure.redis import get_async_client, get_sync_client
 from ..infrastructure.redis_cache import invalidate_workspace_model_options
 from ..models.models_model import LLM_FAMILY_TYPES, ModelBase, ModelChannel, ModelConfig
 from ..schemas.model_schema import CompositeMemberSpec, parse_member_specs
 from ..utils.datetime_utils import to_timestamp_ms
 from .channel_service import cipher_from_env
+from .model_feature_rules import normalize_features
+from .model_profile_view import capability_source
 from .usage_load import channel_loads_async, channel_loads_sync
 
 _CHANNEL_CACHE_TTL_MS = 60_000
@@ -161,14 +164,19 @@ def to_profile(row: ModelConfig) -> ModelProfile:
     两态（`from_stored_fields`）：三新列非空 = 新口径行只读新列；为空回退旧列换算
     （回滚窗口旧镜像写入行）；chat→llm 归一、未知枚举跳过在包内收敛。
     """
+    source = capability_source(row)
+    try:
+        features = normalize_features(getattr(source, "features", None) or ())
+    except BusinessException:
+        features = list(getattr(source, "features", None) or ())
     return ModelProfile.from_stored_fields(
         model_id=row.id,
         tenant_id=row.tenant_id,
         type=row.type,
         provider=row.provider,
-        input_modalities=getattr(row, "input_modalities", None) or (),
-        output_modalities=getattr(row, "output_modalities", None) or (),
-        features=getattr(row, "features", None) or (),
+        input_modalities=getattr(source, "input_modalities", None) or (),
+        output_modalities=getattr(source, "output_modalities", None) or (),
+        features=features,
         capabilities=row.capability or (),
         is_omni=bool(row.is_omni),
         members=_profile_members(row),
@@ -211,20 +219,36 @@ LLM_MERGE_KEYS = (
 def supports_custom(provider: str, family: str) -> bool:
     if family in LLM_FAMILY_TYPES:
         return provider in OPENAI_CHAT_PROVIDERS
-    return family == "embedding" and provider in OPENAI_EMBEDDING_PROVIDERS
+    if family == "embedding":
+        return provider in OPENAI_EMBEDDING_PROVIDERS or provider == ModelProvider.DASHSCOPE
+    return provider in {ModelProvider.OPENAI, ModelProvider.DASHSCOPE} and family in {
+        "rerank", "image", "video", "asr",
+    }
+
+
+def supports_custom_profile(row: ModelConfig) -> bool:
+    """按用户声明判断可调用性，不用旧模型的默认模态补齐空声明。"""
+    family = str(row.type)
+    if not supports_custom(str(row.provider), family):
+        return False
+    required_input = "audio" if family == "asr" else "text"
+    if required_input not in row.input_modalities:
+        return False
+    if family in {"embedding", "rerank"}:
+        return True
+    required_output = family if family in {"image", "video"} else "text"
+    return required_output in row.output_modalities
 
 
 def custom_callable(row: ModelConfig, *, enabling: bool = False) -> bool:
-    """存量绑定保留原适配器能力，新连接只开放已声明的兼容对话和文本向量。"""
+    """存量绑定保留原适配器能力，专用连接按类型和输入输出声明判断。"""
     if row.custom_removed_at is not None or row.is_public:
         return False
     if not row.is_active and not (enabling and row.is_legacy_channel):
         return False
     if row.is_legacy_channel:
         return bool(row.type)
-    if not supports_custom(str(row.provider), str(row.type)) or "text" not in row.input_modalities:
-        return False
-    return str(row.type) == "embedding" or "text" in row.output_modalities
+    return supports_custom_profile(row)
 
 
 def _config_snapshot(row: ModelConfig) -> ModelConfigSnapshot:
@@ -1180,6 +1204,55 @@ def candidate_channels_batch_sync(
     return result
 
 
+def has_manual_channel_dependency(
+    db: Session, channel: ModelChannel, removed_ids: set[uuid.UUID],
+) -> bool:
+    """检查可能使用此手动渠道的旧配置、按名称声明的分组和历史成员引用。"""
+    # 旧配置可以按供应商和名称直接选路。空清单表示供应商通用渠道。
+    tenant = channel.tenant_id
+    provider = channel.provider
+    names = set(channel.model_names)
+    scope = (ModelConfig.tenant_id == tenant) | ModelConfig.is_public.is_(True)
+    configs = select(ModelConfig.id).where(
+        scope, ModelConfig.provider == provider, ModelConfig.channel_id.is_(None),
+        ModelConfig.custom_removed_at.is_(None),
+    )
+    if names:
+        configs = configs.where(ModelConfig.name.in_(names))
+    if provider == ModelProvider.SPEEDBEAR:
+        # 受管平台模型不走手动渠道。
+        configs = configs.where(ModelConfig.is_public.is_(False), ModelConfig.model_id.is_(None))
+    if db.scalar(configs.limit(1)) is not None:
+        return True
+
+    # 旧分组可以只有名称而无配置。已迁入另一渠道的同名成员只使用其绑定渠道。
+    groups = db.execute(
+        select(ModelConfig.type, ModelConfig.config["members"]).where(
+            scope, ModelConfig.provider == ModelProvider.COMPOSITE,
+            ModelConfig.custom_removed_at.is_(None),
+        )
+    )
+    pairs = set()
+    for family, members in groups:
+        for member in parse_member_specs({"members": members}):
+            if member.model_config_id is not None:
+                if member.model_config_id in removed_ids:
+                    return True
+                continue
+            if provider == ModelProvider.SPEEDBEAR and family in _PLATFORM_TYPES:
+                continue
+            if member.provider == provider and (not names or member.model_name in names):
+                pairs.add((provider, member.model_name))
+    if not pairs:
+        return False
+    index = _member_configs_sync(db, tenant, list(pairs))
+    for pair in pairs:
+        owner = index.rows.get(pair)
+        if owner is None or owner.channel_id is None:
+            return True
+    return False
+
+
 def affected_config_ids(
     db: Session,
     *,
@@ -1206,6 +1279,7 @@ __all__ = [
     "SOURCE",
     "ResolvedWithPlan",
     "affected_config_ids",
+    "has_manual_channel_dependency",
     "apply_channel_invalidation",
     "broadcast_channel_invalidation",
     "candidate_channels_async",

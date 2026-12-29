@@ -16,6 +16,10 @@ from src.infrastructure.persistence.postgres.memory_config_snapshot import (
     MemoryConfigSnapshot,
     build_memory_config_snapshot,
 )
+from src.infrastructure.persistence.postgres.model_refs import (
+    ModelRefProblem,
+    resolve_model_ref,
+)
 from src.infrastructure.postgres import PostgresManager
 from src.models import (
     EndUser,
@@ -23,16 +27,15 @@ from src.models import (
     MemoryConfigRow,
     ModelConfig,
     Workspace,
-    WorkspaceDefaultModelPreset,
 )
 
 _MODEL_SLOTS = (
-    ("embedding", "embedding_model_config_id", True),
-    ("llm", "llm_model_config_id", True),
-    ("rerank", "rerank_model_config_id", False),
-    ("vision", "vision_model_config_id", False),
-    ("audio", "audio_model_config_id", False),
-    ("video", "video_model_config_id", False),
+    ("embedding", True),
+    ("llm", True),
+    ("rerank", False),
+    ("vision", False),
+    ("audio", False),
+    ("video", False),
 )
 
 
@@ -59,19 +62,22 @@ def resolve_scene_model(
     *,
     required: bool,
 ) -> ModelConfig | None:
-    if raw is None or (isinstance(raw, str) and not raw.strip()):
+    result = resolve_model_ref(session, raw, tenant_id=tenant_id)
+    problem = result.problem
+    if problem is None:
+        return result.model
+    label = slot.title()
+    if problem is ModelRefProblem.MISSING:
         if required:
-            raise ValueError(f"{slot.title()} model ID is required")
+            raise ValueError(f"{label} model ID is required")
         return None
-    model_id = raw if isinstance(raw, UUID) else UUID(raw.strip())
-    model = session.get(ModelConfig, model_id)
-    if model is None:
-        raise ValueError(f"{slot.title()} model {model_id} not found")
-    if tenant_id and not model.is_public and model.tenant_id != tenant_id:
-        raise ValueError(f"{slot.title()} model {model_id} belongs to a different tenant")
-    if not model.is_active:
-        raise ValueError(f"{slot.title()} model {model_id} is inactive")
-    return model
+    if problem is ModelRefProblem.INVALID:
+        raise ValueError(f"{label} model id is not a UUID: {raw!r}")
+    if problem is ModelRefProblem.NOT_FOUND:
+        raise ValueError(f"{label} model {result.model_id} not found")
+    if problem is ModelRefProblem.OTHER_TENANT:
+        raise ValueError(f"{label} model {result.model_id} belongs to a different tenant")
+    raise ValueError(f"{label} model {result.model_id} is inactive")
 
 
 class SqlAlchemySceneCommunityConfiguration(SceneCommunityConfiguration):
@@ -134,27 +140,18 @@ class SqlAlchemySceneCommunityConfiguration(SceneCommunityConfiguration):
         if row is None:
             raise ValueError(f"记忆配置 {config_id} 不可用")
         config, workspace = row
-        preset = None
-        if workspace.is_default_config:
-            preset = session.scalar(
-                select(WorkspaceDefaultModelPreset)
-                .where(WorkspaceDefaultModelPreset.singleton_key == "default")
-                .limit(1)
-            )
-        return resolve_workspace_snapshot(session, config, workspace, preset)
+        return resolve_workspace_snapshot(session, config, workspace)
 
 
 def resolve_workspace_snapshot(
     session: Session,
     config: MemoryConfigRow,
     workspace: Workspace,
-    preset: WorkspaceDefaultModelPreset | None = None,
 ) -> MemoryConfigSnapshot:
-    """Validate the selected model slots and build the full workspace snapshot."""
+    """Validate the workspace's frozen model slots and build its configuration snapshot."""
     models = {}
-    for slot, preset_column, required in _MODEL_SLOTS:
-        # A present preset replaces even empty optional model slots.
-        raw = getattr(preset, preset_column) if preset is not None else getattr(workspace, slot)
+    for slot, required in _MODEL_SLOTS:
+        raw = getattr(workspace, slot)
         models[slot] = resolve_scene_model(
             session, raw, slot, workspace.tenant_id, required=required
         )

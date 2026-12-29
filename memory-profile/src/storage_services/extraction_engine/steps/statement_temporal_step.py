@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 
 class _ExtractedStatement(BaseModel):
-    """Raw statement returned by the LLM (stage-1 five fields only).
+    """Raw statement returned by the LLM (stage-1 four fields only).
 
     statement_type / temporal_type / has_unsolved_reference 已被拆到阶段 2
     （小模型分类器 + 备用 LLM 兜底），statement_id / speaker / dialog_at
@@ -35,12 +35,8 @@ class _ExtractedStatement(BaseModel):
 
     statement: str = Field(
         ...,
-        validation_alias=AliasChoices("statement", "statement_text"),
+        validation_alias=AliasChoices("statement_text", "statement"),
         description="The extracted statement text",
-    )
-    has_emotional_state: bool = Field(
-        False,
-        description="Whether the statement reflects user's emotional state",
     )
     is_permanent: bool = Field(
         False,
@@ -213,7 +209,6 @@ class StatementTemporalExtractionStep(ExtractionStep[StatementStepInput, List[St
                     temporal_type=cls.temporal_type,
                     # relevance=stmt.relevance.strip().upper(),
                     speaker="user",  # default; orchestrator overrides from chunk metadata
-                    has_emotional_state=getattr(stmt, "has_emotional_state", False),
                     is_permanent=getattr(stmt, "is_permanent", False),
                     dialog_at=input_data.dialog_at or "",  # carry through from input
                     valid_at=valid_at,

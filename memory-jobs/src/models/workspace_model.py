@@ -22,7 +22,7 @@ class Workspace(Base):
     #: Temporary identity retention in days; NULL disables cleanup for the space.
     retention_days = Column(Integer, nullable=True)
     memory_config = Column(UUID(as_uuid=True), nullable=True)
-    #: 「模型选择」六列由宿主维护；生成任务只读 ``llm``（默认配置空间改用 preset）。
+    #: 「模型选择」六列由宿主维护；运行时读取空间自身冻结的模型列快照。
     llm = Column(String, nullable=True)
     embedding = Column(String, nullable=True)
     rerank = Column(String, nullable=True)

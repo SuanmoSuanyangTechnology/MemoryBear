@@ -457,7 +457,13 @@ class AgentNode(BaseNode):
                     system_prompt, history = self._merge_context_prefix_into_agent(system_prompt, history_prefix)
 
         # 5. Thinking mode parameters
-        deep_thinking = params.thinking.enable
+        feature_set = set(model_info.features or [])
+        if ModelFeature.THINKING_ONLY in feature_set:
+            deep_thinking = True
+        elif "enable" in params.thinking.model_fields_set:
+            deep_thinking = params.thinking.enable
+        else:
+            deep_thinking = ModelFeature.THINKING in feature_set
         thinking_budget_tokens = params.thinking.budget.value if (
             params.thinking.budget.enable and params.thinking.budget.value is not None
         ) else None

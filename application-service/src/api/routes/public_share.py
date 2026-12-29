@@ -366,10 +366,8 @@ async def chat(
 
     if app_type == AppType.AGENT:
         agent_config = runtime_config
-
-        if not (agent_config.model_parameters.get("deep_thinking", False) and payload.thinking):
-            agent_config.model_parameters["deep_thinking"] = False
-
+        # Deep thinking follows the published config's model_parameters.deep_thinking
+        # only; the request's thinking flag no longer gates it.
         source = HitLogSource.EXTERNAL
 
         if payload.stream:
@@ -429,7 +427,7 @@ async def chat(
                             memory=payload.memory,
                             storage_type=storage_type,
                             user_rag_memory_id=user_rag_memory_id,
-                            thinking=bool(getattr(payload, "thinking", False)),
+                            thinking=True,
                             files=payload.files,
                     ):
                         yield event
@@ -448,7 +446,7 @@ async def chat(
                 memory=payload.memory,
                 storage_type=storage_type,
                 user_rag_memory_id=user_rag_memory_id,
-                thinking=bool(getattr(payload, "thinking", False)),
+                thinking=True,
                 files=payload.files,
             )
 
@@ -654,11 +652,10 @@ async def regenerate_message(
             # lookup (aligned with the monolith).
             user_rag_memory_id = ""
 
-            # Deep thinking: requires both the snapshot's model_parameters flag and
-            # the request flag; otherwise it stays off (aligns with the AGENT
-            # branch's deep_thinking handling; cluster thinking is consumed by the
-            # orchestrator's _prepare_turn_chat_features)
-            thinking = bool(getattr(payload, "thinking", False)) and bool(
+            # Deep thinking follows the snapshot's model_parameters.deep_thinking
+            # only; the request flag no longer gates it (cluster thinking is
+            # consumed by the orchestrator's _prepare_turn_chat_features).
+            thinking = bool(
                 (cluster_cfg.model_parameters or {}).get("deep_thinking", False)
             )
 
@@ -710,9 +707,6 @@ async def regenerate_message(
             )
 
         agent_cfg = agent_config_4_app_release(release)
-
-        if not (agent_cfg.model_parameters.get("deep_thinking", False) and payload.thinking):
-            agent_cfg.model_parameters["deep_thinking"] = False
 
         storage_type = workspace_service.get_workspace_storage_type_without_auth(
             db=db, workspace_id=workspace_id

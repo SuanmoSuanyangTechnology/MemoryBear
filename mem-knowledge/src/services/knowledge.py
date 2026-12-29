@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from redbear_model import ModelProfile
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.dependencies import Principal
@@ -771,38 +771,35 @@ async def prepare_knowledge_update(
     if write_input_error is None and (
         "parser_config" in update_dict or processing_configuration is not None
     ):
-        # Keep the check and the knowledge update in the same locked transaction.
-        knowledge = await knowledge_repository.get_knowledge_by_id_in_workspace_async(
-            db, knowledge.id, knowledge.workspace_id, for_update=True,
-        )
-        if knowledge is None:
-            raise _not_found()
-        locked_config = knowledge_configuration(knowledge)
-        if locked_config != current_config:
-            next_config = update_knowledge_configuration(
-                locked_config, update_data.model_dump(exclude_unset=True),
-            )
-            if processing_configuration is not None:
-                next_config = patch_configuration(next_config, processing_configuration)
         plan = replace(
-            plan, enables_graph=not locked_config.graph_enabled and next_config.graph_enabled,
+            plan, enables_graph=not current_config.graph_enabled and next_config.graph_enabled,
         )
-        if (
-            not knowledge.is_folder
-            and (
-                plan.parser_config_update is not None
-                or get_path(processing_configuration or {}, "defaults.chunking.method", None)
-                is not None
-            )
-            and next_config.chunk_method != locked_config.chunk_method
-            and {next_config.chunk_method, locked_config.chunk_method} != {"default", "custom"}
-            and (
-                locked_config.chunk_method is not None
-                or await has_documents_by_kb_id_async(db, knowledge.id)
-            )
-        ):
-            raise KnowledgeError.from_code("KB_DOCUMENT_CHUNK_MODE_CHANGE_FORBIDDEN")
+        await _check_chunk_mode(db, knowledge, plan, current_config, next_config)
     return plan
+
+
+async def _check_chunk_mode(
+    db: AsyncSession,
+    knowledge: Knowledge,
+    plan: KnowledgeUpdatePlan,
+    current: KnowledgeConfiguration,
+    proposed: KnowledgeConfiguration,
+) -> None:
+    if (
+        not knowledge.is_folder
+        and (
+            plan.parser_config_update is not None
+            or get_path(plan.processing_configuration or {}, "defaults.chunking.method", None)
+            is not None
+        )
+        and proposed.chunk_method != current.chunk_method
+        and {proposed.chunk_method, current.chunk_method} != {"default", "custom"}
+        and (
+            current.chunk_method is not None
+            or await has_documents_by_kb_id_async(db, knowledge.id)
+        )
+    ):
+        raise KnowledgeError.from_code("KB_DOCUMENT_CHUNK_MODE_CHANGE_FORBIDDEN")
 
 
 async def apply_knowledge_update(
@@ -833,10 +830,37 @@ async def apply_knowledge_update(
         )
         await db.refresh(knowledge)
 
-    knowledge = (await db.execute(
-        select(Knowledge).where(Knowledge.id == knowledge.id)
-        .with_for_update().execution_options(populate_existing=True)
-    )).scalar_one()
+    # 等待校验期间可能已被删除。保留原有的状态恢复入口。
+    scope = (Knowledge.id == knowledge.id) & (Knowledge.workspace_id == knowledge.workspace_id)
+    if "status" not in plan.update_fields:
+        scope &= Knowledge.status != 2
+
+    # 仅改展示字段时直接更新指定列，不预锁主记录，也不回写解析配置。
+    if (
+        plan.update_fields.keys() <= {"name", "description", "avatar"}
+        and not plan.processing_configuration
+        and plan.write_input_error is None
+    ):
+        saved = await db.scalar(
+            update(Knowledge)
+            .where(scope)
+            .values(**plan.update_fields, updated_at=utcnow_naive())
+            .returning(Knowledge)
+            .execution_options(populate_existing=True)
+        )
+        if saved is None:
+            raise _not_found()
+        outcome = await build_knowledge_mutation_outcome(db, saved)
+        await db.commit()
+        return outcome
+
+    # 鉴权和远程校验完成后再串行合并配置。主键不变，允许并发外键检查。
+    knowledge = await db.scalar(
+        select(Knowledge).where(scope)
+        .with_for_update(key_share=True).execution_options(populate_existing=True)
+    )
+    if knowledge is None:
+        raise _not_found()
     current_config = knowledge_configuration(knowledge)
     update_fields = dict(plan.update_fields)
     if "parser_config" in update_fields:
@@ -853,11 +877,17 @@ async def apply_knowledge_update(
         await validate_requested_knowledge_models(db, {"llm_id": llm_id}, principal.tenant_id)
     if plan.write_input_error is not None:
         raise plan.write_input_error
+    await _check_chunk_mode(db, knowledge, plan, current_config, next_config)
     if not current_config.graph_enabled and next_config.graph_enabled:
+        # 并发关闭图谱后，本次保存可能变成未经授权的开启操作。
+        if not plan.enables_graph:
+            raise KnowledgeError.from_code("KB_CONFLICT")
         next_config = next_config.model_copy(
             update={"graph_pipeline": GraphPipeline.EVIDENCE.value}
         )
-    await AsyncParserConfigurationRepository(db).write_knowledge(knowledge, lambda _: next_config)
+    await AsyncParserConfigurationRepository(db).write_knowledge(
+        knowledge, lambda _: next_config, lock=False,
+    )
     snapshots = ()
     missing_sources = 0
     if (

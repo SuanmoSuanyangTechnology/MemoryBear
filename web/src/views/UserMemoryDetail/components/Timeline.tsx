@@ -71,9 +71,9 @@ const Timeline: FC = () => {
     if (!id) return
     setLoading(true)
     getPerceptualTimeline(id).then((res) => {
-      const response = res as { memories: TimelineItem[] }
-      setData(response.memories || [])
-      setLoading(false) 
+      const response = res as { items: TimelineItem[] }
+      setData(response.items || [])
+      setLoading(false)
     })
     .finally(() => {
       setLoading(false)

@@ -50,6 +50,8 @@ logger = logging.getLogger(__name__)
 _MODALITY_SLOTS = ("vision", "audio", "video")
 _SLOT_MODALITIES = {"vision": "image", "audio": "audio", "video": "video"}
 WORKSPACE_MODEL_SLOTS = ("llm", "embedding", "rerank", *_MODALITY_SLOTS)
+# 知识库转写使用 DashScope 异步接口的单数 input.file_url，其他 ASR 模型协议不同。
+_KNOWLEDGE_ASR_MODEL_ALLOWLIST = frozenset({"qwen3-asr-flash-filetrans"})
 _CACHE_TTL_SECONDS = 300
 
 
@@ -122,7 +124,7 @@ def _slot_matches(slot: str, model: ModelConfig) -> bool:
         return False
     profile = profile_of(model)
     return model_type in LLM_FAMILY_TYPES and modality in {
-        str(item) for item in profile.input_modalities
+        str(item).lower() for item in profile.input_modalities
     }
 
 
@@ -194,6 +196,7 @@ def get_knowledge_model_options(
         slots = [
             slot for field, slot in KNOWLEDGE_MODEL_FIELDS.items()
             if matches_knowledge_model_field(field, profile, model.provider)
+            and (slot != "asr" or model.name in _KNOWLEDGE_ASR_MODEL_ALLOWLIST)
         ]
         if slots:
             candidates.append(model)

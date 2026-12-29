@@ -171,8 +171,8 @@ class MemoryPerceptualRepository:
             memories = base_query.order_by(
                 desc(MemoryPerceptualModel.created_time)
             ).offset(
-                (query.page - 1) * query.page_size
-            ).limit(query.page_size).all()
+                (query.page - 1) * query.pagesize
+            ).limit(query.pagesize).all()
 
             db_logger.info(
                 f"Perceptual memory timeline query succeeded: end_user_id={end_user_id}, total={total_count}, returned={len(memories)}")

@@ -66,6 +66,16 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
 
     settings = settings or get_settings()
     open_build = (
+        # 字段回填触发：启用时每 5 秒向 sweep 队列派发扫描任务，为漏投任务提供周期补偿。
+        PeriodicTask(
+            key="dispatch-field-backfill",
+            task=TaskName.FIELD_BACKFILL_DISPATCH.value,
+            schedule=5.0,
+            queue=QueueName.MEMORY_SWEEP.value,
+            enabled=settings.field_backfill_enabled,
+            priority=TaskPriority.BACKGROUND,
+            expires=5,
+        ),
         PeriodicTask(
             key="scan-scene-summary-idle",
             task=TaskName.SCENE_SUMMARY_SCAN_IDLE.value,

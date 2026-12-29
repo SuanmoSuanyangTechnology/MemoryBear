@@ -114,7 +114,107 @@ def _known(tokens: dict[str, Any], *names: str) -> int | None:
     return values[0] if len(set(values)) == 1 else None
 
 
-def _read_usage(result: InferenceResult, tokens: object) -> dict[str, int] | None:
+_OMNI_INPUT_KEYS = ("omni_text_input", "omni_audio_input", "omni_image_video_input")
+_OMNI_OUTPUT_KEYS = ("omni_text_only_output", "omni_multimodal_output", "omni_audio_output")
+_OMNI_KEYS = _OMNI_INPUT_KEYS + _OMNI_OUTPUT_KEYS
+
+
+def _count_or_zero(details: dict[str, Any], name: str) -> int | None:
+    value = details.get(name, 0)
+    if type(value) is not int or not 0 <= value < 2**63:
+        return None
+    return value
+
+
+def _parse_cached_tokens(
+    result: InferenceResult, tokens: dict[str, Any], prompt_tokens: int | None
+) -> None:
+    if "reason" in result.receipt:
+        return
+    details = tokens.get("prompt_tokens_details")
+    candidates: list[Any] = []
+    if isinstance(details, dict) and "cached_tokens" in details:
+        candidates.append(details["cached_tokens"])
+    if "cached_tokens" in tokens:
+        candidates.append(tokens["cached_tokens"])
+    if not candidates:
+        return
+    if any(
+        type(value) is not int or not 0 <= value < 2**63 for value in candidates
+    ) or len(set(candidates)) != 1:
+        result.receipt["reason"] = "conflicting_cache_tokens"
+        return
+    cached = candidates[0]
+    if prompt_tokens is not None and cached > prompt_tokens:
+        result.receipt["reason"] = "conflicting_cache_tokens"
+        return
+    result.receipt["cached_tokens"] = cached
+
+
+def _parse_modality_usage(
+    result: InferenceResult,
+    tokens: dict[str, Any],
+    incoming: int | None,
+    outgoing: int | None,
+) -> None:
+    if "reason" in result.receipt:
+        return
+    prompt_details = tokens.get("prompt_tokens_details")
+    completion_details = tokens.get("completion_tokens_details")
+    if not isinstance(prompt_details, dict) or not isinstance(completion_details, dict):
+        result.receipt["reason"] = "missing_modality_usage"
+        return
+    if not prompt_details and not completion_details:
+        result.receipt["reason"] = "missing_modality_usage"
+        return
+    text_in = _count_or_zero(prompt_details, "text_tokens")
+    audio_in = _count_or_zero(prompt_details, "audio_tokens")
+    image_in = _count_or_zero(prompt_details, "image_tokens")
+    video_in = _count_or_zero(prompt_details, "video_tokens")
+    text_out = _count_or_zero(completion_details, "text_tokens")
+    reasoning_out = _count_or_zero(completion_details, "reasoning_tokens")
+    image_out = _count_or_zero(completion_details, "image_tokens")
+    video_out = _count_or_zero(completion_details, "video_tokens")
+    audio_out = _count_or_zero(completion_details, "audio_tokens")
+    values = (
+        text_in,
+        audio_in,
+        image_in,
+        video_in,
+        text_out,
+        reasoning_out,
+        image_out,
+        video_out,
+        audio_out,
+    )
+    if any(value is None for value in values):
+        result.receipt["reason"] = "invalid_modality_usage"
+        return
+    image_video_in = image_in + video_in
+    text_only_out = text_out + reasoning_out
+    multimodal_out = image_out + video_out
+    if (
+        text_in + audio_in + image_video_in != incoming
+        or text_only_out + multimodal_out + audio_out != outgoing
+    ):
+        result.receipt["reason"] = "conflicting_modality_usage"
+        return
+    result.receipt.update(
+        {
+            "unit": "token",
+            "omni_text_input": text_in,
+            "omni_audio_input": audio_in,
+            "omni_image_video_input": image_video_in,
+            "omni_text_only_output": text_only_out,
+            "omni_multimodal_output": multimodal_out,
+            "omni_audio_output": audio_out,
+        }
+    )
+
+
+def _read_usage(
+    result: InferenceResult, tokens: object, *, require_modality: bool = False
+) -> dict[str, int] | None:
     if not isinstance(tokens, dict):
         tokens = {}
     incoming = result.input_tokens = _known(tokens, "prompt_tokens", "input_tokens")
@@ -143,7 +243,30 @@ def _read_usage(result: InferenceResult, tokens: object) -> dict[str, int] | Non
             value = _known(tokens, name)
             if value is not None:
                 result.receipt[name] = value
+    elif counts is not None:
+        _parse_cached_tokens(result, tokens, incoming)
+        if require_modality:
+            _parse_modality_usage(result, tokens, incoming, outgoing)
     return counts
+
+
+def _known_input(tokens: dict[str, Any], names: tuple[str, ...]) -> int | None:
+    values: list[int] = []
+    seen = 0
+    for name in names:
+        if name not in tokens:
+            continue
+        seen += 1
+        value = tokens[name]
+        if type(value) is not int or not 0 <= value < 2**63:
+            return None
+        # Rerank reports inapplicable input_tokens as 0; prompt/total stay authoritative.
+        if name == "input_tokens" and value == 0:
+            continue
+        values.append(value)
+    if values:
+        return values[0] if len(set(values)) == 1 else None
+    return 0 if seen else None
 
 
 def _input_usage(result: InferenceResult, tokens: object, fields: frozenset[str]) -> None:
@@ -152,13 +275,14 @@ def _input_usage(result: InferenceResult, tokens: object, fields: frozenset[str]
     names: tuple[str, ...] = ("prompt_tokens", "input_tokens")
     if "total_tokens" in fields:
         names += ("total_tokens",)
-    # 同义字段必须一致，至少有一个已核实的字段出现。
+    selected = tuple(name for name in names if name in fields)
+    # 同义字段的非零值必须一致；上游重排会把不适用的 input_tokens 置 0。
     if not fields:
         result.receipt["reason"] = "unverified_usage"
     elif tokens.get("unit", "token") != "token":
         result.receipt["reason"] = "unknown_unit"
-    elif any(name in fields and name in tokens for name in names):
-        result.input_tokens = _known(tokens, *names)
+    elif any(name in tokens for name in selected):
+        result.input_tokens = _known_input(tokens, selected)
     if result.input_tokens is None:
         result.receipt.setdefault("reason", "missing_or_invalid_usage")
         for name in ("prompt_tokens", "input_tokens", "total_tokens"):
@@ -209,7 +333,11 @@ def _ranked(rows: object, count: int) -> dict[str, Any] | None:
 
 
 def inference_result(
-    response: httpx.Response, key: str, params: PlatformParams, fields: frozenset[str]
+    response: httpx.Response,
+    key: str,
+    params: PlatformParams,
+    fields: frozenset[str],
+    billing_type: str | None = None,
 ) -> InferenceResult:
     result = InferenceResult(error_type="InvalidProviderResponseError")
     if not response.is_success:
@@ -240,7 +368,9 @@ def inference_result(
             if result.data is not None:
                 result.error_type = None
         return result
-    counts = _read_usage(result, raw.get("usage"))
+    counts = _read_usage(
+        result, raw.get("usage"), require_modality=billing_type == "omni"
+    )
     if not response.is_success or raw.get("error") is not None:
         return result
     try:
@@ -279,9 +409,16 @@ def inference_result(
     return result
 
 
-def _stream_usage(result: InferenceResult, tokens: object, mode: UsageMode | None) -> None:
+def _stream_usage(
+    result: InferenceResult,
+    tokens: object,
+    mode: UsageMode | None,
+    *,
+    require_modality: bool = False,
+) -> None:
     frame = InferenceResult()
-    complete = _read_usage(frame, tokens) is not None
+    complete = _read_usage(frame, tokens, require_modality=require_modality) is not None
+    frame_receipt = dict(frame.receipt)
     if mode == "delta":
         for name in ("input_tokens", "output_tokens"):
             value = getattr(frame, name)
@@ -293,6 +430,19 @@ def _stream_usage(result: InferenceResult, tokens: object, mode: UsageMode | Non
                 result.receipt["reason"] = "conflicting_total"
             else:
                 setattr(result, name, total)
+        if require_modality:
+            for name in _OMNI_KEYS:
+                value = frame_receipt.pop(name, None)
+                if type(value) is not int:
+                    continue
+                previous = result.receipt.get(name)
+                total = value if type(previous) is not int else previous + value
+                if total >= 2**63:
+                    result.receipt["reason"] = "conflicting_total"
+                else:
+                    result.receipt[name] = total
+            if frame_receipt.pop("unit", None) == "token":
+                result.receipt["unit"] = "token"
     else:
         # 一帧内的两个累计值才是一份完整证据，不拼接不同时点的残缺值。
         if complete and (
@@ -313,7 +463,16 @@ def _stream_usage(result: InferenceResult, tokens: object, mode: UsageMode | Non
             result.input_tokens = frame.input_tokens
         if complete or result.output_tokens is None:
             result.output_tokens = frame.output_tokens
-    result.receipt.update(frame.receipt)
+        if complete and "reason" not in frame_receipt:
+            for stale in (
+                "missing_modality_usage",
+                "invalid_modality_usage",
+                "conflicting_modality_usage",
+                "conflicting_cache_tokens",
+            ):
+                if result.receipt.get("reason") == stale:
+                    result.receipt.pop("reason", None)
+    result.receipt.update(frame_receipt)
     if mode not in ("cumulative", "delta"):
         result.receipt["reason"] = "unknown_usage_mode"
 
@@ -349,6 +508,7 @@ async def read_stream(
     first: asyncio.Timeout,
     idle_s: float | None,
     mode: UsageMode | None,
+    billing_type: str | None = None,
 ) -> None:
     """首块后只计块间空闲。中途退出也保留已看到的原始实耗。"""
     events = parse_sse_events_async(response.aiter_lines())
@@ -392,7 +552,12 @@ async def read_stream(
         if "request_id" not in result.receipt:
             result.keep_request_id(raw.get("id"), key)
         if raw.get("usage") is not None:
-            _stream_usage(result, raw["usage"], mode)
+            _stream_usage(
+                result,
+                raw["usage"],
+                mode,
+                require_modality=billing_type == "omni",
+            )
             # 后续累计值可覆盖前面的正文，增量帧无法补回缺失的那一帧。
             if mode != "delta":
                 pending_usage = False

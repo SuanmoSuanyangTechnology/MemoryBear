@@ -12,9 +12,6 @@ from src.application.ports.automatic_forgetting import (
     PendingDeletion,
 )
 from src.domain.shared.clock import as_utc_aware, utc_now_naive
-from src.infrastructure.persistence.postgres.memory_config_reader import (
-    effective_workspace_model_slots,
-)
 from src.infrastructure.persistence.postgres.scene_community_config import resolve_scene_model
 from src.models import EndUser, MemoryConfigRow, Workspace
 from src.models.forgetting_model import ForgetAudit
@@ -53,10 +50,10 @@ class PostgresAutomaticForgetting(AutomaticForgettingRepository):
             workspace, config_id, release_fraction = row
             if config_id is None:
                 raise ValueError("No active configuration for automatic forgetting")
-            models = effective_workspace_model_slots(session, workspace)
+            # Runtime reads the workspace's frozen snapshot columns.
             for slot in ("embedding", "llm"):
                 resolve_scene_model(
-                    session, getattr(models, slot), slot, workspace.tenant_id, required=True
+                    session, getattr(workspace, slot), slot, workspace.tenant_id, required=True
                 )
             fraction = release_fraction if release_fraction is not None else 0.5
             return AutomaticForgettingScope(user_id, workspace.id, workspace.tenant_id, fraction)

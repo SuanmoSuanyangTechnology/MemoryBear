@@ -45,7 +45,6 @@ class ModelRuntimeManager:
                     timeout_s=self._settings.llm_timeout,
                     max_retries=self._settings.llm_max_retries,
                     concurrency=self._settings.model_concurrency,
-                    custom_private_targets=self._settings.model_custom_private_targets,
                     http_max_connections=self._settings.model_http_max_connections,
                     http_max_keepalive_connections=(
                         self._settings.model_http_max_keepalive_connections

@@ -47,7 +47,7 @@ from .invoke_service import (
     _report_usage,
     quota_message,
 )
-from .model_pricing_rules import parse_decimal, unit_bases_for
+from .model_pricing_rules import parse_decimal, sale_price_schema, unit_bases_for
 from .model_pricing_service import ModelPricingService
 from .platform_chat import (
     InferenceResult,
@@ -92,6 +92,7 @@ class PriceVersion:
     unit: str
     valid_from: datetime
     valid_until: datetime | None = None
+    billing_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -126,7 +127,8 @@ def _catalog_price(
             ModelBase.provider == ModelProvider.SPEEDBEAR,
             ModelBase.type == capability,
             ModelBase.billing_type.in_(billing_types),
-            ModelBase.listing_status == "listed",
+            # Local delisting hides new binding entry points, but existing
+            # platform configs stay callable while the upstream is available.
             ModelBase.is_deprecated.is_(False),
             ModelBase.upstream_missing_at.is_(None),
         )
@@ -179,14 +181,21 @@ def _catalog_price(
     # 明确提供单位时，禁止把未知单位按计费类型兜底成百万 Token。
     raw_unit = row.cost_prices.get("unit")
     expected = unit_bases_for(row.cost_prices, billing_type if raw_unit is None else None)
-    if billing_type in ('embedding', 'rerank'):
-        dimensions = ('input' if 'input' in row.sale_prices else 'batch_input',)
-    else:
-        dimensions = {
-            'usage': ('input', 'output'), 'asr': ('audio_input',), 'per_call': ('per_call',),
-            'omni': ('omni_text_input', 'omni_audio_input', 'omni_image_video_input',
-                     'omni_text_only_output', 'omni_multimodal_output', 'omni_audio_output'),
-        }.get(billing_type, ('input',))
+    schema = sale_price_schema(row.cost_prices, billing_type)
+    dimensions = tuple(item['key'] for item in schema['dimensions'])
+    sale_tiers = row.sale_prices.get('tiers') if isinstance(row.sale_prices.get('tiers'), list) else []
+    if (
+        'cache_read' in dimensions
+        and 'cache_read' not in row.sale_prices
+        and not any(isinstance(tier, dict) and 'cache_read' in tier for tier in sale_tiers)
+    ):
+        dimensions = tuple(key for key in dimensions if key != 'cache_read')
+    if (
+        billing_type in ('embedding', 'rerank')
+        and 'input' not in row.sale_prices
+        and 'batch_input' in row.sale_prices
+    ):
+        dimensions = ('batch_input',)
     if billing_type in ('per_call', 'asr'):
         units = {'image': ('image', 'call'), 'video': ('second', 'call'), 'asr': ('second',)}
         basis = row.unit_bases.get(dimensions[0])
@@ -230,6 +239,7 @@ def _catalog_price(
         unit,
         row.effective_at.replace(tzinfo=UTC),
         until.replace(tzinfo=UTC) if until is not None else None,
+        billing_type,
     )
 
 
@@ -251,6 +261,12 @@ async def protected_write[T](work: Coroutine[Any, Any, T]) -> T:
         if not task.cancelled() and (error := task.exception()) is not None:
             logger.error('platform final write failed during cancellation error=%s', type(error).__name__)
         raise
+
+
+async def _confirm_write(write: Callable[[], Awaitable[bool]]) -> None:
+    # Replay the same receipt and timestamp before dispatching any further batch.
+    if not await write() and not await write():
+        raise _unavailable("平台用量状态未确认")
 
 
 async def _publish(event: UsageEvent) -> None:
@@ -283,14 +299,15 @@ class PlatformCall:
     more_batches: bool = False
     dimension: int | None = None
     previous: tuple[usage.Attempt, UsageEvent] | None = None
-    deferred: Callable[[], Awaitable[bool]] | None = None
 
     def __post_init__(self) -> None:
         if self.attribution.invocation_id is not None:
             self.invocation_id = self.attribution.invocation_id
 
-    def begin_attempt(self) -> int:
-        self.previous = None
+    def begin_attempt(self, *, platform: bool = True) -> int:
+        # Private routes do not write a platform terminal for this invocation.
+        if platform:
+            self.previous = None
         self.attempts += 1
         return self.attempts
 
@@ -315,15 +332,7 @@ class PlatformCall:
         self.binding = current
         return current
 
-    async def repair_batch(self) -> None:
-        # 每批最多保留上一笔未确认的回执，不保留原始向量或输入。
-        if self.deferred is not None:
-            write, self.deferred = self.deferred, None
-            if not await write():
-                raise _unavailable("平台用量状态未确认")
-
     async def end_previous(self, *, success: bool = False) -> UsageEvent:
-        await self.repair_batch()
         assert self.previous is not None
         attempt, event = self.previous
         if not success and event.status != UsageStatus.FAILED:
@@ -334,9 +343,9 @@ class PlatformCall:
                     "error_type": "InvokeFailure",
                 }
             )
-        await usage.complete_call(
-            self.db, attempt, event.status.value, datetime.now(UTC).replace(tzinfo=None)
-        )
+        await _confirm_write(partial(
+            usage.complete_call, self.db, attempt, event.status.value, datetime.now(UTC).replace(tzinfo=None)
+        ))
         self.previous = None
         await _publish(event)
         return event
@@ -593,7 +602,6 @@ class PlatformInference:
                     ModelBase.provider == ModelProvider.SPEEDBEAR,
                     ModelBase.type == "tts",
                     ModelBase.billing_type == "tts",
-                    ModelBase.listing_status == "listed",
                     ModelBase.is_deprecated.is_(False),
                     ModelBase.upstream_missing_at.is_(None),
                     ModelBase.upstream_catalog_id.is_not(None),
@@ -626,7 +634,7 @@ class PlatformInference:
                 call, entry, speech.model_id, False, speech=speech, channel_id=channel_id
             )
             assert prepared is not None
-            attempt, key = prepared
+            attempt, key, _price = prepared
             request.headers["Authorization"] = "Bearer " + key
             start = time.monotonic()
             receipt: dict[str, str | int] = {"unit": speech.unit}
@@ -671,20 +679,24 @@ class PlatformInference:
                 except Exception:
                     logger.warning("platform speech response close failed")
                 finally:
-                    await protected_write(
-                        usage.finish(
-                            call.db,
-                            attempt,
-                            status="ok" if complete else "failed",
-                            state="ready" if complete and "quantity" in receipt else "review",
-                            input_tokens=None,
-                            output_tokens=None,
-                            latency_ms=int((time.monotonic() - start) * 1000),
-                            error_type=None if complete else "SpeechInterrupted",
-                            receipt=receipt,
-                            completed_at=datetime.now(UTC).replace(tzinfo=None),
-                        )
+                    write = partial(
+                        usage.finish, call.db, attempt,
+                        status="ok" if complete else "failed",
+                        state="ready" if complete and "quantity" in receipt else "review",
+                        input_tokens=None,
+                        output_tokens=None,
+                        latency_ms=int((time.monotonic() - start) * 1000),
+                        error_type=None if complete else "SpeechInterrupted",
+                        receipt=receipt,
+                        completed_at=datetime.now(UTC).replace(tzinfo=None),
                     )
+                    try:
+                        await protected_write(_confirm_write(write))
+                    except InvokeFailure:
+                        if complete:
+                            raise
+                        # Preserve the original stream failure, cancellation or GeneratorExit.
+                        logger.error('speech usage unconfirmed event=%s', attempt.event.event_id)
 
     async def invoke(
         self,
@@ -699,9 +711,9 @@ class PlatformInference:
         skip_if_cooled: bool,
     ) -> InvokeOutcome | None:
         base = self._gateway(entry, model_id)
-        # SpeedBear 沿用末帧累计用量。向量和重排只采信明确的输入字段。
+        # SpeedBear 沿用末帧累计用量。向量和重排的 total_tokens 按输入量记录。
         fields = (
-            frozenset({"prompt_tokens", "input_tokens"})
+            frozenset({"prompt_tokens", "input_tokens", "total_tokens"})
             if self._input_usage is None
             else self._input_usage.get((entry.model_config_id, entry.profile.type), frozenset())
         )
@@ -744,7 +756,7 @@ class PlatformInference:
                 prepared = await self._reserve(call, entry, str(model_id), skip_if_cooled)
                 if prepared is None:
                     return None
-                attempt, key = prepared
+                attempt, key, price = prepared
                 call.begin_attempt()
                 start = time.monotonic()
                 result = await self._send(
@@ -755,6 +767,7 @@ class PlatformInference:
                     mode,
                     params,
                     fields,
+                    billing_type=price.billing_type,
                 )
                 elapsed = int((time.monotonic() - start) * 1000)
                 if isinstance(params, EmbeddingParams) and result.data is not None:
@@ -800,7 +813,7 @@ class PlatformInference:
                 raise InvokeFailure(
                     code=BizCode.QUOTA_EXCEEDED if quota else BizCode.SERVICE_UNAVAILABLE,
                     message="额度不足" if quota else "平台推理请求失败",
-                    msg=quota,
+                    msg=quota or "平台推理请求失败",
                     silent=disconnected,
                     retryable=False,
                     http_status=402
@@ -820,7 +833,7 @@ class PlatformInference:
         *,
         speech: SpeechModel | None = None,
         channel_id: UUID | None = None,
-    ) -> tuple[usage.Attempt, str] | None:
+    ) -> tuple[usage.Attempt, str, PriceVersion] | None:
         attribution = call.attribution
         app_id = attribution.resource_id if attribution.resource_type == "app" else None
         # 只有已确认未发且跨越有效期，才允许重新取得一次授权。
@@ -918,7 +931,7 @@ class PlatformInference:
                     now = datetime.now(UTC)
                     if all(t is None or t > now for t in deadlines):
                         dispatched = True
-                        return attempt, key
+                        return attempt, key, price
                 retry_expired = True
             except (SQLAlchemyError, OSError, TimeoutError) as exc:
                 raise _unavailable("平台用量状态未确认") from exc
@@ -951,6 +964,8 @@ class PlatformInference:
         mode: UsageMode | None,
         params: PlatformParams,
         fields: frozenset[str],
+        *,
+        billing_type: str | None = None,
     ) -> InferenceResult:
         timeout = httpx.Timeout(self._settings.llm_timeout)
         if call.probe:
@@ -971,12 +986,17 @@ class PlatformInference:
                         content=aiter(response.stream),
                     )
                 if call.sink is not None and body.is_success:
-                    await read_stream(body, key, result, call.sink, first, call.idle_s, mode)
+                    await read_stream(
+                        body, key, result, call.sink, first, call.idle_s, mode,
+                        billing_type=billing_type,
+                    )
                 else:
                     await body.aread()
                     if body.is_success and not call.more_batches:
                         upstream_finished()
-                    result = inference_result(body, key, params, fields)
+                    result = inference_result(
+                        body, key, params, fields, billing_type=billing_type
+                    )
         except asyncio.CancelledError:
             result.error_type = "CancelledError"
         except (httpx.TimeoutException, TimeoutError):
@@ -1024,30 +1044,36 @@ class PlatformInference:
         ok = result.data is not None
         status = UsageStatus.OK if ok else UsageStatus.FAILED
         terminal = UsageStatus.FALLBACK_SUCCEEDED if ok and call.switched else status
+        # Validation reserves a local usage record like ordinary inference. Only
+        # inspection creates a non-billable probe attempt without a reservation.
+        inspection = attempt.source == "probe"
         state = "ready" if ok and "reason" not in result.receipt else "review"
         write = partial(
             usage.finish,
             call.db,
             attempt,
             status=status.value,
-            state="not_applicable" if attempt.source == "probe" else state,
+            state="not_applicable" if inspection else state,
             input_tokens=result.input_tokens,
             output_tokens=result.output_tokens,
             latency_ms=elapsed,
             error_type=result.error_type,
             receipt=result.receipt,
             completed_at=None
-            if continuing or call.probe
+            if continuing or inspection
             else datetime.now(UTC).replace(tzinfo=None),
             call_status=terminal.value,
         )
-        await call.repair_batch()
-        recorded = await write()
-        if not recorded and ok:
-            if call.more_batches:
-                call.deferred = write
-            elif not call.probe:
-                raise _unavailable("平台用量状态未确认")
+        if inspection:
+            await write()
+        else:
+            try:
+                await _confirm_write(write)
+            except InvokeFailure:
+                if result.error_type == 'CancelledError':
+                    logger.error('platform usage unconfirmed after cancellation event=%s', attempt.event.event_id)
+                    raise asyncio.CancelledError
+                raise
         event = attempt.event.model_copy(
             update={
                 "input_tokens": result.input_tokens
@@ -1062,7 +1088,7 @@ class PlatformInference:
                 "ts_ms": int(time.time() * 1000),
             }
         )
-        if call.probe:
+        if inspection:
             return event
         if continuing:
             call.previous = (attempt, event)

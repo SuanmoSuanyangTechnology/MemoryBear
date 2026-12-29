@@ -14,6 +14,7 @@ from .contracts import (
     ModelConfigSnapshot,
     ModelProvider,
     ModelRuntimeOptions,
+    ModelType,
     ResolvedModelConfig,
 )
 from .crypto import CredentialCipher
@@ -25,6 +26,7 @@ from .errors import (
     NoAvailableChannelError,
     SpeedbearChannelMissingError,
 )
+from .providers.dashscope import DASHSCOPE_API_BASES, DASHSCOPE_COMPATIBLE_BASE
 from .runtime.flags import normalize_runtime_flags
 
 logger = logging.getLogger(__name__)
@@ -79,6 +81,14 @@ def _build_resolved(
         json_output,
         model_name,
     )
+    base_url = channel.api_base
+    if (
+        channel.source == ChannelSource.CUSTOM
+        and config.provider is ModelProvider.DASHSCOPE
+        and base_url in DASHSCOPE_API_BASES
+        and config.profile.type is not ModelType.ASR
+    ):
+        base_url = DASHSCOPE_COMPATIBLE_BASE
     return ResolvedModelConfig(
         model_config_id=config.model_config_id,
         key_id=None,
@@ -90,7 +100,7 @@ def _build_resolved(
         provider=config.provider,
         model_name=model_name,
         api_key=api_key,
-        base_url=channel.api_base,
+        base_url=base_url,
         profile=config.profile,
         deep_thinking=deep_thinking,
         thinking_budget_tokens=thinking_budget,
@@ -134,6 +144,13 @@ def match_channel_candidates(
                     return [ch]
                 return []
             if ch.source == ChannelSource.CUSTOM and ch.protocol == "openai" and ch.api_base:
+                # 历史百炼中转渠道仅支持兼容对话，不能凭供应商名启用原生转写。
+                if (
+                    config.provider is ModelProvider.DASHSCOPE
+                    and config.profile.type is not ModelType.LLM
+                    and ch.api_base not in DASHSCOPE_API_BASES
+                ):
+                    return []
                 return [ch]
             return []
         return []

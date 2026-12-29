@@ -10,8 +10,9 @@ import type {
   ModelConfigItem,
   ModelProviderGroup,
   PlazaModelItem,
-} from '@/api/modelManagement';
+} from '../types';
 import { CAPABILITY_ORDER } from '../plazaConstants';
+import { normalizePlazaPrice } from '../plazaPricing';
 import {
   buildCapability,
   normalizePlazaType,
@@ -82,6 +83,7 @@ export const mapPlazaItem = (
   const provider = config?.provider || item.vendor || '';
   const rawType = item.type || config?.type || '';
   const type = normalizePlazaType(rawType, item.is_omni);
+  const price = normalizePlazaPrice(item);
 
   return {
     id: item.model_base_id,
@@ -103,8 +105,9 @@ export const mapPlazaItem = (
     max_output_tokens: item.max_output_tokens ?? null,
     input_modalities: inputModalities,
     output_modalities: outputModalities,
-    sale_input: parsePriceNumber(item.sale_prices?.input),
-    sale_output: parsePriceNumber(item.sale_prices?.output),
+    price,
+    sale_input: price?.values?.input ?? parsePriceNumber(item.sale_prices?.input),
+    sale_output: price?.values?.output ?? parsePriceNumber(item.sale_prices?.output),
     released_at: item.published_at ?? item.released_at ?? undefined,
   };
 };
@@ -133,7 +136,7 @@ const mapCustomModelView = (
     catalog_model_id: model.model_id ?? null,
     name: model.display_name || model.upstream_model_id,
     model_id: model.upstream_model_id,
-    type: model.type || '',
+    type: normalizePlazaType(model.type),
     provider: connection.provider,
     connection_id: connection.connection_id,
     connection_name: connection.connection_name,

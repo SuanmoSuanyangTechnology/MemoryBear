@@ -136,7 +136,6 @@ class StatementData:
     emotion_subject: str | None = None
     emotion_target: str | None = None
     has_unsolved_reference: bool = False
-    has_emotional_state: bool = False
     is_permanent: bool = False
     dialog_at: str | None = None
     #: Carried for the API's graph builder fields that are not part of Statement.

@@ -4,6 +4,7 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 from app.models.memory_perceptual_model import PerceptualType, FileStorageService
+from app.schemas.response_schema import PageData, PageMeta
 
 
 class PerceptualFilter(BaseModel):
@@ -25,7 +26,7 @@ class PerceptualQuerySchema(BaseModel):
         description="Page number for pagination, starting from 1"
     )
 
-    page_size: int = Field(
+    pagesize: int = Field(
         default=10,
         ge=1,
         le=100,
@@ -53,16 +54,10 @@ class PerceptualMemoryItem(BaseModel):
         from_attributes = True
 
 
-class PerceptualTimelineResponse(BaseModel):
-    """感知记忆时间线响应"""
-    total: int = Field(..., description="总数量")
-    page: int = Field(..., description="当前页码")
-    page_size: int = Field(..., description="每页大小")
-    total_pages: int = Field(..., description="总页数")
-    memories: list[PerceptualMemoryItem] = Field(..., description="记忆列表")
-
-    class Config:
-        from_attributes = True
+class PerceptualTimelineResponse(PageData):
+    """感知记忆时间线响应（标准分页结构）"""
+    page: PageMeta = Field(..., description="分页元数据")
+    items: list[PerceptualMemoryItem] = Field(..., description="记忆列表")
 
 
 # --------------------------

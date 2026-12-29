@@ -103,8 +103,11 @@ class WorkingMemoryHandler:
         self,
         context: MemoryPrincipal,
         end_user_id: str,
-    ) -> ApiResponse[list[SourceStatItem]]:
-        items = await self.service.source_stats(end_user_id=end_user_id)
+    ) -> ApiResponse[list[SourceStatItem]] | JSONResponse:
+        try:
+            items = await self.service.source_stats(context=context, end_user_id=end_user_id)
+        except ProfileError as exc:
+            return legacy_fail_response(exc.code, exc.message, exc.detail)
         return ApiResponse[list[SourceStatItem]](data=items, msg="查询成功")
 
     async def get_source_messages(

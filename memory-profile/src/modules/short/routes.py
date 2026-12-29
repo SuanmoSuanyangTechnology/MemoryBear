@@ -30,6 +30,7 @@ def _handler(request: Request) -> ShortMemoryHandler:
 
 
 @router.get("/memos", response_model=ShortTermMemoResponse, dependencies=[_USER_MEMORY])
+@external_api
 async def list_short_term_memos(
     request: Request,
     context: Context,
@@ -51,6 +52,7 @@ async def list_short_term_memos(
 
 
 @router.get("/short_term", response_model=ShortTermResponse, dependencies=[_USER_MEMORY])
+@external_api
 async def short_term_configs(
     request: Request,
     context: Context,

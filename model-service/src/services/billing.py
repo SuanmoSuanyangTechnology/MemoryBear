@@ -104,7 +104,10 @@ def snapshot(u: Usage, quote: Quote | None) -> dict:
             or quote.billing_type != u.billing_type or as_utc_aware(quote.effective_from) > started
             or (quote.effective_until is not None and started >= as_utc_aware(quote.effective_until))):
         raise BillingError('missing_price')
-    if u.billing_type == 'usage' and set(quote.rates) != {'input_tokens', 'output_tokens'}:
+    if u.billing_type == 'usage' and set(quote.rates) not in (
+        {'input_tokens', 'output_tokens'},
+        {'input_tokens', 'output_tokens', 'cache_read_tokens'},
+    ):
         raise BillingError('missing_price')
     if u.billing_type not in {'usage', 'per_call', 'embedding', 'rerank', 'asr', 'tts', 'omni'}:
         raise BillingError('calc_error')
@@ -125,10 +128,15 @@ def snapshot(u: Usage, quote: Quote | None) -> dict:
             if u.quantities[name] is None:
                 raise BillingError('usage_missing')
             value = _decimal(u.quantities[name])
-            if name in ('input_tokens', 'output_tokens') or u.billing_type == 'omni':
+            if name in ('input_tokens', 'output_tokens', 'cache_read_tokens') or u.billing_type == 'omni':
                 if value != int(value) or value >= 2**63:
                     raise BillingError('calc_error')
-                side = ('input_tokens' if name in OMNI_INPUT_KEYS else 'output_tokens') if u.billing_type == 'omni' else name
+                if name == 'cache_read_tokens':
+                    side = 'input_tokens'
+                elif u.billing_type == 'omni':
+                    side = 'input_tokens' if name in OMNI_INPUT_KEYS else 'output_tokens'
+                else:
+                    side = name
                 tokens[side] = tokens.get(side, 0) + int(value)
                 if tokens[side] >= 2**63:
                     raise BillingError('calc_error')

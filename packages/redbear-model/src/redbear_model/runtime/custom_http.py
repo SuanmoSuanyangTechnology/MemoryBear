@@ -10,24 +10,26 @@ from collections.abc import AsyncIterator
 
 import httpx
 
+_VIDEO_PATH = re.compile(r"/videos/[a-zA-Z0-9_-]{1,128}(/content)?\Z")
+
 
 class InvalidTarget(ValueError):
     pass
 
 
-def _check_ip(address: str, port: int, private_targets: tuple[str, ...]) -> None:
+def _check_ip(address: str) -> None:
     ip = ipaddress.ip_address(address)
     if (
         ip.is_link_local
         or ip.is_multicast
         or ip.is_unspecified
         or ip.is_reserved
-        or (not ip.is_global and f"{ip}:{port}" not in private_targets)
+        or ip.is_loopback
     ):
         raise InvalidTarget("Disallowed target")
 
 
-def validate_target(url: httpx.URL, private_targets: tuple[str, ...]) -> int:
+def validate_target(url: httpx.URL) -> int:
     if url.scheme not in {"https", "http"} or not url.host or url.userinfo or url.port == 0:
         raise InvalidTarget("Invalid endpoint")
     port = url.port or (443 if url.scheme == "https" else 80)
@@ -43,7 +45,7 @@ def validate_target(url: httpx.URL, private_targets: tuple[str, ...]) -> int:
         ):
             raise InvalidTarget("Invalid host") from exc
     else:
-        _check_ip(host, port, private_targets)
+        _check_ip(host)
     return port
 
 
@@ -67,7 +69,7 @@ class _LimitedStream(httpx.AsyncByteStream):
 
 
 class CustomTransport(httpx.AsyncHTTPTransport):
-    def __init__(self, concurrency: int, private_targets: tuple[str, ...]) -> None:
+    def __init__(self, concurrency: int) -> None:
         # 固定 IP 后同地址不同域名不能共享 TLS 连接。
         super().__init__(
             trust_env=False,
@@ -76,19 +78,35 @@ class CustomTransport(httpx.AsyncHTTPTransport):
                 max_keepalive_connections=0,
             ),
         )
-        self.private_targets = private_targets
         self.resolvers = asyncio.Semaphore(concurrency)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         url = request.url
-        port = validate_target(url, self.private_targets)
-        if request.method == "GET":
-            if not url.path.endswith("/models"):
+        port = validate_target(url)
+        media_input = request.extensions.get("media_input") is True
+        if media_input:
+            if request.method != "GET" or "authorization" in request.headers:
+                raise InvalidTarget("Invalid media request")
+            limit = 25 * 1024 * 1024
+        elif request.method == "GET":
+            video = _VIDEO_PATH.search(url.path)
+            if not url.path.endswith("/models") and not video:
                 raise InvalidTarget("Invalid discovery path")
+            limit = (40 if video and video.group(1) else 1) * 1024 * 1024
         elif request.method != "POST" or not url.path.endswith(
-            ("/chat/completions", "/embeddings")
+            (
+                "/chat/completions",
+                "/embeddings",
+                "/rerank",
+                "/images/generations",
+                "/images/edits",
+                "/videos",
+                "/audio/transcriptions",
+            )
         ):
             raise InvalidTarget("Invalid inference path")
+        else:
+            limit = 16 * 1024 * 1024
         try:
             async with self.resolvers:
                 addresses = await asyncio.get_running_loop().getaddrinfo(
@@ -99,7 +117,10 @@ class CustomTransport(httpx.AsyncHTTPTransport):
         if not addresses:
             raise InvalidTarget("No target")
         for record in addresses:
-            _check_ip(str(record[4][0]), port, self.private_targets)
+            _check_ip(str(record[4][0]))
+            # 用户提供的媒体 URL 只允许公网，不能借用模型连接的内网访问范围。
+            if media_input and not ipaddress.ip_address(record[4][0]).is_global:
+                raise InvalidTarget("Invalid media source")
 
         request.headers["Host"] = url.netloc.decode()
         request.headers["Accept-Encoding"] = "identity"
@@ -119,7 +140,6 @@ class CustomTransport(httpx.AsyncHTTPTransport):
             await response.aclose()
             raise httpx.DecodingError("Unsupported response encoding")
         response.headers.pop("set-cookie", None)
-        limit = 1024 * 1024 if request.method == "GET" else 16 * 1024 * 1024
         assert isinstance(response.stream, httpx.AsyncByteStream)
         response.stream = _LimitedStream(response.stream, limit)
         return response

@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
 from ..errors import BizCode, BusinessException
@@ -32,15 +33,13 @@ def _get_preset(db: Session, *, lock: bool = False) -> WorkspaceDefaultModelPres
 def _base_ids_from_preset(
     db: Session, preset: WorkspaceDefaultModelPreset
 ) -> dict[str, uuid.UUID | None]:
-    result: dict[str, uuid.UUID | None] = {
-        slot: getattr(preset, f"{slot}_model_base_id", None) for slot in WORKSPACE_MODEL_SLOTS
-    }
-    legacy_config_ids = {
+    result: dict[str, uuid.UUID | None] = {slot: None for slot in WORKSPACE_MODEL_SLOTS}
+    config_ids = {
         getattr(preset, f"{slot}_model_config_id", None)
         for slot in WORKSPACE_MODEL_SLOTS
-        if result[slot] is None and getattr(preset, f"{slot}_model_config_id", None)
+        if getattr(preset, f"{slot}_model_config_id", None)
     }
-    if not legacy_config_ids:
+    if not config_ids:
         return result
     config_rows = (
         db.query(
@@ -48,39 +47,58 @@ def _base_ids_from_preset(
             ModelConfig.model_id,
             ModelConfig.provider,
             ModelConfig.config,
+            ModelConfig.name,
+            ModelConfig.display_name,
         )
-        .filter(ModelConfig.id.in_(legacy_config_ids))
+        .filter(ModelConfig.id.in_(config_ids))
         .all()
     )
     config_to_base: dict[uuid.UUID, uuid.UUID | None] = {}
-    upstream_refs: dict[uuid.UUID, uuid.UUID] = {}
-    for config_id, model_id, provider, config in config_rows:
-        if model_id is not None:
-            config_to_base[config_id] = model_id
-            continue
-        # Legacy shared SpeedBear configs keep the upstream catalog UUID in config.
-        if provider == ModelProvider.SPEEDBEAR.value and isinstance(config, dict):
-            raw = config.get("upstream_model_id")
-            try:
-                upstream_refs[config_id] = uuid.UUID(str(raw))
-            except (TypeError, ValueError, AttributeError):
-                pass
-    if upstream_refs:
-        base_rows = (
-            db.query(ModelBase.id, ModelBase.upstream_catalog_id)
-            .filter(
-                ModelBase.provider == ModelProvider.SPEEDBEAR.value,
-                ModelBase.upstream_catalog_id.in_(set(upstream_refs.values())),
-            )
+    has_speedbear = any(
+        provider == ModelProvider.SPEEDBEAR.value
+        for _, _, provider, _, _, _ in config_rows
+    )
+    by_alias: dict[str, uuid.UUID] = {}
+    by_upstream: dict[str, uuid.UUID] = {}
+    if has_speedbear:
+        bases = (
+            db.query(ModelBase)
+            .filter(ModelBase.provider == ModelProvider.SPEEDBEAR.value)
             .all()
         )
-        by_upstream = {upstream_id: base_id for base_id, upstream_id in base_rows}
-        for config_id, upstream_id in upstream_refs.items():
-            config_to_base[config_id] = by_upstream.get(upstream_id)
+        for base in bases:
+            for alias in (getattr(base, "name", None), _display_name(base)):
+                key = str(alias or "").strip().lower()
+                if key:
+                    by_alias.setdefault(key, base.id)
+            upstream_id = getattr(base, "upstream_catalog_id", None)
+            if upstream_id is not None:
+                by_upstream.setdefault(str(upstream_id).lower(), base.id)
+    for config_id, model_id, provider, config, name, display_name in config_rows:
+        if provider != ModelProvider.SPEEDBEAR.value:
+            config_to_base[config_id] = model_id
+            continue
+        base_id = None
+        for value in (name, display_name):
+            alias = str(value or "").strip().lower()
+            if alias and alias in by_alias:
+                base_id = by_alias[alias]
+                break
+        if base_id is None and model_id is not None:
+            base_id = model_id
+        if base_id is None and isinstance(config, dict):
+            raw = config.get("upstream_model_id")
+            if raw is not None:
+                try:
+                    upstream = str(uuid.UUID(str(raw))).lower()
+                except (TypeError, ValueError, AttributeError):
+                    upstream = None
+                if upstream is not None:
+                    base_id = by_upstream.get(upstream)
+        config_to_base[config_id] = base_id
     for slot in WORKSPACE_MODEL_SLOTS:
-        if result[slot] is None:
-            legacy_id = getattr(preset, f"{slot}_model_config_id", None)
-            result[slot] = config_to_base.get(legacy_id)
+        config_id = getattr(preset, f"{slot}_model_config_id", None)
+        result[slot] = config_to_base.get(config_id) if config_id else None
     return result
 
 
@@ -116,6 +134,8 @@ def _slot_matches(slot: str, model: ModelBase) -> bool:
 def _unavailable_reason(model: ModelBase | None) -> str | None:
     if model is None:
         return "not_found"
+    if not bool(getattr(model, "is_official", False)):
+        return "not_official"
     if bool(getattr(model, "is_deprecated", False)):
         return "deprecated"
     if str(getattr(model, "listing_status", "not_listed")) != "listed":
@@ -152,6 +172,187 @@ def get_default_config(db: Session) -> dict[str, Any]:
     return serialize_default_config(db, _get_preset(db))
 
 
+def _public_config_ids_by_model(
+    db: Session, model_ids: set[uuid.UUID]
+) -> dict[uuid.UUID, uuid.UUID]:
+    if not model_ids:
+        return {}
+    rows = (
+        db.query(ModelConfig.model_id, ModelConfig.id)
+        .filter(
+            ModelConfig.is_public.is_(True),
+            ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
+            ModelConfig.channel_id.is_(None),
+            ModelConfig.is_active.is_(True),
+            ModelConfig.model_id.in_(model_ids),
+        )
+        .order_by(ModelConfig.created_at.asc(), ModelConfig.id.asc())
+        .all()
+    )
+    result: dict[uuid.UUID, uuid.UUID] = {}
+    for model_id, config_id in rows:
+        result.setdefault(model_id, config_id)
+    return result
+
+
+def _official_public_configs_by_slot(db: Session) -> dict[str, list[ModelConfig]]:
+    configs = (
+        db.query(ModelConfig)
+        .options(joinedload(ModelConfig.model_base))
+        .filter(
+            ModelConfig.is_public.is_(True),
+            ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
+            ModelConfig.channel_id.is_(None),
+            ModelConfig.model_id.is_not(None),
+            ModelConfig.is_active.is_(True),
+        )
+        .order_by(ModelConfig.created_at.asc(), ModelConfig.id.asc())
+        .all()
+    )
+    eligible: list[tuple[ModelConfig, ModelBase]] = []
+    for config in configs:
+        base = getattr(config, "model_base", None)
+        if base is None or not bool(getattr(base, "is_official", False)):
+            continue
+        if (
+            str(getattr(base, "listing_status", "not_listed")) != "listed"
+            or bool(getattr(base, "is_deprecated", False))
+            or getattr(base, "upstream_missing_at", None) is not None
+        ):
+            continue
+        eligible.append((config, base))
+    eligible.sort(
+        key=lambda pair: (
+            str(getattr(pair[1], "name", "")).lower(),
+            str(getattr(pair[1], "id", "")),
+        )
+    )
+    grouped: dict[str, list[ModelConfig]] = {slot: [] for slot in WORKSPACE_MODEL_SLOTS}
+    for config, base in eligible:
+        for slot in WORKSPACE_MODEL_SLOTS:
+            if _slot_matches(slot, base):
+                grouped[slot].append(config)
+    return grouped
+
+
+def _link_preset_configs(db: Session, preset: WorkspaceDefaultModelPreset) -> None:
+    config_ids = {
+        getattr(preset, f"{slot}_model_config_id", None)
+        for slot in WORKSPACE_MODEL_SLOTS
+        if getattr(preset, f"{slot}_model_config_id", None)
+    }
+    if not config_ids:
+        return
+    rows = db.query(ModelConfig).filter(ModelConfig.id.in_(config_ids)).all()
+    if not any(
+        str(getattr(row, "provider", "") or "").lower()
+        == ModelProvider.SPEEDBEAR.value
+        for row in rows
+    ):
+        return
+    bases = (
+        db.query(ModelBase)
+        .filter(ModelBase.provider == ModelProvider.SPEEDBEAR.value)
+        .all()
+    )
+    by_alias: dict[str, ModelBase] = {}
+    for base in bases:
+        for alias in (getattr(base, "name", None), _display_name(base)):
+            key = str(alias or "").strip().lower()
+            if key:
+                by_alias.setdefault(key, base)
+    occupied_by: dict[uuid.UUID, uuid.UUID] = {}
+    for config_id, model_id in (
+        db.query(ModelConfig.id, ModelConfig.model_id)
+        .filter(
+            ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
+            ModelConfig.channel_id.is_(None),
+            ModelConfig.is_public.is_(True),
+            ModelConfig.model_id.is_not(None),
+        )
+        .all()
+    ):
+        occupied_by.setdefault(model_id, config_id)
+    now = utcnow_naive()
+    changed = False
+    for row in rows:
+        if str(getattr(row, "provider", "") or "").lower() != ModelProvider.SPEEDBEAR.value:
+            continue
+        base = None
+        for value in (getattr(row, "name", None), getattr(row, "display_name", None)):
+            key = str(value or "").strip().lower()
+            if key and key in by_alias:
+                base = by_alias[key]
+                break
+        if base is None:
+            continue
+        current_model_id = getattr(row, "model_id", None)
+        if current_model_id == base.id:
+            payload = getattr(row, "config", None)
+            if isinstance(payload, dict) and "upstream_model_id" in payload:
+                row.config = {
+                    key: value for key, value in payload.items() if key != "upstream_model_id"
+                }
+                if hasattr(row, "updated_at"):
+                    row.updated_at = now
+                changed = True
+            continue
+        owner = occupied_by.get(base.id)
+        if owner is not None and owner != row.id:
+            continue
+        if current_model_id is not None and occupied_by.get(current_model_id) == row.id:
+            occupied_by.pop(current_model_id, None)
+        row.model_id = base.id
+        occupied_by[base.id] = row.id
+        payload = getattr(row, "config", None)
+        if isinstance(payload, dict) and "upstream_model_id" in payload:
+            row.config = {
+                key: value for key, value in payload.items() if key != "upstream_model_id"
+            }
+        if hasattr(row, "updated_at"):
+            row.updated_at = now
+        changed = True
+    if changed:
+        db.flush()
+
+
+def backfill_default_model_preset(db: Session) -> list[str]:
+    """Link preset config rows to ModelBase and fill only missing slots."""
+
+    grouped = _official_public_configs_by_slot(db)
+    if not any(grouped.values()):
+        return []
+    now = utcnow_naive()
+    preset = _get_preset(db, lock=True)
+    created = False
+    if preset is None:
+        preset = WorkspaceDefaultModelPreset(
+            id=uuid.uuid4(),
+            singleton_key=DEFAULT_PRESET_KEY,
+            created_at=now,
+        )
+        created = True
+    else:
+        _link_preset_configs(db, preset)
+    filled: list[str] = []
+    for slot in WORKSPACE_MODEL_SLOTS:
+        if getattr(preset, f"{slot}_model_config_id", None) is not None:
+            continue
+        candidates = grouped.get(slot) or []
+        if not candidates:
+            continue
+        setattr(preset, f"{slot}_model_config_id", candidates[0].id)
+        filled.append(slot)
+    if not filled:
+        return []
+    if created:
+        db.add(preset)
+    preset.updated_at = now
+    db.commit()
+    db.refresh(preset)
+    return filled
+
+
 def update_default_config(db: Session, *, values: dict[str, uuid.UUID]) -> dict[str, Any]:
     base_ids: dict[str, uuid.UUID | None] = {
         slot: values.get(slot) for slot in WORKSPACE_MODEL_SLOTS
@@ -165,6 +366,14 @@ def update_default_config(db: Session, *, values: dict[str, uuid.UUID]) -> dict[
     rows = db.query(ModelBase).filter(ModelBase.id.in_(requested_ids)).all()
     model_map = {row.id: row for row in rows}
     _validate_slots(base_ids, model_map)
+    public_config_ids = _public_config_ids_by_model(db, requested_ids)
+    missing_public = sorted(
+        slot for slot, base_id in base_ids.items() if base_id not in public_config_ids
+    )
+    if missing_public:
+        raise BusinessException(
+            f"默认模型缺少官方公共配置: {missing_public}", BizCode.INVALID_PARAMETER
+        )
     now = utcnow_naive()
     preset = _get_preset(db, lock=True)
     if preset is None:
@@ -175,7 +384,7 @@ def update_default_config(db: Session, *, values: dict[str, uuid.UUID]) -> dict[
         )
         db.add(preset)
     for slot, base_id in base_ids.items():
-        setattr(preset, f"{slot}_model_base_id", base_id)
+        setattr(preset, f"{slot}_model_config_id", public_config_ids[base_id])
     preset.updated_at = now
     db.commit()
     db.refresh(preset)
@@ -269,7 +478,10 @@ def resolve_default_models_for_tenant(
             db.query(ModelConfig)
             .options(joinedload(ModelConfig.model_base))
             .filter(
-                ModelConfig.tenant_id == tenant_id,
+                or_(
+                    ModelConfig.tenant_id == tenant_id,
+                    ModelConfig.is_public.is_(True),
+                ),
                 ModelConfig.id.in_(set(explicit.values())),
             )
             .all()
@@ -283,10 +495,13 @@ def resolve_default_models_for_tenant(
             db.query(ModelConfig)
             .options(joinedload(ModelConfig.model_base))
             .filter(
-                ModelConfig.tenant_id == tenant_id,
                 ModelConfig.model_id.in_(unique_base_ids),
                 ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
                 ModelConfig.channel_id.is_(None),
+                or_(
+                    ModelConfig.tenant_id == tenant_id,
+                    ModelConfig.is_public.is_(True),
+                ),
             )
             .order_by(
                 ModelConfig.is_active.desc(),
@@ -307,11 +522,15 @@ def resolve_default_models_for_tenant(
         if not rows_for_base:
             missing_slots.append(slot)
             continue
-        active = next((row for row in rows_for_base if row.is_active), None)
-        if active is None:
+        active_rows = [row for row in rows_for_base if row.is_active]
+        if not active_rows:
             inactive_slots.append(slot)
         else:
-            chosen_by_base[base_id] = active
+            # Public official configs are shared; prefer them over tenant copies.
+            chosen = next(
+                (row for row in active_rows if bool(getattr(row, "is_public", False))), None
+            ) or active_rows[0]
+            chosen_by_base[base_id] = chosen
     if inactive_slots:
         raise BusinessException(
             f"默认模型对应的租户配置已停用: {inactive_slots}", BizCode.STATE_CONFLICT
@@ -333,6 +552,7 @@ def resolve_default_models_for_tenant(
 
 __all__ = [
     "DEFAULT_PRESET_KEY",
+    "backfill_default_model_preset",
     "get_default_config",
     "resolve_default_models_for_tenant",
     "serialize_default_config",

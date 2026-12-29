@@ -17,7 +17,6 @@ from pydantic import (
 )
 from redbear_model.runtime.custom_http import validate_target
 
-from ..config import current_settings
 from ..models.models_model import Modality
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
@@ -75,7 +74,7 @@ class TargetValidation(BaseModel):
             url = httpx.URL(value)
         except httpx.InvalidURL as exc:
             raise ValueError("无效的服务地址") from exc
-        validate_target(url, current_settings().model_custom_private_targets)
+        validate_target(url)
         if any(part in (".", "..") for part in unquote(parts.path).split("/")):
             raise ValueError("无效的服务路径")
         normalized = str(url).rstrip("/")
