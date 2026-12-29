@@ -474,9 +474,12 @@ Thanks to everyone who contributes to MemoryBear! We welcome contributions throu
   <a href="https://github.com/lpisu98">
     <img src="./assets/contributors/lpisu98.png" width="59" height="59" align="bottom" alt="@lpisu98" title="@lpisu98" />
   </a>
+  <a href="https://github.com/28Hus">
+    <img src="./assets/contributors/28Hus.png" width="59" height="59" align="bottom" alt="@28Hus" title="@28Hus" />
+  </a>
 </p>
 
-**Special thanks to our community contributors:** [@dlwlgnsrhy](https://github.com/dlwlgnsrhy) · [@h55n](https://github.com/h55n) · [@kbkb628](https://github.com/kbkb628) · [@octo-patch](https://github.com/octo-patch) · [@lpisu98](https://github.com/lpisu98)
+**Special thanks to our community contributors:** [@dlwlgnsrhy](https://github.com/dlwlgnsrhy) · [@h55n](https://github.com/h55n) · [@kbkb628](https://github.com/kbkb628) · [@octo-patch](https://github.com/octo-patch) · [@lpisu98](https://github.com/lpisu98) · [@28Hus](https://github.com/28Hus)
 
 - **Bug Reports & Feature Requests**: [GitHub Issues](https://github.com/SuanmoSuanyangTechnology/MemoryBear/issues)
 - **Contribute**: Please read our Contributing Guide ([English](CONTRIBUTING_EN.md) | [中文](CONTRIBUTING.md)). Submit [Pull Requests](https://github.com/SuanmoSuanyangTechnology/MemoryBear/pulls) on a feature branch following Conventional Commits format
