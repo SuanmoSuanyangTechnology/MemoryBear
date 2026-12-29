@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Annotated, AsyncGenerator, Optional
 
 import yaml
 from fastapi import Depends
-from sqlalchemy import cast, delete, desc, insert, literal, select, update
+from sqlalchemy import cast, delete, desc, insert, literal, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, selectinload
@@ -1043,7 +1043,7 @@ class WorkflowService:
             source: str = "",
     ) -> Optional[dict]:
         try:
-            from ..models.annotation_model import AppAnnotation, AppAnnotationHitLog, AppAnnotationSetting
+            from ..models.annotation_model import AppAnnotation, AppAnnotationSetting
             from ..models.models_model import (
                 ModelConfig,
                 ModelProvider,
@@ -1074,10 +1074,7 @@ class WorkflowService:
                 result = await db.execute(
                     select(
                         AppAnnotation.id,
-                        AppAnnotation.question,
-                        AppAnnotation.answer,
                         AppAnnotation.embedding,
-                        AppAnnotation.hit_count,
                     ).where(
                         AppAnnotation.app_id == app_id,
                         AppAnnotation.is_active == 1,
@@ -1134,29 +1131,14 @@ class WorkflowService:
                 return None
 
             async with get_async_db_context() as db:
-                await db.execute(
-                    update(AppAnnotation)
-                    .where(AppAnnotation.id == best_match["id"])
-                    .values(hit_count=int(best_match["hit_count"] or 0) + 1)
+                return await db.run_sync(
+                    AnnotationService.record_hit,
+                    app_id=app_id,
+                    annotation_id=best_match["id"],
+                    query=message,
+                    similarity=best_similarity,
+                    source=source,
                 )
-                db.add(
-                    AppAnnotationHitLog(
-                        annotation_id=best_match["id"],
-                        app_id=app_id,
-                        source=source,
-                        query=message,
-                        matched_question=best_match["question"],
-                        answer=best_match["answer"],
-                        similarity=best_similarity,
-                    )
-                )
-                await db.commit()
-                return {
-                    "annotation_id": str(best_match["id"]),
-                    "question": best_match["question"],
-                    "answer": best_match["answer"],
-                    "similarity": best_similarity,
-                }
         except Exception as e:
             logger.warning(f"标注匹配检查失败: {e}")
             return None

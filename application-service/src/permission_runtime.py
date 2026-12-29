@@ -14,14 +14,12 @@ identity-service 单一 owner 负责，本服务只读，不建表不播种。
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Annotated, Any, AsyncIterator
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request, status
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from mem_permission import runtime
 from mem_permission.enforcement import (
     collect_declarations,
@@ -30,6 +28,8 @@ from mem_permission.enforcement import (
     validate_declarations,
 )
 from mem_permission.providers import DatabaseGrantsProvider, configure_provider
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .api.dependencies import Principal, get_principal
 from .models.app_model import App
@@ -119,15 +119,25 @@ def _denied(detail: str = "无权访问该资源") -> HTTPException:
     return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
 
-async def _app_of(request: Request, db: AsyncSession) -> App | None:
+async def _app_of(request: Request, user: PermissionUser, db: AsyncSession) -> App | None:
     app_id = request.path_params.get("app_id")
-    if app_id is None:
+    if app_id is None or user.tenant_id is None or user.current_workspace_id is None:
         return None
     try:
         app_uuid = UUID(str(app_id))
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="应用不存在") from exc
-    return await db.get(App, app_uuid)
+    workspaces = cross_domain_read.workspaces
+    return await db.scalar(
+        select(App)
+        .join(workspaces, workspaces.c.id == App.workspace_id)
+        .where(
+            App.id == app_uuid,
+            App.is_active.is_(True),
+            workspaces.c.is_active.is_(True),
+            workspaces.c.tenant_id == user.tenant_id,
+        )
+    )
 
 
 async def application_read_guard(
@@ -135,17 +145,17 @@ async def application_read_guard(
 ) -> bool:
     """本空间自有应用可读；共享进来的应用交给业务层的共享判定。"""
 
-    if user.current_workspace_id is None:
+    app = await _app_of(request, user, db)
+    if app is None:
         raise _denied()
-    app = await _app_of(request, db)
-    if app is None or app.workspace_id == user.current_workspace_id:
+    if app.workspace_id == user.current_workspace_id:
         if shared_only:
             raise _denied()
         return True
     from .services.asset_release_resolver import AsyncAssetReleaseResolver
 
     if await AsyncAssetReleaseResolver(db).can_access(
-        app_id=app.id, workspace_id=user.current_workspace_id
+        app_id=app.id, workspace_id=user.current_workspace_id, reference_tenant_id=user.tenant_id
     ):
         return True
     raise _denied()
@@ -175,10 +185,8 @@ def config_read_permission():
 async def application_write_guard(request: Request, user: PermissionUser, db: AsyncSession) -> bool:
     """只有本空间自有的应用可写；共享引用一律不可写。"""
 
-    app = await _app_of(request, db)
-    if app is None:
-        return True
-    if user.current_workspace_id is None or app.workspace_id != user.current_workspace_id:
+    app = await _app_of(request, user, db)
+    if app is None or app.workspace_id != user.current_workspace_id:
         raise _denied()
     return True
 

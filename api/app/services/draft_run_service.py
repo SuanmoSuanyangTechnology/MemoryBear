@@ -44,7 +44,7 @@ from app.schemas.knowledge_retrieval_schema import KnowledgeRetrievalRequest
 from app.db import end_read_transaction, get_async_db_context
 from app.models import App, AgentConfig, ModelConfig, Message, Conversation, Knowledge
 from app.models.agent_execution_model import AgentExecution
-from app.models.annotation_model import AppAnnotation, AppAnnotationHitLog, AppAnnotationSetting
+from app.models.annotation_model import AppAnnotation, AppAnnotationSetting
 from app.models.appshare_model import AppShare
 from app.models.file_metadata_model import FileMetadata
 from app.models.knowledgeshare_model import KnowledgeShare
@@ -1198,29 +1198,14 @@ class AgentRunService:
                 return None
 
             async with get_async_db_context() as db:
-                annotation = await db.get(AppAnnotation, best_match.id)
-                if not annotation:
-                    return None
-                annotation.hit_count = int(annotation.hit_count or 0) + 1
-                db.add(
-                    AppAnnotationHitLog(
-                        annotation_id=annotation.id,
-                        app_id=app_id or annotation.app_id,
-                        source=source,
-                        query=message,
-                        matched_question=annotation.question,
-                        answer=annotation.answer,
-                        similarity=best_similarity,
-                    )
+                return await db.run_sync(
+                    AnnotationService.record_hit,
+                    app_id=app_id,
+                    annotation_id=best_match.id,
+                    query=message,
+                    similarity=best_similarity,
+                    source=source,
                 )
-                await db.commit()
-
-            return {
-                "annotation_id": str(best_match.id),
-                "question": best_match.question,
-                "answer": best_match.answer,
-                "similarity": best_similarity,
-            }
         except Exception as e:
             logger.warning(f"标注匹配检查失败: {e}")
             return None
