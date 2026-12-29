@@ -24,6 +24,7 @@ import { getUsers, refreshToken, logout } from '@/api/user'
 import { getWorkspaceStorageType } from '@/api/workspaces';
 import { cookieUtils } from '@/utils/request'
 import { usePermissionStore } from '@/store/permission';
+import { useNotification } from '@/store/notification';
 import { resolveFirstAccessibleMenu } from '@/utils/firstMenu';
 
 /** Login information interface */
@@ -121,6 +122,7 @@ export const useUser = create<UserState>((set, get) => ({
   },
   clearUserInfo: () => {
     set({ user: {} as User })
+    useNotification.getState().reset();
     clearAuthData();
   },
   logout: () => {

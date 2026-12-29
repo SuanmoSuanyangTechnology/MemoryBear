@@ -1,7 +1,10 @@
 """Injected worker entry point. No background billing until the usage and pricing adapters exist."""
 import asyncio
 import logging
+import traceback
+from time import perf_counter
 from datetime import timedelta
+from functools import partial
 from typing import Protocol
 from uuid import UUID, uuid4
 
@@ -18,6 +21,18 @@ logger = logging.getLogger(__name__)
 # Unknown failures require review. Never abandon a potentially completed debit.
 _LIMITED = frozenset({'price_unavailable', 'missing_price', 'ledger_config'})
 _RETRYABLE = _LIMITED | {'deduct_failed', 'batch_unconfirmed', 'invalid_receipt'}
+
+
+def _scan_failure(lane, exc, started):
+    # Never stringify DBAPI exceptions: SQLAlchemy includes SQL and bound values.
+    driver = getattr(exc, 'orig', None) or exc
+    cause = driver.__cause__ or driver
+    code = getattr(driver, 'sqlstate', None) or getattr(driver, 'pgcode', None)
+    reason = {'57014': 'query_canceled', '40P01': 'deadlock', '55P03': 'lock_unavailable',
+              '40001': 'serialization_failure', '08006': 'connection_failure'}.get(code, 'unknown')
+    frames = '>'.join(f'{f.name}:{f.lineno}' for f in traceback.extract_tb(exc.__traceback__))
+    return (f'{lane}:{type(exc).__name__} driver={type(cause).__name__} sqlstate={code or "-"} '
+            f'reason={reason} duration_ms={(perf_counter() - started) * 1000:.1f} stack={frames}')
 
 
 class Leases(Protocol):
@@ -209,17 +224,23 @@ class BillingWorker:
         # Use separate bounded scans: backlog in one lane must not bury the other two.
         total = claimed = 0
         failed = []
+        started = perf_counter()
         try:
             total = claimed = await self.leases.scan_overdue(limit, max_retries=self.max_retries)
         except Exception as exc:
-            failed.append(f'scan_overdue:{type(exc).__name__}')
-        for lane, claim in (('claim_pending', self.leases.claim_pending), ('claim', self.leases.claim)):
+            failed.append(_scan_failure('scan_overdue', exc, started))
+        lanes = [('claim_pending', self.leases.claim_pending), ('claim', self.leases.claim)]
+        fallback = getattr(self.leases, 'claim_fallback', None)
+        if callable(fallback):
+            lanes.append(('claim_fallback', partial(fallback, max_retries=self.max_retries)))
+        for lane, claim in lanes:
+            started = perf_counter()
             try:
                 received, progressed = await self._drain(claim, limit)
                 claimed += received
                 total += progressed
             except Exception as exc:
-                failed.append(f'{lane}:{type(exc).__name__}')
+                failed.append(_scan_failure(lane, exc, started))
         if failed:
             logger.error('Billing scans failed: %s', ', '.join(failed))
             if not total:

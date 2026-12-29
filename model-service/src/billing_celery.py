@@ -49,7 +49,10 @@ class _Process:
             stack.push_async_callback(tokens.aclose)
             send = await stack.enter_async_context(billing_client(settings.ops_service_base_url, tokens))
             sessions = runtime.database._get_async_session_factory()
-            worker = BillingWorker(sessions, BillingLeases(sessions), locked_quote,
+            max_call_seconds = max(settings.invoke_total_timeout_s, settings.invoke_llm_total_timeout_s,
+                                   settings.invoke_media_total_timeout_s, settings.llm_timeout)
+            leases = BillingLeases(sessions, max_call_seconds=max_call_seconds)
+            worker = BillingWorker(sessions, leases, locked_quote,
                                    deduct=send, stream=BillingStream())
             redis.configure(runtime.redis)
             self.resources = stack.pop_all()

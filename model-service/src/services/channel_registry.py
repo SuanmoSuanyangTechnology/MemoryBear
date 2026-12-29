@@ -1204,6 +1204,55 @@ def candidate_channels_batch_sync(
     return result
 
 
+def has_manual_channel_dependency(
+    db: Session, channel: ModelChannel, removed_ids: set[uuid.UUID],
+) -> bool:
+    """检查可能使用此手动渠道的旧配置、按名称声明的分组和历史成员引用。"""
+    # 旧配置可以按供应商和名称直接选路。空清单表示供应商通用渠道。
+    tenant = channel.tenant_id
+    provider = channel.provider
+    names = set(channel.model_names)
+    scope = (ModelConfig.tenant_id == tenant) | ModelConfig.is_public.is_(True)
+    configs = select(ModelConfig.id).where(
+        scope, ModelConfig.provider == provider, ModelConfig.channel_id.is_(None),
+        ModelConfig.custom_removed_at.is_(None),
+    )
+    if names:
+        configs = configs.where(ModelConfig.name.in_(names))
+    if provider == ModelProvider.SPEEDBEAR:
+        # 受管平台模型不走手动渠道。
+        configs = configs.where(ModelConfig.is_public.is_(False), ModelConfig.model_id.is_(None))
+    if db.scalar(configs.limit(1)) is not None:
+        return True
+
+    # 旧分组可以只有名称而无配置。已迁入另一渠道的同名成员只使用其绑定渠道。
+    groups = db.execute(
+        select(ModelConfig.type, ModelConfig.config["members"]).where(
+            scope, ModelConfig.provider == ModelProvider.COMPOSITE,
+            ModelConfig.custom_removed_at.is_(None),
+        )
+    )
+    pairs = set()
+    for family, members in groups:
+        for member in parse_member_specs({"members": members}):
+            if member.model_config_id is not None:
+                if member.model_config_id in removed_ids:
+                    return True
+                continue
+            if provider == ModelProvider.SPEEDBEAR and family in _PLATFORM_TYPES:
+                continue
+            if member.provider == provider and (not names or member.model_name in names):
+                pairs.add((provider, member.model_name))
+    if not pairs:
+        return False
+    index = _member_configs_sync(db, tenant, list(pairs))
+    for pair in pairs:
+        owner = index.rows.get(pair)
+        if owner is None or owner.channel_id is None:
+            return True
+    return False
+
+
 def affected_config_ids(
     db: Session,
     *,
@@ -1230,6 +1279,7 @@ __all__ = [
     "SOURCE",
     "ResolvedWithPlan",
     "affected_config_ids",
+    "has_manual_channel_dependency",
     "apply_channel_invalidation",
     "broadcast_channel_invalidation",
     "candidate_channels_async",

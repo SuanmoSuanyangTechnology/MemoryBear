@@ -17,6 +17,12 @@
       "file_operation_error": "文件操作失败"
     },
     "api": {
+      "manual_channel_in_use": "旧版模型或分组仍依赖此渠道，请先调整模型配置或分组成员。",
+      "connection_authentication_failed": "API Key 验证失败，请检查密钥和服务地址。",
+      "connection_forbidden": "当前 API Key 无权获取模型列表，请检查权限。",
+      "connection_timeout": "获取模型列表超时，未保存，请稍后重试。",
+      "connection_unavailable": "无法获取完整的模型列表，请检查服务地址及模型列表接口。",
+      "connection_missing": "当前连接的模型列表中未找到 {models}，请检查模型 ID 和 API Key 权限。",
       "manual_channel_credentials": "请在该模型绑定的原手动渠道中管理凭据",
       "quota_exceeded": "{resource} 配额已超限"
     },
