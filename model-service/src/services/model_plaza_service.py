@@ -193,11 +193,12 @@ class ModelPlazaService:
             )
             .exists(),
         )
-        base_filters = [ModelBase.provider == ModelProvider.SPEEDBEAR.value]
+        base_filters = [
+            ModelBase.provider == ModelProvider.SPEEDBEAR.value,
+            ModelBase.listing_status == "listed",
+        ]
         if only_added:
             base_filters.append(added_exists)
-        else:
-            base_filters.append(ModelBase.listing_status == "listed")
         if keyword and keyword.strip():
             pattern = f"%{keyword.strip()}%"
             base_filters.append(
@@ -238,6 +239,7 @@ class ModelPlazaService:
                 ModelConfig.provider == ModelProvider.SPEEDBEAR.value,
                 ModelConfig.channel_id.is_(None),
                 ModelBase.provider == ModelProvider.SPEEDBEAR.value,
+                ModelBase.listing_status == "listed",
                 or_(
                     ModelConfig.tenant_id == tenant_id,
                     ModelConfig.is_public.is_(True),
