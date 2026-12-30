@@ -128,13 +128,14 @@ EPISODIC_TOTAL_QUERY = """
 
 
 # 按 elementId 与用户查询单条未删除 MemorySummary 的详情（标题、内容、创建时间）。
-EPISODIC_DETAIL_RECORD_QUERY = """
+EPISODIC_DETAIL_RECORD_QUERY = f"""
         MATCH (s:MemorySummary)
         WHERE elementId(s) = $memory_id AND s.end_user_id = $end_user_id
           AND s.delete_at IS NULL
+        {_EPISODIC_CREATED_MS}
         RETURN s.name AS title,
                s.content AS content,
-               s.created_at AS created_at
+               created_ms AS created_at
         """
 
 

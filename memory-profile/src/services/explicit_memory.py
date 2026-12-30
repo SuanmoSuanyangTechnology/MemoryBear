@@ -192,7 +192,7 @@ class ExplicitMemoryService:
                 title=episodic.get("title") or "未命名",
                 content=episodic.get("content") or "",
                 emotion=emotion,
-                created_at=_parse_timestamp(episodic.get("created_at")),
+                created_at=episodic.get("created_at"),
             )
         semantic = await self.repo.semantic_detail_record(end_user_id, memory_id)
         if semantic is not None:
