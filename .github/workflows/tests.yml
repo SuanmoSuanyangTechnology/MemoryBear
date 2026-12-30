@@ -102,7 +102,7 @@ jobs:
               echo '```'
             fi
             echo ""
-            echo "> 「改动必须有测试」从下一个迭代开始生效。tests-changes、api-tests、memory-profile-tests 已设为 develop 分支必跑检查；不适用（跳过）记为成功，失败会阻止合入。"
+            echo "> 「改动必须有测试」从下一个迭代开始生效。本 workflow 合入 develop 后再把 tests-changes、api-tests、memory-profile-tests 设为必跑检查；在此之前不设 required，避免检查永远 pending。"
           } >> "$GITHUB_STEP_SUMMARY"
 
   api-tests:
