@@ -24,7 +24,11 @@ import logging
 import uuid
 from typing import Any
 
-from error_core.codes import BizCode
+from error_core.codes import BizCode, http_status_for
+from error_core.diagnostics import format_diagnostics
+from error_core.envelope import fail
+from observability_core.trace import get_trace_id
+from src.sensitive import SensitiveDataFilter
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
@@ -409,7 +413,20 @@ def update_workspace_models(
         language=locale,
     )
     if issues:
-        workspace_service._raise_model_config_error(issues, locale)
+        if not all(issue['reason'] == 'api_verify_failed' for issue in issues):
+            workspace_service._raise_model_config_error(issues, locale)
+        separator = '、' if locale.lower().startswith('zh') else ', '
+        models = separator.join(
+            translate('workspace.models.errors.probe_target', locale,
+                      slot=issue['slot_label'], model_name=issue['model_name'] or '-')
+            for issue in issues
+        )
+        message = translate('workspace.models.errors.save_connectivity_failed', locale, models=models)
+        detail = SensitiveDataFilter.filter_string(workspace_service._issue_summary_message(issues, locale))
+        diagnostic = format_diagnostics(trace_id=get_trace_id(), detail=detail)
+        logger.error('Workspace model connectivity check failed: %s', diagnostic)
+        code = BizCode.INVALID_PARAMETER.value
+        return http_status_for(code), fail(code, SensitiveDataFilter.filter_string(message), error=diagnostic)
 
     # A switch stranded before its registration heals first: writing now would
     # overwrite the marker's pre-image and lose the intent to rebuild.
