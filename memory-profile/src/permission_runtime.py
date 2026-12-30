@@ -37,7 +37,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from src.bootstrap import get_settings
-from src.middleware.auth import SOURCE_EXTERNAL, SOURCE_INTERNAL
+from src.middleware.auth import SOURCE_EXTERNAL, SOURCE_INTERNAL, MemoryPrincipal
+from src.middleware.identity import require_memory_context
 from src.models.references.dashboard_model import DashboardApiKey
 from src.models.references.user_model import User
 from src.models.references.workspace_member_model import WorkspaceMember
@@ -98,6 +99,18 @@ async def current_workspace_member_guard(request: Request, user, db: AsyncSessio
         await db.rollback()
 
 
+async def require_api_key_workspace_member(
+    request: Request,
+    context: Annotated[MemoryPrincipal, Depends(require_memory_context)],
+) -> None:
+    """仅校验 API Key 创建者的空间成员资格，保留 SSO 原有鉴权。"""
+    if context.actor_kind != "apikey":
+        return
+    async with request.app.state.runtime.postgres.session() as db:
+        user = await get_current_user(request, db)
+        await current_workspace_member_guard(request, user, db)
+
+
 async def _check_current_workspace(user, db: AsyncSession) -> bool:
     workspace = await db.get(Workspace, user.current_workspace_id)
     if workspace is None or workspace.is_active is False or workspace.tenant_id != user.tenant_id:
@@ -136,6 +149,7 @@ def validate_route_declarations(app) -> list[str]:
 
 
 __all__ = [
+    "require_api_key_workspace_member",
     "require_tenant_action",
     "require_tenant_menu",
     "require_tenant_tab",

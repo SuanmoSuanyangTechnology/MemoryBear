@@ -11,7 +11,7 @@ from src.middleware.auth import MemoryPrincipal
 from src.middleware.identity import require_memory_context
 from src.modules.forgetting.handler import ForgettingHandler
 from src.modules.forgetting.schemas import ForgettingTriggerRequest
-from src.permission_runtime import require_tenant_menu
+from src.permission_runtime import require_api_key_workspace_member, require_tenant_menu
 from src.schemas.forgetting import (
     ForgettingCandidatesData,
     ForgettingQuotaData,
@@ -26,6 +26,7 @@ Context = Annotated[MemoryPrincipal, Depends(require_memory_context)]
 _USER_MEMORY = Depends(
     require_tenant_menu("business.user_memory", resource_guard="current_workspace")
 )
+_API_KEY_WORKSPACE_MEMBER = Depends(require_api_key_workspace_member)
 
 
 def _handler(request: Request) -> ForgettingHandler:
@@ -86,7 +87,11 @@ async def forgotten_logs(
     return await _handler(request).dispatch("logs", context, end_user_id, page, pagesize)
 
 
-@router.post("/{end_user_id}/refresh_cache", response_model=ApiResponse[RefreshCacheData])
+@router.post(
+    "/{end_user_id}/refresh_cache",
+    response_model=ApiResponse[RefreshCacheData],
+    dependencies=[_API_KEY_WORKSPACE_MEMBER],
+)
 @external_api
 async def refresh_cache(request: Request, context: Context, end_user_id: str):
     return await _handler(request).dispatch("refresh", context, end_user_id)
