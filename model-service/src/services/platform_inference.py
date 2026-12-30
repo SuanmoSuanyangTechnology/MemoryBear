@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session
 
 from ..config import ModelServiceSettings
 from ..errors import BizCode, BusinessException
+from ..i18n import get_current_locale, translate
 from ..models.model_supply import ModelPriceVersion
 from ..models.models_model import ModelBase
 from ..repositories import model_usage_repository as usage
@@ -880,15 +881,34 @@ class PlatformInference:
                     continue
                 if switch and has_next:
                     return None
+                code = BizCode.SERVICE_UNAVAILABLE
+                http_status = 504 if result.error_type == "TimeoutError" else 502
+                message = "平台推理请求失败"
+                if quota:
+                    code, http_status, message = BizCode.QUOTA_EXCEEDED, 402, "额度不足"
+                elif isinstance(error, UpstreamStatus) and error.sampling is not None:
+                    code, http_status = BizCode.INVALID_PARAMETER, 400
+                    parameter, value = error.sampling
+                    hint_key = (
+                        "errors.invoke.sampling_unsupported"
+                        if value is None
+                        else "errors.invoke.sampling"
+                    )
+                    message = translate(
+                        hint_key, get_current_locale(), field=parameter, value=value
+                    )
+                elif isinstance(error, UpstreamStatus) and error.status_code == 403:
+                    if error.error_code == "AUTH_MODEL_NOT_AVAILABLE":
+                        message = translate("errors.invoke.unavailable", get_current_locale())
+                    elif error.error_code == "AUTH_PRICING_GROUP_DENIED":
+                        message = translate("errors.invoke.pricing_group", get_current_locale())
                 raise InvokeFailure(
-                    code=BizCode.QUOTA_EXCEEDED if quota else BizCode.SERVICE_UNAVAILABLE,
-                    message="额度不足" if quota else "平台推理请求失败",
-                    msg=quota or "平台推理请求失败",
+                    code=code,
+                    message=message,
+                    msg=quota or message,
                     silent=disconnected,
                     retryable=False,
-                    http_status=402
-                    if quota
-                    else (504 if result.error_type == "TimeoutError" else 502),
+                    http_status=http_status,
                     attempts=call.attempts,
                     channel_id=event.channel_id,
                     usage_event=event,
