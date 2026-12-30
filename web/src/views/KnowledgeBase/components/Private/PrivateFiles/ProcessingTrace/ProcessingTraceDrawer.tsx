@@ -8,6 +8,7 @@ import type {
   DocumentStage, DocumentStageStatus, DocumentTrace, FAQBatchTrace, V1DocumentsItem, WikiPageTrace,
 } from '@/views/KnowledgeBase/typesDocumentV1';
 import { documentStatus, inProgress, pendingPost } from './processing';
+import { range, stamp, traceEnd, type Position } from './timeline';
 import { useTrace } from './useTrace';
 import styles from './trace.module.css';
 
@@ -20,7 +21,6 @@ interface Props {
 }
 
 const key = 'knowledgeBase.trace.';
-const stamp = (value?: string | null) => value ? Date.parse(value) : NaN;
 const warning = (stage: DocumentStage) => ['failed', 'partial_failed'].includes(stage.status);
 
 function duration(ms: number | null) {
@@ -65,22 +65,14 @@ function stageHint(t: TFunction, stage: DocumentStage) {
   return t(key + 'status.' + stage.status);
 }
 
-type Position = { origin: number; span: number; now: number };
-
-function range(item: Pick<DocumentStage, 'started_at' | 'duration_ms' | 'status'>, { origin, span, now }: Position) {
-  const start = stamp(item.started_at);
-  const running = ['pending', 'running', 'retry_wait'].includes(item.status);
-  const length = item.duration_ms ?? (running && Number.isFinite(start) ? Math.max(0, now - start) : null);
-  const left = Math.max(0, Math.min(100, (start - origin) * 100 / span));
-  const width = length == null ? 0 : Math.min(100 - left, length * 100 / span);
-  return { length, left, width };
-}
-
 function Track({ timing, hint }: { timing: ReturnType<typeof range>; hint: string }) {
-  const { length, left, width } = timing;
+  const { bounds } = timing;
   return <span className={styles.track}>
-    {Number.isFinite(left) && length != null
-      ? <span className={styles.bar} style={{ left: left + '%', width: width + '%' }} />
+    {bounds
+      ? <span className={styles.bar} style={{
+          left: bounds.left + '%', right: bounds.right + '%',
+          justifyContent: bounds.left < bounds.right ? 'flex-start' : 'flex-end',
+        }} />
       : <span className={styles.noRange}>{hint}</span>}
   </span>;
 }
@@ -225,6 +217,7 @@ function Timeline({ trace, onOpenWikiPage }: {
   const start = stamp(trace.started_at);
   const ingest = trace.ingest_duration_ms ?? (inProgress(trace) ? now - start : null);
   const total = trace.total_duration_ms ?? ((inProgress(trace) || pendingPost(trace)) ? now - start : null);
+  const end = traceEnd(trace);
   const dispatch = trace.status_detail === 'dispatch_reserved' ? 'dispatchReserved' :
     trace.status_detail === 'dispatch_unknown' ? 'dispatchUnknown' : 'queued';
   const queue = dispatch === 'queued'
@@ -232,13 +225,16 @@ function Timeline({ trace, onOpenWikiPage }: {
     : null;
   const applicable = trace.stages.filter(item => !['disabled', 'skipped', 'unrecorded', 'not_run'].includes(item.status));
   const finished = applicable.filter(item => item.status === 'succeeded').length;
+  const endpoints = [
+    end,
+    ...trace.stages.flatMap(stage => [stage.ended_at, ...stage.children.map(child => child.ended_at)]),
+    ...(trace.postprocess_details?.wiki_pages ?? []).map(page => page.ended_at),
+    ...(trace.postprocess_details?.faq_batches ?? []).map(batch => batch.ended_at),
+  ];
   const { span, labels } = timeScale(Math.max(1, Number.isFinite(total) ? Number(total) : 0,
-    ...trace.stages.flatMap(stage => [stage, ...stage.children])
-      .map(stage => stamp(stage.ended_at) - start).filter(Number.isFinite),
-    ...(trace.postprocess_details?.wiki_pages ?? []).map(page => stamp(page.ended_at) - start).filter(Number.isFinite),
-    ...(trace.postprocess_details?.faq_batches ?? []).map(batch => stamp(batch.ended_at) - start).filter(Number.isFinite)));
+    ...endpoints.map(value => stamp(value) - start).filter(Number.isFinite)));
   const root: DocumentStage = {
-    code: 'parse', started_at: trace.started_at, ended_at: null,
+    code: 'parse', started_at: trace.started_at, ended_at: end,
     status: trace.document_status === 'cancelled' ? 'cancelled' : trace.document_status === 'failed' || trace.error_code ? 'failed' :
       trace.document_status === 'pending' ? 'pending' : inProgress(trace) || pendingPost(trace) ? 'running' :
         total == null ? 'unrecorded' : 'succeeded',

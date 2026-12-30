@@ -40,8 +40,11 @@ button.row { cursor: pointer; }
 .duration { color: var(--subtle); font-size: 12px; white-space: nowrap; }
 .chevron { position: absolute; left: 0; font-size: 10px; }
 .track { display: flex; position: relative; align-items: center; border-right: 1px solid var(--line); background: repeating-linear-gradient(90deg,var(--line) 0 1px,transparent 1px 25%); }
-.bar { position: absolute; border-radius: 2px; min-width: 2px; height: 12px; background: var(--stripe); }
-.rootRow .bar { height: 14px; border: 1px dashed var(--stripe); background: transparent; }
+.bar { position: absolute; display: flex; height: 12px; }
+/* 短阶段用可见标记，最小宽度不改变时间边界。 */
+.bar::before { content: ''; box-sizing: border-box; width: 100%; min-width: 2px; border-radius: 2px; background: var(--stripe); }
+.rootRow .bar { height: 14px; }
+.rootRow .bar::before { border: 1px dashed var(--stripe); background: transparent; }
 .noRange { color: var(--subtle); font-size: 12px; padding: 3px 8px; background: white; }
 .children .row { min-height: 36px; font-size: 12px; }
 .children .stageName { padding-left: 42px; }
