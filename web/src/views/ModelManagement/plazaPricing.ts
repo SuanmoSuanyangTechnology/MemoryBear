@@ -14,10 +14,7 @@ import type {
 const DIMENSION_ORDER = [
   'input',
   'output',
-  'batch_input',
   'cache_read',
-  'cache_write_5m',
-  'cache_write_1h',
   'audio_input',
   'per_call',
   'omni_text_input',
@@ -44,7 +41,7 @@ const NON_PRICE_KEYS = new Set([
   'base_price',
 ]);
 
-const UNSUPPORTED_PRICE_KEYS = new Set(['cache_write', 'cache_write_5m']);
+const UNSUPPORTED_PRICE_KEYS = new Set(['cache_write', 'cache_write_5m', 'cache_write_1h', 'batch_input']);
 
 const PRICE_DECIMALS: Record<PlazaPriceUnit, number> = {
   per_1m_tokens: 2,
