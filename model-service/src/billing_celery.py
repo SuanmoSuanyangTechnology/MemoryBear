@@ -1,11 +1,12 @@
-"""Dedicated billing worker. The shared ops-beat owns both schedules."""
+"""Stream-driven billing worker. Shared ops-beat schedules reconciliation only."""
 import asyncio
 import logging
 from contextlib import AsyncExitStack
 from functools import lru_cache
+from threading import Event, Thread
 
 from celery import Celery
-from celery.signals import worker_process_shutdown, worker_shutdown
+from celery.signals import worker_process_init, worker_process_shutdown, worker_shutdown, worker_ready
 
 from .bootstrap import get_settings
 
@@ -27,6 +28,11 @@ class _Process:
         self.runner = asyncio.Runner()
         self.resources = AsyncExitStack()
         self.worker = None
+        self.start_lock = asyncio.Lock()
+        self.listener = None
+        self.thread = None
+        self.supervisor = None
+        self.stopping = Event()
 
     async def _start(self):
         from auth_sdk.billing import BillingTokens
@@ -58,21 +64,75 @@ class _Process:
             self.resources = stack.pop_all()
             self.worker = worker
 
-    async def tick(self, *, reconcile: bool) -> None:
-        if self.worker is None:
-            await self._start()
+    def _listener_done(self, task):
+        if not task.cancelled():
+            error = task.exception()
+            if error:
+                logging.getLogger(__name__).error('Billing listener exited error=%s', type(error).__name__)
+        if not self.stopping.is_set():
+            task.get_loop().stop()
+
+    def supervise(self):
+        loop = self.runner.get_loop()
+        while not self.stopping.is_set():
+            # Only replace a finished task. A stopped loop may still own an in-flight grant.
+            if self.listener is None or self.listener.done():
+                self.listener = loop.create_task(self.listen())
+                self.listener.add_done_callback(self._listener_done)
+            self.thread = Thread(target=loop.run_forever, name='billing-stream', daemon=True)
+            self.thread.start()
+            self.thread.join()
+            if not self.stopping.is_set():
+                logging.getLogger(__name__).warning('Billing stream thread exited; restarting in 1s')
+                self.stopping.wait(1)
+
+    async def listen(self):
+        while True:
+            try:
+                await self.tick(reconcile=False, wait=True)
+            except Exception as exc:
+                logging.getLogger(__name__).warning('Billing listener retry error=%s', type(exc).__name__)
+                await asyncio.sleep(1)
+
+    async def tick(self, *, reconcile: bool, wait=False) -> None:
+        async with self.start_lock:
+            if self.worker is None:
+                await self._start()
         if reconcile:
             # Bound catch-up work so the next normal tick isn't starved by a backlog.
             for _ in range(5):
                 if await self.worker.run_once(100, count_claimed=True) < 100:
                     break
         else:
-            await self.worker.consume_once()
+            await self.worker.consume_once(wait=wait)
+
+    def run_tick(self, *, reconcile):
+        coro = self.tick(reconcile=reconcile)
+        if self.supervisor is not None:  # solo pool: keep Redis and DB on the listener loop
+            return asyncio.run_coroutine_threadsafe(coro, self.runner.get_loop()).result()
+        return self.runner.run(coro)
 
 
 @lru_cache(maxsize=1)
 def _process():
     return _Process()
+
+
+@worker_process_init.connect
+def _reset_after_fork(**kwargs):
+    # Replacement children inherit the parent's loop, but not its listener thread.
+    _process.cache_clear()
+
+
+@worker_ready.connect
+def _listen(**kwargs):
+    # Start once in the worker parent after prefork, without occupying a Celery slot.
+    process = _process()
+    if process.supervisor is not None:
+        return
+    process.runner.get_loop()
+    process.supervisor = Thread(target=process.supervise, name='billing-supervisor', daemon=True)
+    process.supervisor.start()
 
 
 @worker_process_shutdown.connect
@@ -82,7 +142,20 @@ def _shutdown(**kwargs):
         process = _process()
         _process.cache_clear()
         try:
+            if process.supervisor is not None:
+                process.stopping.set()
+                loop = process.runner.get_loop()
+                loop.call_soon_threadsafe(loop.stop)
+                process.supervisor.join()
+                # Consume a queued stop if shutdown interrupted restart backoff.
+                loop.call_soon(loop.stop)
+                loop.run_forever()
             with process.runner as runner:
+                if process.listener is not None:
+                    process.listener.cancel()
+                    async def drain():
+                        await asyncio.gather(process.listener, return_exceptions=True)
+                    runner.run(drain())
                 runner.run(process.resources.aclose())
         except Exception:
             logging.getLogger(__name__).exception('Billing worker shutdown failed')
@@ -93,10 +166,10 @@ def _shutdown(**kwargs):
 @celery_app.task(name='model.billing.consume')
 def consume() -> None:
     process = _process()
-    process.runner.run(process.tick(reconcile=False))
+    process.run_tick(reconcile=False)
 
 
 @celery_app.task(name='model.billing.reconcile')
 def reconcile() -> None:
     process = _process()
-    process.runner.run(process.tick(reconcile=True))
+    process.run_tick(reconcile=True)
