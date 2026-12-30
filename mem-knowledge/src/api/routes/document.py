@@ -19,6 +19,7 @@ from ...errors import KnowledgeError
 from ...infrastructure.streaming import ClosingStreamingResponse
 from ...services import document as document_service
 from ...services import file as file_service
+from ...services.chunk_policy import confirm_pending_document
 from ...services.knowledge_file_storage import KnowledgeFileStorage
 from ...services.knowledge_metadata import KnowledgeMetadataService
 from ...tasks.dispatch import TaskDispatcher
@@ -157,7 +158,7 @@ async def get_document(
         document = await document_service.get_document(db, document_id, principal)
         if document is None:
             raise document_service._not_found()
-        data = document_service.document_to_data(document)
+        data = await document_service.document_detail_data(db, document, principal)
     return _success(
         request,
         data,
@@ -195,7 +196,7 @@ async def update_document(
         document, wiki_pages, wiki_delivery, graph_config = (
             await document_service.apply_document_update(db, plan, principal)
         )
-        data = document_service.document_to_data(document)
+        data = await document_service.document_detail_data(db, document, principal)
     from ...services.wiki.execution import publish_map, publish_pages
 
     await asyncio.to_thread(publish_pages, runtime, plan.knowledge_id, wiki_pages)
@@ -268,6 +269,9 @@ async def parse_documents(
                 if document_service.document_configuration(document).doc_type == "qa" else None
             ),
         )
+        if document.chunk_policy_pending:
+            await confirm_pending_document(db, document)
+            await db.commit()
     result = await document_service.claim_and_dispatch_parse(
         runtime,
         TaskDispatcher(runtime=runtime),

@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.composition.admission import build_admission_wiring
+from src.composition.ai_personality import build_ai_personality_wiring
 from src.composition.automatic_forgetting import build_automatic_forgetting_wiring
 from src.composition.draft_data import build_draft_data_wiring
 from src.composition.emotion import build_emotion_wiring
@@ -81,6 +82,7 @@ MODULES: tuple[DomainModule, ...] = (
     DomainModule(name="write_total_memory", build=build_write_total_memory_wiring),
     DomainModule(name="memory_increment", build=build_memory_increment_wiring),
     DomainModule(name="metadata_migration", build=build_metadata_migration_wiring),
+    DomainModule(name="ai_personality", build=build_ai_personality_wiring),
     DomainModule(name="implicit_emotions", build=build_implicit_emotions_wiring),
     DomainModule(name="interest", build=build_interest_wiring),
     DomainModule(name="admission", build=build_admission_wiring),

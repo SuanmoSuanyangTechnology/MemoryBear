@@ -16,6 +16,12 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from ..utils.datetime_utils import utcnow_naive
 from .base import ServiceBase
 
+# 与预写查询共用固定条件，保证 PostgreSQL 通用执行计划也能使用部分索引。
+UNSETTLED_USAGE_FILTER = text(
+    "metering_state IN ('pending', 'ready', 'review') "
+    "AND metering_detail ->> 'settled_at' IS NULL"
+)
+
 
 class ModelUsageRecord(ServiceBase):
     """模型调用用量记录（spec §13.3）：计量 stream 消费落表，兼 least-used 选路状态真源。"""
@@ -68,6 +74,7 @@ class ModelUsageRecord(ServiceBase):
             postgresql_where=text("invocation_id IS NOT NULL AND batch_index IS NOT NULL"),
         ),
         Index("ix_usage_ready", "id", postgresql_where=text("metering_state = 'ready'")),
+        Index("ix_usage_unsettled_tenant", "tenant_id", postgresql_where=UNSETTLED_USAGE_FILTER),
         Index(
             "ix_usage_pending", "created_at", "id",
             postgresql_where=text("metering_state = 'pending'"),

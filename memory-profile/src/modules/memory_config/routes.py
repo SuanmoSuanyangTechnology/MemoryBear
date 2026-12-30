@@ -40,7 +40,6 @@ from src.schemas.memory_config import (
     ReflectionMutationData,
     SceneCommunityConfigData,
     SceneConfigData,
-    SimpleSceneData,
     ValidateConfigResult,
     WorkspaceActiveConfigData,
 )
@@ -167,19 +166,6 @@ async def workspace_active_config(
     """
 
     return await _handler(request).workspace_active_config(context, request)
-
-
-@router.get(
-    "/scenes/simple",
-    response_model=ApiResponse[list[SimpleSceneData]],
-    dependencies=[_MEMORY_MENU],
-)
-@external_api
-async def list_simple_scenes(
-    request: Request,
-    context: Context,
-) -> ApiResponse[list[SimpleSceneData]] | JSONResponse:
-    return await _handler(request).list_simple_scenes(context, request)
 
 
 @router.get(

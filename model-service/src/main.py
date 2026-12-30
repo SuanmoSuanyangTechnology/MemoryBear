@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 from fastapi import FastAPI
 from observability_core.logging import setup_logging
 from observability_core.middleware import TraceIdMiddleware
+from observability_core.p0 import install_p0
 from observability_core.request_logging import RequestLoggingFastAPI
 from redbear_model.bindings import client as references
 from redbear_model.bindings import community
@@ -23,6 +24,7 @@ from redbear_model.bindings.api import install as install_model_references
 
 from .api.error_handlers import register_error_handlers
 from .api.router import internal_v1_router
+from .api.routes.health import check_components
 from .api.schemas.response_schema import ApiResponse
 from .auth import DirectBillingAuth, ModelAuthConfig, ModelAuthMiddleware, _load_gateway_auth
 from .bootstrap import get_settings, resolve_bootstrap_paths
@@ -82,6 +84,7 @@ def create_app(
     load_catalogs()
     service_settings = settings or get_settings()
     setup_logging(
+        otel=True,
         service_name="model-service",
         level=service_settings.model_service_log_level,
         log_format=service_settings.model_service_log_format,
@@ -217,6 +220,11 @@ def create_app(
     )
     application.include_router(internal_v1_router)
 
+    async def readiness() -> bool:
+        components = await check_components(application.state.runtime)
+        return all(component.status == "up" for component in components.values())
+
+    install_p0(application, service_name="model-service", readiness=readiness)
     register_error_handlers(application)
 
     # 栈默认首请求才构建；此处显式构建，让 gateway 模式的处理器装配失败

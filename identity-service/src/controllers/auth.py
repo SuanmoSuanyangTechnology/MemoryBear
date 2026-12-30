@@ -15,6 +15,7 @@ from datetime import timedelta
 import anyio
 from error_core.codes import BizCode
 from fastapi import APIRouter, Depends
+from observability_core.p0 import record_login
 from sqlalchemy.orm import Session
 
 from src import redis as iredis
@@ -73,6 +74,17 @@ def login_for_access_token(
     t: Callable = Depends(get_translator),
 ):
     """用户登录获取token"""
+    # Count the final business outcome, not intermediate invite authentication.
+    try:
+        result = _login(form_data, db, t)
+    except Exception:
+        record_login(False)
+        raise
+    record_login(True)
+    return result
+
+
+def _login(form_data: TokenRequest, db: Session, t: Callable):
     logger.info("用户登录请求: %s", form_data.email)
 
     invite_info = None

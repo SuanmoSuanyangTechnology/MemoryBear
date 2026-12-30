@@ -5066,26 +5066,6 @@
         }
       }
     },
-    "/v1/memory_config/scenes/simple": {
-      "get": {
-        "tags": [
-          "V1 - Memory Config API"
-        ],
-        "summary": "List Simple Scenes",
-        "description": "List scenes through the memory-profile API.",
-        "operationId": "list_simple_scenes_v1_memory_config_scenes_simple_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
     "/v1/memory_config/read_all_config": {
       "get": {
         "tags": [

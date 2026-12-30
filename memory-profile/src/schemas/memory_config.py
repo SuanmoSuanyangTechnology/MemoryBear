@@ -25,14 +25,6 @@ from src.schemas.scene_memory_schema import (
     validate_scene_turn_range,
 )
 
-# ── Simple ontology scenes ────────────────────────────────────────────────────
-
-
-class SimpleSceneData(BaseModel):
-    scene_id: UUID
-    scene_name: str
-
-
 # ── Personality anchor ───────────────────────────────────────────────────────
 
 

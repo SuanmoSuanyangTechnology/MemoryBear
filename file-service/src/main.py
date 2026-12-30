@@ -9,10 +9,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from observability_core.logging import setup_logging
 from observability_core.middleware import TraceIdMiddleware
+from observability_core.p0 import install_p0
 from observability_core.request_logging import RequestLoggingMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .api.router import api_router
+from .api.routes.health import check_database
 from .auth import authenticate, prefetch_jwks
 from .config import get_settings
 from .errors import BusinessException
@@ -22,6 +24,7 @@ from .response import fail
 def create_app() -> FastAPI:
     _settings = get_settings()
     setup_logging(
+        otel=True,
         service_name="file-service",
         level=_settings.file_service_log_level,
         log_format=_settings.file_service_log_format,
@@ -50,6 +53,7 @@ def create_app() -> FastAPI:
     app.add_middleware(RequestLoggingMiddleware, service_name="file-service")
     app.add_middleware(TraceIdMiddleware)
     app.include_router(api_router)
+    install_p0(app, service_name="file-service", readiness=check_database)
 
     @app.exception_handler(BusinessException)
     async def _business(request: Request, exc: BusinessException):

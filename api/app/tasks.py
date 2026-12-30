@@ -136,14 +136,17 @@ class CeleryTaskIdFilter(logging.Filter):
 
 @after_setup_logger.connect
 def setup_logger(logger, *args, **kwargs):
+    from app.core.logging_config import TraceIdFilter
+
     formatter = logging.Formatter(
         "[%(asctime)s: %(levelname)s/%(processName)s] "
-        "[task_id=%(task_id)s] %(message)s"
+        "[task_id=%(task_id)s] [trace_id=%(trace_id)s span_id=%(span_id)s] %(message)s"
     )
 
     for handler in logger.handlers:
         handler.setFormatter(formatter)
         handler.addFilter(CeleryTaskIdFilter())
+        handler.addFilter(TraceIdFilter())
 
 
 logger = get_logger(__name__)

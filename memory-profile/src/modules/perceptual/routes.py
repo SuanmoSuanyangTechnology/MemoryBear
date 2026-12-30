@@ -55,7 +55,10 @@ async def timeline(
     end_time: Annotated[
         int | None, Query(ge=0, description="结束时间（毫秒 UTC，闭区间）")
     ] = None,
-    keyword: Annotated[str | None, Query(description="文件名关键词")] = None,
+    keyword: Annotated[
+        str | None,
+        Query(description="关键词过滤，匹配文件名、摘要（summary）和内容关键词（keywords）"),
+    ] = None,
 ) -> TimelineApiResponse:
     return await _handler(request).timeline(
         context,

@@ -23,6 +23,7 @@ from src.schemas.perceptual import (
     TimelineItem,
     VisualModal,
 )
+from src.services.end_user import EndUserService
 
 if TYPE_CHECKING:
     from src.runtime import ProfileRuntime
@@ -49,6 +50,7 @@ class PerceptualMemoryService:
         runtime: ProfileRuntime | None = None,
         *,
         repository: MemoryPerceptualRepository | None = None,
+        end_users: EndUserService | None = None,
     ) -> None:
         if repository is not None:
             self.repository = repository
@@ -56,8 +58,24 @@ class PerceptualMemoryService:
             self.repository = MemoryPerceptualRepository(runtime.postgres)
         else:
             raise ValueError("Either runtime or repository must be provided")
+        if end_users is not None:
+            self.end_users = end_users
+        elif runtime is not None:
+            self.end_users = EndUserService.from_postgres(runtime.postgres)
+        else:
+            raise ValueError("Either runtime or end_users must be provided")
+
+    async def _require_end_user(self, end_user_id: UUID, workspace_id: UUID) -> None:
+        if not await self.end_users.exists_in_workspace(end_user_id, workspace_id):
+            raise LocalizedProfileError(
+                BizCode.USER_NOT_FOUND,
+                "memory.errors.user_not_found",
+                detail_key="memory.errors.user_not_in_workspace",
+                status_code=200,
+            )
 
     async def count(self, *, end_user_id: UUID, workspace_id: UUID) -> MemoryCount:
+        await self._require_end_user(end_user_id, workspace_id)
         counts = await self.repository.count_by_type(end_user_id, workspace_id)
         return MemoryCount.model_validate(
             {
@@ -83,6 +101,7 @@ class PerceptualMemoryService:
         end_time: int | None = None,
         keyword: str | None = None,
     ) -> MemoryTimeline:
+        await self._require_end_user(end_user_id, workspace_id)
         normalized_keyword = keyword.strip() if keyword is not None else None
         if not normalized_keyword:
             normalized_keyword = None
@@ -119,6 +138,7 @@ class PerceptualMemoryService:
         workspace_id: UUID,
         perceptual_type: PerceptualType,
     ) -> LatestMemory | None:
+        await self._require_end_user(end_user_id, workspace_id)
         row = await self.repository.latest(
             end_user_id=end_user_id,
             workspace_id=workspace_id,

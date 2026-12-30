@@ -309,10 +309,7 @@ def _add_models(
 def create_connection(
     db: Session, tenant_id: UUID, actor_id: UUID, body: CreateConnection, client: httpx.AsyncClient
 ) -> dict:
-    _validate_save(
-        client, body.api_base, body.api_key.get_secret_value(),
-        [item.upstream_model_id for item in body.models],
-    )
+    _validate_save(client, body.api_base, body.api_key.get_secret_value())
     with db.begin():
         channel = _insert_channel(db, tenant_id, actor_id, body)
         models = _add_models(db, channel, body.models, [])
@@ -560,7 +557,7 @@ def maintain(
             snapshot_models = [snapshot_model]
         channel_id, source = channel.id, channel.source
         manual = source == "manual"
-        # 删除和单独停用不依赖上游可用性。其余编辑校验最终保留的模型。
+        # 删除和单独停用不依赖上游可用性。其余编辑校验连接和凭据。
         validate = not delete and not (
             body.model_fields_set == {"version", "is_active"} and body.is_active is False
         )
@@ -568,11 +565,6 @@ def maintain(
             base = (
                 connection.api_base if connection is not None and plan["move"]
                 else _connection_api_base(channel)
-            )
-            names = (
-                [item.upstream_model_id for item in connection.models]
-                if connection is not None and connection.models is not None
-                else [m.name for m in snapshot_models]
             )
             key = plan["key"] if connection is not None else None
             if key is None:
@@ -595,7 +587,7 @@ def maintain(
 
         if validate:
             assert client is not None
-            _validate_save(client, base, key, names, manual=manual)
+            _validate_save(client, base, key, manual=manual)
 
         with db.begin():
             channel = _lock_channel(db, tenant, channel_id, body.version, source=source)
@@ -723,27 +715,20 @@ async def discover_models(
 
 
 def _validate_save(
-    client: httpx.AsyncClient, base: str | None, key: str, names: list[str], *, manual: bool = False
+    client: httpx.AsyncClient, base: str | None, key: str, *, manual: bool = False
 ) -> None:
     if not base:
         raise I18nException(
             "errors.api.connection_unavailable", biz_code=BizCode.MODEL_CONFIG_INVALID
         )
     # 管理接口运行在 FastAPI 工作线程，复用主事件循环上的受限出站客户端。
-    result = from_thread.run(_fetch_models, client, base.rstrip("/"), key, manual)
-    reason = result["reason"]
+    # 上游可能只列出部分模型，手填的模型 ID 无需出现在列表中。
+    reason = from_thread.run(_fetch_models, client, base.rstrip("/"), key, manual)["reason"]
     if reason not in (None, "empty"):
         if reason not in ("authentication_failed", "forbidden", "timeout"):
             reason = "unavailable"
         raise I18nException(
             f"errors.api.connection_{reason}", biz_code=BizCode.MODEL_CONFIG_INVALID
-        )
-    available = {item["upstream_model_id"].lower() for item in result["models"]}
-    missing = [name for name in dict.fromkeys(names) if name.strip().lower() not in available]
-    if missing:
-        raise I18nException(
-            "errors.api.connection_missing", biz_code=BizCode.MODEL_CONFIG_INVALID,
-            models=", ".join(name if key not in name else "***" for name in missing[:5]),
         )
 
 
@@ -791,7 +776,10 @@ async def _read_pages(client: httpx.AsyncClient, base: str, key: str) -> dict:
             name = item["id"].strip()
             if not name or len(name) > 255 or key in name:
                 continue
-            candidate = {"upstream_model_id": name}
+            owner = item.get("owned_by")
+            candidate = {"upstream_model_id": name, "owned_by": None}
+            if isinstance(owner, str) and 0 < len(owner.strip()) <= 255 and key not in owner:
+                candidate["owned_by"] = owner.strip()
             label = item.get("name") or item.get("display_name")
             if isinstance(label, str) and 0 < len(label.strip()) <= 255 and key not in label:
                 candidate["upstream_name"] = label.strip()

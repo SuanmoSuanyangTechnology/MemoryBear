@@ -193,6 +193,8 @@ async def _mutate(
             raise _invalid(exc.field) from exc
 
     async with runtime.database.async_session() as db, db.begin():
+        if items is not None and snapshot.chunk_policy_pending:
+            await legacy.confirm_pending_snapshot(db, snapshot)
         document = ensure_writable(
             await db.run_sync(document_for_update, snapshot.document_id, snapshot.knowledge_id)
         )

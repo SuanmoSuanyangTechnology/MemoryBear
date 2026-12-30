@@ -23,6 +23,7 @@ RUN if [ "$NEED_MIRROR" = "1" ]; then \
         pip install --no-cache-dir --index-url "${PYPI_INDEX_URL}" uv==0.10.11; \
     fi
 
+COPY packages/observability-core /code/packages/observability-core
 COPY sandbox-service/pyproject.toml sandbox-service/uv.lock /code/sandbox-service/
 
 WORKDIR /code/sandbox-service

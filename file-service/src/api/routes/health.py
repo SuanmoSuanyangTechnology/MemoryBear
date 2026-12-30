@@ -12,8 +12,13 @@ async def live():
     return ok({"status": "ok"})
 
 
-@router.get("/ready")
-async def ready():
+async def check_database() -> bool:
     async with get_async_db_context() as session:
         await session.execute(text("SELECT 1"))
+    return True
+
+
+@router.get("/ready")
+async def ready():
+    await check_database()
     return ok({"status": "ready"})

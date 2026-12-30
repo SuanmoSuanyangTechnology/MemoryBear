@@ -52,12 +52,14 @@ from ..repositories.parser_configuration import (
     ParserConfigurationRepository,
     document_configuration,
     knowledge_configuration,
+    load_document_chunk_groups,
 )
 from ..tasks.observability import BusinessOutcome, TaskRun
 from ..utils.datetime_utils import to_timestamp_ms
 from ..utils.progress import merge_progress, progress_line
 from ..utils.progress_errors import MODEL_CONFIG, failure, model_advice
 from .chunk_batches import batch_identity, fail_batch, persist_batch, start_batch
+from .chunk_policy import inherit_pending_chunking, with_inherited_method
 from .document_models import load_workspace_media_models, resolve_document_models
 from .document_task_lifecycle import DocumentTaskAborted, ensure_document_active
 from .knowledge_file_storage import KnowledgeFileStorage
@@ -206,6 +208,14 @@ def _load_snapshot(
         if configuration is None:
             raise ValueError(f"Knowledge configuration {knowledge.id} not found")
         saved = document_configuration(document)
+        # 兼容升级前已投递的旧任务，不能把占位 custom 当成最终策略。
+        if document.chunk_policy_pending:
+            if configuration.chunk_method is None:
+                groups = load_document_chunk_groups(session, {knowledge.id}).get(knowledge.id, set())
+                configuration = with_inherited_method(configuration, groups)
+            if configuration.chunk_method is None:
+                raise ValueError("文档尚未确认分块策略")
+            saved = inherit_pending_chunking(saved, configuration)
         workspace_models = load_workspace_media_models(session, saved, configuration, workspace)
         models = resolve_document_models(
             saved, configuration, workspace_models=workspace_models,

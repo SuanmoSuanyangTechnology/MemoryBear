@@ -254,6 +254,20 @@ def read_root():
     return {"message": "FastAPI is running"}
 
 
+@app.get("/healthz", include_in_schema=False)
+async def healthz():
+    return {"status": "ok"}
+
+
+try:
+    from observability_core.p0 import RequestMetrics
+except ImportError:
+    # Standalone monolith distributions may omit the split-service package.
+    pass
+else:
+    app.add_middleware(RequestMetrics, service_name="memorybear-enterprise")
+
+
 @app.get("/ready", include_in_schema=False)
 async def readiness():
     """Return process readiness, including required remote integrations.

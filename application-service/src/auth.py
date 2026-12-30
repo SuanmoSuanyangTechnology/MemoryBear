@@ -133,7 +133,7 @@ class AppAuthConfig:
 
 
 def is_public_path(path: str, method: str) -> bool:
-    if path in _PUBLIC_PATHS:
+    if path in _PUBLIC_PATHS or (method == "GET" and path in ("/healthz", "/ready")):
         return True
     return any(
         method in methods and pattern.match(path)

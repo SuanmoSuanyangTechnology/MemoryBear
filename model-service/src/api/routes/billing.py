@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...models.billing import ModelBillingDetail as Detail
+from ...models.model_supply import ModelPriceVersion
 from ...utils.datetime_utils import to_timestamp_ms
 from ..dependencies import Principal, get_async_db
 from ..schemas.common import success
@@ -101,17 +102,28 @@ async def details(request: Request, tenant: Tenant, db: Database,
             else:
                 matches = matches | (d.config_id == config)
             scope.append(matches)
-    total = await db.scalar(select(func.count()).select_from(d).where(*scope))
-    rows = (await db.execute(select(*fields, d.event_id, d.config_id, d.public_model_name,
+    count = select(func.count()).select_from(d).where(*scope)
+    if filtered:
+        total, amount, inputs, outputs = (await db.execute(count.add_columns(
+            func.sum(d.amount), func.sum(d.input_tokens), func.sum(d.output_tokens)))).one()
+    else:
+        total = await db.scalar(count)
+    query = select(*fields, d.event_id, d.config_id, d.public_model_name,
         d.billing_type, d.business_source, d.usage_details, d.unit_prices, d.input_tokens,
-        d.output_tokens, d.price_version_id).where(*scope).order_by(d.created_at.desc(), d.id.desc())
+        d.output_tokens, d.price_version_id)
+    if billed_only and not filtered:
+        query = query.outerjoin(ModelPriceVersion, ModelPriceVersion.id == d.price_version_id).add_columns(
+            ModelPriceVersion.version.label('price_version'))
+    rows = (await db.execute(query.where(*scope).order_by(d.created_at.desc(), d.id.desc())
         .offset((page - 1) * pagesize).limit(pagesize))).mappings().all()
     # Only the new tenant scope exposes full-precision UTC; legacy readers expect epoch ms.
     items = ([dict(r, amount=format(r['amount'], 'f'), created_at=r['created_at'].isoformat() + 'Z')
               for r in rows] if filtered else [_wire(r) for r in rows])
     data = dict(items=items, page=dict(page=page, pagesize=pagesize, total=total, hasnext=page * pagesize < total))
     if filtered:
-        data.update(scope='tenant_details', tenant_id=str(tenant))
+        data.update(scope='tenant_details', tenant_id=str(tenant), totals=dict(
+            amount=format(amount or Decimal(0), 'f'), input_tokens=int(inputs or 0),
+            output_tokens=int(outputs or 0)))
     return success(data=data)
 
 

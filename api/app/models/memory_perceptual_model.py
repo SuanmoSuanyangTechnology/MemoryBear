@@ -2,7 +2,7 @@ import datetime
 import uuid
 from enum import IntEnum
 
-from sqlalchemy import Column, ForeignKey, Index, Integer, DateTime, String
+from sqlalchemy import Column, ForeignKey, Index, Integer, DateTime, String, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -48,6 +48,20 @@ class MemoryPerceptualModel(Base):
             "file_name",
             postgresql_using="gin",
             postgresql_ops={"file_name": "gin_trgm_ops"},
+        ),
+        # 摘要关键词搜索（ILIKE '%kw%'）用：需 pg_trgm 扩展；关键词 <3 字符时索引不生效
+        Index(
+            "ix_memory_perceptual_summary_trgm",
+            "summary",
+            postgresql_using="gin",
+            postgresql_ops={"summary": "gin_trgm_ops"},
+        ),
+        # 内容关键词 meta_data['content'] ->> 'keywords' 搜索用：表达式 GIN trigram 索引；
+        # 需 pg_trgm 扩展；关键词 <3 字符时索引不生效
+        Index(
+            "ix_memory_perceptual_keywords_trgm",
+            text("(((meta_data['content']) ->> 'keywords')) gin_trgm_ops"),
+            postgresql_using="gin",
         ),
     )
 
