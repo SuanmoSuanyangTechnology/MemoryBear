@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 from memory_storage_schema import EMBEDDING_DIMENSIONS, is_supported_embedding_dimension
 
 from src.application.ports.reembed import (
+    REEMBED_FANOUT_PAGE_SIZE,
     JobSupersededError,
     ReembedAlertReporter,
     ReembedDegradeCache,
@@ -430,45 +431,73 @@ class ReembedService:
             is_rag = (
                 str(snapshot.storage_type or "").strip().lower() == "rag"
             )
-            active_end_user_ids = self._jobs.start_job_running(
-                job_id, snapshot.workspace_id
-            )
-            active_end_users = len(active_end_user_ids)
-
-            if is_rag:
-                counts = self._rag.inventory_end_users(active_end_user_ids)
-            else:
-                counts = self._nodes.inventory_end_users(active_end_user_ids)
-            node_counts = {
-                user_id: total for user_id, total in counts.items() if total > 0
-            }
-
-            if not node_counts:
-                self._jobs.refresh_job_counters(job_id)
-                status = self._finalize_job_if_complete(job_id, allow_empty=True)
-                logger.info(
-                    "[MemoryReembed] nothing to rebuild: job=%s end_users=%s "
-                    "job_status=%s",
-                    job_id,
-                    active_end_users,
-                    status,
-                )
-                return ReembedTaskResult(
-                    {"status": "NOTHING_TO_DO", "total_end_users": 0,
-                     "dispatched": 0, "job_id": job_id,
-                     "elapsed_time": time.time() - start_time}
-                )
-
-            self._state.touch_job_heartbeat(job_id)
+            started = self._jobs.start_job_running(job_id)
+            active_end_users = 0
+            with_nodes = 0
+            dispatched = 0
             try:
-                self._jobs.ensure_job_users(job_id, node_counts)
+                if started:
+                    after_end_user_id: str | None = None
+                    while True:
+                        page = self._jobs.active_end_user_page(
+                            snapshot.workspace_id,
+                            after_end_user_id=after_end_user_id,
+                            limit=REEMBED_FANOUT_PAGE_SIZE,
+                        )
+                        if not page:
+                            break
+                        active_end_users += len(page)
+                        after_end_user_id = page[-1]
+                        # Keep the heartbeat fresh while a large workspace is
+                        # scanned page by page.
+                        self._state.touch_job_heartbeat(job_id)
+
+                        if is_rag:
+                            counts = self._rag.inventory_end_users(page)
+                        else:
+                            counts = self._nodes.inventory_end_users(page)
+                        page_counts = {
+                            user_id: total
+                            for user_id, total in counts.items()
+                            if total > 0
+                        }
+                        del counts
+                        if page_counts:
+                            self._jobs.ensure_job_users(job_id, page_counts)
+                            with_nodes += len(page_counts)
+                        if len(page) < REEMBED_FANOUT_PAGE_SIZE:
+                            break
+
+                if not with_nodes:
+                    self._state.clear_job_heartbeat(job_id)
+                    self._jobs.refresh_job_counters(job_id)
+                    status = self._finalize_job_if_complete(
+                        job_id, allow_empty=True
+                    )
+                    logger.info(
+                        "[MemoryReembed] nothing to rebuild: job=%s end_users=%s "
+                        "job_status=%s",
+                        job_id,
+                        active_end_users,
+                        status,
+                    )
+                    return ReembedTaskResult(
+                        {"status": "NOTHING_TO_DO", "total_end_users": 0,
+                         "dispatched": 0, "job_id": job_id,
+                         "elapsed_time": time.time() - start_time}
+                    )
+
+                self._state.touch_job_heartbeat(job_id)
+                # Aggregated once over the whole fan-out instead of once per
+                # page: the count query scans all job-user rows of the job.
+                self._jobs.refresh_job_counters(job_id)
                 stale_before = utc_now_naive() - timedelta(
                     seconds=REEMBED_STALE_RUNNING_SECONDS
                 )
                 # A stale running row's worker died without writing its
-                # outcome. claimable_end_users selects it, but start_job_user
-                # only admits pending/failed, so demote it first or every
-                # re-dispatch would be skipped forever.
+                # outcome. claimable_end_users_page selects it, but
+                # start_job_user only admits pending/failed, so demote it
+                # first or every re-dispatch would be skipped forever.
                 demoted = self._jobs.fail_stale_job_users(
                     job_id, stale_before=stale_before
                 )
@@ -479,27 +508,37 @@ class ReembedService:
                         job_id,
                         demoted,
                     )
-                pending = self._jobs.claimable_end_users(
-                    job_id,
-                    max_attempts=REEMBED_MAX_ATTEMPTS,
-                    stale_before=stale_before,
-                )
                 failed_dispatches = 0
-                for end_user_id in pending:
-                    if (
-                        self._publisher.publish_reembed_end_user(
-                            job_id=job_id, end_user_id=end_user_id
-                        )
-                        is None
-                    ):
-                        failed_dispatches += 1
+                after_dispatched_id: str | None = None
+                while True:
+                    pending = self._jobs.claimable_end_users_page(
+                        job_id,
+                        max_attempts=REEMBED_MAX_ATTEMPTS,
+                        stale_before=stale_before,
+                        after_end_user_id=after_dispatched_id,
+                        limit=REEMBED_FANOUT_PAGE_SIZE,
+                    )
+                    if not pending:
+                        break
+                    after_dispatched_id = pending[-1]
+                    dispatched += len(pending)
+                    for end_user_id in pending:
+                        if (
+                            self._publisher.publish_reembed_end_user(
+                                job_id=job_id, end_user_id=end_user_id
+                            )
+                            is None
+                        ):
+                            failed_dispatches += 1
+                    if len(pending) < REEMBED_FANOUT_PAGE_SIZE:
+                        break
                 if failed_dispatches:
                     logger.error(
                         "[MemoryReembed] fan-out dispatch failures: job=%s "
                         "failed=%s/%s",
                         job_id,
                         failed_dispatches,
-                        len(pending),
+                        dispatched,
                     )
                     # The failed rows stay pending; drop the fan-out heartbeat
                     # so the reconciler re-scans this job on its next pass. A
@@ -516,14 +555,14 @@ class ReembedService:
                 "with_nodes=%s dispatches=%s",
                 job_id,
                 active_end_users,
-                len(node_counts),
-                len(pending),
+                with_nodes,
+                dispatched,
             )
             return ReembedTaskResult(
                 {
                     "status": "DISPATCHED",
-                    "total_end_users": len(node_counts),
-                    "dispatched": len(pending),
+                    "total_end_users": with_nodes,
+                    "dispatched": dispatched,
                     "job_id": job_id,
                     "elapsed_time": time.time() - start_time,
                 }

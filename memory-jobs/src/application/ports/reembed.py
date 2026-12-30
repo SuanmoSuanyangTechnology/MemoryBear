@@ -24,6 +24,10 @@ from memory_storage_schema import MemoryNodeType
 SCAN_PAGE_SIZE = 500
 #: API ``reembedding_engine/inventory.py::INVENTORY_CHUNK_SIZE``.
 INVENTORY_CHUNK_SIZE = 5_000
+#: Maximum number of end_users materialized per fan-out page. Bounds the
+#: driver's resident memory to one inventory/insert/dispatch page regardless of
+#: how many end_users the workspace has.
+REEMBED_FANOUT_PAGE_SIZE = INVENTORY_CHUNK_SIZE
 
 
 class ReembedWorkspaceMissingError(RuntimeError):
@@ -157,7 +161,15 @@ class ReembedJobStore(Protocol):
         self, workspace_id: UUID, created_at: datetime | None, job_id: str
     ) -> bool: ...
 
-    def start_job_running(self, job_id: str, workspace_id: UUID) -> list[str]: ...
+    def start_job_running(self, job_id: str) -> bool: ...
+
+    def active_end_user_page(
+        self,
+        workspace_id: UUID,
+        *,
+        after_end_user_id: str | None,
+        limit: int,
+    ) -> list[str]: ...
 
     def mark_job_failed(
         self, job_id: str, *, error: str
@@ -167,10 +179,22 @@ class ReembedJobStore(Protocol):
 
     def workspace_missing_for_job(self, job_id: str) -> bool: ...
 
-    def ensure_job_users(self, job_id: str, node_counts: dict[str, int]) -> int: ...
+    def ensure_job_users(self, job_id: str, node_counts: dict[str, int]) -> int:
+        """Insert the job_user rows of one fan-out page, idempotently.
 
-    def claimable_end_users(
-        self, job_id: str, *, max_attempts: int, stale_before: datetime
+        Returns the number of rows actually inserted. Job counters are
+        refreshed once by the caller after all pages have been processed.
+        """
+        ...
+
+    def claimable_end_users_page(
+        self,
+        job_id: str,
+        *,
+        max_attempts: int,
+        stale_before: datetime,
+        after_end_user_id: str | None,
+        limit: int,
     ) -> list[str]: ...
 
     def fail_stale_job_users(
@@ -179,10 +203,10 @@ class ReembedJobStore(Protocol):
         """Demote ``running`` rows older than ``stale_before`` to ``failed``.
 
         A stale ``running`` row belongs to a worker that died without writing
-        its outcome. ``claimable_end_users`` treats it as re-dispatchable, but
-        ``start_job_user`` only admits ``pending``/``failed``; without this
-        transition every re-dispatch would be skipped and the job could never
-        finalize. Returns the number of rows demoted.
+        its outcome. ``claimable_end_users_page`` treats it as re-dispatchable,
+        but ``start_job_user`` only admits ``pending``/``failed``; without
+        this transition every re-dispatch would be skipped and the job could
+        never finalize. Returns the number of rows demoted.
         """
         ...
 
@@ -370,6 +394,7 @@ __all__ = [
     "INVENTORY_CHUNK_SIZE",
     "JobSupersededError",
     "MarkFailedContext",
+    "REEMBED_FANOUT_PAGE_SIZE",
     "REEMBED_TARGETS",
     "ReembedAlertReporter",
     "ReembedDegradeCache",
