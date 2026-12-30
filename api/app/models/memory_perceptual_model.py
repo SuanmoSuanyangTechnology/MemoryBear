@@ -2,7 +2,7 @@ import datetime
 import uuid
 from enum import IntEnum
 
-from sqlalchemy import Column, ForeignKey, Integer, DateTime, String
+from sqlalchemy import Column, ForeignKey, Index, Integer, DateTime, String, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -35,6 +35,35 @@ class FileStorageService(IntEnum):
 
 class MemoryPerceptualModel(Base):
     __tablename__ = "memory_perceptual"
+    __table_args__ = (
+        # 时间线按 end_user_id + created_time 过滤/排序（created_time 区间条件用）
+        Index(
+            "ix_memory_perceptual_end_user_created_time",
+            "end_user_id",
+            "created_time",
+        ),
+        # 文件名关键词搜索（ILIKE '%kw%'）用：需 pg_trgm 扩展；关键词 <3 字符时索引不生效
+        Index(
+            "ix_memory_perceptual_file_name_trgm",
+            "file_name",
+            postgresql_using="gin",
+            postgresql_ops={"file_name": "gin_trgm_ops"},
+        ),
+        # 摘要关键词搜索（ILIKE '%kw%'）用：需 pg_trgm 扩展；关键词 <3 字符时索引不生效
+        Index(
+            "ix_memory_perceptual_summary_trgm",
+            "summary",
+            postgresql_using="gin",
+            postgresql_ops={"summary": "gin_trgm_ops"},
+        ),
+        # 内容关键词 meta_data['content'] ->> 'keywords' 搜索用：表达式 GIN trigram 索引；
+        # 需 pg_trgm 扩展；关键词 <3 字符时索引不生效
+        Index(
+            "ix_memory_perceptual_keywords_trgm",
+            text("(((meta_data['content']) ->> 'keywords')) gin_trgm_ops"),
+            postgresql_using="gin",
+        ),
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     end_user_id = Column(UUID(as_uuid=True), ForeignKey("end_users.id"), index=True)

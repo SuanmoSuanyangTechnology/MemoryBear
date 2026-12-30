@@ -162,6 +162,7 @@ async def create_chunk(
             kb_id,
             document_id,
             principal,
+            for_qa_import=create_data.is_qa,
         )
     mutations = await chunk_management.mutate_chunks(
         runtime, snapshot, items=[create_data], versioned=False,
@@ -194,6 +195,7 @@ async def create_chunks_batch(
             kb_id,
             document_id,
             principal,
+            for_qa_import=any(item.is_qa for item in batch_data.items),
         )
     mutations = await chunk_management.mutate_chunks(
         runtime, snapshot, items=batch_data.items, versioned=False, batch=True,
@@ -246,6 +248,7 @@ async def update_chunk(
             kb_id,
             document_id,
             principal,
+            for_qa_import=update_data.is_qa,
         )
     mutations = await chunk_management.mutate_chunks(
         runtime, snapshot, chunk_id=doc_id, payload=update_data, versioned=False,
@@ -389,9 +392,11 @@ async def import_qa_chunks(
             kb_id,
             document_id,
             principal,
+            for_qa_import=True,
         )
-    if snapshot.parent_child_mode:
-        raise KnowledgeError.from_code("KB_PARENT_CHILD_CHUNK_TYPE_REQUIRED")
+        if snapshot.chunk_policy_pending:
+            # 追加 QA 要求已有文档处理完成；不为必定被拒绝的追加请求确认分组。
+            raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="document busy")
     task_id = await dispatch_qa_import(
         runtime,
         TaskDispatcher(runtime=runtime),

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from src.common.errors import BizCode, LocalizedProfileError
+from src.common.errors import BizCode, LocalizedProfileError, ProfileError
 from src.common.responses import ApiResponse
 from src.common.validation import parse_required_uuid
 from src.middleware.auth import MemoryPrincipal
@@ -45,8 +45,18 @@ class PerceptualMemoryHandler:
         *,
         perceptual_type: PerceptualType | None,
         page: int,
-        page_size: int,
+        pagesize: int,
+        start_time: int | None = None,
+        end_time: int | None = None,
+        keyword: str | None = None,
     ) -> TimelineApiResponse:
+        if start_time is not None and end_time is not None and start_time > end_time:
+            raise LocalizedProfileError(
+                BizCode.INVALID_PARAMETER,
+                "memory.perceptual.error.invalid_time_window",
+                detail=f"start={start_time}, end={end_time}",
+                status_code=400,
+            )
         data = await self._read(
             self.service.timeline,
             "memory.perceptual.error.timeline_failed",
@@ -54,7 +64,10 @@ class PerceptualMemoryHandler:
             workspace_id=context.workspace_id,
             perceptual_type=perceptual_type,
             page=page,
-            page_size=page_size,
+            pagesize=pagesize,
+            start_time=start_time,
+            end_time=end_time,
+            keyword=keyword,
         )
         return TimelineApiResponse(
             data=data,
@@ -93,6 +106,8 @@ class PerceptualMemoryHandler:
     async def _read(method, message_key: str, **kwargs):
         try:
             return await method(**kwargs)
+        except ProfileError:
+            raise
         except Exception as exc:
             raise LocalizedProfileError(
                 BizCode.INTERNAL_ERROR, message_key, status_code=200

@@ -17,6 +17,11 @@
       "file_operation_error": "File operation failed"
     },
     "api": {
+      "manual_channel_in_use": "A legacy model or group still uses this channel. Update the model or group members before deleting it.",
+      "connection_authentication_failed": "API key validation failed. Check the key and base URL.",
+      "connection_forbidden": "This API key does not have permission to list models.",
+      "connection_timeout": "The model list request timed out. Changes were not saved. Try again later.",
+      "connection_unavailable": "Could not retrieve the full model list. Check the base URL and the model list endpoint.",
       "manual_channel_credentials": "Manage credentials in the original manual channel linked to this model.",
       "quota_exceeded": "{resource} quota exceeded"
     },

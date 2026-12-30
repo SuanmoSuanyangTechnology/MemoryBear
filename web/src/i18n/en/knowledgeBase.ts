@@ -113,6 +113,7 @@ export const knowledgeBase = {
       testQuestion: 'Test Question',
       doc_num: 'Document Number',
       chunk_num: 'Total data Size',
+      qa_count: 'Q&A Count',
       adjustmentParameter:'Adjustment parameter',
       testQuestionPlaceholder: 'Please enter the question you want to test, for example, what are the main functions of the product…',
       queryOrImageRequired: 'Please enter a test question or upload an image',

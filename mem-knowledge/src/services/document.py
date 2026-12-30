@@ -25,11 +25,9 @@ from ..models.owned import (
     Knowledge,
     KnowledgeMetadataBinding,
 )
-from ..parser_configuration import to_runtime
+from ..parser_configuration import DocumentConfiguration, to_runtime
 from ..parser_configuration.legacy import (
     document_configuration_from_legacy,
-    reflect_first_document,
-    validate_document_chunk_mode,
 )
 from ..rag.knowledge_graph import (
     GraphPipeline,
@@ -43,6 +41,7 @@ from ..repositories import document as document_repository
 from ..repositories.file import bindable_file
 from ..repositories.parser_configuration import (
     AsyncParserConfigurationRepository,
+    ParserConfigurationRepository,
     document_configuration,
     knowledge_configuration,
 )
@@ -52,6 +51,12 @@ from ..tasks.state import PARSE_CLAIM_PREFIX
 from ..utils.datetime_utils import utcnow_naive
 from . import file as file_service
 from . import knowledge as knowledge_service
+from .chunk_policy import (
+    inherit_pending_chunking,
+    inherited_configuration,
+    validate_document_chunk_mode,
+    with_inherited_method,
+)
 from .document_mutation_guard import (
     DocumentMutationLeaseLost,
     async_document_mutation_guard,
@@ -163,6 +168,22 @@ async def change_document_status(
     return updated
 
 
+DocumentProjector = Callable[[Document, DocumentConfiguration | None], dict[str, Any]]
+
+
+async def document_detail_data(
+    db: AsyncSession, document: Document, principal: Principal,
+    *, project: DocumentProjector = document_to_data,
+) -> dict[str, Any]:
+    if not document.chunk_policy_pending:
+        return project(document, None)
+    owner = await knowledge_service.get_knowledge(db, document.kb_id, principal)
+    if owner is None:
+        raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
+    preset = await inherited_configuration(db, owner.id, knowledge_configuration(owner))
+    return project(document, inherit_pending_chunking(document_configuration(document), preset))
+
+
 async def list_documents(
     db: AsyncSession,
     kb_id: uuid.UUID,
@@ -176,9 +197,10 @@ async def list_documents(
     keywords: str | None,
     document_ids: str | None,
     include_wiki_count: bool = False,
-    project: Callable[[Document], dict[str, Any]] = document_to_data,
+    project: DocumentProjector = document_to_data,
 ) -> tuple[int, list[dict[str, Any]]]:
-    if await knowledge_service.get_knowledge(db, kb_id, principal) is None:
+    owner = await knowledge_service.get_knowledge(db, kb_id, principal)
+    if owner is None:
         raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
 
     filters = [Document.kb_id == kb_id]
@@ -202,7 +224,16 @@ async def list_documents(
         orderby,
         desc,
     )
-    items = [project(document) for document in documents]
+    # 每页最多取一次继承配置，保持列表、详情和实际解析一致。
+    preset = None
+    if any(document.chunk_policy_pending for document in documents):
+        preset = await inherited_configuration(db, kb_id, knowledge_configuration(owner))
+    items = []
+    for document in documents:
+        effective = None
+        if preset is not None and document.chunk_policy_pending:
+            effective = inherit_pending_chunking(document_configuration(document), preset)
+        items.append(project(document, effective))
     if include_wiki_count and documents:
         counts = await wiki_read.count_pages_by_document(
             db,
@@ -235,7 +266,7 @@ async def create_document(
         raise KnowledgeError.from_code("KB_FILE_NOT_FOUND")
     current_knowledge = knowledge_configuration(knowledge)
     configuration = document_configuration_from_legacy(parser_config, current_knowledge)
-    validate_document_chunk_mode(current_knowledge, configuration)
+    await validate_document_chunk_mode(db, knowledge.id, current_knowledge, configuration)
     payload = create_data.model_copy(
         update={"created_by": principal.actor_id, "parser_config": parser_config}
     )
@@ -249,6 +280,7 @@ class DocumentUpdatePlan:
     update_fields: dict[str, Any]
     status_changed: bool
     existing_chunk_method: str | None = None
+    pending_parent_child: bool | None = None
     cancel_requested: bool = False
     expected_batch: str | None = None
 
@@ -292,6 +324,7 @@ async def prepare_document_update(
 
     current_knowledge = knowledge_configuration(knowledge)
     existing_chunk_method = None
+    preset = None
     if "parser_config" in update_fields:
         parser_config = update_fields["parser_config"]
         if not isinstance(parser_config, dict):
@@ -302,12 +335,20 @@ async def prepare_document_update(
             parser_config = normalize_document_parser_config(parser_config)
         except (ValueError, GraphPipelineConfigError) as exc:
             raise KnowledgeError.from_code("KB_DOCUMENT_PARSER_CONFIG_INVALID") from exc
-        update_fields["parser_config"] = parser_config
         current_document = document_configuration(document)
+        initial = current_document
+        if document.chunk_policy_pending:
+            preset = await inherited_configuration(db, knowledge.id, current_knowledge)
+            initial = inherit_pending_chunking(current_document, preset)
         next_document = document_configuration_from_legacy(
-            parser_config, current_knowledge, current=current_document
+            parser_config, current_knowledge, current=initial
         )
-        validate_document_chunk_mode(current_knowledge, next_document, current=current_document)
+        # 只保存客户端提交的字段，应用时基于最新文档重算，防止覆盖并发确认的参数。
+        update_fields["parser_config"] = parser_config
+        await validate_document_chunk_mode(
+            db, knowledge.id, current_knowledge, next_document,
+            current=None if document.chunk_policy_pending else current_document,
+        )
         if current_knowledge.chunk_method is not None and (
             (current_knowledge.chunk_method == "parent_child")
             != (current_document.chunk_method == "parent_child")
@@ -328,6 +369,9 @@ async def prepare_document_update(
         update_fields=update_fields,
         status_changed=status_changed,
         existing_chunk_method=existing_chunk_method,
+        pending_parent_child=(
+            preset.chunk_method == "parent_child" if preset and preset.chunk_method else None
+        ),
         cancel_requested=cancel_requested,
         expected_batch=document.active_batch_id,
     )
@@ -361,25 +405,46 @@ async def apply_document_update(
     if parser_config is not None:
         current_knowledge = knowledge_configuration(knowledge)
         current_document = document_configuration(document)
+        initial = current_document
+        if document.chunk_policy_pending:
+            preset = with_inherited_method(current_knowledge, {plan.pending_parent_child})
+            initial = inherit_pending_chunking(current_document, preset)
         next_document = document_configuration_from_legacy(
-            parser_config, current_knowledge, current=current_document
+            parser_config, current_knowledge, current=initial
         )
         # Only preserve a mismatch that existed when this request was prepared;
         # a concurrent first-document update must still recheck the KB's mode.
-        validate_document_chunk_mode(
-            current_knowledge, next_document,
-            current=(
-                current_document
-                if plan.existing_chunk_method == current_document.chunk_method
-                else None
-            ),
-        )
+        if current_knowledge.chunk_method is not None:
+            await validate_document_chunk_mode(
+                db, knowledge.id, current_knowledge, next_document,
+                current=(
+                    current_document
+                    if not document.chunk_policy_pending
+                    and plan.existing_chunk_method == current_document.chunk_method
+                    else None
+                ),
+            )
         repository = AsyncParserConfigurationRepository(db)
-        if current_knowledge.chunk_method is None:
-            await repository.write_knowledge(knowledge, lambda _: reflect_first_document(
-                current_knowledge, parser_config
-            ))
+        # 仅改解析器等非分块参数时，保留首次选组的机会。
+        selects_group = any(
+            parser_config.get(key) is not None for key in (
+                "parent_child_mode", "parent_chunk_mode", "chunk_token_num", "delimiter",
+                "chunk_overlap", "parent_chunk_token_num", "parent_chunk_delimiter",
+                "auto_questions", "doc_type",
+            )
+        )
+        if current_knowledge.chunk_method is None and selects_group and (
+            document.chunk_policy_pending
+            or current_document.chunk_method != next_document.chunk_method
+        ):
+            await db.run_sync(
+                lambda session: ParserConfigurationRepository(session).confirm_chunk_method(
+                    knowledge, next_document,
+                )
+            )
         await repository.write_document(plan.knowledge_id, document, lambda _: next_document)
+        if knowledge_configuration(knowledge).chunk_method is not None:
+            document.chunk_policy_pending = False
     graph_config = to_runtime(knowledge_configuration(knowledge))
     for name in _EDITABLE_FIELDS.intersection(plan.update_fields) - {"parser_config"}:
         setattr(document, name, plan.update_fields[name])

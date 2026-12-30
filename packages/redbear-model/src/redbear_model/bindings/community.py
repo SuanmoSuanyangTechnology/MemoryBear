@@ -32,6 +32,9 @@ _CALLS = {
 
 def _initialize(directory: Path, actions: dict[tuple[str, str], set[str]]) -> None:
     """同一源码树的并发启动只发布一套完整凭据。已有目录缺项时不再补发。"""
+    if os.name == 'nt':
+        from ._windows import initialize
+        return initialize(directory, actions)
     directory.parent.mkdir(mode=0o700, exist_ok=True)
     parent = directory.parent.lstat()
     if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid() or parent.st_mode & 0o022:
@@ -53,13 +56,21 @@ def _initialize(directory: Path, actions: dict[tuple[str, str], set[str]]) -> No
         raise RuntimeError("社区模型引用凭据目录必须为当前用户私有目录")
 
 
-def _read_token(path: Path) -> str:
+def _read_posix(path: Path) -> bytes:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as file:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_size > 256:
             raise RuntimeError(f"模型引用凭据须为私有普通文件: {path.name}")
-        raw = file.read().strip()
+        return file.read().strip()
+
+
+def _read_token(path: Path) -> str:
+    if os.name == 'nt':
+        from ._windows import read_token
+        raw = read_token(path)
+    else:
+        raw = _read_posix(path)
     if len(raw) < 32 or not all(32 < byte < 127 for byte in raw):
         raise RuntimeError(f"模型引用凭据无效: {path.name}")
     return raw.decode("ascii")

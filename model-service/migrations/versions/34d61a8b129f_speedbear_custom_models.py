@@ -1,7 +1,7 @@
 """SpeedBear 平台渠道、调用计量和存量自备模型归属。
 
 按原供应商和模型名回填已有的 channel_id，通用渠道优先。回填后只用该渠道，
-保留原适配器、渠道、分组和历史用量。降级只撤销本版写入的归属。
+保留原适配器、渠道、分组和历史用量。降级时恢复本版解除的目录关联和原渠道归属。
 """
 
 import sqlalchemy as sa
@@ -36,8 +36,17 @@ def downgrade() -> None:
         raise RuntimeError("仍有自定义渠道或模型归属，请先核对并保留连接数据")
     _drop_usage()
     op.execute("""
-        UPDATE model_channels SET extra = extra - 'legacy_embedding_origins'
-        WHERE source='manual' AND extra ? 'legacy_embedding_origins'
+        UPDATE model_configs m
+        SET model_id = (c.extra->'legacy_catalog_ids'->>m.id::text)::uuid
+        FROM model_channels c
+        WHERE m.is_legacy_channel AND m.model_id IS NULL
+          AND c.id = m.channel_id AND c.tenant_id = m.tenant_id AND c.source = 'manual'
+          AND (c.extra->'legacy_catalog_ids') ? m.id::text
+    """)
+    # 旧版迁移曾写入向量来源指纹，降级时兼容清理。
+    op.execute("""
+        UPDATE model_channels SET extra = extra - 'legacy_embedding_origins' - 'legacy_catalog_ids'
+        WHERE source='manual' AND (extra ? 'legacy_embedding_origins' OR extra ? 'legacy_catalog_ids')
     """)
     op.execute("UPDATE model_configs SET channel_id = NULL WHERE is_legacy_channel")
     _drop_connections()
@@ -241,7 +250,7 @@ def _backfill_owners() -> None:
     # 不读取密文或外部引用。无匹配的配置保留空值，同名配置各自保留原 ID。
     op.execute("""
         WITH models AS (
-            SELECT id, tenant_id, provider, name, is_active
+            SELECT id, tenant_id, provider, name, is_active, model_id AS catalog_id
             FROM model_configs
             WHERE channel_id IS NULL AND custom_removed_at IS NULL
               AND NOT is_public AND provider <> 'composite'
@@ -249,7 +258,7 @@ def _backfill_owners() -> None:
                        (model_id IS NOT NULL OR config->>'upstream_model_id' IS NOT NULL))
         ),
         candidates AS (
-            SELECT m.id AS model_id, m.name, m.is_active, c.id AS channel_id,
+            SELECT m.id AS model_id, m.catalog_id, m.name, m.is_active, c.id AS channel_id,
                    c.model_names = '[]'::jsonb AS generic, c.priority, c.created_at
             FROM models m
             JOIN model_channels c ON c.tenant_id = m.tenant_id AND c.provider = m.provider
@@ -262,29 +271,24 @@ def _backfill_owners() -> None:
             FROM candidates GROUP BY channel_id
         ),
         owners AS (
-            SELECT DISTINCT ON (model_id) model_id, channel_id
+            SELECT DISTINCT ON (model_id) model_id, channel_id, catalog_id
             FROM candidates JOIN coverage USING (channel_id)
             ORDER BY model_id, generic DESC, priority DESC, enabled DESC, created_at NULLS LAST, channel_id
         ), assigned AS (
+            -- 归属由租户配置和手动渠道决定，平台目录的名称、供应商和下线状态不参与判定。
             UPDATE model_configs m
-            SET channel_id = o.channel_id, is_legacy_channel = true
+            SET channel_id = o.channel_id, is_legacy_channel = true,
+                model_id = CASE WHEN m.is_composite THEN m.model_id ELSE NULL END
             FROM owners o
             WHERE m.id = o.model_id AND m.channel_id IS NULL
-            RETURNING m.id, m.channel_id, m.type, m.provider, m.name, m.config, m.model_id
-        ), origins AS (
-            -- 只记录回填时无歧义的原向量配置，避免后续停用或删除候选改变判定。
-            SELECT a.channel_id, jsonb_object_agg(a.id::text, encode(sha256(convert_to(
-                jsonb_build_array(a.provider,a.name,a.model_id,c.api_base,a.config::jsonb)::text, 'UTF8'
-            )), 'hex')) AS fingerprints
-            FROM assigned a JOIN model_channels c ON c.id=a.channel_id
-            WHERE a.type='embedding' AND NOT EXISTS (
-                SELECT 1 FROM candidates alt
-                WHERE alt.model_id=a.id AND alt.channel_id<>a.channel_id
-            )
-            GROUP BY a.channel_id
+            RETURNING m.channel_id, m.id, o.catalog_id, m.model_id
+        ), originals AS (
+            SELECT channel_id, jsonb_object_agg(id::text, catalog_id) AS ids
+            FROM assigned WHERE catalog_id IS NOT NULL AND model_id IS NULL
+            GROUP BY channel_id
         )
         UPDATE model_channels c
-        SET extra = jsonb_set(c.extra, '{legacy_embedding_origins}',
-            COALESCE(c.extra->'legacy_embedding_origins', '{}'::jsonb) || o.fingerprints)
-        FROM origins o WHERE c.id=o.channel_id
+        SET extra = jsonb_set(c.extra, '{legacy_catalog_ids}',
+            COALESCE(c.extra->'legacy_catalog_ids', '{}'::jsonb) || o.ids)
+        FROM originals o WHERE c.id = o.channel_id
     """)

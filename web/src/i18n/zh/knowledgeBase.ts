@@ -113,6 +113,7 @@ export const knowledgeBase = {
       testQuestion: '测试问题',
       doc_num: '文档数量',
       chunk_num: '数据总量',
+      qa_count: '问答数量',
       adjustmentParameter: '调整参数',
       testQuestionPlaceholder: '请输入您想测试的问题，例如，产品的主要功能是什么…',
       queryOrImageRequired: '请输入测试问题或上传图片',

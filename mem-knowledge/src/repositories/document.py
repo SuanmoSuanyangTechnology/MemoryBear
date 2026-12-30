@@ -60,17 +60,23 @@ async def add_document_async(
     document: DocumentCreate,
     *,
     configuration: DocumentConfiguration | None = None,
+    chunk_policy_pending: bool = False,
+    defer_qa: bool = False,
 ) -> Document:
     """Add a document row without taking ownership of the transaction."""
 
     values = document.model_dump()
     data = values.pop("parser_config")
-    db_document = Document(**values, chunks_initialized=True)
+    db_document = Document(
+        **values, chunks_initialized=True, chunk_policy_pending=chunk_policy_pending,
+    )
     repository = AsyncParserConfigurationRepository(db)
     if configuration is None:
         await repository.write_legacy_document(document.kb_id, db_document, data)
     else:
-        await repository.write_document(document.kb_id, db_document, lambda _: configuration)
+        await repository.write_document(
+            document.kb_id, db_document, lambda _: configuration, defer_qa=defer_qa,
+        )
     return db_document
 
 
@@ -103,11 +109,6 @@ async def get_document_by_id_in_workspace_async(
         stmt = stmt.where(Document.kb_id == kb_id)
     result = await db.execute(stmt)
     return result.scalars().first()
-
-
-async def has_documents_by_kb_id_async(db: AsyncSession, kb_id: uuid.UUID) -> bool:
-    documents = select(Document.id).where(Document.kb_id == kb_id)
-    return bool(await db.scalar(select(documents.exists())))
 
 
 async def reset_documents_progress_by_kb_id_async(

@@ -16,8 +16,8 @@ from ..errors import KnowledgeError
 from ..models.owned import Document, Knowledge
 from ..parser_configuration import DocumentConfiguration, Scope, from_api, new_configuration, to_api
 from ..parser_configuration.api import configuration_error
+from ..parser_configuration.conversion import get_path
 from ..parser_configuration.entities import ConfigurationError, KnowledgeConfiguration
-from ..parser_configuration.legacy import validate_document_chunk_mode
 from ..repositories.parser_configuration import (
     ParserConfigurationRepository,
     document_configuration,
@@ -28,6 +28,12 @@ from ..tasks.dispatch import TaskDispatcher
 from . import document as shared
 from . import file as file_service
 from . import knowledge as knowledge_service
+from .chunk_policy import (
+    confirm_pending_document,
+    inherit_pending_chunking,
+    inherited_configuration,
+    validate_document_chunk_mode,
+)
 from .document_models import DOCUMENT_MEDIA_FIELDS, load_workspace_media_models_async
 from .document_processing import document_media_field
 from .document_upload_policy import validate_document_upload_extension
@@ -53,11 +59,20 @@ async def get_document(db: AsyncSession, document_id: UUID, principal: Principal
     return document
 
 
-def document_to_data(document: Document) -> dict[str, Any]:
-    data = shared.document_to_data(document)
+def document_to_data(
+    document: Document, configuration: DocumentConfiguration | None = None,
+) -> dict[str, Any]:
+    effective = configuration or document_configuration(document)
+    data = shared.document_to_data(document, effective)
     data.pop("parser_config")
-    data["processing_configuration"] = to_api(document_configuration(document))
+    data["processing_configuration"] = to_api(effective)
     return data
+
+
+async def document_detail_data(
+    db: AsyncSession, document: Document, principal: Principal,
+) -> dict[str, Any]:
+    return await shared.document_detail_data(db, document, principal, project=document_to_data)
 
 
 def document_preset(knowledge: KnowledgeConfiguration) -> DocumentConfiguration:
@@ -122,13 +137,29 @@ async def patch_document_configuration(
     owner = await require_knowledge(db, cast(UUID, document.kb_id), principal)
     knowledge = knowledge_configuration(owner)
     current = document_configuration(document)
-    proposed = merge_configuration(current, nested, knowledge)
-    validate_document_chunk_mode(knowledge, proposed, current=current)
+    initial = current
+    if document.chunk_policy_pending:
+        preset = await inherited_configuration(db, owner.id, knowledge)
+        initial = inherit_pending_chunking(current, preset)
+    proposed = merge_configuration(initial, nested, knowledge)
+    await validate_document_chunk_mode(
+        db, owner.id, knowledge, proposed,
+        current=None if document.chunk_policy_pending else current,
+    )
     # 渠道检查可能访问模型服务，必须在文档条件更新之前完成。
     await validate_models(db, proposed, knowledge, principal, runtime, document.file_name)
+    # 空分组和关键词等辅助参数不代表已选择切分规则。0 是有效的重叠量和问题数。
+    selects_group = any(
+        get_path(nested, path, None) is not None
+        for path in (
+            "chunking.method", "chunking.max_tokens", "chunking.overlap_tokens",
+            "chunking.delimiters", "chunking.parent.mode", "chunking.parent.max_tokens",
+            "chunking.parent.delimiters", "qa.questions_per_chunk", "parsing.document_kind",
+        )
+    )
     saved = await db.run_sync(
         lambda session: ParserConfigurationRepository(session).update_document_configuration(
-            document, owner, current, knowledge, proposed,
+            document, owner, current, knowledge, proposed, confirm_group=selects_group,
         )
     )
     if not saved:
@@ -152,12 +183,16 @@ async def prepare_rechunk(
         raise KnowledgeError.from_code("KB_FILE_NOT_FOUND")
     if not file.file_key or not str(file.file_key).strip():
         raise KnowledgeError.from_code("KB_FILE_STORAGE_KEY_MISSING")
-    return shared.ParseDocumentSnapshot(
+    snapshot = shared.ParseDocumentSnapshot(
         document_id,
         str(file.file_key),
         str(file.file_name),
         cast(UUID, document.kb_id) if document_configuration(document).doc_type == "qa" else None,
     )
+    if document.chunk_policy_pending:
+        await confirm_pending_document(db, document)
+        await db.commit()
+    return snapshot
 
 
 def processing_from_dispatch(result: shared.ParseDispatchResult, locale: str) -> dict[str, Any]:
@@ -216,9 +251,9 @@ async def prepare_upload(
     extension = validate_document_upload_extension(filename)
     knowledge = await require_knowledge(db, kb_id, principal)
     await file_service.require_parent_folder(db, kb_id, parent_id, principal)
-    preset = knowledge_configuration(knowledge)
+    preset = await inherited_configuration(db, kb_id, knowledge_configuration(knowledge))
     configuration = merge_configuration(document_preset(preset), nested, preset)
-    validate_document_chunk_mode(preset, configuration)
+    await validate_document_chunk_mode(db, kb_id, preset, configuration)
     await validate_models(db, configuration, preset, principal, runtime, filename)
     file_id = uuid4()
     return file_service.UploadPlan(
@@ -233,5 +268,4 @@ async def prepare_upload(
         parser_id=str(knowledge.parser_id),
         configuration=configuration,
         digest=(await to_thread(sha256, content)).hexdigest(),
-        enforce_chunk_mode=True,
     )

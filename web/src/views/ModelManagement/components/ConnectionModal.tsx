@@ -366,7 +366,7 @@ const ConnectionModal = forwardRef<ConnectionModalRef, ConnectionModalProps>(({
                 { type: 'url', message: t('modelNew.apiBaseRequiredTip') },
               ]}
             >
-              <Input placeholder={protocolPlaceholder} />
+              <Input autoComplete="off" placeholder={protocolPlaceholder} />
             </Form.Item>
           </Form.Item>
 
@@ -387,7 +387,7 @@ const ConnectionModal = forwardRef<ConnectionModalRef, ConnectionModalProps>(({
                     { required: true, message: t('common.inputPlaceholder', { title: t('modelNew.api_key') }) },
                   ]}
                 >
-                  <Input.Password placeholder={t('modelNew.newKeyPlaceholder')} />
+                  <Input.Password autoComplete="connection-password" placeholder={t('modelNew.newKeyPlaceholder')} />
                 </Form.Item>
                 {connection?.api_key_masked && (
                   <Button onClick={handleReplaceKey}>{t('common.cancel')}</Button>
