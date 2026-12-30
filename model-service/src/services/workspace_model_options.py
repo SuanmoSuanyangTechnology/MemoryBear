@@ -42,6 +42,7 @@ from ..models.models_model import (
     ModelConfig,
     ModelProvider,
 )
+from ..repositories.model_repository import listed_or_unmanaged_filter
 from .channel_registry import SOURCE, candidate_channels_batch_sync
 from .model_profile_view import custom_outputs, profile_of
 
@@ -98,6 +99,7 @@ def _accessible_models(db: Session, tenant_id: uuid.UUID) -> list[ModelConfig]:
             )
         )
         .filter(~ModelConfig.model_base.has(ModelBase.is_deprecated.is_(True)))
+        .filter(listed_or_unmanaged_filter())
         .all()
     )
 
