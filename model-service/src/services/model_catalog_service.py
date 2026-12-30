@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..errors import BizCode, BusinessException
+from ..infrastructure.redis_cache import invalidate_workspace_model_options
 from ..models.model_supply import ModelCatalogSyncItem, ModelCatalogSyncJob, ModelPriceVersion
 from ..models.models_model import ModelBase, ModelConfig, ModelType
 from ..sensitive import SensitiveDataFilter
@@ -700,6 +701,7 @@ class ModelCatalogService:
         db.commit()
         db.refresh(model)
         updated_at_ms = to_timestamp_ms(model.updated_at)
+        invalidate_workspace_model_options((), public_catalog_changed=True)
         if model.listing_status == "listed" and bool(model.is_official):
             try:
                 from .model_plaza_service import ModelPlazaService
@@ -827,6 +829,7 @@ class ModelCatalogService:
             )
         if listed_ids or unlisted_ids:
             db.commit()
+            invalidate_workspace_model_options((), public_catalog_changed=True)
             if official_ids:
                 try:
                     from .model_plaza_service import ModelPlazaService
@@ -1081,7 +1084,7 @@ class ModelCatalogSyncService:
         *,
         actor_id: uuid.UUID | None,
         now: datetime,
-    ) -> None:
+    ) -> bool:
         """Auto-price and auto-list synced official models without overriding manual state."""
         candidates = [
             model
@@ -1091,7 +1094,7 @@ class ModelCatalogSyncService:
             and getattr(model, "upstream_catalog_id", None) is not None
         ]
         if not candidates:
-            return
+            return False
         ids = [model.id for model in candidates]
         priced_ids = {
             row[0]
@@ -1137,6 +1140,7 @@ class ModelCatalogSyncService:
             priced_ids.add(model.id)
             effective_versions[model.id] = row
 
+        listed_any = False
         for model in candidates:
             if _listing_status(model) == "listed":
                 continue
@@ -1158,6 +1162,8 @@ class ModelCatalogSyncService:
             model.listed_at = now
             model.listed_by = actor_id
             model.updated_at = now
+            listed_any = True
+        return listed_any
 
     @staticmethod
     def apply_prepared(
@@ -1335,7 +1341,7 @@ class ModelCatalogSyncService:
         ModelPricingService.record_cost_changes_batch(
             db, cost_changed_models, current_versions, now=now
         )
-        ModelCatalogSyncService._auto_configure_official_models(
+        auto_listed = ModelCatalogSyncService._auto_configure_official_models(
             db,
             official_candidates,
             current_versions,
@@ -1355,6 +1361,8 @@ class ModelCatalogSyncService:
         job.lease_owner = None
         job.lease_until = None
         db.commit()
+        if auto_listed:
+            invalidate_workspace_model_options((), public_catalog_changed=True)
         if official_public_ids:
             try:
                 from .model_plaza_service import ModelPlazaService
