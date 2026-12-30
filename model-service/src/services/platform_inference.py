@@ -7,6 +7,7 @@ import json
 import logging
 import secrets
 import time
+import traceback
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -1076,8 +1077,29 @@ class PlatformInference:
             if not result.started:
                 result.error = ConnectionError()
         except Exception as exc:
-            logger.warning("platform provider response failed error=%s", type(exc).__name__)
             result.error_type = "InvalidProviderResponseError"
+            try:
+                # Exception text and locals can contain user content. Keep only frame locations.
+                missing = exc.args[0] if isinstance(exc, KeyError) and exc.args else None
+                if not (isinstance(missing, str) and len(missing) <= 64
+                        and missing.isascii() and missing.isidentifier()):
+                    missing = None
+                request_id = result.receipt.get('request_id')
+                if not request_id and response is not None:
+                    receipt = InferenceResult()
+                    receipt.keep_request_id(response.headers.get('x-request-id'), key)
+                    request_id = receipt.receipt.get('request_id')
+                log_diagnostic(logger, logging.ERROR, {
+                    'event': 'platform_provider_response_failed',
+                    'message': f'platform provider response failed error={type(exc).__name__}',
+                    'error_type': type(exc).__name__, 'missing_field': missing,
+                    'channel_id': str(event.channel_id), 'upstream_request_id': request_id,
+                    'upstream_status': response.status_code if response is not None else None,
+                    'stack': [f'{frame.f_code.co_filename}:{line} in {frame.f_code.co_name}'
+                              for frame, line in traceback.walk_tb(exc.__traceback__)],
+                }, secrets=(key,))
+            except Exception:
+                logger.warning("platform provider response failed error=%s", type(exc).__name__)
         finally:
             del request.headers["Authorization"]
             if response is not None and not response.is_closed:
