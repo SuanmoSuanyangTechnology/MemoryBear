@@ -32,29 +32,6 @@ _STRONG_KEYWORDS = (
     "加入永久记忆",
 )
 
-# High-value content keywords. These are matched against each extracted
-# statement, so an ordinary statement does not mark unrelated statements from
-# the same user message.
-_CONTENT_KEYWORDS = (
-    "生日",
-    "出生日期",
-    "出生于",
-    "结婚纪念日",
-    "领证纪念日",
-    "相识纪念日",
-    "恋爱纪念日",
-    "领证日期",
-    "婚礼日期",
-    "毕业日期",
-    "退休日期",
-    "领证",
-    "结婚",
-    "举办婚礼",
-    "毕业于",
-    "生下",
-    "定居于",
-)
-
 _EXCLUSIONS = (
     "不要记住",
     "不用记住",
@@ -78,6 +55,7 @@ _STRONG_PATTERNS = (
     r"^\s*(?:帮我(?:记下来|保存下来)|(?:请)?保存这条记忆|(?:请)?加入(?:长期|永久)记忆)(?=$|[，。！、：,:!\s])",
 )
 
+# Dates and events must match a full statement pattern to qualify on their own.
 _CONTENT_PATTERNS = (
     r"^\s*(?:用户|我)(?:的)?(?:(?:父亲|母亲|爸爸|妈妈|儿子|女儿|丈夫|妻子)(?:的)?)?(?:生日|出生日期)\s*(?:是|为)\s*"
     r"(?:(?:19|20)\d{2}年)?(?:0?[1-9]|1[0-2])月(?:0?[1-9]|[12]\d|3[01])[日号]\s*[。！.!]?\s*$",
@@ -129,11 +107,6 @@ def _normalized_strong_keywords() -> tuple[str, ...]:
 
 
 @lru_cache(maxsize=1)
-def _normalized_content_keywords() -> tuple[str, ...]:
-    return tuple(_normalize(item) for item in _CONTENT_KEYWORDS)
-
-
-@lru_cache(maxsize=1)
 def _compiled_patterns() -> tuple[re.Pattern[str], ...]:
     return tuple(re.compile(pattern) for pattern in (*_STRONG_PATTERNS, *_CONTENT_PATTERNS))
 
@@ -176,7 +149,7 @@ def _match_strong_instruction(text: str) -> PermanentRuleMatchResult:
 def _match_statement(text: str) -> PermanentRuleMatchResult:
     return _match(
         text,
-        keywords=_normalized_strong_keywords() + _normalized_content_keywords(),
+        keywords=_normalized_strong_keywords(),
         pattern_start=0,
         pattern_end=len(_STRONG_PATTERNS) + len(_CONTENT_PATTERNS),
     )
