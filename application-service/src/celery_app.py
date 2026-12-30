@@ -9,6 +9,7 @@ mirror the monolith so a task behaves the same on either consumer.
 from __future__ import annotations
 
 from celery import Celery
+from observability_core.celery_p0 import install_celery_p0
 
 from .bootstrap import get_settings
 
@@ -49,3 +50,4 @@ def build_celery_app() -> Celery:
 
 
 celery_app = build_celery_app()
+install_celery_p0()

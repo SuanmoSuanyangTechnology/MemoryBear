@@ -80,6 +80,10 @@ class Settings:
         else f"redis://{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}"
     )
 
+    # 两个业务服务各自只持有己方凭据。
+    MODEL_SERVICE_BILLING_CREDENTIAL: str = os.getenv("MODEL_SERVICE_BILLING_CREDENTIAL", "")
+    OPS_SERVICE_BILLING_CREDENTIAL: str = os.getenv("OPS_SERVICE_BILLING_CREDENTIAL", "")
+
     # ---- 内部 token 密钥注入（决策 #15：identity 为唯一权威，K8s Secret 管理、不轮换）----
     # 与 gateway 同源变量（INTERNAL_ISSUER_PRIVATE_KEY/INTERNAL_ISSUER_KID），两侧值必须一致；
     # 缺失主密钥时启动即报错（fail-fast）；轮换由 K8s Secret 变更 + 部署重启承载，无代码侧叠加窗口

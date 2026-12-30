@@ -47,7 +47,7 @@ class ProfileRuntime:
         self.postgres = PostgresManager(settings)
         self.neo4j = Neo4jManager(settings)
         self.redis = RedisManager(settings)
-        self.dashboard_redis = RedisManager(settings, settings.memory_write_redis_url)
+        self.dashboard_redis = RedisManager(settings, settings.dashboard_redis_url)
         self.elasticsearch = ElasticsearchManager(settings)
         # 生成类用例专用；只读端点不会触碰它，因此它不参与 readiness 探测。
         self.model_service = ModelServiceManager(settings)
@@ -57,7 +57,7 @@ class ProfileRuntime:
         self.task_bridge = TaskBridgeManager(settings)
         # 文件上传转发给独立 file-service（存储后端 + file_metadata 由其持有）。
         self.file_service = FileServiceClient(settings)
-        # 工作空间重嵌入重试仍派发 API worker 的下游重算子任务。
+        # 仍由 API worker 执行的任务（如归并后的反思回调）在此投递。
         self.api_tasks = ApiTaskPublisher(settings)
         self.memory_enterprise = MemoryEnterpriseManager(settings)
         self.quota = QuotaEntitlements(settings, self.memory_enterprise)

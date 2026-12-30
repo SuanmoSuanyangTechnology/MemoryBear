@@ -69,7 +69,7 @@ def _scope(db, kb_id, doc_id, *, lock=False, pickup=False, interactive=False):
         return Result("withdrawn", reason="document_removed")
     if doc.chunks_initialized:
         return Result("current")
-    if (
+    if not interactive and (
         doc.active_batch_id
         or doc.last_completed_batch_id
         or doc.pending_handoffs
@@ -100,9 +100,9 @@ def _scope(db, kb_id, doc_id, *, lock=False, pickup=False, interactive=False):
     )
 
 
-def _baseline(runtime, kb, doc_id, *, pickup=False):
+def _baseline(runtime, kb, doc_id, *, pickup=False, interactive=False):
     with runtime.database.sync_session() as db:
-        state = _scope(db, kb, doc_id, pickup=pickup)
+        state = _scope(db, kb, doc_id, pickup=pickup, interactive=interactive)
         return state if isinstance(state, Result) else state[1]
 
 
@@ -388,7 +388,7 @@ def _lookup(client, base, keys):
 
 def prepare_edit(runtime, kb_id, doc_id, *, key, parents, append, deleting):
     """局部写只预取相关块，避免一条编辑同步等待整篇文档。"""
-    base = _baseline(runtime, kb_id, doc_id)
+    base = _baseline(runtime, kb_id, doc_id, interactive=True)
     if isinstance(base, Result):
         if base.status == "current":
             return 0

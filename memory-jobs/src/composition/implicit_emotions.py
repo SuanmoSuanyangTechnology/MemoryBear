@@ -18,7 +18,9 @@ def build_implicit_emotions_wiring(
 ) -> ImplicitEmotionsUseCases:
     return ImplicitEmotionsUseCases(
         repository=PostgresImplicitEmotions(runtime.postgres.session_factory()),
-        watermarks=RedisMemoryWriteWatermarks(runtime.result_backend_redis),
+        watermarks=RedisMemoryWriteWatermarks(
+            runtime.result_backend_redis, legacy_redis=runtime.redis
+        ),
         reservation=RedisBackgroundReservation(
             runtime.result_backend_redis, "implicit_emotions:inflight", 600
         ),

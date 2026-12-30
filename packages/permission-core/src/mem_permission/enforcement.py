@@ -389,12 +389,10 @@ def _build(
             await release_permission_session(db)
 
     async def _evaluate(request, current_identity, db):
-        # API Key 面（网关在 `/v1/*` 请求上注入 `x-api-key-id`，并已从客户端
-        # 请求头中剔除该头，不可伪造）不走租户角色菜单权限：v1 接口由 API Key
-        # scopes + `api_key_paths` 白名单管控。对象守卫照常执行，保证 Key 创建
-        # 者仍在空间内、跨空间写仍被拦。
+        # Only the authenticated host can select the API Key face. Keep the
+        # creator identity for resource guards; never infer it from a URL/header.
         matched = (menu_code, tab_code, action_code)
-        if not (scope == ROLE_SCOPE_TENANT and request.headers.get("x-api-key-id")):
+        if not (scope == ROLE_SCOPE_TENANT and getattr(request.state, "is_api_key", False) is True):
             try:
                 if isinstance(db, AsyncSession):
                     await _authorize_async(scope, db, current_identity, *matched)
@@ -475,6 +473,7 @@ CONTROLLED_PREFIXES: Tuple[str, ...] = (
     "/sys/alert-events",
     "/sys/alert-metrics",
     "/sys/alert-rules",
+    "/sys/connectors",
     "/sys/market/categories",
     "/sys/market/imports",
     "/sys/market/mcp",
@@ -497,6 +496,7 @@ CONTROLLED_PREFIXES: Tuple[str, ...] = (
     "/sys/sso",
     "/sys/system-logs",
     "/sys/tenants",
+    "/sys/uploads",
     "/sys/version-notes",
     "/sys/workspace_models",
 )
@@ -533,6 +533,20 @@ def require_platform_action(
     """平台端写操作接口：校验菜单 + 按钮。"""
 
     return _build(ROLE_SCOPE_PLATFORM, menu_code, action_code, tab_code)
+
+
+def require_either_platform_action(
+    menu_code: str, primary_action: str, alternate_action: str, tab_code: Optional[str] = None
+) -> Callable:
+    """平台端写接口：同一菜单下两个按钮权限命中任意一个即可。"""
+    return _build(
+        ROLE_SCOPE_PLATFORM,
+        menu_code,
+        primary_action,
+        tab_code,
+        alternatives=((menu_code, tab_code, alternate_action),),
+        read_result="target",
+    )
 
 
 def require_tenant_menu(menu_code: str, *, resource_guard: str = "none") -> Callable:
@@ -721,6 +735,7 @@ __all__ = [
     "require_platform_menu",
     "require_platform_tab",
     "require_platform_action",
+    "require_either_platform_action",
     "require_tenant_menu",
     "require_tenant_tab",
     "require_tenant_action",

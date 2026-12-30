@@ -22,6 +22,7 @@ from ..api.schemas.chunk import (
     IMAGE_QUERY_TOP_N,
     ImageRetrievalQuery,
     KnowledgeBaseConfig,
+    KnowledgeRetrievalSource,
     RetrievalPolicy,
     RetrievalPolicyRequest,
     RetrieveType,
@@ -36,7 +37,7 @@ from ..integrations.model.views import (
     is_qwen3_vl_embedding_view,
     is_qwen3_vl_rerank_view,
 )
-from ..models.owned import Knowledge, KnowledgeShare, PermissionType
+from ..models.owned import Chunk, Document, Knowledge, KnowledgeShare, PermissionType
 from ..parser_configuration import to_runtime
 from ..rag.knowledge_graph.config import (
     GraphPipeline,
@@ -55,6 +56,7 @@ from ..rag.retrieval.models import (
     RetrievalPreparation,
     RetrievalTarget,
 )
+from ..repositories import qa
 from ..repositories.model_registry import AsyncSQLModelRegistry
 from ..repositories.parser_configuration import knowledge_configuration
 from .knowledge_metadata import KnowledgeMetadataService
@@ -67,6 +69,7 @@ class _KnowledgeRef:
     knowledge: Knowledge
     config: KnowledgeBaseConfig | None
     faq_scope: dict[str, Any] | None = None
+    qa: qa.Library | None = None
 
 
 @dataclass(frozen=True)
@@ -204,6 +207,8 @@ class KnowledgeRetrievalPreparation:
         db: AsyncSession,
         request: RetrievalPolicyRequest,
         principal: Principal,
+        *,
+        allow_qa: bool = True,
     ) -> RetrievalPolicy:
         refs = await cls._resolve_policy_refs(db, request, principal)
         refs = cls._filter_rag_capable_refs(request, refs)
@@ -211,6 +216,10 @@ class KnowledgeRetrievalPreparation:
             raise KnowledgeError.from_code(
                 "KB_RETRIEVAL_KNOWLEDGE_NOT_FOUND",
             )
+        if any(ref.knowledge.is_qa for ref in refs):
+            if not allow_qa:
+                raise KnowledgeError.from_code("KB_RETRIEVAL_KNOWLEDGE_NOT_FOUND")
+            return RetrievalPolicy()
         targets: list[RetrievalPolicyModelTarget] = []
         for ref in refs:
             knowledge = ref.knowledge
@@ -256,6 +265,16 @@ class KnowledgeRetrievalPreparation:
         local_selections = [
             cls._resolve_local_selection(request, ref.config, target_count) for ref in refs
         ]
+        # 兼容早期未绑定重排模型的存量问答库。
+        for i, ref in enumerate(refs):
+            if (
+                ref.qa
+                and not ref.knowledge.reranker_id
+                and not request.rerank_id
+                and not local_selections[i][2]
+                and cls._resolve_retrieve_type(request, ref.config) is RetrieveType.HYBRID
+            ):
+                local_selections[i] = (RerankMode.WEIGHTED_SCORE, cls._resolve_weights(None), False)
         single_retrieve_type = (
             cls._resolve_retrieve_type(request, refs[0].config) if target_count == 1 else None
         )
@@ -264,6 +283,15 @@ class KnowledgeRetrievalPreparation:
             target_count,
             single_retrieve_type,
         )
+        if (
+            refs
+            and global_selection
+            and refs[0].qa
+            and not refs[0].knowledge.reranker_id
+            and not request.rerank_id
+            and not global_selection[2]
+        ):
+            global_selection = RerankMode.WEIGHTED_SCORE, cls._resolve_weights(None), False
         global_mode = global_selection[0] if global_selection is not None else None
         cls._validate_weighted_selections(
             request,
@@ -293,7 +321,7 @@ class KnowledgeRetrievalPreparation:
                 )
             )
             for target in targets
-            if target.faq is None
+            if target.faq is None and target.qa is None
         }
         common_metadata_defs = cls._get_common_metadata_defs(metadata_defs_by_kb)
         metadata_llm = None
@@ -389,6 +417,9 @@ class KnowledgeRetrievalPreparation:
     ) -> list[_KnowledgeRef]:
         allowed = []
         for ref in refs:
+            if ref.knowledge.is_qa:
+                allowed.append(ref)
+                continue
             # Policy describes original-text modes and has no per-target retrieve_type.
             retrieve_type = (
                 RetrieveType.HYBRID if isinstance(request, RetrievalPolicyRequest)
@@ -418,13 +449,66 @@ class KnowledgeRetrievalPreparation:
 
         refs = await cls._resolve_retrievable_refs(db, request, principal, require_chunks=False)
         refs = cls._filter_rag_capable_refs(request, refs)
+        # V1 混查时，图片、文件名等文档专属条件只作用于支持的库。
+        # 若筛选后只剩问答库，仍返回具体校验错误，避免把不支持的查询当作零命中。
+        allow_skipping_qa = request.source is KnowledgeRetrievalSource.EXTERNAL_API and any(
+            not ref.knowledge.is_qa for ref in refs
+        )
+        # 首批索引可能先于知识库汇总计数可用。只复核计数为零的普通检索目标。
+        uncounted = [
+            ref.knowledge.id
+            for ref in refs
+            if not ref.knowledge.is_qa
+            and not ref.knowledge.chunk_num
+            and cls._resolve_retrieve_type(request, ref.config)
+            in {
+                RetrieveType.PARTICIPLE,
+                RetrieveType.SEMANTIC,
+                RetrieveType.HYBRID,
+            }
+        ]
+        indexed = set()
+        if uncounted:
+            indexed = set(await db.scalars(
+                select(Document.kb_id).distinct().where(
+                    Document.kb_id.in_(uncounted),
+                    Document.status == 1,
+                    Document.chunks_delete_requested_at.is_(None),
+                    select(Chunk.chunk_id).where(
+                        Chunk.document_id == Document.id,
+                        Chunk.knowledge_id == Document.kb_id,
+                        Chunk.deleted.is_(False),
+                        Chunk.status == 1,
+                        Chunk.is_enabled.is_(True),
+                        Chunk.index_status == "done",
+                        Chunk.indexed_revision == Chunk.revision,
+                    ).exists(),
+                )
+            ))
         prepared = []
         for ref in refs:
+            if ref.knowledge.is_qa:
+                from .qa.retrieval import query_error
+
+                error = query_error(request, cls._resolve_retrieve_type(request, ref.config))
+                if error is not None:
+                    if allow_skipping_qa:
+                        logger.info(
+                            "V1 混合检索跳过不支持当前查询的问答库 knowledge_id=%s reason=%s",
+                            ref.knowledge.id,
+                            error.code,
+                        )
+                        continue
+                    raise error
+                lib = await qa.load_library(db, ref.knowledge.id, active_only=True)
+                if lib is not None and lib.tenant_id == principal.tenant_id:
+                    prepared.append(replace(ref, qa=lib))
+                continue
             if cls._resolve_retrieve_type(request, ref.config) is RetrieveType.WIKI_FAQ:
                 scope = await scope_for_target(db, ref.knowledge)
                 if await has_eligible(db, scope):
                     prepared.append(replace(ref, faq_scope=scope))
-            elif ref.knowledge.is_retrievable_leaf:
+            elif ref.knowledge.is_retrievable_leaf or ref.knowledge.id in indexed:
                 prepared.append(ref)
         return prepared
 
@@ -653,13 +737,17 @@ class KnowledgeRetrievalPreparation:
             knowledge_id=knowledge.id,
             workspace_id=knowledge.workspace_id,
             index_name=(
-                faq.index_name if faq is not None
+                ref.qa.index_name
+                if ref.qa is not None
+                else faq.index_name
+                if faq is not None
                 else knowledge.chunk_index_name or collection_name_for_knowledge(knowledge.id)
             ),
             params=params,
             embedding=embedding,
             reranker=reranker,
             faq=faq,
+            qa=ref.qa,
         )
 
     @classmethod

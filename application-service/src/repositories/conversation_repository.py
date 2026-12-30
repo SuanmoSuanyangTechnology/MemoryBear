@@ -3,10 +3,12 @@ endpoints (frozen port of the monolith ``conversation_repository`` read subset).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from datetime import datetime
 
+from redbear_model.bindings import client as references
 from sqlalchemy import case, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -152,6 +154,26 @@ class ConversationRepository:
 
         logger.info("Conversation fetched successfully: %s", conversation_id)
         return conversation
+
+    async def get_summary_identity(
+        self, conversation_id: uuid.UUID
+    ) -> tuple[uuid.UUID, uuid.UUID] | None:
+        """按会话实际所在空间核实归属，共享应用的配置所有者不能代替调用租户。"""
+        stmt = select(Conversation.workspace_id).where(
+            Conversation.id == conversation_id, Conversation.is_active.is_(True)
+        )
+        if isinstance(self.db, AsyncSession):
+            workspace = await self.db.scalar(stmt)
+        else:
+            workspace = await asyncio.to_thread(self.db.scalar, stmt)
+        if workspace is None:
+            return None
+        try:
+            tenant = await asyncio.to_thread(references.active_tenant, workspace)
+        except references.Unavailable:
+            # 沿用无法核实身份时的纯文本摘要，不能借用模型所有者的渠道。
+            return None
+        return (tenant, workspace) if tenant is not None else None
 
     async def get_conversation_by_conversation_id_async(
         self,

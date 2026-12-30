@@ -1,13 +1,57 @@
-"""Append daily memory totals for all active workspaces."""
+"""Append on-demand workspace totals and daily snapshots."""
 
 import logging
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from uuid import UUID
 
 from src.application.ports.memory_increment import MemoryIncrementRepository
 from src.application.shared.background import BackgroundWorkResult
 from src.domain.shared.clock import to_iso_z
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class WriteTotalMemory:
+    repository: MemoryIncrementRepository
+    rag_counts: Callable[[list[str]], dict[str, int]]
+
+    def execute(self, workspace_id: str) -> BackgroundWorkResult:
+        start = time.monotonic()
+        try:
+            workspace = UUID(workspace_id)
+            snapshot = self.repository.snapshot_input(workspace)
+            total, users = snapshot.total_num, snapshot.end_user_count
+            # The read session is closed before ES. An empty RAG workspace stays at zero.
+            if snapshot.rag_user_ids:
+                counts = self.rag_counts(snapshot.rag_user_ids)
+                total = sum(counts.values())
+                users = sum(count > 0 for count in counts.values())
+
+            increment_id, created_at = self.repository.append(workspace, total)
+            return BackgroundWorkResult(
+                "SUCCESS",
+                {
+                    "workspace_id": workspace_id,
+                    "total_num": total,
+                    "end_user_count": users,
+                    "memory_increment_id": str(increment_id),
+                    "created_at": to_iso_z(created_at),
+                    "elapsed_time": time.monotonic() - start,
+                },
+            )
+        except Exception as exc:
+            # Dashboard reads business failures from result.status, even on Celery SUCCESS.
+            return BackgroundWorkResult(
+                "FAILURE",
+                {
+                    "error": str(exc),
+                    "workspace_id": workspace_id,
+                    "elapsed_time": time.monotonic() - start,
+                },
+            )
 
 
 class WriteAllWorkspacesMemory:

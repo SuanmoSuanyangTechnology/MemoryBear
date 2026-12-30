@@ -24,7 +24,11 @@ import logging
 import uuid
 from typing import Any
 
-from error_core.codes import BizCode
+from error_core.codes import BizCode, http_status_for
+from error_core.diagnostics import format_diagnostics
+from error_core.envelope import fail
+from observability_core.trace import get_trace_id
+from src.sensitive import SensitiveDataFilter
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
@@ -69,53 +73,64 @@ def _build_workspace_models_response(
     }
 
 
+def _model_slot_fields(
+    db: Session, values: dict[str, Any], *, tenant_id: uuid.UUID
+) -> dict[str, Any]:
+    """Per-slot model names and deprecation flags read from the reference tables."""
+
+    details = workspace_repository.get_model_config_details(
+        db,
+        [values.get(slot) for slot in WORKSPACE_MODEL_SLOTS],
+        tenant_id=tenant_id,
+    )
+    fields: dict[str, Any] = {}
+    for slot in WORKSPACE_MODEL_SLOTS:
+        raw = values.get(slot)
+        detail = None
+        if raw:
+            try:
+                detail = details.get(uuid.UUID(str(raw)))
+            except (TypeError, ValueError):
+                detail = None
+        if detail is None:
+            fields[f"{slot}_name"] = None
+        else:
+            fields[f"{slot}_name"] = detail.display_name or detail.name
+        fields[f"{slot}_deprecated"] = detail.is_deprecated if detail else False
+    return fields
+
+
 def _resolve_update_target(
     db: Session,
     workspace: Workspace,
     models_update: WorkspaceModelsUpdate | None,
 ) -> tuple[bool, dict[str, Any]]:
-    """The host's target resolution: returns (is_default, normalized selection)."""
+    """Resolve an update into a concrete six-slot snapshot.
+
+    ``is_default_config`` is no longer a runtime inheritance switch. Re-sending
+    the flag or editing unrelated workspace attributes keeps the current
+    snapshot; it never re-applies the global template.
+    """
 
     if models_update is None:
-        return bool(workspace.is_default_config), {
-            slot: getattr(workspace, slot) for slot in WORKSPACE_MODEL_SLOTS
-        }
-    mode_explicit = models_update.is_default_config is not None
-    target_is_default = (
-        models_update.is_default_config
-        if mode_explicit
-        else (
-            False
-            if any(
-                slot in models_update.model_fields_set
-                for slot in WORKSPACE_MODEL_SLOTS
-            )
-            else bool(workspace.is_default_config)
-        )
-    )
-    if target_is_default:
-        return True, workspace_service._default_model_values(db)
+        return False, {slot: getattr(workspace, slot) for slot in WORKSPACE_MODEL_SLOTS}
+    if models_update.is_default_config is True and not any(
+        slot in models_update.model_fields_set for slot in WORKSPACE_MODEL_SLOTS
+    ):
+        return False, {slot: getattr(workspace, slot) for slot in WORKSPACE_MODEL_SLOTS}
     return False, {
         slot: (
-            str(getattr(models_update, slot))
-            if getattr(models_update, slot) is not None
-            else None
+            str(getattr(models_update, slot)) if getattr(models_update, slot) is not None else None
         )
         for slot in WORKSPACE_MODEL_SLOTS
     }
 
 
 def _validation_slots(target_is_default: bool) -> tuple[str, ...]:
-    return (
-        WORKSPACE_MODEL_SLOTS
-        if target_is_default
-        else REQUIRED_WORKSPACE_MODEL_SLOTS
-    )
+    return WORKSPACE_MODEL_SLOTS if target_is_default else REQUIRED_WORKSPACE_MODEL_SLOTS
 
 
-def get_default_workspace_models(
-    db: Session, *, actor: User, language: str
-) -> dict[str, Any]:
+def get_default_workspace_models(db: Session, *, actor: User, language: str) -> dict[str, Any]:
     """Render the default preset; an unset preset yields an empty payload."""
 
     preset = workspace_repository.get_default_model_preset(db)
@@ -179,15 +194,17 @@ def get_workspace_models(
     """Workspace slots + active reembed job id (job lookup degrades to None)."""
 
     workspace = _workspace_or_not_found(db, workspace_id)
+    values = {slot: getattr(workspace, slot) for slot in WORKSPACE_MODEL_SLOTS}
     response = _build_workspace_models_response(
         {
-            **{slot: getattr(workspace, slot) for slot in WORKSPACE_MODEL_SLOTS},
+            **values,
             "is_default_config": workspace.is_default_config,
             "default_model_notice_pending": workspace.default_model_notice_pending,
         },
         locale=locale,
     )
     tenant_id = workspace.tenant_id
+    response.update(_model_slot_fields(db, values, tenant_id=tenant_id))
     actor_id = actor.id
     # Close the read transaction before the outbound call: the lookup can
     # take its full read timeout and must not hold a pooled connection open.
@@ -396,7 +413,20 @@ def update_workspace_models(
         language=locale,
     )
     if issues:
-        workspace_service._raise_model_config_error(issues, locale)
+        if not all(issue['reason'] == 'api_verify_failed' for issue in issues):
+            workspace_service._raise_model_config_error(issues, locale)
+        separator = '、' if locale.lower().startswith('zh') else ', '
+        models = separator.join(
+            translate('workspace.models.errors.probe_target', locale,
+                      slot=issue['slot_label'], model_name=issue['model_name'] or '-')
+            for issue in issues
+        )
+        message = translate('workspace.models.errors.save_connectivity_failed', locale, models=models)
+        detail = SensitiveDataFilter.filter_string(workspace_service._issue_summary_message(issues, locale))
+        diagnostic = format_diagnostics(trace_id=get_trace_id(), detail=detail)
+        logger.error('Workspace model connectivity check failed: %s', diagnostic)
+        code = BizCode.INVALID_PARAMETER.value
+        return http_status_for(code), fail(code, SensitiveDataFilter.filter_string(message), error=diagnostic)
 
     # A switch stranded before its registration heals first: writing now would
     # overwrite the marker's pre-image and lose the intent to rebuild.

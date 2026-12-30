@@ -9,7 +9,6 @@ policies as part of this execution-only migration.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
 from typing import Any
 
 from src.common.vocabulary import normalize_emotion_type_or_raw
@@ -30,13 +29,14 @@ from src.infrastructure.neo4j import Neo4jManager
 
 logger = logging.getLogger(__name__)
 
-#: Same mapping as the monolith service's inline ``type_mapping`` (T08 filter).
-_EPISODIC_TYPE_CN: dict[str, str] = {
-    "conversation": "对话",
-    "project_work": "项目/工作",
-    "learning": "学习",
-    "decision": "决策",
-    "important_event": "重要事件",
+# Historical summaries may store the original Chinese labels.
+EPISODIC_TYPE_ALIASES = {
+    "conversation": ("对话",),
+    "dialogue": ("原始对话",),
+    "project_work": ("项目/工作", "项目", "工作"),
+    "learning": ("学习",),
+    "decision": ("决策",),
+    "important_event": ("重要事件", "事件"),
 }
 
 
@@ -68,27 +68,19 @@ class ExplicitMemoryRepository:
         end_date: int | None,
         episodic_type: str,
     ) -> tuple[str, dict[str, Any]]:
-        """Mirror the monolith's WHERE-clause assembly, clause order included."""
+        """Use the same inclusive UTC calendar days for the count and the page."""
         params: dict[str, Any] = {"end_user_id": end_user_id}
 
         if start_date is not None and end_date is not None:
-            start_dt = datetime.fromtimestamp(start_date / 1000, tz=UTC)
-            end_dt = datetime.fromtimestamp(end_date / 1000, tz=UTC)
-            start_iso = start_dt.strftime("%Y-%m-%dT") + "00:00:00.000000"
-            end_iso = end_dt.strftime("%Y-%m-%dT") + "23:59:59.999999"
-            params["start_iso"] = start_iso
-            params["end_iso"] = end_iso
+            day_ms = 86_400_000
+            params["start_ms"] = start_date // day_ms * day_ms
+            params["end_ms"] = (end_date // day_ms + 1) * day_ms
 
         if episodic_type != "all":
-            chinese_type = _EPISODIC_TYPE_CN.get(episodic_type)
-            params["episodic_type"] = episodic_type
-            if chinese_type:
-                params["chinese_type"] = chinese_type
+            params["types"] = [episodic_type, *EPISODIC_TYPE_ALIASES[episodic_type]]
 
         return build_episodic_where(
-            filter_dates="start_iso" in params,
-            filter_type="episodic_type" in params,
-            match_translated_type="chinese_type" in params,
+            filter_dates="start_ms" in params, filter_type="types" in params
         ), params
 
     async def episodic_filtered_count(self, where_str: str, params: dict[str, Any]) -> int:

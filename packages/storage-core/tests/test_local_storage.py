@@ -17,8 +17,10 @@ from mem_storage import (
     ObjectKeyInvalid,
     ObjectKeyMissing,
     StorageUploadError,
+    UnsafeStorageKey,
     normalise_object_key,
 )
+from mem_storage.local import atomic_write
 
 
 def _make_storage(root: Path) -> LocalStorage:
@@ -239,7 +241,9 @@ def test_upload_stream_atomic_preserves_existing_file_on_stream_error(tmp_path: 
 
         with pytest.raises(StorageUploadError) as exc_info:
             await storage.upload_stream("docs/stream.bin", failing_stream())
-        assert isinstance(exc_info.value.cause, RuntimeError)
+        assert isinstance(exc_info.value.__cause__, RuntimeError)
+        assert exc_info.value.cause is None
+        assert "upstream stream reset" not in str(exc_info.value)
 
         assert await storage.download("docs/stream.bin") == b"stable-v1"
         entries = sorted(p.name for p in (root / "docs").iterdir())
@@ -450,7 +454,7 @@ def test_upload_cancellation_during_commit_does_not_mask_completed_replace(
     asyncio.run(scenario())
 
 
-def test_upload_enospc_surfaces_staging_space_message(
+def test_upload_enospc_preserves_cause_without_leaking_os_details(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "store"
@@ -462,8 +466,13 @@ def test_upload_enospc_surfaces_staging_space_message(
     monkeypatch.setattr(os, "replace", enospc_replace)
 
     async def scenario() -> None:
-        with pytest.raises(StorageUploadError, match="insufficient disk space for atomic staging"):
+        with pytest.raises(StorageUploadError) as exc_info:
             await storage.upload("docs/big.bin", b"payload")
+        assert isinstance(exc_info.value.__cause__, OSError)
+        assert exc_info.value.__cause__.errno == errno.ENOSPC
+        assert "No space left on device" not in str(exc_info.value)
+        leftovers = [p.name for p in (root / "docs").iterdir() if p.name.startswith(".tmp-")]
+        assert leftovers == []
 
     asyncio.run(scenario())
 
@@ -802,3 +811,41 @@ def test_cleanup_staging_logs_warning_on_non_enoent_unlink_failure(
         _cleanup_staging(None, ".tmp-locked", staging_file)
 
     assert any(".tmp-locked" in record.getMessage() for record in caplog.records)
+
+
+def test_local_storage_key_errors_also_satisfy_unsafe_storage_key(tmp_path: Path) -> None:
+    root = tmp_path / "store"
+    storage = _make_storage(root)
+
+    async def scenario() -> None:
+        for key in ("", "../outside.txt", "/etc/passwd"):
+            with pytest.raises(UnsafeStorageKey):
+                await storage.upload(key, b"blocked")
+            with pytest.raises(UnsafeStorageKey):
+                await storage.download(key)
+            with pytest.raises(UnsafeStorageKey):
+                await storage.delete(key)
+
+    asyncio.run(scenario())
+
+
+def test_atomic_write_helper_preserves_prior_file_and_mode_on_failure(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "nested" / "data.bin"
+
+    async def scenario() -> None:
+        async with atomic_write(target) as handle:
+            await handle.write(b"v1")
+        os.chmod(target, 0o600)
+
+        with pytest.raises(RuntimeError, match="boom"):
+            async with atomic_write(target) as handle:
+                await handle.write(b"partial-v2")
+                raise RuntimeError("boom")
+
+        assert target.read_bytes() == b"v1"
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
+        assert [p.name for p in target.parent.iterdir()] == ["data.bin"]
+
+    asyncio.run(scenario())

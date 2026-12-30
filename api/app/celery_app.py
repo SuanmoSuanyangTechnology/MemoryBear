@@ -2,10 +2,13 @@ import os
 import platform
 import re
 from datetime import timedelta
+from pathlib import Path
 from urllib.parse import quote
 
 from celery import Celery
 from celery.schedules import crontab, schedule
+from celery.signals import worker_init
+from redbear_model.bindings import client as references
 
 from app.core.config import settings
 from app.core.logging_config import get_logger
@@ -40,6 +43,15 @@ os.environ.pop("BROKER_URL", None)
 os.environ.pop("RESULT_BACKEND", None)
 os.environ.pop("CELERY_BROKER", None)
 os.environ.pop("CELERY_BACKEND", None)
+
+
+@worker_init.connect
+def _configure_model_references(**_: object) -> None:
+    references.activate_worker(
+        "api", mode=settings.MODEL_DEPLOYMENT_MODE,
+        root=Path(__file__).resolve().parent.parent.parent,
+    )
+
 
 celery_app = Celery(
     "redbear_tasks",
@@ -185,6 +197,10 @@ celery_app.conf.update(
     },
 )
 
+from app.core import celery_telemetry
+
+celery_telemetry.install()
+
 # 自动发现任务模块
 celery_app.autodiscover_tasks(['app'])
 
@@ -246,13 +262,13 @@ try:
 except ImportError:
     _HAS_NOTIFICATION_TASKS = False
 
-# 企业版 AI 人格模块存在时才安排扫描，纯社区部署不投递该任务。
-try:
-    import premium.memory.ai_personality  # noqa: F401
-
-    _HAS_AI_PERSONALITY = True
-except ImportError:
-    _HAS_AI_PERSONALITY = False
+# AI 人格扫描已迁移至 memory-jobs，回滚时恢复此段。
+# try:
+#     import premium.memory.ai_personality  # noqa: F401
+#
+#     _HAS_AI_PERSONALITY = True
+# except ImportError:
+#     _HAS_AI_PERSONALITY = False
 
 # Celery Beat schedule for periodic tasks
 # memory_increment_schedule = crontab(hour=settings.MEMORY_INCREMENT_HOUR, minute=settings.MEMORY_INCREMENT_MINUTE)
@@ -322,13 +338,16 @@ beat_schedule_config = {
     #     "task": "app.tasks.scan_forget_candidates",
     #     "schedule": forget_scan_schedule,
     # },
-    "scan-expired-end-users": {
-        "task": "app.tasks.scan_expired_end_users",
-        "schedule": crontab(
-            hour=settings.EXPIRED_END_USER_SCAN_HOUR,
-            minute=settings.EXPIRED_END_USER_SCAN_MINUTE,
-        ),
-    },
+    # 已迁移至 memory-jobs Beat（memory_jobs.expired_end_user.scan，队列
+    # memory_sweep_tasks）；旧任务 app.tasks.scan_expired_end_users /
+    # do_soft_delete_end_users 及其路由保留，便于回滚和消费迁移前已在队列中的消息。
+    # "scan-expired-end-users": {
+    #     "task": "app.tasks.scan_expired_end_users",
+    #     "schedule": crontab(
+    #         hour=settings.EXPIRED_END_USER_SCAN_HOUR,
+    #         minute=settings.EXPIRED_END_USER_SCAN_MINUTE,
+    #     ),
+    # },
     # "run-forgetting-cycle": {
     #     "task": "app.tasks.run_forgetting_cycle_task",
     #     "schedule": forgetting_cycle_schedule,
@@ -380,8 +399,8 @@ beat_schedule_config = {
     #     "options": {"queue": "periodic_tasks"},
     # },
     # 兜底写入扫描已迁移到 memory-jobs（memory_jobs.write.flush_conversation，
-    # 走 memory_sweep_tasks 专用队列，写入仍投递回本服务的
-    # app.core.memory.agent.write_message）。这里注释掉，避免两个服务同时扫描。
+    # 走 memory_sweep_tasks 专用队列，写入也由 memory-jobs 的
+    # memory_jobs.write.graph 执行）。这里注释掉，避免两个服务同时扫描。
     # 任务本体 app.tasks.flush_conversation 暂保留，便于回滚时直接恢复该条目。
     # "flush-conversation": {
     #     # 每分钟扫描空闲对话并派发兜底写入
@@ -395,24 +414,32 @@ beat_schedule_config = {
         "schedule": 60.0,
         "options": {"queue": "workflow_trigger_tasks", "expires": 55},
     },
-    "draft-data-clean": {
-        "task": "app.tasks.draft_data_clean",
-        "schedule": draft_data_clean_schedule,
-        "args": (),
-    },
-    "scan-emotion-stats": {
-        # 每天北京时间凌晨 1:00（UTC 17:00）增量同步昨日情绪明细（用户任务按 PG 判断 24h/48h 窗口）
-        "task": "app.tasks.scan_emotion_stats",
-        "schedule": crontab(hour=17, minute=0),
-        "args": (),
-    },
-    "scan-reembed-jobs": {
-        # 重算对账：终结已跑完的 job，并重新派发扇出丢失/worker 已死的 job。
-        # 周期需短于 JOB_HEARTBEAT_TTL_SECONDS，否则死掉的 job 会被判定为"仍在推进"。
-        "task": "app.tasks.scan_reembed_jobs",
-        "schedule": timedelta(minutes=5),
-        "options": {"queue": "periodic_tasks", "expires": 270},
-    },
+    # 已迁移至 memory-jobs Beat（memory_jobs.draft_data.scan 派发
+    # memory_jobs.draft_data.clean）；旧任务 app.tasks.draft_data_clean、路由和
+    # DRAFT_DATA_CLEAN_HOUR 配置保留，便于回滚和消费迁移前已在队列中的消息。
+    # "draft-data-clean": {
+    #     "task": "app.tasks.draft_data_clean",
+    #     "schedule": draft_data_clean_schedule,
+    #     "args": (),
+    # },
+    # 已迁移至 memory-jobs Beat（memory_jobs.emotion_stats.scan，队列
+    # memory_sweep_tasks），保留原配置便于回滚。
+    # "scan-emotion-stats": {
+    #     # 每天北京时间凌晨 1:00（UTC 17:00）增量同步昨日情绪明细（用户任务按 PG 判断 24h/48h 窗口）
+    #     "task": "app.tasks.scan_emotion_stats",
+    #     "schedule": crontab(hour=17, minute=0),
+    #     "args": (),
+    # },
+    # 已迁移至 memory-jobs Beat（memory_jobs.reembed.scan，队列
+    # memory_sweep_tasks）；旧任务 app.tasks.scan_reembed_jobs 及其路由保留，
+    # 便于回滚和消费迁移前已在队列中的消息。
+    # "scan-reembed-jobs": {
+    #     # 重算对账：终结已跑完的 job，并重新派发扇出丢失/worker 已死的 job。
+    #     # 周期需短于 JOB_HEARTBEAT_TTL_SECONDS，否则死掉的 job 会被判定为"仍在推进"。
+    #     "task": "app.tasks.scan_reembed_jobs",
+    #     "schedule": timedelta(minutes=5),
+    #     "options": {"queue": "periodic_tasks", "expires": 270},
+    # },
 }
 
 
@@ -428,15 +455,16 @@ celery_app.conf.beat_schedule = _apply_workflow_scan_gate(
     beat_schedule_config, settings.ENABLE_MONOLITH_WORKFLOW_SCAN
 )
 
-if _HAS_AI_PERSONALITY:
-    celery_app.conf.beat_schedule["extract-ai-personality"] = {
-        "task": "app.tasks.scan_extract_ai_personality",
-        "schedule": crontab(
-            hour=settings.AI_PERSONALITY_EXTRACTION_HOUR,
-            minute=settings.AI_PERSONALITY_EXTRACTION_MINUTE,
-        ),
-        "options": {"queue": "periodic_tasks"},
-    }
+# AI 人格扫描已迁移至 memory-jobs，回滚时恢复此段。
+# if _HAS_AI_PERSONALITY:
+#     celery_app.conf.beat_schedule["extract-ai-personality"] = {
+#         "task": "app.tasks.scan_extract_ai_personality",
+#         "schedule": crontab(
+#             hour=settings.AI_PERSONALITY_EXTRACTION_HOUR,
+#             minute=settings.AI_PERSONALITY_EXTRACTION_MINUTE,
+#         ),
+#         "options": {"queue": "periodic_tasks"},
+#     }
 
 # 消息通知中心定时任务（每秒/每分钟扫描到期排期与到期下架）
 # 通过 settings 读取环境变量 NOTIFICATION_SCAN_INTERVAL_SECONDS（默认 60 秒）

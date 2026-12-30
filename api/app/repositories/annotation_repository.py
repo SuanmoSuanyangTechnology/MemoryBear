@@ -1,11 +1,9 @@
 import uuid
 from typing import Optional, List, Tuple
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import or_, update
 from sqlalchemy.orm import Session
 
-from app.core.error_codes import BizCode
-from app.core.exceptions import BusinessException
 from app.models.annotation_model import AppAnnotation, AppAnnotationHitLog, AppAnnotationSetting
 
 
@@ -35,9 +33,12 @@ class AnnotationRepository:
         self.db.refresh(annotation)
         return annotation
 
-    def get_by_id(self, annotation_id: uuid.UUID) -> Optional[AppAnnotation]:
+    def get_by_id(
+        self, app_id: uuid.UUID, annotation_id: uuid.UUID
+    ) -> Optional[AppAnnotation]:
         """根据ID获取标注"""
         return self.db.query(AppAnnotation).filter(
+            AppAnnotation.app_id == app_id,
             AppAnnotation.id == annotation_id,
             AppAnnotation.is_active == 1
         ).first()
@@ -64,41 +65,54 @@ class AnnotationRepository:
             .all()
         return items, total
 
-    def update(self, annotation_id: uuid.UUID, question: Optional[str] = None,
+    @staticmethod
+    def _active_update(app_id: uuid.UUID, annotation_id: uuid.UUID):
+        return update(AppAnnotation).where(
+            AppAnnotation.app_id == app_id,
+            AppAnnotation.id == annotation_id,
+            AppAnnotation.is_active == 1,
+        )
+
+    def update(self, app_id: uuid.UUID, annotation_id: uuid.UUID, question: Optional[str] = None,
                answer: Optional[str] = None, embedding: Optional[List[float]] = None) -> Optional[AppAnnotation]:
         """更新标注"""
-        annotation = self.get_by_id(annotation_id)
-        if not annotation:
-            return None
+        changes = {"question": question, "answer": answer, "embedding": embedding}
+        changes = {key: value for key, value in changes.items() if value is not None}
+        if not changes:
+            return self.get_by_id(app_id, annotation_id)
 
-        if question is not None:
-            annotation.question = question
-        if answer is not None:
-            annotation.answer = answer
-        if embedding is not None:
-            annotation.embedding = embedding
-
-        self.db.commit()
-        self.db.refresh(annotation)
+        annotation = self.db.scalar(
+            self._active_update(app_id, annotation_id)
+            .values(**changes)
+            .returning(AppAnnotation)
+            .execution_options(populate_existing=True)
+        )
+        if annotation is not None:
+            self.db.commit()
         return annotation
 
-    def delete(self, annotation_id: uuid.UUID) -> bool:
+    def delete(self, app_id: uuid.UUID, annotation_id: uuid.UUID) -> bool:
         """软删除标注"""
-        annotation = self.get_by_id(annotation_id)
-        if not annotation:
+        deleted = self.db.scalar(
+            self._active_update(app_id, annotation_id)
+            .values(is_active=0)
+            .returning(AppAnnotation.id)
+        )
+        if deleted is None:
             return False
-        annotation.is_active = 0
         self.db.commit()
         return True
 
-    def increment_hit_count(self, annotation_id: uuid.UUID) -> bool:
-        """增加命中次数"""
-        annotation = self.get_by_id(annotation_id)
-        if not annotation:
-            return False
-        annotation.hit_count += 1
-        self.db.commit()
-        return True
+    def increment_hit_count(
+        self, app_id: uuid.UUID, annotation_id: uuid.UUID
+    ) -> tuple[str, str] | None:
+        """Return the current match and commit the increment with its hit log."""
+        row = self.db.execute(
+            self._active_update(app_id, annotation_id)
+            .values(hit_count=AppAnnotation.hit_count + 1)
+            .returning(AppAnnotation.question, AppAnnotation.answer)
+        ).one_or_none()
+        return (row.question, row.answer) if row is not None else None
 
     def get_all_active_by_app(self, app_id: uuid.UUID) -> List[AppAnnotation]:
         """获取应用的所有活跃标注"""
@@ -193,9 +207,10 @@ class AnnotationRepository:
         self.db.refresh(hit_log)
         return hit_log
 
-    def list_hit_logs_by_annotation(self, annotation_id: uuid.UUID,
+    def list_hit_logs_by_annotation(self, app_id: uuid.UUID, annotation_id: uuid.UUID,
                                      page: int = 1, pagesize: int = 20) -> Tuple[List[AppAnnotationHitLog], int]:
         query = self.db.query(AppAnnotationHitLog).filter(
+            AppAnnotationHitLog.app_id == app_id,
             AppAnnotationHitLog.annotation_id == annotation_id
         )
         total = query.count()

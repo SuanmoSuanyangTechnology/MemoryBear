@@ -34,10 +34,12 @@ from ..repositories.file import bindable_file
 from ..repositories.parser_configuration import (
     ParserConfigurationRepository,
     knowledge_configuration,
+    load_document_chunk_groups,
 )
 from ..tasks.dispatch import TaskDispatcher
 from ..tasks.observability import BusinessOutcome, TaskRun
 from ..utils.datetime_utils import utcnow_naive
+from .chunk_policy import inherit_pending_chunking, with_inherited_method
 from .knowledge_file_storage import KnowledgeFileStorage, generate_kb_file_key
 
 logger = logging.getLogger(__name__)
@@ -289,15 +291,22 @@ def _create_document(
     runtime: ProcessRuntime,
     knowledge: _KnowledgeSnapshot,
     file_record: _FileSnapshot,
-    configuration: KnowledgeConfiguration,
 ) -> _DocumentSnapshot:
     with runtime.database.sync_session() as session:
-        if session.get(Knowledge, knowledge.id, with_for_update=True) is None:
+        owner = session.get(Knowledge, knowledge.id)
+        if owner is None:
             raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
+        configuration = knowledge_configuration(owner)
+        if configuration.chunk_method is None:
+            groups = load_document_chunk_groups(session, {knowledge.id}).get(knowledge.id, set())
+            configuration = with_inherited_method(configuration, groups)
+            if groups and configuration.chunk_method is None:
+                raise KnowledgeError.from_code("KB_DOCUMENT_CHUNK_MODE_CHANGE_FORBIDDEN")
         if session.scalar(bindable_file(knowledge.id, file_record.id)) is None:
             raise KnowledgeError.from_code("KB_FILE_NOT_FOUND")
         record = Document(
             chunks_initialized=True,
+            chunk_policy_pending=False,
             id=uuid.uuid4(),
             kb_id=knowledge.id,
             created_by=knowledge.created_by,
@@ -311,7 +320,10 @@ def _create_document(
         ParserConfigurationRepository(session).write_document(
             knowledge.id,
             record,
-            lambda _: document_configuration_from_legacy(DEFAULT_SYNC_PARSER_CONFIG, configuration),
+            lambda _: inherit_pending_chunking(
+                document_configuration_from_legacy(DEFAULT_SYNC_PARSER_CONFIG, configuration),
+                configuration,
+            ),
         )
         session.commit()
         session.refresh(record)
@@ -455,7 +467,7 @@ async def _delete_unbound_file(runtime: ProcessRuntime, snapshot: _FileSnapshot)
     from .file_cleanup import enqueue_locked, finish_file_deletion
 
     async with runtime.database.async_session() as db, db.begin():
-        if await db.get(Knowledge, snapshot.kb_id, with_for_update=True) is None:
+        if await db.get(Knowledge, snapshot.kb_id) is None:
             return False
         current = await db.get(File, snapshot.id, with_for_update=True)
         # 从同步清单生成到真正清理之间可能出现新绑定、换源或目录变化。
@@ -587,7 +599,7 @@ def _sync_web(
         if file_record is None:
             continue
         document = (
-            _create_document(runtime, knowledge, file_record, config)
+            _create_document(runtime, knowledge, file_record)
             if is_new
             else existing_document
         )
@@ -714,7 +726,7 @@ def _sync_yuque(
         if file_record is None:
             continue
         synced_document = (
-            _create_document(runtime, knowledge, file_record, config)
+            _create_document(runtime, knowledge, file_record)
             if is_new
             else existing_document
         )
@@ -836,7 +848,7 @@ def _sync_feishu(
         if file_record is None:
             continue
         synced_document = (
-            _create_document(runtime, knowledge, file_record, config)
+            _create_document(runtime, knowledge, file_record)
             if is_new
             else existing_document
         )

@@ -13,13 +13,16 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.encoders import jsonable_encoder
+from mem_permission.enforcement import require_tenant_action, require_tenant_tab
 from sqlalchemy.orm import Session
 
 from ...errors import BizCode, BusinessException
 from ...schemas.mcp_market_config_schema import (
-    McpMarketConfig,
     McpMarketConfigCreate,
+    McpMarketConfigCreateResponse,
+    McpMarketConfigResponse,
     McpMarketConfigUpdate,
+    to_mcp_market_config_view,
 )
 from ...services.mcp_market_config_service import McpMarketConfigService
 from ..dependencies import Principal, get_principal, get_sync_db
@@ -28,8 +31,15 @@ from ..schemas.response_schema import ApiResponse, PageData, PageMeta
 
 router = APIRouter(prefix="/mcp_market_configs", tags=["mcp_market_configs"])
 
-DbSession = Annotated[Session, Depends(get_sync_db)]
 Caller = Annotated[Principal, Depends(get_principal)]
+
+
+def _mcp_db(principal: Caller, db: Annotated[Session, Depends(get_sync_db)]) -> Session:
+    db.info["mcp_tenant_id"] = principal.tenant_id
+    return db
+
+
+DbSession = Annotated[Session, Depends(_mcp_db)]
 
 # Host copy kept verbatim; the missing-config branch is a 200 envelope, while
 # the two token failures use different texts (stored token vs create payload).
@@ -46,6 +56,7 @@ MODELSCOPE_LIMIT_MSG = (
     "/mcp_servers",
     summary="分页查询 ModelScope MCP 服务列表",
     response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_tab("business.resources", "tool"))],
 )
 def get_mcp_servers(
     db: DbSession,
@@ -90,6 +101,7 @@ def get_mcp_servers(
     "/operational_mcp_servers",
     summary="查询运营中的 ModelScope MCP 服务列表",
     response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_tab("business.resources", "tool"))],
 )
 def get_operational_mcp_servers(
     db: DbSession,
@@ -116,6 +128,7 @@ def get_operational_mcp_servers(
     "/mcp_server",
     summary="获取 ModelScope MCP 服务详情",
     response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_tab("business.resources", "tool"))],
 )
 def get_mcp_server(
     db: DbSession,
@@ -139,7 +152,8 @@ def get_mcp_server(
 @router.post(
     "/mcp_market_config",
     summary="创建 MCP 市场配置",
-    response_model=ApiResponse,
+    response_model=McpMarketConfigCreateResponse,
+    dependencies=[Depends(require_tenant_action("business.resources", "create", "tool"))],
 )
 def create_mcp_market_config(
     create_data: McpMarketConfigCreate,
@@ -150,7 +164,7 @@ def create_mcp_market_config(
 
     config = McpMarketConfigService(db).create_config(create_data, principal)
     return success(
-        data=jsonable_encoder(McpMarketConfig.model_validate(config)),
+        data=to_mcp_market_config_view(config),
         msg="The mcp market config has been successfully created",
     )
 
@@ -158,20 +172,21 @@ def create_mcp_market_config(
 @router.get(
     "/{mcp_market_config_id}",
     summary="获取 MCP 市场配置详情",
-    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_tab("business.resources", "tool"))],
+    response_model=McpMarketConfigResponse,
 )
 def get_mcp_market_config(
     mcp_market_config_id: uuid.UUID,
     db: DbSession,
     principal: Caller,
 ):
-    """Config detail by config id (host parity: no tenant filter)."""
+    """Config detail by config id, scoped to the caller's tenant."""
 
     config = McpMarketConfigService(db).get_config(mcp_market_config_id)
     if not config:
         return success(msg=CONFIG_MISSING_MSG)
     return success(
-        data=jsonable_encoder(McpMarketConfig.model_validate(config)),
+        data=to_mcp_market_config_view(config),
         msg="Successfully obtained mcp market config information",
     )
 
@@ -179,7 +194,8 @@ def get_mcp_market_config(
 @router.get(
     "/mcp_market_id/{mcp_market_id}",
     summary="按 MCP 市场 ID 获取配置详情",
-    response_model=ApiResponse,
+    response_model=McpMarketConfigResponse,
+    dependencies=[Depends(require_tenant_tab("business.resources", "tool"))],
 )
 def get_mcp_market_config_by_mcp_market_id(
     mcp_market_id: uuid.UUID,
@@ -194,7 +210,7 @@ def get_mcp_market_config_by_mcp_market_id(
     if not config:
         return success(msg=CONFIG_MISSING_MSG)
     return success(
-        data=jsonable_encoder(McpMarketConfig.model_validate(config)),
+        data=to_mcp_market_config_view(config),
         msg="Successfully obtained mcp market config information",
     )
 
@@ -202,7 +218,8 @@ def get_mcp_market_config_by_mcp_market_id(
 @router.put(
     "/{mcp_market_config_id}",
     summary="更新 MCP 市场配置",
-    response_model=ApiResponse,
+    response_model=McpMarketConfigResponse,
+    dependencies=[Depends(require_tenant_action("business.resources", "update", "tool"))],
 )
 def update_mcp_market_config(
     mcp_market_config_id: uuid.UUID,
@@ -217,9 +234,11 @@ def update_mcp_market_config(
     if not config:
         return success(msg=CONFIG_MISSING_MSG)
 
-    config = service.update_config(config, update_data)
+    view = service.update_config(config, update_data)
+    if view is None:
+        return success(msg=CONFIG_MISSING_MSG)
     return success(
-        data=jsonable_encoder(McpMarketConfig.model_validate(config)),
+        data=view,
         msg="The mcp market config information updated successfully",
     )
 
@@ -227,6 +246,7 @@ def update_mcp_market_config(
 @router.delete(
     "/{mcp_market_config_id}",
     summary="删除 MCP 市场配置",
+    dependencies=[Depends(require_tenant_action("business.resources", "delete", "tool"))],
     response_model=ApiResponse,
 )
 def delete_mcp_market_config(
@@ -241,5 +261,6 @@ def delete_mcp_market_config(
     if not config:
         return success(msg=CONFIG_MISSING_MSG)
 
-    service.delete_config(mcp_market_config_id)
+    if service.delete_config(mcp_market_config_id) != 1:
+        return success(msg=CONFIG_MISSING_MSG)
     return success(msg="The mcp market config has been successfully deleted")

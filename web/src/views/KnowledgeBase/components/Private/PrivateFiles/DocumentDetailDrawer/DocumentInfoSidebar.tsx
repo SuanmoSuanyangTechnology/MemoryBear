@@ -1,3 +1,5 @@
+import { useNavigate } from 'react-router-dom';
+import { usePermission } from '@/hooks/usePermission';
 import { useCallback, useMemo } from 'react';
 import { App, Button, Divider, Flex } from 'antd';
 import copy from 'copy-to-clipboard';
@@ -6,7 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { formatDateTime, formatFileSize } from '@/utils/format';
 import type { BreadcrumbItem } from '@/hooks/useBreadcrumbManager';
 import type { V1ChunkItem, V1DocumentsItem } from '@/views/KnowledgeBase/typesDocumentV1';
-import { isQaDocument } from '@/views/KnowledgeBase/typesDocumentV1';
+import { isDocumentParsing, isQaDocument } from '@/views/KnowledgeBase/typesDocumentV1';
 import DocumentChunkList from '../../../DocumentChunkList';
 import DocumentMetadata from '../../../DocumentMetadata';
 import InfoPanel, { type InfoItem } from '../../../InfoPanel';
@@ -59,6 +61,9 @@ const DocumentInfoSidebar = ({
   const { message } = App.useApp();
 
   const isQa = isQaDocument(detail);
+  const isParsing = isDocumentParsing(detail);
+  const navigate = useNavigate();
+  const { hasAction } = usePermission();
 
   const handleCopy = useCallback((value?: string) => {
     if (!value) return;
@@ -69,6 +74,19 @@ const DocumentInfoSidebar = ({
   const directory = folderPath && folderPath.length > 0
     ? folderPath.map((item) => item.name).join(' / ')
     : t('knowledgeBase.allFiles');
+
+  const statusInfo = useMemo(() => {
+    if (detail.run === 0 && typeof detail.progress === 'number' && detail.progress < 0) {
+      return { text: t('knowledgeBase.failed'), dotClass: 'rb:bg-[#FF5D34]' };
+    }
+    if (detail.progress === 1) {
+      return { text: t('knowledgeBase.completed'), dotClass: 'rb:bg-[#369F21]' };
+    }
+    if (detail.progress === 0) {
+      return { text: t('knowledgeBase.pending'), dotClass: 'rb:bg-[#FF8A4C]' };
+    }
+    return { text: t('knowledgeBase.processing'), dotClass: 'rb:bg-[#155EEF]' };
+  }, [detail, t]);
 
   const infoItems = useMemo<InfoItem[]>(() => [
     {
@@ -85,7 +103,11 @@ const DocumentInfoSidebar = ({
     {
       key: 'file_ext',
       label: t('knowledgeBase.documentType'),
-      value: detail.file_ext || '-',
+      value: detail.file_ext ? (
+        <span className="rb:inline-flex rb:items-center rb:rounded-md rb:bg-[#F2F4F7] rb:px-2 rb:py-0.5 rb:text-[12px] rb:font-semibold rb:leading-4.5 rb:text-[#344054]">
+          {detail.file_ext.replace(/^\./, '').toUpperCase()}
+        </span>
+      ) : '-',
     },
     {
       key: 'file_size',
@@ -100,25 +122,24 @@ const DocumentInfoSidebar = ({
     {
       key: 'status',
       label: t('knowledgeBase.status'),
-      value: detail.run === 0 && typeof detail.progress === 'number' && detail.progress < 0
-        ? t('knowledgeBase.failed')
-        : detail.progress === 1
-        ? t('knowledgeBase.completed')
-        : detail.progress === 0
-        ? t('knowledgeBase.pending')
-        : t('knowledgeBase.processing'),
+      value: (
+        <Flex align="center" gap={6}>
+          <span className={`rb:size-1.5 rb:shrink-0 rb:rounded-full ${statusInfo.dotClass}`} />
+          <span>{statusInfo.text}</span>
+        </Flex>
+      ),
     },
     {
       key: 'chunk_num',
       label: t('knowledgeBase.chunkCount'),
-      value: detail.chunk_num ?? 0,
+      value: isParsing ? '—' : (detail.chunk_num ?? 0),
     },
     {
       key: 'created_at',
       label: t('knowledgeBase.created_at'),
       value: formatDateTime(detail.created_at, 'YYYY-MM-DD HH:mm:ss'),
     },
-  ], [detail, directory, handleCopy, t]);
+  ], [detail, directory, handleCopy, isParsing, statusInfo, t]);
 
   return (
     <Flex vertical className="rb:h-full rb:min-h-0 rb:overflow-hidden">
@@ -133,12 +154,21 @@ const DocumentInfoSidebar = ({
                 {t('knowledgeBase.legacyQaNoticeDesc')}
               </span>
             </Flex>
-            <Button type="link" size="small" disabled className="rb:shrink-0 rb:!px-0">
-              {t('knowledgeBase.goCreateQaKb')}
-            </Button>
+            {hasAction('business.knowledge:create') && (
+              <Button type="link" size="small" className="rb:shrink-0 rb:!px-0"
+                onClick={() => navigate('/knowledge-base', { state: { createQa: true } })}>
+                {t('knowledgeBase.goCreateQaKb')}
+              </Button>
+            )}
           </RbAlert>
         )}
-        <InfoPanel title={t('knowledgeBase.basicInfo')} items={infoItems} />
+        <InfoPanel
+          title={t('knowledgeBase.basicInfo')}
+          items={infoItems}
+          columns={2}
+          size="small"
+          titleClassName="rb:text-base! rb:font-semibold! rb:text-gray-800! rb:mb-4!"
+        />
         <Divider className="rb:my-4!" />
         <DocumentMetadata documentId={documentId} knowledgeBaseId={knowledgeBaseId} />
         <Divider className="rb:my-4!" />
@@ -149,6 +179,7 @@ const DocumentInfoSidebar = ({
           chunkHasMore={chunkHasMore}
           chunkLoading={chunkLoading}
           isParentChildMode={isParentChildMode}
+          isParsing={isParsing}
           isQa={isQa}
           keywords={keywords}
           knowledgeBaseId={knowledgeBaseId}

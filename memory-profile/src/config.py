@@ -35,9 +35,6 @@ def _as_asyncpg_url(value: str) -> str:
 class ProfileSettings(BaseSettings):
     model_config = ConfigDict(frozen=True, extra="ignore", case_sensitive=False)
 
-    dashboard_implicit_emotions_target: Literal["api", "paused", "jobs"] = Field(
-        "jobs", validation_alias="DASHBOARD_IMPLICIT_EMOTIONS_TARGET"
-    )
     metadata_migration_enabled: bool = Field(
         False, validation_alias="JOBS_METADATA_MIGRATION_ENABLED"
     )
@@ -46,6 +43,7 @@ class ProfileSettings(BaseSettings):
         60, ge=1, validation_alias="METADATA_MIGRATION_TIMEOUT_SECONDS"
     )
 
+    deployment_mode: str = Field("community", validation_alias="DEPLOYMENT_MODE")
     service_name: str = Field("memory-profile", validation_alias="PROFILE_SERVICE_NAME")
     host: str = Field("0.0.0.0", validation_alias="PROFILE_HOST")
     port: int = Field(8080, validation_alias="PROFILE_PORT")
@@ -537,7 +535,13 @@ class ProfileSettings(BaseSettings):
 
     @property
     def memory_write_redis_url(self) -> str:
-        """Redis URL of the Celery-backend DB that holds the merge write lock."""
+        """Redis URL of the business DB shared by all ``memory_write:*`` locks."""
+
+        return self.resolved_redis_url
+
+    @property
+    def dashboard_redis_url(self) -> str:
+        """Redis URL of the Celery-backend DB used for dashboard throttles."""
 
         if self.redis_url:
             return _redis_url_with_db(self.redis_url, self.redis_db_celery_backend)

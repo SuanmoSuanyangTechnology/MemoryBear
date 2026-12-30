@@ -72,6 +72,7 @@ from ...schemas.conversation_schema import (
 from ...services.agent_config_helper import enrich_agent_config
 from ...services.app_chat_service import assert_not_opening_statement
 from ...services.app_service import AppService
+from ...services.asset_release_resolver import AssetReleaseResolver
 from ...services.chat_use_case import (
     chat_complete,
     chat_stream,
@@ -88,6 +89,7 @@ from ...services.message_feedback_service import FavoriteService, FeedbackServic
 from ...services.message_report_service import ReportService
 from ...services.multi_agent_service import MultiAgentService
 from ...services.workflow_service import WorkflowService
+from ...services.workspace_service import get_workspace_storage_type_without_auth_async
 from ...utils.app_config_utils import agent_config_4_app_release
 from ...utils.datetime_utils import to_timestamp_ms
 from ...utils.sse_stream import sse_response
@@ -229,6 +231,10 @@ async def regenerate_message(
             )
         return success(data=WorkflowRegenerateResponse(**result))
 
+    # Resolve once before the stream starts for both Agent and supervisor prompts.
+    async with get_async_db_context() as adb:
+        storage_type = await get_workspace_storage_type_without_auth_async(adb, workspace_id)
+
     # ---- multi-agent cluster branch (MULTI_AGENT) ----
     # Reruns through the orchestrator (keeping supervisor routing / sub-agent
     # orchestration); version management aligns with Agent apps. Cluster messages
@@ -246,6 +252,7 @@ async def regenerate_message(
                             variables=payload.variables,
                             web_search=payload.web_search,
                             memory=payload.memory,
+                            storage_type=storage_type,
                             # Same as Agent: thinking is decided solely by the
                             # config's deep_thinking flag
                             thinking=True,
@@ -262,6 +269,7 @@ async def regenerate_message(
                 variables=payload.variables,
                 web_search=payload.web_search,
                 memory=payload.memory,
+                storage_type=storage_type,
                 thinking=True,
             )
         return success(data=RegenerateResponse(**result))
@@ -273,6 +281,7 @@ async def regenerate_message(
                 async for event in svc.regenerate_stream(
                         message_id=message_id,
                         agent_config=agent_cfg,
+                        storage_type=storage_type,
                         model_config=model_config,
                         workspace_id=workspace_id,
                         user_id=str(principal.actor_id),
@@ -286,6 +295,7 @@ async def regenerate_message(
         result = await AgentRunService(db).regenerate(
             message_id=message_id,
             agent_config=agent_cfg,
+            storage_type=storage_type,
             model_config=model_config,
             workspace_id=workspace_id,
             user_id=str(principal.actor_id),
@@ -746,14 +756,14 @@ def v1_get_app_variables(
     principal: Caller,
     db: DbSession,
 ):
-    """Variable definitions of the key's bound app (current release snapshot)."""
+    """Variable definitions of the key's bound app at its resolved release."""
 
-    app_id = _require_app_id(_resolve_v1_app(request, db, principal))
+    app_id = _require_app_id(_resolve_v1_app(request, db, principal, write=False))
     workspace_id = principal.workspace_id
 
-    app_service = AppService(db)
-    app_service.get_app(app_id, workspace_id)
-    release = app_service.get_current_release(app_id=app_id, workspace_id=workspace_id)
+    release = AssetReleaseResolver(db).resolve_release(
+        app_id=app_id, workspace_id=workspace_id
+    )
     if not release:
         raise BusinessException("应用未发布，不可用", BizCode.APP_NOT_PUBLISHED)
 
@@ -771,7 +781,7 @@ def v1_list_conversations(
 ):
     """Conversation list of one external end-user under the key's bound app."""
 
-    app_id = _resolve_v1_app(request, db, principal)
+    app_id = _resolve_v1_app(request, db, principal, write=False)
 
     result = ConversationService(db).list_v1_conversations(
         app_id=app_id,
@@ -805,7 +815,7 @@ def v1_list_conversation_messages(
 ):
     """History messages of one conversation owned by the external end-user."""
 
-    app_id = _resolve_v1_app(request, db, principal)
+    app_id = _resolve_v1_app(request, db, principal, write=False)
 
     result = ConversationService(db).list_v1_conversation_messages(
         app_id=app_id,
@@ -834,8 +844,10 @@ def v1_submit_message_feedback(
 
     payload = MessageFeedbackRequest(**body)
 
+    # Feedback is caller-owned conversation state, not a source-app write.
+    app_id = _resolve_v1_app(request, db, principal, write=False)
     result = ConversationService(db).submit_v1_message_feedback(
-        app_id=_resolve_v1_app(request, db, principal),
+        app_id=app_id,
         workspace_id=principal.workspace_id,
         external_user_id=user_id,
         message_id=message_id,
@@ -861,7 +873,7 @@ def v1_get_conversation_feedback(
     """Feedback states of one conversation for the external end-user (no favorite)."""
 
     result = ConversationService(db).list_v1_conversation_feedback(
-        app_id=_resolve_v1_app(request, db, principal),
+        app_id=_resolve_v1_app(request, db, principal, write=False),
         workspace_id=principal.workspace_id,
         external_user_id=user_id,
         conversation_id=conversation_id,
@@ -883,7 +895,7 @@ def v1_get_message_suggested_questions(
 ):
     """Preset questions of one assistant message (meta_data.suggested_questions)."""
 
-    app_id = _require_app_id(_resolve_v1_app(request, db, principal))
+    app_id = _require_app_id(_resolve_v1_app(request, db, principal, write=False))
 
     questions = ConversationService(db).get_v1_message_suggested_questions(
         app_id=app_id,
@@ -904,17 +916,22 @@ def v1_get_app_basic_info(
 ):
     """Basic info of the key's bound app (from a release snapshot)."""
 
-    app_id = _require_app_id(_resolve_v1_app(request, db, principal))
+    app_id = _require_app_id(_resolve_v1_app(request, db, principal, write=False))
     workspace_id = principal.workspace_id
 
-    app_service = AppService(db)
-    app_service.get_app(app_id, workspace_id)
-    if version is not None:
-        release = app_service.get_release_by_id(app_id=app_id, release_id=version)
-    else:
-        release = app_service.get_current_release(app_id=app_id, workspace_id=workspace_id)
+    resolver = AssetReleaseResolver(db)
+    if version is None:
+        release = resolver.resolve_release(app_id=app_id, workspace_id=workspace_id)
         if not release:
             raise BusinessException("应用未发布，不可用", BizCode.APP_NOT_PUBLISHED)
+    else:
+        resolved = resolver.resolve(app_id=app_id, workspace_id=workspace_id)
+        # Shared callers may read only the release pinned in their installation.
+        if resolved.source != "own" and version != resolved.release_id:
+            raise BusinessException(
+                f"版本 {version} 不存在或已下线", BizCode.RELEASE_NOT_FOUND
+            )
+        release = AppService(db).get_release_by_id(app_id=app_id, release_id=version)
 
     return success(data={
         "app_id": str(release.app_id),

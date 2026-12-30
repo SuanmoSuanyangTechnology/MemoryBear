@@ -42,6 +42,8 @@ interface SearchInputProps extends InputProps {
   /** Maximum length of the input value */
   maxLength?: number;
   hasPrefix?: boolean;
+  /** Trigger onSearch immediately when the value is cleared */
+  immediateClear?: boolean;
 }
 
 /** Search input component with debounce and throttle support */
@@ -54,6 +56,7 @@ const SearchInput: FC<SearchInputProps> = ({
   className = '',
   variant = 'filled',
   hasPrefix = true,
+  immediateClear = false,
   ...props
 }) => {
   const { t } = useTranslation();
@@ -102,7 +105,18 @@ const SearchInput: FC<SearchInputProps> = ({
   /** Handle input change with debounce or throttle based on configuration */
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const newValue = e.target.value;
+    const wasEmpty = !value;
     setValue(newValue);
+
+    /** Clearing the keyword should refresh the list immediately */
+    if (immediateClear && newValue === '' && !wasEmpty) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      onSearch?.('');
+      return;
+    }
 
     /** Decide whether to use debounce or throttle based on throttleDelay setting */
     if (onSearch) {

@@ -9,6 +9,7 @@ from datetime import timedelta
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import lazyload
 
+from ..errors.mapping import model_admission_denied
 from ..models.owned import Chunk, ChunkCleanup, ChunkIndexBuild, Document, Knowledge
 from ..models.owned.chunk_jobs import KNN_FORWARD, KNN_REVERSE, KnnStage
 from ..rag.vdb.snapshot import require_complete
@@ -397,7 +398,10 @@ def rebuild_once(runtime):
                 job.attempts += 1
                 job.error_type = type(exc).__name__[:128]
                 job.lease_token = job.lease_expires_at = None
-                if job.attempts >= runtime.settings.kb_chunk_es_max_attempts:
+                if (
+                    model_admission_denied(exc)
+                    or job.attempts >= runtime.settings.kb_chunk_es_max_attempts
+                ):
                     if job.status in KNN_REVERSE:
                         job.status = KnnStage.WATCH_FAILED
                     elif job.status in KNN_FORWARD:

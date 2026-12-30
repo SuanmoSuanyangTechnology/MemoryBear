@@ -15,6 +15,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Query, Request
 from fastapi.responses import JSONResponse
+from mem_permission.enforcement import require_tenant_read
 
 from src.common.external_api import external_api
 from src.common.responses import ApiResponse
@@ -39,7 +40,6 @@ from src.schemas.memory_config import (
     ReflectionMutationData,
     SceneCommunityConfigData,
     SceneConfigData,
-    SimpleSceneData,
     ValidateConfigResult,
     WorkspaceActiveConfigData,
 )
@@ -166,19 +166,6 @@ async def workspace_active_config(
     """
 
     return await _handler(request).workspace_active_config(context, request)
-
-
-@router.get(
-    "/scenes/simple",
-    response_model=ApiResponse[list[SimpleSceneData]],
-    dependencies=[_MEMORY_MENU],
-)
-@external_api
-async def list_simple_scenes(
-    request: Request,
-    context: Context,
-) -> ApiResponse[list[SimpleSceneData]] | JSONResponse:
-    return await _handler(request).list_simple_scenes(context, request)
 
 
 @router.get(
@@ -309,7 +296,11 @@ async def read_config_scene_community(
 @router.get(
     "/read_all_config",
     response_model=ApiResponse[list[ConfigSummaryData]],
-    dependencies=[_MEMORY_MENU],
+    dependencies=[Depends(require_tenant_read(
+        ("business.memory", None, None),
+        ("business.application", None, None),
+        resource_guard="current_workspace",
+    ))],
 )
 @external_api
 async def read_all_config(
@@ -471,11 +462,19 @@ async def update_config_emotion(
     return await _handler(request).update_config_emotion(context, body, request)
 
 
-@router.api_route(
+@router.put(
     "/update_config_reflection",
-    methods=["PUT", "POST"],
     response_model=ApiResponse[ReflectionMutationData],
     dependencies=[_UPDATE_CONFIG],
+)
+@router.post(
+    "/update_config_reflection",
+    response_model=ApiResponse[ReflectionMutationData],
+    dependencies=[Depends(require_tenant_read(
+        ("business.memory", None, "update_config"),
+        ("business.memory", None, "debug"),
+        resource_guard="current_workspace",
+    ))],
 )
 @external_api
 async def update_config_reflection(

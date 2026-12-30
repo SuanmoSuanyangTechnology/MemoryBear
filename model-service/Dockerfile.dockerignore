@@ -5,21 +5,21 @@
 !model-service/uv.lock
 !model-service/src/
 !model-service/src/**
+!model-service/alembic.ini
+!model-service/migrations/
+!model-service/migrations/**
 
 !packages/
-!packages/redbear-model/
-!packages/redbear-model/**
-!packages/error-core/
-!packages/error-core/**
-!packages/observability-core/
-!packages/observability-core/**
-!packages/permission-core/
-!packages/permission-core/**
-!packages/auth-sdk/
-!packages/auth-sdk/**
-!packages/memorybear-grpc/
-!packages/memorybear-grpc/**
+!packages/**
 
+**/.venv
+**/.venv/**
+**/tests
+**/tests/**
+**/.ruff_cache/**
+**/.pytest_cache/**
+**/build/**
+**/dist/**
 **/__pycache__/**
 **/__pycache__
 **/*.pyc

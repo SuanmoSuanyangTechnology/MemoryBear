@@ -16,10 +16,11 @@ import type {
 } from '../types'
 import type { Variable } from '../components/VariableList/types'
 import type { Model } from '@/views/ModelManagement/types'
-import { getModelList } from '@/api/models';
+import { getModelList, getModelInfo } from '@/api/models';
 import { saveAgentConfig, getApplicationConfig } from '@/api/application'
 import { getMemoryConfigList } from '@/api/memory'
 import type { Memory } from '@/views/MemoryManagement/types'
+import { useUser } from '@/store/user';
 import { getListLogoUrl, getModelDisplayName } from '@/views/ModelManagement/utils';
 import Tag from '@/components/Tag'
 import { appendMissingOpeningStatementVariables, buildAgentSaveParams, extractPromptVariables, buildVariablesFromNames, findInvalidVariables } from './agentHelpers'
@@ -41,10 +42,12 @@ export function useAgent(
   const { t } = useTranslation()
   const { id } = useParams();
   const { message, modal } = App.useApp()
+  const { storageType } = useUser()
   const [form] = Form.useForm()
   const [data, setData] = useState<Config | null>(null);
   const modelConfigModalRef = useRef<ModelConfigModalRef>(null)
   const [modelList, setModelList] = useState<Model[]>([])
+  const [modelsLoaded, setModelsLoaded] = useState(false)
   const [defaultModel, setDefaultModel] = useState<Model | null>(null)
   const [chatList, setChatList] = useState<ChatData[]>([])
   const values = Form.useWatch<Config>([], form)
@@ -71,8 +74,12 @@ export function useAgent(
       })
   }
   useEffect(() => {
-    getActiveMemoryConfig()
-  }, [])
+    if (storageType === 'neo4j') {
+      getActiveMemoryConfig()
+    } else {
+      setActiveMemoryConfig(null)
+    }
+  }, [storageType])
 
 
   /**
@@ -137,7 +144,7 @@ export function useAgent(
       if (default_model_config_id === values?.default_model_config_id) {
         const label = defaultModel?.id === default_model_config_id && getModelDisplayName(defaultModel) ? getModelDisplayName(defaultModel) : vo.label || ''
         setChatList([{
-          label: label,
+          label: label as string,
           model_config_id: default_model_config_id,
           model_parameters: {...rest},
           list: []
@@ -208,6 +215,9 @@ export function useAgent(
       .then(res => {
         setModelList(res as Model[])
       })
+      .finally(() => {
+        setModelsLoaded(true)
+      })
   }
   /**
    * Add new model for debugging
@@ -216,24 +226,45 @@ export function useAgent(
     modelConfigModalRef.current?.handleOpen('chat')
   }
   useEffect(() => {
-    if (values?.default_model_config_id && modelList.length > 0) {
-      const filterValue = modelList.find(item => item.id === values.default_model_config_id)
-      setDefaultModel(filterValue as Model | null)
+    const modelConfigId = values?.default_model_config_id
+    if (!modelConfigId || !modelsLoaded) return
 
-      if (filterValue?.is_available) {
+    const applyModel = (model: Model | null | undefined) => {
+      setDefaultModel(model as Model | null)
+
+      if (model?.is_available) {
         setChatList([{
-          label: getModelDisplayName(filterValue as Model | undefined) || '',
-          model_config_id: filterValue?.id,
+          label: getModelDisplayName(model as Model | undefined) || '',
+          model_config_id: model?.id,
           model_parameters: {...(values?.model_parameters || {})} as unknown as ModelConfig,
           list: []
         }])
       }
-      if (filterValue) {
-        form.setFieldsValue({ input_modalities: filterValue.input_modalities, output_modalities: filterValue.output_modalities })
-        form.setFieldValue(['model_parameters', 'features'], filterValue.features || [])
+      if (model) {
+        form.setFieldsValue({ input_modalities: model.input_modalities, output_modalities: model.output_modalities })
+        form.setFieldValue(['model_parameters', 'features'], model.features || [])
       }
     }
-  }, [modelList, values?.default_model_config_id])
+
+    const filterValue = modelList.find(item => item.id === modelConfigId)
+    if (filterValue) {
+      applyModel(filterValue)
+      return
+    }
+
+    let cancelled = false
+    getModelInfo(modelConfigId)
+      .then((res) => {
+        if (!cancelled) applyModel(res as Model)
+      })
+      .catch(() => {
+        if (!cancelled) applyModel(null)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [modelList, modelsLoaded, values?.default_model_config_id])
 
   useImperativeHandle(ref, () => ({
     handleSave,

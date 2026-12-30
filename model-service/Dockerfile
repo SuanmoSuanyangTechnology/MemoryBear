@@ -28,12 +28,7 @@ RUN if [ "$NEED_MIRROR" = "1" ]; then \
     else \
         pip install --no-cache-dir --index-url "${PYPI_INDEX_URL}" uv==0.10.11; \
     fi
-COPY packages/redbear-model /code/packages/redbear-model
-COPY packages/auth-sdk /code/packages/auth-sdk
-COPY packages/memorybear-grpc /code/packages/memorybear-grpc
-COPY packages/error-core /code/packages/error-core
-COPY packages/permission-core /code/packages/permission-core
-COPY packages/observability-core /code/packages/observability-core
+COPY packages /code/packages
 COPY model-service/pyproject.toml model-service/uv.lock /code/model-service/
 
 WORKDIR /code/model-service
@@ -44,6 +39,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-install-project --no-editable
 
 COPY model-service/src /code/model-service/src
+COPY model-service/alembic.ini /code/model-service/alembic.ini
+COPY model-service/migrations /code/model-service/migrations
 # Pre-seed cl100k_base; runtime has no egress and tiktoken's lazy download has no connect timeout.
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-install-project --no-editable && \
@@ -80,6 +77,10 @@ COPY --from=builder --chown=memmodel:memmodel \
     /code/model-service/.venv /code/model-service/.venv
 COPY --from=builder --chown=memmodel:memmodel \
     /code/model-service/src /code/model-service/src
+COPY --from=builder --chown=memmodel:memmodel \
+    /code/model-service/alembic.ini /code/model-service/alembic.ini
+COPY --from=builder --chown=memmodel:memmodel \
+    /code/model-service/migrations /code/model-service/migrations
 COPY --from=builder --chown=memmodel:memmodel \
     /opt/tiktoken-cache /opt/tiktoken-cache
 

@@ -6,6 +6,7 @@ import asyncio
 import logging
 import mimetypes
 import uuid
+from functools import partial
 from typing import Annotated, Any, cast
 from urllib.parse import quote
 
@@ -18,6 +19,9 @@ from ...errors import KnowledgeError
 from ...infrastructure.streaming import ClosingStreamingResponse
 from ...services import document as document_service
 from ...services import file as file_service
+from ...services import knowledge as knowledge_service
+from ...services.chunk_policy import confirm_pending_document
+from ...services.document_v1 import restore_index_status
 from ...services.knowledge_file_storage import KnowledgeFileStorage
 from ...services.knowledge_metadata import KnowledgeMetadataService
 from ...tasks.dispatch import TaskDispatcher
@@ -29,6 +33,7 @@ from ..dependencies import (
     get_source,
     is_manager_request,
 )
+from ..error_handlers import request_locale
 from ..permission_dependencies import (
     KNOWLEDGE_READ,
     require_knowledge_action,
@@ -94,7 +99,7 @@ async def get_documents(
     async with runtime.database.async_session() as db:
         total, items = await document_service.list_documents(
             db,
-            kb_id,
+            await knowledge_service.get_knowledge(db, kb_id, principal),
             principal,
             parent_id=parent_id,
             page=page,
@@ -104,6 +109,7 @@ async def get_documents(
             keywords=keywords,
             document_ids=document_ids,
             include_wiki_count=include_wiki_count and is_manager_request(request),
+            project=partial(document_service.document_to_data, locale=request_locale(request)),
         )
     return _success(
         request,
@@ -133,7 +139,7 @@ async def create_document(
 ) -> SuccessEnvelope[dict[str, Any]]:
     async with runtime.database.async_session() as db:
         document = await document_service.create_document(db, create_data, principal)
-        data = document_service.document_to_data(document)
+        data = document_service.document_to_data(document, locale=request_locale(request))
     return _success(
         request,
         data,
@@ -156,7 +162,10 @@ async def get_document(
         document = await document_service.get_document(db, document_id, principal)
         if document is None:
             raise document_service._not_found()
-        data = document_service.document_to_data(document)
+        data = await document_service.document_detail_data(
+            db, document, principal,
+            project=partial(document_service.document_to_data, locale=request_locale(request)),
+        )
     return _success(
         request,
         data,
@@ -183,24 +192,27 @@ async def update_document(
             update_data,
             principal,
         )
-    if "status" in plan.update_fields:
-        from ...services.chunk_online import before_batch
-        await asyncio.to_thread(before_batch, runtime, plan.document_id)
-    async with runtime.database.async_session() as db:
-        document, wiki_pages, wiki_delivery, graph_config = (
-            await document_service.apply_document_update(db, plan, principal)
+    indexed = 0
+    if plan.status_changed:
+        indexed = await document_service.change_document_status(
+            runtime,
+            plan.knowledge_id,
+            plan.document_id,
+            int(plan.update_fields["status"]),
         )
-        data = document_service.document_to_data(document)
-    if "status" in plan.update_fields:
-        from sqlalchemy import select
-
-        from ...models.owned import Chunk
-        from ...services.chunk_management import Mutation, wait_indexed
-
-        async with runtime.database.async_session() as db:
-            rows = (await db.execute(select(Chunk.chunk_id, Chunk.revision, Chunk.index_status)
-                    .where(Chunk.document_id == plan.document_id, Chunk.deleted.is_(False)))).all()
-        await wait_indexed(runtime, plan.document_id, [Mutation(*row, {}) for row in rows])
+    async with runtime.database.async_session() as db:
+        try:
+            document, wiki_pages, wiki_delivery, graph_config = (
+                await document_service.apply_document_update(db, plan, principal)
+            )
+        except document_service.DocumentLockConflict:
+            if indexed:
+                await restore_index_status(runtime, plan.knowledge_id, document_id)
+            raise
+        data = await document_service.document_detail_data(
+            db, document, principal,
+            project=partial(document_service.document_to_data, locale=request_locale(request)),
+        )
     from ...services.wiki.execution import publish_map, publish_pages
 
     await asyncio.to_thread(publish_pages, runtime, plan.knowledge_id, wiki_pages)
@@ -273,6 +285,9 @@ async def parse_documents(
                 if document_service.document_configuration(document).doc_type == "qa" else None
             ),
         )
+        if document.chunk_policy_pending:
+            await confirm_pending_document(db, document)
+            await db.commit()
     result = await document_service.claim_and_dispatch_parse(
         runtime,
         TaskDispatcher(runtime=runtime),
@@ -349,10 +364,17 @@ async def get_document_metadata(
     document_id: uuid.UUID,
     principal: Annotated[Principal, Depends(get_principal)],
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
+    include_unbound: Annotated[
+        bool,
+        Query(description="在 fields 中包含未绑定的知识库自定义字段，其 value 为 null"),
+        WrapValidator(partial(localized_query_validation, field="include_unbound")),
+    ] = False,
 ) -> SuccessEnvelope[dict[str, Any]]:
     async with runtime.database.async_session() as db:
         await _require_document(db, document_id, principal)
-        result = await KnowledgeMetadataService.get_document_metadata_async(db, document_id)
+        result = await KnowledgeMetadataService.get_document_metadata_async(
+            db, document_id, include_unbound=include_unbound,
+        )
     return _success(request, result, "获取文档元数据成功")
 
 

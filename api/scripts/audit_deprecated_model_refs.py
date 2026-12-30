@@ -400,11 +400,8 @@ def _scan_api_keys(db, names: set[str]) -> tuple[list[dict], dict[str, set[str]]
     返回 (条目, 关联配置补充名)：后者的 {config_id: 命中名} 由调用方并入反查集合——
     config 自身名字可能不在名单，但运行期真实调用名以密钥 model_name 为准。
     """
-    from app.models.models_model import (
-        ModelApiKey,
-        ModelConfig,
-        model_config_api_key_association as assoc,
-    )
+    from _legacy_model_key_models import ModelApiKey, model_config_api_key_association as assoc
+    from app.models.models_model import ModelConfig
 
     key_rows = (
         db.query(

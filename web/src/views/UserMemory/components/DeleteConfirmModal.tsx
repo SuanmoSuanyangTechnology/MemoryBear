@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-06-29 15:01:28 
- * @Last Modified by:   ZhaoYing 
- * @Last Modified time: 2026-06-29 15:01:28 
- */
 /**
  * Delete Confirm Modal
  * Confirmation modal for deleting user memory with name verification
@@ -16,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import type { Data } from '../types'
 import RbModal from '@/components/RbModal'
 import { deleteEndUser } from '@/api/memory';
+import { useUser } from '@/store/user';
 
 interface DeleteConfirmModalProps {
   refreshTable: () => void;
@@ -31,6 +26,7 @@ const DeleteConfirmModal = forwardRef<DeleteConfirmModalRef, DeleteConfirmModalP
 }, ref) => {
   const { t } = useTranslation();
   const { message } = App.useApp();
+  const { storageType } = useUser();
   const [visible, setVisible] = useState(false);
   const [form] = Form.useForm();
   const [currentItem, setCurrentItem] = useState<Data | null>(null);
@@ -106,8 +102,8 @@ const DeleteConfirmModal = forwardRef<DeleteConfirmModalRef, DeleteConfirmModalP
       onOk={handleConfirmDelete}
     >
       <div className="rb:space-y-4">
-        <p className="rb:text-[#5B6167]">
-          {t('userMemory.deleteWarning', {
+        <p className="rb:text-gray-600">
+          {t(storageType === 'neo4j' ? 'userMemory.deleteWarning' : 'userMemory.deleteWarningRag', {
             name: getUserName(currentItem),
             count: currentItem?.memory_num?.total || 0
           })}

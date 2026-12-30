@@ -9,18 +9,28 @@ import os
 import stat
 import uuid
 from collections.abc import AsyncIterator, Coroutine
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
 import aiofiles
+import aiofiles.os
 
 from .config import LocalStorageConfig
 from .errors import StorageDeleteError, StorageDownloadError, StorageUploadError
 from .interface import StorageBackend
 from .object_keys import ObjectKeyError, ObjectKeyInvalid, ObjectKeyMissing
+from .path_safety import UnsafeStorageKey
 
 logger = logging.getLogger(__name__)
+
+
+class _LocalKeyMissing(ObjectKeyMissing, UnsafeStorageKey):
+    """Raised for missing or control-character keys, compatible with both hierarchies."""
+
+
+class _LocalKeyInvalid(ObjectKeyInvalid, UnsafeStorageKey):
+    """Raised for traversal/symlink/invalid keys, compatible with both hierarchies."""
 
 _SUPPORTS_DIR_FD = (
     os.open in os.supports_dir_fd
@@ -54,20 +64,20 @@ _STAGING_CREATE_FLAGS = (
 def _parse_local_key_parts(file_key: str) -> tuple[str, ...]:
     """Validate ``file_key`` as a safe relative POSIX key and return path segments."""
     if not isinstance(file_key, str) or not file_key:
-        raise ObjectKeyMissing("file_key is empty or missing")
+        raise _LocalKeyMissing("file_key is empty or missing")
     if any(ord(char) < 0x20 or ord(char) == 0x7F for char in file_key):
-        raise ObjectKeyMissing("file_key contains control characters")
+        raise _LocalKeyMissing("file_key contains control characters")
     if (
         file_key.startswith("/")
         or file_key.endswith("/")
         or "\\" in file_key
         or ":" in file_key
     ):
-        raise ObjectKeyInvalid("file_key must be a relative POSIX path under local storage root")
+        raise _LocalKeyInvalid("file_key must be a relative POSIX path under local storage root")
 
     parts = file_key.split("/")
     if any(part in ("", ".", "..") for part in parts):
-        raise ObjectKeyInvalid("file_key contains invalid path segments")
+        raise _LocalKeyInvalid("file_key contains invalid path segments")
     return tuple(parts)
 
 
@@ -141,10 +151,34 @@ def _cleanup_staging(
                 logger.warning("Failed to remove staging file %s: %s", fallback_path, exc)
 
 
-def _format_upload_error(prefix: str, exc: Exception) -> str:
-    if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
-        return f"{prefix}: insufficient disk space for atomic staging file ({exc})"
-    return f"{prefix}: {exc}"
+def _existing_mode(path: Path) -> int | None:
+    try:
+        return stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        return None
+
+
+@asynccontextmanager
+async def atomic_write(path: Path):
+    """Publish a complete file at a validated local path, preserving any prior file on failure."""
+    await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
+    temporary = path.parent / f".tmp-{uuid.uuid4().hex}"
+    created = False
+    try:
+        mode = await asyncio.to_thread(_existing_mode, path)
+        async with aiofiles.open(temporary, "xb") as handle:
+            created = True
+            yield handle
+        if mode is not None:
+            await asyncio.to_thread(os.chmod, temporary, mode)
+        await aiofiles.os.replace(temporary, path)
+    except BaseException:
+        if created:
+            try:
+                await asyncio.to_thread(temporary.unlink, missing_ok=True)
+            except OSError as exc:
+                logger.warning("Upload cleanup failed: %s", type(exc).__name__)
+        raise
 
 
 class LocalStorage(StorageBackend):
@@ -164,7 +198,7 @@ class LocalStorage(StorageBackend):
                 fd = os.open(resolved, _DIR_OPEN_FLAGS)
             except OSError as exc:
                 if exc.errno in _SYMLINK_ERRNOS:
-                    raise ObjectKeyInvalid(
+                    raise _LocalKeyInvalid(
                         "storage root directory changed or was replaced"
                     ) from exc
                 raise
@@ -192,15 +226,15 @@ class LocalStorage(StorageBackend):
         try:
             current_resolved = self.root_path.resolve()
         except RuntimeError as exc:
-            raise ObjectKeyInvalid("storage root directory is a symlink loop") from exc
+            raise _LocalKeyInvalid("storage root directory is a symlink loop") from exc
         if current_resolved != pinned:
-            raise ObjectKeyInvalid("storage root directory changed or was replaced")
+            raise _LocalKeyInvalid("storage root directory changed or was replaced")
         try:
             st = os.lstat(pinned)
         except OSError as exc:
-            raise ObjectKeyInvalid("storage root directory changed or was replaced") from exc
+            raise _LocalKeyInvalid("storage root directory changed or was replaced") from exc
         if stat.S_ISLNK(st.st_mode) or (st.st_dev, st.st_ino) != self._root_identity:
-            raise ObjectKeyInvalid("storage root directory changed or was replaced")
+            raise _LocalKeyInvalid("storage root directory changed or was replaced")
         return pinned
 
     def _assert_within_root(self, candidate: Path) -> Path:
@@ -208,9 +242,9 @@ class LocalStorage(StorageBackend):
         try:
             resolved = candidate.resolve()
         except RuntimeError as exc:
-            raise ObjectKeyInvalid("file_key resolves through a symlink loop") from exc
+            raise _LocalKeyInvalid("file_key resolves through a symlink loop") from exc
         if resolved == resolved_root or not resolved.is_relative_to(resolved_root):
-            raise ObjectKeyInvalid("file_key escapes local storage root")
+            raise _LocalKeyInvalid("file_key escapes local storage root")
         return resolved
 
     def _path(self, file_key: str) -> Path:
@@ -226,11 +260,11 @@ class LocalStorage(StorageBackend):
             current_fd = os.open(resolved_root, _DIR_OPEN_FLAGS)
         except OSError as exc:
             if exc.errno in _SYMLINK_ERRNOS:
-                raise ObjectKeyInvalid("storage root directory changed or was replaced") from exc
+                raise _LocalKeyInvalid("storage root directory changed or was replaced") from exc
             raise
         if self._root_identity is not None and _dir_identity(current_fd) != self._root_identity:
             _close_fd_quietly(current_fd)
-            raise ObjectKeyInvalid("storage root directory changed or was replaced")
+            raise _LocalKeyInvalid("storage root directory changed or was replaced")
         try:
             for part in dir_parts:
                 try:
@@ -246,13 +280,13 @@ class LocalStorage(StorageBackend):
                         next_fd = os.open(part, _DIR_OPEN_FLAGS, dir_fd=current_fd)
                     except OSError as exc:
                         if exc.errno in _SYMLINK_ERRNOS:
-                            raise ObjectKeyInvalid(
+                            raise _LocalKeyInvalid(
                                 "file_key traverses a symlink directory"
                             ) from exc
                         raise
                 except OSError as exc:
                     if exc.errno in _SYMLINK_ERRNOS:
-                        raise ObjectKeyInvalid("file_key traverses a symlink directory") from exc
+                        raise _LocalKeyInvalid("file_key traverses a symlink directory") from exc
                     raise
                 os.close(current_fd)
                 current_fd = next_fd
@@ -265,12 +299,12 @@ class LocalStorage(StorageBackend):
         try:
             verify_fd = self._open_parent_dir_fd(dir_parts, create=False)
         except (FileNotFoundError, NotADirectoryError) as exc:
-            raise ObjectKeyInvalid(
+            raise _LocalKeyInvalid(
                 "file_key parent directory changed or escaped local storage root"
             ) from exc
         try:
             if _dir_identity(dir_fd) != _dir_identity(verify_fd):
-                raise ObjectKeyInvalid(
+                raise _LocalKeyInvalid(
                     "file_key parent directory changed or escaped local storage root"
                 )
         finally:
@@ -353,7 +387,7 @@ class LocalStorage(StorageBackend):
             fallback_parent_id is not None
             and _dir_identity(fallback_tmp.parent) != fallback_parent_id
         ):
-            raise ObjectKeyInvalid(
+            raise _LocalKeyInvalid(
                 "file_key parent directory changed or escaped local storage root"
             )
         os.replace(fallback_tmp, lexical_path)
@@ -377,7 +411,7 @@ class LocalStorage(StorageBackend):
                 rel_target = resolved_target.relative_to(self._verify_pinned_root())
                 target_parts = rel_target.parts
                 if not target_parts:
-                    raise ObjectKeyInvalid("file_key escapes local storage root")
+                    raise _LocalKeyInvalid("file_key escapes local storage root")
                 target_dir_fd = self._open_parent_dir_fd(target_parts[:-1], create=False)
                 try:
                     return os.open(
@@ -385,7 +419,7 @@ class LocalStorage(StorageBackend):
                     )
                 except OSError as exc:
                     if exc.errno in _SYMLINK_ERRNOS:
-                        raise ObjectKeyInvalid("file_key traverses a symlink") from exc
+                        raise _LocalKeyInvalid("file_key traverses a symlink") from exc
                     raise
                 finally:
                     _close_fd_quietly(target_dir_fd)
@@ -502,13 +536,12 @@ class LocalStorage(StorageBackend):
             _close_fd_quietly(tmp_fd)
             if not committed and tmp_name:
                 _cleanup_staging(dir_fd, tmp_name, fallback_tmp, fallback_parent_id)
-            if isinstance(exc, (ObjectKeyError, StorageUploadError)):
+            if isinstance(exc, (ObjectKeyError, UnsafeStorageKey, StorageUploadError)):
                 raise
             if isinstance(exc, Exception):
                 raise StorageUploadError(
-                    _format_upload_error("Failed to upload file", exc),
+                    "Failed to upload file",
                     file_key=file_key,
-                    cause=exc,
                 ) from exc
             raise
         finally:
@@ -575,13 +608,12 @@ class LocalStorage(StorageBackend):
             _close_fd_quietly(tmp_fd)
             if not committed and tmp_name:
                 _cleanup_staging(dir_fd, tmp_name, fallback_tmp, fallback_parent_id)
-            if isinstance(exc, (ObjectKeyError, StorageUploadError)):
+            if isinstance(exc, (ObjectKeyError, UnsafeStorageKey, StorageUploadError)):
                 raise
             if isinstance(exc, Exception):
                 raise StorageUploadError(
-                    _format_upload_error("Failed to stream upload file", exc),
+                    "Failed to stream upload file",
                     file_key=file_key,
-                    cause=exc,
                 ) from exc
             raise
         finally:
@@ -600,7 +632,7 @@ class LocalStorage(StorageBackend):
                 raise cancelled
         except FileNotFoundError as exc:
             raise FileNotFoundError(f"File not found: {file_key}") from exc
-        except ObjectKeyError:
+        except (ObjectKeyError, UnsafeStorageKey):
             raise
         except BaseException as exc:
             _close_fd_quietly(fd)
@@ -654,7 +686,7 @@ class LocalStorage(StorageBackend):
                 raise cancelled
         except FileNotFoundError as exc:
             raise FileNotFoundError(f"File not found: {file_key}") from exc
-        except ObjectKeyError:
+        except (ObjectKeyError, UnsafeStorageKey):
             raise
         except BaseException as exc:
             _close_fd_quietly(fd)
@@ -697,13 +729,11 @@ class LocalStorage(StorageBackend):
         lexical_path = await asyncio.to_thread(self._path, file_key)
         try:
             return await asyncio.to_thread(self._delete_sync, parts, lexical_path)
-        except ObjectKeyError:
+        except (ObjectKeyError, UnsafeStorageKey):
             raise
         except Exception as exc:
             raise StorageDeleteError(
-                f"Failed to delete file: {exc}",
-                file_key=file_key,
-                cause=exc,
+                "Failed to delete file", file_key=file_key,
             ) from exc
 
     async def exists(self, file_key: str) -> bool:

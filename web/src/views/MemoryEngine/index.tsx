@@ -36,7 +36,7 @@ const MemoryEngine: FC = () => {
       return <PrivateWrap>{() => <PredictionEngineSettings request={request} />}</PrivateWrap>
   }
   if (type === 'prediction-progress') {
-      return <PrivateWrap>{() => <PredictionEngine handleSSE={handleSSE} />}</PrivateWrap>
+      return <PrivateWrap>{() => <PredictionEngine handleSSE={handleSSE} request={request} />}</PrivateWrap>
   }
   if (type === 'preference-engine') {
       return <PrivateWrap>{() => <PreferenceEngine request={request} />}</PrivateWrap>

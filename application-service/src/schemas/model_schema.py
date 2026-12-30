@@ -1,4 +1,5 @@
-from pydantic import BaseModel, Field, field_serializer, model_validator, ConfigDict, field_validator, StringConstraints
+from pydantic import BaseModel, Field, field_serializer, model_validator, ConfigDict, field_validator, StringConstraints, ValidationError
+from redbear_model import CompositeMember
 from typing import Optional, List, Dict, Any, Annotated
 import datetime
 import uuid
@@ -118,8 +119,8 @@ class ModelConfigCreate(ModelConfigBase, RejectLegacyModelFields, RejectUnknownM
     credential: ApiKeyRegister = Field(..., description="模型凭据（必填，创建时活体验证）")
 
 
-class CompositeMemberSpec(BaseModel):
-    """Composite member declaration; (provider, model_name) locates the member config."""
+class CompositeMemberSpec(CompositeMember):
+    """自备成员按配置 ID 区分，同名连接不能合并。"""
     provider: str = Field(..., min_length=1, max_length=64, description="成员模型供应商")
     model_name: str = Field(..., min_length=1, max_length=255, description="成员模型名称")
 
@@ -179,7 +180,7 @@ class ModelConfig(ModelConfigBase):
         if hasattr(obj, "model_base") and obj.model_base is not None:
             instance.is_deprecated = bool(obj.model_base.is_deprecated)
         if getattr(obj, "provider", None) == ModelProvider.COMPOSITE:
-            instance.members = _parse_member_specs(getattr(obj, "config", None))
+            instance.members = parse_member_specs(getattr(obj, "config", None))
         return instance
 
     @field_serializer("created_at", when_used="json")
@@ -191,23 +192,19 @@ class ModelConfig(ModelConfigBase):
         return to_timestamp_ms(dt)
 
 
-def _parse_member_specs(config: Dict[str, Any] | None) -> List[CompositeMemberSpec]:
-    """Composite config JSON members[] → declaration summary (dirty entries skipped, matching runtime parse_members)."""
-    raw = (config or {}).get("members")
+def parse_member_specs(config: object) -> List[CompositeMemberSpec]:
+    """按声明顺序解析分组，跳过无效成员。"""
+    raw = config.get("members") if isinstance(config, dict) else None
     if not isinstance(raw, list):
         return []
-    specs: List[CompositeMemberSpec] = []
+    specs = {}
     for item in raw:
-        if not isinstance(item, dict):
+        try:
+            member = CompositeMemberSpec.model_validate(item)
+        except ValidationError:
             continue
-        provider = item.get("provider")
-        model_name = item.get("model_name")
-        if not isinstance(provider, str) or not provider:
-            continue
-        if not isinstance(model_name, str) or not model_name:
-            continue
-        specs.append(CompositeMemberSpec(provider=provider, model_name=model_name))
-    return specs
+        specs.setdefault(member.key, member)
+    return list(specs.values())
 
 
 class ApiKeyItem(BaseModel):

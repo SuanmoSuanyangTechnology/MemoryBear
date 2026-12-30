@@ -10,6 +10,7 @@ from .fields import Scope
 
 SOURCE_BY_TYPE = {
     "General": "space",
+    "QA": "space",
     "Web": "website",
     "Third-party": "third_party",
     "Folder": None,
@@ -88,9 +89,9 @@ class CommonConfiguration(BaseModel):
 
 
 class KnowledgeConfiguration(CommonConfiguration):
-    knowledge_type: Literal["General", "Web", "Third-party", "Folder"]
+    knowledge_type: Literal["General", "Web", "Third-party", "Folder", "QA"]
     source: Literal["space", "website", "third_party"] | None
-    index_strategy: Literal["rag", "wiki", "rag_wiki"] | None
+    index_strategy: Literal["rag", "wiki", "rag_wiki", "qa"] | None
     image2text_id: UUID | None
     audio2text_id: UUID | None
     video2text_id: UUID | None
@@ -123,6 +124,8 @@ class KnowledgeConfiguration(CommonConfiguration):
             raise ConfigurationError("invalid_index_strategy", "index_strategy")
         if self.index_strategy == "wiki" and self.auto_questions not in (0, None):
             raise ConfigurationError("wiki_qa_conflict", "auto_questions")
+        if (self.knowledge_type == "QA") != (self.index_strategy == "qa"):
+            raise ConfigurationError("invalid_index_strategy", "index_strategy")
         active = "website" if self.source == "website" else self.third_party_platform
         if self.source != "third_party" and self.third_party_platform is not None:
             raise ConfigurationError("platform_required_for_source", "third_party_platform")

@@ -106,7 +106,7 @@ RETURN episodic_count, explicit_entity_count, emotional_count
 # 显式记忆图谱：按 $end_user_ids 批量查询每个用户的“用户”实体节点（未删除，按 entity_type/名称匹配）
 # 、
 # 这些用户实体经两跳关系关联的未删除 MemorySummary 摘要、事件时间线，
-# 以及 is_explicit_memory 语义记忆数量（该子查询未过滤 delete_at）。
+# 以及 is_explicit_memory 语义记忆数量（未删除）。
 EXPLICIT_MEMORY_GRAPH_QUERY = """
 UNWIND $end_user_ids AS user_id
 CALL {
@@ -128,6 +128,7 @@ CALL {
     WITH user_id
     MATCH (s:ExtractedEntity {end_user_id: user_id})
     WHERE s.is_explicit_memory = true
+      AND s.delete_at IS NULL
     RETURN count(s) AS semantic_count
 }
 RETURN user_id AS end_user_id, size(users) AS user_entity_count,

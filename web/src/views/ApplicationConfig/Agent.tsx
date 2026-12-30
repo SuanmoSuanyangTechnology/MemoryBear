@@ -27,6 +27,7 @@ import { useAgent } from './hooks/useAgent'
 import ModelStatusTag from '@/components/ModelSelect/ModelStatusTag';
 import { getModelDisplayName } from '@/views/ModelManagement/utils';
 import { usePermission } from '@/hooks/usePermission';
+import { useUser } from '@/store/user';
 
 /**
  * Agent configuration component
@@ -35,6 +36,8 @@ import { usePermission } from '@/hooks/usePermission';
 const Agent = forwardRef<AgentRef, { onFeaturesLoad?: (features: FeaturesConfigForm | undefined) => void }>(({ onFeaturesLoad }, ref) => {
   const { t } = useTranslation()
   const { hasAction } = usePermission()
+  const { storageType } = useUser()
+  const isNeo4j = storageType === 'neo4j'
   const canEdit = hasAction('business.application:orchestration:save_config')
   const {
     form,
@@ -114,7 +117,7 @@ const Agent = forwardRef<AgentRef, { onFeaturesLoad?: (features: FeaturesConfigF
                   <Knowledge />
                 </Form.Item>
 
-                  {/* Memory Configuration */}
+                {/* Memory Configuration */}
                 <Card title={t('application.memoryConfiguration')}>
                   <Flex gap={16} vertical className="rb:bg-gray-50 rb:rounded-xl rb:p-3!">
                     <SwitchFormItem
@@ -122,10 +125,12 @@ const Agent = forwardRef<AgentRef, { onFeaturesLoad?: (features: FeaturesConfigF
                       name={['memory', 'enabled']}
                       desc={t('application.dialogueHistoricalMemoryDesc')}
                     />
-                    <ActiveMemoryConfig
-                      activeMemoryConfig={activeMemoryConfig}
-                      variant="outline"
-                    />
+                    {isNeo4j && (
+                      <ActiveMemoryConfig
+                        activeMemoryConfig={activeMemoryConfig}
+                        variant="outline"
+                      />
+                    )}
                   </Flex>
                 </Card>
 

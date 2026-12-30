@@ -90,13 +90,18 @@ export interface SSEErrorFrame {
  * Handles the following SSE line types:
  * - `event: <name>`   — event type tag
  * - `data: <payload>` — JSON / string payload (possibly multi-line)
- * - `: <comment>`     — comment line (e.g. heartbeat / connected). Skipped: these
- *                       carry no `event:`/`data:` and must not reach consumers.
+ * - `: <comment>`     — comment line (e.g. heartbeat / connected). By default skipped
+ *                       because they carry no `event:`/`data:`; set `includeComments`
+ *                       to emit `{ comment }` frames for heartbeat watchdogs.
  *
  * @param sseString - Raw SSE string data (one or more events separated by `\n\n`)
+ * @param options - Parser options
  * @returns Array of parsed SSE messages
  */
-export function parseSSEToJSON(sseString: string) {
+export function parseSSEToJSON(
+  sseString: string,
+  options?: { includeComments?: boolean },
+) {
   const events: SSEMessage[] = []
   const lines = sseString.trim().split('\n')
 
@@ -119,6 +124,10 @@ export function parseSSEToJSON(sseString: string) {
     // `undefined` payload downstream and abort the stream.
     if (line.startsWith(':')) {
       flushCurrent(currentEvent, dataContent)
+      if (options?.includeComments) {
+        const comment = line.slice(1).trim()
+        if (comment) events.push({ comment })
+      }
       currentEvent = {}
       dataContent = ''
       continue
@@ -178,6 +187,8 @@ export interface SSERequestConfig {
   headers?: Record<string, string>
   method?: 'GET' | 'POST'
   onOpen?: () => void
+  /** Emit `: comment` heartbeat frames as `{ comment }` messages. */
+  includeComments?: boolean
 }
 
 /**
@@ -344,14 +355,24 @@ export const handleSSE = async (
       case 429:
       case 503: {
         const retryAfterHeader = response.headers.get('retry-after') || response.headers.get('Retry-After')
-        if (retryAfterHeader) {
-          const seconds = parseInt(retryAfterHeader, 10)
-          if (Number.isFinite(seconds) && seconds > 0) setLastRetryAfter(seconds)
+        const retryAfterSeconds = retryAfterHeader ? parseInt(retryAfterHeader, 10) : NaN
+        if (Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
+          setLastRetryAfter(retryAfterSeconds)
         }
         const errorData = await response.json().catch(() => ({}))
         const errorMsg = errorData.msg || (response.status === 429 ? i18n.t('common.tooManyRequests') : i18n.t('common.serviceUpgrading'))
         if (onMessage) {
-          onMessage([{ event: 'error', data: { msg: errorMsg, error: errorData.error || '', code: errorData.code || (response.status === 429 ? 10004 : 10003) } }])
+          onMessage([{
+            event: 'error',
+            data: {
+              msg: errorMsg,
+              error: errorData.error || '',
+              code: errorData.code || (response.status === 429 ? 10004 : 10003),
+              ...(Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+                ? { retry_after_seconds: retryAfterSeconds }
+                : {}),
+            },
+          }])
         }
         return
       }
@@ -406,6 +427,7 @@ export const handleSSE = async (
         }
     }
     if (!response.body) throw new Error('No response body');
+    config.onOpen?.();
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -428,14 +450,14 @@ export const handleSSE = async (
 
         for (const event of events) {
           if (event.trim() && onMessage) {
-            onMessage(parseSSEToJSON(event) ?? {});
+            onMessage(parseSSEToJSON(event, { includeComments: config.includeComments }) ?? {});
           }
         }
       }
 
       // Process remaining buffer content
       if (!controller.signal.aborted && buffer.trim() && onMessage) {
-        onMessage(parseSSEToJSON(buffer) ?? {});
+        onMessage(parseSSEToJSON(buffer, { includeComments: config.includeComments }) ?? {});
       }
     } finally {
       reader.cancel().catch(() => {})

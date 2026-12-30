@@ -80,6 +80,9 @@ class JinjaPromptCatalog(PromptCatalog):
             language=language,
         )
 
+    def ai_personality(self, evidence_json: str) -> str:
+        return render_prompt("ai_personality", evidence_json=evidence_json)
+
     def user_card_tags(self, tag_input: dict[str, list[str]]) -> str:
         return render_prompt(
             "user_card_tags", input_json=json.dumps(tag_input, ensure_ascii=False),

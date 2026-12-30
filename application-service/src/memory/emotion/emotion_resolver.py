@@ -93,12 +93,19 @@ async def resolve_policy(
     *,
     workspace_id: Any = None,
     db: Any = None,
+    storage_type: Any = None,
 ) -> Optional[dict]:
     """Resolve this turn's reply policy as ``{tone, do_list, avoid_list}``.
 
     With the enterprise provider registered, use the app's effective ontology.
     Without the provider, use the bundled leaf policy.
     """
+    if str(storage_type or "").lower() == "rag":
+        logger.debug(
+            "[EmotionReply] skipped event=policy_lookup tenant_id=%s app_id=%s reason=rag_workspace",
+            tenant_id, app_id,
+        )
+        return None
     if emotion_result is None:
         logger.debug(
             "[EmotionReply] skipped event=policy_lookup tenant_id=%s app_id=%s reason=no_valid_emotion",
@@ -202,6 +209,7 @@ async def apply_detection(
     tenant_id: Any = None,
     workspace_id: Any = None,
     db: Any = None,
+    storage_type: Any = None,
     write_cache: bool = True,
 ) -> str:
     """Await the emotion-detection result -> (optionally) write the cache -> inject the prompt."""
@@ -236,6 +244,7 @@ async def apply_detection(
 
     policy = await resolve_policy(
         result, app_id, tenant_id, workspace_id=workspace_id, db=db,
+        storage_type=storage_type,
     )
     prompt = build_prompt(base_prompt, policy, app_id=app_id, tenant_id=tenant_id)
     elapsed_ms = (perf_counter() - started) * 1000
@@ -281,6 +290,7 @@ async def resolve_and_inject(
     tenant_id: Any = None,
     workspace_id: Any = None,
     db: Any = None,
+    storage_type: Any = None,
     write_cache: bool = True,
 ) -> str:
     """Serial orchestration (for callers that cannot run tasks concurrently, and for
@@ -291,5 +301,5 @@ async def resolve_and_inject(
     return await apply_detection(
         base_prompt, start_emotion_task(detect_emotion(message)), message_id,
         app_id=app_id, tenant_id=tenant_id, workspace_id=workspace_id, db=db,
-        write_cache=write_cache,
+        storage_type=storage_type, write_cache=write_cache,
     )

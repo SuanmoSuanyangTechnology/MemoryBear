@@ -96,26 +96,31 @@ class OutboxRepository:
             other.c.label == events.c.label, other.c.node_id == events.c.node_id,
             other.c.status == "processing",
         ))
-        # 领取必须发生在“同节点没有更早的 pending”那一行上（每节点串行）。
-        has_earlier_pending = sa.exists(sa.select(1).where(
-            other.c.label == events.c.label, other.c.node_id == events.c.node_id,
-            other.c.status == "pending", other.c.sequence < events.c.sequence,
-        ))
+        # 每节点只有队首可领取：sequence 唯一且非空，
+        # sequence = 同节点 pending 的最小 sequence 与“不存在更早 pending”等价，
+        # 且 min/max 都能走 ix_memory_outbox_pending_node (label, node_id, sequence)
+        # WHERE status = 'pending' 的部分索引。
+        node_queue = events.alias("node_queue")
+        same_node_pending = (
+            node_queue.c.label == events.c.label, node_queue.c.node_id == events.c.node_id,
+            node_queue.c.status == "pending",
+        )
+        first_pending = sa.select(
+            sa.func.min(node_queue.c.sequence),
+        ).where(*same_node_pending).scalar_subquery()
         # 队列尾：本次投影成功后可一并收敛的上界。必须和领取同一条语句取，
         # 不能另发一条查询——两次查询之间新入队的行，其 Neo4j 提交可能晚于
         # 本次回读，覆盖它就是丢更新。
-        node_queue = events.alias("node_queue")
-        queue_tip = sa.select(sa.func.max(node_queue.c.sequence)).where(
-            node_queue.c.label == events.c.label,
-            node_queue.c.node_id == events.c.node_id,
-            node_queue.c.status == "pending",
-        ).scalar_subquery()
+        queue_tip = sa.select(
+            sa.func.max(node_queue.c.sequence),
+        ).where(*same_node_pending).scalar_subquery()
         claimed = []
         with self.sessions.begin() as session:
             rows = session.execute(sa.select(
                 events, queue_tip.label("queue_tip"),
             ).where(
-                events.c.status == "pending", ~has_processing, ~has_earlier_pending,
+                events.c.status == "pending", events.c.sequence == first_pending,
+                ~has_processing,
             ).order_by(events.c.sequence).limit(limit).with_for_update(
                 skip_locked=True, of=events,
             )).mappings().all()

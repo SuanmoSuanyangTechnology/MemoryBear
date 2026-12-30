@@ -92,10 +92,12 @@ CALL {
     WITH user_id
     MATCH (s:ExtractedEntity {end_user_id: user_id})
     WHERE s.is_explicit_memory = true
+      AND s.delete_at IS NULL
     RETURN count(s) AS semantic_count
 }
 RETURN user_id AS end_user_id, size(users) AS user_entity_count,
-       head(users).event_timeline AS event_timeline, summaries, semantic_count
+       [u IN users WHERE u.event_timeline IS NOT NULL | u.event_timeline] AS event_timelines,
+       summaries, semantic_count
 """
 
 COMMUNITY_COUNT_QUERY = """

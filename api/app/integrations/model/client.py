@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
+from collections.abc import AsyncIterator
 from typing import Any
+from uuid import UUID
 
 import httpx
 from fastapi import Request, Response
+from redbear_model.runtime.remote import InvokeTarget, stream_speech
 
+from app.core.config import settings
 from .contracts import ModelCallContext, ModelServiceCallResult
 from .errors import ModelServiceTimeoutError, ModelServiceUnavailableError
 from .transport import ModelServiceHttpTransport, ModelServiceSyncTransport
@@ -68,6 +73,25 @@ class ModelServiceClient:
                 limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
                 transport=transport,
             )
+        )
+
+    def speech(
+        self,
+        reference: dict[str, Any],
+        text: str | asyncio.Queue[str | None],
+        voice: str,
+        tenant_id: UUID,
+        workspace_id: UUID | None,
+    ) -> AsyncIterator[bytes]:
+        return stream_speech(
+            self._transport.client,
+            InvokeTarget(tenant_id=tenant_id, workspace_id=workspace_id, source="legacy-api"),
+            settings.MODEL_SPEECH_INTERNAL_TOKEN,
+            config_id=reference["model_config_id"],
+            channel_id=reference["channel_id"],
+            model_name=reference["model_name"],
+            text=text,
+            voice=voice,
         )
 
     async def forward(self, request: Request, context: ModelCallContext) -> Response:

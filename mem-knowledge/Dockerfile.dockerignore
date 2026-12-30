@@ -10,25 +10,16 @@
 !mem-knowledge/migrations/**
 
 !packages/
-!packages/redbear-model/
-!packages/redbear-model/**
-!packages/error-core/
-!packages/error-core/**
-!packages/permission-core/
-!packages/permission-core/**
-!packages/observability-core/
-!packages/observability-core/**
-!packages/storage-core/
-!packages/storage-core/**
-!packages/auth-sdk/
-!packages/auth-sdk/**
-!packages/memorybear-grpc/
-!packages/memorybear-grpc/**
-!packages/observability-core/
-!packages/observability-core/**
-!packages/permission-core/
-!packages/permission-core/**
+!packages/**
 
+**/.venv
+**/.venv/**
+**/tests
+**/tests/**
+**/.ruff_cache/**
+**/.pytest_cache/**
+**/build/**
+**/dist/**
 **/__pycache__/**
 **/__pycache__
 **/*.pyc

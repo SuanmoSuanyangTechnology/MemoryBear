@@ -180,6 +180,8 @@ cd MemoryBear
 3. 启动任务调度器、Worker 和 Beat，初始化管理员。将前端 `/api` 代理改为 `http://127.0.0.1:8000` 后启动前端。
 4. 配置工作空间模型，完成一次异步写入和检索。
 
+服务启动后，可参考 [最小记忆写入与读取 API 示例](./examples/minimal-memory-api.md)（英文），使用 `curl` 完成创建终端用户、写入偏好并检索的完整流程。
+
 ### Docker Compose 的适用范围
 
 当前 [Compose 文件](./api/docker-compose.yml)记录了 API 的端口映射（`8002:8000`）和部分 Worker 配置，暂时无法独立启动完整环境。
@@ -200,10 +202,14 @@ cd MemoryBear
 后端要求 Python 3.12（`>=3.12,<3.13`）和 uv，前端使用 Node.js 20.19+ 或 22.12+ 和 npm。保留 `packages/` 目录，各服务通过相对路径安装共享依赖。
 
 ```bash
-for service in api model-service memory-profile memory-jobs; do
-  (cd "$service" && uv sync) || break
-done
+(
+  for service in api model-service memory-profile memory-jobs; do
+    (cd "$service" && uv sync) || exit $?
+  done
+)
 ```
+
+如果任何服务的依赖安装失败，请先修复错误并重新执行此代码块，再继续后续步骤。
 
 ### 2. 启动基础服务
 
@@ -299,7 +305,7 @@ Profile 与 Jobs 的模板都使用 `DATABASE_HOST`、`DATABASE_PORT`、`DATABAS
 先确认目标库是独立的本地测试库。按顺序执行两条迁移命令，第一条成功后再执行第二条。模型表依赖 API 迁移创建的 `tenants` 表，两个迁移链使用独立的版本表。示例已关闭 API 自动迁移。
 
 ```bash
-(cd api && uv run --env-file .env alembic upgrade head)
+(cd api && uv run --env-file .env alembic upgrade head) &&
 (cd model-service && uv run --env-file .env alembic upgrade head)
 ```
 
@@ -468,9 +474,12 @@ MemoryBear 社区版开源，支持自主部署和二次开发，包含[核心�
   <a href="https://github.com/lpisu98">
     <img src="./assets/contributors/lpisu98.png" width="59" height="59" align="bottom" alt="@lpisu98" title="@lpisu98" />
   </a>
+  <a href="https://github.com/28Hus">
+    <img src="./assets/contributors/28Hus.png" width="59" height="59" align="bottom" alt="@28Hus" title="@28Hus" />
+  </a>
 </p>
 
-**特别感谢社区贡献者：** [@dlwlgnsrhy](https://github.com/dlwlgnsrhy) · [@h55n](https://github.com/h55n) · [@kbkb628](https://github.com/kbkb628) · [@octo-patch](https://github.com/octo-patch) · [@lpisu98](https://github.com/lpisu98)
+**特别感谢社区贡献者：** [@dlwlgnsrhy](https://github.com/dlwlgnsrhy) · [@h55n](https://github.com/h55n) · [@kbkb628](https://github.com/kbkb628) · [@octo-patch](https://github.com/octo-patch) · [@lpisu98](https://github.com/lpisu98) · [@28Hus](https://github.com/28Hus)
 
 - **问题反馈**：请提交 [Issue](https://github.com/SuanmoSuanyangTechnology/MemoryBear/issues)
 - **贡献代码**：请阅读 [贡献指南](CONTRIBUTING.md)，提交 [Pull Request](https://github.com/SuanmoSuanyangTechnology/MemoryBear/pulls) 前请先创建功能分支并遵循 Conventional Commits 格式

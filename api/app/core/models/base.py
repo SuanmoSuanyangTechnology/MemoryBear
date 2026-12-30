@@ -212,7 +212,7 @@ class RedBearModelConfig(BaseModel):
     def from_api_key(cls, api_key_obj: Any, **overrides: Any) -> "RedBearModelConfig":
         """运行期 key 壳 → 模型配置（spec §13.2：用量归属三字段随行）。
 
-        壳可为解析壳/speedbear/legacy 的运行期 ModelApiKey、ModelInfo、snapshot
+        壳可为解析壳或运行期 RuntimeModelKey、ModelInfo、snapshot
         或 dict 快照；`overrides` 为调用点特有参数（timeout/max_retries/
         extra_params 等），同名覆盖。tenant/model_config/channel 缺失即 None
         （用量事件侧跳过/NULL，语义与中央构建器一致）；failover_plan 同随行

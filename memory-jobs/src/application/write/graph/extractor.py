@@ -39,6 +39,7 @@ from src.application.write.graph.dialogue import (
     TripletData,
     TripletExtractionInfo,
 )
+from src.application.write.graph.permanent_memory import match_statement_permanent
 from src.application.write.graph.extraction_schemas import (
     TripletExtractionResponse,
     _ExtractedStatement,
@@ -250,6 +251,14 @@ class LlmGraphExtractor:
             elif classification.temporal_type == "STATIC":
                 invalid_at = "NULL"
             statement_id = uuid.uuid4().hex
+            try:
+                is_permanent = match_statement_permanent(
+                    target_content=input_data.target_content,
+                    statement_text=stmt.statement,
+                ).matched
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Permanent rule matching failed: %s", exc)
+                is_permanent = False
             results.append(
                 StatementData(
                     id=statement_id,
@@ -263,10 +272,7 @@ class LlmGraphExtractor:
                         invalid_at=None if invalid_at == "NULL" else invalid_at,
                     ),
                     has_unsolved_reference=classification.has_unsolved_reference,
-                    has_emotional_state=bool(
-                        getattr(stmt, "has_emotional_state", False)
-                    ),
-                    is_permanent=bool(getattr(stmt, "is_permanent", False)),
+                    is_permanent=is_permanent,
                     dialog_at=input_data.dialog_at or "",
                 )
             )

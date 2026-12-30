@@ -66,6 +66,7 @@ _RESOURCE_NOT_FOUND = {
     "update_knowledge": "KB_KNOWLEDGE_NOT_FOUND",
     "delete_knowledge": "KB_KNOWLEDGE_NOT_FOUND",
     "get_document": "KB_DOCUMENT_NOT_FOUND",
+    "patch_document_configuration": "KB_DOCUMENT_NOT_FOUND",
     "update_document": "KB_DOCUMENT_NOT_FOUND",
     "delete_document": "KB_DOCUMENT_NOT_FOUND",
     "get_file": "KB_FILE_NOT_FOUND",
@@ -334,9 +335,12 @@ def register_error_handlers(application: FastAPI) -> None:
         endpoint = request.scope.get("endpoint")
         identity = (getattr(endpoint, "__module__", ""), getattr(endpoint, "__name__", ""))
         if identity[0] in {
-            "src.api.routes.knowledge_v1", "src.api.routes.document_v1",
+            "src.api.routes.knowledge_v1",
+            "src.api.routes.document_v1",
+            "src.api.routes.document_batch",
             "src.api.routes.file_v1",
-        }:
+            "src.api.routes.qa_entries",
+        } or identity == ("src.api.routes.knowledge_share", "patch_share_status"):
             errors = [
                 {"loc": error["loc"][:-1] + ("<extra>",)
                  if error["type"] == "extra_forbidden" else error["loc"],
@@ -379,7 +383,9 @@ def register_error_handlers(application: FastAPI) -> None:
     async def knowledge_error_handler(request: Request, exc: KnowledgeError):
         if is_knowledge_upload(request):
             status = _UPLOAD_ERROR_STATUSES.get(exc.code, exc.status_code)
-            code = exc.response_code if exc.code == "KB_FILE_FORMAT_UNSUPPORTED" else None
+            code = exc.response_code if exc.response_code in {
+                BizCode.KB_FILE_FORMAT_UNSUPPORTED, BizCode.INVALID_PARAMETER,
+            } else None
             return render_upload_error(request, exc, status=status, cause=exc.code, code=code)
         return render_error(request, exc)
 

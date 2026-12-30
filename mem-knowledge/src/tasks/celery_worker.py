@@ -33,6 +33,7 @@ from ..services.wiki.recovery import RecoveryLoop
 from . import document, evidence_graph, legacy_compat, qa_import, wiki, wiki_faq, wiki_faq_import
 from .celery_app import celery_app
 from .observability import record_task_prerun, reset_observability_after_fork
+from .qa_entries import QASweeper
 from .worker_health import (
     WorkerPhase,
     build_worker_state,
@@ -43,6 +44,7 @@ from .worker_health import (
 
 logger = logging.getLogger(__name__)
 _wiki_recovery = RecoveryLoop()
+_qa_sweeper = QASweeper()
 
 ROLE_QUEUE = {
     "wiki_worker": "wiki_tasks",
@@ -202,6 +204,7 @@ def handle_worker_ready(sender: object, **kwargs: object) -> None:
         phase=WorkerPhase.READY,
     )
     _wiki_recovery.start(get_settings())
+    _qa_sweeper.start(get_settings())
     logger.info(
         "event=kb_worker_ready role=%s hostname=%s main_pid=%s queues=%s "
         "pool=%s concurrency=%s prefetch_multiplier=%s",
@@ -227,6 +230,7 @@ def handle_worker_shutting_down(
 
     del kwargs
     _wiki_recovery.stop()
+    _qa_sweeper.stop()
     _transition_health_state(WorkerPhase.STOPPING)
     logger.info(
         "event=kb_worker_shutdown_requested role=%s hostname=%s main_pid=%s "
@@ -250,6 +254,7 @@ def handle_worker_shutdown(
 
     del sender, kwargs
     _wiki_recovery.stop(wait=True)
+    _qa_sweeper.stop(wait=True)
     _remove_health_state()
 
 

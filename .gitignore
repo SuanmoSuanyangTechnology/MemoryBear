@@ -11,11 +11,12 @@ api/res/
 # Virtual environments
 .venv
 docs/
-examples/
+examples/*
+!examples/minimal-memory-api.md
 AGENTS.md
 CLAUDE.md
 api/tests/
-
+tests/
 # Environment variables
 .env
 .kiro

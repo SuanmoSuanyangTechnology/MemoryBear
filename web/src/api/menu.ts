@@ -10,6 +10,7 @@ export interface SidebarMenu {
   code: string
   name: string
   name_en?: string | null
+  space_level?: 'inside' | 'outside' | null
   path?: string | null
   icon?: string | null
   active_icon?: string | null
@@ -21,6 +22,7 @@ export interface SidebarMenu {
 export interface SidebarGroup {
   name: string
   name_en?: string | null
+  space_level?: 'inside' | 'outside' | null
   sort?: number
   menus: SidebarMenu[]
 }

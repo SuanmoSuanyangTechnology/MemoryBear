@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { OntologyManagement, type OntologyManagementRequest } from '@redbear/memory-brick'
 
 import { request, type RawResponseConfig } from '@/utils/request'
+import { handleSSE } from '@/utils/stream'
 import PrivateWrap from '@/components/PrivateWrap'
 import { useUser } from '@/store/user'
 
@@ -45,12 +46,15 @@ const createOntologyRequest = (): OntologyManagementRequest => ({
   post: (url, params, headers) => request.post(url, params, headers ? { headers } : undefined),
   delete: (url, params, headers) =>
     request.delete(url, { params, ...(headers ? { headers } : {}) }),
+  stream: handleSSE,
 })
 
 const OntologyPage: FC = () => {
   const navigate = useNavigate()
-  const { user } = useUser()
+  const { user, storageType } = useUser()
   const ontologyRequest = useMemo(createOntologyRequest, [])
+
+  if (storageType !== 'neo4j') return null
 
   return (
     <PrivateWrap>

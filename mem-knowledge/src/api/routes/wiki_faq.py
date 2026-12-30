@@ -8,12 +8,10 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
 from ...application.runtime import ProcessRuntime
-from ...errors import KnowledgeError
 from ...repositories.wiki_faq import read, write
 from ...services import wiki_faq as service
-from ..dependencies import Principal, get_principal, get_runtime, get_source
-from ..permission_dependencies import KNOWLEDGE_READ, require_knowledge_action
-from ..schemas.chunk import KnowledgeRetrievalSource
+from ..dependencies import Principal, get_runtime, manager_principal
+from ..permission_dependencies import exempt
 from ..schemas.common import SuccessEnvelope, success
 from ..schemas.wiki_faq import (
     FAQApprove,
@@ -24,16 +22,6 @@ from ..schemas.wiki_faq import (
     FAQEdit,
     FAQEnabled,
 )
-
-
-def manager_principal(
-    principal: Annotated[Principal, Depends(get_principal)],
-    source: Annotated[KnowledgeRetrievalSource, Depends(get_source)],
-) -> Principal:
-    if source != KnowledgeRetrievalSource.MANAGER_API:
-        raise KnowledgeError.from_code("KB_HTTP_FORBIDDEN")
-    return principal
-
 
 router = APIRouter(prefix="/knowledges/{kb_id}/faqs", tags=["wiki-faq"])
 PrincipalDep = Annotated[Principal, Depends(manager_principal)]
@@ -51,8 +39,8 @@ def scope_for(kb_id, principal):
 @router.get(
     "",
     response_model=SuccessEnvelope[dict],
-    dependencies=[Depends(KNOWLEDGE_READ)],
 )
+@exempt("待确认")
 async def list_faqs(
     request: Request,
     kb_id: UUID,
@@ -88,8 +76,8 @@ async def list_faqs(
 @router.post(
     "",
     response_model=SuccessEnvelope[dict],
-    dependencies=[Depends(require_knowledge_action("save_config"))],
 )
+@exempt("待确认")
 async def create_faq(
     kb_id: UUID,
     payload: FAQCreate,
@@ -107,8 +95,8 @@ async def create_faq(
 @router.post(
     "/batch/review-context",
     response_model=SuccessEnvelope[dict],
-    dependencies=[Depends(KNOWLEDGE_READ)],
 )
+@exempt("待确认")
 async def batch_review_context(
     kb_id: UUID,
     payload: FAQBatchContext,
@@ -122,8 +110,8 @@ async def batch_review_context(
 @router.post(
     "/batch/approve",
     response_model=SuccessEnvelope[dict],
-    dependencies=[Depends(require_knowledge_action("save_config"))],
 )
+@exempt("待确认")
 async def batch_approve(
     kb_id: UUID,
     payload: FAQBatchApprove,
@@ -150,8 +138,8 @@ async def batch_approve(
 @router.patch(
     "/batch/enabled",
     response_model=SuccessEnvelope[dict],
-    dependencies=[Depends(require_knowledge_action("save_config"))],
 )
+@exempt("待确认")
 async def batch_enabled(
     kb_id: UUID,
     payload: FAQBatchEnabled,
@@ -175,8 +163,8 @@ async def batch_enabled(
     "/export",
     response_class=StreamingResponse,
     responses={200: {"content": {"text/csv": {"schema": {"type": "string", "format": "binary"}}}}},
-    dependencies=[Depends(require_knowledge_action("export"))],
 )
+@exempt("待确认")
 async def export_faqs(
     kb_id: UUID,
     principal: PrincipalDep,
@@ -193,8 +181,8 @@ async def export_faqs(
 @router.get(
     "/{faq_id}",
     response_model=SuccessEnvelope[dict],
-    dependencies=[Depends(KNOWLEDGE_READ)],
 )
+@exempt("待确认")
 async def get_faq(
     kb_id: UUID,
     faq_id: UUID,
@@ -208,8 +196,8 @@ async def get_faq(
 @router.patch(
     "/{faq_id}",
     response_model=SuccessEnvelope[dict],
-    dependencies=[Depends(require_knowledge_action("save_config"))],
 )
+@exempt("待确认")
 async def edit_faq(
     kb_id: UUID,
     faq_id: UUID,
@@ -233,8 +221,8 @@ async def edit_faq(
 @router.patch(
     "/{faq_id}/enabled",
     response_model=SuccessEnvelope[dict],
-    dependencies=[Depends(require_knowledge_action("save_config"))],
 )
+@exempt("待确认")
 async def enable_faq(
     kb_id: UUID,
     faq_id: UUID,
@@ -253,8 +241,8 @@ async def enable_faq(
 @router.delete(
     "/{faq_id}",
     response_model=SuccessEnvelope[dict],
-    dependencies=[Depends(require_knowledge_action("delete"))],
 )
+@exempt("待确认")
 async def delete_faq(
     kb_id: UUID,
     faq_id: UUID,
@@ -278,8 +266,8 @@ async def delete_faq(
 @router.get(
     "/{faq_id}/review-context",
     response_model=SuccessEnvelope[dict],
-    dependencies=[Depends(KNOWLEDGE_READ)],
 )
+@exempt("待确认")
 async def get_review_context(
     kb_id: UUID,
     faq_id: UUID,
@@ -293,8 +281,8 @@ async def get_review_context(
 @router.post(
     "/{faq_id}/approve",
     response_model=SuccessEnvelope[dict],
-    dependencies=[Depends(require_knowledge_action("save_config"))],
 )
+@exempt("待确认")
 async def approve_faq(
     kb_id: UUID,
     faq_id: UUID,

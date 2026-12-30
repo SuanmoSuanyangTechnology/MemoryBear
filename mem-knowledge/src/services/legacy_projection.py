@@ -7,12 +7,16 @@ from ..api.schemas.document import Document as DocumentData
 from ..api.schemas.knowledge import Knowledge as KnowledgeData
 from ..api.schemas.knowledge import ModelConfigSummary, UserSummary
 from ..models.owned import Document, Knowledge
-from ..parser_configuration import to_legacy
+from ..parser_configuration import DocumentConfiguration, to_legacy
 from ..repositories.parser_configuration import document_configuration, knowledge_configuration
+from ..utils.progress import localize_dispatch_progress
 
 
-def project_document(document: Document) -> DocumentData:
+def project_document(
+    document: Document, configuration: DocumentConfiguration | None = None,
+) -> DocumentData:
     """Capture public fields while loaded; serialization needs no ORM session."""
+    configuration = configuration or document_configuration(document)
     return DocumentData.model_validate({
         "id": document.id,
         "kb_id": document.kb_id,
@@ -23,8 +27,8 @@ def project_document(document: Document) -> DocumentData:
         "file_size": document.file_size,
         "file_meta": deepcopy(document.file_meta),
         "parser_id": document.parser_id,
-        "parser_config": to_legacy(document_configuration(document)),
-        "parent_child_mode": document.parent_child_mode,
+        "parser_config": to_legacy(configuration),
+        "parent_child_mode": configuration.chunk_method == "parent_child",
         "chunk_num": document.chunk_num,
         "progress": document.progress,
         "progress_msg": document.progress_msg,
@@ -37,8 +41,13 @@ def project_document(document: Document) -> DocumentData:
     })
 
 
-def document_to_data(document: Document) -> dict[str, Any]:
-    return project_document(document).model_dump(mode="json")
+def document_to_data(
+    document: Document, configuration: DocumentConfiguration | None = None,
+    *, locale: str = "zh",
+) -> dict[str, Any]:
+    data = project_document(document, configuration).model_dump(mode="json")
+    data["progress_msg"] = localize_dispatch_progress(data["progress_msg"], locale)
+    return data
 
 
 def project_knowledge(
@@ -65,8 +74,10 @@ def project_knowledge(
         "video2text_id": knowledge.video2text_id,
         "doc_num": knowledge.doc_num,
         "chunk_num": knowledge.chunk_num,
-        "parser_id": knowledge.parser_id,
-        "parser_config": to_legacy(knowledge_configuration(knowledge)),
+        "parser_id": None if knowledge.is_qa else knowledge.parser_id,
+        "parser_config": (
+            None if knowledge.is_qa else to_legacy(knowledge_configuration(knowledge))
+        ),
         "external_id": knowledge.external_id,
         "status": knowledge.status,
         "created_at": knowledge.created_at,

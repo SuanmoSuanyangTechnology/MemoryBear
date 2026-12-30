@@ -54,7 +54,6 @@ from src.schemas.memory_config import (
     ReflectionMutationData,
     SceneCommunityConfigData,
     SceneConfigData,
-    SimpleSceneData,
     ValidateConfigResult,
     WorkspaceActiveConfigData,
 )
@@ -194,20 +193,6 @@ class MemoryConfigHandler:
                 request, error, "memory_config.error.query_failed"
             )
         return success(data)
-
-    async def list_simple_scenes(
-        self, principal: MemoryPrincipal, request: Request
-    ) -> ApiResponse[list[SimpleSceneData]] | JSONResponse:
-        try:
-            data = await self.query.simple_scenes(principal.workspace_id)
-        except Exception:
-            logger.exception("list_simple_scenes failed")
-            return error_response(
-                request,
-                200,
-                failure(BizCode.INTERNAL_ERROR, "查询失败", "场景查询失败，请稍后重试"),
-            )
-        return success(data, "查询成功")
 
     async def read_confidence_calibration(
         self, principal: MemoryPrincipal, config_id: UUID, request: Request
@@ -806,6 +791,15 @@ class MemoryConfigHandler:
     ) -> ApiResponse[ConfigUpdateResult] | JSONResponse:
         try:
             result = await self.mutation.update_extracted(body, principal.workspace_id)
+        except NoFieldsToUpdateError:
+            return error_response(
+                request,
+                200,
+                failure(
+                    BizCode.INVALID_PARAMETER,
+                    translate_request(request, "memory_config.error.no_fields_to_update"),
+                ),
+            )
         except InvalidConfigIdError as exc:
             if principal.source == SOURCE_EXTERNAL:
                 return error_response(

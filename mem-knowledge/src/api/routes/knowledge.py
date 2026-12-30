@@ -28,6 +28,7 @@ from ...rag.knowledge_graph.config import (
     resolve_graph_pipeline,
 )
 from ...rag.knowledge_graph.elasticsearch_store import GraphElasticsearchStore
+from ...repositories import knowledge as knowledge_repository
 from ...repositories.chunk_reads import deleting_sources
 from ...repositories.file import visible_file
 from ...repositories.model_registry import AsyncSQLModelRegistry
@@ -36,6 +37,7 @@ from ...services import file as file_service
 from ...services import graph as graph_service
 from ...services import knowledge as knowledge_service
 from ...services import knowledge_copy as knowledge_copy_service
+from ...services.chunk_policy import effective_parent_child_mode
 from ...services.document_upload_policy import DOCUMENT_UPLOAD_EXTENSIONS
 from ...services.knowledge_commands import (
     dispatch_graph_transition,
@@ -62,6 +64,7 @@ from ..dependencies import (
     get_runtime,
     get_source,
     require_knowledge_copy_principal,
+    supports_qa_libraries,
 )
 from ..error_handlers import render_error
 from ..knowledge_capacity import check_workspace_capacity
@@ -122,11 +125,10 @@ def _success(
 @router.get("/knowledgetype", response_model=SuccessEnvelope[list[str]])
 @exempt("知识库类型枚举：公开字典接口")
 async def get_knowledge_types(request: Request) -> SuccessEnvelope[list[str]]:
-    return _success(
-        request,
-        list(KnowledgeType),
-        "Successfully obtained the knowledge type",
-    )
+    types = [kind.value for kind in KnowledgeType if kind != KnowledgeType.QA]
+    if await get_source(request) is KnowledgeRetrievalSource.EXTERNAL_API:
+        types.append(KnowledgeType.QA.value)
+    return _success(request, types, "Successfully obtained the knowledge type")
 
 
 @router.get("/permissiontype", response_model=SuccessEnvelope[list[str]])
@@ -341,12 +343,20 @@ async def copy_knowledge(
 ) -> SuccessEnvelope[dict[str, Any]]:
     await check_workspace_capacity(request, runtime, principal)
     async with runtime.database.async_session() as db:
-        data = await knowledge_copy_service.copy_knowledge_configuration(
-            db,
-            knowledge_id,
-            principal,
-            name=name,
+        source = await knowledge_repository.get_knowledge_by_id_in_workspace_async(
+            db, knowledge_id, principal.workspace_id
         )
+        if source is not None and source.is_qa:
+            from ...services.qa.copy import copy_library
+
+            data = await copy_library(db, source, principal, name)
+        else:
+            data = await knowledge_copy_service.copy_knowledge_configuration(
+                db,
+                knowledge_id,
+                principal,
+                name=name,
+            )
     return _success(
         request,
         data,
@@ -395,12 +405,7 @@ async def get_knowledge_chunk_policy(
         knowledge = await knowledge_service.get_knowledge(db, knowledge_id, principal)
         if knowledge is None:
             raise knowledge_service._not_found()
-        config = await AsyncParserConfigurationRepository(db).get_effective_knowledge(knowledge_id)
-        if config is None:
-            raise KnowledgeError.from_code("KB_KNOWLEDGE_PARSER_CONFIG_INVALID")
-        parent_child_mode = (
-            None if config.chunk_method is None else config.chunk_method == "parent_child"
-        )
+        parent_child_mode = await effective_parent_child_mode(db, knowledge)
         allowed_extensions = [] if knowledge.is_folder else list(DOCUMENT_UPLOAD_EXTENSIONS)
     return _success(
         request,
@@ -433,6 +438,7 @@ async def update_knowledge(
             knowledge_id,
             update_data,
             principal,
+            allow_qa_share=source is KnowledgeRetrievalSource.MANAGER_API,
             max_folder_depth=runtime.settings.kb_knowledge_folder_max_depth,
         )
         await authorize_update(plan)
@@ -565,6 +571,7 @@ async def delete_knowledge(
             db,
             knowledge_id,
             principal,
+            allow_qa=supports_qa_libraries(request),
         )
     if outcome.invalidate_workspace_id is not None:
         await knowledge_service.invalidate_storage_type_cache(
@@ -748,7 +755,7 @@ async def export_knowledge_qa_csv(
 
 @router.post(
     "/{kb_id}/batch-download",
-    dependencies=[Depends(require_knowledge_action("download"))],
+    dependencies=[Depends(require_knowledge_action("export"))],
 )
 async def kb_batch_download(
     kb_id: uuid.UUID,

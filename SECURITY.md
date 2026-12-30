@@ -2,9 +2,9 @@
 
 ## Reporting a vulnerability
 
-Please report suspected vulnerabilities privately using [GitHub's vulnerability report form](https://github.com/SuanmoSuanyangTechnology/MemoryBear/security/advisories/new). If you cannot use the form, email [jiezhimin@redbearai.com](mailto:jiezhimin@redbearai.com) or [sunke@redbearai.com](mailto:sunke@redbearai.com). Please keep vulnerability details out of public issues and pull requests.
+Please report suspected vulnerabilities privately using [GitHub's vulnerability report form](https://github.com/SuanmoSuanyangTechnology/MemoryBear/security/advisories/new). If you cannot use the form, please email to [jiezhimin@redbearai.com](mailto:jiezhimin@redbearai.com), [sunke@redbearai.com](mailto:sunke@redbearai.com) or [liuzhiyong@redbearai.com](mailto:liuzhiyong@redbearai.com). Please keep vulnerability details out of public issues and pull requests.
 
-Include the affected version or commit, the permissions needed, what you observed, and the potential impact. If available, include steps that help maintainers verify the behavior. Remove credentials and personal or customer data from any logs or screenshots you share.
+Kindly please specify the affected version or commit, required permissions, observations, and potential impact. If possible, include steps for maintainers to reproduce and verify the behavior. Remove credentials and personal or customer data from any logs or screenshots you share.
 
 ## 私密报告安全漏洞
 

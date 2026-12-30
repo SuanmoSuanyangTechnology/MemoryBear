@@ -334,7 +334,7 @@ async def load_generation_models(runtime, workspace_id: UUID) -> tuple[UUID, UUI
         raise ConfigurationError(f"Configuration not found: config_id={config_id}")
     if row["workspace_id"] is None:
         raise ConfigurationError(f"Workspace not found for config {config_id}")
-    use_preset = bool(row["is_default_config"]) and row["preset_id"] is not None
+    use_preset = False
     models = ModelConfigRepository(runtime.postgres)
     resolved = {}
     for slot, family, required in (

@@ -78,7 +78,9 @@ def ref_from_snapshot(snapshot: "ModelRuntimeSnapshot") -> RemoteInvokeRef:
     )
 
 
-def ref_from_model_info(info: "ModelInfo") -> RemoteInvokeRef:
+def ref_from_model_info(
+    info: ModelInfo, *, workspace_id: UUID | None = None
+) -> RemoteInvokeRef:
     """Runtime model view (non-decrypting ``ModelInfo``) -> reference: same policy as :func:`ref_from_snapshot`.
 
     A view missing attribution (``model_config_id`` / ``tenant_id``) cannot be
@@ -95,6 +97,7 @@ def ref_from_model_info(info: "ModelInfo") -> RemoteInvokeRef:
     return RemoteInvokeRef(
         config_id=UUID(str(config_id)),
         tenant_id=UUID(str(tenant_id)),
+        workspace_id=workspace_id,
     )
 
 

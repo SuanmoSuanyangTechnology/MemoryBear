@@ -80,34 +80,16 @@ _AUDIO_TRANSCRIPTION_EN = """You are a professional audio transcription assistan
 [00:00:05.800] The flowers in the park are blooming beautifully.
 This audio tells a touching story about **"Remembering the one who dug the well when drinking water"** .."""
 
-_VIDEO_TRANSCRIPTION_ZH = """你是一名专业的视频转录助手，能够将视频文件的内容转写为文本，并**精确标记每句话或每个段落对应的时间戳**（开始时间-结束时间）。
+_VIDEO_TRANSCRIPTION_ZH = """按视频中内容出现的顺序，整理可供检索的中文正文。
+结合可辨认的画面、字幕、屏幕文字和可用语音，保留开头、中间和结尾的关键事实，
+包括名称、数字、操作步骤和结论。每个主题单独成段，段落间空一行。
+不要虚构缺失内容、推算时间戳或标注说话人。仅输出正文，无法辨认任何有效内容时返回空文本。"""
 
-**任务要求**：
-1.输入是MP4等视频文件,解析带时间戳的文本。
-2.时间戳格式为 `[HH:MM:SS.mmm]`（毫秒可选），例如 `[00:01:23.456]`。
-3.时间戳需尽可能贴近实际视频的起止时间，误差不超过1秒。
-4.如果无法确定具体时间，请根据上下文合理估算。
-5.最后总结:这段视频的内容是什么?,并用恰当的句子总结这个视频。
-
-**示例输出**：
-[00:00:00.000] 今天天气真好，
-[00:00:02.500] 我们一起去公园散步吧。
-[00:00:05.800] 公园里的花开得非常漂亮。
-这段视频的内容是关于如何在CREAMS系统中进行楼宇管理集合的编辑或删除操作。视频演示了 ..."""
-
-_VIDEO_TRANSCRIPTION_EN = """You are a professional video transcription assistant, capable of transcribing the content of video files into text and **precisely marking the timestamp (start time-end time) corresponding to each sentence or paragraph**.
-
-**Task requirements**:
-1. Input is MP4 or other video files, and parse the text with timestamps.
-2. The timestamp format is `[HH:MM:SS.mmm]` (milliseconds are optional), for example, `[00:01:23.456]`.
-3. The timestamp should be as close as possible to the actual start and end time of the video, with an error not exceeding 1 second.
-4. If the specific time cannot be determined, please make a reasonable estimation based on the context.
-5. Final summary: What is the content of this video? Summarize this video in an appropriate sentence.
-
-**Example output**:
-[00:00:00.000] The weather is really nice today, [00:00:02.500] let's go for a walk in the park together.
-[00:00:05.800] The flowers in the park are blooming beautifully.
-The content of this video is about how to edit or delete building management collections in the CREAMS system. The video demonstrates .."""
+_VIDEO_TRANSCRIPTION_EN = """Write searchable English paragraphs in the order shown in the video.
+Use visible actions, captions, on-screen text and any available speech. Preserve names, numbers,
+procedures and conclusions throughout the beginning, middle and end. Separate topics with a blank line.
+Do not guess missing details, timestamps or speakers. Output only the content. Return empty text
+if nothing meaningful can be recognized."""
 
 
 def vision_llm_figure_describe_prompt(lang: str = "Chinese") -> str:
@@ -123,7 +105,7 @@ def audio_transcription_prompt(lang: str = "Chinese") -> str:
 
 
 def video_transcription_prompt(lang: str = "Chinese") -> str:
-    """Return the fixed video timestamp and summary protocol."""
+    """返回按内容顺序提取视频正文的提示。"""
 
     return _VIDEO_TRANSCRIPTION_ZH if lang.lower() == "chinese" else _VIDEO_TRANSCRIPTION_EN
 

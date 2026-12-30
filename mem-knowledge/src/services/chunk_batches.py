@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
-from ..models.owned import Chunk, Document, Knowledge
+from ..models.owned import FILE_ROLE_SOURCE, Chunk, Document, File, Knowledge
 from ..rag.models.chunk import DocumentChunk
 from ..repositories.chunks import (
     BatchSuperseded,
@@ -21,12 +21,15 @@ from ..repositories.chunks import (
     check_relations,
     chunk_rows,
     document_for_update,
+    edit_batch_id,
     insert_chunk,
     outstanding,
     require_chunk_type,
     retire,
     settle_count,
 )
+from ..repositories.document import DocumentBatchScope
+from ..tasks.dispatch import BatchRechunkQAError, TaskNotPublishedError
 from ..utils.datetime_utils import utcnow_naive
 from ..utils.progress import add_progress, progress_line
 from ..utils.progress_errors import failure, model_advice, update_retry
@@ -42,7 +45,6 @@ def _set_batch(document: Document, batch: str, mode: str) -> None:
     document.active_batch_mode = mode
     document.active_batch_sealed_at = None
     document.active_batch_handoffs = []
-    document.pending_handoffs = []
     document.progress = 0.0
     document.progress_msg = progress_line("正在排队，等待处理")
     document.run = 0
@@ -60,34 +62,68 @@ def _retire_batch_rows(db: Session, document: Document, batch: str) -> None:
             settle_count(document, row)
 
 
+def processing_busy(run: int | None, batch: str | None, progress: float | None) -> bool:
+    return run == 1 or (batch is not None and (progress is None or progress >= 0))
+
+
 def register_batch(
     runtime: ProcessRuntime, document_id: uuid.UUID, batch: str, mode: str,
-    *, existing_document: bool = False,
-) -> None:
-    """先登记任务 ID，再允许发布。重试发布同一 ID 不清空已写数据。"""
-    before_batch(runtime, document_id, pickup=True)
+    *, existing_document: bool = False, rechunk_scope: DocumentBatchScope | None = None,
+) -> tuple[str, str] | None:
+    """先登记任务 ID 再发布。批量重新解析返回登记时的存储键和文件名。"""
+    try:
+        if rechunk_scope is None or document_id not in rechunk_scope.initialized_ids:
+            before_batch(runtime, document_id, pickup=True)
+    except KnowledgeError as exc:
+        if rechunk_scope is None or exc.code == "KB_DOCUMENT_NOT_FOUND":
+            raise
+        # Legacy index preparation failed before publication, not a busy document.
+        raise TaskNotPublishedError() from exc
     with runtime.database.sync_session() as db, db.begin():
-        document = document_for_update(db, document_id)
+        doc_type = None
+        if rechunk_scope is None:
+            document = document_for_update(db, document_id)
+        else:
+            row = rechunk_scope.lock_rechunk_document(db, document_id)
+            if row is None:
+                raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
+            document, doc_type = row
         if document is None or document.chunks_delete_requested_at is not None:
             raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
+        if doc_type == "qa":
+            raise BatchRechunkQAError()
         if batch.startswith("qa:"):
             require_chunk_type(document, "qa")
         if batch in {document.active_batch_id, document.last_completed_batch_id}:
-            return
-        # 先在同一文档锁内判定资格，再写进度。追加不得取消上一批，更不能清掉交接。
-        busy = document.active_batch_id is not None and document.progress >= 0
+            return None
+        # 整篇替换不等待旧 Wiki 或图谱交接。追加仍依赖上一批，不能抢占。
         if (
-            busy or document.pending_handoffs or document.run == 1
+            processing_busy(document.run, document.active_batch_id, document.progress)
+            or (mode != "replace" and document.pending_handoffs)
             or (mode == "append" and (document.run == 2 or document.active_batch_id))
             or (existing_document and document.progress != 1)
         ):
             raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="document busy")
         _set_batch(document, batch, mode)
+        if rechunk_scope is None:
+            return None
+        # 等待文档锁期间来源同步可能已替换原件。复核库状态时一并读取最新派发参数。
+        db.flush()
+        source = db.execute(
+            select(File.file_key, File.file_name).where(
+                File.id == document.file_id,
+                File.kb_id == rechunk_scope.library_query().scalar_subquery(),
+                File.file_role == FILE_ROLE_SOURCE, File.file_ext != "folder",
+            )
+        ).one_or_none()
+        if source is None or not source.file_key or not source.file_key.strip():
+            raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
+        return source.file_key, source.file_name
 
 
 def dispatch_failed(
     runtime: ProcessRuntime, document_id: uuid.UUID, batch: str, *, unpublished: bool,
-    restore_ready: bool = False,
+    restore_ready: bool = False, record_code: bool = False,
 ) -> None:
     """发布失败只能修改自己的排队状态，不干扰先到的 Worker 或后续任务。"""
     with runtime.database.sync_session() as db, db.begin():
@@ -96,10 +132,14 @@ def dispatch_failed(
                 or document.active_batch_sealed_at or document.chunks_delete_requested_at):
             return
         document.progress = -1.0
-        document.progress_msg = progress_line(
-            "未能开始处理，请稍后重试。如问题持续，请联系管理员" if unpublished
-            else "暂时无法确认任务是否已提交，请稍后刷新，避免重复提交"
-        )
+        if record_code:
+            reason = "KB_TASK_DISPATCH_FAILED" if unpublished else "KB_TASK_DISPATCH_UNKNOWN"
+        else:
+            reason = (
+                "未能开始处理，请稍后重试。如问题持续，请联系管理员" if unpublished
+                else "暂时无法确认任务是否已提交，请稍后刷新，避免重复提交"
+            )
+        document.progress_msg = progress_line(reason)
         if unpublished:
             document.active_batch_id = None
             document.active_batch_mode = None
@@ -155,8 +195,12 @@ def start_batch(
                 document.progress_msg = progress_line("正在重新建立分块索引")
                 complete_batch(db, document)
             return None
+        # 排队时 active_batch_id 已暂停旧交接。等 Worker 接管后再清理，
+        # 这样确认未发布并撤销登记时，原批次仍可继续交接。
+        document.pending_handoffs = []
+        document.chunks_handoff_retry_at = None
         db.flush()
-        # Wiki 创建轮次会重置文档状态。持有相同批次锁，先建立轮次再置 run=1。
+        # 同一批次内登记 Wiki 来源，文档进度只由源任务维护。
         wiki = _source_start(db, document_id, batch.split(":", 1)[1], replace=True)
         if document.run != 1:
             document.process_begin_at = utcnow_naive()
@@ -213,6 +257,7 @@ def persist_batch(
     handoffs: list[str],
 ) -> None:
     records = _stable_chunks(document_id, batch, chunks)
+    edits = edit_batch_id(batch)
     # 关系目标先落库，因此前几个事务里的引用也始终有效。
     records.sort(key=lambda row: (not row.reference_only, row.sort_id, row.chunk_id))
     # 首批写入前检查整批角色，避免非法末项造成合法前缀已经落库。
@@ -249,38 +294,56 @@ def persist_batch(
                     status=int(document.status == 1 and data.is_enabled),
                 )
                 if row := known.get(data.chunk_id):
+                    if row.batch_id == edits:
+                        continue  # 接口修改或删除后，同一任务重投不得覆盖。
+                    if document.active_batch_mode == "append":
+                        # 两次写入之间用户可能新增或删除了 QA，已分配的位置不变。
+                        value = replace(value, sort_id=row.sort_id)
                     if row.deleted or row.batch_id != batch or ChunkData.from_row(row) != value:
                         raise InvalidChunk("batch_replay")
                 else:
-                    check_relations(db, document, value)
+                    try:
+                        check_relations(db, document, value)
+                    except InvalidChunk:
+                        # 父块先于子块落库，用户可能已在两页之间删除了它。
+                        ref = value.parent_id or value.source_chunk_id
+                        parent = db.get(Chunk, (document.id, ref)) if ref else None
+                        if parent is None or not parent.deleted or parent.batch_id != edits:
+                            raise
+                        retire(insert_chunk(db, document, value, batch=edits))
+                        continue
                     insert_chunk(db, document, value, batch=batch)
                 # 同一页内的子块/QA 可能引用刚写入的父块或来源块。
                 if value.reference_only:
                     db.flush()
     with runtime.database.sync_session() as db, db.begin():
         document = _check_batch(document_for_update(db, document_id), batch)
-        actual = set(
-            db.scalars(
-                select(Chunk.chunk_id).where(
-                    Chunk.document_id == document_id,
-                    Chunk.batch_id == batch,
-                    Chunk.deleted.is_(False),
-                )
+        # 仅本轮显式变更过的 ID 可以缺席；其他缺失或多出的解析块仍报错。
+        expected = {data.chunk_id for data in records}
+        for key, owner, deleted in db.execute(
+            select(Chunk.chunk_id, Chunk.batch_id, Chunk.deleted).where(
+                Chunk.document_id == document_id, Chunk.batch_id.in_((batch, edits))
             )
-        )
-        if actual != {data.chunk_id for data in records}:
+        ):
+            if owner == batch and (deleted or key not in expected):
+                raise InvalidChunk("batch_replay")
+            expected.discard(key)
+        if expected:
             raise InvalidChunk("batch_replay")
         if document.active_batch_mode == "replace":
             for row in db.scalars(
                 chunk_rows(document_id)
                 .where(
                     Chunk.batch_id.is_distinct_from(batch),
+                    Chunk.batch_id.is_distinct_from(edits),
                     or_(Chunk.deleted.is_(False), Chunk.index_status == "failed"),
                 )
                 .order_by(Chunk.chunk_id)
                 .with_for_update()
             ):
                 retire(row)
+                # 旧块已在本事务中撤下。取消或索引失败时也不能继续计数。
+                settle_count(document, row)
         document.chunks_initialized = True
         document.active_batch_sealed_at = utcnow_naive()
         document.active_batch_handoffs = handoffs
@@ -376,7 +439,6 @@ def complete_batch(db: Session, document: Document) -> None:
         return
     target_rows = (
         Chunk.document_id == document.id,
-        Chunk.batch_id == batch,
         Chunk.deleted.is_(False),
         Chunk.chunk_type.is_distinct_from("parent"),
         or_(Chunk.chunk_type.is_distinct_from("qa"), Chunk.source_chunk_id.is_(None)),
@@ -387,19 +449,25 @@ def complete_batch(db: Session, document: Document) -> None:
             .where(
                 Chunk.document_id == document.id,
                 Chunk.counted_in_document,
-                or_(Chunk.batch_id.is_distinct_from(batch), Chunk.deleted),
+                Chunk.deleted,
             )
             .values(counted_in_document=False)
         )
+        # 已独立收到回执的接口写入参与本次汇总；尚在排队的由后续回执结算。
+        target_rows += (or_(Chunk.batch_id == batch, Chunk.counted_in_document),)
         document.chunk_num = db.scalar(select(func.count()).select_from(Chunk).where(*target_rows))
     else:
+        target_rows += (Chunk.batch_id == batch,)
         extra = db.scalar(
             select(func.count())
             .select_from(Chunk)
             .where(*target_rows, Chunk.counted_in_document.is_(False))
         )
         document.chunk_num = (document.chunk_num or 0) + extra
-    db.execute(update(Chunk).where(*target_rows).values(counted_in_document=True))
+    db.execute(
+        update(Chunk).where(*target_rows, Chunk.counted_in_document.is_(False))
+        .values(counted_in_document=True)
+    )
     document.pending_handoffs = document.active_batch_handoffs
     document.chunks_handoff_retry_at = None
     document.active_batch_handoffs = []
@@ -408,8 +476,9 @@ def complete_batch(db: Session, document: Document) -> None:
     document.active_batch_mode = None
     document.active_batch_sealed_at = None
     document.run = 0
-    if not any(sink.startswith("wiki") for sink in document.pending_handoffs):
-        document.progress = 1.0
+    # 文档状态只表示源文档解析、分块和索引是否完成。Wiki 是完成分块后的
+    # 异步交接，不能阻塞文档及其分块列表变为可见。
+    document.progress = 1.0
     if document.process_begin_at is not None:
         document.process_duration = (utcnow_naive() - document.process_begin_at).total_seconds()
     result = f"分块处理完成，共 {document.chunk_num} 个分块"
@@ -419,10 +488,8 @@ def complete_batch(db: Session, document: Document) -> None:
     if "wiki_incomplete" in document.pending_handoffs:
         result += "，部分问答未导入"
     elif "wiki" in document.pending_handoffs:
-        result += "，等待整理 Wiki"
-    if "graph" in document.pending_handoffs:
-        result += "，知识图谱将单独更新"
-    if not is_qa and document.process_begin_at and not document.pending_handoffs:
+        result += "，Wiki 将单独整理"
+    elif not is_qa and document.process_begin_at:
         seconds = int(document.process_duration)
         if seconds >= 0:
             result += f"，用时 {seconds} 秒" if seconds else "，用时不足 1 秒"

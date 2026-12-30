@@ -47,7 +47,8 @@ LIMIT $limit
 # 按频次倒序取前 $limit 条。
 RAW_ENTITY_TAGS_QUERY = (
     "MATCH (e:ExtractedEntity) "
-    "WHERE e.end_user_id = $id AND e.entity_type <> '生命体' "
+    "WHERE e.end_user_id = $id AND e.delete_at IS NULL "
+    "AND e.entity_type <> '生命体' "
     "AND e.name IS NOT NULL AND NOT e.name IN $names_to_exclude "
     "RETURN e.name AS name, count(e) AS frequency "
     "ORDER BY frequency DESC "
@@ -60,6 +61,7 @@ RAW_ENTITY_TAGS_QUERY = (
 TOP_PROFILE_ENTITIES_QUERY = (
     "MATCH (e:ExtractedEntity) "
     "WHERE ($end_user_id IS NULL OR e.end_user_id = $end_user_id) "
+    "AND e.delete_at IS NULL "
     "AND e.entity_type <> '生命体' "
     "AND e.name IS NOT NULL "
     "AND NOT e.name IN $names_to_exclude "
@@ -185,6 +187,7 @@ ASSISTANT_ENTITY_ALIASES_QUERY = (
 SEMANTIC_EXPLICIT_RECORDS_QUERY = """
         MATCH (e:ExtractedEntity)
         WHERE e.end_user_id = $end_user_id
+          AND e.delete_at IS NULL
           AND e.is_explicit_memory = true
         RETURN elementId(e) AS id,
                e.name AS name,
@@ -200,6 +203,7 @@ SEMANTIC_DETAIL_RECORD_QUERY = """
         MATCH (e:ExtractedEntity)
         WHERE elementId(e) = $memory_id
           AND e.end_user_id = $end_user_id
+          AND e.delete_at IS NULL
           AND e.is_explicit_memory = true
         RETURN e.name AS name,
                e.description AS core_definition,

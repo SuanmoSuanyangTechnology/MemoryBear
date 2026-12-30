@@ -380,8 +380,11 @@ def write_workspace_total_memory(
     # 触发 Celery 异步任务
     from app.celery_app import celery_app
     task = celery_app.send_task(
-        "app.tasks.write_total_memory_task",
-        kwargs={"workspace_id": str(workspace_id)}
+        TaskName.MEMORY_INCREMENT_WRITE_TOTAL.value,
+        kwargs={"workspace_id": str(workspace_id)},
+        queue=QueueName.MEMORY_JOBS.value,
+        priority=int(TaskPriority.NORMAL),
+        declare=[_MEMORY_JOBS_QUEUE],
     )
     
     api_logger.info(f"已触发记忆总量统计任务，task_id: {task.id}")

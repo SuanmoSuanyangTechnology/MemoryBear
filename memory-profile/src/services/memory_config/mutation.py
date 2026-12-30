@@ -244,18 +244,9 @@ class MemoryConfigMutationService:
     async def update_basic(self, body: ConfigUpdateBody, workspace_id: UUID) -> ConfigUpdateResult:
         config_id = await resolve_config_id(self.repository, body.config_id)
         await require_owned_config_exists(self.repository, config_id, workspace_id)
-        if body.config_name is None and body.config_desc is None and body.scene_id is None:
-            raise NoFieldsToUpdateError("config_name, config_desc, scene_id")
-        values: dict[str, Any] = {}
-        if body.config_name is not None:
-            values["config_name"] = body.config_name
-        if body.config_desc is not None:
-            values["config_desc"] = body.config_desc
-        # scene_id is compatibility-only: accepting it must not restore writes to
-        # the retired ontology project. A scene_id-only request is a successful no-op.
-        # 在v0.5.11实现这些契约变更和字段收缩。
+        values = body.model_dump(exclude={"config_id"}, exclude_none=True)
         if not values:
-            return ConfigUpdateResult(affected=1)
+            raise NoFieldsToUpdateError("config_name, config_desc")
         if not await self.mutations.update_owned(config_id, workspace_id, values):
             raise ConfigNotFoundError(str(config_id))
         return ConfigUpdateResult(affected=1)
@@ -265,14 +256,9 @@ class MemoryConfigMutationService:
     ) -> ConfigUpdateResult:
         config_id = await resolve_config_id(self.repository, body.config_id)
         await require_owned_config_exists(self.repository, config_id, workspace_id)
-        values = body.model_dump(exclude_unset=True)
-        values.pop("config_id", None)
-        # Compatibility-only request field; keep accepting it without persisting
-        # legacy ontology-derived configuration.
-        # 在v0.5.11实现这些契约变更和字段收缩。
-        values.pop("pruning_scene", None)
+        values = body.model_dump(exclude={"config_id"}, exclude_unset=True)
         if not values:
-            return ConfigUpdateResult(affected=1)
+            raise NoFieldsToUpdateError("No extraction settings provided")
         if not await self.mutations.update_owned(config_id, workspace_id, values):
             raise ConfigQueryError("配置不存在")
         return ConfigUpdateResult(affected=1)

@@ -17,17 +17,21 @@ from src.modules.implicit_memory.handler import (
     ListApiResponse,
     ObjectApiResponse,
 )
+from src.permission_runtime import require_tenant_menu
 from src.schemas.implicit_memory_generation import GenerateProfileRequest
 
 router = APIRouter(prefix="/memory/implicit-memory", tags=["Implicit Memory"])
 Context = Annotated[MemoryPrincipal, Depends(require_memory_context)]
+_USER_MEMORY = Depends(
+    require_tenant_menu("business.user_memory", resource_guard="current_workspace")
+)
 
 
 def _handler(request: Request) -> ImplicitMemoryHandler:
     return ImplicitMemoryHandler(request.app.state.runtime)
 
 
-@router.get("", response_model=AggregateApiResponse)
+@router.get("", response_model=AggregateApiResponse, dependencies=[_USER_MEMORY])
 @external_api
 async def aggregate(
     request: Request,
@@ -37,7 +41,8 @@ async def aggregate(
     return await _handler(request).aggregate(context, end_user_id)
 
 
-@router.get("/check-data/{end_user_id}", response_model=ExistsApiResponse)
+@router.get("/check-data/{end_user_id}", response_model=ExistsApiResponse, dependencies=[_USER_MEMORY])
+@external_api
 async def check_data(
     request: Request,
     context: Context,
@@ -46,7 +51,8 @@ async def check_data(
     return await _handler(request).check_data(context, end_user_id)
 
 
-@router.get("/preferences/{end_user_id}", response_model=ListApiResponse)
+@router.get("/preferences/{end_user_id}", response_model=ListApiResponse, dependencies=[_USER_MEMORY])
+@external_api
 async def preferences(
     request: Request,
     context: Context,
@@ -68,27 +74,28 @@ async def preferences(
     )
 
 
-@router.get("/portrait/{end_user_id}", response_model=ObjectApiResponse)
+@router.get("/portrait/{end_user_id}", response_model=ObjectApiResponse, dependencies=[_USER_MEMORY])
+@external_api
 async def portrait(
     request: Request,
     context: Context,
     end_user_id: str,
-    include_history: Annotated[bool, Query()] = False,
 ) -> ObjectApiResponse:
     return await _handler(request).portrait(context, end_user_id)
 
 
-@router.get("/interest-areas/{end_user_id}", response_model=ObjectApiResponse)
+@router.get("/interest-areas/{end_user_id}", response_model=ObjectApiResponse, dependencies=[_USER_MEMORY])
+@external_api
 async def interest_areas(
     request: Request,
     context: Context,
     end_user_id: str,
-    include_trends: Annotated[bool, Query()] = False,
 ) -> ObjectApiResponse:
     return await _handler(request).interest_areas(context, end_user_id)
 
 
-@router.get("/habits/{end_user_id}", response_model=ListApiResponse)
+@router.get("/habits/{end_user_id}", response_model=ListApiResponse, dependencies=[_USER_MEMORY])
+@external_api
 async def habits(
     request: Request,
     context: Context,
@@ -110,6 +117,7 @@ async def habits(
 
 
 @router.post("/generate_profile", response_model=ObjectApiResponse)
+@external_api
 async def generate_profile(
     request: Request,
     context: Context,

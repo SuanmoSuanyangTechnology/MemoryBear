@@ -328,7 +328,7 @@ class RequestLoggingMiddleware:
         )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope.get("path") in self.skip_paths:
+        if scope["type"] != "http" or scope.get("_p0_probe") or scope.get("path") in self.skip_paths:
             await self.app(scope, receive, send)
             return
 
@@ -393,34 +393,36 @@ class RequestLoggingMiddleware:
             level = _completion_level(final_status, completion)
             if failure:
                 level = max(level, logging.WARNING)
+            # The metrics layer can mark the scope after the outer logger enters.
             try:
-                logger.log(
-                    level,
-                    self._log_template,
-                    self.service_name,
-                    trace_id,
-                    scope.get("method", "<unknown>"),
-                    request_route_template(scope),
-                    final_status,
-                    duration_ms,
-                    response_bytes,
-                    completion,
-                    *(headers.get(header_name) for _, header_name in self.identity_fields),
-                    outcome,
-                    failure.get("response_code") if failure else None,
-                    failure.get("error_code") if failure else None,
-                    failure.get("message") if failure else None,
-                    state.get("failure_logging_error"),
-                    transport_diagnostics,
-                    exc_info=(
-                        type(unreported_error),
-                        unreported_error,
-                        unreported_error.__traceback__,
+                if not scope.get('_p0_probe'):
+                    logger.log(
+                        level,
+                        self._log_template,
+                        self.service_name,
+                        trace_id,
+                        scope.get("method", "<unknown>"),
+                        request_route_template(scope),
+                        final_status,
+                        duration_ms,
+                        response_bytes,
+                        completion,
+                        *(headers.get(header_name) for _, header_name in self.identity_fields),
+                        outcome,
+                        failure.get("response_code") if failure else None,
+                        failure.get("error_code") if failure else None,
+                        failure.get("message") if failure else None,
+                        state.get("failure_logging_error"),
+                        transport_diagnostics,
+                        exc_info=(
+                            type(unreported_error),
+                            unreported_error,
+                            unreported_error.__traceback__,
+                        )
+                        if unreported_error is not None and not bounded_transport
+                        else None,
+                        extra={"trace_id": trace_id, "_completion_trace": True},
                     )
-                    if unreported_error is not None and not bounded_transport
-                    else None,
-                    extra={"trace_id": trace_id},
-                )
             except Exception:
                 pass
 

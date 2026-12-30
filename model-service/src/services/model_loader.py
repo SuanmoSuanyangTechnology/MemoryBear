@@ -74,6 +74,9 @@ def _sync_model(db: Session, data: dict) -> tuple[bool, UUID | None]:
         .where(ModelBase.name == data["name"], ModelBase.provider == data["provider"])
         .with_for_update()
     ).one()
+    # Gateway-synced catalog rows are owned by catalog sync; YAML seeds must not overwrite them.
+    if getattr(existing, "upstream_catalog_id", None) is not None:
+        return False, None
     if existing.is_official is not True:
         return False, None
 

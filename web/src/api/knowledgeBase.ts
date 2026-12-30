@@ -238,8 +238,8 @@ export const deleteMetadataField = (kb_id: string, metadata_id: string) => {
   return request.delete(`/knowledges/${kb_id}/metadata/${metadata_id}`);
 }
 // 获取单个文档元数据
-export const getDocumentMetadata = (document_id: string) => {
-  return request.get(`/documents/${document_id}/metadata`);
+export const getDocumentMetadata = (document_id: string, data?: { include_unbound?: boolean; }) => {
+  return request.get(`/documents/${document_id}/metadata`, data);
 }
 // 批量更新文档元数据
 export const batchUpdateDocumentMetadata = (data: Array<{ document_id: string; metadata: Record<string, any>; }>) => {

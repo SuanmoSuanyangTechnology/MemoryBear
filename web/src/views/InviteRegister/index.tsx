@@ -6,7 +6,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import { Button, Input, Form, Progress, App, Flex } from 'antd';
 import { ExclamationCircleFilled } from '@ant-design/icons';
 import type { FormProps } from 'antd';
@@ -32,10 +32,9 @@ const Extra = ({ children }: { children: React.ReactNode }) => (
  * Invite registration component
  */
 const InviteRegister: React.FC = () => {
-  const navigate = useNavigate();
   const { t } = useTranslation();
   const { token } = useParams();
-  const { clearUserInfo, updateLoginInfo } = useUser();
+  const { clearUserInfo, updateLoginInfo, getUserInfo } = useUser();
   const [loading, setLoading] = useState(false);
   const [form] = Form.useForm<LoginForm>();
   const { message } = App.useApp();
@@ -136,7 +135,8 @@ const InviteRegister: React.FC = () => {
     }).then((res) => {
       const response = res as LoginInfo;
       updateLoginInfo(response);
-      navigate('/', { replace: true });
+      // Mirror the login flow: load /menus permissions and jump to the first permitted menu.
+      getUserInfo(true);
     }).finally(() => {
       setLoading(false);
     });

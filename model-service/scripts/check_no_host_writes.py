@@ -7,9 +7,8 @@ Two hard checks (AST + SQL literals):
    the service may only depend on its own modules, `packages/` (redbear-model / auth-sdk)
    and third-party libraries
 2. **No DML against non-owned tables**: `INSERT INTO / UPDATE / DELETE FROM` targets in
-   source strings must belong to `src.models.base.SERVICE_WRITE_TABLES` (the four runtime
-   tables); writes to frozen entities such as model_api_keys or tables of other domains
-   are flagged (those writes belong to the monolith chain, the service is read-only here)
+   source strings must belong to `src.models.base.SERVICE_WRITE_TABLES`; writes to
+   tables of other domains are flagged.
 
 Read-only check, never modifies files. Exit code 0 = pass, 1 = hits (prints file:line and reason).
 

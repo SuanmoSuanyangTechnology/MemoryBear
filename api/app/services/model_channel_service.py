@@ -234,10 +234,14 @@ class ChannelApiKeyService:
         return model_config
 
     @staticmethod
-    def _owned_channel(db: Session, apikey_id: uuid.UUID, tenant_id: uuid.UUID) -> ModelChannel:
+    def _owned_channel(
+        db: Session, apikey_id: uuid.UUID, tenant_id: uuid.UUID, *, manage: bool = False
+    ) -> ModelChannel:
         row = ModelChannelRepository(db).get(apikey_id)
         if row is None or row.tenant_id != tenant_id:
             raise BusinessException("API Key不存在", BizCode.NOT_FOUND)
+        if manage and row.source == ChannelSource.PLATFORM:
+            raise BusinessException("请通过平台授权入口管理该渠道", BizCode.FORBIDDEN)
         return row
 
     # ---- 启用预检（列表/详情可用性探测在 channel_registry，不解密、不落库）----
@@ -450,7 +454,7 @@ class ChannelApiKeyService:
         返回体不变。
         """
         model_config = ChannelApiKeyService._config(db, model_id, tenant_id)
-        row = ChannelApiKeyService._owned_channel(db, apikey_id, tenant_id)
+        row = ChannelApiKeyService._owned_channel(db, apikey_id, tenant_id, manage=True)
         if row.provider != _provider_value(model_config.provider):
             raise BusinessException("该凭据供应商与模型不匹配", BizCode.INVALID_PARAMETER)
         if not row.model_names:
@@ -580,7 +584,13 @@ class ChannelApiKeyService:
         重填 api_key 时先做活体验证（失败 400 零写入）；点名渠道重填不验证。
         点名渠道改 api_base：格式硬校验；仅当绑定模型全部不读取自定义地址时套官方白名单。
         """
-        row = ChannelApiKeyService._owned_channel(db, apikey_id, tenant_id)
+        row = ChannelApiKeyService._owned_channel(
+            db, apikey_id, tenant_id,
+            manage=(
+                data.api_key is not None or data.is_active is not None
+                or "api_base" in data.model_fields_set
+            ),
+        )
         provided = data.model_dump(exclude_unset=True)
         api_key = provided.pop("api_key", None)
         if "api_base" in provided:
@@ -650,7 +660,7 @@ class ChannelApiKeyService:
         2026-09-16 治理批次 G：不再联动停用模型——删除后无渠道模型由 `is_available=false`
         从选择器隐藏（`is_active` 仅用户显式操作）。
         """
-        row = ChannelApiKeyService._owned_channel(db, apikey_id, tenant_id)
+        row = ChannelApiKeyService._owned_channel(db, apikey_id, tenant_id, manage=True)
         provider = _provider_value(row.provider)
         try:
             deleted = ChannelService(db).delete(apikey_id)

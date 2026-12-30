@@ -16,6 +16,7 @@ class Conversation(Base):
     #: The seq this conversation's fallback write sweep has dispatched through.
     #: ``server_default`` matches the API model (the DDL is the API's).
     write_cursor = Column(Integer, nullable=False, default=0, server_default="0")
+    created_at = Column(DateTime, nullable=True)
     updated_at = Column(DateTime, nullable=True)
 
 

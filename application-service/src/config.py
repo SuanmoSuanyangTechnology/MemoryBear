@@ -475,6 +475,12 @@ class AppServiceSettings(BaseSettings):
     memory_enterprise_write_timeout_seconds: float = Field(
         default=30.0, gt=0, validation_alias="MEMORY_ENTERPRISE_WRITE_TIMEOUT_SECONDS"
     )
+    model_speech_internal_token: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias="MODEL_SPEECH_INTERNAL_TOKEN",
+        repr=False,
+        exclude=True,
+    )
     # East-west direct dependency on model-service (annotation embeddings),
     # never routed through the gateway; same env name as the monolith's
     # outbound knob. Unset or unreachable degrades annotation writes to a
@@ -655,11 +661,6 @@ class AppServiceSettings(BaseSettings):
     )
     model_usage_load_window_minutes: int = Field(
         default=15, ge=1, validation_alias="MODEL_USAGE_LOAD_WINDOW_MINUTES"
-    )
-    # Channel-resolution mode (host `settings.MODEL_CHANNEL_RESOLUTION`): a
-    # migration-window switch consumed by the model config service.
-    model_channel_resolution: str = Field(
-        default="prefer", validation_alias="MODEL_CHANNEL_RESOLUTION"
     )
     # Agent history window (host `settings.AGENT_MAX_HISTORY`); same env name
     # and default.

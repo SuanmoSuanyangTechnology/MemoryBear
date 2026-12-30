@@ -128,7 +128,30 @@ class ModelParameterMerger:
         return ModelParameterMerger.merge_parameters(
             model_params, agent_params, model_parameters_override
         )
-    
+
+    @staticmethod
+    def apply_thinking_default(
+        parameters: Dict[str, Any],
+        features: Optional[Any],
+        *sources: Optional[Any],
+    ) -> Dict[str, Any]:
+        """Default deep_thinking on for thinking models only when the caller omitted it."""
+        names = {str(getattr(item, "value", item)) for item in (features or ())}
+        if "thinking_only" in names:
+            parameters["deep_thinking"] = True
+            return parameters
+        explicit = any(
+            (isinstance(source, dict) and "deep_thinking" in source)
+            or (
+                hasattr(source, "model_fields_set")
+                and "deep_thinking" in getattr(source, "model_fields_set", ())
+            )
+            for source in sources
+        )
+        if not explicit:
+            parameters["deep_thinking"] = "thinking" in names
+        return parameters
+
     @staticmethod
     def format_for_llm_call(parameters: Dict[str, Any]) -> Dict[str, Any]:
         """

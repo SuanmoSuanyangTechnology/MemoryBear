@@ -27,6 +27,7 @@ from uuid import UUID
 
 import httpx
 
+from src.application.ports.field_backfill import BackfillScope
 from src.config import JobsSettings
 from src.domain.shared.ids import TenantId
 
@@ -41,6 +42,11 @@ PREFERENCE_DOMAIN_PATH = "/internal/v1/ontology/preference-domain"
 MEMORY_LIMITS_PATH = "/internal/v1/quota/tenants/{tenant_id}/memory-limits"
 #: Extraction-failure alert receiver (memory-jobs fast writes).
 EXTRACTION_ALERTS_PATH = "/internal/v1/notifications/extraction-alerts"
+#: Re-embed terminal failure/completion alert receivers (memory-jobs rebuild).
+REEMBED_FAILURE_ALERTS_PATH = "/internal/v1/notifications/reembed-failure-alerts"
+REEMBED_SUCCESS_ALERTS_PATH = "/internal/v1/notifications/reembed-success-alerts"
+#: Read-only backfill scope verification on the enterprise service.
+FIELD_BACKFILL_SCOPE_PATH = "/internal/v1/ontology/field-backfill-scope"
 
 def _secret_value(value: object) -> str:
     """Read a plain string or a ``SecretStr`` without importing pydantic here."""
@@ -87,6 +93,12 @@ class MemoryEnterpriseManager:
     def initialized(self) -> bool:
         return self._client is not None
 
+    def service_headers(self) -> dict[str, str]:
+        """Service-wide operations have no tenant until candidates are enumerated."""
+        if not self._token:
+            raise ValueError("MEMORY_INTERNAL_TOKEN is required for memory-enterprise calls")
+        return {"X-Internal-Token": self._token}
+
     def _auth_headers(
         self, *, tenant_id: UUID | str, workspace_id: UUID | str | None = None
     ) -> dict[str, str]:
@@ -97,14 +109,8 @@ class MemoryEnterpriseManager:
         when the caller knows it).
         """
 
-        if not self._token:
-            raise ValueError(
-                "MEMORY_INTERNAL_TOKEN is required for memory-enterprise calls"
-            )
-        headers = {
-            "X-Internal-Token": self._token,
-            "X-Tenant-Id": str(tenant_id),
-        }
+        headers = self.service_headers()
+        headers["X-Tenant-Id"] = str(tenant_id)
         if workspace_id:
             headers["X-Workspace-Id"] = str(workspace_id)
         return headers
@@ -121,6 +127,35 @@ class MemoryEnterpriseManager:
                     transport=self._transport,
                 )
             return self._client
+    # 回调/ontology/field-backfill-scope确定字段状态
+    def backfill_scope(
+        self, tenant_id: UUID, workspace_id: UUID, run_id: str, user: UUID | None = None
+    ) -> BackfillScope:
+        """Verify a registered backfill run or page item with the field owner.
+
+        Raises on a transport failure or an unusable payload; the caller treats
+        a failed lookup as "do not write" and never as a deleted field. The
+        tenant and workspace travel as ``X-Tenant-Id`` / ``X-Workspace-Id``.
+        """
+
+        if not self.enabled:
+            raise ValueError("Field backfill scope service is unavailable")
+        response = self.client().post(
+            FIELD_BACKFILL_SCOPE_PATH,
+            json={"run_id": run_id, "end_user_id": str(user) if user else None},
+            headers=self._auth_headers(tenant_id=tenant_id, workspace_id=workspace_id),
+        )
+        response.raise_for_status()
+        payload: Any = response.json()
+
+        if not isinstance(payload, dict):
+            raise ValueError(
+                f"Invalid field backfill scope response: {type(payload).__name__}"
+            )
+        keys = ("matches", "active")
+        if not all(isinstance(payload.get(key), bool) for key in keys):
+            raise ValueError("Invalid field backfill scope response")
+        return BackfillScope(**{key: payload[key] for key in keys})
 
     def scene_names(
         self, scene_ids: Sequence[UUID], tenant_id: TenantId
@@ -229,6 +264,122 @@ class MemoryEnterpriseManager:
         ):
             raise ValueError(
                 "memory-enterprise returned an unexpected extraction alert payload: "
+                f"data={type(data).__name__}"
+            )
+        return data
+
+    def report_reembed_failure(
+        self,
+        *,
+        tenant_id: UUID | str,
+        job_id: str,
+        workspace_id: UUID | str,
+        reason_code: str,
+        old_model_name: str | None,
+        new_model_name: str | None,
+        total_end_users: int,
+        failed_end_users: int,
+        total_nodes: int,
+        processed_nodes: int,
+        failed_nodes: int,
+        error: str | None,
+        failed_at_ms: int,
+    ) -> Mapping[str, Any]:
+        """Persist one terminal-failure alert in the enterprise notification center."""
+
+        return self._post_alert(
+            REEMBED_FAILURE_ALERTS_PATH,
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            body={
+                "job_id": str(job_id),
+                "workspace_id": str(workspace_id),
+                "reason_code": reason_code,
+                "old_model_name": old_model_name or "",
+                "new_model_name": new_model_name or "",
+                "total_end_users": int(total_end_users),
+                "failed_end_users": int(failed_end_users),
+                "total_nodes": int(total_nodes),
+                "processed_nodes": int(processed_nodes),
+                "failed_nodes": int(failed_nodes),
+                "error": error or "",
+                "failed_at_ms": int(failed_at_ms),
+            },
+            label="reembed failure",
+        )
+
+    def report_reembed_success(
+        self,
+        *,
+        tenant_id: UUID | str,
+        job_id: str,
+        workspace_id: UUID | str,
+        old_model_name: str | None,
+        new_model_name: str | None,
+        total_end_users: int,
+        total_nodes: int,
+        processed_nodes: int,
+        completed_at_ms: int,
+    ) -> Mapping[str, Any]:
+        """Persist one completion alert in the enterprise notification center."""
+
+        return self._post_alert(
+            REEMBED_SUCCESS_ALERTS_PATH,
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            body={
+                "job_id": str(job_id),
+                "workspace_id": str(workspace_id),
+                "old_model_name": old_model_name or "",
+                "new_model_name": new_model_name or "",
+                "total_end_users": int(total_end_users),
+                "total_nodes": int(total_nodes),
+                "processed_nodes": int(processed_nodes),
+                "completed_at_ms": int(completed_at_ms),
+            },
+            label="reembed success",
+        )
+
+    def _post_alert(
+        self,
+        path: str,
+        *,
+        tenant_id: UUID | str,
+        workspace_id: UUID | str,
+        body: dict[str, Any],
+        label: str,
+    ) -> Mapping[str, Any]:
+        response = self.client().post(
+            path,
+            json=body,
+            headers=self._auth_headers(
+                tenant_id=tenant_id, workspace_id=workspace_id
+            ),
+            timeout=self.settings.memory_enterprise_timeout_seconds,
+        )
+        response.raise_for_status()
+        payload: Any = response.json()
+        if not isinstance(payload, dict):
+            raise ValueError(
+                "memory-enterprise returned an unexpected payload: "
+                f"{type(payload).__name__}"
+            )
+        code = payload.get("code")
+        if isinstance(code, bool) or not isinstance(code, int) or code != 0:
+            raise ValueError(
+                f"memory-enterprise rejected the {label} alert: "
+                f"code={code} msg={payload.get('msg')}"
+            )
+        data = payload.get("data")
+        if (
+            not isinstance(data, dict)
+            or not isinstance(data.get("obligation_id"), str)
+            or not data["obligation_id"].strip()
+            or not isinstance(data.get("created"), bool)
+            or not isinstance(data.get("dispatched"), bool)
+        ):
+            raise ValueError(
+                f"memory-enterprise returned an unexpected {label} alert payload: "
                 f"data={type(data).__name__}"
             )
         return data

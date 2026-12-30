@@ -13,12 +13,20 @@ import { useNavigate, useLocation } from 'react-router-dom';
 
 import { cookieUtils } from '@/utils/request';
 import { usePermission } from '@/hooks/usePermission';
-import { isPublicRoute, resolveRoutePermission } from '@/routes/permissionMap';
+import { useUser } from '@/store/user';
+import { isPublicRoute, resolveRoutePermission, resolveRouteStorageTypes } from '@/routes/permissionMap';
 
 export const useRouteGuard = (source?: 'space' | 'manage') => {
   const navigate = useNavigate();
   const location = useLocation();
   const { data, loading, enforced, load, hasMenu } = usePermission();
+  const { storageType } = useUser();
+  const storageTypes = resolveRouteStorageTypes(location.pathname);
+  const requiredCode = resolveRoutePermission(location.pathname);
+  const storagePending = storageTypes !== null && storageType === null;
+  const storageBlocked = storageTypes !== null && storageType !== null && !storageTypes.includes(storageType);
+  const permissionBlocked = enforced && Boolean(data) && Boolean(requiredCode) && !hasMenu(requiredCode || '');
+  const isBlocked = storagePending || storageBlocked || permissionBlocked;
 
   /** Ensure the permission snapshot is loaded on mount */
   useEffect(() => {
@@ -34,9 +42,13 @@ export const useRouteGuard = (source?: 'space' | 'manage') => {
       navigate('/login', { replace: true });
       return;
     }
+    // Redirect graph-memory-only routes when the current space storage type is not supported
+    if (storageTypes && storageType !== null && !storageTypes.includes(storageType)) {
+      navigate('/no-permission-space', { replace: true });
+      return;
+    }
     if (loading || !data || !enforced) return;
 
-    const requiredCode = resolveRoutePermission(location.pathname);
     if (requiredCode && !hasMenu(requiredCode)) {
       navigate(source === 'space' ? '/no-permission-space' : '/no-permission', { replace: true });
     }
@@ -50,6 +62,9 @@ export const useRouteGuard = (source?: 'space' | 'manage') => {
     enforced,
     hasMenu,
     source,
+    storageType,
+    storageTypes,
+    requiredCode,
   ]);
 
   return {
@@ -57,6 +72,7 @@ export const useRouteGuard = (source?: 'space' | 'manage') => {
     search: location.search,
     hash: location.hash,
     isChecking: loading || !data,
+    isBlocked,
   };
 };
 

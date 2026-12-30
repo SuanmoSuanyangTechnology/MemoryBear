@@ -9,8 +9,8 @@ The following groups share this handler:
   after the caller's workspace-column write: model-name resolution, the rebuild
   decision, the job row and the driver, and the memory-config cache invalidation;
 * the four manual-retry routes — the retry logic itself now runs here, in
-  ``ReembedRetryService``; only the downstream re-embed workers are still
-  published to the API worker;
+  ``ReembedRetryService``; the downstream re-embed workers are published to
+  ``memory-jobs``;
 * the temporary-memory retention policy routes.
 
 Errors keep the host's shape: an unknown ``status`` filter is the API's
@@ -246,9 +246,8 @@ class WorkspaceHandler:
     ) -> ApiResponse[Any] | JSONResponse:
         """Run one of the four manual-retry variants in this process.
 
-        The DB transaction, Redis claim clearing and downstream dispatch are now
-        the profile's (the API will be retired); only the re-embed workers are
-        still published to the API worker.
+        The DB transaction, Redis claim clearing and downstream dispatch are the
+        profile's; the re-embed workers run in ``memory-jobs``.
         """
 
         try:

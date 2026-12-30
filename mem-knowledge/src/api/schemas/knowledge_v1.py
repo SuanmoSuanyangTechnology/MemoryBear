@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ...models.owned import PermissionType
+from .qa_entries import QAConfig, RequiredText
 
 
 class FolderCreate(BaseModel):
@@ -37,14 +38,33 @@ class DocumentKnowledgeCreate(BaseModel):
     external_id: str | None = Field(None, min_length=1, max_length=36)
 
 
-KnowledgeCreate = Annotated[DocumentKnowledgeCreate | FolderCreate, Field(discriminator="type")]
+class QAKnowledgeCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    name: RequiredText = Field(max_length=50)
+    type: Literal["qa"]
+    qa_config: QAConfig
+    parent_id: UUID | None = None
+    description: str | None = Field(None, max_length=500)
+    avatar: str | None = None
+    permission_id: Literal["Private"] | None = None
+    embedding_id: UUID | None = None
+    reranker_id: UUID | None = None
+    llm_id: UUID | None = None
+    external_id: str | None = Field(None, min_length=1, max_length=36)
+
+
+KnowledgeCreate = Annotated[
+    DocumentKnowledgeCreate | FolderCreate | QAKnowledgeCreate, Field(discriminator="type")
+]
 
 
 class KnowledgePatch(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     name: str | None = Field(None, min_length=1)
-    type: Literal["document", "Folder"] | None = None
+    type: Literal["document", "Folder", "qa"] | None = None
+    qa_config: QAConfig | None = None
     source: Literal["space", "website", "third_party"] | None = None
     index_strategy: Literal["rag", "wiki", "rag_wiki"] | None = None
     parent_id: UUID | None = None
@@ -59,7 +79,14 @@ class KnowledgePatch(BaseModel):
 
     @model_validator(mode="after")
     def reject_nonnullable_fields(self):
-        for name in {"name", "type", "source", "index_strategy", "processing_configuration"}:
+        for name in {
+            "name",
+            "type",
+            "source",
+            "index_strategy",
+            "processing_configuration",
+            "qa_config",
+        }:
             if name in self.model_fields_set and getattr(self, name) is None:
                 raise ValueError(f"{name} cannot be null")
         return self

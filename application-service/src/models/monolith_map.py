@@ -101,7 +101,6 @@ CROSS_DOMAIN_MODULES: dict[str, tuple[str, ...]] = {
         "BaseModel",
         "LEGACY_CHAT_TYPE",
         "LoadBalanceStrategy",
-        "ModelApiKey",
         "ModelBase",
         "ModelCapability",
         "ModelChannel",

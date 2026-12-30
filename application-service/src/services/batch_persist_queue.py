@@ -639,6 +639,8 @@ async def _handle_after_turn(
             features=kwargs.get("features_config", {}),
             conversation_id=kwargs.get("conversation_id"),
             current_provider=kwargs.get("api_key_provider"),
+            tenant_id=kwargs.get("tenant_id"),
+            workspace_id=kwargs.get("workspace_id"),
             # Clusters pass "cluster"; Agent apps pass nothing = default "conversation"
             # (behavior unchanged)
             scope_key=kwargs.get("scope_key") or "conversation",

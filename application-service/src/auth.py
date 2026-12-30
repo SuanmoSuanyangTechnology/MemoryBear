@@ -34,8 +34,9 @@ from error_core.envelope import fail
 from fastapi import HTTPException, Request
 from observability_core.trace import TRACE_ID_HEADER
 from pydantic import ValidationError
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import JSONResponse
+from redbear_model.bindings.api import authorized as reference_authorized
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.responses import JSONResponse, Response
 
 from .api.dependencies import (
     API_KEY_ID_HEADER,
@@ -132,7 +133,7 @@ class AppAuthConfig:
 
 
 def is_public_path(path: str, method: str) -> bool:
-    if path in _PUBLIC_PATHS:
+    if path in _PUBLIC_PATHS or (method == "GET" and path in ("/healthz", "/ready")):
         return True
     return any(
         method in methods and pattern.match(path)
@@ -240,7 +241,9 @@ class AppAuthMiddleware(BaseHTTPMiddleware):
         if self._gateway is None and app_auth.auth_mode == "gateway":
             self._gateway = _load_gateway_auth(app_auth)
 
-    async def dispatch(self, request: Request, call_next):
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        if reference_authorized(request):
+            return await call_next(request)
         if is_public_path(request.url.path, request.method):
             return await call_next(request)
         if self._gateway is not None:

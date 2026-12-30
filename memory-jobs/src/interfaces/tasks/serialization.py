@@ -37,8 +37,10 @@ from src.application.gds_topology import GdsTopologyResult, GdsTopologyScanRepor
 from src.application.interest.generate import InterestDistributionResult
 from src.application.jobs.health_ping import HealthReport
 from src.application.jobs.interest_prewarm import PrewarmJobResult
+from src.application.jobs.prediction_report import PdfResult
 from src.application.ports.admission.admission import DispatchReport, RecoverReport
 from src.application.ports.outbox.outbox import CleanupReport, ProjectionReport
+from src.application.ports.reembed import ReembedTaskResult
 from src.application.ports.write.graph import WriteGraphResult
 from src.application.profile_cache.generate import ProfileCacheResult
 from src.application.rag_profile.dto import RAGProfileResult
@@ -275,7 +277,12 @@ def _write_graph(result: WriteGraphResult) -> dict[str, Any]:
     }
 
 
+def _reembed_result(result: ReembedTaskResult) -> dict[str, Any]:
+    return dict(result.values)
+
+
 _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
+    ReembedTaskResult: _reembed_result,
     SnapshotDispatchReport: asdict,
     BackgroundDispatchReport: _background_dispatch,
     BackgroundWorkResult: _background_work,
@@ -289,6 +296,7 @@ _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
     RagWriteResult: lambda result: result.as_dict(),
     WriteGraphResult: _write_graph,
     HealthReport: _health,
+    PdfResult: asdict,
     ScanReport: _scan,
     FanOutReport: _fan_out,
     ProfileCacheResult: _profile_cache,

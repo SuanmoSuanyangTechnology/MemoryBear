@@ -58,8 +58,10 @@ class I18nException(HTTPException):
         error_code: str | None = None,
         locale: str | None = None,
         headers: dict[str, str] | None = None,
+        *,
+        biz_code: BizCode | None = None,
         **params: Any,
-    ):
+    ) -> None:
         self.error_key = error_key
         self.error_code = error_code or self._generate_error_code(error_key)
         self.params = params
@@ -67,7 +69,8 @@ class I18nException(HTTPException):
         language = locale or get_current_locale() or get_default_locale()
         message = translate(error_key, language, **params)
 
-        biz_code = ERROR_CODE_TO_BIZ_CODE.get(self.error_code, BizCode.BAD_REQUEST)
+        if biz_code is None:
+            biz_code = ERROR_CODE_TO_BIZ_CODE.get(self.error_code, BizCode.BAD_REQUEST)
         detail = {
             "code": biz_code.value,
             "msg": message,

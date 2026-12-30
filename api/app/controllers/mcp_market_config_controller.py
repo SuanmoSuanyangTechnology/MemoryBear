@@ -1,28 +1,36 @@
-import datetime
-import json
-from typing import Optional
 import uuid
+from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status, Query
-from fastapi.encoders import jsonable_encoder
-import requests
-from sqlalchemy import or_
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
-from modelscope.hub.errors import raise_for_http_status
-from modelscope.hub.mcp_api import MCPApi
 
 from app.core.logging_config import get_api_logger
-from app.core.response_utils import success, fail
+from app.core.response_utils import success
 from app.db import get_db
 from app.dependencies import get_current_user
-from app.models import mcp_market_config_model
 from app.models.user_model import User
-from app.schemas import mcp_market_config_schema
+from app.schemas.mcp_market_config_schema import (
+    McpMarketConfigCreate,
+    McpMarketConfigCreateResponse,
+    McpMarketConfigResponse,
+    McpMarketConfigUpdate,
+    to_mcp_market_config_view,
+)
 from app.schemas.response_schema import ApiResponse
 from app.services import mcp_market_config_service, mcp_market_service
+from app.services.mcp_market_config_service import McpMarketUpstreamError
 
 # Obtain a dedicated API logger
 api_logger = get_api_logger()
+
+
+def _upstream_failure(operation: str, exc: Exception) -> HTTPException:
+    api_logger.warning("MCP upstream operation failed: operation=%s error_type=%s", operation, type(exc).__name__)
+    return HTTPException(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        detail=f"Unable to complete MCP {operation}",
+    )
+
 
 router = APIRouter(
     prefix="/mcp_market_configs",
@@ -79,36 +87,12 @@ async def get_mcp_servers(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="MCP market config token is not configured"
         )
-    api = MCPApi()
-    api.login(token)
-
-    body = {
-        'filter': {},
-        'page_number': page,
-        'page_size': pagesize,
-        'search': keywords
-    }
-
     try:
-        cookies = api.get_cookies(token)
-        headers=api.builder_headers(api.headers)
-        headers['Authorization'] = f'Bearer {token}'
-        r = api.session.put(
-            url=api.mcp_base_url,
-            headers=headers,
-            json=body,
-            cookies=cookies)
-        raise_for_http_status(r)
-    except requests.exceptions.RequestException as e:
-        api_logger.error(f"Failed to get MCP servers: {str(e)}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to get MCP servers: {str(e)}"
+        total, mcp_server_list = mcp_market_config_service.list_mcp_servers(
+            token, page, pagesize, keywords
         )
-
-    data = api._handle_response(r)
-    total = data.get('total_count', 0)
-    mcp_server_list = data.get('mcp_server_list', [])
+    except McpMarketUpstreamError as exc:
+        raise _upstream_failure("server list", exc) from None
     # items = [{
     #     'name': item.get('name', ''),
     #     'id': item.get('id', ''),
@@ -170,27 +154,10 @@ async def get_operational_mcp_servers(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="MCP market config token is not configured"
         )
-    api = MCPApi()
-    api.login(token)
-
-    url = f'{api.mcp_base_url}/operational'
-    headers = api.builder_headers(api.headers)
-    headers['Authorization'] = f'Bearer {token}'
-
     try:
-        cookies = api.get_cookies(access_token=token, cookies_required=True)
-        r = api.session.get(url, headers=headers, cookies=cookies)
-        raise_for_http_status(r)
-    except requests.exceptions.RequestException as e:
-        api_logger.error(f"Failed to get operational MCP servers: {str(e)}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to get operational MCP servers: {str(e)}"
-        )
-
-    data = api._handle_response(r)
-    total = data.get('total_count', 0)
-    mcp_server_list = data.get('mcp_server_list', [])
+        mcp_server_list = mcp_market_config_service.list_operational_mcp_servers(token)
+    except McpMarketUpstreamError as exc:
+        raise _upstream_failure("operational server list", exc) from None
     # items = [{
     #     'name': item.get('name', ''),
     #     'id': item.get('id', ''),
@@ -231,16 +198,16 @@ async def get_mcp_server(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="MCP market config token is not configured"
         )
-    api = MCPApi()
-    api.login(token)
-
-    result = api.get_mcp_server(server_id=server_id)
+    try:
+        result = mcp_market_config_service.get_mcp_server(token, server_id)
+    except McpMarketUpstreamError as exc:
+        raise _upstream_failure("server detail", exc) from None
     return success(data=result, msg="Query of mcp servers list successful")
 
 
-@router.post("/mcp_market_config", response_model=ApiResponse)
+@router.post("/mcp_market_config", response_model=McpMarketConfigCreateResponse)
 async def create_mcp_market_config(
-        create_data: mcp_market_config_schema.McpMarketConfigCreate,
+        create_data: McpMarketConfigCreate,
         db: Session = Depends(get_db),
         current_user: User = Depends(get_current_user)
 ):
@@ -253,26 +220,23 @@ async def create_mcp_market_config(
     try:
         api_logger.debug(f"Start creating the mcp market config: {create_data.mcp_market_id}")
         # 1. Validate token can access ModelScope MCP market
-        if not create_data.token:
+        if not create_data.token.strip():
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Token is required to access ModelScope MCP market"
             )
+        create_data.token = create_data.token.strip()
         try:
-            api = MCPApi()
-            api.login(create_data.token)
-            body = {'filter': {}, 'page_number': 1, 'page_size': 1, 'search': None}
-            cookies = api.get_cookies(create_data.token)
-            headers = api.builder_headers(api.headers)
-            headers['Authorization'] = f'Bearer {create_data.token}'
-            r = api.session.put(url=api.mcp_base_url, headers=headers, json=body, cookies=cookies)
-            raise_for_http_status(r)
-        except Exception as e:
-            api_logger.warning(f"Token validation failed for ModelScope MCP market: {str(e)}")
+            mcp_market_config_service.validate_mcp_token(create_data.token)
+        except McpMarketUpstreamError as exc:
+            api_logger.warning(
+                "Token validation failed for ModelScope MCP market: error_type=%s",
+                type(exc).__name__,
+            )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Unable to access ModelScope MCP market with the provided token: {str(e)}"
-            )
+                detail="Unable to access ModelScope MCP market with the provided token",
+            ) from None
         # 2. Check if the mcp market name already exists
         db_mcp_market_config_exist = mcp_market_config_service.get_mcp_market_config_by_mcp_market_id(db, mcp_market_id=create_data.mcp_market_id, current_user=current_user)
         if db_mcp_market_config_exist:
@@ -284,40 +248,34 @@ async def create_mcp_market_config(
         # 2. verify token
         create_data.status = 1
         try:
-            api = MCPApi()
-            token = create_data.token
-            api.login(token)
-
-            body = {
-                'filter': {},
-                'page_number': 1,
-                'page_size': 20,
-                'search': ""
-            }
-            cookies = api.get_cookies(token)
-            headers = api.builder_headers(api.headers)
-            headers['Authorization'] = f'Bearer {token}'
-            r = api.session.put(
-                url=api.mcp_base_url,
-                headers=headers,
-                json=body,
-                cookies=cookies)
-            raise_for_http_status(r)
-        except requests.exceptions.RequestException as e:
-            api_logger.error(f"Failed to get MCP servers: {str(e)}")
+            mcp_market_config_service.list_mcp_servers(create_data.token, 1, 20, "")
+        except McpMarketUpstreamError as exc:
+            api_logger.warning(
+                "Second MCP probe failed: error_type=%s",
+                type(exc).__name__,
+            )
             create_data.status = 0
         # 3. create mcp_market_config
         db_mcp_market_config = mcp_market_config_service.create_mcp_market_config(db=db, mcp_market_config=create_data, current_user=current_user)
         api_logger.info(
             f"The mcp market config has been successfully created: (ID: {db_mcp_market_config.id})")
-        return success(data=jsonable_encoder(mcp_market_config_schema.McpMarketConfig.model_validate(db_mcp_market_config)),
+        return success(data=to_mcp_market_config_view(db_mcp_market_config),
                        msg="The mcp market config has been successfully created")
-    except Exception as e:
-        api_logger.error(f"The creation of the mcp market config failed: {create_data.mcp_market_id} - {str(e)}")
+    except HTTPException:
         raise
+    except Exception as exc:  # noqa: BLE001 - SQL errors can include the submitted token.
+        api_logger.error(
+            "The creation of the mcp market config failed: market_id=%s error_type=%s",
+            create_data.mcp_market_id,
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="The mcp market config creation failed",
+        ) from None
 
 
-@router.get("/{mcp_market_config_id}", response_model=ApiResponse)
+@router.get("/{mcp_market_config_id}", response_model=McpMarketConfigResponse)
 async def get_mcp_market_config(
         mcp_market_config_id: uuid.UUID,
         db: Session = Depends(get_db),
@@ -338,16 +296,20 @@ async def get_mcp_market_config(
             return success(msg='The mcp market config does not exist or access is denied')
 
         api_logger.info(f"mcp market config query successful: (ID: {db_mcp_market_config.id})")
-        return success(data=jsonable_encoder(mcp_market_config_schema.McpMarketConfig.model_validate(db_mcp_market_config)),
+        return success(data=to_mcp_market_config_view(db_mcp_market_config),
                        msg="Successfully obtained mcp market config information")
     except HTTPException:
         raise
-    except Exception as e:
-        api_logger.error(f"mcp market config query failed: mcp_market_config_id={mcp_market_config_id} - {str(e)}")
+    except Exception as exc:
+        api_logger.error(
+            "mcp market config query failed: config_id=%s error_type=%s",
+            mcp_market_config_id,
+            type(exc).__name__,
+        )
         raise
 
 
-@router.get("/mcp_market_id/{mcp_market_id}", response_model=ApiResponse)
+@router.get("/mcp_market_id/{mcp_market_id}", response_model=McpMarketConfigResponse)
 async def get_mcp_market_config_by_mcp_market_id(
         mcp_market_id: uuid.UUID,
         db: Session = Depends(get_db),
@@ -368,19 +330,23 @@ async def get_mcp_market_config_by_mcp_market_id(
             return success(msg='The mcp market config does not exist or access is denied')
 
         api_logger.info(f"mcp market config query successful: (ID: {db_mcp_market_config.id})")
-        return success(data=jsonable_encoder(mcp_market_config_schema.McpMarketConfig.model_validate(db_mcp_market_config)),
+        return success(data=to_mcp_market_config_view(db_mcp_market_config),
                        msg="Successfully obtained mcp market config information")
     except HTTPException:
         raise
-    except Exception as e:
-        api_logger.error(f"mcp market config query failed: mcp_market_id={mcp_market_id} - {str(e)}")
+    except Exception as exc:
+        api_logger.error(
+            "mcp market config query failed: market_id=%s error_type=%s",
+            mcp_market_id,
+            type(exc).__name__,
+        )
         raise
 
 
-@router.put("/{mcp_market_config_id}", response_model=ApiResponse)
+@router.put("/{mcp_market_config_id}", response_model=McpMarketConfigResponse)
 async def update_mcp_market_config(
         mcp_market_config_id: uuid.UUID,
-        update_data: mcp_market_config_schema.McpMarketConfigUpdate,
+        update_data: McpMarketConfigUpdate,
         db: Session = Depends(get_db),
         current_user: User = Depends(get_current_user)
 ):
@@ -393,55 +359,28 @@ async def update_mcp_market_config(
             f"The mcp market config does not exist or you do not have permission to access it: mcp_market_config_id={mcp_market_config_id}")
         return success(msg='The mcp market config does not exist or access is denied')
 
-    # 2. Validate new token if provided
-    if update_data.token is not None:
-        try:
-            api = MCPApi()
-            api.login(update_data.token)
-            body = {'filter': {}, 'page_number': 1, 'page_size': 1, 'search': None}
-            cookies = api.get_cookies(update_data.token)
-            headers = api.builder_headers(api.headers)
-            headers['Authorization'] = f'Bearer {update_data.token}'
-            r = api.session.put(url=api.mcp_base_url, headers=headers, json=body, cookies=cookies)
-            raise_for_http_status(r)
-        except Exception as e:
-            api_logger.warning(f"Token validation failed for ModelScope MCP market: {str(e)}")
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Unable to access ModelScope MCP market with the provided token: {str(e)}"
-            )
-
-    # 3. Update fields (only update non-null fields)
-    api_logger.debug(f"Start updating the mcp market config fields: {mcp_market_config_id}")
-    update_dict = update_data.dict(exclude_unset=True)
-    updated_fields = []
-    for field, value in update_dict.items():
-        if hasattr(db_mcp_market_config, field):
-            old_value = getattr(db_mcp_market_config, field)
-            if old_value != value:
-                # update value
-                setattr(db_mcp_market_config, field, value)
-                updated_fields.append(f"{field}: {old_value} -> {value}")
-
-    if updated_fields:
-        api_logger.debug(f"updated fields: {', '.join(updated_fields)}")
-
-    # 4. Save to database
     try:
-        db.commit()
-        db.refresh(db_mcp_market_config)
-        api_logger.info(f"The mcp market config has been successfully updated: (ID: {db_mcp_market_config.id})")
-    except Exception as e:
-        db.rollback()
-        api_logger.error(f"The mcp market config update failed: mcp_market_config_id={mcp_market_config_id} - {str(e)}")
+        view = mcp_market_config_service.update_mcp_market_config(
+            db, db_mcp_market_config, update_data, current_user
+        )
+    except McpMarketUpstreamError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unable to access ModelScope MCP market with the provided token",
+        ) from None
+    except Exception as exc:  # noqa: BLE001 - SQL errors can include the replacement token.
+        api_logger.error(
+            "MCP config update failed: config_id=%s error_type=%s",
+            mcp_market_config_id,
+            type(exc).__name__,
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"The mcp market config update failed: {str(e)}"
-        )
-
-    # 5. Return the updated mcp market config
-    return success(data=jsonable_encoder(mcp_market_config_schema.McpMarketConfig.model_validate(db_mcp_market_config)),
-                   msg="The mcp market config information updated successfully")
+            detail="The mcp market config update failed",
+        ) from None
+    if view is None:
+        return success(msg="The mcp market config does not exist or access is denied")
+    return success(data=view, msg="The mcp market config information updated successfully")
 
 
 @router.delete("/{mcp_market_config_id}", response_model=ApiResponse)
@@ -466,9 +405,18 @@ async def delete_mcp_market_config(
             return success(msg='The mcp market config does not exist or access is denied')
 
         # 2. Deleting mcp market config
-        mcp_market_config_service.delete_mcp_market_config_by_id(db, mcp_market_config_id=mcp_market_config_id, current_user=current_user)
+        if mcp_market_config_service.delete_mcp_market_config_by_id(
+            db,
+            mcp_market_config_id=mcp_market_config_id,
+            current_user=current_user,
+        ) != 1:
+            return success(msg='The mcp market config does not exist or access is denied')
         api_logger.info(f"The mcp market config has been successfully deleted: (ID: {mcp_market_config_id})")
         return success(msg="The mcp market config has been successfully deleted")
-    except Exception as e:
-        api_logger.error(f"Failed to delete from the mcp market config: mcp_market_config_id={mcp_market_config_id} - {str(e)}")
+    except Exception as exc:
+        api_logger.error(
+            "Failed to delete MCP market config: config_id=%s error_type=%s",
+            mcp_market_config_id,
+            type(exc).__name__,
+        )
         raise

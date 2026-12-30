@@ -70,7 +70,9 @@ def ref_from_snapshot(snapshot: "ModelRuntimeSnapshot") -> RemoteInvokeRef:
     )
 
 
-def ref_from_model_info(info: "ModelInfo") -> RemoteInvokeRef:
+def ref_from_model_info(
+    info: ModelInfo, *, workspace_id: UUID | None = None
+) -> RemoteInvokeRef:
     """运行期模型视图（非解密 ``ModelInfo``）→ 引用：口径同 :func:`ref_from_snapshot`。
 
     视图缺归属（``model_config_id`` / ``tenant_id``）即无法归因，响亮拒止——按缺省租户
@@ -86,6 +88,7 @@ def ref_from_model_info(info: "ModelInfo") -> RemoteInvokeRef:
     return RemoteInvokeRef(
         config_id=UUID(str(config_id)),
         tenant_id=UUID(str(tenant_id)),
+        workspace_id=workspace_id,
     )
 
 

@@ -2,9 +2,14 @@ import { forwardRef, useImperativeHandle, useState, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import RbDrawer from '@/components/RbDrawer';
 import type { RecallTestDrawerRef } from '@/views/KnowledgeBase/types';
+import type { V1KnowledgeListItem } from '../typesV1';
 import RecallTest from './RecallTest';
 
-const RecallTestDrawer = forwardRef<RecallTestDrawerRef>((_props,ref) => {
+interface RecallTestDrawerProps {
+  qaLibrary?: V1KnowledgeListItem;
+}
+
+const RecallTestDrawer = forwardRef<RecallTestDrawerRef, RecallTestDrawerProps>(({ qaLibrary }, ref) => {
     const { t } = useTranslation();
     const [open, setOpen] = useState(false);
     // const recallTestRef = useRef<any>(null);
@@ -53,7 +58,7 @@ const RecallTestDrawer = forwardRef<RecallTestDrawerRef>((_props,ref) => {
         width={1000}
         destroyOnHidden={true}
     >
-      <RecallTest />
+      <RecallTest qaLibrary={qaLibrary} />
     </RbDrawer>
   );
 });

@@ -11,7 +11,7 @@ import type {
   ConfigForm as ExtractionConfigForm
 } from '@/views/MemoryExtractionEngine/types'
 import type {
-  ConfigForm as EmotionConfig
+  ConfigUpdateData as EmotionConfigUpdateData
 } from '@/views/EmotionEngine/types'
 import type {
   ConfigForm as SelfReflectionEngineConfig
@@ -22,6 +22,7 @@ import type {
 import type { TestParams } from '@/views/MemoryConversation/types'
 import type { EndUser } from '@/views/UserMemoryDetail/types'
 import type { EpisodicOverviewQuery, EpisodicOverviewData, EpisodicDetailQuery, EpisodicMemoryDetail } from '../views/UserMemoryDetail/pages/EpisodicDetail/types'
+import type { PerceptualTimelineQuery, PerceptualTimelineResponse } from '@/views/UserMemoryDetail/pages/PerceptualDetail/types'
 import { handleSSE, type SSEMessage } from '@/utils/stream'
 import type { ChatItem } from '@/components/Chat/types'
 import type { Query } from '@/views/UserMemory/types';
@@ -216,21 +217,9 @@ export const getShortTerm = (end_user_id: string) => {
 }
 // Short-term Memory - Memo query
 export const getShortMemosUrl = '/memory/short/memos'
-// Perceptual Memory - Visual memory
-export const getPerceptualLastVisual = (end_user_id: string) => {
-  return request.get(`/memory/perceptual/${end_user_id}/last_visual`)
-}
-// Perceptual Memory - Audio memory
-export const getPerceptualLastListen = (end_user_id: string) => {
-  return request.get(`/memory/perceptual/${end_user_id}/last_listen`)
-}
-// Perceptual Memory - Text memory
-export const getPerceptualLastText = (end_user_id: string) => {
-  return request.get(`/memory/perceptual/${end_user_id}/last_text`)
-}
 // Perceptual Memory - Perceptual memory timeline
-export const getPerceptualTimeline = (end_user_id: string) => {
-  return request.get(`/memory/perceptual/${end_user_id}/timeline`)
+export const getPerceptualTimeline = (end_user_id: string, params?: PerceptualTimelineQuery) => {
+  return request.get<PerceptualTimelineResponse>(`/memory/perceptual/${end_user_id}/timeline`, params)
 }
 // Episodic Memory - Overview
 export const getEpisodicOverviewUrl = '/memory/episodic-memory/overview'
@@ -385,7 +374,7 @@ export const getMemoryEmotionConfig = (config_id: string | string) => {
   return request.get('/memory_config/read_config_emotion', { config_id: config_id })
 }
 // Emotion Engine - Update configuration
-export const updateMemoryEmotionConfig = (values: EmotionConfig) => {
+export const updateMemoryEmotionConfig = (values: EmotionConfigUpdateData) => {
   return request.post('/memory_config/update_config_emotion', values)
 }
 // Reflection Engine - Get configuration

@@ -44,9 +44,7 @@ class ConfigCreateBody(BaseModel):
     """Create payload for both faces.
 
     Only ``config_name`` is required; ``config_desc`` is optional. Every other
-    field a client sends is ignored — the workspace comes from the caller, the
-    model slots resolve from the workspace, and ``scene_id``/``pruning_scene``
-    are no longer accepted at creation time.
+    field a client sends is ignored. The workspace and model slots are resolved server-side.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -66,10 +64,6 @@ class ConfigUpdateBody(BaseModel):
     config_id: UUID | str
     config_name: str | None = None
     config_desc: str | None = None
-    # Compatibility notice does not retire update_config.scene_id. Accept it as
-    # a no-op so existing callers are not broken by the ontology retirement.
-    # 在v0.5.11实现这些契约变更和字段收缩。
-    scene_id: UUID | None = None
 
 
 class ExtractedUpdateBody(BaseModel):
@@ -93,10 +87,6 @@ class ExtractedUpdateBody(BaseModel):
     include_dialogue_context: bool | None = None
     max_context: int | None = Field(1000, gt=100)
     pruning_enabled: bool | None = None
-    # update_config_extracted was not announced for removal. Keep its old field
-    # in the request contract while treating it as a no-op in the mutation layer.
-    # 在v0.5.11实现这些契约变更和字段收缩。
-    pruning_scene: str | None = None
     pruning_threshold: float | None = Field(None, ge=0.0, le=0.9)
     enable_self_reflexion: bool | None = None
     iteration_period: Literal["1", "3", "6", "12", "24"] | None = "3"

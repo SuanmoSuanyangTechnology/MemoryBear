@@ -4,7 +4,7 @@
 import type { ReactElement } from 'react';
 import type { KnowledgeConfig } from '@/components/Knowledge/types'
 import type { Variable } from '../components/VariableList/types'
-import type { ToolOption } from '../components/ToolList/types'
+import type { ToolItem } from '../components/ToolList/types'
 import type { ChatItem } from '@/components/Chat/types'
 import type { SkillConfigForm } from '../components/Skill/types'
 import type { Modality, ModelFeature } from '@/views/ModelManagement/types'
@@ -16,7 +16,7 @@ import type { FeaturesConfigForm } from './features'
 export interface ModelConfig {
   features?: ModelFeature[];
   /** Model label */
-  label?: string;
+  label?: string | null;
   /** Default model configuration ID */
   default_model_config_id?: string;
   input_modalities?: Modality[];
@@ -73,7 +73,7 @@ export interface Config extends MultiAgentConfig {
   /** Variables list */
   variables: Variable[];
   /** Tools list */
-  tools: ToolOption[];
+  tools: ToolItem[];
   /** Whether configuration is active */
   is_active: boolean;
   /** Creation timestamp */
@@ -123,7 +123,7 @@ export interface SupervisorConfig {
   system_prompt?: string | null;
   memory?: { enabled: boolean } | null;
   knowledge_retrieval?: KnowledgeConfig | null;
-  tools?: ToolOption[] | null;
+  tools?: ToolItem[] | null;
   skills?: SkillConfigForm | null;
   variables?: Variable[] | null;
   features?: FeaturesConfigForm;
@@ -275,7 +275,7 @@ export interface ModelConfigModalData {
  */
 export interface ChatData {
   /** Chat label */
-  label?: string;
+  label?: string | null;
   /** Model configuration ID */
   model_config_id?: string;
   /** Model parameters */

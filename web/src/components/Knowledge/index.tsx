@@ -1,3 +1,4 @@
+import { isQaLibrary, includesQa } from '@/views/KnowledgeBase/qaTypes'
 /**
  * Knowledge Component
  * Manages knowledge base associations with variant-based styling
@@ -34,13 +35,15 @@ interface KnowledgeProps {
   onChange?: (config: KnowledgeConfig) => void;
   variant?: KnowledgeVariant;
   required?: boolean;
+  blockQa?: boolean;
+  onQaModeChange?: (active: boolean) => void;
 }
 
 const Knowledge: FC<KnowledgeProps> = ({
   value = { knowledge_bases: [] },
   onChange,
   variant = 'application',
-  required
+  required, blockQa, onQaModeChange
 }) => {
   const { t } = useTranslation()
   const knowledgeModalRef = useRef<KnowledgeModalRef>(null)
@@ -49,25 +52,30 @@ const Knowledge: FC<KnowledgeProps> = ({
   const [knowledgeList, setKnowledgeList] = useState<KnowledgeBase[]>([])
   const [editConfig, setEditConfig] = useState<KnowledgeConfig>({} as KnowledgeConfig)
 
+  const textOnly = knowledgeList.some(includesQa)
+  useEffect(() => { onQaModeChange?.(textOnly) }, [textOnly, onQaModeChange])
+  const fetchId = useRef(0)
   useEffect(() => {
     if (value && JSON.stringify(value) !== JSON.stringify(editConfig)) {
+      const current = ++fetchId.current
       setEditConfig({ ...(value || {}) })
       const knowledge_bases = [...(value.knowledge_bases || [])]
       setKnowledgeList(knowledge_bases)
 
-      const basesWithoutName = knowledge_bases.filter(base => !base.name)
+      const basesWithoutName = knowledge_bases.filter(base => !base.name || !base.type)
       if (basesWithoutName.length > 0) {
-        getKnowledgeBaseSelectionV1({ kb_ids: basesWithoutName.map(vo => vo.kb_id).join(',') }).then(res => {
+        getKnowledgeBaseSelectionV1({ kb_ids: basesWithoutName.map(vo => vo.kb_id || vo.id).filter(Boolean).join(',') }).then(res => {
+          if (current !== fetchId.current) return
           const fullBases = knowledge_bases.map(base => {
-            if (!base.name) {
-              const fullBase = (res as { items:  V1KnowledgeListItem[]}).items.find((item: any) => item.id === base.kb_id)
-              return fullBase ? { ...fullBase, ...base, config: base } : base
+            if (!base.name || !base.type) {
+              const fullBase = (res as { items:  V1KnowledgeListItem[]}).items.find((item: any) => item.id === (base.kb_id || base.id))
+              return fullBase ? { ...base, ...fullBase, config: base.config ?? base } : base
             }
             return base
           })
           setKnowledgeList(fullBases as KnowledgeBase[])
         }).catch(() => {
-          setKnowledgeList(knowledge_bases)
+          if (current === fetchId.current) setKnowledgeList(knowledge_bases)
         })
       } else {
         setKnowledgeList(knowledge_bases)
@@ -173,7 +181,9 @@ const Knowledge: FC<KnowledgeProps> = ({
                       <Tag color={item.status === 1 ? 'success' : item.status === 0 ? 'default' : 'error'} className="rb:ml-2">
                         {item.status === 1 ? t('common.enable') : item.status === 0 ? t('common.disabled') : t('common.deleted')}
                       </Tag>
-                      <div className="rb:mt-1 rb:text-[12px] rb:text-gray-600 rb:font-regular rb:leading-4">{t('application.contains', { include_count: item.doc_num })}</div>
+                      <div className="rb:mt-1 rb:text-[12px] rb:text-gray-600 rb:font-regular rb:leading-4">{isQaLibrary(item.type)
+                  ? t('knowledgeBase.qaLibrary.count', { count: item.qa_count ?? 0 })
+                  : t('application.contains', { include_count: item.doc_num })}</div>
                     </div>
                     <Space size={12}>
                       <div
@@ -197,7 +207,7 @@ const Knowledge: FC<KnowledgeProps> = ({
         />
         <KnowledgeListModal
           ref={knowledgeModalRef}
-          selectedList={knowledgeList}
+          selectedList={knowledgeList} blockQa={blockQa}
           refresh={refresh}
         />
         <KnowledgeConfigModal
@@ -252,7 +262,9 @@ const Knowledge: FC<KnowledgeProps> = ({
                 >
                   {item.status === 1 ? t('common.enable') : item.status === 0 ? t('common.disabled') : t('common.deleted')}
                 </Tag>
-                <div className="rb:mt-1 rb:text-[12px] rb:text-gray-600 rb:font-regular rb:leading-4.25">{t('application.contains', { include_count: item.doc_num })}</div>
+                <div className="rb:mt-1 rb:text-[12px] rb:text-gray-600 rb:font-regular rb:leading-4.25">{isQaLibrary(item.type)
+                  ? t('knowledgeBase.qaLibrary.count', { count: item.qa_count ?? 0 })
+                  : t('application.contains', { include_count: item.doc_num })}</div>
               </div>
               <Space size={12}>
                 <div
@@ -276,7 +288,7 @@ const Knowledge: FC<KnowledgeProps> = ({
       />
       <KnowledgeListModal
         ref={knowledgeModalRef}
-        selectedList={knowledgeList}
+        selectedList={knowledgeList} blockQa={blockQa}
         refresh={refresh}
       />
       <KnowledgeConfigModal

@@ -18,16 +18,17 @@ from uuid import UUID
 
 import httpx
 from error_core.codes import BizCode
+from observability_core.trace import get_trace_id
 
 from src.config import settings
 from src.core.exceptions import BusinessException
-from observability_core.trace import get_trace_id
 
 logger = logging.getLogger(__name__)
 
 WORKSPACE_MODEL_SELECTION_PATH = "/internal/v1/workspace-model-selection/validate"
 WORKSPACE_MODEL_OPTIONS_PATH = "/internal/v1/workspace-model-options"
 WORKSPACE_MODEL_OPTION_ITEMS_PATH = "/internal/v1/workspace-model-options/items"
+WORKSPACE_MODEL_DEFAULTS_RESOLVE_PATH = "/internal/v1/workspace-model-defaults/resolve"
 
 
 def _headers(
@@ -240,14 +241,44 @@ def get_workspace_model_option_items(
     items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list):
         logger.error("[model-service] malformed option items tenant_id=%s", tenant_id)
-        raise BusinessException(
-            "模型服务暂不可用", code=BizCode.SERVICE_UNAVAILABLE
-        )
+        raise BusinessException("模型服务暂不可用", code=BizCode.SERVICE_UNAVAILABLE)
     return items
+
+
+def resolve_default_workspace_models(
+    *,
+    tenant_id: UUID,
+    actor_id: UUID,
+    actor_name: str | None,
+    selection: dict[str, str | None] | None = None,
+    language: str | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> dict[str, str]:
+    """Resolve the platform default template to tenant model config IDs."""
+
+    data = _request_data(
+        method="POST",
+        path=WORKSPACE_MODEL_DEFAULTS_RESOLVE_PATH,
+        tenant_id=tenant_id,
+        actor_id=actor_id,
+        actor_name=actor_name,
+        json_body={
+            "selection": {
+                slot: value for slot, value in (selection or {}).items() if value is not None
+            }
+        },
+        language=language,
+        transport=transport,
+    )
+    if not isinstance(data, dict):
+        logger.error("[model-service] malformed default resolution tenant_id=%s", tenant_id)
+        raise BusinessException("模型服务暂不可用", code=BizCode.SERVICE_UNAVAILABLE)
+    return {str(key): str(value) for key, value in data.items()}
 
 
 __all__ = [
     "validate_workspace_model_selection",
     "get_workspace_model_options",
     "get_workspace_model_option_items",
+    "resolve_default_workspace_models",
 ]

@@ -3,7 +3,7 @@
 import datetime
 import uuid
 
-from pydantic import BaseModel, ConfigDict, field_serializer
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 from ...utils.datetime_utils import to_timestamp_ms
 from .knowledge import Knowledge, UserSummary
@@ -36,6 +36,12 @@ class WorkspaceSummary(BaseModel):
 class KnowledgeShareRequest(BaseModel):
     source_kb_id: uuid.UUID
     target_workspace_id: uuid.UUID
+
+
+class KnowledgeShareStatusPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    status: int = Field(strict=True, ge=1, le=2, description="1 恢复共享，2 暂停共享")
 
 
 class KnowledgeShareResult(KnowledgeShareRequest):

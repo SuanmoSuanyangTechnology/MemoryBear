@@ -14,6 +14,7 @@ import MemoryConfig from '../MemoryConfig'
 import MessageEditor from '../MessageEditor'
 import ModelConfig from '../ModelConfig'
 import { useProperties } from '../PropertiesContext'
+import { useUser } from '@/store/user'
 import ToolList from '../ToolList'
 import AgentReferenceConfig from './AgentReferenceConfig'
 import AgentVariableMapping from './AgentVariableMapping'
@@ -27,6 +28,8 @@ interface ReferencedAgentConfig {
 /** Renders all configuration fields owned by an Agent node. */
 const Agent: FC = () => {
   const { t } = useTranslation()
+  const { storageType } = useUser()
+  const isNeo4j = storageType === 'neo4j'
   const {
     configs,
     values,
@@ -179,7 +182,8 @@ const Agent: FC = () => {
     <>
       {Object.keys(configs).map(key => {
         const config = configs[key] || {}
-        if ((config.dependsOn && (values as any)?.[config.dependsOn as string] !== config.dependsOnValue)
+        if ((config.type === 'activeMemoryConfig' && !isNeo4j)
+          || (config.dependsOn && (values as any)?.[config.dependsOn as string] !== config.dependsOnValue)
           || (key === 'files' && !referencedAgentConfig?.fileUploadEnabled)
         ) {
           return null

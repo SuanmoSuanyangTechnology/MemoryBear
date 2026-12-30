@@ -14,21 +14,22 @@ identity-service 单一 owner 负责，本服务只读，不建表不播种。
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Annotated, Any, AsyncIterator
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request, status
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from mem_permission import runtime
 from mem_permission.enforcement import (
     collect_declarations,
     find_unregistered_routes,
+    require_tenant_read,
     validate_declarations,
 )
 from mem_permission.providers import DatabaseGrantsProvider, configure_provider
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .api.dependencies import Principal, get_principal
 from .models.app_model import App
@@ -118,43 +119,74 @@ def _denied(detail: str = "无权访问该资源") -> HTTPException:
     return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
 
-async def _app_of(request: Request, db: AsyncSession) -> App | None:
+async def _app_of(request: Request, user: PermissionUser, db: AsyncSession) -> App | None:
     app_id = request.path_params.get("app_id")
-    if app_id is None:
+    if app_id is None or user.tenant_id is None or user.current_workspace_id is None:
         return None
     try:
         app_uuid = UUID(str(app_id))
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="应用不存在") from exc
-    return await db.get(App, app_uuid)
+    workspaces = cross_domain_read.workspaces
+    return await db.scalar(
+        select(App)
+        .join(workspaces, workspaces.c.id == App.workspace_id)
+        .where(
+            App.id == app_uuid,
+            App.is_active.is_(True),
+            workspaces.c.is_active.is_(True),
+            workspaces.c.tenant_id == user.tenant_id,
+        )
+    )
 
 
-async def application_read_guard(request: Request, user: PermissionUser, db: AsyncSession) -> bool:
+async def application_read_guard(
+    request: Request, user: PermissionUser, db: AsyncSession, *, shared_only: bool = False
+) -> bool:
     """本空间自有应用可读；共享进来的应用交给业务层的共享判定。"""
 
-    if user.current_workspace_id is None:
-        raise _denied()
-    app = await _app_of(request, db)
+    app = await _app_of(request, user, db)
     if app is None:
-        return True
+        raise _denied()
     if app.workspace_id == user.current_workspace_id:
+        if shared_only:
+            raise _denied()
         return True
     from .services.asset_release_resolver import AsyncAssetReleaseResolver
 
     if await AsyncAssetReleaseResolver(db).can_access(
-        app_id=app.id, workspace_id=user.current_workspace_id
+        app_id=app.id, workspace_id=user.current_workspace_id, reference_tenant_id=user.tenant_id
     ):
         return True
     raise _denied()
 
 
+def config_read_permission():
+    """编排可读；仅命中 Agent 菜单时，只允许共享到当前空间的应用。"""
+    check = require_tenant_read(
+        ("business.application", "orchestration", None),
+        ("business.application", None, None),
+    )
+
+    async def authorize(
+        request: Request,
+        db: PermissionDb,
+        user: PermissionUser = Depends(get_permission_user),
+        matched: tuple = Depends(check),
+    ):
+        try:
+            return await application_read_guard(request, user, db, shared_only=matched[1] is None)
+        finally:
+            await db.rollback()
+
+    return authorize
+
+
 async def application_write_guard(request: Request, user: PermissionUser, db: AsyncSession) -> bool:
     """只有本空间自有的应用可写；共享引用一律不可写。"""
 
-    app = await _app_of(request, db)
-    if app is None:
-        return True
-    if user.current_workspace_id is None or app.workspace_id != user.current_workspace_id:
+    app = await _app_of(request, user, db)
+    if app is None or app.workspace_id != user.current_workspace_id:
         raise _denied()
     return True
 
@@ -191,6 +223,13 @@ def _register_guards() -> None:
                 await db.rollback()
         return check
 
+    async def resource_center_read(request, user, db):
+        # 租户页签不依赖当前空间；Key 仍须校验创建者的绑定空间权限。
+        if getattr(request.state, "is_api_key", False) is True:
+            return await workspace_member_guard(request, user, db)
+        return True
+
+    runtime.register_resource_guard("resource_center_read", short_read(resource_center_read))
     runtime.register_resource_guard("application", short_read(application_read_guard))
     runtime.register_resource_guard("application_write", short_read(application_write_guard))
     runtime.register_resource_guard("workspace_member", short_read(workspace_member_guard))

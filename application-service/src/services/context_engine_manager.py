@@ -437,12 +437,36 @@ class ContextEngineManager:
                 return None
             raise
 
+    async def _set_summary_identity(
+        self,
+        options: dict[str, Any],
+        conversation_id: uuid.UUID,
+        tenant_id: str | uuid.UUID | None = None,
+        workspace_id: str | uuid.UUID | None = None,
+    ) -> None:
+        """旧任务可从会话还原，冲突或失效时让摘要按原规则拼接文本。"""
+        if not options.get("model_config_id"):
+            return
+        identity = await self.conversation_service.conversation_repo.get_summary_identity(
+            conversation_id
+        )
+        if identity is None:
+            return
+        tenant, workspace = identity
+        if tenant_id is not None and str(tenant_id) != str(tenant):
+            return
+        if workspace_id is not None and str(workspace_id) != str(workspace):
+            return
+        options.update(tenant_id=tenant, workspace_id=workspace)
+
     async def after_app_turn(
             self,
             *,
             features: Any,
             conversation_id: uuid.UUID,
             current_provider: Optional[str],
+            tenant_id: str | uuid.UUID | None = None,
+            workspace_id: str | uuid.UUID | None = None,
             legacy_max_history: int = 10,
             scope_key: str = "conversation",
             model_config_id: str | uuid.UUID | None = None,
@@ -486,6 +510,7 @@ class ContextEngineManager:
             boundary_message = recent_records[-window_size - 1]
             _boundary_id = boundary_message.id
             _boundary_at = boundary_message.created_at
+            await self._set_summary_identity(options, conversation_id, tenant_id, workspace_id)
             # No db is needed during the LLM call; return the connection to the pool early
             await self._close_db_if_possible()
             summary_text = await provider.warm_up_summary(
@@ -653,6 +678,7 @@ class ContextEngineManager:
                 force_window_size=True,
                 model_config_id=model_config_id,
             )
+            await self._set_summary_identity(options, conversation_uuid)
             summary_text = await provider.warm_up_summary(
                 session_id=self._build_session_id(conversation_uuid, scope_key),
                 full_history=self._strip_workflow_seq(recent_messages),

@@ -99,6 +99,18 @@ _KNOWLEDGE_SERVICE_TABLES = frozenset({
     "knowledge_shares",
 })
 
+_MODEL_SERVICE_TABLES = frozenset({
+    "model_configs",
+    "model_bases",
+    "model_channels",
+    "model_usage_records",
+    "model_catalog_sync_jobs",
+    "model_catalog_sync_items",
+    "model_price_versions",
+    "model_api_keys",
+    "model_config_api_key_association",
+})
+
 
 def include_object(obj, name, type_, reflected, compare_to):
     """autogenerate 只对比老单体链自有表，避免把微服务同库自有表判为删除。
@@ -109,13 +121,13 @@ def include_object(obj, name, type_, reflected, compare_to):
     误执行即毁微服务数据。identity 侧已做对称过滤（identity-service/migrations/env.py）。
     仅影响 autogenerate 对比；upgrade/downgrade 按脚本执行不受影响。
 
-    Model tables (model_configs / model_bases / model_channels /
-    model_usage_records) are compared by this chain again — their DDL moved back
-    from the model-service chain. The metadata-membership whitelist below keeps
-    every table absent from Base.metadata out of the comparison, including any
-    table a future model-service chain may add.
+    Model-domain tables are owned by the model-service migration chain and are
+    explicitly excluded here. The metadata-membership whitelist below keeps
+    every table absent from Base.metadata out of the comparison.
     """
     if type_ == "table":
+        if name in _MODEL_SERVICE_TABLES:
+            return False
         # 存量知识库表后续由 mem-knowledge 的 Alembic 链管理。
         return name not in _KNOWLEDGE_SERVICE_TABLES and name in Base.metadata.tables
     return True

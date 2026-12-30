@@ -90,7 +90,7 @@ def _unauthorized(msg: str) -> BusinessException:
 
 async def authenticate(request: Request) -> None:
     path = request.url.path
-    if path in _EXEMPT:
+    if path in _EXEMPT or (request.method == "GET" and path in ("/healthz", "/ready")):
         return
     if path.startswith(_STORAGE_PREFIX) and _is_public_storage(path, request.method):
         return
@@ -110,11 +110,6 @@ async def authenticate(request: Request) -> None:
         return
     if not path.startswith(_STORAGE_PREFIX):
         return
-    await authenticate_storage(request)
-
-
-async def authenticate_storage(request: Request) -> None:
-    """Also used for permission-controlled files on otherwise public routes."""
     if settings.auth_mode == "gateway":
         auth = request.headers.get("Authorization", "")
         if not auth.startswith("Bearer "):

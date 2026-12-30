@@ -10,6 +10,8 @@
 export interface RoutePermissionRule {
   path: string
   code: string
+  /** Only allow these workspace storage types; omit to allow all */
+  storageTypes?: string[]
 }
 
 const ROUTE_PERMISSION_RULES: RoutePermissionRule[] = [
@@ -25,8 +27,12 @@ const ROUTE_PERMISSION_RULES: RoutePermissionRule[] = [
   { path: '/account', code: 'tenant.account' },
   { path: '/user-memory', code: 'business.user_memory' },
   { path: '/member', code: 'tenant.settings_members' },
-  { path: '/memory', code: 'business.memory' },
-  { path: '/memory-engine', code: 'business.memory' },
+  { path: '/memory', code: 'business.memory', storageTypes: ['neo4j'] },
+  { path: '/memory-engine', code: 'business.memory', storageTypes: ['neo4j'] },
+  { path: '/memory-extraction-engine', code: 'business.memory', storageTypes: ['neo4j'] },
+  { path: '/forgetting-engine', code: 'business.memory', storageTypes: ['neo4j'] },
+  { path: '/emotion-engine', code: 'business.memory', storageTypes: ['neo4j'] },
+  { path: '/reflection-engine', code: 'business.memory', storageTypes: ['neo4j'] },
   { path: '/application', code: 'business.application' },
   { path: '/memory-conversation', code: 'business.memory_verification' },
   { path: '/knowledge-base', code: 'business.knowledge' },
@@ -34,7 +40,7 @@ const ROUTE_PERMISSION_RULES: RoutePermissionRule[] = [
   { path: '/space-config', code: 'tenant.space_config' },
   { path: '/prompt', code: 'business.prompt' },
   { path: '/prompt-tuning', code: 'business.prompt_tuning' },
-  { path: '/brain-memory', code: 'business.brain_memory' },
+  { path: '/brain-memory', code: 'business.brain_memory', storageTypes: ['neo4j'] },
   { path: '/ontology', code: 'business.ontology_management' },
   { path: '/', code: 'business.home' },
 ].sort((a, b) => b.path.length - a.path.length)
@@ -46,10 +52,17 @@ const normalize = (path: string): string => (path.startsWith('/') ? path : `/${p
 export const isPublicRoute = (pathname: string): boolean =>
   PUBLIC_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`))
 
-export const resolveRoutePermission = (pathname: string): string | null => {
+const matchRouteRule = (pathname: string): RoutePermissionRule | undefined => {
   const current = normalize(pathname)
-  const matched = ROUTE_PERMISSION_RULES.find(
+  return ROUTE_PERMISSION_RULES.find(
     (rule) => current === rule.path || current.startsWith(`${rule.path}/`),
   )
-  return matched?.code ?? null
 }
+
+export const resolveRoutePermission = (pathname: string): string | null => (
+  matchRouteRule(pathname)?.code ?? null
+)
+
+export const resolveRouteStorageTypes = (pathname: string): string[] | null => (
+  matchRouteRule(pathname)?.storageTypes ?? null
+)

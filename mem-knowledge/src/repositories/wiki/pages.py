@@ -47,6 +47,7 @@ from .common import (
     lock_document,
     lock_documents,
     lock_knowledge,
+    record_page_plan,
     require_round,
     settle_progress,
 )
@@ -95,8 +96,7 @@ def load_map(session, delivery, *, failure_limit=None):
     state.config_hash = config_hash
     state.status = "running"
     state.publish_confirmed = True
-    document.run = 1
-    document.progress = max(0.0, state.last_progress)
+    state.last_progress = max(0.0, state.last_progress)
     config = read_wiki_config(parser_config)
     return {
         **{k: str(v) for k, v in scope.items()},
@@ -346,14 +346,13 @@ def fix_locked_plan(
                 planned_ontology=ontology_by_page.get(page_id),
             )
         )
-    progress = {"candidate_count": len(topics), "planned_pages": len(targets),
-                "identity_version": TOPIC_MAP_VERSION}
+    progress = {"candidate_count": len(topics), "identity_version": TOPIC_MAP_VERSION}
     if (state.map_progress or {}).get("explicit_page_rerun"):
         progress["explicit_page_rerun"] = True
     state.map_progress = progress
     state.plan_ready, state.input_hash = True, input_hash
     state.stage = "materials"
-    append_log(document, f"已整理 Wiki 主题，计划处理 {len(targets)} 页")
+    record_page_plan(document, state, len(new_ids))
     session.flush()
     return {**load_plan(session, state), "topic_pages": topic_pages}
 
@@ -460,10 +459,11 @@ def commit_map(
     dirty_pages(session, {t.page_id for t in tasks} - preserved)
     state.mapped_version = state.requested_version
     state.stage = "reducing"
+    record_page_plan(document, state, sum(t.operation == "upsert" for t in tasks))
     append_log(document, "Wiki 内容提取完成")
     session.flush()
     settle_progress(session, document, state)
-    return pending_page_ids(session, state)
+    return _pending_ids(tasks)
 
 
 def _verified_previous_chunks(source, catalog):
@@ -552,17 +552,17 @@ def _settle_uncited_pages(session, document, state, tasks, page_ids, catalog):
             page.status = "ready" if page.version > 0 else "unavailable"
             page.error_code = "WIKI_TOPIC_WITHOUT_EVIDENCE"
         page.row_version += 1
-    append_log(document,
-               f"跳过 {skipped_count} 个 Wiki 主题，保留已核实的原有内容")
+    if skipped_count:
+        append_log(document, f"跳过 {skipped_count} 个 Wiki 主题，保留已核实的原有内容")
     return retained
 
 
+def _pending_ids(tasks):
+    return [str(t.page_id) for t in tasks if t.status not in TERMINAL_TASK_STATUSES]
+
+
 def pending_page_ids(session, state):
-    return [
-        str(t.page_id)
-        for t in current_tasks(session, state)
-        if t.status not in TERMINAL_TASK_STATUSES
-    ]
+    return _pending_ids(current_tasks(session, state))
 
 
 def confirm_reused_map(session, delivery, input_hash, config_hash, *, document_title):
@@ -585,9 +585,11 @@ def confirm_reused_map(session, delivery, input_hash, config_hash, *, document_t
     state.stage = "reducing"
     state.map_progress = {"reused": True, "identity_version": TOPIC_MAP_VERSION}
     append_log(document, "原文和配置未变化，沿用上次提取的 Wiki 内容")
+    tasks = current_tasks(session, state)
+    record_page_plan(document, state, sum(t.operation == "upsert" for t in tasks))
     session.flush()
     settle_progress(session, document, state)
-    return pending_page_ids(session, state)
+    return _pending_ids(tasks)
 
 
 def _publication_type(session, page, sources, participants):

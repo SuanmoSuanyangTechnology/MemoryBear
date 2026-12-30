@@ -15,7 +15,6 @@ from task_bridge.metadata_migration import (
     apply_migration_response_operations,
     legacy_metadata_input,
     metadata_write_column,
-    new_metadata,
 )
 
 logger = logging.getLogger(__name__)
@@ -60,11 +59,12 @@ class MetadataBaseline:
 
     @property
     def write_column(self) -> str:
-        return metadata_write_column(self.created_at, self.meta_data_new)
+        return metadata_write_column(self.meta_data, self.meta_data_new)
 
     @property
     def metadata(self) -> dict:
-        # 新用户首次生成不读旧列；未迁移老用户才回落旧列。
+        # 新列完成后读新列。新列仍为 NULL 时，非空旧列是迁移基线，
+        # 空旧列则从空的新结构开始。
         value = (
             self.meta_data if self.write_column == "meta_data" else self.meta_data_new
         )
@@ -146,20 +146,6 @@ def _commit_migration(end_user_id: str, original: object, merged: dict) -> bool:
             },
         )
         saved = bool(result.rowcount)
-        if saved:
-            db.execute(
-                text("""
-            UPDATE end_users SET memory_tags = NULL, memory_tags_updated_at = NULL,
-                memory_tags_source_fingerprint = NULL,
-                memory_insight = NULL, key_findings = NULL,
-                behavior_pattern = NULL, growth_trajectory = NULL,
-                memory_insight_updated_at = NULL,
-                user_summary = NULL, personality_traits = NULL, core_values = NULL,
-                one_sentence_summary = NULL, user_summary_updated_at = NULL
-            WHERE id = :user_id AND is_active IS TRUE
-"""),
-                {"user_id": uuid.UUID(end_user_id)},
-            )
         db.commit()
         return saved
 
@@ -175,8 +161,6 @@ async def migrate_before_reflection(
         return {"status": "skipped", "reason": "inactive_or_missing_info"}
     if baseline.meta_data_new is not None:
         return {"status": "already_migrated"}
-    if baseline.write_column == "meta_data_new":
-        return {"status": "skipped", "reason": "new_user"}
     if not settings.METADATA_MIGRATION_ENABLED:
         return {"status": "skipped", "reason": "disabled"}
 
@@ -210,13 +194,9 @@ async def prepare_migration_metadata(
     language: str = "zh",
 ) -> tuple[dict, int, int]:
     """只转换、不提交；用户归并可以在自身事务中保存全部补迁结果。"""
-    # NULL 是合法空历史数据；其他非对象类型不得伪装成 no_legacy。
-    if original is not None and not isinstance(original, dict):
-        raise ValueError("历史 metadata 类型损坏")
-    existing = original if original is not None else {}
-    legacy = legacy_metadata_input(existing)
+    legacy = legacy_metadata_input(original)
     if not legacy:
-        return new_metadata(existing), 0, 0
+        return {}, 0, 0
 
     from app.core.memory.utils.prompt.prompt_utils import prompt_env
 
@@ -229,4 +209,4 @@ async def prepare_migration_metadata(
         [{"role": "user", "content": prompt}],
         MigrationResponse,
     )
-    return apply_migration_response(existing, raw, end_user_id)
+    return apply_migration_response(original, raw, end_user_id)

@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from sqlalchemy import delete, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.dependencies import Principal
@@ -19,16 +21,15 @@ from ..errors import KnowledgeError
 from ..errors.mapping import map_storage_error
 from ..models.owned import (
     FILE_ROLE_DERIVED_IMAGE,
+    ChunkIndexBuild,
     Document,
     File,
     Knowledge,
     KnowledgeMetadataBinding,
 )
-from ..parser_configuration import to_runtime
+from ..parser_configuration import DocumentConfiguration, to_runtime
 from ..parser_configuration.legacy import (
     document_configuration_from_legacy,
-    reflect_first_document,
-    validate_document_chunk_mode,
 )
 from ..rag.knowledge_graph import (
     GraphPipeline,
@@ -37,28 +38,32 @@ from ..rag.knowledge_graph import (
     resolve_graph_pipeline,
 )
 from ..rag.parser_config import normalize_document_parser_config
+from ..rag.vdb.snapshot import require_complete
 from ..repositories import document as document_repository
 from ..repositories.file import bindable_file
 from ..repositories.parser_configuration import (
     AsyncParserConfigurationRepository,
+    ParserConfigurationRepository,
     document_configuration,
     knowledge_configuration,
 )
 from ..repositories.wiki import read as wiki_read
 from ..tasks.dispatch import TaskDispatcher, TaskNotPublishedError
 from ..tasks.state import PARSE_CLAIM_PREFIX
-from ..utils.datetime_utils import (
-    normalize_progress_message_timestamps,
-    to_timestamp_ms,
-    utcnow_naive,
-)
+from ..utils.datetime_utils import utcnow_naive
 from . import file as file_service
 from . import knowledge as knowledge_service
+from .chunk_policy import (
+    inherit_pending_chunking,
+    inherited_configuration,
+    validate_document_chunk_mode,
+    with_inherited_method,
+)
 from .document_mutation_guard import (
+    AsyncDocumentMutationGuard,
     DocumentMutationLeaseLost,
     async_document_mutation_guard,
 )
-from .file_cleanup import lock_library
 from .knowledge_file_storage import KnowledgeFileStorage
 from .legacy_projection import document_to_data as document_to_data
 from .qa_export import collection_name_for_knowledge
@@ -111,9 +116,100 @@ async def get_document(
     )
 
 
+async def change_document_status(
+    runtime: ProcessRuntime,
+    knowledge_id: uuid.UUID,
+    document_id: uuid.UUID,
+    status: int,
+) -> int:
+    """Update ES recall metadata without rebuilding or re-embedding chunks."""
+    async with runtime.database.async_session() as db:
+        row = (
+            await db.execute(
+                select(
+                    Knowledge.chunk_index_name,
+                    ChunkIndexBuild.source_index,
+                    ChunkIndexBuild.target_index,
+                )
+                .outerjoin(ChunkIndexBuild, ChunkIndexBuild.knowledge_id == Knowledge.id)
+                .where(Knowledge.id == knowledge_id)
+            )
+        ).first()
+    indexes = {
+        value for value in (
+            row[0] if row else None,
+            row[1] if row else None,
+            row[2] if row else None,
+            collection_name_for_knowledge(knowledge_id),
+        ) if value
+    }
+    client = await runtime.elasticsearch.client()
+    updated = 0
+    for index in sorted(indexes):
+        if not await client.indices.exists(index=index):
+            continue
+        result = await client.update_by_query(
+            index=index,
+            query={"term": {"metadata.document_id": str(document_id)}},
+            script={
+                "source": (
+                    "if (ctx._source.metadata == null) { ctx.op = 'noop'; } "
+                    "else { def enabled = ctx._source.metadata.is_enabled; "
+                    "if (enabled == null) { enabled = true; } "
+                    "ctx._source.metadata.status = params.new_status == 1 && enabled ? 1 : 0; }"
+                ),
+                "params": {"new_status": int(status)},
+            },
+            conflicts="abort",
+            refresh=True,
+            wait_for_completion=True,
+        )
+        require_complete(result, "document_status")
+        if result.get("failures"):
+            raise RuntimeError("文档状态索引更新失败")
+        updated += int(result.get("updated", 0))
+    return updated
+
+
+DocumentProjector = Callable[[Document, DocumentConfiguration | None], dict[str, Any]]
+
+
+async def document_detail_data(
+    db: AsyncSession, document: Document, principal: Principal,
+    *, project: DocumentProjector = document_to_data,
+) -> dict[str, Any]:
+    if not document.chunk_policy_pending:
+        return project(document, None)
+    owner = await knowledge_service.get_knowledge(db, document.kb_id, principal)
+    if owner is None:
+        raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
+    preset = await inherited_configuration(db, owner.id, knowledge_configuration(owner))
+    return project(document, inherit_pending_chunking(document_configuration(document), preset))
+
+
+_FILE_EXTENSIONS = {
+    "pdf": {"pdf"},
+    "word": {"doc", "docx"},
+    "markdown": {"md", "markdown"},
+    "excel": {"xls", "xlsx", "csv"},
+    "ppt": {"ppt", "pptx"},
+    "text": {"txt", "json", "jsonl", "ldjson"},
+    "image": {"png", "jpg", "jpeg", "gif", "webp"},
+}
+
+
+def _choices(value: str, allowed: set[str], field: str) -> set[str]:
+    selected = {item.strip() for item in value.split(",")}
+    if not selected <= allowed:
+        raise KnowledgeError.from_code(
+            "KB_VALIDATION_ERROR", status_code=422, diagnostic=f"query.{field}: invalid choice",
+        )
+    return selected
+
+
 async def list_documents(
     db: AsyncSession,
-    kb_id: uuid.UUID,
+    knowledge: Knowledge | None,
     principal: Principal,
     *,
     parent_id: uuid.UUID | None,
@@ -124,23 +220,67 @@ async def list_documents(
     keywords: str | None,
     document_ids: str | None,
     include_wiki_count: bool = False,
-    project: Callable[[Document], dict[str, Any]] = document_to_data,
+    file_types: str | None = None,
+    parse_statuses: str | None = None,
+    sources: str | None = None,
+    created_at_start: int | None = None,
+    created_at_end: int | None = None,
+    project: DocumentProjector = document_to_data,
 ) -> tuple[int, list[dict[str, Any]]]:
-    if await knowledge_service.get_knowledge(db, kb_id, principal) is None:
+    if knowledge is None:
         raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
 
+    kb_id = cast(uuid.UUID, knowledge.id)
     filters = [Document.kb_id == kb_id]
+    if file_types:
+        selected = _choices(file_types, _FILE_EXTENSIONS.keys() | {"other"}, "file_types")
+        # Selecting "other" excludes just the named groups that were left unchecked.
+        groups = _FILE_EXTENSIONS.keys() - selected if "other" in selected else selected
+        extensions = [ext for group in groups for ext in _FILE_EXTENSIONS[group]]
+        matches = func.lower(func.ltrim(Document.file_ext, ".")).in_(extensions)
+        filters.append(~matches if "other" in selected else matches)
+    if parse_statuses:
+        statuses = _choices(
+            parse_statuses, {"cancelled", "failed", "ready", "waiting", "processing"},
+            "parse_statuses",
+        )
+        state = case(
+            (Document.run == 2, "cancelled"),
+            ((Document.run == 0) & (Document.progress < 0), "failed"),
+            (Document.progress == 1, "ready"),
+            (Document.progress == 0, "waiting"),
+            else_="processing",
+        )
+        filters.append(state.in_(statuses))
+    if created_at_start is not None and created_at_end is not None:
+        if created_at_start >= created_at_end:
+            raise KnowledgeError.from_code(
+                "KB_VALIDATION_ERROR", status_code=422, diagnostic="query: invalid date range",
+            )
+    # The caller resolves local calendar boundaries. Storage uses naive UTC datetimes.
+    epoch = datetime(1970, 1, 1)
+    try:
+        if created_at_start is not None:
+            filters.append(Document.created_at >= epoch + timedelta(milliseconds=created_at_start))
+        if created_at_end is not None:
+            filters.append(Document.created_at < epoch + timedelta(milliseconds=created_at_end))
+    except OverflowError as exc:
+        raise KnowledgeError.from_code(
+            "KB_VALIDATION_ERROR", status_code=422, diagnostic="query: invalid timestamp",
+        ) from exc
     if parent_id is not None:
         await file_service.require_parent_folder(db, kb_id, parent_id, principal)
-        result = await db.execute(
-            select(File.id).where(File.parent_id == parent_id, File.kb_id == kb_id)
-        )
-        filters.append(Document.file_id.in_(list(result.scalars().all())))
+        files = select(File.id).where(File.parent_id == parent_id, File.kb_id == kb_id)
+        filters.append(Document.file_id.in_(files))
     if keywords:
         filters.append(Document.file_name.ilike(f"%{keywords}%"))
     parsed_ids = parse_uuid_filter(document_ids, field="document_ids")
     if parsed_ids:
         filters.append(Document.id.in_(parsed_ids))
+    if sources:
+        origins = _choices(sources, {"space", "website", "third_party"}, "sources")
+        if knowledge.source not in origins:
+            return 0, []
 
     total, documents = await document_repository.get_documents_paginated_async(
         db,
@@ -150,7 +290,16 @@ async def list_documents(
         orderby,
         desc,
     )
-    items = [project(document) for document in documents]
+    # 每页最多取一次继承配置，保持列表、详情和实际解析一致。
+    preset = None
+    if any(document.chunk_policy_pending for document in documents):
+        preset = await inherited_configuration(db, kb_id, knowledge_configuration(knowledge))
+    items = []
+    for document in documents:
+        effective = None
+        if preset is not None and document.chunk_policy_pending:
+            effective = inherit_pending_chunking(document_configuration(document), preset)
+        items.append(project(document, effective))
     if include_wiki_count and documents:
         counts = await wiki_read.count_pages_by_document(
             db,
@@ -176,12 +325,14 @@ async def create_document(
     except (ValueError, GraphPipelineConfigError) as exc:
         raise KnowledgeError.from_code("KB_DOCUMENT_PARSER_CONFIG_INVALID") from exc
     validate_write_fields(create_data.model_dump(), integers=("file_size",))
-    knowledge = await lock_library(db, create_data.kb_id, principal.workspace_id)
+    knowledge = await knowledge_service.get_knowledge(db, create_data.kb_id, principal)
+    if knowledge is None:
+        raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
     if await db.scalar(bindable_file(create_data.kb_id, create_data.file_id)) is None:
         raise KnowledgeError.from_code("KB_FILE_NOT_FOUND")
     current_knowledge = knowledge_configuration(knowledge)
     configuration = document_configuration_from_legacy(parser_config, current_knowledge)
-    validate_document_chunk_mode(current_knowledge, configuration)
+    await validate_document_chunk_mode(db, knowledge.id, current_knowledge, configuration)
     payload = create_data.model_copy(
         update={"created_by": principal.actor_id, "parser_config": parser_config}
     )
@@ -195,44 +346,27 @@ class DocumentUpdatePlan:
     update_fields: dict[str, Any]
     status_changed: bool
     existing_chunk_method: str | None = None
+    pending_parent_child: bool | None = None
     cancel_requested: bool = False
     expected_batch: str | None = None
 
 
 _EDITABLE_FIELDS = frozenset({"file_name", "file_meta", "parser_id", "parser_config", "status"})
-_SYSTEM_FIELDS = frozenset({
-    "file_id", "file_ext", "file_size", "chunk_num", "progress", "progress_msg",
-    "process_duration", "process_begin_at", "run",
-})
 
 
 def _validate_document_update(document: Document, fields: dict[str, Any]) -> bool:
-    """旧客户端可回传只读字段。按接口精度比较，永远不将回传值写回。"""
-    cancel = False
-    for name, value in fields.items():
-        if name in _EDITABLE_FIELDS:
-            continue
-        if name not in _SYSTEM_FIELDS:
-            raise KnowledgeError.from_code("KB_VALIDATION_ERROR", diagnostic=name)
-        current = getattr(document, name)
-        if name == "process_begin_at":
-            current, value = to_timestamp_ms(current), to_timestamp_ms(value)
-        if name == "progress_msg" and value != current:
-            current = normalize_progress_message_timestamps(current, document.process_begin_at)
-        if value == current and value is not None:
-            continue
-        if name == "file_id":
-            raise KnowledgeError.from_code("KB_DOCUMENT_FILE_IMMUTABLE")
-        if name == "run" and value == 2:
-            queued = document.active_batch_id and document.run == 0 and document.progress == 0
-            if document.run != 1 and not queued:
-                raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="no cancellable task")
-            cancel = True
-            continue
-        raise KnowledgeError.from_code(
-            "KB_DOCUMENT_READ_ONLY_FIELD", params={"field_name": name}
-        )
-    return cancel
+    """原件不可换绑。仅 run=2 表示取消，旧详情中的任务状态不写回。"""
+    if "file_id" in fields and fields["file_id"] != document.file_id:
+        raise KnowledgeError.from_code("KB_DOCUMENT_FILE_IMMUTABLE")
+    run = fields.get("run", document.run)
+    if run == document.run or run in (0, 1):
+        return False
+    if run != 2:
+        raise KnowledgeError.from_code("KB_DOCUMENT_READ_ONLY_FIELD", params={"field_name": "run"})
+    queued = document.active_batch_id and document.run == 0 and document.progress == 0
+    if document.run != 1 and not queued:
+        raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="no cancellable task")
+    return True
 
 
 async def prepare_document_update(
@@ -248,11 +382,15 @@ async def prepare_document_update(
     if knowledge is None:
         raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
 
-    update_fields = update_data.model_dump(exclude_unset=True)
+    # 旧客户端可能回传已过期的进度、计数和文件属性，只处理可编辑字段及受保护的操作。
+    update_fields = update_data.model_dump(
+        exclude_unset=True, include=_EDITABLE_FIELDS | {"file_id", "run"}
+    )
     cancel_requested = _validate_document_update(document, update_fields)
 
     current_knowledge = knowledge_configuration(knowledge)
     existing_chunk_method = None
+    preset = None
     if "parser_config" in update_fields:
         parser_config = update_fields["parser_config"]
         if not isinstance(parser_config, dict):
@@ -263,12 +401,20 @@ async def prepare_document_update(
             parser_config = normalize_document_parser_config(parser_config)
         except (ValueError, GraphPipelineConfigError) as exc:
             raise KnowledgeError.from_code("KB_DOCUMENT_PARSER_CONFIG_INVALID") from exc
-        update_fields["parser_config"] = parser_config
         current_document = document_configuration(document)
+        initial = current_document
+        if document.chunk_policy_pending:
+            preset = await inherited_configuration(db, knowledge.id, current_knowledge)
+            initial = inherit_pending_chunking(current_document, preset)
         next_document = document_configuration_from_legacy(
-            parser_config, current_knowledge, current=current_document
+            parser_config, current_knowledge, current=initial
         )
-        validate_document_chunk_mode(current_knowledge, next_document, current=current_document)
+        # 只保存客户端提交的字段，应用时基于最新文档重算，防止覆盖并发确认的参数。
+        update_fields["parser_config"] = parser_config
+        await validate_document_chunk_mode(
+            db, knowledge.id, current_knowledge, next_document,
+            current=None if document.chunk_policy_pending else current_document,
+        )
         if current_knowledge.chunk_method is not None and (
             (current_knowledge.chunk_method == "parent_child")
             != (current_document.chunk_method == "parent_child")
@@ -277,13 +423,8 @@ async def prepare_document_update(
 
     validate_write_fields(
         update_fields,
-        integers=("file_size", "chunk_num", "run", "status"),
-        non_nullable=(
-            "file_id", "file_name", "file_ext", "file_size", "file_meta", "parser_id",
-            "chunk_num", "progress", "progress_msg", "process_begin_at", "process_duration",
-            "run", "status",
-        ),
-        finite=("progress", "process_duration"),
+        integers=("run", "status"),
+        non_nullable=("file_id", "file_name", "file_meta", "parser_id", "run", "status"),
     )
     status_changed = (
         "status" in update_fields and update_fields["status"] != document.status
@@ -294,28 +435,52 @@ async def prepare_document_update(
         update_fields=update_fields,
         status_changed=status_changed,
         existing_chunk_method=existing_chunk_method,
+        pending_parent_child=(
+            preset.chunk_method == "parent_child" if preset and preset.chunk_method else None
+        ),
         cancel_requested=cancel_requested,
         expected_batch=document.active_batch_id,
     )
+
+
+class DocumentLockConflict(KnowledgeError):
+    """文档启停重试耗尽，调用方需恢复已更新的索引。"""
 
 
 async def apply_document_update(
     db: AsyncSession,
     plan: DocumentUpdatePlan,
     principal: Principal,
+    *,
+    guard: AsyncDocumentMutationGuard | None = None,
 ) -> tuple[Document, list[str | dict[str, str]], dict | None, dict[str, Any]]:
-    document = await get_document(db, plan.document_id, principal, plan.knowledge_id)
-    if document is None:
-        raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
-    knowledge = await knowledge_service.get_knowledge(db, plan.knowledge_id, principal)
-    if knowledge is None:
-        raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
+    for delay in (0, 0.03, 0.1, 0.2):
+        if delay:
+            await asyncio.sleep(delay)
+        document = await get_document(db, plan.document_id, principal, plan.knowledge_id)
+        if document is None:
+            raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
+        knowledge = await knowledge_service.get_knowledge(db, plan.knowledge_id, principal)
+        if knowledge is None:
+            raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
 
-    knowledge = (await db.execute(
-        select(Knowledge).where(Knowledge.id == knowledge.id)
-        .with_for_update().execution_options(populate_existing=True)
-    )).scalar_one()
-    await db.refresh(document, with_for_update=True)
+        knowledge = (await db.execute(
+            select(Knowledge).where(Knowledge.id == knowledge.id)
+            .with_for_update().execution_options(populate_existing=True)
+        )).scalar_one()
+        if "status" not in plan.update_fields:
+            await db.refresh(document, with_for_update=True)
+            break
+        document = await db.get(
+            Document, plan.document_id, with_for_update={"skip_locked": True},
+            populate_existing=True,
+        )
+        if document is not None:
+            break
+        # 删除持文档锁时，统计触发器还需写库行。先释放库锁，再重试最多三次。
+        await db.rollback()
+    else:
+        raise DocumentLockConflict.from_code("KB_CONFLICT")
     if document.chunks_delete_requested_at is not None:
         raise _not_found()
     cancel = _validate_document_update(document, plan.update_fields)
@@ -323,30 +488,50 @@ async def apply_document_update(
         cancel and document.active_batch_id != plan.expected_batch
     ):
         raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="task changed before cancellation")
-    status_before = document.status
     parser_config = plan.update_fields.get("parser_config")
     if parser_config is not None:
         current_knowledge = knowledge_configuration(knowledge)
         current_document = document_configuration(document)
+        initial = current_document
+        if document.chunk_policy_pending:
+            preset = with_inherited_method(current_knowledge, {plan.pending_parent_child})
+            initial = inherit_pending_chunking(current_document, preset)
         next_document = document_configuration_from_legacy(
-            parser_config, current_knowledge, current=current_document
+            parser_config, current_knowledge, current=initial
         )
         # Only preserve a mismatch that existed when this request was prepared;
         # a concurrent first-document update must still recheck the KB's mode.
-        validate_document_chunk_mode(
-            current_knowledge, next_document,
-            current=(
-                current_document
-                if plan.existing_chunk_method == current_document.chunk_method
-                else None
-            ),
-        )
+        if current_knowledge.chunk_method is not None:
+            await validate_document_chunk_mode(
+                db, knowledge.id, current_knowledge, next_document,
+                current=(
+                    current_document
+                    if not document.chunk_policy_pending
+                    and plan.existing_chunk_method == current_document.chunk_method
+                    else None
+                ),
+            )
         repository = AsyncParserConfigurationRepository(db)
-        if current_knowledge.chunk_method is None:
-            await repository.write_knowledge(knowledge, lambda _: reflect_first_document(
-                current_knowledge, parser_config
-            ))
+        # 仅改解析器等非分块参数时，保留首次选组的机会。
+        selects_group = any(
+            parser_config.get(key) is not None for key in (
+                "parent_child_mode", "parent_chunk_mode", "chunk_token_num", "delimiter",
+                "chunk_overlap", "parent_chunk_token_num", "parent_chunk_delimiter",
+                "auto_questions", "doc_type",
+            )
+        )
+        if current_knowledge.chunk_method is None and selects_group and (
+            document.chunk_policy_pending
+            or current_document.chunk_method != next_document.chunk_method
+        ):
+            await db.run_sync(
+                lambda session: ParserConfigurationRepository(session).confirm_chunk_method(
+                    knowledge, next_document,
+                )
+            )
         await repository.write_document(plan.knowledge_id, document, lambda _: next_document)
+        if knowledge_configuration(knowledge).chunk_method is not None:
+            document.chunk_policy_pending = False
     graph_config = to_runtime(knowledge_configuration(knowledge))
     for name in _EDITABLE_FIELDS.intersection(plan.update_fields) - {"parser_config"}:
         setattr(document, name, plan.update_fields[name])
@@ -369,28 +554,18 @@ async def apply_document_update(
         )
     if "status" in plan.update_fields:
         from ..models.owned import Chunk
-        from ..repositories.chunks import chunk_rows, retry_failed, revise
+        from ..repositories.chunks import chunk_rows
 
         for row in await db.scalars(chunk_rows(document.id).where(
             Chunk.deleted.is_(False),
         ).order_by(Chunk.chunk_id).with_for_update()):
             desired = int(document.status == 1 and row.is_enabled)
-            if row.status != desired:
-                row.status = desired
-                revise(row, needs_es=True)
-            else:
-                retry_failed(row)
-    if document.status != status_before and not cancel:
-        from ..application.bootstrap import get_settings
-        from ..repositories.wiki.state import reenable, withdraw
-
-        if get_settings().wiki_batch_enabled(knowledge.id):
-            if document.status == 1:
-                wiki_delivery = await db.run_sync(lambda s: reenable(s, knowledge.id, document.id))
-            else:
-                wiki_pages = await db.run_sync(lambda s: withdraw(s, knowledge.id, document.id))
+            row.status = desired
     document.updated_at = utcnow_naive()
     try:
+        if guard is not None:
+            await db.flush()
+            await guard.ensure_owned()
         await db.commit()
         await db.refresh(document)
         return document, wiki_pages, wiki_delivery, graph_config
@@ -804,6 +979,7 @@ __all__ = [
     "ParseDispatchResult",
     "ParseDocumentSnapshot",
     "apply_document_update",
+    "change_document_status",
     "claim_and_dispatch_parse",
     "create_document",
     "delete_document_records",

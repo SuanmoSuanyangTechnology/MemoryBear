@@ -52,6 +52,7 @@ from ..models import (
     WorkflowToolConfig,
 )
 from ..models.app_model import AppStatus, AppType
+from ..models.workspace_model import Workspace
 from ..plugins import get_plugin
 from ..repositories import cross_domain_read
 from ..repositories.app_repository import AppRepository, get_apps_by_id
@@ -591,6 +592,14 @@ class AppService:
             extra={"app_id": str(app_id), "mode": config.orchestration_mode},
         )
 
+    def _supports_ontology(self, workspace_id: uuid.UUID) -> bool:
+        return self.db.scalar(select(Workspace.storage_type).where(Workspace.id == workspace_id)) == "neo4j"
+
+    @staticmethod
+    def _ontology_scope():
+        # Shared apps follow their owning workspace, not the viewer's workspace.
+        return App.workspace_id.in_(select(Workspace.id).where(Workspace.storage_type == "neo4j"))
+
     def _load_ontology_map(
             self,
             app_ids: list[uuid.UUID],
@@ -612,6 +621,10 @@ class AppService:
             return None
         if not app_ids:
             return {}
+        eligible = set(self.db.scalars(select(App.id).where(App.id.in_(app_ids), self._ontology_scope())))
+        app_ids = [key for key in app_ids if key in eligible]
+        if not app_ids:
+            return {}
         try:
             if getattr(binder, "uses_local_db", True):
                 # Wrap in a SAVEPOINT: if the aggregation SQL fails, only the
@@ -627,7 +640,8 @@ class AppService:
             if tenant_id is None and workspace_id is not None:
                 tenant_id = cross_domain_read.get_workspace_tenant_id(self.db, workspace_id)
             self.db.rollback()
-            return binder.load_app_ontology_batch(self.db, app_ids, tenant_id)
+            result = binder.load_app_ontology_batch(self.db, app_ids, tenant_id)
+            return None if result is None else {k: v for k, v in result.items() if k in eligible}
         except Exception as e:
             logger.error("应用本体聚合失败", extra={"error": str(e)}, exc_info=True)
             return None
@@ -1014,12 +1028,13 @@ class AppService:
             # only run after the local commit (no remote call inside a
             # transaction) and is compensated when it fails.
             binder = get_plugin(ONTOLOGY_BINDING_PLUGIN)
-            remote_bind = bool(data.ontology_id) and binder is not None and not getattr(
+            bind = bool(data.ontology_id) and binder is not None and self._supports_ontology(workspace_id)
+            remote_bind = bind and not getattr(
                 binder, "uses_local_db", True
             )
             if remote_bind and tenant_id is None:
                 raise BusinessException("缺少租户信息，无法绑定本体", BizCode.INVALID_PARAMETER)
-            if data.ontology_id and not remote_bind:
+            if bind and not remote_bind:
                 self._bind_ontology_in_session(app.id, tenant_id, data.ontology_id)
 
             self.db.commit()
@@ -1244,7 +1259,10 @@ class AppService:
         # transaction). The in-process binder lives in the monolith and runs its
         # own delete path, so this service never sees one.
         binder = get_plugin(ONTOLOGY_BINDING_PLUGIN)
-        remote_unbind = binder is not None and not getattr(binder, "uses_local_db", True)
+        remote_unbind = (
+            binder is not None and not getattr(binder, "uses_local_db", True)
+            and self._supports_ontology(app.workspace_id)
+        )
         if remote_unbind and tenant_id is None:
             tenant_id = cross_domain_read.get_workspace_tenant_id(self.db, app.workspace_id)
 
@@ -1992,6 +2010,7 @@ class AppService:
                 )
                 ontology_filter = None
             elif getattr(ontology_binder, "uses_local_db", True):
+                filters.append(self._ontology_scope())
                 filters.extend(ontology_binder.build_list_filters(ontology_status, field_search))
                 ontology_filter = None
         # shared_only implies include_shared; enforce to avoid confusing API usage
@@ -2038,9 +2057,10 @@ class AppService:
             # returns the subset matching the ontology filter. The match is
             # tenant-scoped, so the tenant resolves from the workspace before
             # the transaction ends (no remote calls inside a transaction).
-            candidates = list(
-                self.db.scalars(select(App.id).where(scope)).all()
-            )
+            scope = and_(scope, self._ontology_scope())
+            candidates = list(self.db.scalars(select(App.id).where(scope)))
+            if not candidates:
+                return [], 0
             if tenant_id is None:
                 tenant_id = cross_domain_read.get_workspace_tenant_id(self.db, workspace_id)
             self.db.rollback()

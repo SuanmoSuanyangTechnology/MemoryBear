@@ -235,7 +235,11 @@ def regenerate_api_key(
     "/{api_key_id}/stats",
     response_model=ApiResponse,
     dependencies=[
-        Depends(require_tenant_menu("tenant.settings_keys", resource_guard="api_key"))
+        Depends(require_tenant_read(
+            ("tenant.settings_keys", None, None),
+            ("business.application", None, None),
+            resource_guard="api_key",
+        ))
     ],
 )
 @cur_workspace_access_guard()

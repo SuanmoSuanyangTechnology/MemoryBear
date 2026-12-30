@@ -8,6 +8,7 @@ decryption, failover and usage emission all live behind the endpoint.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -189,6 +190,48 @@ class InvokeTarget:
         return headers
 
 
+async def stream_speech(
+    client: httpx.AsyncClient,
+    target: InvokeTarget,
+    token: str,
+    *,
+    config_id: str,
+    channel_id: str,
+    model_name: str,
+    text: str | asyncio.Queue[str | None],
+    voice: str,
+) -> AsyncIterator[bytes]:
+    """普通、流式回答共用一次合成请求，只转发引用和截断后的最终文本。"""
+    if isinstance(text, asyncio.Queue):
+        parts = []
+        remaining = 4096
+        while (part := await text.get()) is not None:
+            if remaining > 0 and part:
+                parts.append(part[:remaining])
+                remaining -= len(parts[-1])
+        text = "".join(parts)
+    else:
+        text = text[:4096]
+    if not text.strip():
+        return
+    if not token.strip():
+        raise RemoteInvokeUnavailableError("Platform speech is disabled")
+    headers = target.headers()
+    headers["X-Internal-Token"] = token
+    body = {
+        "config_id": config_id,
+        "channel_id": channel_id,
+        "model_name": model_name,
+        "text": text,
+        "voice": voice,
+    }
+    async with client.stream("POST", "/internal/v1/speech", headers=headers, json=body) as response:
+        if response.status_code != 200 or response.headers.get("content-type") != "audio/mpeg":
+            raise RemoteInvokeUnavailableError("Platform speech failed")
+        async for chunk in response.aiter_bytes():
+            yield chunk
+
+
 class SSEEventDecoder:
     """Line-by-line SSE field accumulation, shared by the sync and async readers."""
 
@@ -345,7 +388,7 @@ def envelope_failure(payload: dict[str, Any], http_status: int) -> RemoteInvokeF
         msg=str(msg) if msg is not None else None,
         detail=str(detail),
         http_status=http_status,
-        retryable=http_status >= 500,
+        retryable=http_status >= 500 and payload.get("retryable") is not False,
     )
 
 

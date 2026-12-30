@@ -78,7 +78,7 @@ const RbDrawer: FC<DrawerProps> =({
       {...props}
     >
       {/* Full-height flex container for content */}
-      <Flex vertical className='rb:h-full'>
+      <Flex vertical className='rb:h-full rb:overflow-y-auto'>
         {children}
       </Flex>
     </Drawer>

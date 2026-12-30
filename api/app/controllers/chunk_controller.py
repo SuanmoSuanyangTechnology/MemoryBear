@@ -8,9 +8,18 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from error_core.knowledge_upload import UploadCreated, UploadedQA, upload_responses
+from mem_storage import UnsafeStorageKey
+from error_core.knowledge_upload import (
+    InvalidUploadFilename,
+    UploadCreated,
+    UploadedQA,
+    upload_responses,
+    validate_upload_filename,
+)
 
 from app.core.config import settings
+from app.core.error_codes import BizCode
+from app.core.exceptions import BusinessException
 from app.core.logging_config import get_api_logger
 from app.core.rag.chunk.hierarchy import GroupedChildChunks, validate_parent_child_result
 from app.core.rag.chunk.metadata import merge_parser_metadata
@@ -37,8 +46,8 @@ from app.models.user_model import User
 from app.schemas import chunk_schema
 from app.schemas.knowledge_retrieval_schema import KnowledgeRetrievalRequest
 from app.schemas.response_schema import ApiResponse
-from app.services import knowledge_service, document_service
-from app.services.file_storage_service import FileStorageService, get_file_storage_service, generate_kb_file_key
+from app.services import knowledge_service, document_service, file_service
+from app.services.file_storage_service import FileStorageService, get_file_storage_service
 from app.services.knowledge_retrieval_service import KnowledgeRetrievalAccessDenied
 from app.services.model_service import ModelConfigService
 from app.core.utils.datetime_utils import to_timestamp_ms
@@ -741,17 +750,19 @@ async def import_qa_new_doc(
     """
     导入 QA 问答对并新建文档（CSV/Excel），异步处理
     """
-    from app.schemas import file_schema, document_schema
-
-    api_logger.info(f"Import QA (new doc): kb_id={kb_id}, file={file.filename}, username: {current_user.username}")
+    api_logger.info("Import QA (new doc) kb_id=%s", kb_id)
 
     # 1. 校验文件格式
     filename = file.filename or ""
-    if not (filename.endswith(".csv") or filename.endswith(".xlsx") or filename.endswith(".xls")):
+    try:
+        extension = validate_upload_filename(filename)
+    except InvalidUploadFilename:
+        raise BusinessException("Invalid file name", BizCode.INVALID_PARAMETER) from None
+    if extension not in {".csv", ".xlsx", ".xls"}:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="仅支持 CSV (.csv) 或 Excel (.xlsx) 格式")
 
     # 2. 校验知识库
-    db_knowledge = await knowledge_service.get_knowledge_by_id_async(db, knowledge_id=kb_id, current_user=current_user)
+    db_knowledge = await db.run_sync(file_service.get_upload_knowledge, kb_id, current_user)
     if not db_knowledge:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="知识库不存在或无权访问")
 
@@ -771,46 +782,26 @@ async def import_qa_new_doc(
     file_size = len(contents)
     if file_size == 0:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="文件为空")
+    if file_size > settings.MAX_FILE_SIZE:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"File size exceeds {settings.MAX_FILE_SIZE} byte limit",
+        )
 
-    _, file_extension = os.path.splitext(filename)
-    file_ext = file_extension.lower()
-
-    # 4. 创建 File 记录
-    file_data = file_schema.FileCreate(
-        kb_id=kb_id, created_by=current_user.id,
-        parent_id=parent_id,
-        file_name=filename, file_ext=file_ext, file_size=file_size,
-    )
-    file_data.created_by = current_user.id
-    if file_data.parent_id is None:
-        file_data.parent_id = kb_id
-    db_file = FileModel(**file_data.model_dump())
-    db.add(db_file)
-    await db.commit()
-    await db.refresh(db_file)
-
-    # 5. 上传文件到存储后端
-    file_key = generate_kb_file_key(kb_id=kb_id, file_id=db_file.id, file_ext=file_ext)
+    # 4. 存储文件并在同一事务创建文件和 QA 文档。
     try:
-        await storage_service.storage.upload(file_key=file_key, content=contents, content_type=file.content_type)
-    except Exception as e:
-        api_logger.error(f"Storage upload failed: {e}")
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"文件存储失败: {str(e)}")
-
-    db_file.file_key = file_key
-    await db.commit()
-    await db.refresh(db_file)
-
-    # 6. 创建 Document 记录（标记为 QA 类型）
-    doc_data = document_schema.DocumentCreate(
-        kb_id=kb_id, created_by=current_user.id, file_id=db_file.id,
-        file_name=filename, file_ext=file_ext, file_size=file_size,
-        file_meta={}, parser_id="qa",
-        parser_config={"doc_type": "qa", "auto_questions": 0}
-    )
-    db_document = await document_service.create_document_async(db=db, document=doc_data, current_user=current_user)
-
-    api_logger.info(f"Created doc for QA import: file_id={db_file.id}, document_id={db_document.id}, file_key={file_key}")
+        db_document = await file_service.upload_document(
+            db, storage_service, current_user,
+            kb_id=kb_id, parent_id=parent_id, filename=filename, file_ext=extension,
+            content=contents, content_type=file.content_type, parser_id="qa",
+        )
+    except UnsafeStorageKey:
+        raise BusinessException("Invalid storage key", BizCode.INVALID_PARAMETER) from None
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="文件上传失败",
+        ) from None
 
     # 文档已落库并计入知识容量用量，提交后评估告警。
     await report_quota_change(
@@ -819,18 +810,29 @@ async def import_qa_new_doc(
         workspace_id=db_knowledge.workspace_id,
     )
 
-    # 7. 派发异步任务
+    # 5. 任务按小写后缀选择解析器，数据库保留原始文件名。
     from app.celery_app import celery_app
-    task = celery_app.send_task(
-        "app.core.rag.tasks.import_qa_chunks",
-        args=[str(kb_id), str(db_document.id), filename, contents],
-        queue="qa_import"
-    )
+    try:
+        task = celery_app.send_task(
+            "app.core.rag.tasks.import_qa_chunks",
+            args=[str(kb_id), str(db_document.id), os.path.splitext(filename)[0] + extension, contents],
+            queue="qa_import"
+        )
+    except Exception as exc:
+        api_logger.error(
+            "QA import task dispatch failed after commit: document_id=%s error_type=%s",
+            db_document.id,
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="QA 文件已保存，但后台任务暂时无法提交，请稍后重试",
+        ) from None
 
     return success(data={
         "task_id": task.id,
         "document_id": str(db_document.id),
-        "file_id": str(db_file.id),
+        "file_id": str(db_document.file_id),
     }, msg="QA 导入任务已提交，后台处理中")
 
 

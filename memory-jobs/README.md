@@ -325,6 +325,8 @@ PeriodicTask(
 - `DATABASE_*` / `REDIS_*` / `ELASTICSEARCH_*` / `NEO4J_*` 与 API 同名，可复用同一份部署配置。
 - `DATABASE_URL` 允许是 `postgresql+asyncpg://`，服务会自动改写为 `postgresql+psycopg://`。
 - `REDIS_DB_CELERY_BROKER=3`、`REDIS_DB_CELERY_BACKEND=4` 必须与 API 一致。
+- 所有 `memory_write:{end_user_id}` 写锁统一使用业务 Redis（`REDIS_DB`），
+  与 memory-profile 的删除/归并路径共用同一 keyspace；不要把写锁放到结果后端库。
 - 不要设置裸的 `BROKER_URL` / `RESULT_BACKEND`：会被 Celery 的 Click CLI 劫持。
 - `JOBS_STARTUP_DEPENDENCY_CHECK=true` 可让 worker 在依赖不可用时启动失败（默认关闭，
   避免瞬时故障导致 worker 无法就绪）。
@@ -392,13 +394,16 @@ docker build -f memory-jobs/Dockerfile -t harbor.rboa.redbearai.com/rb/memory-jo
 部署已有覆盖值时必须原样传给新 Beat 和 Worker。
 
 扫描按原 PG 条件以 500 个 ID 分页，用 `gds_topology:inflight:{end_user_id}` 去重。
-计算核对 token 后，用结果后端 Redis 上的 `memory_write:{end_user_id}` 公平写锁
-（600 秒租期、30 秒等待、自动续期）保护 Neo4j 建图、算分、清图及 PG Outbox 入队。
-扫描占位、token 读取、公平写锁和最终 Lua 删除共用 runtime 的
-`result_backend_redis`，连接地址取 `resolved_celery_result_backend`。
-显式配置 `CELERY_RESULT_BACKEND` 时，GDS 使用该地址；默认由业务 Redis URL 和
-`REDIS_DB_CELERY_BACKEND`（默认 DB 4）生成。该连接参与依赖探测、连接池快照，
-由 runtime 懒初始化、fork 后重置并关闭。
+扫描占位、token 读取和最终 Lua 删除使用 runtime 的 `result_backend_redis`，
+连接地址取 `resolved_celery_result_backend`。显式配置 `CELERY_RESULT_BACKEND` 时，
+GDS 使用该地址；默认由业务 Redis URL 和 `REDIS_DB_CELERY_BACKEND`（默认 DB 4）生成。
+该连接参与依赖探测、连接池快照，由 runtime 懒初始化、fork 后重置并关闭。
+
+计算核对 token 后，用业务 Redis（`runtime.redis`，`REDIS_DB`）上的
+`memory_write:{end_user_id}` 公平写锁（600 秒租期、30 秒等待、自动续期）保护
+Neo4j 建图、算分、清图及 PG Outbox 入队；与 memory-profile 的删除/归并、
+memory-jobs 的其他用户写锁共用同一把锁。这与原 API 写锁落在结果后端库不同，
+迁移后所有 memory-jobs 的 `memory_write:*` 都统一使用业务 Redis。
 
 三条自动提交 Cypher 与 API 原实现逐字一致。GDS 专用 WRITE session 不传 database，
 沿用旧 API 连接账号的默认库；其他任务仍遵守 `NEO4J_DATABASE`。
@@ -419,8 +424,10 @@ Celery 扫描入口只接受零个业务参数；计算入口为
 ### 切换与回退
 
 1. 先部署含新 task-bridge 契约和两个注册项的 Worker，暂不启动新版 Beat；
-   核对结果后端 Redis 地址与 API 锁连接指向同一实例和库，以及 PG、Neo4j 账号默认库
-   和 GDS 权限。覆盖默认及自定义 Redis 库，并实际验证新旧进程的占位去重和用户写锁。
+   核对结果后端 Redis 地址与 API 在途占位连接指向同一实例和库、业务 Redis 与
+   memory-profile/API 写入删除路径的 `memory_write:*` 锁指向同一实例和库，以及
+   PG、Neo4j 账号默认库和 GDS 权限。覆盖默认及自定义 Redis 库，并实际验证新旧进程的
+   占位去重和用户写锁。
    核对各队列沿用已有的池类型与并发配置，并验证 Redis、PostgreSQL 和 Neo4j
    的连接与请求超时配置。
 2. 停止 API Beat 的 `run-gds-topology-score` 投递，随后启动新版 memory-jobs Beat。
@@ -461,3 +468,73 @@ PG 原子领取提交后消息发布前崩溃的窗口，以及摘要重试耗�
 
 摘要的 ELIGIBLE/INACTIVE 数据达到配置阈值后，派发既有社区增量任务；不足阈值的摘要
 仍由既有每日社区扫描处理。重复摘要复用图节点并补发 Outbox/社区任务，展示事件仍为 best effort。
+
+## 存量向量重算任务迁移
+
+`memory_jobs.reembed.run_job`（驱动/扇出）与 `memory_jobs.reembed.end_user`
+（单用户重算）进入 `memory_jobs_tasks`；`memory_jobs.reembed.scan`（对账，每 5 分钟）
+进入 `memory_sweep_tasks`。memory-profile 通过 `task_bridge.mem_router` 投递驱动和
+单用户子任务。保留原 API 任务名、任务实现和配置以便回滚；API Beat 的
+`scan-reembed-jobs` 条目已停用，避免两边同时扫描。
+
+任务读取 API 拥有的 `memory_reembed_jobs` / `memory_reembed_job_users` 表，沿用原
+Redis 协调键（`memory_reembed:{job_id}:claim|heartbeat|user:{id}|cursor:{id}:{label}`）
+与分页游标格式；图侧重算写 Neo4j 后补发 storage-outbox upsert 事件，RAG 侧重算直接
+批量更新 `rag_memory_current` 的维度后缀向量字段。维度探测、每 end_user 三次重试、
+陈旧 running 回收、终态失败/完成原因码与原来一致。
+
+终态通知：未配置 `MEMORY_ENTERPRISE_BASE_URL` 的开源构建只记日志；配置后由
+`MemoryEnterpriseReembedAlertReporter` 投递到 memory-enterprise 的
+`/internal/v1/notifications/reembed-failure-alerts` 与 `reembed-success-alerts`，
+由 memory-enterprise 写入通知中心 Redis 义务并派发
+`notification.memory_reembed_{failure,success}.emit`（与 premium reporter 相同的
+key、字段与任务名）。
+
+## 过期临时终端身份清理迁移
+
+`memory_jobs.expired_end_user.scan` 接管 API Beat 的 `scan-expired-end-users` 条目，
+每日按 `EXPIRED_END_USER_SCAN_HOUR` / `EXPIRED_END_USER_SCAN_MINUTE`（默认 17:00 UTC）
+在 `memory_sweep_tasks` 上扫描，并逐用户派发 `memory_jobs.expired_end_user.delete`
+到 `memory_jobs_tasks`。`JOBS_EXPIRED_END_USER_SCAN_ENABLED=false` 可关闭新排期。
+原 API 任务 `app.tasks.scan_expired_end_users` / `do_soft_delete_end_users`、路由和配置
+保留供回滚；API Beat 条目已停用，避免两边同时扫描。
+
+扫描与删除沿用原 PG 条件（`identity_status='temporary'`、`write_time` 超过所在空间
+`retention_days`、`grace_period_until` 为空或已过期），判断与删除均使用显式 UTC 的数据库
+时钟（`timezone('UTC', now())`）；候选按 `(write_time, id)` keyset 500 条分页查询，不再逐
+空间查询或一次载入全部 ID。在途去重键 `soft_delete:inflight:{end_user_id}`（86400 秒）
+使用 `result_backend_redis`，与 API 原 `get_sync_redis_client` 的 keyspace 一致（需与 API
+的 `REDIS_DB_CELERY_BACKEND` 指向同一实例和库）；用户写锁 `memory_write:{end_user_id}`
+（1200 秒租期、60 秒等待、自动续期）使用业务 Redis（`runtime.redis`），与
+`MemoryWriteLockFactory`、memory-profile 删除/归并及 API 写入删除控制器共用同一把锁。
+删除单元在写锁内确认锁仍有效后，
+用单条带完整过期条件的 UPDATE 置 `is_active=false`；写锁超时或失效时任务失败，条件不再
+满足或已非活跃时跳过，不改 `identity_status`，也不清理 Neo4j 数据。过时超过 1 小时的定时
+扫描消息由 `expires=3600` 丢弃，避免恢复后补跑。
+
+## 草稿终端用户清理迁移
+
+`memory_jobs.draft_data.scan` 接管 API Beat 的 `draft-data-clean` 条目，每日按
+`DRAFT_DATA_CLEAN_HOUR`（默认 16:00 UTC）在 `memory_sweep_tasks` 上扫描，并逐用户派发
+`memory_jobs.draft_data.clean` 到 `memory_jobs_tasks`。
+`JOBS_DRAFT_DATA_CLEAN_ENABLED=false` 可关闭新排期。原 API 任务
+`app.tasks.draft_data_clean`、路由和配置保留供回滚；API Beat 条目已停用，避免两边同时
+清理。
+
+扫描按 `end_users.id` keyset 500 条分页查询 `is_active=true` 且 `other_id` 匹配
+`users.id`（`CAST(users.id AS VARCHAR) = end_users.other_id`）的终端用户。清理单元沿用
+原语义：先用带 `is_active=true` 与完整候选条件（`other_id` 非空且仍关联 `users.id`）的
+单条 UPDATE 置 `is_active=false`、`memory_count=0`，之后再尽力清理图数据；即使并发清理或
+关联变化已让 UPDATE 未命中，仍与 API 一样继续尝试图清理。因此 Neo4j 或 outbox 失败不会
+让用户重新变为活跃。图清理在业务 Redis
+（`runtime.redis`）的 `memory_write:{end_user_id}` 公平写锁内进行（1200 秒租期、60 秒
+等待、自动续期，与 API `get_thread_safe_sync_redis` 同库），无锁或锁失效按失败记录。
+清理单元沿用 API 的 `acks_late`，worker 丢失时消息可重新投递。
+
+图清理复用原 API 的批处理与校验：按 `elementId` 每批最多 1000 个节点 `DETACH DELETE`，
+事务内校验返回行的 elementId、label 与业务 id 唯一性；每批删除前后、剩余节点校验前及悬空
+关系清理前都重新校验写锁仍有效，锁丢失立即中止后续删除与 outbox 入队。可投影节点（单一
+受支持记忆标签且
+`id` 非空）在批次提交后写入 storage-outbox `delete` 事件；删除结束后复查剩余节点数为 0，
+并删除仍携带该 `end_user_id` 的悬挂关系。图清理失败只记录结果，不重试、也不影响已完成的
+PG 软删除。

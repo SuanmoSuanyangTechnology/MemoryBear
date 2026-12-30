@@ -8,7 +8,7 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kombu.exceptions import OperationalError
 from observability_core.trace import get_trace_id
@@ -17,6 +17,9 @@ from ..application.bootstrap import get_settings
 from ..errors import KnowledgeError
 from .celery_app import PUBLISHABLE_KNOWLEDGE_TASK_ROUTES, celery_app
 from .observability import current_parent_task_id
+
+if TYPE_CHECKING:
+    from ..repositories.document import DocumentBatchScope
 
 logger = logging.getLogger(__name__)
 
@@ -28,16 +31,22 @@ class TaskNotPublishedError(KnowledgeError):
         super().__init__(code="KB_TASK_DISPATCH_FAILED", http_status_override=503)
 
 
+class BatchRechunkQAError(TaskNotPublishedError):
+    """The selected document changed to QA before batch registration."""
+
+
 class TaskDispatcher:
     """Validate and publish messages for the existing knowledge workers."""
 
     def __init__(
         self, application: Any = celery_app, *, runtime: Any = None,
         classify_preparation_errors: bool = False,
+        rechunk_scope: DocumentBatchScope | None = None,
     ):
         self._application = application
         self._runtime = runtime
         self._classify_preparation_errors = classify_preparation_errors
+        self._rechunk_scope = rechunk_scope
 
     async def send(
         self,
@@ -110,9 +119,13 @@ class TaskDispatcher:
                     doc_id = uuid.UUID(str(document_id))
                     batch = batch_identity("qa" if qa else "parse", task_id)
                     existing = append and (kwargs or {}).get("file_key") is None
-                    register_batch(
+                    source = register_batch(
                         self._runtime, doc_id, batch, mode, existing_document=existing,
+                        rechunk_scope=self._rechunk_scope,
                     )
+                    if source is not None:
+                        file_key, file_name = source
+                        args = [file_key, doc_id, file_name]
                     registered = (doc_id, batch, existing)
                 except KnowledgeError:
                     raise
@@ -160,10 +173,11 @@ class TaskDispatcher:
 
                 doc_id, batch, existing = registered
                 try:
+                    unpublished = isinstance(exc, TaskNotPublishedError)
                     dispatch_failed(
-                        self._runtime, doc_id, batch,
-                        unpublished=isinstance(exc, TaskNotPublishedError),
+                        self._runtime, doc_id, batch, unpublished=unpublished,
                         restore_ready=existing,
+                        record_code=self._rechunk_scope is not None,
                     )
                 except Exception:
                     logger.exception("派发故障登记失败 document_id=%s batch=%s", doc_id, batch)

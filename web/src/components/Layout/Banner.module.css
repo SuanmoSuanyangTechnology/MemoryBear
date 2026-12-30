@@ -1,0 +1,51 @@
+.title {
+  padding-right: 24px;
+}
+
+.noticeIcon {
+  color: #faad14;
+  font-size: 18px;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.heading {
+  min-width: 0;
+  color: #171719;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+  word-break: break-word;
+}
+
+.publishedAt {
+  margin-top: 2px;
+  color: #8c9197;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.content {
+  color: #212332;
+  font-size: 14px;
+  line-height: 22px;
+  word-break: break-word;
+}
+
+.pager {
+  margin-right: auto;
+}
+
+.counter {
+  min-width: 36px;
+  color: #5b6167;
+  font-size: 13px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.actions {
+  margin-left: auto;
+}

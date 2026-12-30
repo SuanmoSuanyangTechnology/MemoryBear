@@ -33,12 +33,6 @@ logger = logging.getLogger(__name__)
 API_REFLECTION_LAYER2_TASK = "app.tasks.do_layer2_reflection"
 API_REFLECTION_QUEUE = "reflection_tasks"
 
-#: Re-embed workers (still API-owned until the API is retired); consumed on
-#: ``memory_heavy_tasks``.
-API_REEMBED_JOB_TASK = "app.tasks.run_reembed_job"
-API_REEMBED_END_USER_TASK = "app.tasks.do_reembed_end_user"
-API_REEMBED_QUEUE = "memory_heavy_tasks"
-
 #: Safety-net default for calls that do not name a queue explicitly.
 API_TASK_DEFAULT_QUEUE = "memory_tasks"
 
@@ -133,67 +127,10 @@ class ApiTaskPublisher:
             await bridge.aclose()
 
 
-async def dispatch_reembed_job(
-    publisher: ApiTaskPublisher,
-    *,
-    job_id: uuid.UUID | str,
-) -> str | None:
-    """Enqueue the re-embed driver after a job-level retry was committed.
-
-    A publish failure is logged, not raised: the job is already ``running`` and
-    the periodic reconciler re-dispatches jobs without a heartbeat.
-    """
-
-    try:
-        return await publisher.submit(
-            API_REEMBED_JOB_TASK,
-            kwargs={"job_id": str(job_id)},
-            queue=API_REEMBED_QUEUE,
-        )
-    except Exception as exc:  # noqa: BLE001 - reconciler owns the retry
-        logger.error(
-            "memory re-embed job dispatch failed: job=%s error=%s",
-            job_id,
-            exc,
-            exc_info=True,
-        )
-        return None
-
-
-async def dispatch_reembed_end_user(
-    publisher: ApiTaskPublisher,
-    *,
-    job_id: uuid.UUID | str,
-    end_user_id: str,
-) -> str | None:
-    """Enqueue one end_user's rebuild after its row was reset to ``pending``."""
-
-    try:
-        return await publisher.submit(
-            API_REEMBED_END_USER_TASK,
-            kwargs={"job_id": str(job_id), "end_user_id": end_user_id},
-            queue=API_REEMBED_QUEUE,
-        )
-    except Exception as exc:  # noqa: BLE001 - reconciler owns the retry
-        logger.error(
-            "memory re-embed end_user dispatch failed: job=%s end_user=%s error=%s",
-            job_id,
-            end_user_id,
-            exc,
-            exc_info=True,
-        )
-        return None
-
-
 __all__ = [
-    "API_REEMBED_END_USER_TASK",
-    "API_REEMBED_JOB_TASK",
-    "API_REEMBED_QUEUE",
     "API_REFLECTION_LAYER2_TASK",
     "API_REFLECTION_QUEUE",
     "API_TASK_DEFAULT_QUEUE",
     "ApiTaskPublisher",
     "dispatch_layer2_reflection",
-    "dispatch_reembed_end_user",
-    "dispatch_reembed_job",
 ]

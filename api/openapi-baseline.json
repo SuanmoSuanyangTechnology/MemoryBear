@@ -3091,6 +3091,24 @@
                 }
               }
             }
+          },
+          "415": {
+            "description": "不支持的普通文件后缀",
+            "headers": {
+              "X-Trace-Id": {
+                "description": "请求追踪 ID",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadFailure"
+                }
+              }
+            }
           }
         }
       }
@@ -5066,26 +5084,6 @@
         }
       }
     },
-    "/v1/memory_config/scenes/simple": {
-      "get": {
-        "tags": [
-          "V1 - Memory Config API"
-        ],
-        "summary": "List Simple Scenes",
-        "description": "List scenes through the memory-profile API.",
-        "operationId": "list_simple_scenes_v1_memory_config_scenes_simple_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
     "/v1/memory_config/read_all_config": {
       "get": {
         "tags": [
@@ -5396,7 +5394,7 @@
           "V1 - Memory Config API"
         ],
         "summary": "Update Memory Config",
-        "description": "Update memory config basic info (name, description, scene).\n\nRequires API Key with 'memory' scope\nOnly configs belonging to the authorized workspace can be updated.",
+        "description": "Update memory config basic info (name, description).\n\nRequires API Key with 'memory' scope\nOnly configs belonging to the authorized workspace can be updated.",
         "operationId": "update_memory_config_v1_memory_config_update_config_put",
         "requestBody": {
           "content": {
@@ -8094,6 +8092,13 @@
       },
       "AgentConfigUpdate": {
         "properties": {
+          "config_version": {
+            "type": "integer",
+            "maximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Config Version",
+            "description": "编辑时获取的应用版本号"
+          },
           "system_prompt": {
             "anyOf": [
               {
@@ -8206,6 +8211,9 @@
           }
         },
         "type": "object",
+        "required": [
+          "config_version"
+        ],
         "title": "AgentConfigUpdate",
         "description": "更新 Agent 行为配置"
       },
@@ -9228,6 +9236,13 @@
       },
       "AppUpdate": {
         "properties": {
+          "config_version": {
+            "type": "integer",
+            "maximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Config Version",
+            "description": "编辑时获取的应用版本号"
+          },
           "name": {
             "anyOf": [
               {
@@ -9310,6 +9325,9 @@
           }
         },
         "type": "object",
+        "required": [
+          "config_version"
+        ],
         "title": "AppUpdate"
       },
       "BatchDownloadRequest": {
@@ -9657,6 +9675,19 @@
               }
             ],
             "title": "App Id"
+          },
+          "config_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9.223372036854776e+18,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config Version"
           }
         },
         "type": "object",
@@ -10590,31 +10621,6 @@
             "title": "Workspace Id",
             "description": "工作空间ID（UUID）"
           },
-          "scene_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Scene Id",
-            "description": "兼容字段；本版本不再生效"
-          },
-          "pruning_scene": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Pruning Scene",
-            "description": "兼容字段；本版本不再生效"
-          },
           "llm_id": {
             "anyOf": [
               {
@@ -10755,19 +10761,6 @@
             ],
             "title": "Config Desc",
             "description": "配置描述（字符串）"
-          },
-          "scene_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Scene Id",
-            "description": "兼容字段；本版本不再生效"
           }
         },
         "type": "object",
@@ -10940,18 +10933,6 @@
             ],
             "title": "Pruning Enabled",
             "description": "是否启动智能语义剪枝"
-          },
-          "pruning_scene": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Pruning Scene",
-            "description": "兼容字段；本版本不再生效"
           },
           "pruning_threshold": {
             "anyOf": [
@@ -11439,6 +11420,18 @@
       },
       "DraftRunCompareRequest": {
         "properties": {
+          "config_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config Version"
+          },
           "message": {
             "type": "string",
             "title": "Message",
@@ -11544,6 +11537,18 @@
       },
       "DraftRunRequest": {
         "properties": {
+          "config_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config Version"
+          },
           "message": {
             "anyOf": [
               {
@@ -14407,94 +14412,6 @@
         "title": "LogStatusEnum",
         "description": "日志状态枚举"
       },
-      "McpMarketConfigCreate": {
-        "properties": {
-          "mcp_market_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Mcp Market Id"
-          },
-          "token": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Token"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Status"
-          },
-          "tenant_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Tenant Id"
-          },
-          "created_by": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Created By"
-          }
-        },
-        "type": "object",
-        "required": [
-          "mcp_market_id"
-        ],
-        "title": "McpMarketConfigCreate"
-      },
-      "McpMarketConfigUpdate": {
-        "properties": {
-          "token": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Token"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Status"
-          }
-        },
-        "type": "object",
-        "title": "McpMarketConfigUpdate"
-      },
       "McpMarketCreate": {
         "properties": {
           "name": {
@@ -15347,6 +15264,13 @@
       },
       "MultiAgentConfigUpdate": {
         "properties": {
+          "config_version": {
+            "type": "integer",
+            "maximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Config Version",
+            "description": "编辑时获取的应用版本号"
+          },
           "master_agent_id": {
             "anyOf": [
               {
@@ -15484,6 +15408,9 @@
           }
         },
         "type": "object",
+        "required": [
+          "config_version"
+        ],
         "title": "MultiAgentConfigUpdate",
         "description": "更新多 Agent 配置"
       },
@@ -15965,7 +15892,31 @@
         ],
         "title": "PermanentMemoryItem"
       },
-      "PermanentMemoryList": {
+      "PermanentMemoryList-Input": {
+        "properties": {
+          "page": {
+            "$ref": "#/components/schemas/PageMeta"
+          },
+          "quota": {
+            "$ref": "#/components/schemas/PermanentMemoryQuota"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PermanentMemoryItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "page",
+          "quota",
+          "items"
+        ],
+        "title": "PermanentMemoryList"
+      },
+      "PermanentMemoryList-Output": {
         "properties": {
           "page": {
             "$ref": "#/components/schemas/PageMeta"
@@ -16004,7 +15955,7 @@
             "default": "OK"
           },
           "data": {
-            "$ref": "#/components/schemas/PermanentMemoryList"
+            "$ref": "#/components/schemas/PermanentMemoryList-Output"
           },
           "error": {
             "type": "string",
@@ -17435,7 +17386,31 @@
         ],
         "title": "ShortTermMemoItem"
       },
-      "ShortTermMemoList": {
+      "ShortTermMemoList-Input": {
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/ShortTermMemoCounts"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ShortTermMemoItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "page": {
+            "$ref": "#/components/schemas/PageMeta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "counts",
+          "items",
+          "page"
+        ],
+        "title": "ShortTermMemoList"
+      },
+      "ShortTermMemoList-Output": {
         "properties": {
           "counts": {
             "$ref": "#/components/schemas/ShortTermMemoCounts"
@@ -17474,7 +17449,7 @@
             "default": "OK"
           },
           "data": {
-            "$ref": "#/components/schemas/ShortTermMemoList"
+            "$ref": "#/components/schemas/ShortTermMemoList-Output"
           },
           "error": {
             "type": "string",
@@ -19237,6 +19212,13 @@
       },
       "WorkflowConfigUpdate": {
         "properties": {
+          "config_version": {
+            "type": "integer",
+            "maximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Config Version",
+            "description": "编辑时获取的应用版本号"
+          },
           "nodes": {
             "anyOf": [
               {
@@ -19342,6 +19324,9 @@
           }
         },
         "type": "object",
+        "required": [
+          "config_version"
+        ],
         "title": "WorkflowConfigUpdate",
         "description": "更新工作流配置"
       },

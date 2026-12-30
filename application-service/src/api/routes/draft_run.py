@@ -994,7 +994,13 @@ async def draft_run_compare(
 @router.post(
     "/{app_id}/workflow/nodes/{node_id}/run",
     summary="单节点试运行",
-    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
+    dependencies=[
+        Depends(
+            require_tenant_menu(
+                "business.application", resource_guard="application_write"
+            )
+        )
+    ],
 )
 async def run_single_workflow_node(
         app_id: UUID,
@@ -1209,7 +1215,13 @@ def get_workflow_debug_state(
     "/{app_id}/workflow/nodes/{node_id}/rerun",
     summary="基于最近一次单节点调试输入重跑",
     response_model=ApiResponse,
-    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
+    dependencies=[
+        Depends(
+            require_tenant_menu(
+                "business.application", resource_guard="application_write"
+            )
+        )
+    ],
 )
 async def rerun_workflow_node(
         app_id: UUID,

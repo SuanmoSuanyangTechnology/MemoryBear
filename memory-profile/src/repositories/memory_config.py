@@ -38,15 +38,10 @@ _SUMMARY_COLUMNS = _columns(
     "workspace_id",
     "end_user_id",
     "apply_id",
-    # read_all compatibility fields are projected from the existing config row;
-    # no retired ontology table is joined.
-    # 在v0.5.11实现这些契约变更和字段收缩。
-    "scene_id",
     "is_default",
     "state",
     "chunker_strategy",
     "pruning_enabled",
-    "pruning_scene",
     "pruning_threshold",
     "statement_granularity",
     "include_dialogue_context",
@@ -124,7 +119,6 @@ EXTRACTED_COLUMNS = _columns(
     "include_dialogue_context",
     "max_context",
     "pruning_enabled",
-    "pruning_scene",
     "pruning_threshold",
     "enable_self_reflexion",
     "iteration_period",

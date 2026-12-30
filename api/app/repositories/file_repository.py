@@ -53,18 +53,31 @@ def get_files_paginated(
         raise
 
 
-def create_file(db: Session, file: file_schema.FileCreate) -> File:
+def create_file(
+    db: Session,
+    file: file_schema.FileCreate,
+    *,
+    file_id: uuid.UUID | None = None,
+    commit: bool = True,
+) -> File:
     db_logger.debug(f"Create a file record: filename={file.file_name}")
     
     try:
-        db_file = File(**file.model_dump())
+        values = file.model_dump()
+        if file_id is not None:
+            values["id"] = file_id
+        db_file = File(**values)
         db.add(db_file)
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         db_logger.info(f"File record created successfully: {file.file_name} (ID: {db_file.id})")
         return db_file
     except Exception as e:
-        db_logger.error(f"Failed to create a file record: filename={file.file_name} - {str(e)}")
-        db.rollback()
+        db_logger.error("Failed to create file record kb_id=%s error_type=%s", file.kb_id, type(e).__name__)
+        if commit:
+            db.rollback()
         raise
 
 

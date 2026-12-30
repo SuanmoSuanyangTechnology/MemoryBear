@@ -36,18 +36,29 @@ from src.application.jobs import (
     ScanProfileCachesJob,
     WriteGraphJob,
 )
+from src.application.jobs.ai_personality import ExtractPersonalityJob, ScanPersonalityJob
 from src.application.jobs.automatic_forgetting import RunAutomaticForgettingJob
 from src.application.jobs.background import ScanBackgroundJob
 from src.application.jobs.conversation_detail_generate import GenerateConversationDetailJob
+from src.application.jobs.draft_data import CleanDraftDataJob
+from src.application.jobs.emotion_stats import ScanEmotionStatsJob, SyncEmotionStatsForUserJob
 from src.application.jobs.emotion_suggestions_generate import GenerateEmotionSuggestionsJob
+from src.application.jobs.expired_end_user import DeleteExpiredEndUserJob
+from src.application.jobs.field_backfill import FieldBackfillDispatchJob, FieldBackfillExecuteJob
 from src.application.jobs.forgetting_trigger import TriggerForgettingJob
 from src.application.jobs.gds_topology import ComputeGdsTopologyJob, ScanGdsTopologyJob
 from src.application.jobs.implicit_emotions import (
     InitializeImplicitEmotionsJob,
     RefreshImplicitEmotionsJob,
 )
-from src.application.jobs.memory_increment import WriteAllWorkspacesMemoryJob
+from src.application.jobs.memory_increment import WriteAllWorkspacesMemoryJob, WriteTotalMemoryJob
+from src.application.jobs.prediction_report import PredictionPdfJob
 from src.application.jobs.rag_profile_generate import GenerateRAGProfileJob
+from src.application.jobs.reembed import (
+    ProcessReembedEndUserJob,
+    RunReembedJobJob,
+    ScanReembedJobsJob,
+)
 from src.application.jobs.scene_community import (
     RunSceneCommunityIncrementalJob,
     ScanSceneCommunityPendingJob,
@@ -67,8 +78,15 @@ from src.application.ports.write.memory_config import MemoryConfigRejected
 from src.application.write.rag.rag_job import RagWriteRejected
 from src.composition import get_container
 from src.extensions import extension_jobs, load_extensions
+from src.interfaces.tasks.emotion_stats import run_emotion_sync
+from src.interfaces.tasks.serialization import serialize
 from src.interfaces.tasks.workspace_statistics import run_snapshot
 from src.runtime import get_runtime
+
+
+def _run_with_own_result(task: Any, handler: JobHandler, payload: dict) -> dict:
+    # Preserve the original result fields, including responses that omit task_id.
+    return serialize(handler.handle(payload, attempt_token=str(task.request.id or "")))
 
 
 def _keyword_payload(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -117,6 +135,19 @@ def _container() -> Any:
 
 
 JOBS: tuple[JobRegistration, ...] = (
+    # 字段回填注册：绑定 Dispatch 和 Execute 两种 Celery 任务的资源规格、参数及业务入口。
+    JobRegistration(
+        name=TaskName.FIELD_BACKFILL_DISPATCH.value,
+        spec=FieldBackfillDispatchJob.spec,
+        build=lambda: FieldBackfillDispatchJob(_container().field_backfill.dispatch),
+        bind_payload=FieldBackfillDispatchJob.bind_payload,
+    ),
+    JobRegistration(
+        name=TaskName.FIELD_BACKFILL_EXECUTE.value,
+        spec=FieldBackfillExecuteJob.spec,
+        build=lambda: FieldBackfillExecuteJob(_container().field_backfill.execute),
+        bind_payload=FieldBackfillExecuteJob.bind_payload,
+    ),
     JobRegistration(
         name=TaskName.SCENE_SUMMARY_GENERATE.value,
         spec=GenerateSceneSummaryJob.spec,
@@ -187,6 +218,11 @@ JOBS: tuple[JobRegistration, ...] = (
         build=lambda: GenerateConversationDetailJob(_container().working_memory.generate()),
     ),
     JobRegistration(
+        name=TaskName.PREDICTION_REPORT_PDF.value,
+        spec=PredictionPdfJob.spec,
+        build=lambda: PredictionPdfJob(get_runtime().files.upload_prediction_pdf),
+    ),
+    JobRegistration(
         name=TaskName.HEALTH_PING.value,
         spec=PingJob.spec,
         # The health job probes infrastructure by definition; the runtime is the
@@ -225,6 +261,38 @@ JOBS: tuple[JobRegistration, ...] = (
         bind_payload=RefreshUserTagsJob.bind_payload,
     ),
     JobRegistration(
+        name=TaskName.EXPIRED_END_USER_SCAN.value,
+        spec=ScanBackgroundJob.spec,
+        build=lambda: ScanBackgroundJob(_container().expired_end_user.scan),
+        time_limit=600,
+        soft_time_limit=540,
+        bind_payload=ScanBackgroundJob.bind_payload,
+    ),
+    JobRegistration(
+        name=TaskName.EXPIRED_END_USER_DELETE.value,
+        spec=DeleteExpiredEndUserJob.spec,
+        build=lambda: DeleteExpiredEndUserJob(_container().expired_end_user),
+        bind_payload=DeleteExpiredEndUserJob.bind_payload,
+    ),
+    JobRegistration(
+        name=TaskName.DRAFT_DATA_SCAN.value,
+        spec=ScanBackgroundJob.spec,
+        build=lambda: ScanBackgroundJob(_container().draft_data.scan),
+        time_limit=600,
+        soft_time_limit=540,
+        bind_payload=ScanBackgroundJob.bind_payload,
+        retry_policy=TaskRetryPolicy((), 0),
+    ),
+    JobRegistration(
+        name=TaskName.DRAFT_DATA_CLEAN.value,
+        spec=CleanDraftDataJob.spec,
+        build=lambda: CleanDraftDataJob(_container().draft_data),
+        bind_payload=CleanDraftDataJob.bind_payload,
+        time_limit=3600,
+        soft_time_limit=3000,
+        retry_policy=TaskRetryPolicy((), 0),
+    ),
+    JobRegistration(
         name=TaskName.PROFILE_CACHE_GENERATE.value,
         spec=GenerateProfileCacheJob.spec,
         build=lambda: GenerateProfileCacheJob(_container().profile_cache.generate()),
@@ -238,6 +306,16 @@ JOBS: tuple[JobRegistration, ...] = (
         name=TaskName.PROFILE_CACHE_SCAN.value,
         spec=ScanProfileCachesJob.spec,
         build=lambda: ScanProfileCachesJob(_container().profile_cache.scan()),
+    ),
+    JobRegistration(
+        name=TaskName.MEMORY_INCREMENT_WRITE_TOTAL.value,
+        spec=WriteTotalMemoryJob.spec,
+        build=lambda: WriteTotalMemoryJob(_container().write_total_memory),
+        bind_payload=WriteTotalMemoryJob.bind_payload,
+        time_limit=3600,
+        soft_time_limit=3000,
+        retry_policy=TaskRetryPolicy((), 0),
+        run_attempt=_run_with_own_result,
     ),
     JobRegistration(
         name=TaskName.MEMORY_INCREMENT_WRITE_ALL_WORKSPACES.value,
@@ -258,6 +336,44 @@ JOBS: tuple[JobRegistration, ...] = (
         name=TaskName.METADATA_MIGRATION_DO.value,
         spec=DoMetadataMigrationJob.spec,
         build=lambda: DoMetadataMigrationJob(get_container().metadata_migration.do()),
+    ),
+    JobRegistration(
+        name=TaskName.EMOTION_STATS_SCAN.value,
+        spec=ScanEmotionStatsJob.spec,
+        build=lambda: ScanEmotionStatsJob(_container().emotion_stats),
+        bind_payload=ScanEmotionStatsJob.bind_payload,
+        time_limit=300,
+        soft_time_limit=270,
+        retry_policy=TaskRetryPolicy((), 0),
+    ),
+    JobRegistration(
+        name=TaskName.EMOTION_STATS_SYNC_FOR_USER.value,
+        spec=SyncEmotionStatsForUserJob.spec,
+        build=lambda: SyncEmotionStatsForUserJob(_container().emotion_stats),
+        bind_payload=SyncEmotionStatsForUserJob.bind_payload,
+        time_limit=300,
+        soft_time_limit=270,
+        retry_policy=TaskRetryPolicy((), 3),
+        run_attempt=run_emotion_sync,
+    ),
+    JobRegistration(
+        name=TaskName.AI_PERSONALITY_SCAN.value,
+        spec=ScanPersonalityJob.spec,
+        build=lambda: ScanPersonalityJob(_container().ai_personality),
+        time_limit=600,
+        soft_time_limit=540,
+        bind_payload=ScanBackgroundJob.bind_payload,
+        retry_policy=TaskRetryPolicy((), 0),
+    ),
+    JobRegistration(
+        name=TaskName.AI_PERSONALITY_EXTRACT.value,
+        spec=ExtractPersonalityJob.spec,
+        build=lambda: ExtractPersonalityJob(_container().ai_personality),
+        time_limit=180,
+        soft_time_limit=150,
+        bind_payload=ExtractPersonalityJob.bind_payload,
+        retry_policy=TaskRetryPolicy((), 0),
+        run_attempt=_run_with_own_result,
     ),
     JobRegistration(
         name=TaskName.IMPLICIT_EMOTIONS_SCAN.value,
@@ -364,6 +480,33 @@ JOBS: tuple[JobRegistration, ...] = (
         name=TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
         spec=ScanSceneCommunityPendingJob.spec,
         build=lambda: ScanSceneCommunityPendingJob(_container().scene_community.scan()),
+    ),
+    JobRegistration(
+        name=TaskName.REEMBED_SCAN.value,
+        spec=ScanReembedJobsJob.spec,
+        build=lambda: ScanReembedJobsJob(_container().reembed.reconcile()),
+        bind_payload=ScanReembedJobsJob.bind_payload,
+        time_limit=300,
+        soft_time_limit=270,
+        retry_policy=TaskRetryPolicy((), 0),
+    ),
+    JobRegistration(
+        name=TaskName.REEMBED_RUN_JOB.value,
+        spec=RunReembedJobJob.spec,
+        build=lambda: RunReembedJobJob(_container().reembed.run_job()),
+        bind_payload=RunReembedJobJob.bind_payload,
+        time_limit=3600,
+        soft_time_limit=3300,
+        retry_policy=TaskRetryPolicy((), 0),
+    ),
+    JobRegistration(
+        name=TaskName.REEMBED_END_USER.value,
+        spec=ProcessReembedEndUserJob.spec,
+        build=lambda: ProcessReembedEndUserJob(_container().reembed.process_end_user()),
+        bind_payload=ProcessReembedEndUserJob.bind_payload,
+        time_limit=3600,
+        soft_time_limit=3300,
+        retry_policy=TaskRetryPolicy((), 0),
     ),
 )
 

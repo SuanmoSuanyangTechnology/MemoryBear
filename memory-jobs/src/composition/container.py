@@ -22,11 +22,13 @@ if TYPE_CHECKING:
     from src.composition.admission import AdmissionWiring
     from src.composition.fast_write import FastWriteWiring
     from src.composition.graph_write import GraphWriteWiring
+    from src.composition.field_backfill import FieldBackfillWiring
     from src.composition.interest import InterestWiring
     from src.composition.metadata_migration import MetadataMigrationWiring
     from src.composition.outbox import OutboxWiring
     from src.composition.profile_cache import ProfileCacheWiring
     from src.composition.rag_write import RagWriteWiring
+    from src.composition.reembed import ReembedWiring
 
 
 class Container:
@@ -42,6 +44,8 @@ class Container:
         fast_write: FastWriteWiring
         rag_write: RagWriteWiring
         graph_write: GraphWriteWiring
+        reembed: ReembedWiring
+        field_backfill: FieldBackfillWiring
 
     def __init__(self, runtime: JobsRuntime) -> None:
         shared = build_shared_dependencies(runtime)

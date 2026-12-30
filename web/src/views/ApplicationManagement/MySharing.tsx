@@ -205,7 +205,7 @@ const MySharing = forwardRef<MySharingRef, { switchOntology: (item: Application)
       render: (editable: boolean, record: MySharedOutItem) => (
         <Switch
           checked={editable}
-          disabled={record.scope === 'community_market' || !hasAction('business.application:publish:share')}
+          disabled={record.scope === 'community_market' || !hasAction('business.application:edit_share_permission')}
           size="small"
           onChange={() => handleSwitchSharePermission(record)}
         />
@@ -237,16 +237,16 @@ const MySharing = forwardRef<MySharingRef, { switchOntology: (item: Application)
               : (
                 <>
                   <Button type="link" onClick={() => recordModalRef.current?.handleOpen(record.app_id)}>{t('application.viewRecord')}</Button>
-                  {record.share_status === 'pending' && record.pending_publication_id && hasAction('business.application:publish:rollback') && (
+                  {record.share_status === 'pending' && record.pending_publication_id && hasAction('business.application:market_withdraw') && (
                     <Button type="link" onClick={() => handleWithdraw(record)}>{t('application.withdraw')}</Button>
                   )}
                 </>
               )
             }
-            {record.can_delist && hasAction('business.application:publish:rollback') && (
+            {record.can_delist && hasAction('business.application:market_delist') && (
               <Button type="link" danger onClick={() => handleDelist(record)}>{t('application.delist')}</Button>
             )}
-            {record.can_relist && hasAction('business.application:publish:publish') && (
+            {record.can_relist && hasAction('business.application:market_publish') && (
               <Button type="link" onClick={() => handleRelist(record)}>{t('application.relist')}</Button>
             )}
           </Space>

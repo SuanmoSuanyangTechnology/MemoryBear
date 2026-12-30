@@ -71,8 +71,7 @@ ENV PATH=/root/.local/bin:$PATH
 # 5. install dependencies from uv.lock file
 # Copy local dependencies listed in [tool.uv.sources] before running uv sync --locked so uv can resolve them.
 # In /code/pyproject.toml, [tool.uv.sources] resolves ../packages/redbear-model to /packages/redbear-model.
-COPY packages/redbear-model /packages/redbear-model
-COPY packages/error-core /packages/error-core
+COPY packages /packages
 COPY api/pyproject.toml /code/pyproject.toml
 COPY api/uv.lock /code/uv.lock
 COPY api/app /code/app

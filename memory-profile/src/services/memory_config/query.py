@@ -41,7 +41,6 @@ from src.repositories.memory_config import (
     WORKSPACE_MODEL_COLUMNS,
     MemoryConfigReadRepository,
 )
-from src.repositories.scene import SceneRepository
 from src.repositories.workspace import WorkspaceRepository
 from src.schemas.memory_config import (
     ConfidenceCalibrationData,
@@ -54,7 +53,6 @@ from src.schemas.memory_config import (
     ReflectionConfigData,
     SceneCommunityConfigData,
     SceneConfigData,
-    SimpleSceneData,
 )
 from src.schemas.retrieval_engine_config import RetrievalEngineData
 from src.schemas.spatiotemporal_anchor_config import SpatiotemporalAnchorData
@@ -96,14 +94,6 @@ class MemoryConfigQueryService:
     def __init__(self, postgres: PostgresManager) -> None:
         self.repository = MemoryConfigReadRepository(postgres)
         self.workspaces = WorkspaceRepository(postgres)
-        self.scenes = SceneRepository(postgres)
-
-    async def simple_scenes(self, workspace_id: UUID) -> list[SimpleSceneData]:
-        rows = await self.scenes.list_visible_simple_scenes(workspace_id)
-        return [
-            SimpleSceneData(scene_id=row["scene_id"], scene_name=row["scene_name"])
-            for row in rows
-        ]
 
     async def confidence_calibration(
         self, config_id: UUID, workspace_id: UUID
@@ -171,10 +161,6 @@ class MemoryConfigQueryService:
             include_dialogue_context=row["include_dialogue_context"],
             max_context=row["max_context"],
             pruning_enabled=row["pruning_enabled"],
-            # Preserve the unannounced response field from the config row; do not
-            # resolve it through the retired ontology tables.
-            # 在v0.5.11实现这些契约变更和字段收缩。
-            pruning_scene=row["pruning_scene"],
             pruning_threshold=row["pruning_threshold"],
             enable_self_reflexion=row["enable_self_reflexion"],
             iteration_period=row["iteration_period"],
@@ -307,11 +293,6 @@ class MemoryConfigQueryService:
                     "end_user_id": row["end_user_id"],
                     "config_id_old": config_id_old,  # TODO:待移除
                     "apply_id": row["apply_id"],
-                    # Preserve read_all_config's unannounced legacy keys without
-                    # joining or writing the retired ontology project.
-                    # 在v0.5.11实现这些契约变更和字段收缩。
-                    "scene_id": str(row["scene_id"]) if row["scene_id"] else None,
-                    "scene_name": None,
                     "is_system_default": row["is_default"],
                     "llm_id": workspace.get("llm") if workspace else None,
                     "embedding_id": workspace.get("embedding") if workspace else None,
@@ -325,7 +306,6 @@ class MemoryConfigQueryService:
                     "state": row["state"],
                     "chunker_strategy": row["chunker_strategy"],
                     "pruning_enabled": row["pruning_enabled"],
-                    "pruning_scene": row["pruning_scene"],
                     "pruning_threshold": row["pruning_threshold"],
                     "enable_self_reflexion": row["enable_self_reflexion"],
                     "iteration_period": row["iteration_period"],

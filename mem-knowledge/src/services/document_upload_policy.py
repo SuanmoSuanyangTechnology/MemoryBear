@@ -1,27 +1,26 @@
 """知识库普通文档上传策略。"""
 
-from os.path import splitext
+from error_core.codes import BizCode
+from error_core.knowledge_upload import (
+    DOCUMENT_UPLOAD_EXTENSIONS,
+    InvalidUploadFilename,
+    validate_document_upload_filename,
+)
 
 from ..errors import KnowledgeError
 
-DOCUMENT_UPLOAD_EXTENSIONS = (
-    # 文档、演示和表格
-    ".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx", ".csv",
-    # 文本、网页和结构化数据
-    ".txt", ".md", ".markdown", ".htm", ".html", ".json", ".jsonl", ".ldjson",
-    # 图片
-    ".png", ".jpg", ".jpeg", ".gif", ".webp",
-    # 音频和视频
-    ".mp3", ".wav", ".mp4", ".mov",
-)
+__all__ = ["DOCUMENT_UPLOAD_EXTENSIONS", "validate_document_upload_extension"]
 
 
 def validate_document_upload_extension(filename: str) -> str:
     """返回通过上传校验的小写文件后缀。"""
-    extension = splitext(filename)[1].lower()
-    if extension not in DOCUMENT_UPLOAD_EXTENSIONS:
+    try:
+        extension = validate_document_upload_filename(filename)
+    except InvalidUploadFilename:
+        raise KnowledgeError.from_code("KB_VALIDATION_ERROR", response_code=BizCode.INVALID_PARAMETER) from None
+    except ValueError as exc:
         raise KnowledgeError.from_code(
             "KB_FILE_FORMAT_UNSUPPORTED",
             diagnostic="file.filename: unsupported extension",
-        )
+        ) from exc
     return extension

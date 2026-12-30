@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from typing import Annotated, Any
+
 from fastapi import Depends, Request
 from mem_permission.enforcement import (
+    PERMISSION_SPEC_ATTR,
     exempt,
     release_permission_session,
     require_tenant_action,
     require_tenant_menu,
+    require_tenant_read,
 )
 
 from ..permission_runtime import (
@@ -17,21 +21,43 @@ from ..permission_runtime import (
 )
 from .dependencies import get_optional_principal, get_source
 from .schemas.chunk import KnowledgeRetrievalSource
+from .schemas.knowledge_share import KnowledgeShareStatusPatch
 
 configure_permission_runtime()
 
 KNOWLEDGE_MENU = "business.knowledge"
 KNOWLEDGE_READ = require_tenant_menu(KNOWLEDGE_MENU)
+KNOWLEDGE_SELECTION = require_tenant_read(
+    (KNOWLEDGE_MENU, None, None), ("business.application", None, None)
+)
 
 
 def require_knowledge_action(action_code: str):
     return require_tenant_action(KNOWLEDGE_MENU, action_code)
 
 
+_share_actions = {1: "share", 2: "unshare"}
 _update_actions = {
     action: require_knowledge_action(action)
     for action in ("save_config", "share", "unshare", "rebuild_graph")
 }
+
+
+async def require_share_status(
+    request: Request,
+    body: KnowledgeShareStatusPatch,
+    identity: Annotated[Any, Depends(get_permission_user)],
+    db: Annotated[Any, Depends(get_permission_db)],
+) -> KnowledgeShareStatusPatch:
+    action = _share_actions[body.status]
+    await _update_actions[action](request, current_identity=identity, db=db)
+    return body
+
+
+setattr(require_share_status, PERMISSION_SPEC_ATTR, {
+    **_update_actions["share"].__permission_spec__,
+    "alternatives": ((KNOWLEDGE_MENU, None, "unshare"),),
+})
 
 
 def knowledge_update_guard(*, allow_share: bool):
@@ -42,7 +68,7 @@ def knowledge_update_guard(*, allow_share: bool):
     ):
         async def authorize(plan=None):
             status = plan.shared_status if allow_share and plan is not None else None
-            action = {1: "share", 2: "unshare"}.get(status, "save_config")
+            action = _share_actions.get(status, "save_config")
             await _update_actions[action](request, current_identity=identity, db=db)
             if plan is not None and plan.enables_graph:
                 await _update_actions["rebuild_graph"](request, current_identity=identity, db=db)
@@ -136,8 +162,28 @@ require_knowledge_optional_download.__permission_spec__ = getattr(
     None,
 )
 
+
+def qa_additional_action(action: str):
+    """主操作在路由上必验，涉及覆盖或改变启停状态时再校验对应动作。"""
+    required = require_knowledge_action(action)
+
+    async def dependency(
+        request: Request,
+        identity: Annotated[Any, Depends(get_permission_user)],
+        db: Annotated[Any, Depends(get_permission_db)],
+    ):
+        async def authorize():
+            await required(request, current_identity=identity, db=db)
+
+        return authorize
+
+    dependency.__permission_spec__ = required.__permission_spec__
+    return dependency
+
+
 __all__ = [
     "KNOWLEDGE_MENU",
+    "qa_additional_action",
     "KNOWLEDGE_READ",
     "exempt",
     "require_knowledge_action",

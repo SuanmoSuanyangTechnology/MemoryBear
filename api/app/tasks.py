@@ -136,14 +136,17 @@ class CeleryTaskIdFilter(logging.Filter):
 
 @after_setup_logger.connect
 def setup_logger(logger, *args, **kwargs):
+    from app.core.logging_config import TraceIdFilter
+
     formatter = logging.Formatter(
         "[%(asctime)s: %(levelname)s/%(processName)s] "
-        "[task_id=%(task_id)s] %(message)s"
+        "[task_id=%(task_id)s] [trace_id=%(trace_id)s span_id=%(span_id)s] %(message)s"
     )
 
     for handler in logger.handlers:
         handler.setFormatter(formatter)
         handler.addFilter(CeleryTaskIdFilter())
+        handler.addFilter(TraceIdFilter())
 
 
 logger = get_logger(__name__)
@@ -2891,10 +2894,8 @@ def process_rag_memory(
             from app.core.memory.storage.enums import MemoryNodeType
             from app.core.memory.storage.provider.elasticsearch.client import ElasticClient
 
-            # 3. 向量化（本任务唯一一次模型调用）；与存量重算同一口径，
-            #    超长正文先截断到上限再向量化（RAG_MEMORY 写入走 query 接口，
-            #    向量化壳只截断 documents，因此这里显式截断）。
-            vector = await embedder.aembed_query(truncate_for_embedding(content))
+            # 3. 写入向量用建库语义，与存量重算保持相同的截断上限。
+            vector = (await embedder.aembed_documents([truncate_for_embedding(content)]))[0]
 
             # 4. 独立 ES 索引覆盖写（id 即 ES _id）
             client = await ElasticClient.create()

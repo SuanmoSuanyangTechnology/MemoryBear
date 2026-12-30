@@ -28,11 +28,11 @@ const FileListPanel = ({ fileList, isRechunkMode, maxFileSize, onAddFiles, onRem
     <Flex
       vertical
       aria-label={panelTitle}
-      className="rb:w-60 rb:h-full! rb:overflow-hidden! rb:shrink-0 rb:border-r rb:border-gray-200 rb:bg-gray-50"
+      className="rb:w-60 rb:max-lg:w-44 rb:max-sm:w-full rb:max-sm:max-h-32 rb:h-full! rb:overflow-hidden! rb:shrink-0 rb:border-r rb:border-gray-200 rb:bg-gray-50"
     >
-      <Flex align="center" justify="space-between" className="rb:h-15.5! rb:p-4! rb-border-b rb:shrink-0">
+      <Flex align="center" justify="space-between" className="rb:h-15.5! rb:p-4! rb:max-lg:px-2! rb:max-sm:h-10! rb-border-b rb:shrink-0">
         <Flex align="center" gap={8}>
-          <span className="rb:text-[16px] rb:font-medium">{panelTitle}</span>
+          <span className="rb:text-[16px] rb:max-lg:text-sm rb:font-medium">{panelTitle}</span>
           <Tag color="default" circle variant="borderless" className="rb:min-w-5.5! rb:text-center rb:text-[14px]! rb:h-5!">
             {fileList.length}
           </Tag>

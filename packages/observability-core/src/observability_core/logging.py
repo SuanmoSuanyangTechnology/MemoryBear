@@ -94,6 +94,29 @@ class TraceIdFilter(logging.Filter):
         return True
 
 
+class OtelTraceFilter(TraceIdFilter):
+    def __init__(self):
+        super().__init__()
+        try:
+            from opentelemetry.trace import get_current_span
+        except ImportError:
+            get_current_span = None
+        self.current = get_current_span
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        ctx = self.current().get_span_context() if self.current else None
+        if ctx and ctx.is_valid:
+            record.trace_id = f"{ctx.trace_id:032x}"
+            # Replace the completion template's trace argument before redaction.
+            if getattr(record, '_completion_trace', False) and record.args:
+                record.args = (record.args[0], record.trace_id, *record.args[2:])
+            record.span_id = f"{ctx.span_id:016x}"
+        else:
+            record.trace_id = getattr(record, 'trace_id', None) or get_trace_id() or '-'
+            record.span_id = '-'
+        return True
+
+
 class RedactingFormatter(logging.Formatter):
     """Redact the final formatted message, including exception text."""
 
@@ -234,6 +257,7 @@ def setup_logging(
     instance: str | None = None,
     stream=None,
     capture_uvicorn: bool = True,
+    otel: bool = False,
     noisy_loggers: Sequence[str] | None = None,
 ) -> None:
     """Install one stdout handler on root; idempotent across repeated calls."""
@@ -262,8 +286,8 @@ def setup_logging(
             handler.setFormatter(JsonFormatter(service_name=service_name, instance=instance))
         else:
             handler.setFormatter(TextFormatter())
+        handler.addFilter(OtelTraceFilter() if otel else TraceIdFilter())
         handler.addFilter(SensitiveDataFilter())
-        handler.addFilter(TraceIdFilter())
         root.addHandler(handler)
 
         for name in (noisy_loggers if noisy_loggers is not None else _DEFAULT_NOISY_LOGGERS):

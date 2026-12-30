@@ -6,7 +6,7 @@ from .document_model import Document
 from .file_model import File
 from .file_metadata_model import FileMetadata
 from .generic_file_model import GenericFile
-from .models_model import ModelConfig, ModelProvider, ModelType, ModelApiKey, ModelBase, LoadBalanceStrategy, \
+from .models_model import ModelConfig, ModelProvider, ModelType, ModelBase, LoadBalanceStrategy, \
     ModelCapability, ModelChannel, Modality, ModelFeature
 from .model_usage_record import ModelUsageRecord
 from .memory_short_model import ShortTermMemory, LongTermMemory
@@ -84,7 +84,6 @@ __all__ = [
     "ModelConfig",
     "ModelProvider",
     "ModelType",
-    "ModelApiKey",
     "ModelChannel",
     "ModelUsageRecord",
     "KnowledgeShare",

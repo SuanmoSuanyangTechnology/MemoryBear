@@ -12,6 +12,7 @@ import {
 } from '@/components/Chat/utils/messageOutputs'
 import {
   appendTimelineMessage,
+  appendTimelineReasoning,
   finalizeTimelineEnd,
   finalizeTimelineError,
   isTimelineStart,
@@ -297,6 +298,9 @@ export const createSendStreamHandler = (deps: StreamHandlerDeps) => {
         }
         case 'reasoning':
           updateAssistantReasoningMessage(content)
+          if (hasTimeline && typeof payload?.seq === 'number') {
+            setChatList(prev => appendTimelineReasoning(prev, content || '', payload.seq))
+          }
           if (curId) currentConversationId = curId;
           break
         case 'tool_start':
@@ -458,6 +462,9 @@ export const createRegenerateStreamHandler = (deps: StreamHandlerDeps & { messag
         }
         case 'reasoning':
           updateAssistantReasoningMessage(content, messageId)
+          if (hasTimeline && typeof payload?.seq === 'number') {
+            setChatList(prev => appendTimelineReasoning(prev, content || '', payload.seq))
+          }
           if (curId) currentConversationId = curId;
           break
         case 'tool_start':

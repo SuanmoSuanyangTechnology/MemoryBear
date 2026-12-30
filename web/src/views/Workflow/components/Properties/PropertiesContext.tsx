@@ -23,6 +23,8 @@ export interface PropertiesContextValue {
   values: NodeConfig
   /** Raw data of the selected node */
   data: any
+  qaMode: boolean
+  setQaMode: (enabled: boolean) => void
   /** Variable suggestion list */
   variableList: Suggestion[]
   /** Config map of the selected node */

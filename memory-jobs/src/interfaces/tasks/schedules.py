@@ -66,6 +66,16 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
 
     settings = settings or get_settings()
     open_build = (
+        # 字段回填触发：启用时每 5 秒向 sweep 队列派发扫描任务，为漏投任务提供周期补偿。
+        PeriodicTask(
+            key="dispatch-field-backfill",
+            task=TaskName.FIELD_BACKFILL_DISPATCH.value,
+            schedule=5.0,
+            queue=QueueName.MEMORY_SWEEP.value,
+            enabled=settings.field_backfill_enabled,
+            priority=TaskPriority.BACKGROUND,
+            expires=5,
+        ),
         PeriodicTask(
             key="scan-scene-summary-idle",
             task=TaskName.SCENE_SUMMARY_SCAN_IDLE.value,
@@ -111,6 +121,33 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             priority=TaskPriority.BACKGROUND,
         ),
         PeriodicTask(
+            key="scan-expired-end-users",
+            task=TaskName.EXPIRED_END_USER_SCAN.value,
+            schedule=crontab(
+                hour=settings.expired_end_user_scan_hour,
+                minute=settings.expired_end_user_scan_minute,
+            ),
+            enabled=settings.expired_end_user_scan_enabled,
+            # A stale daily sweep is superseded by the next run.
+            expires=3600,
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        # Draft end-user cleanup, taken over from the API's ``draft-data-clean``
+        # beat entry. The sweep only enumerates active end users linked to a
+        # hosting user and dispatches one unit per user; the unit deactivates
+        # PostgreSQL first and then deletes graph nodes best-effort.
+        PeriodicTask(
+            key="draft-data-clean",
+            task=TaskName.DRAFT_DATA_SCAN.value,
+            schedule=crontab(hour=settings.draft_data_clean_hour, minute=0),
+            enabled=settings.draft_data_clean_enabled,
+            # A stale daily sweep is superseded by the next run.
+            expires=3600,
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        PeriodicTask(
             key="write-all-workspaces-memory",
             task=TaskName.MEMORY_INCREMENT_WRITE_ALL_WORKSPACES.value,
             schedule=crontab(
@@ -136,6 +173,24 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             enabled=settings.profile_cache_scan_enabled,
             expires=3600,
             # The sweep must never delay a user-triggered refresh.
+            priority=TaskPriority.BACKGROUND,
+        ),
+        PeriodicTask(
+            key="scan-emotion-stats",
+            task=TaskName.EMOTION_STATS_SCAN.value,
+            schedule=crontab(hour=17, minute=0),  # 01:00 Beijing time
+            queue=QueueName.MEMORY_SWEEP.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        PeriodicTask(
+            key="extract-ai-personality",
+            task=TaskName.AI_PERSONALITY_SCAN.value,
+            schedule=crontab(
+                hour=settings.ai_personality_extraction_hour,
+                minute=settings.ai_personality_extraction_minute,
+            ),
+            enabled=bool(settings.memory_enterprise_base_url),
+            queue=QueueName.MEMORY_SWEEP.value,
             priority=TaskPriority.BACKGROUND,
         ),
         PeriodicTask(
@@ -182,8 +237,8 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
         # Fallback write sweep, taken over from the API's ``flush-conversation``
         # beat entry. It only enumerates conversations whose write cursor is
         # behind and admits their graph writes through the dispatch admission;
-        # the admitted units keep running on the API's worker, so this entry
-        # gets its own light queue instead of the LLM-bound work queue.
+        # the admitted units run the memory-jobs graph-write task, so this
+        # entry gets its own light queue instead of the LLM-bound graph queue.
         PeriodicTask(
             key="flush-conversation",
             task=TaskName.FLUSH_CONVERSATION.value,
@@ -222,6 +277,18 @@ def periodic_tasks(settings: JobsSettings | None = None) -> tuple[PeriodicTask, 
             expires=3600,
             # Same dedicated projection worker as the scan.
             queue=QueueName.MEMORY_PROJECTION.value,
+            priority=TaskPriority.BACKGROUND,
+        ),
+        # Re-embed reconciling, taken over from the API's ``scan-reembed-jobs``
+        # beat entry: finalize completed jobs and re-dispatch lost/dead ones.
+        # The 5-minute period stays below the heartbeat TTL so a dead driver is
+        # noticed promptly; a missed sweep is superseded by the next one.
+        PeriodicTask(
+            key="scan-reembed-jobs",
+            task=TaskName.REEMBED_SCAN.value,
+            schedule=timedelta(minutes=5),
+            expires=270,
+            queue=QueueName.MEMORY_SWEEP.value,
             priority=TaskPriority.BACKGROUND,
         ),
     )

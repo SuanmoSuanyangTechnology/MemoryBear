@@ -37,7 +37,7 @@ export const useWorkflowGraph = ({
   const { message } = App.useApp();
   const version = useConfigVersion()
   const { t } = useTranslation()
-  const { user } = useUser();
+  const { user, storageType } = useUser();
   const { chatHistoryMap } = useWorkflowStore()
   const lastExecuteId = Object.keys(chatHistoryMap).at(-1) ?? ''
   const chatHistory = chatHistoryMap[lastExecuteId] ?? []
@@ -102,8 +102,15 @@ export const useWorkflowGraph = ({
 
   useEffect(() => {
     getConfig()
-    getActiveMemoryConfig()
   }, [id])
+
+  useEffect(() => {
+    if (storageType === 'neo4j') {
+      getActiveMemoryConfig()
+    } else {
+      setActiveMemoryConfig(null)
+    }
+  }, [storageType])
   /**
    * Fetch workflow configuration from API
    */

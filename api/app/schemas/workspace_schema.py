@@ -1,6 +1,6 @@
 import datetime
 import uuid
-from typing import Optional
+from typing import Generic, Optional, TypeVar
 
 from pydantic import (
     BaseModel,
@@ -390,13 +390,20 @@ class MemoryReembedRetryResponse(BaseModel):
     end_user_ids: list[str] = Field(default_factory=list)
 
 
-class WorkspaceModelOptionsResponse(BaseModel):
-    llm: list[WorkspaceModelOptionItem]
-    embedding: list[WorkspaceModelOptionItem]
-    rerank: list[WorkspaceModelOptionItem]
-    vision: list[WorkspaceModelOptionItem]
-    audio: list[WorkspaceModelOptionItem]
-    video: list[WorkspaceModelOptionItem]
+class CommunityModelOptionItem(WorkspaceModelOptionItem):
+    display_name: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+_Option = TypeVar("_Option", bound=WorkspaceModelOptionItem)
+
+
+class WorkspaceModelOptionsResponse(BaseModel, Generic[_Option]):
+    llm: list[_Option]
+    embedding: list[_Option]
+    rerank: list[_Option]
+    vision: list[_Option]
+    audio: list[_Option]
+    video: list[_Option]
 
 
 class WorkspaceModelsValidationResponse(BaseModel):

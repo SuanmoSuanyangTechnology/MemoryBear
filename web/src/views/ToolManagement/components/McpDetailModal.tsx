@@ -13,6 +13,7 @@ import { getToolMethods, testConnection } from '@/api/tools';
 import RbModal from '@/components/RbModal';
 import Empty from '@/components/Empty'
 import ToolIcon from './ToolIcon'
+import { usePermission } from '@/hooks/usePermission';
 
 export interface McpDetailModalRef {
   handleOpen: (data: ToolItem) => void;
@@ -35,6 +36,8 @@ const McpDetailModal = forwardRef<McpDetailModalRef, McpDetailModalProps>(({
 }, ref) => {
   const { t } = useTranslation();
   const { message } = App.useApp();
+  const { hasAction } = usePermission();
+  const canTest = hasAction('business.resources:tool:test');
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [currentTool, setCurrentTool] = useState<ToolItem | null>(null);
@@ -63,7 +66,7 @@ const McpDetailModal = forwardRef<McpDetailModalRef, McpDetailModalProps>(({
   };
 
   const handleTestConnection = () => {
-    if (!currentTool?.id) return;
+    if (!currentTool?.id || !canTest) return;
     testConnection(currentTool.id)
       .then(() => {
         message.success(t('tool.testConnectionSuccess'));
@@ -135,13 +138,13 @@ const McpDetailModal = forwardRef<McpDetailModalRef, McpDetailModalProps>(({
       }
       footer={currentTool
         ? [
-          <Button
+          ...(canTest ? [<Button
             key="testLink"
             className="rb:group"
             onClick={handleTestConnection}
           >
             {t('tool.testLink')}
-          </Button>,
+          </Button>] : []),
           ...(onEdit ? [<Button key="edit" type="primary" onClick={handleEdit}>
             {t('common.edit')}
           </Button>] : []),

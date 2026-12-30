@@ -110,6 +110,12 @@ class JobsSettings(BaseSettings):
     database_connect_timeout_seconds: int = Field(
         10, ge=1, validation_alias="JOBS_DATABASE_CONNECT_TIMEOUT_SECONDS"
     )
+    database_statement_timeout_ms: int = Field(
+        60000, ge=1, validation_alias="JOBS_DATABASE_STATEMENT_TIMEOUT_MS"
+    )
+    database_lock_timeout_ms: int = Field(
+        15000, ge=1, validation_alias="JOBS_DATABASE_LOCK_TIMEOUT_MS"
+    )
 
     # --------------------------------------------------------------------- Redis
     redis_url: str | None = Field(
@@ -207,6 +213,23 @@ class JobsSettings(BaseSettings):
     user_tag_refresh_minute: int = Field(
         30, ge=0, le=59, validation_alias="USER_TAG_REFRESH_MINUTE"
     )
+    # Daily expired temporary end-user cleanup, reusing the API's names (UTC).
+    expired_end_user_scan_enabled: bool = Field(
+        True, validation_alias="JOBS_EXPIRED_END_USER_SCAN_ENABLED"
+    )
+    expired_end_user_scan_hour: int = Field(
+        17, ge=0, le=23, validation_alias="EXPIRED_END_USER_SCAN_HOUR"
+    )
+    expired_end_user_scan_minute: int = Field(
+        0, ge=0, le=59, validation_alias="EXPIRED_END_USER_SCAN_MINUTE"
+    )
+    # Daily draft end-user cleanup, reusing the API's hour (UTC).
+    draft_data_clean_enabled: bool = Field(
+        True, validation_alias="JOBS_DRAFT_DATA_CLEAN_ENABLED"
+    )
+    draft_data_clean_hour: int = Field(
+        16, ge=0, le=23, validation_alias="DRAFT_DATA_CLEAN_HOUR"
+    )
 
     # Daily workspace memory totals, using the original API schedule (UTC).
     memory_increment_hour: int = Field(2, ge=0, le=23, validation_alias="MEMORY_INCREMENT_HOUR")
@@ -255,6 +278,11 @@ class JobsSettings(BaseSettings):
     memory_message_max_content_chars: int = Field(
         12000, ge=1, validation_alias="MEMORY_MESSAGE_MAX_CONTENT_CHARS"
     )
+    #: Batch size handed to one embedding invoke (API parity:
+    #: ``EMBEDDING_BATCH_SIZE``, default 10).
+    embedding_batch_size: int = Field(
+        10, ge=1, validation_alias="EMBEDDING_BATCH_SIZE"
+    )
 
     @field_validator("memory_message_max_content_chars", mode="before")
     @classmethod
@@ -279,6 +307,12 @@ class JobsSettings(BaseSettings):
     )
     scene_community_scan_minute_utc: int = Field(
         0, ge=0, le=59, validation_alias="JOBS_SCENE_COMMUNITY_SCAN_MINUTE_UTC"
+    )
+    ai_personality_extraction_hour: int = Field(
+        19, ge=0, le=23, validation_alias="AI_PERSONALITY_EXTRACTION_HOUR"
+    )
+    ai_personality_extraction_minute: int = Field(
+        0, ge=0, le=59, validation_alias="AI_PERSONALITY_EXTRACTION_MINUTE"
     )
     implicit_emotions_update_hour: int = Field(
         2, ge=0, le=23, validation_alias="IMPLICIT_EMOTIONS_UPDATE_HOUR"
@@ -631,6 +665,22 @@ class JobsSettings(BaseSettings):
     )
     elasticsearch_connections_per_node: int = Field(
         20, ge=1, validation_alias="JOBS_ELASTICSEARCH_CONNECTIONS_PER_NODE"
+    )
+
+    # Only deployments with a scope provider enable the periodic recovery sweep.
+    field_backfill_enabled: bool = Field(False, validation_alias="JOBS_FIELD_BACKFILL_ENABLED")
+    backfill_global_limit: int = Field(
+        100, ge=1, le=1000, validation_alias="JOBS_FIELD_BACKFILL_GLOBAL_LIMIT"
+    )
+    backfill_workspace_limit: int = Field(
+        20, ge=1, le=200, validation_alias="JOBS_FIELD_BACKFILL_WORKSPACE_LIMIT"
+    )
+    # At 5s per message the last unit must still fit inside its 150s lease.
+    backfill_dispatch_batch: int = Field(
+        20, ge=1, le=20, validation_alias="JOBS_FIELD_BACKFILL_DISPATCH_BATCH"
+    )
+    backfill_blocked_timeout_seconds: int = Field(
+        1800, ge=60, validation_alias="JOBS_FIELD_BACKFILL_BLOCKED_TIMEOUT_SECONDS"
     )
 
     # ------------------------------------------------------- enterprise service

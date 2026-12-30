@@ -1,6 +1,7 @@
 import { type ReactNode } from 'react'
 import { type ButtonProps } from 'antd'
 import type { EndUserMetaData } from '@/views/UserMemoryDetail/types';
+import type { Timeline } from './utils/timelineStream';
 
 /**
  * Chat message item interface
@@ -113,6 +114,7 @@ export interface ChatItem {
       total_tokens?: number;
     };
     reasoning_content?: string | null;
+    timeline?: Timeline;
     memory_retrieval?: MemoryRetrieval;
     error?: string;
     waiting_human?: boolean;

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from app.models import MultiAgentConfig, AgentConfig, ModelConfig
+from app.db import end_read_transaction
 from app.models.multi_agent_model import AggregationStrategy, OrchestrationMode
 from app.services.agent_registry import AgentRegistry
 from app.services.master_agent_router import MasterAgentRouter
@@ -520,6 +521,7 @@ class MultiAgentOrchestrator:
         self._loop_supervisor_web_search: bool = False
         # 深度思考 = model_parameters.deep_thinking 且请求 thinking
         self._loop_deep_thinking: bool = False
+        self._loop_request_thinking: bool = False
         # 新会话开场白（入口解析后传入，拼到主管历史末尾；None = 不注入）
         self._loop_opening_statement: Optional[str] = None
         # F5-F8 本轮运行态（建议问题/引用/TTS/情绪）；每轮在 _prepare_turn_chat_features 重置
@@ -554,6 +556,7 @@ class MultiAgentOrchestrator:
         )
 
         self._loop_supervisor_web_search = is_supervisor_web_search_on(self._features, web_search)
+        self._loop_request_thinking = bool(thinking)
         self._loop_deep_thinking = is_deep_thinking_on(self.model_parameters, thinking)
         self._loop_opening_statement = opening_statement or None
         # F5-F8：每轮重置，避免多轮复用同一 orchestrator 时串轮
@@ -573,7 +576,8 @@ class MultiAgentOrchestrator:
             return None
         return {
             "conversation_id": str(conversation_id),
-            "features_config": self._features,
+            "features_config": {"context_engine": {"enabled": True}},
+            "tenant_id": str(self.tenant_id) if self.tenant_id is not None else None,
             "api_key_provider": self._turn_ctx_provider,
             "model_config_id": str(self._turn_ctx_model_config_id) if self._turn_ctx_model_config_id else None,
             "scope_key": "cluster",
@@ -690,7 +694,7 @@ class MultiAgentOrchestrator:
                 return None, None, None
             return text_queue, audio_url, tts_task
         except Exception as e:  # noqa: BLE001
-            logger.warning(f"集群 TTS 初始化失败（已跳过）: {e}")
+            logger.warning("集群 TTS 初始化失败（已跳过）: %s", type(e).__name__)
             return None, None, None
 
     async def _finalize_turn_extras(
@@ -737,15 +741,8 @@ class MultiAgentOrchestrator:
                 )
                 tts_task = None
             if audio_url:
-                status = "pending"
-                if tts_task is not None and tts_task.done():
-                    try:
-                        tts_task.result()
-                        status = "completed"
-                    except Exception:  # noqa: BLE001
-                        status = "failed"
                 extras["audio_url"] = audio_url
-                extras["audio_status"] = status
+                extras["audio_status"] = agent_service._tts_status(tts_task)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"集群对话附加能力（建议问题/引用/TTS）生成失败（已跳过）: {e}")
         self._turn_extras = extras
@@ -2524,7 +2521,7 @@ class MultiAgentOrchestrator:
             raise
 
     async def _resolve_supervisor_tts_dict(self) -> Dict[str, Any]:
-        """TTS 本地合成需要明文的既有消费者（G3 例外）：渠道解析壳 → dict，失败抛精确错误。"""
+        """主管合成使用平台引用或自备渠道凭据。"""
         api_key_obj = await ModelApiKeyService.resolve_runtime_api_key_bridge_or_raise_async(
             self.db, self.default_model_config_id, tenant_id=self.tenant_id
         )
@@ -2658,6 +2655,15 @@ class MultiAgentOrchestrator:
 
         # 远端模式（G3）：身份/能力取非解密视图（api_key/api_base 恒空），凭据解密、选路与
         # 换渠道全在模型服务（与 Agent 应用构建口径一致）
+        deep_thinking = bool(getattr(self, "_loop_deep_thinking", False))
+        if not deep_thinking and getattr(self, "_loop_request_thinking", False):
+            mp = self.model_parameters if isinstance(self.model_parameters, dict) else {}
+            names = {
+                str(getattr(item, "value", item))
+                for item in (getattr(model_view, "features", None) or ())
+            }
+            if "thinking_only" in names or ("thinking" in names and "deep_thinking" not in mp):
+                deep_thinking = True
         return LangChainAgent(
             model_name=model_view.model_name,
             model_view=model_view,
@@ -2675,10 +2681,10 @@ class MultiAgentOrchestrator:
             # json_output：model_parameters.json_output（前端模型配置开关，模型需支持 json_output 能力，
             # 引擎侧会按模型能力归一化）；缺省 False = 与改动前一致。
             json_output=bool(_get("json_output", False)),
-            deep_thinking=bool(getattr(self, "_loop_deep_thinking", False)),
+            deep_thinking=deep_thinking,
             thinking_budget_tokens=(
                 _get("thinking_budget_tokens", None)
-                if getattr(self, "_loop_deep_thinking", False)
+                if deep_thinking
                 else None
             ),
         )
@@ -3210,6 +3216,8 @@ class MultiAgentOrchestrator:
         for wrapper in getattr(self, "_loop_tool_instances", []) or []:
             wrapper.calls = 0
             wrapper.event_sink = None
+        if isinstance(self.db, AsyncSession):
+            await end_read_transaction(self.db, "supervisor_loop.before_llm")
         try:
             result = await supervisor.chat(
                 message=llm_message, history=history or None, files=processed_files or None
@@ -4357,6 +4365,8 @@ class MultiAgentOrchestrator:
 
             # 4. 使用 handoffs_service 的非流式聊天
             conv_id = str(conversation_id) if conversation_id else None
+            if isinstance(self.db, AsyncSession):
+                await end_read_transaction(self.db, "collaboration.before_llm")
 
             result = await handoffs_service.chat(
                 message=message,

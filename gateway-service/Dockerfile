@@ -21,10 +21,7 @@ RUN if [ "$NEED_MIRROR" = "1" ]; then \
 # memorybear-grpc is installed before the service for the same reason as
 # auth-sdk: path sources in [tool.uv.sources] are uv-only, and pip needs the
 # package satisfied first (it is not on PyPI).
-COPY packages/auth-sdk /app/packages/auth-sdk
-COPY packages/error-core /app/packages/error-core
-COPY packages/memorybear-grpc /app/packages/memorybear-grpc
-COPY packages/observability-core /app/packages/observability-core
+COPY packages /app/packages
 COPY gateway-service/pyproject.toml /app/gateway-service/
 COPY gateway-service/src /app/gateway-service/src
 # 路由表默认文件内置进镜像（固定路径 /etc/gateway/routes.json）：裸部署开箱即用；

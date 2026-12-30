@@ -1,10 +1,11 @@
 """The tenant write QPS the API's scheduler applied (write-path parity).
 
 The API's scheduler resolved ``pre_user_memory_write_qps_limit`` from the
-tenant's plan (``quota_manager``) and applied it to
-``app.core.memory.agent.write_message`` only; fast and RAG units ran
-unthrottled. The fallback write sweep now publishes that same task through the
-dispatch admission, so it must carry the same limit.
+tenant's plan (``quota_manager``) and applied it to the graph write
+(``app.core.memory.agent.write_message``) only; fast and RAG units ran
+unthrottled. The fallback write sweep now publishes the graph write
+(``memory_jobs.write.graph``) through the dispatch admission, so it must carry
+the same limit.
 
 Resolution mirrors the API's ``quota_manager``:
 

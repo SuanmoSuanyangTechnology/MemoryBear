@@ -24,18 +24,23 @@ class TextChunkPipeline(ChunkPipeline):
         ctx.callback(0.8, "Finish parsing.")
         texts = [section[0] if isinstance(section, tuple) else section for section in sections]
         content = "\n\n".join(text for text in texts if isinstance(text, str) and text.strip())
-        blocks = []
-        if content:
-            blocks.append(
-                ParsedBlock(
-                    type=ParsedBlockType.TEXT,
-                    content=content,
-                    seq=0,
-                    start_line=1,
-                    end_line=content.count("\n") + 1,
-                )
+        return text_parse_result(content)
+
+
+def text_parse_result(content: str) -> ParseResult:
+    """纯文本和媒体模型已解码的正文共用同一分块入口。"""
+    blocks = []
+    if content:
+        blocks.append(
+            ParsedBlock(
+                type=ParsedBlockType.TEXT,
+                content=content,
+                seq=0,
+                start_line=1,
+                end_line=content.count("\n") + 1,
             )
-        return ParseResult(blocks=blocks, merge_strategy="blocks")
+        )
+    return ParseResult(blocks=blocks, merge_strategy="blocks")
 
 
 class MarkdownChunkPipeline(ChunkPipeline):

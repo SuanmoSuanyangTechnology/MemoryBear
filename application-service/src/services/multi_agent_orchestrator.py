@@ -10,7 +10,7 @@ from typing import Dict, Any, List, Optional, AsyncIterator, Tuple, TYPE_CHECKIN
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from ..db import get_async_db_context
+from ..db import end_read_transaction, get_async_db_context
 from ..models import MultiAgentConfig, AgentConfig, ModelConfig
 from ..models.multi_agent_model import AggregationStrategy, OrchestrationMode
 from .agent_registry import AgentRegistry
@@ -690,6 +690,7 @@ class MultiAgentOrchestrator:
         self._loop_supervisor_web_search: bool = False
         # Deep thinking = model_parameters.deep_thinking and thinking requested
         self._loop_deep_thinking: bool = False
+        self._loop_request_thinking: bool = False
         # Opening statement for a new conversation (passed in after entry
         # parsing; appended to the end of the supervisor history; None = not injected)
         self._loop_opening_statement: Optional[str] = None
@@ -736,6 +737,7 @@ class MultiAgentOrchestrator:
         )
 
         self._loop_supervisor_web_search = is_supervisor_web_search_on(self._features, web_search)
+        self._loop_request_thinking = bool(thinking)
         self._loop_deep_thinking = is_deep_thinking_on(self.model_parameters, thinking)
         self._loop_opening_statement = opening_statement or None
         # Reset every turn so reusing the same orchestrator across turns does not leak state
@@ -755,7 +757,8 @@ class MultiAgentOrchestrator:
             return None
         return {
             "conversation_id": str(conversation_id),
-            "features_config": self._features,
+            "features_config": {"context_engine": {"enabled": True}},
+            "tenant_id": str(self.tenant_id) if self.tenant_id is not None else None,
             "api_key_provider": self._turn_ctx_provider,
             "model_config_id": str(self._turn_ctx_model_config_id) if self._turn_ctx_model_config_id else None,
             "scope_key": "cluster",
@@ -875,7 +878,7 @@ class MultiAgentOrchestrator:
                 return None, None, None
             return text_queue, audio_url, tts_task
         except Exception as e:  # noqa: BLE001
-            logger.warning(f"集群 TTS 初始化失败（已跳过）: {e}")
+            logger.warning("集群 TTS 初始化失败（已跳过）: %s", type(e).__name__)
             return None, None, None
 
     async def _finalize_turn_extras(
@@ -924,15 +927,8 @@ class MultiAgentOrchestrator:
                 )
                 tts_task = None
             if audio_url:
-                status = "pending"
-                if tts_task is not None and tts_task.done():
-                    try:
-                        tts_task.result()
-                        status = "completed"
-                    except Exception:  # noqa: BLE001
-                        status = "failed"
                 extras["audio_url"] = audio_url
-                extras["audio_status"] = status
+                extras["audio_status"] = agent_service._tts_status(tts_task)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"集群对话附加能力（建议问题/引用/TTS）生成失败（已跳过）: {e}")
         self._turn_extras = extras
@@ -2836,7 +2832,7 @@ class MultiAgentOrchestrator:
             raise
 
     async def _resolve_supervisor_tts_dict(self) -> Dict[str, Any]:
-        """Existing consumer that needs plaintext for local TTS synthesis (an exception): channel-resolution shell -> dict; failures raise precise errors."""
+        """主管合成使用平台引用或自备渠道凭据。"""
         api_key_obj = await ModelApiKeyService.resolve_runtime_api_key_bridge_or_raise_async(
             self.db, self.default_model_config_id, tenant_id=self.tenant_id
         )
@@ -2977,6 +2973,7 @@ class MultiAgentOrchestrator:
                     tenant_id=self.tenant_id,
                     workspace_id=self.workspace_id,
                     db=self.db,
+                    storage_type=self._loop_storage_type,
                     write_cache=self.cluster_memory_enabled(),
                 )
             except Exception as e:  # noqa: BLE001 - emotion sensing failure must not block the conversation
@@ -2996,6 +2993,15 @@ class MultiAgentOrchestrator:
         # (api_key/api_base always empty); credential decryption, routing and
         # channel switching all live in the model service (consistent with
         # Agent-app construction).
+        deep_thinking = bool(getattr(self, "_loop_deep_thinking", False))
+        if not deep_thinking and getattr(self, "_loop_request_thinking", False):
+            mp = self.model_parameters if isinstance(self.model_parameters, dict) else {}
+            names = {
+                str(getattr(item, "value", item))
+                for item in (getattr(model_view, "features", None) or ())
+            }
+            if "thinking_only" in names or ("thinking" in names and "deep_thinking" not in mp):
+                deep_thinking = True
         return LangChainAgent(
             model_name=model_view.model_name,
             model_view=model_view,
@@ -3015,10 +3021,10 @@ class MultiAgentOrchestrator:
             # switch; the model must support the json_output capability, and the
             # engine normalizes by model capability); default False = same as before.
             json_output=bool(_get("json_output", False)),
-            deep_thinking=bool(getattr(self, "_loop_deep_thinking", False)),
+            deep_thinking=deep_thinking,
             thinking_budget_tokens=(
                 _get("thinking_budget_tokens", None)
-                if getattr(self, "_loop_deep_thinking", False)
+                if deep_thinking
                 else None
             ),
         )
@@ -3658,6 +3664,8 @@ class MultiAgentOrchestrator:
         for wrapper in getattr(self, "_loop_tool_instances", []) or []:
             wrapper.calls = 0
             wrapper.event_sink = None
+        if isinstance(self.db, AsyncSession):
+            await end_read_transaction(self.db, "supervisor_loop.before_llm")
         try:
             result = await supervisor.chat(
                 message=llm_message, history=history or None, files=processed_files or None
@@ -4891,6 +4899,8 @@ class MultiAgentOrchestrator:
 
             # 4. Use handoffs_service's non-streaming chat
             conv_id = str(conversation_id) if conversation_id else None
+            if isinstance(self.db, AsyncSession):
+                await end_read_transaction(self.db, "collaboration.before_llm")
 
             result = await handoffs_service.chat(
                 message=message,

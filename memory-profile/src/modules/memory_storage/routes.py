@@ -26,13 +26,19 @@ router = APIRouter(prefix="/memory-storage", tags=["Memory Storage"])
 #: （``/v1/memory/analytics/hot_memory_tags``）；同一实现在两个前缀下注册。
 analytics_router = APIRouter(prefix="/memory/analytics", tags=["Profile Analytics"])
 Context = Annotated[MemoryPrincipal, Depends(require_memory_context)]
+_USER_MEMORY = Depends(
+    require_tenant_menu("business.user_memory", resource_guard="current_workspace")
+)
+_USER_MEMORY_DELETE = Depends(
+    require_tenant_action("business.user_memory", "delete", resource_guard="current_workspace")
+)
 
 
 def _handler(request: Request) -> MemoryStorageHandler:
     return MemoryStorageHandler(request.app.state.runtime)
 
 
-@router.get("/memory_space/timeline_memories", response_model=ApiResponse[Any])
+@router.get("/memory_space/timeline_memories", response_model=ApiResponse[Any], dependencies=[_USER_MEMORY])
 async def memory_space_timeline_of_shared_memories(
     request: Request,
     context: Context,
@@ -45,7 +51,7 @@ async def memory_space_timeline_of_shared_memories(
     return await _handler(request).timeline_memories(context, id, label, language)
 
 
-@router.get("/memory_space/entity_timeline", response_model=ApiResponse[Any])
+@router.get("/memory_space/entity_timeline", response_model=ApiResponse[Any], dependencies=[_USER_MEMORY])
 async def memory_space_entity_timeline(
     request: Request,
     context: Context,
@@ -92,7 +98,7 @@ async def memory_space_entity_timeline(
     )
 
 
-@router.get("/memory_space/relationship_evolution", response_model=ApiResponse[Any])
+@router.get("/memory_space/relationship_evolution", response_model=ApiResponse[Any], dependencies=[_USER_MEMORY])
 async def memory_space_relationship_evolution(request: Request, context: Context, id: str, label: str):
     return await _handler(request).relationship_evolution(context, id, label)
 
@@ -180,6 +186,6 @@ async def delete_end_user(request: Request, context: Context, end_user_id: UUID)
     return await _handler(request).delete_end_user(context, end_user_id)
 
 
-@router.post("/node/delete", response_model=ApiResponse[Any])
+@router.post("/node/delete", response_model=ApiResponse[Any], dependencies=[_USER_MEMORY_DELETE])
 async def delete_node_api(request: Request, context: Context, payload: DeleteNodeRequest):
     return await _handler(request).delete_node(context, payload)

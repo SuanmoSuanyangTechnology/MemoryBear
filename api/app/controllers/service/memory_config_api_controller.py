@@ -163,16 +163,6 @@ async def _verify_config_ownership_async(config_id: str, workspace_id: uuid.UUID
 #     logger.info(f"Listed {result['total']} configs for workspace: {api_key_auth.workspace_id}")
 #     return success(data=ListConfigsResponse(**result).model_dump(), msg="Configs listed successfully")
 
-@router.get("/scenes/simple")
-@require_api_key_self_db(scopes=["memory"])
-@memory_profile_proxy(
-    preserve_status=True,
-)
-async def list_simple_scenes(request: Request):
-    """List scenes through the memory-profile API."""
-    return None
-
-
 @router.get("/read_all_config")
 @require_api_key_self_db(scopes=["memory"])
 @memory_profile_proxy(
@@ -354,10 +344,6 @@ async def create_memory_config(
     mgmt_payload = ConfigParamsCreate(
         config_name=payload.config_name,
         config_desc=payload.config_desc or "",
-        # Compatibility-only: accepted because create_config was not announced for
-        # field removal, but downstream code deliberately does not persist it.
-        # 在v0.5.11实现这些契约变更和字段收缩。
-        scene_id=payload.scene_id,
         llm_id=payload.llm_id,
         embedding_id=payload.embedding_id,
         rerank_id=payload.rerank_id,
@@ -388,7 +374,7 @@ async def update_memory_config(
         message: str = Body(None, description="Request body"),
 ):
     """
-    Update memory config basic info (name, description, scene).
+    Update memory config basic info (name, description).
 
     Requires API Key with 'memory' scope
     Only configs belonging to the authorized workspace can be updated.
@@ -408,9 +394,6 @@ async def update_memory_config(
             config_id=payload.config_id,
             config_name=payload.config_name,
             config_desc=payload.config_desc,
-            # Compatibility-only no-op; do not restore writes to the retired ontology.
-            # 在v0.5.11实现这些契约变更和字段收缩。
-            scene_id=payload.scene_id,
         )
 
         return await memory_config_controller.update_config(

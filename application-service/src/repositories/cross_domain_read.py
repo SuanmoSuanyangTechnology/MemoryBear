@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from redbear_model.usage.statistics import app_token_metrics
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -154,6 +155,9 @@ model_usage_records = Table(
     "model_usage_records",
     cross_domain_metadata,
     Column("id", PgUUID(as_uuid=True), primary_key=True),
+    Column("invocation_id", PgUUID(as_uuid=True)),
+    Column("call_status", String),
+    Column("call_completed_at", DateTime),
     Column("tenant_id", PgUUID(as_uuid=True)),
     Column("resource_type", String),
     Column("resource_id", PgUUID(as_uuid=True)),
@@ -196,6 +200,8 @@ memory_config = Table(
 model_configs = Table(
     "model_configs",
     cross_domain_metadata,
+    Column("channel_id", PgUUID(as_uuid=True), key="custom_channel_id"),
+    Column("custom_removed_at", DateTime),
     Column("id", PgUUID(as_uuid=True), primary_key=True),
     Column("tenant_id", PgUUID(as_uuid=True)),
     Column("model_id", PgUUID(as_uuid=True)),
@@ -206,6 +212,12 @@ model_configs = Table(
     Column("is_public", Boolean),
     Column("created_at", DateTime),
 )
+
+_VISIBLE_MODEL = model_configs.c.custom_removed_at.is_(None) & or_(
+    model_configs.c.custom_channel_id.is_(None),
+    model_configs.c.type != "",
+)
+
 
 model_bases = Table(
     "model_bases",
@@ -475,7 +487,7 @@ def get_model_config_row(
                 model_bases, model_bases.c.id == model_configs.c.model_id
             )
         )
-        .where(model_configs.c.id == model_id)
+        .where(model_configs.c.id == model_id, _VISIBLE_MODEL)
     )
     if tenant_id:
         stmt = stmt.where(
@@ -516,6 +528,7 @@ def get_available_model_ids(
     return set(
         db.execute(
             select(model_configs.c.id).where(
+                _VISIBLE_MODEL,
                 model_configs.c.id.in_(model_config_ids),
                 model_configs.c.tenant_id == tenant_id,
             )
@@ -714,6 +727,7 @@ def get_importable_model_id(
     public ones, optionally narrowed to the allowed types)."""
 
     filters = [
+        _VISIBLE_MODEL,
         model_configs.c.id == model_id,
         model_configs.c.is_active.is_(True),
         or_(model_configs.c.tenant_id == tenant_id, model_configs.c.is_public.is_(True)),
@@ -736,6 +750,7 @@ def find_importable_model_id_by_name(
     public ones. A legacy ``chat`` ref type is resolved as the llm family."""
 
     filters = [
+        _VISIBLE_MODEL,
         or_(model_configs.c.tenant_id == tenant_id, model_configs.c.is_public.is_(True)),
         model_configs.c.name == name,
         model_configs.c.is_active.is_(True),
@@ -885,10 +900,8 @@ def get_daily_token_usage(
     ``AppStatisticsService._get_token_statistics``: usage records own-resource
     rows only, zero-sum days dropped, ascending by date)."""
 
-    token_sum = func.sum(
-        model_usage_records.c.input_tokens + model_usage_records.c.output_tokens
-    )
-    bucket = day_bucket(model_usage_records.c.created_at, timezone_name)
+    completed_at, token_sum = app_token_metrics(model_usage_records.c)
+    bucket = day_bucket(completed_at, timezone_name)
     return db.execute(
         select(
             bucket.label("date"),
@@ -899,8 +912,8 @@ def get_daily_token_usage(
             model_usage_records.c.resource_type == "app",
             model_usage_records.c.resource_id == app_id,
             model_usage_records.c.capability == "llm",
-            model_usage_records.c.created_at >= start_dt,
-            model_usage_records.c.created_at < end_dt,
+            completed_at >= start_dt,
+            completed_at < end_dt,
         )
         .group_by(bucket)
         .having(token_sum > 0)

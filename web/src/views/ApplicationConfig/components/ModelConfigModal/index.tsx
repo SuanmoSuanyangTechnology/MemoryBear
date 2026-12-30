@@ -113,16 +113,17 @@ const ModelConfigModal = forwardRef<ModelConfigModalRef, ModelConfigModalProps>(
   }
   /** Handle model selection change */
   const handleChange: SelectProps['onChange'] = (_value, option) => {
+    const modelOption = option as Model | undefined
     const newValues: ModelConfig = {
-      input_modalities: (option as Model | undefined)?.input_modalities,
-      output_modalities: (option as Model | undefined)?.output_modalities,
-      features: (option as Model | undefined)?.features ?? [],
-      deep_thinking: (option as Model | undefined)?.features?.includes('thinking_only'),
+      input_modalities: modelOption?.input_modalities,
+      output_modalities: modelOption?.output_modalities,
+      features: modelOption?.features ?? [],
+      deep_thinking: modelOption?.features?.includes('thinking_only') || modelOption?.features?.includes('thinking'),
       thinking_budget_tokens: defaultThinkingBudgetTokens,
       json_output: false,
     }
     if (source === 'chat') {
-      newValues.label = getModelDisplayName(option as Model | undefined)
+      newValues.label = getModelDisplayName(modelOption)
     }
     form.setFieldsValue(newValues)
   }

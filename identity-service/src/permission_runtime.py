@@ -104,8 +104,10 @@ async def target_user_guard(request: Request, user: User, db: AsyncSession) -> b
     target_id = uuid.UUID(str(user_id))
     if target_id == user.id:
         return True
-    target = await db.get(User, target_id)
-    if target is None or target.tenant_id != user.tenant_id:
+    target = await db.scalar(
+        select(User).where(User.id == target_id, User.tenant_id == user.tenant_id)
+    )
+    if target is None:
         raise _denied()
     tenant = await db.get(Tenants, target.tenant_id)
     if tenant is not None and not tenant.is_active:
@@ -152,8 +154,13 @@ def target_member_action(
 
     成员管理页改的是被展示那个空间的角色，可能不是调用者当前空间，所以不能用
     当前空间的角色判定；租户超管按同租户放行。默认挂成员管理菜单直属按钮，
-    用户管理页的同名动作传 menu_code="tenant.settings_users"、tab_code=None。
+    修改角色与移出空间也允许用户管理的同名按钮，仍按目标空间判定。
     """
+    alternatives = (
+        (("tenant.settings_users", None, action_code),)
+        if menu_code == "tenant.settings_members" and tab_code is None
+        and action_code in {"role_update", "remove"} else ()
+    )
 
     async def _dep(
         request: Request,
@@ -161,7 +168,7 @@ def target_member_action(
         db: AsyncSession = Depends(get_async_db),
     ):
         from mem_permission.constants import ROLE_SCOPE_TENANT
-        from mem_permission.enforcement import _authorize_async
+        from mem_permission.enforcement import PermissionDeniedError, _authorize_async, _check_async
 
         targets: set = set()
         ws = await _target_member_workspace(request, db)
@@ -199,10 +206,15 @@ def target_member_action(
                     if getattr(member.role, "value", member.role) == WorkspaceRole.manager.value
                     else "space_member"
                 )
-            await _authorize_async(
-                ROLE_SCOPE_TENANT, db, current_user, menu_code, tab_code, action_code,
-                target_tenant_role=role_key,
-            )
+            try:
+                await _authorize_async(
+                    ROLE_SCOPE_TENANT, db, current_user, menu_code, tab_code, action_code,
+                    target_tenant_role=role_key,
+                )
+            except PermissionDeniedError:
+                if not alternatives:
+                    raise
+                await _check_async(db, ROLE_SCOPE_TENANT, role_key, *alternatives[0])
         return current_user
 
     setattr(
@@ -214,6 +226,7 @@ def target_member_action(
             "tab_code": tab_code,
             "action_code": action_code,
             "resource_guard": "target_member",
+            "alternatives": alternatives,
             "declared_at": "permission_runtime.py:target_member_action",
         },
     )

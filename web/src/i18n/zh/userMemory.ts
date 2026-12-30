@@ -6,6 +6,7 @@ export const userMemory = {
 
       deleteMemoryStore: '删除记忆库',
       deleteWarning: '「{{name}}」的全部 {{count}} 条记忆将被永久删除且不可恢复，包括其感知、情景、情绪与长期记忆。',
+      deleteWarningRag: '「{{name}}」的全部 {{count}} 条记忆将被永久删除且不可恢复，包括原始对话、记忆节点和感知记忆等',
       enterNameConfirm: '请输入记忆库名称 「{{name}}」 以确认删除',
       enterNamePlaceholder: '请输入名称确认',
       permanentDelete: '永久删除',
@@ -184,6 +185,13 @@ export const userMemory = {
       memoryNum: '条记忆',
       memory_config_name: '记忆引擎',
       searchPlaceholder: '搜索记忆库名称',
+      sortField: '排序字段',
+      sortDefault: '默认排序',
+      sortByTotal: '记忆条数',
+      sortByUsage: '容量占用率',
+      sortByName: '名称',
+      sortAsc: '升序',
+      sortDesc: '降序',
 
       communityNetwork: '社区图谱',
       community: '社区',

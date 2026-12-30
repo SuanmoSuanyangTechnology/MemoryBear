@@ -6,10 +6,13 @@ import { CheckCircleFilled, CloseCircleFilled, LoadingOutlined } from '@ant-desi
 
 import NodeTools from './NodeTools'
 import PreviewBranches from './PreviewBranches';
+import { useUser } from '@/store/user';
 
 const NormalNode: ReactShapeConfig['component'] = ({ node }) => {
   const data = node?.getData() || {}
   const { t } = useTranslation()
+  const { storageType } = useUser()
+  const isNeo4j = storageType === 'neo4j'
 
   return (
     <div className={clsx('rb:cursor-pointer rb:group rb:relative rb:h-full rb:w-full rb:p-3 rb:border rb:rounded-2xl rb:bg-[#FCFCFD] rb:shadow-[0px_2px_4px_0px_rgba(23,23,25,0.03)]', {
@@ -33,14 +36,14 @@ const NormalNode: ReactShapeConfig['component'] = ({ node }) => {
       </Flex>
 
       {data.readOnly && <PreviewBranches branches={data.previewBranches} />}
-      {['memory-read', 'memory-write'].includes(data.type) && data.activeMemoryConfig
+      {isNeo4j && ['memory-read', 'memory-write'].includes(data.type) && data.activeMemoryConfig
         ? <Flex align="center" gap={4}
             className="rb:bg-[#F0F3F8] rb:shadow-[0px_2px_4px_0px_rgba(23,23,25,0.03)] rb:rounded-md rb:px-1.5! rb:py-1! rb:text-[10px] rb:text-gray-600 rb:font-medium rb:leading-4 rb:mt-3! rb:truncate"
           >
             <div className="rb:size-3 rb:bg-cover rb:bg-[url('@/assets/images/conversation/memoryFunction.svg')] rb:shrink-0" />
             <span className="rb:truncate">{t('application.memoryConfiguration')}: {data.activeMemoryConfig.config_name}</span>
           </Flex>
-        : !data.readOnly && <div className="rb:text-gray-600 rb:text-[12px] rb:leading-4 rb:mt-3">{t('workflow.clickToConfigure')}</div>
+        : !Boolean(data.readOnly) && <div className="rb:text-gray-600 rb:text-[12px] rb:leading-4 rb:mt-3">{t('workflow.clickToConfigure')}</div>
       }
     </div>
   );

@@ -7,12 +7,23 @@ from dataclasses import dataclass
 from typing import Any, AsyncGenerator
 from logging import Logger
 
+from mem_storage import UnsafeStorageKey
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
-from app.models.user_model import User
-from app.models.file_model import File
-from app.schemas.file_schema import FileCreate, FileUpdate
-from app.repositories import file_repository
+
 from app.core.logging_config import get_business_logger
+from app.models.document_model import Document
+from app.models.file_model import File
+from app.models.knowledge_model import Knowledge
+from app.models.user_model import User
+from app.models.workspace_model import Workspace
+from app.repositories import file_repository
+from app.schemas.document_schema import DocumentCreate
+from app.schemas.file_schema import FileCreate, FileUpdate
+from app.services import document_service
+from app.services.file_storage_service import FileStorageService, generate_kb_file_key
 from app.services.qa_export_service import (
     cleanup_qa_export_file,
     write_qa_document_export_file,
@@ -67,7 +78,12 @@ def get_files_paginated(
 
 
 def create_file(
-        db: Session, file: FileCreate, current_user: User
+        db: Session,
+        file: FileCreate,
+        current_user: User,
+        *,
+        file_id: uuid.UUID | None = None,
+        commit: bool = True,
 ) -> File:
     business_logger.info(f"Create a file: {file.file_name}, creator: {current_user.username}")
 
@@ -76,12 +92,103 @@ def create_file(
         if file.parent_id is None:
             file.parent_id = file.kb_id
         db_file = file_repository.create_file(
-            db=db, file=file
+            db=db, file=file, file_id=file_id, commit=commit
         )
         business_logger.info(f"The file has been successfully created: {file.file_name} (ID: {db_file.id}), creator: {current_user.username}")
         return db_file
     except Exception as e:
-        business_logger.error(f"Failed to create a file: {file.file_name} - {str(e)}")
+        business_logger.error("Failed to create file kb_id=%s error_type=%s", file.kb_id, type(e).__name__)
+        raise
+
+
+def get_upload_knowledge(db: Session, kb_id: uuid.UUID, current_user: User) -> Knowledge | None:
+    """API Key 和管理端上传都按认证用户的租户与本次请求绑定的空间校验。"""
+    return db.scalar(
+        select(Knowledge)
+        .join(Workspace, Workspace.id == Knowledge.workspace_id)
+        .where(
+            Knowledge.id == kb_id,
+            Knowledge.workspace_id == current_user.current_workspace_id,
+            Workspace.tenant_id == current_user.tenant_id,
+        )
+    )
+
+
+async def upload_document(
+    db: Session | AsyncSession,
+    storage_service: FileStorageService,
+    current_user: User,
+    *,
+    kb_id: uuid.UUID,
+    parent_id: uuid.UUID | None,
+    filename: str,
+    file_ext: str,
+    content: bytes,
+    content_type: str | None,
+    parser_id: str = "naive",
+    parser_config: dict | None = None,
+) -> Document:
+    """Store one knowledge file and commit its file and document records together."""
+    file_id = uuid.uuid4()
+    file_key = generate_kb_file_key(kb_id=kb_id, file_id=file_id, file_ext=file_ext)
+    if parser_id == "qa":
+        config = {"doc_type": "qa", "auto_questions": 0}
+    else:
+        config = {
+            "layout_recognize": "DeepDOC", "chunk_token_num": 128, "delimiter": "\n",
+            "auto_keywords": 0, "auto_questions": 0, "html4excel": "false",
+            **(parser_config or {}),
+        }
+
+    def save_records(session: Session) -> Document:
+        file = FileCreate(
+            kb_id=kb_id, parent_id=parent_id, file_key=file_key,
+            file_name=filename, file_ext=file_ext, file_size=len(content),
+        )
+        create_file(session, file, current_user, file_id=file_id, commit=False)
+        document = DocumentCreate(
+            kb_id=kb_id, file_id=file_id, file_name=filename, file_ext=file_ext,
+            file_size=len(content), file_meta={}, parser_id=parser_id, parser_config=config,
+        )
+        return document_service.create_document(session, document, current_user, commit=False)
+
+    commit_started = False
+    try:
+        await storage_service.storage.upload(file_key=file_key, content=content, content_type=content_type)
+        if isinstance(db, AsyncSession):
+            document = await db.run_sync(save_records)
+            commit_started = True
+            await db.commit()
+        else:
+            document = save_records(db)
+            commit_started = True
+            db.commit()
+        return document
+    except Exception as exc:
+        if isinstance(db, AsyncSession):
+            await db.rollback()
+        else:
+            db.rollback()
+        if isinstance(exc, UnsafeStorageKey):
+            # Rejected before storage was opened. Do not attempt deletion on that key.
+            raise
+        # A lost COMMIT response cannot be resolved by rolling back the local session.
+        if commit_started and not isinstance(exc, IntegrityError):
+            business_logger.warning(
+                "Upload commit result unknown kb_id=%s file_id=%s error_type=%s",
+                kb_id, file_id, type(exc).__name__,
+            )
+        else:
+            business_logger.error(
+                "Upload failed kb_id=%s file_id=%s error_type=%s", kb_id, file_id, type(exc).__name__,
+            )
+            try:
+                await storage_service.storage.delete(file_key)
+            except Exception as cleanup_error:
+                business_logger.warning(
+                    "Upload cleanup failed kb_id=%s file_id=%s error_type=%s",
+                    kb_id, file_id, type(cleanup_error).__name__,
+                )
         raise
 
 

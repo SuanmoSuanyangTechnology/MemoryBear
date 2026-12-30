@@ -27,14 +27,7 @@ RUN if [ "$NEED_MIRROR" = "1" ]; then \
     else \
         pip install --no-cache-dir --index-url "${PYPI_INDEX_URL}" uv==0.10.11; \
     fi
-COPY packages/auth-sdk /code/packages/auth-sdk
-COPY packages/memorybear-grpc /code/packages/memorybear-grpc
-COPY packages/redbear-model /code/packages/redbear-model
-COPY packages/error-core /code/packages/error-core
-COPY packages/observability-core /code/packages/observability-core
-COPY packages/storage-core /code/packages/storage-core
-COPY packages/memory-contracts /code/packages/memory-contracts
-COPY packages/permission-core /code/packages/permission-core
+COPY packages /code/packages
 COPY application-service/pyproject.toml application-service/uv.lock /code/application-service/
 
 WORKDIR /code/application-service

@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-03 17:48:03 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-12-18 18:51:50
- */
 /**
  * Space Configuration Page
  * Configures default models for workspace (LLM, embedding, rerank)
@@ -11,24 +5,28 @@
 
 import { type FC, useEffect, useState } from 'react';
 import { Form, App, Button, Skeleton, Flex, Tabs, type TabsProps, Descriptions, Row, Col } from 'antd';
+import { InfoCircleFilled } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { MemoryLifecycle } from '@redbear/memory-brick';
 import clsx from 'clsx';
 
 import type { SpaceConfigData } from './types'
 import {
-  getWorkspaceModels,
   updateWorkspaceModels,
   getDefaultWorkspaceModel,
   getCustomWorkspaceModels,
 } from '@/api/workspaces'
 import RadioGroupCard from '@/components/RadioGroupCard'
+import RbAlert from '@/components/RbAlert'
+import Tag from '@/components/Tag'
 import type { Modality, Model } from '@/views/ModelManagement/types'
 import { getModelDisplayName } from '@/views/ModelManagement/utils'
 import { isPrivateAvailable } from '@/utils/private'
+import { getSpaceModelName, isSpaceModelDeprecated, SPACE_MODEL_FIELDS } from '@/utils/spaceModels'
 import ModelSelect from '@/components/ModelSelect'
 import { request } from '@/utils/request'
 import { usePermission } from '@/hooks/usePermission'
+import { useWorkspaceModels } from '@/store/workspaceModels'
 import PageEmpty from '@/components/Empty/PageEmpty'
 import EmbeddingAlert, { type Status } from './components/EmbeddingAlert';
 
@@ -52,6 +50,8 @@ const SpaceConfig: FC = () => {
   const { t } = useTranslation();
   const { hasAction, hasTab, enforced } = usePermission();
   const { message, modal } = App.useApp();
+  const fetchWorkspaceModels = useWorkspaceModels((state) => state.fetch);
+  const workspaceConfig = useWorkspaceModels((state) => state.config);
   const [pageLoading, setPageLoading] = useState(false)
   const [form] = Form.useForm<SpaceConfigData>();
   const [loading, setLoading] = useState(false)
@@ -77,6 +77,21 @@ const SpaceConfig: FC = () => {
     })
   }
 
+  const currentConfig = workspaceConfig || lastConfig;
+  const savedIsDefaultConfig = currentConfig?.is_default_config === true || currentConfig?.is_default_config === '1';
+  type SpaceModelField = (typeof SPACE_MODEL_FIELDS)[number];
+  const isSlotDeprecated = (field: SpaceModelField) => {
+    if (savedIsDefaultConfig && typeof currentConfig?.[field.deprecatedKey] === 'boolean') {
+      return isSpaceModelDeprecated(currentConfig, field.key);
+    }
+    return Boolean(defaultModels[field.key]?.is_deprecated);
+  };
+  const getSlotModelName = (field: SpaceModelField) => (
+    (savedIsDefaultConfig ? getSpaceModelName(currentConfig, field.key) : null)
+    || getModelDisplayName(defaultModels[field.key])
+  );
+  const deprecatedDefaultCount = SPACE_MODEL_FIELDS.filter(isSlotDeprecated).length;
+
   useEffect(() => {
     const allFields = [...baseModelFields, ...multimodalModelFields]
     
@@ -92,10 +107,11 @@ const SpaceConfig: FC = () => {
     if (!enforced || !hasTab('tenant.space_config:models')) return;
 
     setPageLoading(true)
-    getWorkspaceModels().then((res) => {
-      const { is_default_config, reembed_job_id } = res as SpaceConfigData
+    fetchWorkspaceModels().then((res) => {
+      if (!res) return
+      const { is_default_config, reembed_job_id } = res
       form.setFieldValue('is_default_config', is_default_config && isPrivateAvailable ? '1' : '0')
-      setLastConfig(res as SpaceConfigData)
+      setLastConfig(res)
       setReembedJobId(reembed_job_id)
     })
     .finally(() => {
@@ -124,6 +140,8 @@ const SpaceConfig: FC = () => {
         const { workspace } = res as {workspace: SpaceConfigData};
         setLastConfig({ ...workspace })
         setReembedJobId(workspace.reembed_job_id)
+        // Re-detect deprecated models globally so the space notice updates after saving
+        fetchWorkspaceModels(true)
         message.success(t('common.updateSuccess'))
       })
       .catch(() => {})
@@ -329,17 +347,31 @@ const SpaceConfig: FC = () => {
                           </Row>
                         </>
                       ) : (
-                        <Descriptions
-                          bordered
-                          column={2}
-                          items={[...baseModelFields, ...multimodalModelFields].map(field => ({
-                            key: field.name,
-                            label: t(`space.${field.label}`),
-                            children: getModelDisplayName(defaultModels[field.name]) || '-'
-                          }))}
-                          size="small"
-                          className={styles.descriptions}
-                        />
+                        <Flex vertical gap={12}>
+                          {deprecatedDefaultCount > 0 && (
+                            <RbAlert color="blue" icon={<InfoCircleFilled />}>
+                              {t('space.deprecatedModels.defaultConfigHint', { count: deprecatedDefaultCount })}
+                            </RbAlert>
+                          )}
+                          <Descriptions
+                            bordered
+                            column={2}
+                            items={SPACE_MODEL_FIELDS.map(field => ({
+                              key: field.key,
+                              label: t(field.labelKey),
+                              children: (
+                                <span className="rb:inline-flex rb:items-center rb:gap-1.5">
+                                  <span>{getSlotModelName(field) || '-'}</span>
+                                  {isSlotDeprecated(field) && (
+                                    <Tag color="default">{t('modelNew.deprecated')}</Tag>
+                                  )}
+                                </span>
+                              )
+                            }))}
+                            size="small"
+                            className={styles.descriptions}
+                          />
+                        </Flex>
                       )}
                     </div>
 

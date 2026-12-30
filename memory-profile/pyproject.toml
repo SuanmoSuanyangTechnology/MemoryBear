@@ -35,7 +35,8 @@ dependencies = [
     "certifi==2026.11.20",
     "elasticsearch[async]==8.16.0",
     "error-core",
-    "fastapi==0.165.0",
+    # OTel extra: FastAPI 0.165 native telemetry needs the SDK + OTLP HTTP exporter.
+    "fastapi[opentelemetry]==0.165.0",
     # Pins are explicit per service: this one runs the migrated generation
     # pipelines on its own FastAPI line and may lead the API host's versions,
     # so do not "align" them with api/pyproject.toml without re-validating the
@@ -63,7 +64,7 @@ dependencies = [
     "redbear-model[runtime]",
     # gRPC invoke transport (MODEL_SERVICE_PROTOCOL=grpc); HTTP stays the default.
     "memorybear-grpc",
-    "redis==8.2.0",
+    "redis==6.4.0",
     "sqlalchemy[asyncio]==2.1.5",
     # Explicit transitive security pin; keep it in step with the FastAPI pin
     # above rather than with the API host's starlette.

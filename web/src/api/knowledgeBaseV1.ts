@@ -1,9 +1,11 @@
+import type { KnowledgeModelOptions } from '@/views/KnowledgeBase/modelOptions';
 import { request } from '@/utils/request';
 import type {
   V1ConfigurationOptions,
   V1FolderCreate,
   V1FolderTreeData,
   V1KnowledgeCreate,
+  V1QaCreate,
   V1KnowledgeListItem,
   V1KnowledgeListResponse,
   V1ListQuery,
@@ -38,7 +40,7 @@ export const getKnowledgeBaseDetailV1 = (id: string) =>
 
 /** Create a knowledge base or directory */
 export const createKnowledgeBaseV1 = (
-  data: V1KnowledgeCreate | V1FolderCreate,
+  data: V1KnowledgeCreate | V1QaCreate | V1FolderCreate,
 ) => request.post<V1KnowledgeListItem>('/knowledges/v1', data);
 
 /** Partially modify a knowledge base */
@@ -74,3 +76,7 @@ export const getDocumentChunkDetailV1 = (kb_id: string, document_id: string, doc
 /** Delete document chunk (v1): DELETE /chunks/v1/{kb_id}/{document_id}/{doc_id} */
 export const deleteDocumentChunkV1 = (kb_id: string, document_id: string, doc_id: string) =>
   request.delete<V1ChunkDeleteResult>(`/chunks/v1/${kb_id}/${document_id}/${doc_id}`);
+
+/** Model configuration IDs grouped by knowledge base use, independent of workspace chat slots. */
+export const getKnowledgeModelOptions = () =>
+  request.get<KnowledgeModelOptions>('/models/knowledge-options');

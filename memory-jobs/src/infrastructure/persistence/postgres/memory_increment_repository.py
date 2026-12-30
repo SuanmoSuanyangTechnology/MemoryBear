@@ -6,7 +6,11 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from src.application.ports.memory_increment import MemoryIncrementRepository, WorkspaceMemoryTotal
+from src.application.ports.memory_increment import (
+    MemoryIncrementRepository,
+    WorkspaceMemoryTotal,
+    WorkspaceSnapshotInput,
+)
 from src.domain.shared.clock import utc_now_naive
 from src.models import EndUser, MemoryIncrement, Workspace
 
@@ -14,6 +18,25 @@ from src.models import EndUser, MemoryIncrement, Workspace
 class PostgresMemoryIncrementRepository(MemoryIncrementRepository):
     def __init__(self, sessions: sessionmaker[Session]) -> None:
         self._sessions = sessions
+
+    def snapshot_input(self, workspace_id: UUID) -> WorkspaceSnapshotInput:
+        with self._sessions() as session:
+            storage = session.scalar(
+                select(Workspace.storage_type).where(Workspace.id == workspace_id)
+            )
+            if storage is None:
+                raise ValueError(f"workspace not found: {workspace_id}")
+
+            active = (EndUser.workspace_id == workspace_id, EndUser.is_active.is_(True))
+            if str(getattr(storage, "value", storage)).strip().lower() == "rag":
+                users = session.scalars(select(EndUser.id).where(*active))
+                return WorkspaceSnapshotInput(rag_user_ids=[str(uid) for uid in users])
+
+            total, count = session.execute(
+                select(func.coalesce(func.sum(EndUser.memory_count), 0), func.count(EndUser.id))
+                .where(*active)
+            ).one()
+            return WorkspaceSnapshotInput(total_num=int(total), end_user_count=int(count))
 
     def active_workspace_totals(self) -> list[WorkspaceMemoryTotal]:
         with self._sessions() as session:

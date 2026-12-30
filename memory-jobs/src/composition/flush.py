@@ -1,9 +1,9 @@
 """Fallback write sweep domain wiring.
 
 The sweep is a producer: it reads the host's tables through one repository,
-reads the shared Redis markers, and admits foreign work through
-``ApiWriteAdmitter``. Nothing connects at build time; the runtime's lazy clients
-open on first use inside the worker that serves the task.
+reads the shared Redis markers, and admits the graph-write units through
+``GraphWriteAdmitter``. Nothing connects at build time; the runtime's lazy
+clients open on first use inside the worker that serves the task.
 """
 
 from __future__ import annotations
@@ -14,8 +14,8 @@ from task_bridge.mem_router import TaskPriority
 
 from src.application.flush_conversation import FlushConversationsUseCase
 from src.composition.shared import SharedDependencies
-from src.infrastructure.admission.api_write_admitter import ApiWriteAdmitter
 from src.infrastructure.admission.celery_dispatcher import CeleryJobDispatcher
+from src.infrastructure.admission.graph_write_admitter import GraphWriteAdmitter
 from src.infrastructure.conversation_sweep_state import RedisConversationSweepState
 from src.infrastructure.persistence.postgres.conversation_flush_repository import (
     ConversationFlushRepository,
@@ -42,14 +42,14 @@ def build_flush_dependencies(
             activity=RedisConversationSweepState(
                 client_provider=lambda: runtime.redis.client()
             ),
-            submitter=ApiWriteAdmitter(
+            submitter=GraphWriteAdmitter(
                 client_provider=lambda: runtime.redis.client(),
                 dispatcher=CeleryJobDispatcher(),
             ),
             qps=WriteQpsResolver(
                 settings=shared.settings, enterprise=runtime.memory_enterprise
             ),
-            # The API's scheduler admitted the graph write at NORMAL priority.
+            # API parity: the graph write is admitted at NORMAL priority.
             priority=int(TaskPriority.NORMAL),
         )
     )

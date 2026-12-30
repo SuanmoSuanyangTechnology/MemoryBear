@@ -1,5 +1,6 @@
 """Versioned knowledge management; registered before the legacy dynamic paths."""
 
+from functools import partial
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -14,17 +15,28 @@ from ...services import document as document_service
 from ...services import document_v1 as document_v1_service
 from ...services import knowledge as shared
 from ...services import knowledge_v1 as service
-from ..dependencies import Principal, get_principal, get_runtime, get_source, is_manager_request
+from ..dependencies import (
+    Principal,
+    get_principal,
+    get_runtime,
+    get_source,
+    is_manager_request,
+    supports_qa_libraries,
+)
+from ..error_handlers import request_locale
 from ..knowledge_capacity import check_workspace_capacity
 from ..permission_dependencies import (
     KNOWLEDGE_READ,
+    KNOWLEDGE_SELECTION,
     knowledge_update_guard,
     require_knowledge_action,
 )
 from ..query_validation import localized_query_validation
+from ..schemas.chunk import KnowledgeRetrievalSource
 from ..schemas.common import SuccessEnvelope, success
 from ..schemas.knowledge import project_public_knowledge_data
 from ..schemas.knowledge_v1 import KnowledgeCreate, KnowledgePatch, KnowledgeStatusPatch
+from ..schemas.qa_entries import QA_DEFAULTS
 from .knowledge import dispatch_knowledge_update
 
 router = APIRouter(
@@ -70,7 +82,10 @@ async def get_configuration_options(
         workspace = await ReferenceRepository.get_workspace(db, principal.workspace_id)
         if workspace is None or workspace.tenant_id != principal.tenant_id:
             raise KnowledgeError.from_code("KB_WORKSPACE_NOT_FOUND")
-        return success(configuration_options(workspace))
+        options = configuration_options(workspace)
+        if supports_qa_libraries(request):
+            options["qa_defaults"] = QA_DEFAULTS.model_dump()
+        return success(options)
 
 
 @router.get(
@@ -95,7 +110,7 @@ async def get_folder_tree(
 @router.get(
     "/selection",
     response_model=SuccessEnvelope[dict[str, Any]],
-    dependencies=[Depends(KNOWLEDGE_READ)],
+    dependencies=[Depends(KNOWLEDGE_SELECTION)],
 )
 async def list_knowledge_selection(
     request: Request,
@@ -131,6 +146,7 @@ async def list_knowledge_selection(
             status=status,
             project=service.selection_to_data,
         )
+        await service.add_qa_counts(db, items)
     return success({
         "items": items,
         "page": {
@@ -185,6 +201,7 @@ async def list_knowledges(
                 kb_ids=kb_ids,
                 status=status,
                 exclude_types=exclude_types,
+                allow_qa=supports_qa_libraries(request),
                 is_shared=is_shared,
             ),
         )
@@ -202,6 +219,8 @@ async def create_knowledge(
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
 ) -> dict[str, Any]:
     check_query(request, set())
+    if body.type == "qa" and not supports_qa_libraries(request):
+        raise KnowledgeError.from_code("KB_ROUTE_NOT_FOUND", status_code=404)
     await check_workspace_capacity(request, runtime, principal)
     async with runtime.database.async_session() as db:
         owner = await service.create_knowledge(
@@ -226,6 +245,8 @@ async def get_knowledge(
     check_query(request, set())
     async with runtime.database.async_session() as db:
         owner = await service.get_knowledge(db, knowledge_id, principal)
+        if owner.is_qa and not supports_qa_libraries(request):
+            raise KnowledgeError.from_code("KB_ROUTE_NOT_FOUND", status_code=404)
         return knowledge_response(
             request, (await service.project_knowledges(db, [owner]))[0]
         )
@@ -240,24 +261,44 @@ async def list_documents(
     request: Request, kb_id: UUID,
     principal: Annotated[Principal, Depends(get_principal)],
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
+    source: Annotated[KnowledgeRetrievalSource, Depends(get_source)],
     parent_id: UUID | None = None,
     page: Annotated[int, Query(ge=1)] = 1,
     pagesize: Annotated[int, Query(ge=1, le=100)] = 20,
     orderby: str | None = None, desc: bool = False,
     keywords: str | None = None, document_ids: str | None = None,
     include_wiki_count: Annotated[bool, WrapValidator(localized_query_validation)] = False,
+    file_types: str | None = None,
+    parse_statuses: str | None = None,
+    sources: str | None = None,
+    created_at_start: Annotated[int | None, WrapValidator(localized_query_validation)] = None,
+    created_at_end: Annotated[int | None, WrapValidator(localized_query_validation)] = None,
 ) -> dict[str, Any]:
-    check_query(request, {
+    manager = source is KnowledgeRetrievalSource.MANAGER_API
+    allowed = {
         "parent_id", "page", "pagesize", "orderby", "desc", "keywords", "document_ids",
         "include_wiki_count",
-    })
+    }
+    document_filters = {
+        "file_types", "parse_statuses", "sources", "created_at_start", "created_at_end",
+    }
+    if manager or source is KnowledgeRetrievalSource.EXTERNAL_API:
+        allowed.update(document_filters)
+    check_query(request, allowed)
     async with runtime.database.async_session() as db:
-        await document_v1_service.require_knowledge(db, kb_id, principal)
+        if document_filters.intersection(request.query_params):
+            knowledge = await document_v1_service.require_owned_knowledge(db, kb_id, principal)
+        else:
+            knowledge = await document_v1_service.require_knowledge(db, kb_id, principal)
+            if manager:
+                await document_v1_service.require_workspace(db, principal)
         total, items = await document_service.list_documents(
-            db, kb_id, principal, parent_id=parent_id, page=page, pagesize=pagesize,
+            db, knowledge, principal, parent_id=parent_id, page=page, pagesize=pagesize,
             orderby=orderby, desc=desc, keywords=keywords, document_ids=document_ids,
-            include_wiki_count=include_wiki_count and is_manager_request(request),
-            project=document_v1_service.document_to_data,
+            include_wiki_count=include_wiki_count and manager,
+            file_types=file_types, parse_statuses=parse_statuses, sources=sources,
+            created_at_start=created_at_start, created_at_end=created_at_end,
+            project=partial(document_v1_service.document_to_data, locale=request_locale(request)),
         )
         return success({
             "items": items,
@@ -280,10 +321,21 @@ async def patch_knowledge(
 ) -> dict[str, Any]:
     check_query(request, set())
     async with runtime.database.async_session() as db:
+        owner = await service.get_knowledge(db, knowledge_id, principal)
+        if owner.is_qa and not supports_qa_libraries(request):
+            raise KnowledgeError.from_code("KB_ROUTE_NOT_FOUND", status_code=404)
         if isinstance(body, KnowledgeStatusPatch):
             await authorize_update()
             data = await service.update_status(db, knowledge_id, body.status, principal)
             return knowledge_response(request, data)
+        if owner.is_qa:
+            from ...services.qa import library
+
+            await authorize_update()
+            owner = await library.patch(
+                db, owner, body.model_dump(exclude_unset=True), principal, runtime
+            )
+            return knowledge_response(request, (await service.project_knowledges(db, [owner]))[0])
         plan = await service.prepare_update(
             db,
             knowledge_id,

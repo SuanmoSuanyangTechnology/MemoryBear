@@ -1,9 +1,12 @@
 """Counting rules for the eight workspace memory categories."""
 
+import logging
 import re
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
+
+logger = logging.getLogger(__name__)
 
 MEMORY_TYPE_ORDER = (
     "PERCEPTUAL_MEMORY",
@@ -96,22 +99,40 @@ def _valid_date(value: Any) -> bool:
 
 def count_timeline_records(row: dict[str, Any]) -> int:
     if row.get("user_entity_count", 0) > 1:
-        raise ValueError("User entity is not unique")
-    events = 0
-    for item in (row.get("event_timeline") or "").split("；"):
-        match = re.match(r"^\[([^|]*)\|([^\]]*)\]\s*(.*)", item.strip())
-        if match:
+        logger.warning(
+            "User entity is not unique: end_user_id=%s count=%s",
+            row.get("end_user_id"),
+            row.get("user_entity_count"),
+        )
+    timelines = row.get("event_timelines")
+    if timelines is None:
+        raw = row.get("event_timeline")
+        timelines = [raw] if raw else []
+    seen_events: set[str] = set()
+    for timeline in timelines:
+        for item in (timeline or "").split("；"):
+            stripped = item.strip()
+            if not stripped or stripped in seen_events:
+                continue
+            match = re.match(r"^\[([^|]*)\|([^\]]*)\]\s*(.*)", stripped)
+            if not match:
+                continue
             start, end, body = match.groups()
-            date = next((v for v in (start.strip(), end.strip()) if v and v != "NULL"), None)
+            start, end = start.strip(), end.strip()
+            date = (start if start != "NULL" else "") or (end if end != "NULL" else "")
             parts = body.split("|")
             if len(parts) >= 4 and parts[0].strip() and _valid_date(date):
-                events += 1
+                seen_events.add(stripped)
     summaries = set()
     for item in row.get("summaries") or []:
         if not isinstance(item, dict):
             continue
         text = item.get("text")
-        if text is not None and str(text).strip() and "MemorySummaryChunk" not in str(text):
-            if _valid_date(item.get("created_at")):
-                summaries.add(text)
-    return events + len(summaries)
+        if (
+            text is not None
+            and str(text).strip()
+            and "MemorySummaryChunk" not in str(text)
+            and _valid_date(item.get("created_at"))
+        ):
+            summaries.add(text)
+    return len(seen_events) + len(summaries)

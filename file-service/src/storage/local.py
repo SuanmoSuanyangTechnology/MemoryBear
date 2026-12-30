@@ -12,6 +12,8 @@ from typing import Optional
 import aiofiles
 import aiofiles.os
 from typing import AsyncIterator
+from mem_storage.local import atomic_write
+from mem_storage.path_safety import validate_storage_key
 
 from .base import StorageBackend
 from .exceptions import (
@@ -44,7 +46,7 @@ class LocalStorage(StorageBackend):
         """
         self.base_path = Path(base_path)
         self.base_path.mkdir(parents=True, exist_ok=True)
-        logger.info(f"LocalStorage initialized with base_path: {self.base_path}")
+        logger.info("LocalStorage initialized")
 
     def _get_full_path(self, file_key: str) -> Path:
         """
@@ -56,7 +58,7 @@ class LocalStorage(StorageBackend):
         Returns:
             The full Path object for the file.
         """
-        return self.base_path / file_key
+        return validate_storage_key(self.base_path, file_key)
 
     async def upload(
         self,
@@ -81,22 +83,17 @@ class LocalStorage(StorageBackend):
         full_path = self._get_full_path(file_key)
 
         try:
-            # Create parent directories if they don't exist
-            full_path.parent.mkdir(parents=True, exist_ok=True)
-
-            async with aiofiles.open(full_path, "wb") as f:
+            async with atomic_write(full_path) as f:
                 await f.write(content)
 
             logger.info(f"File uploaded successfully: {file_key}")
             return str(full_path)
 
         except Exception as e:
-            logger.error(f"Failed to upload file {file_key}: {e}")
+            logger.error("Local upload failed: %s", type(e).__name__)
             raise StorageUploadError(
-                message=f"Failed to upload file: {e}",
-                file_key=file_key,
-                cause=e,
-            )
+                "Failed to upload file", file_key=file_key,
+            ) from e
 
     async def download(self, file_key: str) -> bytes:
         """
@@ -183,12 +180,10 @@ class LocalStorage(StorageBackend):
             return True
 
         except Exception as e:
-            logger.error(f"Failed to delete file {file_key}: {e}")
+            logger.error("Local delete failed: %s", type(e).__name__)
             raise StorageDeleteError(
-                message=f"Failed to delete file: {e}",
-                file_key=file_key,
-                cause=e,
-            )
+                "Failed to delete file", file_key=file_key,
+            ) from e
 
     async def exists(self, file_key: str) -> bool:
         """
@@ -217,21 +212,18 @@ class LocalStorage(StorageBackend):
         """
         full_path = self._get_full_path(file_key)
         try:
-            full_path.parent.mkdir(parents=True, exist_ok=True)
             total = 0
-            async with aiofiles.open(full_path, "wb") as f:
+            async with atomic_write(full_path) as f:
                 async for chunk in stream:
                     await f.write(chunk)
                     total += len(chunk)
             logger.info(f"File stream uploaded successfully: {file_key}")
             return total
         except Exception as e:
-            logger.error(f"Failed to stream upload file {file_key}: {e}")
+            logger.error("Local stream upload failed: %s", type(e).__name__)
             raise StorageUploadError(
-                message=f"Failed to stream upload file: {e}",
-                file_key=file_key,
-                cause=e,
-            )
+                "Failed to stream upload file", file_key=file_key,
+            ) from e
 
     async def get_url(
         self,
