@@ -11,7 +11,8 @@ from typing import Any
 
 from ...errors import KnowledgeError, public_text
 from ..models.chunk import ChildDocumentChunk, DocumentChunk
-from .token_utils import split_chunk_text
+from .limits import CHUNK_TOKEN_CEILING
+from .token_utils import split_characters, split_chunk_text
 
 _HTML_TAG = re.compile(r"<[^>]+>")
 
@@ -135,6 +136,16 @@ def _split_tokens(text: str, limit: int) -> list[str]:
 
 def _split_normal(text: str, parser_config: dict[str, Any]) -> list[str]:
     delimiter = parser_config.get("delimiter")
+    if size := parser_config.get("max_chars"):
+        from .delimiters import split_by_delimiters
+
+        return [
+            piece
+            for segment in split_by_delimiters(text, delimiter)
+            for window in split_characters(segment, size, parser_config.get("overlap_chars", 0))
+            for piece in split_chunk_text(window, CHUNK_TOKEN_CEILING)
+            if piece.strip()
+        ]
     limit = max(int(parser_config.get("chunk_token_num") or 128), 1)
     parts = text.split(delimiter) if delimiter else [text]
     result = [
@@ -152,11 +163,32 @@ def _parent_child_preview(
     parents = [part.strip() for part in text.split(parent_delimiter) if part.strip()]
     if not parents and text.strip():
         parents = [text.strip()]
+    split = _split_tokens
+    if size := parser_config.get("max_chars"):
+        child_limit = size
+
+        def split(value: str, limit: int) -> list[str]:
+            return [
+                part
+                for window in split_characters(value, limit)
+                for part in split_chunk_text(window, CHUNK_TOKEN_CEILING)
+            ]
+
+        if parser_config.get("parent_chunk_mode") == "full-doc":
+            parents = [text[:10000]]
+        else:
+            parents = [
+                piece
+                for parent in parents
+                for piece in split_characters(parent, parser_config.get("parent_max_chars", 1024))
+            ]
     result = []
     child_sort_id = 0
     for parent_sort_id, parent in enumerate(parents):
         children = []
-        for child in _split_tokens(parent, child_limit):
+        for child in split(parent, child_limit):
+            if not child.strip():
+                continue
             children.append(
                 ChildDocumentChunk(
                     page_content=child,

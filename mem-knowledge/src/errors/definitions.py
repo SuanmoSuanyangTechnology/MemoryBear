@@ -209,6 +209,13 @@ _DEFINITIONS = {
         400, False, 9256, "business",
         {"item_number": int, "actual_tokens": int, "max_tokens": int}, "INVALID_ARGUMENT"
     ),
+    "KB_CHUNK_CHAR_LIMIT": ErrorDefinition(
+        400, False, 9260, "business", {"actual_chars": int, "max_chars": int}, "INVALID_ARGUMENT"
+    ),
+    "KB_BATCH_CHUNK_CHAR_LIMIT": ErrorDefinition(
+        400, False, 9261, "business",
+        {"item_number": int, "actual_chars": int, "max_chars": int}, "INVALID_ARGUMENT"
+    ),
     "KB_CHUNK_MODEL_INPUT_RANGE": ErrorDefinition(
         400, False, 9257, "business", {"min_tokens": int, "max_tokens": int}, "INVALID_ARGUMENT"
     ),

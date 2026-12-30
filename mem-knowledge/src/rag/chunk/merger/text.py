@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 
 from ..delimiters import split_by_delimiters
-from ..token_utils import num_tokens_from_string, split_chunk_text
+from ..token_utils import num_tokens_from_string, split_characters, split_chunk_text
 
 DEFAULT_TEXT_SEPARATORS = ["\n\n", "\n", "。", "；", " ", ""]
 
@@ -13,7 +13,10 @@ class TextSplitUnit:
 
 
 class TextMerger:
-    def __init__(self, separators: list[str] | None = None):
+    def __init__(self, separators: list[str] | None = None, *, characters: bool = False):
+        self.characters = characters
+        self.measure = len if characters else num_tokens_from_string
+        self.split = split_characters if characters else split_chunk_text
         self.separators = separators or DEFAULT_TEXT_SEPARATORS
 
     def merge(
@@ -32,6 +35,9 @@ class TextMerger:
                     continue
                 if self._within_limit(segment, limit):
                     chunks.append(segment)
+                    continue
+                if self.characters and overlap_tokens:
+                    chunks.extend(split_characters(segment, limit, overlap_tokens))
                     continue
                 split_units = self._split_recursive(segment, limit, 0)
                 chunks.extend(self._merge_split_units(split_units, limit, overlap_tokens))
@@ -77,7 +83,7 @@ class TextMerger:
         return units
 
     def hard_split(self, text: str, token_num: int) -> list[str]:
-        return split_chunk_text(text, max(int(token_num), 1))
+        return self.split(text, max(int(token_num), 1))
 
     def _extract_strings(self, value: str | list) -> list[str]:
         if isinstance(value, str):
@@ -107,7 +113,7 @@ class TextMerger:
         if separator == "":
             return [
                 TextSplitUnit(text=chunk, prefix=prefix if index == 0 else "")
-                for index, chunk in enumerate(split_chunk_text(text, limit))
+                for index, chunk in enumerate(self.split(text, limit))
             ]
 
         parts = self._split_with_separator(text, separator)
@@ -172,11 +178,11 @@ class TextMerger:
                     total > overlap
                     or not self._within_limit(self._join_units([*current_doc, split_unit]), limit)
                 ):
-                    total -= num_tokens_from_string(current_doc[0].text)
+                    total -= self.measure(current_doc[0].text)
                     current_doc = current_doc[1:]
 
             current_doc.append(split_unit)
-            total += num_tokens_from_string(split_unit.text)
+            total += self.measure(split_unit.text)
 
         if current_doc:
             docs.append(self._join_units(current_doc))
@@ -201,6 +207,5 @@ class TextMerger:
             return 0
         return min(value, max(limit - 1, 0))
 
-    @staticmethod
-    def _within_limit(text: str, limit: int) -> bool:
-        return num_tokens_from_string(text) <= limit
+    def _within_limit(self, text: str, limit: int) -> bool:
+        return self.measure(text) <= limit

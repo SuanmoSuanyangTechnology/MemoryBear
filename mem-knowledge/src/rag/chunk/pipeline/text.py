@@ -93,7 +93,7 @@ class HtmlChunkPipeline(ChunkPipeline):
         ctx.callback(0.1, "Start to parse.")
         sections, tables = HtmlParser().parse(ctx)
         ctx.callback(0.8, "Finish parsing.")
-        if tables:
+        if tables or ctx.parser_config.get("max_chars"):
             # 表格交给结构化分块器，避免全文模式只拼文本而漏掉整张表。
             blocks = [ParsedBlock(ParsedBlockType.TEXT, text) for text, _ in sections]
             blocks.extend(ParsedBlock(ParsedBlockType.TABLE, html) for (_, html), _ in tables)
@@ -110,4 +110,6 @@ class JsonChunkPipeline(ChunkPipeline):
         ctx.callback(0.1, "Start to parse.")
         sections = JsonParser().parse(ctx)
         ctx.callback(0.8, "Finish parsing.")
+        if ctx.parser_config.get("max_chars"):
+            return text_parse_result("\n".join(text for text, _ in sections))
         return ParseResult(sections=sections)

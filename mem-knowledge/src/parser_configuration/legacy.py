@@ -9,6 +9,7 @@ from ..rag.parser_config import (
     normalize_knowledge_parser_config_update,
     normalize_new_knowledge_parser_config,
 )
+from .characters import CHARACTER_EXTENSION
 from .conversion import KnowledgeContext, from_legacy, parse_bool, to_legacy
 from .entities import (
     PLACEHOLDERS,
@@ -207,6 +208,11 @@ def document_configuration_from_legacy(
         if current is None:
             # 新文档缺省时沿用知识库配置，历史快照仍按原版本的缺省值解读。
             normalized.setdefault("chunk_token_num", knowledge.chunk_token_num)
+        inherited = current or knowledge
+        if CHARACTER_EXTENSION in inherited.extras and normalized.get("doc_type") != "qa":
+            normalized.setdefault(
+                CHARACTER_EXTENSION, deepcopy(inherited.extras[CHARACTER_EXTENSION])
+            )
         if knowledge.index_strategy == "wiki" and float(normalized.get("auto_questions") or 0) > 0:
             raise ValueError("wiki_qa_conflict")
         config = cast(DocumentConfiguration, from_legacy(normalized, Scope.DOCUMENT).config)

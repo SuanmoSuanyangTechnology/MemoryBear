@@ -3,6 +3,8 @@
 from typing import Any
 from uuid import UUID
 
+from ..rag.chunk.limits import CHUNK_TOKEN_CEILING
+from .characters import CHARACTER_PATHS, CharacterLimits
 from .conversion import new_configuration, to_api
 from .entities import DocumentConfiguration, KnowledgeConfiguration
 from .fields import Scope, fields_for
@@ -17,6 +19,14 @@ WORKSPACE_MODELS = {
 }
 
 CONSTRAINTS = [
+    {
+        "code": "character_chunking",
+        "description": (
+            "字符上限优先，重叠不超过普通块一半，分段父块不小于子块。"
+            f"字符模式下普通块和子块最多 {CHUNK_TOKEN_CEILING} Token。"
+        ),
+        "fields": ["defaults.chunking." + path for path in CHARACTER_PATHS],
+    },
     {
         "code": "parent_child_qa",
         "description": "父子分块的每块问题数必须为 0。",
@@ -108,6 +118,15 @@ def configuration_options(workspace: Any) -> dict[str, Any]:
                     if value is not None:
                         item[key] = value + 1 if attr == "gt" and spec.py_type is int else value
             fields.append(item)
+        prefix = "defaults.chunking." if scope == Scope.KNOWLEDGE else "chunking."
+        for path in CHARACTER_PATHS:
+            field = CharacterLimits.model_json_schema()["properties"][path.replace(".", "_")]
+            fields.append({
+                "scope": scope.name.lower(), "path": prefix + path, "type": "integer",
+                "nullable": path == "max_chars", "required_on_create": False,
+                "description": "按 Unicode 码点计数，字符上限优先于 Token。",
+                **{key: field[key] for key in ("minimum", "maximum", "default")},
+            })
     return {
         "knowledge_defaults": to_api(knowledge),
         "document_defaults": to_api(document),

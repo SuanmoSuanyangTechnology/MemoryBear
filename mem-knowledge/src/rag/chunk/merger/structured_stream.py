@@ -86,7 +86,7 @@ def split_structured_stream(
 
     if not any(stream.text[start:end].strip() for start, end in ranges):
         return [stream]
-    return [_stream_for_range(stream, start, end) for start, end in ranges]
+    return [stream_for_range(stream, start, end) for start, end in ranges]
 
 
 def fragments_for_stream(stream: StructuredStream) -> list[SourceFragment]:
@@ -108,7 +108,7 @@ def _intersects_protected_span(spans: list[BlockSpan], start: int, end: int) -> 
     )
 
 
-def _stream_for_range(stream: StructuredStream, start: int, end: int) -> StructuredStream:
+def stream_for_range(stream: StructuredStream, start: int, end: int) -> StructuredStream:
     spans = [
         BlockSpan(
             source_key=span.source_key,

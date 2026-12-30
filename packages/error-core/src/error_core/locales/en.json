@@ -169,6 +169,8 @@
     "KB_FILE_CONTENT_NOT_READY": "The file has not finished uploading or its content is missing. Upload the file again and retry.",
     "KB_PREVIEW_FILE_TYPE_UNSUPPORTED": "Preview is not supported for this file type.",
     "KB_CHUNK_BATCH_LIMIT": "The number of chunks exceeds the limit. Reduce the batch and try again.",
+    "KB_CHUNK_CHAR_LIMIT": "This chunk exceeds the character limit. Shorten the text and save again.",
+    "KB_BATCH_CHUNK_CHAR_LIMIT": "One or more chunks exceed the character limit. Shorten the text and resubmit the batch.",
     "KB_CHUNK_TOKEN_LIMIT": "This chunk exceeds the document's token limit. Shorten the text and save again.",
     "KB_BATCH_CHUNK_TOKEN_LIMIT": "One or more chunks in the batch exceed the document's token limit. Shorten the text and resubmit the batch.",
     "KB_CHUNK_MODEL_INPUT_RANGE": "The chunk length is outside the embedding model's supported input range. Adjust the chunk text and try again.",

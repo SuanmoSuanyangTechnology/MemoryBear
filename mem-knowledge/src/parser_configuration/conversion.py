@@ -10,6 +10,13 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from ..rag.parser_config import build_default_knowledge_parser_config, resolve_layout_recognize
+from .characters import (
+    CHARACTER_EXTENSION,
+    CHARACTER_PATHS,
+    CharacterLimits,
+    character_limits,
+    update_character_limits,
+)
 from .entities import (
     PLACEHOLDERS,
     SOURCE_BY_TYPE,
@@ -329,6 +336,7 @@ def from_legacy(
 def new_configuration(scope: Scope, *, context: KnowledgeContext | None = None) -> Configuration:
     result = from_legacy(build_default_knowledge_parser_config(), scope, context=context)
     values = result.config.model_dump()
+    values["extras"][CHARACTER_EXTENSION] = CharacterLimits().model_dump()
     values["chunk_method"] = "default"
     values["chunk_overlap"] = 80
     values["delimiters"] = []
@@ -361,6 +369,9 @@ def to_legacy(config: Configuration, include_extras: bool = True) -> dict[str, A
 
 def to_runtime(config: Configuration) -> dict[str, Any]:
     data = to_legacy(config, include_extras=False)
+    limits = character_limits(config)
+    if limits is not None:
+        data.update(limits.model_dump())
     data["auto_questions"] = config.auto_questions or 0
     data["parent_child_mode"] = config.chunk_method == "parent_child"
     data["parent_chunk_mode"] = config.parent_chunk_mode
@@ -388,6 +399,11 @@ def to_api(config: Configuration) -> dict[str, Any] | None:
             set_path(data, path + "_set", bool(value))
         else:
             set_path(data, path, str(value) if isinstance(value, UUID) else value)
+    limits = character_limits(config)
+    if limits is not None:
+        prefix = "defaults.chunking." if config.scope == Scope.KNOWLEDGE else "chunking."
+        for path in CHARACTER_PATHS:
+            set_path(data, prefix + path, getattr(limits, path.replace(".", "_")))
     return data
 
 
@@ -395,6 +411,9 @@ def from_api(nested: Mapping[str, Any], current: Configuration) -> Configuration
     if not isinstance(nested, Mapping):
         raise ConfigurationError("expected_object")
     specs = {spec.path(current.scope): spec for spec in fields_for(current.scope)}
+    prefix = "defaults." if current.scope == Scope.KNOWLEDGE else ""
+    chunk_path = prefix + "chunking."
+    char_paths = {chunk_path + leaf for leaf in CHARACTER_PATHS}
     submitted: dict[str, Any] = {}
 
     def visit(data: Mapping[str, Any], prefix: str = "") -> None:
@@ -402,7 +421,7 @@ def from_api(nested: Mapping[str, Any], current: Configuration) -> Configuration
             if not isinstance(key, str) or "." in key:
                 raise ConfigurationError("unknown_api_field")
             path = prefix + str(key)
-            if path in specs:
+            if path in specs or path in char_paths:
                 submitted[path] = value
             elif any(candidate.startswith(path + ".") for candidate in specs):
                 if not isinstance(value, Mapping):
@@ -414,6 +433,8 @@ def from_api(nested: Mapping[str, Any], current: Configuration) -> Configuration
     visit(nested)
     values = current.model_dump()
     for path, raw in submitted.items():
+        if path in char_paths:
+            continue
         spec = specs[path]
         if raw is None and (
             not spec.is_nullable(current.scope)
@@ -444,9 +465,9 @@ def from_api(nested: Mapping[str, Any], current: Configuration) -> Configuration
         ):
             raise ConfigurationError("immutable_field", spec.column)
         values[spec.column] = deepcopy(raw)
-    prefix = "defaults." if current.scope == Scope.KNOWLEDGE else ""
-    chunk_path = prefix + "chunking."
-    custom_paths = {chunk_path + leaf for leaf in ("max_tokens", "overlap_tokens", "delimiters")}
+    custom_paths = char_paths | {
+        chunk_path + leaf for leaf in ("max_tokens", "overlap_tokens", "delimiters")
+    }
     if (
         current.scope == Scope.KNOWLEDGE
         and current.chunk_method is None
@@ -468,6 +489,9 @@ def from_api(nested: Mapping[str, Any], current: Configuration) -> Configuration
                     or spec.api_path.startswith("chunking.parent.")
                 ):
                     values[spec.column] = getattr(defaults, spec.column)
+            if character_limits(current) is not None:
+                values["extras"][CHARACTER_EXTENSION] = CharacterLimits().model_dump()
+    update_character_limits(values, submitted, chunk_path)
     if isinstance(current, KnowledgeConfiguration) and "sources" in nested:
         sources = nested["sources"]
         allowed = (

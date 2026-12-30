@@ -44,6 +44,7 @@ from ..rag.chunk.context import (
     is_embedded_image_vision_enabled,
 )
 from ..rag.chunk.hierarchy import GroupedChildChunks, validate_parent_child_result
+from ..rag.chunk.limits import enforce_input_limits
 from ..rag.chunk.llm_cache import get_llm_cache, set_llm_cache
 from ..rag.chunk.metadata import merge_parser_metadata
 from ..rag.chunk.router import FileTypeRouter
@@ -483,7 +484,7 @@ def parse_document_chunks(
     changed = sum(_clean_parsed_chunks(items) for items in groups)
     if changed:
         logger.warning("已修复分块正文异常字符 document_id=%s chunks=%s", snapshot.document_id, changed)
-    return parsed
+    return enforce_input_limits(parsed, snapshot.parser_config)
 
 
 def _base_metadata(snapshot: ParseDocumentSnapshot, sort_id: int) -> dict[str, Any]:
@@ -919,8 +920,12 @@ def process_document(
         failure_stage = "生成分块"
         with run.stage("prepare_chunks"):
             note(inputs={"启用父子分块": snapshot.parent_child_mode,
-                         "目标长度": snapshot.parser_config.get("chunk_token_num"),
-                         "重叠长度": snapshot.parser_config.get("chunk_overlap")},
+                         "长度单位": "字符" if "max_chars" in snapshot.parser_config else "Token",
+                         "目标长度": snapshot.parser_config.get("max_chars")
+                         or snapshot.parser_config.get("chunk_token_num"),
+                         "重叠长度": snapshot.parser_config.get(
+                             "overlap_chars", snapshot.parser_config.get("chunk_overlap")
+                         )},
                  outputs={"子分块数": total_chunks, "父分块数": len(parent_result)})
             # 空批次一旦提交会替换旧分块，并触发索引完成和下游交接。
             if not total_chunks:

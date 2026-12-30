@@ -30,7 +30,7 @@ from ..parser.markdown_preprocessor import (
     STEP_LIST_PATTERN,
     UNORDERED_LIST_PATTERN,
 )
-from ..token_utils import num_tokens_from_string, split_chunk_text
+from ..token_utils import split_characters
 from .base import ChunkMerger
 from .structured_stream import (
     BlockSpan,
@@ -39,6 +39,7 @@ from .structured_stream import (
     block_separator,
     rebuild_structured_stream,
     split_structured_stream,
+    stream_for_range,
 )
 from .text import TextMerger
 
@@ -96,17 +97,26 @@ class _ChildDraft:
 
 
 class BlockMerger(ChunkMerger):
-    def __init__(self):
-        self.text_merger = TextMerger()
+    def __init__(self, *, characters: bool = False):
+        self.text_merger = TextMerger(characters=characters)
+        self.measure = self.text_merger.measure
+        self.split = self.text_merger.split
 
     def merge(self, ctx: ChunkContext, parse_result: ParseResult) -> MergeResult:
-        if parse_result.structured_markdown_stream:
+        chars = ctx.parser_config.get("max_chars") is not None
+        if chars != self.text_merger.characters:
+            return BlockMerger(characters=chars).merge(ctx, parse_result)
+        if chars or parse_result.structured_markdown_stream:
             return self._merge_structured_stream(ctx, parse_result)
 
         blocks = parse_result.blocks or []
-        token_num = int(ctx.parser_config.get("chunk_token_num", 128))
+        token_num = int(
+            ctx.parser_config.get("max_chars") or ctx.parser_config.get("chunk_token_num", 128)
+        )
         delimiter = ctx.parser_config.get("delimiter")
-        chunk_overlap = _safe_int(ctx.parser_config.get("chunk_overlap", 0))
+        chunk_overlap = _safe_int(
+            ctx.parser_config.get("overlap_chars", ctx.parser_config.get("chunk_overlap", 0))
+        )
 
         if ctx.chunk_output_mode is ChunkOutputMode.PARENT_CHILD:
             if ctx.parser_config.get("parent_chunk_mode") == "full-doc":
@@ -130,7 +140,10 @@ class BlockMerger(ChunkMerger):
                     groups.append(ParentChildGroup(parent=parent, children=children))
                 return self._parent_child_merge_result(groups, parse_result.pdf_parser)
 
-            parent_token_num = int(ctx.parser_config.get("parent_chunk_token_num", 1024))
+            parent_token_num = int(
+                ctx.parser_config.get("parent_max_chars")
+                or ctx.parser_config.get("parent_chunk_token_num", 1024)
+            )
             parent_chunk_delimiter = ctx.parser_config.get("parent_chunk_delimiter")
             parent_chunks = self._blocks_to_logical_chunks(
                 blocks,
@@ -162,14 +175,22 @@ class BlockMerger(ChunkMerger):
         )
 
     def _merge_structured_stream(self, ctx: ChunkContext, parse_result: ParseResult) -> MergeResult:
-        token_num = max(int(ctx.parser_config.get("chunk_token_num", 128)), 1)
+        token_num = max(
+            int(
+                ctx.parser_config.get("max_chars") or ctx.parser_config.get("chunk_token_num", 128)
+            ),
+            1,
+        )
         delimiter = ctx.parser_config.get("delimiter")
         if ctx.chunk_output_mode is ChunkOutputMode.PARENT_CHILD:
             if ctx.parser_config.get("parent_chunk_mode") == "full-doc":
                 parent_drafts = self._build_full_doc_parent_drafts(parse_result.blocks or [])
             else:
                 parent_token_num = max(
-                    int(ctx.parser_config.get("parent_chunk_token_num", 1024)),
+                    int(
+                        ctx.parser_config.get("parent_max_chars")
+                        or ctx.parser_config.get("parent_chunk_token_num", 1024)
+                    ),
                     1,
                 )
                 parent_drafts = self._build_parent_drafts(
@@ -185,7 +206,9 @@ class BlockMerger(ChunkMerger):
             return self._parent_child_merge_result(groups, parse_result.pdf_parser)
 
         overlap = TextMerger._normalize_overlap(
-            _safe_int(ctx.parser_config.get("chunk_overlap", 0)),
+            _safe_int(
+                ctx.parser_config.get("overlap_chars", ctx.parser_config.get("chunk_overlap", 0))
+            ),
             token_num,
         )
         stream = rebuild_structured_stream(parse_result.blocks or [])
@@ -227,6 +250,19 @@ class BlockMerger(ChunkMerger):
                 continue
             if self._stream_units_within_limit(source_units, token_num):
                 drafts.append(self._units_to_draft(source_units))
+                continue
+            if (
+                self.text_merger.characters
+                and overlap
+                and all(unit.fragment.block.type in TEXT_LIKE_TYPES for unit in source_units)
+            ):
+                # 连续长文本没有可整体复用的分隔单元，按原文范围精确保留重叠。
+                for index, piece in enumerate(split_characters(segment.text, token_num, overlap)):
+                    start = index * (token_num - overlap)
+                    window = stream_for_range(segment, start, start + len(piece))
+                    parts = self._source_stream_units(window)
+                    if parts:
+                        drafts.append(self._units_to_draft(parts))
                 continue
             units = self._stream_units(segment, token_num)
             drafts.extend(self._pack_stream_units(units, token_num, overlap))
@@ -456,7 +492,7 @@ class BlockMerger(ChunkMerger):
             pieces = self._split_code_content(content, token_num, language)
         else:
             # 父块已经按原文硬切，不能给每个子片段再补一次语言标记。
-            pieces = split_chunk_text(fragment.content, token_num)
+            pieces = self.split(fragment.content, token_num)
         return [
             LogicalChunk(
                 type=LogicalChunkType.TEXT,
@@ -548,7 +584,7 @@ class BlockMerger(ChunkMerger):
                 for index, text_unit in enumerate(text_units)
             ]
 
-        if num_tokens_from_string(content) <= token_num:
+        if self.measure(content) <= token_num:
             return [unit]
 
         if block_type is ParsedBlockType.IMAGE:
@@ -682,7 +718,7 @@ class BlockMerger(ChunkMerger):
         retained: list[_StreamUnit] = []
         for unit in reversed(completed):
             candidate = [unit, *retained]
-            if num_tokens_from_string(self._join_stream_units(candidate)) > overlap:
+            if self.measure(self._join_stream_units(candidate)) > overlap:
                 break
             if not self._stream_units_within_limit([*candidate, next_unit], token_num):
                 break
@@ -728,7 +764,7 @@ class BlockMerger(ChunkMerger):
         )
 
     def _stream_units_within_limit(self, units: list[_StreamUnit], token_num: int) -> bool:
-        return num_tokens_from_string(self._join_stream_units(units)) <= token_num
+        return self.measure(self._join_stream_units(units)) <= token_num
 
     @staticmethod
     def _source_blocks(fragments: list[SourceFragment]) -> list[ParsedBlock]:
@@ -811,7 +847,7 @@ class BlockMerger(ChunkMerger):
             )
             chunks = (
                 [content]
-                if delimiter is None and num_tokens_from_string(content) <= token_num
+                if delimiter is None and self.measure(content) <= token_num
                 else self.text_merger.merge(content, token_num, delimiter, overlap)
             )
             for chunk in chunks:
@@ -999,7 +1035,7 @@ class BlockMerger(ChunkMerger):
     ) -> list[str]:
         limit = max(int(token_num), 1)
         overlap_tokens = TextMerger._normalize_overlap(overlap, limit)
-        if num_tokens_from_string(content) <= limit:
+        if self.measure(content) <= limit:
             return [content]
 
         items = self._split_list_items(content)
@@ -1009,7 +1045,7 @@ class BlockMerger(ChunkMerger):
         chunks: list[str] = []
         current_items: list[str] = []
         for item in items:
-            if num_tokens_from_string(item) > limit:
+            if self.measure(item) > limit:
                 if current_items:
                     chunks.append(self._join_list_items(current_items))
                     current_items = []
@@ -1018,7 +1054,7 @@ class BlockMerger(ChunkMerger):
 
             candidate_items = [*current_items, item]
             candidate = self._join_list_items(candidate_items)
-            if current_items and num_tokens_from_string(candidate) > limit:
+            if current_items and self.measure(candidate) > limit:
                 chunks.append(self._join_list_items(current_items))
                 current_items = self._retain_list_overlap_items(
                     current_items,
@@ -1061,8 +1097,8 @@ class BlockMerger(ChunkMerger):
     ) -> list[str]:
         retained = current_items[:]
         while retained and (
-            num_tokens_from_string(self._join_list_items(retained)) > overlap
-            or num_tokens_from_string(self._join_list_items([*retained, next_item])) > limit
+            self.measure(self._join_list_items(retained)) > overlap
+            or self.measure(self._join_list_items([*retained, next_item])) > limit
         ):
             retained = retained[1:]
         return retained
@@ -1137,12 +1173,12 @@ class BlockMerger(ChunkMerger):
         return result
 
     def _split_table_content(self, content: str, token_num: int) -> list[str]:
-        if num_tokens_from_string(content) <= token_num:
+        if self.measure(content) <= token_num:
             return [content]
 
         table = BeautifulSoup(content, "html.parser").find("table")
         if table is None:
-            return split_chunk_text(content, token_num)
+            return self.split(content, token_num)
         return self._split_strict_table(table, token_num)
 
     def _split_table_rows(
@@ -1153,13 +1189,13 @@ class BlockMerger(ChunkMerger):
 
         for row_html in row_htmls:
             single_row_table = self._build_table_html(header_html, [row_html])
-            if num_tokens_from_string(single_row_table) > token_num:
+            if self.measure(single_row_table) > token_num:
                 # 放弃试切结果，调用方会从原表开始，表头只保留一次。
                 return []
 
             candidate_rows = [*current_rows, row_html]
             candidate = self._build_table_html(header_html, candidate_rows)
-            if current_rows and num_tokens_from_string(candidate) > token_num:
+            if current_rows and self.measure(candidate) > token_num:
                 chunks.append(self._build_table_html(header_html, current_rows))
                 current_rows = [row_html]
             else:
@@ -1196,7 +1232,7 @@ class BlockMerger(ChunkMerger):
         for section, section_rows in (("thead", header_rows), ("tbody", body_rows)):
             for row in section_rows:
                 wrapped = self._build_section_table_html(section, str(row))
-                if num_tokens_from_string(wrapped) <= token_num:
+                if self.measure(wrapped) <= token_num:
                     chunks.append(wrapped)
                     continue
                 # 单行已超限，直接切正文，不再为每段强制拼装表格标签。
@@ -1209,7 +1245,7 @@ class BlockMerger(ChunkMerger):
 
         def flush() -> None:
             if text:
-                chunks.extend(split_chunk_text("".join(text), token_num))
+                chunks.extend(self.split("".join(text), token_num))
                 text.clear()
 
         for child in node.descendants:
@@ -1221,12 +1257,12 @@ class BlockMerger(ChunkMerger):
                 flush()
                 # 能单独保存的图片不随长文本截断。
                 image = self._build_section_table_html("tbody", f"<tr><td>{child}</td></tr>")
-                if num_tokens_from_string(image) <= token_num:
+                if self.measure(image) <= token_num:
                     chunks.append(image)
                 else:
                     text.append(str(child.get("alt") or child["src"]))
         flush()
-        return chunks or split_chunk_text(str(node), token_num)
+        return chunks or self.split(str(node), token_num)
 
     @staticmethod
     def _build_section_table_html(section: str, row_html: str) -> str:
@@ -1252,7 +1288,7 @@ class BlockMerger(ChunkMerger):
         token_num: int,
         language: str = "",
     ) -> list[str]:
-        if num_tokens_from_string(content) <= token_num:
+        if self.measure(content) <= token_num:
             return [content]
 
         body_lines = content.split("\n")
@@ -1273,28 +1309,25 @@ class BlockMerger(ChunkMerger):
         current_lines: list[str] = []
 
         for line in body_lines:
-            if (
-                num_tokens_from_string(self._wrap_code_lines([line], fence_start, fence_end))
-                > token_num
-            ):
+            if self.measure(self._wrap_code_lines([line], fence_start, fence_end)) > token_num:
                 if current_lines:
                     chunks.append(self._wrap_code_lines(current_lines, fence_start, fence_end))
                     current_lines = []
                 empty = self._wrap_code_lines([""], fence_start, fence_end)
-                overhead = num_tokens_from_string(empty)
+                overhead = self.measure(empty)
                 if overhead >= token_num:
-                    return split_chunk_text(content, token_num)
-                for piece in split_chunk_text(line, token_num - overhead):
+                    return self.split(content, token_num)
+                for piece in self.split(line, token_num - overhead):
                     wrapped = self._wrap_code_lines([piece], fence_start, fence_end)
-                    if num_tokens_from_string(wrapped) > token_num:
+                    if self.measure(wrapped) > token_num:
                         # 围栏和正文组合后的分词可能变化，直接按原始内容切分。
-                        return split_chunk_text(content, token_num)
+                        return self.split(content, token_num)
                     chunks.append(wrapped)
                 continue
 
             candidate_lines = current_lines + [line]
             candidate = self._wrap_code_lines(candidate_lines, fence_start, fence_end)
-            if current_lines and num_tokens_from_string(candidate) > token_num:
+            if current_lines and self.measure(candidate) > token_num:
                 chunks.append(self._wrap_code_lines(current_lines, fence_start, fence_end))
                 current_lines = [line]
             else:
@@ -1303,7 +1336,7 @@ class BlockMerger(ChunkMerger):
         if current_lines:
             chunks.append(self._wrap_code_lines(current_lines, fence_start, fence_end))
 
-        return chunks or split_chunk_text(content, token_num)
+        return chunks or self.split(content, token_num)
 
     def _wrap_code_lines(self, lines: list[str], fence_start: str, fence_end: str) -> str:
         if not fence_start:

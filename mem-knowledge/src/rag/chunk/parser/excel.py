@@ -10,7 +10,7 @@ from openpyxl.utils import get_column_letter
 
 from ..context import DEFAULT_PARSER_CONFIG, ChunkOutputMode
 from ..spreadsheet import is_legacy_xls, iter_document_csv_rows, iter_xls_sheets, load_xlsx
-from ..token_utils import split_chunk_text
+from ..token_utils import split_characters, split_chunk_text
 from ..tokenization import add_positions, find_codec, set_chunk_content
 from .base import DocumentParser
 
@@ -253,15 +253,23 @@ class StructuredExcelParser(DocumentParser):
         return tables
 
     def _table_chunks(self, ctx, table: _TableRegion) -> list[dict]:
+        characters = ctx.parser_config.get("max_chars")
         limit = int(
-            ctx.parser_config.get("chunk_token_num", DEFAULT_PARSER_CONFIG["chunk_token_num"])
+            characters
+            or ctx.parser_config.get("chunk_token_num", DEFAULT_PARSER_CONFIG["chunk_token_num"])
         )
         if (
             ctx.chunk_output_mode is ChunkOutputMode.PARENT_CHILD
             and ctx.parser_config.get("parent_chunk_mode") != "full-doc"
         ):
             # 表格直接生成一对一父子块，两个上限都要满足。
-            limit = min(limit, int(ctx.parser_config.get("parent_chunk_token_num", 1024)))
+            limit = min(
+                limit,
+                int(
+                    ctx.parser_config.get("parent_max_chars")
+                    or ctx.parser_config.get("parent_chunk_token_num", 1024)
+                ),
+            )
         _, header_values = table.rows[0]
         # CSV 行长不一，数据行可能比表头多列，补齐缺失列名以免 zip 丢掉尾列。
         width = table.end_col - table.start_col + 1
@@ -286,7 +294,16 @@ class StructuredExcelParser(DocumentParser):
                 continue
 
             content = self._build_content(ctx.filename, table, row_index, fields)
-            parts = [part for part in split_chunk_text(content, limit) if part.strip()]
+            if characters:
+                overlap = (
+                    ctx.parser_config.get("overlap_chars", 0)
+                    if ctx.chunk_output_mode is ChunkOutputMode.NORMAL
+                    else 0
+                )
+                pieces = split_characters(content, limit, overlap)
+            else:
+                pieces = split_chunk_text(content, limit)
+            parts = [part for part in pieces if part.strip()]
             location = {
                 "kind": "excel_table_row",
                 "sheet_name": table.sheet_name,

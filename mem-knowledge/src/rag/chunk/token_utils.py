@@ -17,6 +17,20 @@ def num_tokens_from_string(value: str) -> int:
     return len(get_encoder().encode_ordinary(value))
 
 
+def split_characters(text: str, limit: int, overlap: int = 0) -> list[str]:
+    """按 Unicode 码点切片，最后一片不再生成只有重叠内容的片段。"""
+    if not 0 <= overlap < limit:
+        raise ValueError("invalid character window")
+    if len(text) <= limit:
+        return [text] if text else []
+    parts = []
+    for start in range(0, len(text), limit - overlap):
+        parts.append(text[start:start + limit])
+        if start + limit >= len(text):
+            break
+    return parts
+
+
 def split_chunk_text(text: str, limit: int) -> list[str]:
     """按完整 UTF-8 字符切分。单个字符已超限时，保留这个字符。"""
     if limit < 1:
@@ -81,6 +95,7 @@ __all__ = [
     "get_encoder",
     "num_tokens_from_string",
     "split_by_token_limit",
+    "split_characters",
     "split_chunk_text",
     "truncate",
 ]
