@@ -81,7 +81,7 @@ async def _read(db: AsyncSession, event: UsageEvent) -> Record | None:
 
 
 # Q5 压测起点，不预占金额；租约过期不释放未确认的调用。
-MAX_UNSETTLED = 20
+MAX_UNSETTLED = 200
 
 
 class AdmissionLimit(Exception):

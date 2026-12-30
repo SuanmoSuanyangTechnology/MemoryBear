@@ -5,9 +5,9 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import String, case, cast, or_, select, true
+from sqlalchemy import String, case, cast, or_, select, text, true
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, load_only
 
 from ..models.billing import ModelBillingDetail as Detail
 from ..models.billing import ModelBillingException as Issue
@@ -112,10 +112,13 @@ def _resume(row, terminal, detail):
                   row.invocation_id, row.source_service, quote=quote)
 
 
-def _scope(states=('ready', 'review')):
+def _scope(states=('ready', 'review'), *, claim=False):
     meta = Record.metering_detail
-    return (Record.metering_state.in_(states),
-            meta['settled_at'].as_string().is_(None),
+    # Fixed predicates let generic plans prove eligibility for ix_usage_unsettled_tenant.
+    eligibility = (text("model_usage_records.metering_state IN ('ready', 'review') "
+                        "AND model_usage_records.metering_detail ->> 'settled_at' IS NULL"),) if claim else (
+        Record.metering_state.in_(states), meta['settled_at'].as_string().is_(None))
+    return (*eligibility,
             cast(meta['billing_version'], String) == '1',
             meta['source'].as_string() == 'platform', meta['ledger_mode'].as_string() == 'local')
 
@@ -272,15 +275,16 @@ class BillingLeases:
             Issue.status != 'resolved', or_(Issue.tenant_id != Record.tenant_id, Issue.event_id != Record.event_id,
                 Issue.status == 'manual', Issue.reason.not_in(recoverable),
                 (Issue.reason != 'missing_terminal') & (Issue.updated_at > cutoff)))
-        # Probe the unique invocation result only for candidates. Keep the batch limit
-        # outside this join so missing outcomes never crowd out later eligible rows.
+        # Keep one outcome per attempt even on databases missing the unique index.
         outcome = (select(terminal.call_status).where(
             terminal.tenant_id == Record.tenant_id, terminal.invocation_id == Record.invocation_id,
             terminal.call_status.is_not(None), terminal.call_completed_at.is_not(None),
         ).correlate(Record).limit(1).lateral())
         query = (select(Record, outcome.c.call_status)
+                 .options(load_only(*(getattr(Record, name) for name in PROJECTION_FIELDS),
+                                    Record.price_version_id, raiseload=True))
                  .join_from(Record, outcome, true())
-                 .where(*_scope(), or_(expires.is_(None), expires <= utcnow_naive().isoformat()),
+                 .where(*_scope(claim=True), or_(expires.is_(None), expires <= utcnow_naive().isoformat()),
                         ~blocked.exists())
                  .limit(limit).with_for_update(of=Record, skip_locked=True))
         if invocations is not None:
@@ -288,6 +292,9 @@ class BillingLeases:
         if pending:
             query = (query.join(Detail, Detail.usage_record_id == Record.id)
                      .where(Detail.status == 'pending').add_columns(Detail)
+                     .options(load_only(Detail.tenant_id, Detail.event_id, Detail.currency,
+                                        Detail.price_version_id, Detail.billing_type, Detail.usage_details,
+                                        Detail.unit_prices, raiseload=True))
                      .order_by(Detail.updated_at, Detail.usage_record_id))
         else:
             query = query.where(~select(Detail.id).where(
