@@ -38,17 +38,11 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class Binding:
     channel_id: UUID
-    updated_at: datetime | None
     cooldown_until_ms: int | None
 
 
 def _authorized(tenant_id: UUID) -> Select:
-    return select(
-        ModelChannel.id,
-        ModelChannel.updated_at,
-        ModelChannel.tenant_id,
-        ModelChannel.cooldown_until_ms,
-    ).where(
+    return select(ModelChannel.id).where(
         ModelChannel.tenant_id == tenant_id,
         ModelChannel.provider == "speedbear",
         ModelChannel.source == "platform",
@@ -60,9 +54,9 @@ def _authorized(tenant_id: UUID) -> Select:
 
 
 async def platform_binding(db: AsyncSession, tenant_id: UUID) -> Binding | None:
-    # 开通迁移对租户的平台绑定已有部分唯一索引。保留数据库原精度，不能用缓存毫秒数复核。
-    row = (await db.execute(_authorized(tenant_id))).one_or_none()
-    return Binding(row.id, row.updated_at, row.cooldown_until_ms) if row is not None else None
+    stmt = _authorized(tenant_id).add_columns(ModelChannel.cooldown_until_ms)
+    row = (await db.execute(stmt)).one_or_none()
+    return Binding(row.id, row.cooldown_until_ms) if row is not None else None
 
 
 @dataclass(frozen=True)
@@ -142,10 +136,7 @@ async def reserve(
     event = attempt.event
     authorized = (
         _authorized(event.tenant_id)
-        .where(
-            ModelChannel.id == binding.channel_id,
-            ModelChannel.updated_at.is_not_distinct_from(binding.updated_at),
-        )
+        .where(ModelChannel.id == binding.channel_id)
         .with_for_update()
     )
     detail: dict[str, str | int] = {
@@ -220,7 +211,9 @@ async def reserve(
     return 0
 
 
-async def authorize_dispatch(db: AsyncSession, attempt: Attempt, version: int, binding: Binding) -> bool:
+async def authorize_dispatch(
+    db: AsyncSession, attempt: Attempt, version: int, binding: Binding
+) -> bool:
     """绑定本次准入返回的账本版本，禁止把已释放的登记重新放行。"""
     event = attempt.event
     stmt = update(Record).where(
@@ -231,7 +224,6 @@ async def authorize_dispatch(db: AsyncSession, attempt: Attempt, version: int, b
         _authorized(event.tenant_id).where(
             ModelChannel.id == event.channel_id,
             ModelChannel.id == binding.channel_id,
-            ModelChannel.updated_at.is_not_distinct_from(binding.updated_at),
         ).with_for_update(read=True).exists(),
     ).values(metering_detail=Record.metering_detail.concat(
         {'ledger_mode': 'local', 'cutover_version': version, 'dispatch_state': 'unsent'}
