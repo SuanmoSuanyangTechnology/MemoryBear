@@ -6907,7 +6907,144 @@
         "status_code": 200
       }
     },
-    "POST,PUT /internal/v1/memory_config/update_config_reflection": {
+    "POST /internal/v1/memory_config/update_config_reflection": {
+      "endpoint": "update_config_reflection",
+      "parameters": {
+        "body:body": {
+          "annotation": "src.schemas.memory_config_requests.ReflectionUpdateBody",
+          "constraints": [],
+          "default": null,
+          "fields": {
+            "baseline": {
+              "annotation": "str | None",
+              "constraints": [],
+              "default": "TIME",
+              "required": false
+            },
+            "config_id": {
+              "annotation": "uuid.UUID | str | None",
+              "constraints": [],
+              "default": null,
+              "required": false
+            },
+            "memory_verify": {
+              "annotation": "bool",
+              "constraints": [],
+              "default": null,
+              "required": true
+            },
+            "quality_assessment": {
+              "annotation": "bool",
+              "constraints": [],
+              "default": null,
+              "required": true
+            },
+            "reflection_enabled": {
+              "annotation": "bool",
+              "constraints": [],
+              "default": null,
+              "required": true
+            },
+            "reflection_period_in_hours": {
+              "annotation": "str",
+              "constraints": [],
+              "default": null,
+              "required": true
+            },
+            "reflexion_range": {
+              "annotation": "str | None",
+              "constraints": [],
+              "default": "partial",
+              "required": false
+            }
+          },
+          "in": "body",
+          "required": true
+        }
+      },
+      "response": {
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "constraints": [],
+            "default": 0,
+            "required": false
+          },
+          "data": {
+            "annotation": "src.schemas.memory_config.ReflectionMutationData",
+            "constraints": [],
+            "default": null,
+            "fields": {
+              "baseline": {
+                "annotation": "str | None",
+                "constraints": [],
+                "default": null,
+                "required": true
+              },
+              "config_id": {
+                "annotation": "uuid.UUID",
+                "constraints": [],
+                "default": null,
+                "required": true
+              },
+              "enable_self_reflexion": {
+                "annotation": "bool",
+                "constraints": [],
+                "default": null,
+                "required": true
+              },
+              "iteration_period": {
+                "annotation": "str",
+                "constraints": [],
+                "default": null,
+                "required": true
+              },
+              "memory_verify": {
+                "annotation": "bool",
+                "constraints": [],
+                "default": null,
+                "required": true
+              },
+              "quality_assessment": {
+                "annotation": "bool",
+                "constraints": [],
+                "default": null,
+                "required": true
+              },
+              "reflexion_range": {
+                "annotation": "str | None",
+                "constraints": [],
+                "default": null,
+                "required": true
+              }
+            },
+            "required": true
+          },
+          "error": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "",
+            "required": false
+          },
+          "msg": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "OK",
+            "required": false
+          },
+          "time": {
+            "annotation": "int",
+            "constraints": [],
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "required": false
+          }
+        },
+        "model": "src.common.responses.ApiResponse[ReflectionMutationData]",
+        "status_code": 200
+      }
+    },
+    "PUT /internal/v1/memory_config/update_config_reflection": {
       "endpoint": "update_config_reflection",
       "parameters": {
         "body:body": {
@@ -9870,6 +10007,674 @@
           }
         },
         "model": "src.schemas.short_memory.ShortTermResponse",
+        "status_code": 200
+      }
+    },
+    "GET /internal/v1/memory/forget-memory/{end_user_id}/forgetting_candidates": {
+      "endpoint": "candidates",
+      "parameters": {
+        "path:end_user_id": {
+          "annotation": "str",
+          "constraints": [],
+          "default": null,
+          "in": "path",
+          "required": true
+        },
+        "query:page": {
+          "annotation": "int",
+          "constraints": [
+            "Ge(ge=1)"
+          ],
+          "default": 1,
+          "in": "query",
+          "required": false
+        },
+        "query:pagesize": {
+          "annotation": "int",
+          "constraints": [
+            "Ge(ge=1)",
+            "Le(le=200)"
+          ],
+          "default": 50,
+          "in": "query",
+          "required": false
+        }
+      },
+      "response": {
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "constraints": [],
+            "default": 0,
+            "required": false
+          },
+          "data": {
+            "annotation": "src.schemas.forgetting.ForgettingCandidatesData",
+            "constraints": [],
+            "default": null,
+            "fields": {
+              "items": {
+                "annotation": "list[src.schemas.forgetting.ForgettingCandidate]",
+                "config": {
+                  "extra": "allow"
+                },
+                "constraints": [],
+                "default": null,
+                "fields": {
+                  "content": {
+                    "annotation": "str | None",
+                    "constraints": [],
+                    "default": null,
+                    "required": false
+                  },
+                  "created_at": {
+                    "annotation": "int | None",
+                    "constraints": [],
+                    "default": null,
+                    "required": false
+                  },
+                  "forgetting_activation": {
+                    "annotation": "float | None",
+                    "constraints": [],
+                    "default": null,
+                    "required": false
+                  },
+                  "node_type": {
+                    "annotation": "str | None",
+                    "constraints": [],
+                    "default": null,
+                    "required": false
+                  },
+                  "pool": {
+                    "annotation": "str | None",
+                    "constraints": [],
+                    "default": null,
+                    "required": false
+                  }
+                },
+                "required": true
+              },
+              "page": {
+                "annotation": "src.schemas.forgetting.PageInfo",
+                "constraints": [],
+                "default": null,
+                "fields": {
+                  "hasnext": {
+                    "annotation": "bool",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "page": {
+                    "annotation": "int",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "pagesize": {
+                    "annotation": "int",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "total": {
+                    "annotation": "int",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  }
+                },
+                "required": true
+              }
+            },
+            "required": true
+          },
+          "error": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "",
+            "required": false
+          },
+          "msg": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "OK",
+            "required": false
+          },
+          "time": {
+            "annotation": "int",
+            "constraints": [],
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "required": false
+          }
+        },
+        "model": "src.common.responses.ApiResponse[ForgettingCandidatesData]",
+        "status_code": 200
+      }
+    },
+    "GET /internal/v1/memory/forget-memory/{end_user_id}/forgetting_trend": {
+      "endpoint": "trend",
+      "parameters": {
+        "path:end_user_id": {
+          "annotation": "str",
+          "constraints": [],
+          "default": null,
+          "in": "path",
+          "required": true
+        },
+        "query:days": {
+          "annotation": "int",
+          "constraints": [
+            "Ge(ge=1)",
+            "Le(le=90)"
+          ],
+          "default": 7,
+          "in": "query",
+          "required": false
+        }
+      },
+      "response": {
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "constraints": [],
+            "default": 0,
+            "required": false
+          },
+          "data": {
+            "annotation": "list[src.schemas.forgetting.ForgettingTrendItem]",
+            "constraints": [],
+            "default": null,
+            "fields": {
+              "count": {
+                "annotation": "int",
+                "constraints": [],
+                "default": null,
+                "required": true
+              },
+              "date": {
+                "annotation": "int",
+                "constraints": [],
+                "default": null,
+                "required": true
+              }
+            },
+            "required": true
+          },
+          "error": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "",
+            "required": false
+          },
+          "msg": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "OK",
+            "required": false
+          },
+          "time": {
+            "annotation": "int",
+            "constraints": [],
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "required": false
+          }
+        },
+        "model": "src.common.responses.ApiResponse[list[ForgettingTrendItem]]",
+        "status_code": 200
+      }
+    },
+    "GET /internal/v1/memory/forget-memory/{end_user_id}/forgotten_logs": {
+      "endpoint": "forgotten_logs",
+      "parameters": {
+        "path:end_user_id": {
+          "annotation": "str",
+          "constraints": [],
+          "default": null,
+          "in": "path",
+          "required": true
+        },
+        "query:page": {
+          "annotation": "int",
+          "constraints": [
+            "Ge(ge=1)"
+          ],
+          "default": 1,
+          "in": "query",
+          "required": false
+        },
+        "query:pagesize": {
+          "annotation": "int",
+          "constraints": [
+            "Ge(ge=1)",
+            "Le(le=100)"
+          ],
+          "default": 10,
+          "in": "query",
+          "required": false
+        }
+      },
+      "response": {
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "constraints": [],
+            "default": 0,
+            "required": false
+          },
+          "data": {
+            "annotation": "src.schemas.forgetting.ForgottenLogsData",
+            "constraints": [],
+            "default": null,
+            "fields": {
+              "items": {
+                "annotation": "list[src.schemas.forgetting.ForgottenLogItem]",
+                "constraints": [],
+                "default": null,
+                "fields": {
+                  "content": {
+                    "annotation": "str",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "delete_at": {
+                    "annotation": "int",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "node_type": {
+                    "annotation": "str",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  }
+                },
+                "required": true
+              },
+              "page": {
+                "annotation": "src.schemas.forgetting.PageInfo",
+                "constraints": [],
+                "default": null,
+                "fields": {
+                  "hasnext": {
+                    "annotation": "bool",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "page": {
+                    "annotation": "int",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "pagesize": {
+                    "annotation": "int",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "total": {
+                    "annotation": "int",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  }
+                },
+                "required": true
+              }
+            },
+            "required": true
+          },
+          "error": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "",
+            "required": false
+          },
+          "msg": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "OK",
+            "required": false
+          },
+          "time": {
+            "annotation": "int",
+            "constraints": [],
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "required": false
+          }
+        },
+        "model": "src.common.responses.ApiResponse[ForgottenLogsData]",
+        "status_code": 200
+      }
+    },
+    "GET /internal/v1/memory/forget-memory/{end_user_id}/memory_quota": {
+      "endpoint": "quota",
+      "parameters": {
+        "path:end_user_id": {
+          "annotation": "str",
+          "constraints": [],
+          "default": null,
+          "in": "path",
+          "required": true
+        }
+      },
+      "response": {
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "constraints": [],
+            "default": 0,
+            "required": false
+          },
+          "data": {
+            "annotation": "src.schemas.forgetting.ForgettingQuotaData",
+            "constraints": [],
+            "default": null,
+            "fields": {
+              "active_count": {
+                "annotation": "int",
+                "constraints": [],
+                "default": null,
+                "required": true
+              },
+              "auxiliary_active_count": {
+                "annotation": "int",
+                "constraints": [],
+                "default": null,
+                "required": true
+              },
+              "auxiliary_breakdown": {
+                "annotation": "dict[str, int]",
+                "constraints": [],
+                "default": null,
+                "required": true
+              },
+              "breakdown": {
+                "annotation": "dict[str, int]",
+                "constraints": [],
+                "default": null,
+                "required": true
+              },
+              "forgotten_count": {
+                "annotation": "int",
+                "constraints": [],
+                "default": null,
+                "required": true
+              },
+              "memory_limit": {
+                "annotation": "int",
+                "constraints": [],
+                "default": null,
+                "required": true
+              },
+              "target_count": {
+                "annotation": "int",
+                "constraints": [],
+                "default": null,
+                "required": true
+              },
+              "trigger_count": {
+                "annotation": "int",
+                "constraints": [],
+                "default": null,
+                "required": true
+              }
+            },
+            "required": true
+          },
+          "error": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "",
+            "required": false
+          },
+          "msg": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "OK",
+            "required": false
+          },
+          "time": {
+            "annotation": "int",
+            "constraints": [],
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "required": false
+          }
+        },
+        "model": "src.common.responses.ApiResponse[ForgettingQuotaData]",
+        "status_code": 200
+      }
+    },
+    "POST /internal/v1/memory/emotion-memory/generate_suggestions": {
+      "endpoint": "generate_suggestions",
+      "parameters": {
+        "body:body": {
+          "annotation": "src.modules.emotion_analytics.schemas.GenerateSuggestionsRequest",
+          "constraints": [],
+          "default": null,
+          "fields": {
+            "end_user_id": {
+              "annotation": "str",
+              "constraints": [],
+              "default": null,
+              "required": true
+            }
+          },
+          "in": "body",
+          "required": true
+        }
+      },
+      "response": {
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "constraints": [],
+            "default": 0,
+            "required": false
+          },
+          "data": {
+            "annotation": "src.schemas.operations.EmotionSuggestionsResult",
+            "constraints": [],
+            "default": null,
+            "fields": {
+              "health_summary": {
+                "annotation": "str",
+                "constraints": [],
+                "default": null,
+                "required": true
+              },
+              "suggestions": {
+                "annotation": "list[src.schemas.operations.EmotionSuggestion]",
+                "constraints": [],
+                "default": null,
+                "fields": {
+                  "actionable_steps": {
+                    "annotation": "list[str]",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "content": {
+                    "annotation": "str",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "priority": {
+                    "annotation": "str",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "title": {
+                    "annotation": "str",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  },
+                  "type": {
+                    "annotation": "str",
+                    "constraints": [],
+                    "default": null,
+                    "required": true
+                  }
+                },
+                "required": true
+              }
+            },
+            "required": true
+          },
+          "error": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "",
+            "required": false
+          },
+          "msg": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "OK",
+            "required": false
+          },
+          "time": {
+            "annotation": "int",
+            "constraints": [],
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "required": false
+          }
+        },
+        "model": "src.common.responses.ApiResponse[EmotionSuggestionsResult]",
+        "status_code": 200
+      }
+    },
+    "POST /internal/v1/memory/emotion-memory/suggestions": {
+      "endpoint": "suggestions",
+      "parameters": {
+        "body:body": {
+          "annotation": "src.modules.emotion_analytics.schemas.EmotionSuggestionsRequest",
+          "constraints": [],
+          "default": null,
+          "fields": {
+            "config_id": {
+              "annotation": "uuid.UUID | None",
+              "constraints": [],
+              "default": null,
+              "required": false
+            },
+            "end_user_id": {
+              "annotation": "str",
+              "constraints": [
+                "MinLen(min_length=1)"
+              ],
+              "default": null,
+              "required": true
+            }
+          },
+          "in": "body",
+          "required": true
+        }
+      },
+      "response": {
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "constraints": [],
+            "default": 0,
+            "required": false
+          },
+          "data": {
+            "annotation": "dict[str, Any]",
+            "constraints": [],
+            "default": null,
+            "required": true
+          },
+          "error": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "",
+            "required": false
+          },
+          "msg": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "OK",
+            "required": false
+          },
+          "time": {
+            "annotation": "int",
+            "constraints": [],
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "required": false
+          }
+        },
+        "model": "src.common.responses.ApiResponse[dict[str, Any]]",
+        "status_code": 200
+      }
+    },
+    "POST /internal/v1/memory/forget-memory/{end_user_id}/refresh_cache": {
+      "endpoint": "refresh_cache",
+      "parameters": {
+        "path:end_user_id": {
+          "annotation": "str",
+          "constraints": [],
+          "default": null,
+          "in": "path",
+          "required": true
+        }
+      },
+      "response": {
+        "declared": [],
+        "fields": {
+          "code": {
+            "annotation": "int",
+            "constraints": [],
+            "default": 0,
+            "required": false
+          },
+          "data": {
+            "annotation": "src.schemas.forgetting.RefreshCacheData",
+            "constraints": [],
+            "default": null,
+            "fields": {
+              "refreshed": {
+                "annotation": "bool",
+                "constraints": [],
+                "default": null,
+                "required": true
+              }
+            },
+            "required": true
+          },
+          "error": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "",
+            "required": false
+          },
+          "msg": {
+            "annotation": "str",
+            "constraints": [],
+            "default": "OK",
+            "required": false
+          },
+          "time": {
+            "annotation": "int",
+            "constraints": [],
+            "default": "<factory:now_ms#5bec5d10ddf5>",
+            "required": false
+          }
+        },
+        "model": "src.common.responses.ApiResponse[RefreshCacheData]",
         "status_code": 200
       }
     }
