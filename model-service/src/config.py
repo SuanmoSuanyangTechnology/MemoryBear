@@ -123,7 +123,7 @@ class ModelServiceSettings(BaseSettings):
         ge=1,
         validation_alias="EMBEDDING_MAX_WORKERS",
     )
-    model_concurrency: int = Field(default=5, ge=1, validation_alias="MODEL_CONCURRENCY")
+    model_concurrency: int = Field(default=100, ge=1, validation_alias="MODEL_CONCURRENCY")
     model_http_max_connections: int = Field(
         default=300,
         ge=1,
