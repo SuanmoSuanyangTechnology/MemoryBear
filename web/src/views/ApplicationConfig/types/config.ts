@@ -275,7 +275,7 @@ export interface ModelConfigModalData {
  */
 export interface ChatData {
   /** Chat label */
-  label?: string;
+  label?: string | null;
   /** Model configuration ID */
   model_config_id?: string;
   /** Model parameters */
