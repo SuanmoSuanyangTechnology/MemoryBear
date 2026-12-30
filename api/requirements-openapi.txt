@@ -234,5 +234,7 @@ zstandard==0.25.0
 ../packages/memory-contracts
 ../packages/redbear-model
 ../packages/task-bridge-sdk
+../packages/storage-core
+../packages/url-safety
 # Imported by the real ontology service during route registration.
 owlready2==0.50
