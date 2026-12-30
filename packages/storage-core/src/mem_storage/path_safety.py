@@ -28,8 +28,8 @@ def validate_storage_key(root: Path, file_key: str) -> Path:
     if "\\" in file_key or file_key.startswith("/") or _DRIVE_PREFIX.match(file_key):
         raise UnsafeStorageKey("storage key must be relative")
 
-    parts = file_key.split("/")
-    if any(part in {"", ".", ".."} for part in parts):
+    parts = [part for part in file_key.split("/") if part not in {"", "."}]
+    if not parts or ".." in parts:
         raise UnsafeStorageKey("storage key contains an invalid path segment")
 
     resolved_root = root.resolve(strict=False)

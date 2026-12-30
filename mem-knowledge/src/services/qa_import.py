@@ -29,7 +29,12 @@ def validate_qa_upload(
     *,
     require_non_empty: bool = True,
 ) -> str:
-    suffix = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    try:
+        suffix = validate_upload_filename(filename)
+    except InvalidUploadFilename:
+        raise KnowledgeError.from_code(
+            "KB_VALIDATION_ERROR", response_code=BizCode.INVALID_PARAMETER
+        ) from None
     return _validate_qa_content(suffix, content, require_non_empty=require_non_empty)
 
 

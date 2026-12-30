@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import stat
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import aiofiles
 import aiofiles.os
-import aiofiles.tempfile
 
 from .config import LocalStorageConfig
 from .errors import StorageDeleteError, StorageDownloadError, StorageUploadError
@@ -18,20 +20,29 @@ from .interface import StorageBackend
 from .path_safety import validate_storage_key
 
 
+def _existing_mode(path: Path) -> int | None:
+    try:
+        return stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        return None
+
+
 @asynccontextmanager
 async def atomic_write(path: Path):
     """Publish a complete file at a validated local path, preserving any prior file on failure."""
     await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
-    temporary = None
+    temporary = path.parent / f".tmp-{uuid.uuid4().hex}"
+    created = False
     try:
-        async with aiofiles.tempfile.NamedTemporaryFile(
-            mode="wb", dir=path.parent, delete=False
-        ) as handle:
-            temporary = Path(handle.name)
+        mode = await asyncio.to_thread(_existing_mode, path)
+        async with aiofiles.open(temporary, "xb") as handle:
+            created = True
             yield handle
+        if mode is not None:
+            await asyncio.to_thread(os.chmod, temporary, mode)
         await aiofiles.os.replace(temporary, path)
     except BaseException:
-        if temporary is not None:
+        if created:
             try:
                 await asyncio.to_thread(temporary.unlink, missing_ok=True)
             except OSError as exc:

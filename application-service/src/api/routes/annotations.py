@@ -578,8 +578,9 @@ def _resolve_v1_app(
     order. The ``service`` key type skips the publish check (not app-bound);
     keys without a resource keep the host's ``None`` passthrough.
 
-    Read callers may use a same-tenant active/published REFERENCE share of the
-    bound app. Write callers must own the app in the key workspace.
+    Read/use callers may use a same-tenant active/published REFERENCE share of
+    the bound app. Callers mutating source-app management data (for example
+    annotations) must own the app in the key workspace.
     """
 
     raw_key_id = request.headers.get(API_KEY_ID_HEADER)
