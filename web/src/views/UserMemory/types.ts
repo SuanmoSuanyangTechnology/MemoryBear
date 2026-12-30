@@ -1,4 +1,6 @@
 export type MemoryType = 'long' | 'short';
+export type SortField = 'default' | 'total' | 'usage' | 'name';
+export type SortOrder = 'asc' | 'desc';
 /**
  * User memory data structure
  */
@@ -31,4 +33,6 @@ export interface Query {
   keyword?: string;
   label?: 'long' | 'short';
   is_privacy_mode?: boolean;
+  sort?: SortField;
+  order?: SortOrder;
 }
