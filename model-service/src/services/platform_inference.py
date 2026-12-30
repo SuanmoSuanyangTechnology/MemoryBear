@@ -42,6 +42,7 @@ from ..utils.datetime_utils import to_timestamp_ms
 from .billing_client import check_admission, credit_http_client
 from .billing_reader import _tier
 from .channel_cooldown import CooldownTracker
+from .invoke_diagnostics import current_diagnostics
 from .invoke_runner import upstream_finished
 from .invoke_service import (
     InvokeAttribution,
@@ -824,6 +825,17 @@ class PlatformInference:
                     return None
                 attempt, key, price = prepared
                 call.begin_attempt()
+                diagnostics = current_diagnostics()
+                if diagnostics is not None:
+                    diagnostics.start_platform_candidate(
+                        config_id=entry.model_config_id,
+                        provider=entry.provider,
+                        model_name=entry.name,
+                        channel_id=attempt.event.channel_id,
+                        base_url=str(base),
+                        attempt_no=call.attempts,
+                        secret=key,
+                    )
                 start = time.monotonic()
                 result = await self._send(
                     call,
@@ -837,6 +849,15 @@ class PlatformInference:
                     billing_type=price.billing_type,
                 )
                 elapsed = int((time.monotonic() - start) * 1000)
+                if (
+                    diagnostics is not None
+                    and result.data is None
+                    and result.error_type != "CancelledError"
+                ):
+                    diagnostics.platform_provider_failure(
+                        error=result.error,
+                        upstream_url=str(outbound.url),
+                    )
                 if isinstance(params, EmbeddingParams) and result.data is not None:
                     dimension = result.data["usage"]["dimension"]
                     if call.dimension is not None and call.dimension != dimension:
@@ -852,7 +873,11 @@ class PlatformInference:
                     switch = not disconnected and is_switchable_channel_error(error)
                     if error.status_code == 402 and not switch and not disconnected:
                         quota = quota_message(error.error_code)
-                elif error is not None and is_transient_channel_error(error):
+                elif (
+                    result.error_type != "InvalidProviderResponseError"
+                    and error is not None
+                    and is_transient_channel_error(error)
+                ):
                     retry = not call.probe and number < 3
                     switch = not retry
                 continuing = (
@@ -877,7 +902,7 @@ class PlatformInference:
                     continue
                 if switch and has_next:
                     return None
-                raise InvokeFailure(
+                failure = InvokeFailure(
                     code=BizCode.QUOTA_EXCEEDED if quota else BizCode.SERVICE_UNAVAILABLE,
                     message="额度不足" if quota else "平台推理请求失败",
                     msg=quota or "平台推理请求失败",
@@ -890,6 +915,9 @@ class PlatformInference:
                     channel_id=event.channel_id,
                     usage_event=event,
                 )
+                if error is not None:
+                    raise failure from error
+                raise failure
 
     async def _reserve(
         self,
@@ -1067,17 +1095,22 @@ class PlatformInference:
                     )
         except asyncio.CancelledError:
             result.error_type = "CancelledError"
-        except (httpx.TimeoutException, TimeoutError):
+        except (httpx.TimeoutException, TimeoutError) as exc:
             result.error_type = "TimeoutError"
             if not result.started:
-                result.error = TimeoutError()
-        except (httpx.NetworkError, httpx.RemoteProtocolError, ConnectionError):
+                timeout_error = TimeoutError()
+                timeout_error.__cause__ = exc
+                result.error = timeout_error
+        except (httpx.NetworkError, httpx.RemoteProtocolError, ConnectionError) as exc:
             result.error_type = "ConnectionError"
             if not result.started:
-                result.error = ConnectionError()
+                connection_error = ConnectionError()
+                connection_error.__cause__ = exc
+                result.error = connection_error
         except Exception as exc:
             logger.warning("platform provider response failed error=%s", type(exc).__name__)
             result.error_type = "InvalidProviderResponseError"
+            result.error = exc
         finally:
             del request.headers["Authorization"]
             if response is not None and not response.is_closed:
@@ -1098,8 +1131,18 @@ class PlatformInference:
             result.data = result.error = None
             result.error_type = "CancelledError"
         # 已收到明确 HTTP 错误时，读错误正文超时不能将其降级为可重试连接故障。
-        if response is not None and not response.is_success and isinstance(result.error, OSError):
-            result.error = UpstreamStatus(response.status_code, None)
+        if (
+            response is not None
+            and not response.is_success
+            and result.error is not None
+            and result.error_type in ("TimeoutError", "ConnectionError")
+        ):
+            result.error = UpstreamStatus(
+                response.status_code,
+                None,
+                provider_request_id=result.provider_request_id,
+                key=key,
+            )
             result.error_type = "HTTPStatusError"
         return result
 
