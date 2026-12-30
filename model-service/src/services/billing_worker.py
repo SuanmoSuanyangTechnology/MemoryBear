@@ -275,12 +275,12 @@ class BillingWorker:
             raise RuntimeError('Billing transactions failed')
         return progressed
 
-    async def consume_once(self):
+    async def consume_once(self, *, wait=False):
         if self.stream is None:
             raise RuntimeError('Billing stream is not configured')
-        # Beat already provides the aggregation window. Never block waiting for new arrivals.
+        # Redis wakes blocked readers immediately on XADD, even for a single event.
         async with asyncio.timeout(3):
-            messages = await self.stream.read(200, wait=False)
+            messages = await self.stream.read(200, wait=wait)
         await self._consume(messages)
 
     async def _consume(self, messages):
