@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import dataclass, replace
+from datetime import datetime
 from itertools import batched
 
 from sqlalchemy import func, or_, select, update
@@ -314,12 +315,21 @@ def persist_batch(
     records.sort(key=lambda row: (not row.reference_only, row.sort_id, row.chunk_id))
     # 首批写入前检查整批角色，避免非法末项造成合法前缀已经落库。
     kinds = {row.chunk_type for row in records}
+    # 分块首次提交后索引器才可见。借用下一页或封口的原事务登记，不增加写事务。
+    first_commit: datetime | None = None
+
+    def resume_write(db: Session) -> Document:
+        nonlocal first_commit
+        current = _check_batch(document_for_update(db, document_id), batch)
+        if first_commit is not None:
+            processing.first_chunk(db, current, batch, first_commit)
+            first_commit = None
+        return current
+
     pages = batched(records, runtime.settings.kb_chunk_pg_write_batch_size)
     for page_number, page in enumerate(pages):
         with runtime.database.sync_session() as db, db.begin():
-            document = _check_batch(document_for_update(db, document_id), batch)
-            if page_number == 0:
-                processing.first_chunk(db, document, batch)
+            document = resume_write(db)
             for kind in kinds:
                 require_chunk_type(document, kind)
             base = 0
@@ -371,8 +381,10 @@ def persist_batch(
                 # 同一页内的子块/QA 可能引用刚写入的父块或来源块。
                 if value.reference_only:
                     db.flush()
+        if page_number == 0:
+            first_commit = utcnow_naive()
     with runtime.database.sync_session() as db, db.begin():
-        document = _check_batch(document_for_update(db, document_id), batch)
+        document = resume_write(db)
         # 仅本轮显式变更过的 ID 可以缺席；其他缺失或多出的解析块仍报错。
         expected = {data.chunk_id for data in records}
         for key, owner, deleted in db.execute(

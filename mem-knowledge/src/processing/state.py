@@ -255,13 +255,18 @@ def phase(
         )
 
 
-def first_chunk(db: Session, doc: Document, batch: str) -> None:
+def first_chunk(db: Session, doc: Document, batch: str, committed_at: datetime) -> None:
     run = _find(db, doc, batch)
     if run and run.document_status == "processing":
         stage = db.get(Stage, (run.run_id, "indexing"))
+        if stage.started_at is not None or stage.status not in OPEN_STAGES:
+            return
         if stage.status == "pending":
-            _start(stage, utcnow_naive())
-            _save(db, run)
+            _start(stage, committed_at)
+        else:
+            # 首批提交后索引器可能已回执重试，只补起点，不覆盖回执和尝试次数。
+            stage.started_at = committed_at
+        _save(db, run)
 
 
 def seal(db: Session, doc: Document, batch: str, *, media_enabled: bool, index_work: bool) -> None:

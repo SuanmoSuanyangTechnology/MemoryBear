@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import String, and_, case, cast, func, select, tuple_
@@ -36,10 +36,16 @@ from ..utils.datetime_utils import to_iso_z, utcnow_naive
 from .state import CHILD_STAGES, MAIN_STAGES, OPEN_STAGES, WIKI_STAGES
 
 
-def elapsed(start: datetime | None, end: datetime | None) -> int | None:
+def elapsed(
+    start: datetime | None, end: datetime | None, *, on_timeline: bool = False,
+) -> int | None:
     if start is None or end is None or end < start:
         return None
-    return int((end - start).total_seconds() * 1000)
+    if on_timeline:
+        # 主阶段和整轮共用 UTC 毫秒刻度，保证相邻区间共用端点。明细按各自实际跨度计时。
+        start = start.replace(microsecond=start.microsecond // 1000 * 1000)
+        end = end.replace(microsecond=end.microsecond // 1000 * 1000)
+    return (end - start) // timedelta(milliseconds=1)
 
 
 def _stage(
@@ -55,7 +61,7 @@ def _stage(
         status=status,
         started_at=to_iso_z(start),
         ended_at=to_iso_z(end),
-        duration_ms=elapsed(start, end),
+        duration_ms=elapsed(start, end, on_timeline=code in MAIN_STAGES),
         attempt_count=attempts,
         error_code=error,
     )
@@ -528,8 +534,8 @@ async def document_trace(
         started_at=to_iso_z(run.started_at),
         ingest_finished_at=to_iso_z(run.ingest_finished_at),
         queue_duration_ms=elapsed(run.queued_at, run.started_at),
-        ingest_duration_ms=elapsed(run.started_at, run.ingest_finished_at),
-        total_duration_ms=elapsed(run.started_at, total_end),
+        ingest_duration_ms=elapsed(run.started_at, run.ingest_finished_at, on_timeline=True),
+        total_duration_ms=elapsed(run.started_at, total_end, on_timeline=True),
         error_code=error_code,
         trace_status="disabled" if not run.trace_id else "syncing",
         stages=main + [post],
