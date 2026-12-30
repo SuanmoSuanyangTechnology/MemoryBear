@@ -31,7 +31,8 @@ logger = logging.getLogger(__name__)
 
 
 class ImplicitMemoryGenerationService:
-    def __init__(self, runtime: ProfileRuntime, model_id: str, tenant_id: UUID):
+    def __init__(self, runtime: ProfileRuntime, model_id: str, tenant_id: UUID, end_user_id: str):
+        self.end_user_id = end_user_id
         self.data_source = MemoryDataSource(runtime.neo4j)
         self.repository = ImplicitProfileGenerationRepository(runtime.postgres)
         self.preference_analyzer = PreferenceAnalyzer(
@@ -59,7 +60,7 @@ class ImplicitMemoryGenerationService:
             raise ValueError(
                 f"Unable to get memory configuration for end_user {end_user_id}: {exc}"
             ) from exc
-        return cls(runtime, str(model_id), tenant_id)
+        return cls(runtime, str(model_id), tenant_id, str(user.id))
 
     async def extract_user_summaries(
         self, user_id: str, time_range: TimeRange | None = None, limit: int | None = None
@@ -408,9 +409,5 @@ class ImplicitMemoryGenerationService:
             logger.error(f"生成完整用户画像失败: {str(e)}", exc_info=True)
             raise
 
-    async def save_profile_cache(self, end_user_id: str, profile_data: dict) -> None:
-        try:
-            await self.repository.save_profile(end_user_id, profile_data)
-        except Exception as exc:
-            # Preserve the original save_profile_cache rollback/log-only behavior.
-            logger.error(f"保存用户画像失败: {str(exc)}", exc_info=True)
+    async def save_profile_cache(self, profile_data: dict) -> None:
+        await self.repository.save_profile(self.end_user_id, profile_data)

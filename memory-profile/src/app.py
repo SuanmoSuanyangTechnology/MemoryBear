@@ -30,7 +30,6 @@ from src.middleware.request_logging import RequestLoggingMiddleware
 from src.middleware.trace import TraceIdMiddleware
 from src.modules import router as modules_router
 from src.modules.emotion_analytics import admin_router as emotion_analytics_admin_router
-from src.modules.episodic_memory.routes import admin_router as episodic_memory_admin_router
 from src.modules.mcp import create_memory_mcp
 from src.runtime import ProfileRuntime
 from src.storage.bootstrap import ensure_storage_indexes
@@ -155,7 +154,6 @@ def create_app(
     # The management face arrives with its /api prefix preserved by the gateway, so
     # its codes and denominators are decided by the route, not by a caller value.
     application.include_router(emotion_analytics_admin_router)
-    application.include_router(episodic_memory_admin_router)
     # 权限声明启动对账：本服务挂出的编码必须能在目录里解析，对不上拒绝启动。
     from src.permission_runtime import validate_route_declarations
 

@@ -1,21 +1,37 @@
 """Queries for memory summaries and implicit-profile sources."""
 
-# 拼接 MemorySummary 查询条件子句（长期沉淀）。
-def build_episodic_where(
-    *, filter_dates: bool, filter_type: bool, match_translated_type: bool
-) -> str:
-    clauses = ["s.end_user_id = $end_user_id", "s.delete_at IS NULL"] # 固定条件
+# Neo4j datetime() raises on invalid dates. Validate the time and offset first,
+# then check the calendar day (including leap years) before parsing a string.
+_ISO_TIMESTAMP = (
+    "[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
+    "(T([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]([.][0-9]{1,9})?)?"
+    "(Z|[+-]((0[0-9]|1[0-7]):?[0-5][0-9]|18:?00))?)?"
+)
+
+_EPISODIC_CREATED_MS = f"""
+    WITH s, replace(trim(toStringOrNull(s.created_at)), ' ', 'T') AS stamp
+    WITH s, CASE
+        WHEN s.created_at IS NULL THEN null
+        WHEN s.created_at IS :: INTEGER THEN s.created_at
+        WHEN s.created_at IS :: LOCAL DATETIME | ZONED DATETIME
+            THEN datetime({{datetime: s.created_at, timezone: 'UTC'}}).epochMillis
+        WHEN stamp =~ '[+-]?[0-9]+' THEN toIntegerOrNull(stamp)
+        WHEN stamp =~ '{_ISO_TIMESTAMP}' THEN
+            CASE WHEN toInteger(substring(stamp, 8, 2)) <=
+                      (date(left(stamp, 7) + '-01') + duration('P1M') - duration('P1D')).day
+                 THEN datetime(stamp).epochMillis END
+    END AS created_ms
+"""
+
+
+def build_episodic_where(*, filter_dates: bool, filter_type: bool) -> str:
+    where = "s.end_user_id = $end_user_id AND s.delete_at IS NULL"
+    if filter_type:
+        where += " AND s.memory_type IN $types"
+    where += _EPISODIC_CREATED_MS
     if filter_dates:
-        clauses.append(
-            "datetime(s.created_at) >= datetime($start_iso) "
-            "AND datetime(s.created_at) <= datetime($end_iso)"
-        )
-    # 类型过滤二选一    
-    if match_translated_type:
-        clauses.append("(s.memory_type = $episodic_type OR s.memory_type = $chinese_type)")
-    elif filter_type:
-        clauses.append("s.memory_type = $episodic_type")
-    return " AND ".join(clauses)
+        where += " WHERE $start_ms <= created_ms < $end_ms"
+    return where
 
 
 # 统计指定用户未删除的 MemorySummary（长期沉淀）总数。
@@ -156,8 +172,8 @@ def build_episodic_page_query(where_str: str) -> str:
             s.name AS title,
             s.memory_type AS memory_type,
             s.content AS content,
-            s.created_at AS created_at
-        ORDER BY s.created_at DESC
+            created_ms AS created_at
+        ORDER BY created_at DESC, id
         SKIP $skip LIMIT $limit
         """
 
@@ -211,60 +227,3 @@ def build_implicit_summary_list_query(*, filter_start: bool, filter_end: bool) -
         LIMIT $limit
         """
     return query
-
-
-# The portal uses MemorySummary element IDs, not SceneCommunity business IDs.
-# Only pass native temporal values to datetime(). The repository parses legacy
-# strings individually because one invalid date would abort the whole query.
-_SUMMARY_CREATED_AT = """
-CASE WHEN s.created_at IS NULL THEN null
-     WHEN s.created_at IS :: LOCAL DATETIME | ZONED DATETIME
-       THEN datetime({datetime: s.created_at, timezone: 'UTC'}).epochMillis
-     ELSE coalesce(toIntegerOrNull(toStringOrNull(s.created_at)), toStringOrNull(s.created_at))
-END
-"""
-
-SUMMARY_OVERVIEW_QUERY = f"""
-MATCH (s:MemorySummary {{end_user_id: $uid}})
-WHERE s.delete_at IS NULL
-WITH s, {_SUMMARY_CREATED_AT} AS created
-RETURN count(s) AS total_all,
-       collect(CASE WHEN ($since IS NULL OR created IS :: STRING NOT NULL OR created >= $since)
-                     AND ($episodic_type = 'all' OR s.memory_type = $episodic_type)
-                     AND ($keyword = '' OR toLower(s.name) CONTAINS toLower($keyword))
-                THEN {{id: elementId(s), title: coalesce(nullIf(s.name, ''), '未命名'),
-                      type: coalesce(s.memory_type, ''), created_at: created}}
-               END) AS episodic_memories
-"""
-
-SUMMARY_DETAILS_QUERY = (
-    """
-MATCH (s:MemorySummary {end_user_id: $uid})
-WHERE elementId(s) = $summary_id AND s.delete_at IS NULL
-CALL (s) {
-    MATCH (s)-[:DERIVED_FROM_STATEMENT]->(st:Statement {end_user_id: $uid})
-    WHERE st.delete_at IS NULL AND st.statement <> ''
-    WITH DISTINCT st ORDER BY st.created_at, elementId(st)
-    RETURN collect(st.statement) AS content_records
-}
-CALL (s) {
-    MATCH (s)-[:DERIVED_FROM_STATEMENT]->(st:Statement {end_user_id: $uid})
-          -[:REFERENCES_ENTITY]->(e:ExtractedEntity {end_user_id: $uid})
-    WHERE st.delete_at IS NULL AND e.delete_at IS NULL
-      AND e.name <> '' AND e.activation_value IS NOT NULL
-    WITH e.name AS name, max(e.activation_value) AS score
-    ORDER BY score DESC, name LIMIT 3
-    RETURN collect(name) AS involved_objects
-}
-CALL (s) {
-    MATCH (s)-[:DERIVED_FROM_STATEMENT]->(st:Statement {end_user_id: $uid})
-    WHERE st.delete_at IS NULL AND st.emotion_type <> '' AND st.emotion_intensity IS NOT NULL
-    WITH st ORDER BY st.emotion_intensity DESC, elementId(st) LIMIT 1
-    RETURN head(collect(st.emotion_type)) AS emotion
-}
-"""
-    f"""RETURN elementId(s) AS id, coalesce(s.memory_type, '') AS episodic_type,
-       {_SUMMARY_CREATED_AT} AS created_at,
-       involved_objects, content_records, emotion
-"""
-)

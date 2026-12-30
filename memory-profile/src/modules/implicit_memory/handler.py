@@ -165,13 +165,18 @@ class ImplicitMemoryHandler:
             service = await ImplicitMemoryGenerationService.create(
                 self.runtime, end_user_id, context.workspace_id
             )
-            profile_data = await service.generate_complete_profile(user_id=end_user_id)
-            await service.save_profile_cache(end_user_id, profile_data)
-            profile_data["end_user_id"] = end_user_id
-            profile_data["cached"] = False
-            return ObjectApiResponse(data=profile_data, msg="用户画像生成成功")
+            profile_data = await service.generate_complete_profile(user_id=service.end_user_id)
         except Exception as exc:
             return _generation_error(exc, "用户画像生成", end_user_id)
+
+        try:
+            await service.save_profile_cache(profile_data)
+        except Exception:
+            logger.exception("保存用户画像失败: user=%s", service.end_user_id)
+            return failure(BizCode.PROFILE_STORAGE_ERROR, "用户画像保存失败")
+        profile_data["end_user_id"] = service.end_user_id
+        profile_data["cached"] = False
+        return ObjectApiResponse(data=profile_data, msg="用户画像生成成功")
 
 
 def _generation_error(e: Exception, operation: str, user_id: str = None) -> ApiResponse[Any]:

@@ -45,25 +45,3 @@ class DetailsData(BaseModel):
     summary: str = ""
     items: list[SceneItem]
     page: PageInfo
-
-
-class SummaryItem(BaseModel):
-    id: str
-    title: str
-    type: str
-    created_at: int | None
-
-
-class SummaryOverviewData(BaseModel):
-    total: int
-    total_all: int
-    episodic_memories: list[SummaryItem]
-
-
-class SummaryDetailsData(BaseModel):
-    id: str
-    created_at: int | None
-    involved_objects: list[str]
-    episodic_type: str
-    content_records: list[str]
-    emotion: str

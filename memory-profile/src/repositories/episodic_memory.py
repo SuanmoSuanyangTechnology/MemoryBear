@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-
 from elasticsearch import NotFoundError
 
-from src.common.normalization import datetime_to_epoch_ms
-from src.infrastructure.cypher.memory_summary import SUMMARY_DETAILS_QUERY, SUMMARY_OVERVIEW_QUERY
 from src.infrastructure.cypher.scene_community import (
     COMMUNITY_DETAILS_QUERY,
     COMMUNITY_OVERVIEW_QUERY,
@@ -64,16 +60,6 @@ class SceneCommunityNotFoundError(ValueError):
     """The business ID is absent from the authorized user's graph."""
 
 
-def _summary_created_at(value: int | str | None) -> int | None:
-    """Parse each timestamp separately so a malformed date cannot abort the query."""
-    if not isinstance(value, str):
-        return value
-    try:
-        return datetime_to_epoch_ms(datetime.fromisoformat(value))
-    except (ValueError, OverflowError):
-        return None
-
-
 class EpisodicMemoryRepository:
     def __init__(
         self,
@@ -84,39 +70,6 @@ class EpisodicMemoryRepository:
         self.elasticsearch = elasticsearch
         self.neo4j = neo4j
         self.read_backend = read_backend.strip().lower()
-
-    async def summary_overview(
-        self, uid: str, since: int | None, episodic_type: str, keyword: str
-    ) -> dict:
-        rows = await self.neo4j.read_query(
-            SUMMARY_OVERVIEW_QUERY,
-            uid=uid,
-            since=since,
-            episodic_type=episodic_type,
-            keyword=keyword,
-        )
-        result = rows[0]
-        items = []
-        for item in result["episodic_memories"]:
-            created = _summary_created_at(item["created_at"])
-            if since is not None and (created is None or created < since):
-                continue
-            item["created_at"] = created
-            items.append(item)
-        # Match Cypher's ORDER BY created DESC (nulls first), elementId(s).
-        items.sort(
-            key=lambda row: (row["created_at"] is not None, -(row["created_at"] or 0), row["id"])
-        )
-        result["episodic_memories"] = items
-        return result
-
-    async def summary_details(self, uid: str, summary_id: str) -> dict | None:
-        rows = await self.neo4j.read_query(SUMMARY_DETAILS_QUERY, uid=uid, summary_id=summary_id)
-        if not rows:
-            return None
-        row = rows[0]
-        row["created_at"] = _summary_created_at(row["created_at"])
-        return row
 
     @staticmethod
     def _ensure_complete_response(result):

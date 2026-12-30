@@ -80,7 +80,6 @@ async def portrait(
     request: Request,
     context: Context,
     end_user_id: str,
-    include_history: Annotated[bool, Query()] = False,
 ) -> ObjectApiResponse:
     return await _handler(request).portrait(context, end_user_id)
 
@@ -91,7 +90,6 @@ async def interest_areas(
     request: Request,
     context: Context,
     end_user_id: str,
-    include_trends: Annotated[bool, Query()] = False,
 ) -> ObjectApiResponse:
     return await _handler(request).interest_areas(context, end_user_id)
 

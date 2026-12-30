@@ -34,19 +34,3 @@ class DetailsRequest(BaseModel):
         if value != value.strip() or value.startswith("virtual:"):
             raise ValueError("无效社区 ID")
         return value
-
-
-class SummaryOverviewRequest(BaseModel):
-    """Filters sent by the summary-based MemorySkills page."""
-
-    end_user_id: str
-    time_range: Literal["all", "today", "this_week", "this_month"] = "all"
-    episodic_type: Literal[
-        "all", "conversation", "dialogue", "project_work", "learning", "decision", "important_event"
-    ] = "all"
-    title_keyword: str | None = None
-
-
-class SummaryDetailsRequest(BaseModel):
-    end_user_id: str
-    summary_id: str = Field(min_length=1)

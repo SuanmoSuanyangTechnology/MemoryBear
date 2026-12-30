@@ -10225,13 +10225,6 @@
     "GET /internal/v1/memory/implicit-memory/interest-areas/{end_user_id}": {
       "endpoint": "interest_areas",
       "parameters": {
-        "query:include_trends": {
-          "in": "query",
-          "annotation": "bool",
-          "required": false,
-          "default": false,
-          "constraints": []
-        },
         "path:end_user_id": {
           "in": "path",
           "annotation": "str",
@@ -10289,13 +10282,6 @@
     "GET /internal/v1/memory/implicit-memory/portrait/{end_user_id}": {
       "endpoint": "portrait",
       "parameters": {
-        "query:include_history": {
-          "in": "query",
-          "annotation": "bool",
-          "required": false,
-          "default": false,
-          "constraints": []
-        },
         "path:end_user_id": {
           "in": "path",
           "annotation": "str",
@@ -10431,11 +10417,11 @@
       }
     },
     "POST /internal/v1/memory/episodic-memory/details": {
-      "endpoint": "summary_details",
+      "endpoint": "details",
       "parameters": {
         "body:body": {
           "in": "body",
-          "annotation": "src.modules.episodic_memory.schemas.SummaryDetailsRequest",
+          "annotation": "src.modules.episodic_memory.schemas.DetailsRequest",
           "required": true,
           "default": null,
           "constraints": [],
@@ -10446,19 +10432,36 @@
               "default": null,
               "constraints": []
             },
-            "summary_id": {
+            "scene_community_id": {
               "annotation": "str",
               "required": true,
               "default": null,
               "constraints": [
                 "MinLen(min_length=1)"
               ]
+            },
+            "page": {
+              "annotation": "int",
+              "required": false,
+              "default": 1,
+              "constraints": [
+                "Ge(ge=1)"
+              ]
+            },
+            "pagesize": {
+              "annotation": "int",
+              "required": false,
+              "default": 20,
+              "constraints": [
+                "Ge(ge=1)",
+                "Le(le=100)"
+              ]
             }
           }
         }
       },
       "response": {
-        "model": "src.common.responses.ApiResponse[SummaryDetailsData]",
+        "model": "src.common.responses.ApiResponse[DetailsData]",
         "status_code": 200,
         "declared": [],
         "fields": {
@@ -10475,7 +10478,7 @@
             "constraints": []
           },
           "data": {
-            "annotation": "src.schemas.episodic_memory.SummaryDetailsData",
+            "annotation": "src.schemas.episodic_memory.DetailsData",
             "required": true,
             "default": null,
             "constraints": [],
@@ -10486,35 +10489,105 @@
                 "default": null,
                 "constraints": []
               },
+              "topic_name": {
+                "annotation": "Any",
+                "required": false,
+                "default": null,
+                "constraints": []
+              },
+              "topic_scope": {
+                "annotation": "Any",
+                "required": false,
+                "default": null,
+                "constraints": []
+              },
+              "category_l1": {
+                "annotation": "Any",
+                "required": false,
+                "default": null,
+                "constraints": []
+              },
+              "scene_count": {
+                "annotation": "int",
+                "required": false,
+                "default": 0,
+                "constraints": []
+              },
               "created_at": {
                 "annotation": "int | None",
-                "required": true,
+                "required": false,
                 "default": null,
                 "constraints": []
               },
-              "involved_objects": {
-                "annotation": "list[str]",
-                "required": true,
+              "updated_at": {
+                "annotation": "int | None",
+                "required": false,
                 "default": null,
                 "constraints": []
               },
-              "episodic_type": {
+              "summary": {
                 "annotation": "str",
-                "required": true,
-                "default": null,
+                "required": false,
+                "default": "",
                 "constraints": []
               },
-              "content_records": {
-                "annotation": "list[str]",
+              "items": {
+                "annotation": "list[src.schemas.episodic_memory.SceneItem]",
                 "required": true,
                 "default": null,
-                "constraints": []
+                "constraints": [],
+                "fields": {
+                  "id": {
+                    "annotation": "str",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "topic_scope": {
+                    "annotation": "Any",
+                    "required": false,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "content": {
+                    "annotation": "str",
+                    "required": false,
+                    "default": "",
+                    "constraints": []
+                  }
+                }
               },
-              "emotion": {
-                "annotation": "str",
+              "page": {
+                "annotation": "src.schemas.episodic_memory.PageInfo",
                 "required": true,
                 "default": null,
-                "constraints": []
+                "constraints": [],
+                "fields": {
+                  "page": {
+                    "annotation": "int",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "pagesize": {
+                    "annotation": "int",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "total": {
+                    "annotation": "int",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "hasnext": {
+                    "annotation": "bool",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  }
+                }
               }
             }
           },
@@ -10534,11 +10607,11 @@
       }
     },
     "POST /internal/v1/memory/episodic-memory/overview": {
-      "endpoint": "summary_overview",
+      "endpoint": "overview",
       "parameters": {
         "body:body": {
           "in": "body",
-          "annotation": "src.modules.episodic_memory.schemas.SummaryOverviewRequest",
+          "annotation": "src.modules.episodic_memory.schemas.OverviewRequest",
           "required": true,
           "default": null,
           "constraints": [],
@@ -10549,29 +10622,48 @@
               "default": null,
               "constraints": []
             },
-            "time_range": {
-              "annotation": "Literal[all, today, this_week, this_month]",
+            "category_l1": {
+              "annotation": "str | None",
               "required": false,
-              "default": "all",
-              "constraints": []
+              "default": null,
+              "constraints": [
+                "MinLen(min_length=1)"
+              ]
             },
-            "episodic_type": {
-              "annotation": "Literal[all, conversation, dialogue, project_work, learning, decision, important_event]",
-              "required": false,
-              "default": "all",
-              "constraints": []
-            },
-            "title_keyword": {
+            "keyword": {
               "annotation": "str | None",
               "required": false,
               "default": null,
               "constraints": []
+            },
+            "sort": {
+              "annotation": "Literal[scene_count_desc, created_at_desc, updated_at_desc]",
+              "required": false,
+              "default": "scene_count_desc",
+              "constraints": []
+            },
+            "page": {
+              "annotation": "int",
+              "required": false,
+              "default": 1,
+              "constraints": [
+                "Ge(ge=1)"
+              ]
+            },
+            "pagesize": {
+              "annotation": "int",
+              "required": false,
+              "default": 20,
+              "constraints": [
+                "Ge(ge=1)",
+                "Le(le=100)"
+              ]
             }
           }
         }
       },
       "response": {
-        "model": "src.common.responses.ApiResponse[SummaryOverviewData]",
+        "model": "src.common.responses.ApiResponse[OverviewData]",
         "status_code": 200,
         "declared": [],
         "fields": {
@@ -10588,7 +10680,7 @@
             "constraints": []
           },
           "data": {
-            "annotation": "src.schemas.episodic_memory.SummaryOverviewData",
+            "annotation": "src.schemas.episodic_memory.OverviewData",
             "required": true,
             "default": null,
             "constraints": [],
@@ -10599,14 +10691,8 @@
                 "default": null,
                 "constraints": []
               },
-              "total_all": {
-                "annotation": "int",
-                "required": true,
-                "default": null,
-                "constraints": []
-              },
-              "episodic_memories": {
-                "annotation": "list[src.schemas.episodic_memory.SummaryItem]",
+              "items": {
+                "annotation": "list[src.schemas.episodic_memory.CommunityItem]",
                 "required": true,
                 "default": null,
                 "constraints": [],
@@ -10617,20 +10703,70 @@
                     "default": null,
                     "constraints": []
                   },
-                  "title": {
-                    "annotation": "str",
-                    "required": true,
+                  "topic_name": {
+                    "annotation": "Any",
+                    "required": false,
                     "default": null,
                     "constraints": []
                   },
-                  "type": {
-                    "annotation": "str",
-                    "required": true,
+                  "topic_scope": {
+                    "annotation": "Any",
+                    "required": false,
                     "default": null,
+                    "constraints": []
+                  },
+                  "category_l1": {
+                    "annotation": "Any",
+                    "required": false,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "scene_count": {
+                    "annotation": "int",
+                    "required": false,
+                    "default": 0,
                     "constraints": []
                   },
                   "created_at": {
                     "annotation": "int | None",
+                    "required": false,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "updated_at": {
+                    "annotation": "int | None",
+                    "required": false,
+                    "default": null,
+                    "constraints": []
+                  }
+                }
+              },
+              "page": {
+                "annotation": "src.schemas.episodic_memory.PageInfo",
+                "required": true,
+                "default": null,
+                "constraints": [],
+                "fields": {
+                  "page": {
+                    "annotation": "int",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "pagesize": {
+                    "annotation": "int",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "total": {
+                    "annotation": "int",
+                    "required": true,
+                    "default": null,
+                    "constraints": []
+                  },
+                  "hasnext": {
+                    "annotation": "bool",
                     "required": true,
                     "default": null,
                     "constraints": []
