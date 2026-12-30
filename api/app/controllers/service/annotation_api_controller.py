@@ -4,6 +4,7 @@
 认证方式: API Key (scope: app)
 """
 import uuid
+from types import SimpleNamespace
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -11,6 +12,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.api_key_auth import require_api_key_self_db
+from app.core.app_access import ensure_app_access
 from app.core.error_codes import BizCode
 from app.core.exceptions import BusinessException
 from app.core.logging_config import get_business_logger
@@ -31,6 +33,7 @@ async def _get_annotation_context(
     api_key_auth: ApiKeyAuth,
     db: AsyncSession,
     check_enabled: bool = False,
+    write: bool = True,
 ):
     """从 API Key 认证信息构建标注上下文。"""
     app_id = api_key_auth.resource_id
@@ -40,6 +43,16 @@ async def _get_annotation_context(
         db, api_key_auth.api_key_id, workspace_id
     )
     current_user_id = api_key.creator.id
+
+    await db.run_sync(
+        ensure_app_access,
+        SimpleNamespace(
+            tenant_id=api_key_auth.tenant_id,
+            current_workspace_id=workspace_id,
+        ),
+        app_id,
+        write=write,
+    )
 
     setting = None
     if check_enabled:
@@ -91,7 +104,9 @@ async def list_annotations(
     pagesize: int = Query(20, ge=1, le=100, description="每页数量，最大 100"),
 ):
     """获取当前应用的标注列表，支持分页和关键词搜索。"""
-    app_id, _, _, _ = await _get_annotation_context(api_key_auth, db)
+    app_id, _, _, _ = await _get_annotation_context(
+        api_key_auth, db, write=False
+    )
     conditions = [AppAnnotation.app_id == app_id, AppAnnotation.is_active == 1]
     if search:
         conditions.append(
@@ -169,7 +184,9 @@ async def get_annotation_settings(
     db: AsyncSession = Depends(get_async_db),
 ):
     """获取当前应用的标注设置。"""
-    app_id, workspace_id, _, _ = await _get_annotation_context(api_key_auth, db)
+    app_id, workspace_id, _, _ = await _get_annotation_context(
+        api_key_auth, db, write=False
+    )
     setting = await db.scalar(
         select(AppAnnotationSetting).where(AppAnnotationSetting.app_id == app_id)
     )
@@ -251,10 +268,11 @@ async def update_annotation(
     annotation = await db.scalar(
         select(AppAnnotation).where(
             AppAnnotation.id == annotation_id,
+            AppAnnotation.app_id == app_id,
             AppAnnotation.is_active == 1,
         )
     )
-    if not annotation or str(annotation.app_id) != str(app_id):
+    if not annotation:
         raise BusinessException("标注不存在", BizCode.NOT_FOUND)
 
     embedding = None
@@ -293,10 +311,11 @@ async def delete_annotation(
     annotation = await db.scalar(
         select(AppAnnotation).where(
             AppAnnotation.id == annotation_id,
+            AppAnnotation.app_id == app_id,
             AppAnnotation.is_active == 1,
         )
     )
-    if not annotation or str(annotation.app_id) != str(app_id):
+    if not annotation:
         raise BusinessException("标注不存在", BizCode.NOT_FOUND)
 
     annotation.is_active = 0

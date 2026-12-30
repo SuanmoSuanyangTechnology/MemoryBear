@@ -184,8 +184,22 @@ class AssetReleaseResolver:
             raise BusinessException("发布版本不存在或已下线", BizCode.RELEASE_NOT_FOUND)
         return release
 
-    def can_access(self, *, app_id: uuid.UUID, workspace_id: uuid.UUID | None) -> bool:
+    def can_access(
+        self, *, app_id: uuid.UUID, workspace_id: uuid.UUID | None,
+        reference_tenant_id: uuid.UUID | None = None,
+    ) -> bool:
         """Boolean form for guards that must not raise."""
+
+        if reference_tenant_id is not None:
+            # A local copy or legacy share does not grant read access to the source app.
+            reference = _installation_stmt(app_id, workspace_id).where(
+                AppAssetInstallation.link_mode == LinkMode.REFERENCE,
+                AppAssetInstallation.tenant_id == reference_tenant_id,
+                AppAsset.tenant_id == reference_tenant_id,
+                AppAsset.is_active.is_(True),
+                AppAsset.status == AssetStatus.PUBLISHED,
+            )
+            return self.db.scalar(reference.exists().select()) is True
 
         try:
             self.resolve(app_id=app_id, workspace_id=workspace_id)
@@ -253,8 +267,20 @@ class AsyncAssetReleaseResolver:
         return release
 
     async def can_access(
-        self, *, app_id: uuid.UUID, workspace_id: uuid.UUID | None
+        self, *, app_id: uuid.UUID, workspace_id: uuid.UUID | None,
+        reference_tenant_id: uuid.UUID | None = None,
     ) -> bool:
+        if reference_tenant_id is not None:
+            # A local copy or legacy share does not grant read access to the source app.
+            reference = _installation_stmt(app_id, workspace_id).where(
+                AppAssetInstallation.link_mode == LinkMode.REFERENCE,
+                AppAssetInstallation.tenant_id == reference_tenant_id,
+                AppAsset.tenant_id == reference_tenant_id,
+                AppAsset.is_active.is_(True),
+                AppAsset.status == AssetStatus.PUBLISHED,
+            )
+            return await self.db.scalar(reference.exists().select()) is True
+
         try:
             await self.resolve(app_id=app_id, workspace_id=workspace_id)
         except BusinessException:

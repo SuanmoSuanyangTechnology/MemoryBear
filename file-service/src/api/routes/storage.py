@@ -13,22 +13,16 @@ applies SSRF checks before any outbound request.
 
 from __future__ import annotations
 
-import asyncio
-import ipaddress
 import logging
 import mimetypes
-import os
-import socket
 import uuid
-from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
-from urllib.parse import quote, unquote, urljoin, urlparse
+from urllib.parse import quote
 
-import httpx
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
-
 from mem_permission.enforcement import exempt
+from mem_url_safety import PublicUrlError, fetch_file_info
 
 from ...auth import Principal
 from ...config import settings
@@ -144,75 +138,6 @@ async def _stream_remote_file(
     )
 
 
-def _is_forbidden_address(address: str) -> bool:
-    ip = ipaddress.ip_address(address)
-    return (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_reserved
-        or ip.is_multicast
-        or ip.is_unspecified
-    )
-
-
-async def _assert_public_url(url: str) -> None:
-    """Reject non-http(s) URLs and hosts resolving to non-public addresses.
-
-    Every address family is checked and one forbidden answer rejects the URL.
-    ``socket.getaddrinfo`` is blocking, so it runs on the default executor.
-    """
-    parsed = urlparse(url)
-    if parsed.scheme not in _ALLOWED_URL_SCHEMES or not parsed.hostname:
-        raise BusinessException(
-            "Only http/https URLs are supported", BizCode.BAD_REQUEST)
-    if settings.file_info_allow_private_networks:
-        return
-    loop = asyncio.get_running_loop()
-    try:
-        addresses = await loop.run_in_executor(
-            None, socket.getaddrinfo, parsed.hostname, None)
-    except OSError as e:
-        raise BusinessException(
-            "Failed to resolve file URL host", BizCode.BAD_REQUEST) from e
-    for info in addresses:
-        try:
-            forbidden = _is_forbidden_address(info[4][0])
-        except ValueError:
-            forbidden = True
-        if forbidden:
-            raise BusinessException(
-                "Access to private network addresses is not allowed",
-                BizCode.BAD_REQUEST,
-            )
-
-
-async def _request_following_redirects(
-    request: Callable[[str], Awaitable[httpx.Response]],
-    url: str,
-) -> httpx.Response:
-    """Issue ``request(url)`` and follow up to ``_MAX_REDIRECTS`` redirects.
-
-    Every ``Location`` target is re-validated with ``_assert_public_url`` before
-    the next request is issued, so a public host cannot bounce the probe onto
-    an internal address. The HTTP method is preserved across hops and a 3xx
-    response without a ``Location`` header is returned as the final response.
-    """
-    current_url = url
-    redirects = 0
-    while True:
-        response = await request(current_url)
-        location = response.headers.get("Location")
-        if response.status_code not in _REDIRECT_STATUS_CODES or not location:
-            return response
-        redirects += 1
-        if redirects > _MAX_REDIRECTS:
-            raise BusinessException("Too many redirects", BizCode.BAD_REQUEST)
-        next_url = urljoin(current_url, location)
-        await _assert_public_url(next_url)
-        current_url = next_url
-
-
 @router.post("/files")
 @exempt("跨菜单共享上传，租户和空间取自已认证调用者")
 async def upload_file(
@@ -252,83 +177,20 @@ async def upload_file(
 @router.get("/files/info-by-url")
 async def get_file_info_by_url(url: str):
     """Get file information by network URL (no authentication required)."""
-    api_logger.info(f"File info by URL request: url={url}")
-    await _assert_public_url(url)
-
+    api_logger.info("File info by URL request")
     try:
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
-            # Try HEAD request first
-            response = await _request_following_redirects(client.head, url)
-
-            # Some servers don't support HEAD; fall back to GET
-            if response.status_code != 200:
-                api_logger.info(
-                    f"HEAD request failed with {response.status_code}, trying GET request")
-                response = await _request_following_redirects(client.get, url)
-
-                if response.status_code != 200:
-                    api_logger.error(
-                        f"Failed to fetch file info: HTTP {response.status_code}")
-                    raise BusinessException(
-                        f"Unable to access file: HTTP {response.status_code}",
-                        BizCode.BAD_REQUEST,
-                    )
-
-            file_size = response.headers.get("Content-Length")
-            if file_size:
-                file_size = int(file_size)
-            elif hasattr(response, "content"):
-                file_size = len(response.content)
-            else:
-                file_size = None
-
-            content_type = response.headers.get(
-                "Content-Type", "application/octet-stream")
-            content_type = content_type.split(";")[0].strip()
-
-            file_name = None
-            content_disposition = response.headers.get("Content-Disposition")
-            if content_disposition and "filename=" in content_disposition:
-                parts = content_disposition.split("filename=")
-                if len(parts) > 1:
-                    file_name = parts[1].strip('"').strip("'")
-
-            if not file_name:
-                parsed_url = urlparse(url)
-                file_name = unquote(os.path.basename(parsed_url.path)) or "unknown"
-
-            _, file_ext = os.path.splitext(file_name)
-
-            # If no extension found, infer from content type
-            if not file_ext:
-                ext = mimetypes.guess_extension(content_type)
-                if ext:
-                    file_ext = ext
-                    file_name = f"{file_name}{file_ext}"
-
-            api_logger.info(
-                f"File info retrieved: name={file_name}, size={file_size}, "
-                f"type={content_type}")
-
-            return ok(
-                data={
-                    "url": url,
-                    "file_name": file_name,
-                    "file_ext": file_ext.lower() if file_ext else "",
-                    "file_size": file_size,
-                    "content_type": content_type,
-                },
-                msg="File information retrieved successfully",
-            )
-    except BusinessException:
-        raise
-    except Exception as e:
-        api_logger.error(f"Unexpected error: {e}")
-        raise BusinessException(
-            "Failed to retrieve file information",
-            BizCode.INTERNAL_ERROR,
-            500,
-        ) from e
+        data = await fetch_file_info(
+            url,
+            allow_private_networks=settings.file_info_allow_private_networks,
+            max_redirects=settings.file_info_max_redirects,
+            max_response_bytes=settings.file_info_max_response_bytes,
+            total_timeout_seconds=settings.file_info_total_timeout_seconds,
+        )
+        return ok(data=data, msg="File information retrieved successfully")
+    except PublicUrlError as exc:
+        api_logger.warning("File info by URL rejected reason=%s", exc.reason)
+        code = BizCode.INVALID_PARAMETER if exc.is_invalid_parameter else BizCode.BAD_REQUEST
+        raise BusinessException("Unable to access file URL", code, 400) from None
 
 
 @router.get("/files/{file_id}/status")

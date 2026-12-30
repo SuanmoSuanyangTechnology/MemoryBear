@@ -490,7 +490,6 @@ def _check_workspace_access_sync(db: Session, user: User, workspace_id: uuid.UUI
 
     # 3) 普通用户使用权限服务检查访问权限
     from app.core.permissions import permission_service, Subject, Resource, Action
-    from app.core.permissions.policies import WorkspaceMemberPolicy, SameTenantSuperuserPolicy
 
     # Check if user is a member
     member = workspace_repository.get_member_in_workspace(
@@ -500,12 +499,6 @@ def _check_workspace_access_sync(db: Session, user: User, workspace_id: uuid.UUI
 
     subject = Subject.from_user(user, workspace_memberships=workspace_memberships)
     resource = Resource.from_workspace(workspace)
-
-    # Add workspace member policy
-    temp_service = permission_service
-    if member:
-        temp_service.add_policy(WorkspaceMemberPolicy(allowed_actions={Action.READ, Action.UPDATE, Action.MANAGE}))
-    temp_service.add_policy(SameTenantSuperuserPolicy())
 
     try:
         permission_service.require_permission(
@@ -715,7 +708,6 @@ async def _check_workspace_access_async(user, workspace_id: uuid.UUID):
 
         # 3) 普通用户检查 membership
         from app.core.permissions import permission_service, Subject, Resource, Action
-        from app.core.permissions.policies import WorkspaceMemberPolicy, SameTenantSuperuserPolicy
 
         member_result = await db.execute(
             select(WorkspaceMember).where(
@@ -729,11 +721,6 @@ async def _check_workspace_access_async(user, workspace_id: uuid.UUID):
 
         subject = Subject.from_user(user, workspace_memberships=workspace_memberships)
         resource = Resource.from_workspace(workspace)
-
-        temp_service = permission_service
-        if member:
-            temp_service.add_policy(WorkspaceMemberPolicy(allowed_actions={Action.READ, Action.UPDATE, Action.MANAGE}))
-        temp_service.add_policy(SameTenantSuperuserPolicy())
 
         try:
             permission_service.require_permission(subject, Action.READ, resource, error_message="Forbidden")

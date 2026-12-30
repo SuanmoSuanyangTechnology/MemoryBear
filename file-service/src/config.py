@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     file_url_expires: int = 3600
     max_file_size: int = 52428800
     file_info_allow_private_networks: bool = False  # info-by-url SSRF 例外开关
+    file_info_max_response_bytes: int = 10 * 1024 * 1024
+    file_info_total_timeout_seconds: float = 10.0
+    file_info_max_redirects: int = 5
     secret_key: SecretStr = SecretStr("")         # 与老单体同值，签名 URL
     storage_type: str = "local"
     # A non-default absolute value is the local storage root (share it between

@@ -72,31 +72,39 @@ async def get_documents_paginated_async(
 
 
 def create_document(
-        db: Session, document: DocumentCreate, current_user: User
+        db: Session,
+        document: DocumentCreate,
+        current_user: User,
+        *,
+        commit: bool = True,
 ) -> Document:
     business_logger.info(f"Create a document: {document.file_name}, creator: {current_user.username}")
 
     try:
         document.created_by = current_user.id
         db_document = document_repository.create_document(
-            db=db, document=document
+            db=db, document=document, commit=commit
         )
         business_logger.info(f"The document has been successfully created: {document.file_name} (ID: {db_document.id}), creator: {current_user.username}")
         return db_document
     except Exception as e:
-        business_logger.error(f"Failed to create a document: {document.file_name} - {str(e)}")
+        business_logger.error("Failed to create document kb_id=%s error_type=%s", document.kb_id, type(e).__name__)
         raise
 
 
 async def create_document_async(
-        db: AsyncSession, document: DocumentCreate, current_user: User
+        db: AsyncSession,
+        document: DocumentCreate,
+        current_user: User,
+        *,
+        commit: bool = True,
 ) -> Document:
     business_logger.info(f"Create a document (async): {document.file_name}, creator: {current_user.username}")
 
     try:
         document.created_by = current_user.id
         db_document = await document_repository.create_document_async(
-            db=db, document=document
+            db=db, document=document, commit=commit
         )
         business_logger.info(
             f"The document has been successfully created (async): "

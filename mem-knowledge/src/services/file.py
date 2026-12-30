@@ -16,6 +16,8 @@ from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from error_core.codes import BizCode
+from mem_storage import UnsafeStorageKey
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -134,6 +136,8 @@ class UploadSaveResult:
 
     def unwrap(self) -> UploadOutcome:
         """Adapt back to the legacy result or original exception type."""
+        if isinstance(self.error, UnsafeStorageKey):
+            raise KnowledgeError.from_code("KB_VALIDATION_ERROR", response_code=BizCode.INVALID_PARAMETER)
         if self.error is not None:
             raise self.error
         assert self.outcome is not None
@@ -483,7 +487,7 @@ async def save_upload(
 ) -> UploadOutcome:
     """保留自定义文本上传的存储补偿行为。"""
     result = await save_upload_result(runtime, storage, plan, principal, content, content_type)
-    if result.error is not None and result.object_saved and not result.committed:
+    if result.error is not None and result.state == "not_committed":
         await compensate_storage_upload(storage, plan.file_key)
     return result.unwrap()
 

@@ -18,12 +18,20 @@ class UserRepository:
     def __init__(self, db: Session):
         self.db = db
 
-    def get_user_by_id(self, user_id: uuid.UUID) -> Optional[User]:
+    def get_user_by_id(
+        self, user_id: uuid.UUID, tenant_id: Optional[uuid.UUID] = None
+    ) -> Optional[User]:
         """根据 ID 获取用户（租户禁用时返回 None）"""
         db_logger.debug(f"根据 ID 查询用户：user_id={user_id}")
         
         try:
-            user = self.db.query(User).options(joinedload(User.tenant)).filter(User.id == user_id, User.is_active.is_(True)).first()
+            query = self.db.query(User).options(joinedload(User.tenant)).filter(
+                User.id == user_id,
+                User.is_active.is_(True),
+            )
+            if tenant_id is not None:
+                query = query.filter(User.tenant_id == tenant_id)
+            user = query.first()
             if user:
                 # 检查租户状态，租户禁用时返回 None
                 if user.tenant and not user.tenant.is_active:
@@ -81,12 +89,18 @@ class UserRepository:
         except Exception as e:
             db_logger.error(f"查询超级用户失败: {str(e)}")
             raise
-    def check_superuser_only(self) -> bool:
-        """检查是否只有一个超级用户"""
+    def check_superuser_only(self, tenant_id: Optional[uuid.UUID] = None) -> bool:
+        """检查全局或指定租户内是否只有一个有效超级用户"""
         db_logger.debug("检查是否只有一个超级用户")
         
         try:
-            count = self.db.query(User).options(joinedload(User.tenant)).filter(User.is_active.is_(True)).filter(User.is_superuser.is_(True)).count()
+            query = self.db.query(User).options(joinedload(User.tenant)).filter(
+                User.is_active.is_(True),
+                User.is_superuser.is_(True),
+            )
+            if tenant_id is not None:
+                query = query.filter(User.tenant_id == tenant_id)
+            count = query.count()
             return count == 1
         except Exception as e:
             db_logger.error(f"检查超级用户数量失败: {str(e)}")
@@ -293,13 +307,20 @@ class UserRepository:
 
 
 # 便利函数，保持向后兼容
-def get_user_by_id(db: Session, user_id: uuid.UUID) -> Optional[User]:
+def get_user_by_id(
+    db: Session, user_id: uuid.UUID, tenant_id: Optional[uuid.UUID] = None
+) -> Optional[User]:
     """根据ID获取用户"""
-    return UserRepository(db).get_user_by_id(user_id)
+    return UserRepository(db).get_user_by_id(user_id, tenant_id=tenant_id)
 
-def get_user_by_id_regardless_active(db: Session, user_id: uuid.UUID) -> Optional[User]:
+def get_user_by_id_regardless_active(
+    db: Session, user_id: uuid.UUID, tenant_id: Optional[uuid.UUID] = None
+) -> Optional[User]:
     """根据ID获取用户（不过滤 is_active，用于启用/禁用场景）"""
-    return db.query(User).filter(User.id == user_id).first()
+    query = db.query(User).options(joinedload(User.tenant)).filter(User.id == user_id)
+    if tenant_id is not None:
+        query = query.filter(User.tenant_id == tenant_id)
+    return query.first()
 
 def get_user_by_email(db: Session, email: str) -> Optional[User]:
     """根据邮箱获取用户"""
@@ -313,9 +334,11 @@ def get_superuser(db: Session) -> Optional[User]:
     """获取超级用户"""
     return UserRepository(db).get_superuser()
 
-def check_superuser_only(db: Session) -> Optional[User]:
-    """检查是否只有一个超级用户"""
-    return UserRepository(db).check_superuser_only()
+def check_superuser_only(
+    db: Session, tenant_id: Optional[uuid.UUID] = None
+) -> bool:
+    """检查全局或指定租户内是否只有一个有效超级用户"""
+    return UserRepository(db).check_superuser_only(tenant_id=tenant_id)
 
 def create_user(
     db: Session, 

@@ -487,7 +487,7 @@ async def upload_workspace_file(
         # chunk was read, not that the client sent an empty body.
         if stream.total == 0 and declared_size is None:
             raise BusinessException("The file is empty.", BizCode.BAD_REQUEST)
-        if isinstance(e.cause, _UploadTooLarge):
+        if isinstance(e.cause or e.__cause__, _UploadTooLarge):
             raise BusinessException(
                 f"The file size exceeds the {max_file_size} byte limit",
                 BizCode.FILE_TOO_LARGE,

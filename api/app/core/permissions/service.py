@@ -9,10 +9,11 @@ from typing import List, Optional
 from app.core.permissions.models import Subject, Resource, Action
 from app.core.permissions.policies import (
     PermissionPolicy,
-    SuperuserPolicy,
     OwnerPolicy,
     TenantPolicy,
     SelfAccessPolicy,
+    WorkspaceMemberPolicy,
+    SameTenantSuperuserPolicy,
 )
 from app.core.exceptions import PermissionDeniedException
 from app.core.logging_config import get_logger
@@ -32,10 +33,11 @@ class PermissionService:
         # Default policy chain - order matters for performance
         # Most common/permissive policies first
         self.policies: List[PermissionPolicy] = [
-            SuperuserPolicy(),  # Check superuser first (most common bypass)
+            SameTenantSuperuserPolicy(),  # Tenant-scoped admin access
             OwnerPolicy(),      # Then check ownership
             SelfAccessPolicy(), # Then self-access for user resources
             TenantPolicy(),     # Finally tenant-level access
+            WorkspaceMemberPolicy(allowed_actions={Action.READ, Action.MANAGE}),
         ]
     
     def add_policy(self, policy: PermissionPolicy, position: Optional[int] = None):
@@ -77,6 +79,25 @@ class PermissionService:
         Returns:
             True if any policy grants permission, False otherwise
         """
+        # Tenant isolation is a hard boundary. No policy may grant access across
+        # tenants or when either side is missing a tenant identity.
+        if (
+            not subject.tenant_id
+            or not resource.tenant_id
+            or subject.tenant_id != resource.tenant_id
+        ):
+            logger.warning(
+                "permission_tenant_mismatch: subject_id=%s action=%s "
+                "resource_type=%s resource_id=%s subject_tenant=%s resource_tenant=%s",
+                subject.id,
+                action.value,
+                resource.type.value,
+                resource.id,
+                subject.tenant_id,
+                resource.tenant_id,
+            )
+            return False
+
         # Policy chain: any policy can grant permission (OR logic)
         for policy in self.policies:
             try:

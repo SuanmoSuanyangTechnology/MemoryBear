@@ -104,8 +104,10 @@ async def target_user_guard(request: Request, user: User, db: AsyncSession) -> b
     target_id = uuid.UUID(str(user_id))
     if target_id == user.id:
         return True
-    target = await db.get(User, target_id)
-    if target is None or target.tenant_id != user.tenant_id:
+    target = await db.scalar(
+        select(User).where(User.id == target_id, User.tenant_id == user.tenant_id)
+    )
+    if target is None:
         raise _denied()
     tenant = await db.get(Tenants, target.tenant_id)
     if tenant is not None and not tenant.is_active:

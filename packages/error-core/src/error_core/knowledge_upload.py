@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from os.path import splitext
 from typing import Any, Literal
 from uuid import UUID
 
@@ -18,6 +19,35 @@ from .messages import fallback_message, user_message
 
 FILE_UPLOAD_PATH = "/files/v1/file"
 INTERNAL_UPLOAD_PREFIX = "/internal/v2"
+
+DOCUMENT_UPLOAD_EXTENSIONS = (
+    ".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx", ".csv",
+    ".txt", ".md", ".markdown", ".htm", ".html", ".json", ".jsonl", ".ldjson",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp3", ".wav", ".mp4", ".mov",
+)
+
+
+class InvalidUploadFilename(ValueError):
+    """The upload name is unsafe independently of its file format."""
+
+
+def validate_upload_filename(filename: str) -> str:
+    """Reject path-like upload names and return their normalized extension."""
+
+    if not filename or filename in {".", ".."}:
+        raise InvalidUploadFilename("invalid filename")
+    if any(ord(char) < 32 or ord(char) == 127 for char in filename):
+        raise InvalidUploadFilename("invalid filename")
+    if "/" in filename or "\\" in filename:
+        raise InvalidUploadFilename("invalid filename")
+    return splitext(filename)[1].lower()
+
+
+def validate_document_upload_filename(filename: str) -> str:
+    extension = validate_upload_filename(filename)
+    if extension not in DOCUMENT_UPLOAD_EXTENSIONS:
+        raise ValueError("unsupported extension")
+    return extension
 
 
 class UploadKind(StrEnum):

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from urllib.parse import quote
 
 from app.core.error_codes import BizCode
+from app.core.app_access import ensure_app_access
 from app.core.exceptions import BusinessException
 from app.core.logging_config import get_business_logger
 from app.core.response_utils import success, fail
@@ -1551,6 +1552,7 @@ async def run_single_workflow_node(
     - 系统变量: "sys.message"、"sys.files"
     """
     workspace_id = current_user.current_workspace_id
+    ensure_app_access(db, current_user, app_id, write=True)
     config = workflow_service.get_workflow_config(app_id)
     if not config:
         raise BusinessException("工作流配置不存在，无法运行", BizCode.CONFIG_MISSING)
@@ -1634,10 +1636,7 @@ async def update_workflow_node_cache(
         current_user: Annotated[User, Depends(get_current_user)] = None,
         workflow_service: Annotated[WorkflowService, Depends(get_workflow_service)] = None,
 ):
-    workspace_id = current_user.current_workspace_id
-    service = AppService(db)
-    app = service._get_app_or_404(app_id)
-    service._validate_app_accessible(app, workspace_id)
+    ensure_app_access(db, current_user, app_id, write=True)
     result = workflow_service.update_node_cache(
         app_id=app_id,
         node_id=node_id,
@@ -1658,10 +1657,7 @@ async def invalidate_workflow_node_cache(
         current_user: Annotated[User, Depends(get_current_user)] = None,
         workflow_service: Annotated[WorkflowService, Depends(get_workflow_service)] = None,
 ):
-    workspace_id = current_user.current_workspace_id
-    service = AppService(db)
-    app = service._get_app_or_404(app_id)
-    service._validate_app_accessible(app, workspace_id)
+    ensure_app_access(db, current_user, app_id, write=True)
     affected = workflow_service.invalidate_node_cache(app_id=app_id, node_id=node_id)
     if affected <= 0:
         raise BusinessException("节点缓存不存在", BizCode.NOT_FOUND)
@@ -1676,10 +1672,7 @@ async def reset_workflow_debug_cache(
         current_user: Annotated[User, Depends(get_current_user)] = None,
         workflow_service: Annotated[WorkflowService, Depends(get_workflow_service)] = None,
 ):
-    workspace_id = current_user.current_workspace_id
-    service = AppService(db)
-    app = service._get_app_or_404(app_id)
-    service._validate_app_accessible(app, workspace_id)
+    ensure_app_access(db, current_user, app_id, write=True)
     result = workflow_service.reset_workflow_debug_cache(app_id=app_id)
     return success(data=result)
 
@@ -1711,9 +1704,7 @@ async def rerun_workflow_node(
         workflow_service: Annotated[WorkflowService, Depends(get_workflow_service)] = None,
 ):
     workspace_id = current_user.current_workspace_id
-    service = AppService(db)
-    app = service._get_app_or_404(app_id)
-    service._validate_app_accessible(app, workspace_id)
+    ensure_app_access(db, current_user, app_id, write=True)
     config = workflow_service.get_workflow_config(app_id)
     if not config:
         raise BusinessException("工作流配置不存在，无法运行", BizCode.CONFIG_MISSING)

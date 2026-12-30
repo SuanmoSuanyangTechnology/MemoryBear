@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import or_
+from sqlalchemy import or_, update
 from sqlalchemy.orm import Session
 
 from ..models.annotation_model import (
@@ -53,10 +53,11 @@ class AnnotationRepository:
         self.db.refresh(annotation)
         return annotation
 
-    def get_by_id(self, annotation_id: UUID) -> AppAnnotation | None:
+    def get_by_id(self, app_id: UUID, annotation_id: UUID) -> AppAnnotation | None:
         """Fetch an active annotation by id."""
 
         return self.db.query(AppAnnotation).filter(
+            AppAnnotation.app_id == app_id,
             AppAnnotation.id == annotation_id,
             AppAnnotation.is_active == 1,
         ).first()
@@ -89,8 +90,17 @@ class AnnotationRepository:
         ).limit(pagesize).all()
         return items, total
 
+    @staticmethod
+    def _active_update(app_id: UUID, annotation_id: UUID):
+        return update(AppAnnotation).where(
+            AppAnnotation.app_id == app_id,
+            AppAnnotation.id == annotation_id,
+            AppAnnotation.is_active == 1,
+        )
+
     def update(
         self,
+        app_id: UUID,
         annotation_id: UUID,
         question: str | None = None,
         answer: str | None = None,
@@ -98,28 +108,31 @@ class AnnotationRepository:
     ) -> AppAnnotation | None:
         """Update an annotation; None when missing."""
 
-        annotation = self.get_by_id(annotation_id)
-        if not annotation:
-            return None
+        changes = {"question": question, "answer": answer, "embedding": embedding}
+        changes = {key: value for key, value in changes.items() if value is not None}
+        if not changes:
+            return self.get_by_id(app_id, annotation_id)
 
-        if question is not None:
-            annotation.question = question
-        if answer is not None:
-            annotation.answer = answer
-        if embedding is not None:
-            annotation.embedding = embedding
-
-        self.db.commit()
-        self.db.refresh(annotation)
+        annotation = self.db.scalar(
+            self._active_update(app_id, annotation_id)
+            .values(**changes)
+            .returning(AppAnnotation)
+            .execution_options(populate_existing=True)
+        )
+        if annotation is not None:
+            self.db.commit()
         return annotation
 
-    def delete(self, annotation_id: UUID) -> bool:
+    def delete(self, app_id: UUID, annotation_id: UUID) -> bool:
         """Soft-delete an annotation."""
 
-        annotation = self.get_by_id(annotation_id)
-        if not annotation:
+        deleted = self.db.scalar(
+            self._active_update(app_id, annotation_id)
+            .values(is_active=0)
+            .returning(AppAnnotation.id)
+        )
+        if deleted is None:
             return False
-        annotation.is_active = 0
         self.db.commit()
         return True
 
@@ -212,15 +225,16 @@ class AnnotationRepository:
 
     # ==================== Hit Log ====================
 
-    def increment_hit_count(self, annotation_id: UUID) -> bool:
-        """Increase the hit count of one annotation."""
-
-        annotation = self.get_by_id(annotation_id)
-        if not annotation:
-            return False
-        annotation.hit_count += 1
-        self.db.commit()
-        return True
+    def increment_hit_count(
+        self, app_id: UUID, annotation_id: UUID
+    ) -> tuple[str, str] | None:
+        """Return the current match and commit the increment with its hit log."""
+        row = self.db.execute(
+            self._active_update(app_id, annotation_id)
+            .values(hit_count=AppAnnotation.hit_count + 1)
+            .returning(AppAnnotation.question, AppAnnotation.answer)
+        ).one_or_none()
+        return (row.question, row.answer) if row is not None else None
 
     def create_hit_log(
         self,
@@ -250,6 +264,7 @@ class AnnotationRepository:
 
     def list_hit_logs_by_annotation(
         self,
+        app_id: UUID,
         annotation_id: UUID,
         page: int = 1,
         pagesize: int = 20,
@@ -257,6 +272,7 @@ class AnnotationRepository:
         """Paginated hit history of one annotation, newest first."""
 
         query = self.db.query(AppAnnotationHitLog).filter(
+            AppAnnotationHitLog.app_id == app_id,
             AppAnnotationHitLog.annotation_id == annotation_id
         )
         total = query.count()

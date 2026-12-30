@@ -17,14 +17,15 @@ from src.models.user_model import User
 from src.models.workspace_model import Workspace, WorkspaceMember
 
 
-def get_user_by_id(db: Session, user_id: uuid.UUID | str) -> User | None:
+def get_user_by_id(
+    db: Session, user_id: uuid.UUID | str, tenant_id: uuid.UUID | None = None
+) -> User | None:
     """Active user whose tenant is active (host ``get_user_by_id`` semantics)."""
 
-    user = (
-        db.execute(select(User).where(User.id == user_id, User.is_active.is_(True)))
-        .scalars()
-        .first()
-    )
+    conditions = [User.id == user_id, User.is_active.is_(True)]
+    if tenant_id is not None:
+        conditions.append(User.tenant_id == tenant_id)
+    user = db.execute(select(User).where(*conditions)).scalars().first()
     if user is None:
         return None
     tenant = db.get(Tenants, user.tenant_id)
@@ -34,7 +35,9 @@ def get_user_by_id(db: Session, user_id: uuid.UUID | str) -> User | None:
 
 
 def get_user_by_id_including_inactive(
-    db: Session, user_id: uuid.UUID | str
+    db: Session,
+    user_id: uuid.UUID | str,
+    tenant_id: uuid.UUID | None = None,
 ) -> User | None:
     """User lookup that keeps disabled accounts visible (management detail view).
 
@@ -43,7 +46,7 @@ def get_user_by_id_including_inactive(
     跨租户泄露。
     """
 
-    user = get_user_by_id_regardless_active(db, user_id)
+    user = get_user_by_id_regardless_active(db, user_id, tenant_id=tenant_id)
     if user is None:
         return None
     tenant = db.get(Tenants, user.tenant_id)
@@ -113,19 +116,29 @@ def create_user_row(
     return user
 
 
-def get_user_by_id_regardless_active(db: Session, user_id: uuid.UUID) -> User | None:
+def get_user_by_id_regardless_active(
+    db: Session,
+    user_id: uuid.UUID,
+    tenant_id: uuid.UUID | None = None,
+) -> User | None:
     """User lookup without the active/tenant filters (activate path)."""
 
-    return db.execute(select(User).where(User.id == user_id)).scalars().first()
+    conditions = [User.id == user_id]
+    if tenant_id is not None:
+        conditions.append(User.tenant_id == tenant_id)
+    return db.execute(select(User).where(*conditions)).scalars().first()
 
 
-def check_superuser_only(db: Session) -> bool:
-    """True when exactly one active superuser exists (host guard)."""
+def check_superuser_only(db: Session, tenant_id: uuid.UUID | None = None) -> bool:
+    """True when exactly one active superuser exists globally or in a tenant."""
 
+    conditions = [User.is_active.is_(True), User.is_superuser.is_(True)]
+    if tenant_id is not None:
+        conditions.append(User.tenant_id == tenant_id)
     count = db.execute(
         select(func.count())
         .select_from(User)
-        .where(User.is_active.is_(True), User.is_superuser.is_(True))
+        .where(*conditions)
     ).scalar_one()
     return count == 1
 

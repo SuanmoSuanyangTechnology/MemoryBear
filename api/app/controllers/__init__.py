@@ -26,7 +26,7 @@ from . import (
     knowledge_metadata_controller,
     knowledgeshare_controller,
     mcp_market_controller,
-    mcp_market_config_controller,
+    # mcp_market_config_controller,
     memory_agent_controller,
     memory_analytics_controller,
     memory_config_controller,
@@ -83,7 +83,8 @@ manager_router.include_router(wiki_controller.router)
 manager_router.include_router(wiki_faq_controller.router)
 manager_router.include_router(knowledge_metadata_controller.router)
 manager_router.include_router(mcp_market_controller.router)
-manager_router.include_router(mcp_market_config_controller.router)
+# 停用 MCP 市场配置和服务查询，保留市场目录。
+# manager_router.include_router(mcp_market_config_controller.router)
 manager_router.include_router(chunk_controller.router)
 manager_router.include_router(test_controller.router)
 manager_router.include_router(knowledgeshare_controller.router)
