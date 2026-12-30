@@ -21,7 +21,6 @@ from ..errors import KnowledgeError
 from ..errors.mapping import map_storage_error
 from ..models.owned import (
     FILE_ROLE_DERIVED_IMAGE,
-    ChunkIndexBuild,
     Document,
     File,
     Knowledge,
@@ -38,7 +37,6 @@ from ..rag.knowledge_graph import (
     resolve_graph_pipeline,
 )
 from ..rag.parser_config import normalize_document_parser_config
-from ..rag.vdb.snapshot import require_complete
 from ..repositories import document as document_repository
 from ..repositories.file import bindable_file
 from ..repositories.parser_configuration import (
@@ -114,61 +112,6 @@ async def get_document(
         kb_id,
         include_deleting=include_deleting,
     )
-
-
-async def change_document_status(
-    runtime: ProcessRuntime,
-    knowledge_id: uuid.UUID,
-    document_id: uuid.UUID,
-    status: int,
-) -> int:
-    """Update ES recall metadata without rebuilding or re-embedding chunks."""
-    async with runtime.database.async_session() as db:
-        row = (
-            await db.execute(
-                select(
-                    Knowledge.chunk_index_name,
-                    ChunkIndexBuild.source_index,
-                    ChunkIndexBuild.target_index,
-                )
-                .outerjoin(ChunkIndexBuild, ChunkIndexBuild.knowledge_id == Knowledge.id)
-                .where(Knowledge.id == knowledge_id)
-            )
-        ).first()
-    indexes = {
-        value for value in (
-            row[0] if row else None,
-            row[1] if row else None,
-            row[2] if row else None,
-            collection_name_for_knowledge(knowledge_id),
-        ) if value
-    }
-    client = await runtime.elasticsearch.client()
-    updated = 0
-    for index in sorted(indexes):
-        if not await client.indices.exists(index=index):
-            continue
-        result = await client.update_by_query(
-            index=index,
-            query={"term": {"metadata.document_id": str(document_id)}},
-            script={
-                "source": (
-                    "if (ctx._source.metadata == null) { ctx.op = 'noop'; } "
-                    "else { def enabled = ctx._source.metadata.is_enabled; "
-                    "if (enabled == null) { enabled = true; } "
-                    "ctx._source.metadata.status = params.new_status == 1 && enabled ? 1 : 0; }"
-                ),
-                "params": {"new_status": int(status)},
-            },
-            conflicts="abort",
-            refresh=True,
-            wait_for_completion=True,
-        )
-        require_complete(result, "document_status")
-        if result.get("failures"):
-            raise RuntimeError("文档状态索引更新失败")
-        updated += int(result.get("updated", 0))
-    return updated
 
 
 DocumentProjector = Callable[[Document, DocumentConfiguration | None], dict[str, Any]]
@@ -565,9 +508,11 @@ async def apply_document_update(
     try:
         if guard is not None:
             await db.flush()
+            await db.refresh(document)
             await guard.ensure_owned()
         await db.commit()
-        await db.refresh(document)
+        if guard is None:
+            await db.refresh(document)
         return document, wiki_pages, wiki_delivery, graph_config
     except Exception:
         await db.rollback()
@@ -979,7 +924,6 @@ __all__ = [
     "ParseDispatchResult",
     "ParseDocumentSnapshot",
     "apply_document_update",
-    "change_document_status",
     "claim_and_dispatch_parse",
     "create_document",
     "delete_document_records",

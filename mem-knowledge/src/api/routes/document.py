@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import mimetypes
 import uuid
@@ -21,7 +20,7 @@ from ...services import document as document_service
 from ...services import file as file_service
 from ...services import knowledge as knowledge_service
 from ...services.chunk_policy import confirm_pending_document
-from ...services.document_v1 import restore_index_status
+from ...services.document_v1 import update_document as save_document
 from ...services.knowledge_file_storage import KnowledgeFileStorage
 from ...services.knowledge_metadata import KnowledgeMetadataService
 from ...tasks.dispatch import TaskDispatcher
@@ -185,46 +184,9 @@ async def update_document(
     principal: Annotated[Principal, Depends(get_principal)],
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
 ) -> SuccessEnvelope[dict[str, Any]]:
-    async with runtime.database.async_session() as db:
-        plan = await document_service.prepare_document_update(
-            db,
-            document_id,
-            update_data,
-            principal,
-        )
-    indexed = 0
-    if plan.status_changed:
-        indexed = await document_service.change_document_status(
-            runtime,
-            plan.knowledge_id,
-            plan.document_id,
-            int(plan.update_fields["status"]),
-        )
-    async with runtime.database.async_session() as db:
-        try:
-            document, wiki_pages, wiki_delivery, graph_config = (
-                await document_service.apply_document_update(db, plan, principal)
-            )
-        except document_service.DocumentLockConflict:
-            if indexed:
-                await restore_index_status(runtime, plan.knowledge_id, document_id)
-            raise
-        data = await document_service.document_detail_data(
-            db, document, principal,
-            project=partial(document_service.document_to_data, locale=request_locale(request)),
-        )
-    from ...services.wiki.execution import publish_map, publish_pages
-
-    await asyncio.to_thread(publish_pages, runtime, plan.knowledge_id, wiki_pages)
-    await asyncio.to_thread(publish_map, runtime, wiki_delivery)
-    if plan.status_changed:
-        await document_service.dispatch_document_graph_sync(
-            TaskDispatcher(runtime=runtime),
-            plan.knowledge_id,
-            plan.document_id,
-            graph_config,
-            dispatch_legacy=False,
-        )
+    data = await save_document(
+        runtime, document_id, update_data, principal, request_locale(request),
+    )
     return _success(
         request,
         data,

@@ -1,7 +1,7 @@
 """Document configuration commands over the shared file and configuration repositories."""
 
-import logging
 from asyncio import to_thread
+from contextlib import nullcontext
 from copy import deepcopy
 from functools import partial
 from hashlib import sha256
@@ -9,11 +9,12 @@ from typing import Any, cast
 from uuid import UUID, uuid4
 
 from error_core.messages import code_catalog
-from sqlalchemy import select
+from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.dependencies import Principal
-from ..api.schemas.document_v1 import ProcessingDispatchResult
+from ..api.schemas.document import DocumentUpdate
+from ..api.schemas.document_v1 import DocumentStatusPatch, ProcessingDispatchResult
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
 from ..models.owned import Document, Knowledge, PermissionType
@@ -42,14 +43,13 @@ from .chunk_policy import (
 from .document_models import DOCUMENT_MEDIA_FIELDS, load_workspace_media_models_async
 from .document_mutation_guard import DocumentMutationLeaseLost, async_document_mutation_guard
 from .document_processing import document_media_field
+from .document_status import StatusRepair
 from .document_upload_policy import validate_document_upload_extension
 from .knowledge_file_storage import generate_kb_file_key
 from .knowledge_model_validation import (
     validate_requested_knowledge_model_availability,
     validate_requested_knowledge_models,
 )
-
-logger = logging.getLogger(__name__)
 
 
 async def require_knowledge(db: AsyncSession, kb_id: UUID, principal: Principal) -> Knowledge:
@@ -108,70 +108,83 @@ async def document_detail_data(
     return data
 
 
-async def patch_document_status(
-    runtime: ProcessRuntime, document_id: UUID, status: int, principal: Principal, locale: str,
+async def update_document(
+    runtime: ProcessRuntime, document_id: UUID, body: DocumentUpdate | DocumentStatusPatch,
+    principal: Principal, locale: str,
 ) -> dict[str, Any]:
+    """旧 PUT 和 V1 启停共用同一文档租约，配置类 PUT 不依赖 Redis。"""
+    repair = None
+    committed = False
     data = None
-    indexed_kb_id = None
-    redis = await runtime.redis.client()
     try:
-        async with async_document_mutation_guard(redis, document_id) as guard:
+        lease = (
+            async_document_mutation_guard(await runtime.redis.client(), document_id)
+            if "status" in body.model_fields_set else nullcontext()
+        )
+        async with lease as guard:
             async with runtime.database.async_session() as db:
-                document = await shared.get_document(db, document_id, principal)
-                if document is None:
-                    raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
-                kb_id = cast(UUID, document.kb_id)
-                await require_owned_knowledge(db, kb_id, principal)
-                if document.status == status:
-                    return await document_detail_data(
-                        db, document, principal, locale=locale, manager=True,
+                if isinstance(body, DocumentUpdate):
+                    plan = await shared.prepare_document_update(db, document_id, body, principal)
+                else:
+                    document = await shared.get_document(db, document_id, principal)
+                    if document is None:
+                        raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
+                    kb_id = cast(UUID, document.kb_id)
+                    await require_owned_knowledge(db, kb_id, principal)
+                    if document.status == body.status:
+                        return await document_detail_data(
+                            db, document, principal, locale=locale, manager=True,
+                        )
+                    plan = shared.DocumentUpdatePlan(
+                        document_id, kb_id, {"status": body.status}, status_changed=True,
                     )
 
-            plan = shared.DocumentUpdatePlan(
-                document_id, kb_id, {"status": status}, status_changed=True,
-            )
-            await guard.ensure_owned()
-            if await shared.change_document_status(runtime, kb_id, document_id, status):
-                indexed_kb_id = kb_id
-            await guard.ensure_owned()
+            if plan.status_changed:
+                assert guard is not None
+                repair = await StatusRepair.register(runtime, plan.knowledge_id, document_id)
+                await repair.write(runtime, guard, plan.update_fields["status"])
+                await guard.ensure_owned()
             async with runtime.database.async_session() as db:
-                saved, _, _, graph_config = await shared.apply_document_update(
+                saved, pages, delivery, graph = await shared.apply_document_update(
                     db, plan, principal, guard=guard,
                 )
-                data = await document_detail_data(db, saved, principal, locale=locale, manager=True)
-    except shared.DocumentLockConflict:
-        if indexed_kb_id is not None:
-            await restore_index_status(runtime, indexed_kb_id, document_id)
-        raise
-    except DocumentMutationLeaseLost as exc:
-        # 提交后才在释放时失租，仍需同步已生效的状态。
+                committed = True
+                if repair is not None:
+                    await repair.complete(runtime)
+                if isinstance(body, DocumentUpdate):
+                    data = await shared.document_detail_data(
+                        db, saved, principal,
+                        project=partial(shared.document_to_data, locale=locale),
+                    )
+                else:
+                    data = await document_detail_data(
+                        db, saved, principal, locale=locale, manager=True,
+                    )
+    except (DocumentMutationLeaseLost, RedisError, TimeoutError) as exc:
+        if "status" not in body.model_fields_set:
+            raise
+        # 释放租约时才发现失租，已经提交的写入仍然有效。
         if data is None:
-            if indexed_kb_id is not None:
-                await restore_index_status(runtime, indexed_kb_id, document_id)
             raise KnowledgeError.from_code(
                 "KB_SEARCH_UNAVAILABLE", http_status_override=503,
             ) from exc
-    await shared.dispatch_document_graph_sync(
-        TaskDispatcher(runtime=runtime), kb_id, document_id, graph_config,
-    )
+    finally:
+        # 先结束原会话和租约，再以新租约读取最终状态，覆盖部分写入和提交结果未知。
+        if repair is not None and not committed:
+            await repair.restore(runtime)
+
+        # 提交后的详情投影或租约释放失败，不应漏发已生效的变更。
+        if committed:
+            if isinstance(body, DocumentUpdate):
+                from .wiki.execution import publish_map, publish_pages
+
+                await to_thread(publish_pages, runtime, plan.knowledge_id, pages)
+                await to_thread(publish_map, runtime, delivery)
+            if plan.status_changed:
+                await shared.dispatch_document_graph_sync(
+                    TaskDispatcher(runtime=runtime), plan.knowledge_id, document_id, graph,
+                )
     return data
-
-
-async def restore_index_status(runtime: ProcessRuntime, kb_id: UUID, document_id: UUID) -> None:
-    """只按新租约下的数据库状态修正索引，避免覆盖其他请求的修改。"""
-    try:
-        redis = await runtime.redis.client()
-        async with async_document_mutation_guard(redis, document_id) as guard:
-            async with runtime.database.async_session() as db:
-                status = await db.scalar(select(Document.status).where(
-                    Document.id == document_id, Document.kb_id == kb_id,
-                    Document.chunks_delete_requested_at.is_(None),
-                ))
-            if status is not None:
-                await guard.ensure_owned()
-                await shared.change_document_status(runtime, kb_id, document_id, status)
-    except Exception:
-        logger.exception("Failed to restore document index status: document=%s", document_id)
 
 
 def document_preset(knowledge: KnowledgeConfiguration) -> DocumentConfiguration:

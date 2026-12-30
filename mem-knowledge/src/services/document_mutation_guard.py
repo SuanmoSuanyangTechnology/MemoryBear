@@ -113,13 +113,15 @@ def sync_document_mutation_guard(
 async def async_document_mutation_guard(
     redis: Any,
     document_id: uuid.UUID,
+    *,
+    wait: int = DOCUMENT_MUTATION_LOCK_WAIT_SECONDS,
 ) -> AsyncIterator[AsyncDocumentMutationGuard]:
     """Guard API deletion without blocking the request event loop."""
 
     lock = redis.lock(
         _lock_key(document_id),
         timeout=DOCUMENT_MUTATION_LOCK_TTL_SECONDS,
-        blocking_timeout=DOCUMENT_MUTATION_LOCK_WAIT_SECONDS,
+        blocking_timeout=wait,
         thread_local=False,
     )
     if not await lock.acquire():
