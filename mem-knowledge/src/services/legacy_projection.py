@@ -9,6 +9,7 @@ from ..api.schemas.knowledge import ModelConfigSummary, UserSummary
 from ..models.owned import Document, Knowledge
 from ..parser_configuration import DocumentConfiguration, to_legacy
 from ..repositories.parser_configuration import document_configuration, knowledge_configuration
+from ..utils.progress import localize_dispatch_progress
 
 
 def project_document(
@@ -42,8 +43,11 @@ def project_document(
 
 def document_to_data(
     document: Document, configuration: DocumentConfiguration | None = None,
+    *, locale: str = "zh",
 ) -> dict[str, Any]:
-    return project_document(document, configuration).model_dump(mode="json")
+    data = project_document(document, configuration).model_dump(mode="json")
+    data["progress_msg"] = localize_dispatch_progress(data["progress_msg"], locale)
+    return data
 
 
 def project_knowledge(

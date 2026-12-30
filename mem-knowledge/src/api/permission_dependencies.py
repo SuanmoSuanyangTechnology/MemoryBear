@@ -6,6 +6,7 @@ from typing import Annotated, Any
 
 from fastapi import Depends, Request
 from mem_permission.enforcement import (
+    PERMISSION_SPEC_ATTR,
     exempt,
     release_permission_session,
     require_tenant_action,
@@ -20,6 +21,7 @@ from ..permission_runtime import (
 )
 from .dependencies import get_optional_principal, get_source
 from .schemas.chunk import KnowledgeRetrievalSource
+from .schemas.knowledge_share import KnowledgeShareStatusPatch
 
 configure_permission_runtime()
 
@@ -34,10 +36,28 @@ def require_knowledge_action(action_code: str):
     return require_tenant_action(KNOWLEDGE_MENU, action_code)
 
 
+_share_actions = {1: "share", 2: "unshare"}
 _update_actions = {
     action: require_knowledge_action(action)
     for action in ("save_config", "share", "unshare", "rebuild_graph")
 }
+
+
+async def require_share_status(
+    request: Request,
+    body: KnowledgeShareStatusPatch,
+    identity: Annotated[Any, Depends(get_permission_user)],
+    db: Annotated[Any, Depends(get_permission_db)],
+) -> KnowledgeShareStatusPatch:
+    action = _share_actions[body.status]
+    await _update_actions[action](request, current_identity=identity, db=db)
+    return body
+
+
+setattr(require_share_status, PERMISSION_SPEC_ATTR, {
+    **_update_actions["share"].__permission_spec__,
+    "alternatives": ((KNOWLEDGE_MENU, None, "unshare"),),
+})
 
 
 def knowledge_update_guard(*, allow_share: bool):
@@ -48,7 +68,7 @@ def knowledge_update_guard(*, allow_share: bool):
     ):
         async def authorize(plan=None):
             status = plan.shared_status if allow_share and plan is not None else None
-            action = {1: "share", 2: "unshare"}.get(status, "save_config")
+            action = _share_actions.get(status, "save_config")
             await _update_actions[action](request, current_identity=identity, db=db)
             if plan is not None and plan.enables_graph:
                 await _update_actions["rebuild_graph"](request, current_identity=identity, db=db)

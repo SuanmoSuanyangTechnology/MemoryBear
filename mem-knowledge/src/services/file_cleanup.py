@@ -38,9 +38,15 @@ async def _detach(db: AsyncSession, root: uuid.UUID, kb_id: uuid.UUID) -> tuple[
     ids = {item.id for item in files}
     if any(item.file_role != FILE_ROLE_SOURCE for item in files):
         raise KnowledgeError.from_code("KB_FILE_IN_USE")
-    if len(ids) > 1 and (target.file_ext != "folder" or await db.scalar(
-        select(File.id).where(File.kb_id == kb_id, File.parent_id.in_(ids - {root})).limit(1)
-    )):
+    if len(ids) > 1 and target.file_ext != "folder":
+        raise KnowledgeError.from_code("KB_FILE_IN_USE")
+    # 等待目录锁时可能有文件移入。用新快照同时检查漏锁的直接子项和更深层内容。
+    if target.file_ext == "folder" and await db.scalar(
+        select(File.id).where(
+            File.kb_id == kb_id, File.parent_id.in_(ids),
+            or_(File.parent_id != root, File.id.not_in(ids)),
+        ).limit(1)
+    ) is not None:
         raise KnowledgeError.from_code("KB_FILE_IN_USE")
     # 包括停用、失败、处理中和已请求删除但尚未清理完的文档。
     if await db.scalar(select(Document.id).where(Document.file_id.in_(ids)).limit(1)):

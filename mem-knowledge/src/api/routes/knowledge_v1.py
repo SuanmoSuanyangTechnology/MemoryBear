@@ -1,5 +1,6 @@
 """Versioned knowledge management; registered before the legacy dynamic paths."""
 
+from functools import partial
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -22,6 +23,7 @@ from ..dependencies import (
     is_manager_request,
     supports_qa_libraries,
 )
+from ..error_handlers import request_locale
 from ..knowledge_capacity import check_workspace_capacity
 from ..permission_dependencies import (
     KNOWLEDGE_READ,
@@ -30,6 +32,7 @@ from ..permission_dependencies import (
     require_knowledge_action,
 )
 from ..query_validation import localized_query_validation
+from ..schemas.chunk import KnowledgeRetrievalSource
 from ..schemas.common import SuccessEnvelope, success
 from ..schemas.knowledge import project_public_knowledge_data
 from ..schemas.knowledge_v1 import KnowledgeCreate, KnowledgePatch, KnowledgeStatusPatch
@@ -258,24 +261,44 @@ async def list_documents(
     request: Request, kb_id: UUID,
     principal: Annotated[Principal, Depends(get_principal)],
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
+    source: Annotated[KnowledgeRetrievalSource, Depends(get_source)],
     parent_id: UUID | None = None,
     page: Annotated[int, Query(ge=1)] = 1,
     pagesize: Annotated[int, Query(ge=1, le=100)] = 20,
     orderby: str | None = None, desc: bool = False,
     keywords: str | None = None, document_ids: str | None = None,
     include_wiki_count: Annotated[bool, WrapValidator(localized_query_validation)] = False,
+    file_types: str | None = None,
+    parse_statuses: str | None = None,
+    sources: str | None = None,
+    created_at_start: Annotated[int | None, WrapValidator(localized_query_validation)] = None,
+    created_at_end: Annotated[int | None, WrapValidator(localized_query_validation)] = None,
 ) -> dict[str, Any]:
-    check_query(request, {
+    manager = source is KnowledgeRetrievalSource.MANAGER_API
+    allowed = {
         "parent_id", "page", "pagesize", "orderby", "desc", "keywords", "document_ids",
         "include_wiki_count",
-    })
+    }
+    document_filters = {
+        "file_types", "parse_statuses", "sources", "created_at_start", "created_at_end",
+    }
+    if manager or source is KnowledgeRetrievalSource.EXTERNAL_API:
+        allowed.update(document_filters)
+    check_query(request, allowed)
     async with runtime.database.async_session() as db:
-        await document_v1_service.require_knowledge(db, kb_id, principal)
+        if document_filters.intersection(request.query_params):
+            knowledge = await document_v1_service.require_owned_knowledge(db, kb_id, principal)
+        else:
+            knowledge = await document_v1_service.require_knowledge(db, kb_id, principal)
+            if manager:
+                await document_v1_service.require_workspace(db, principal)
         total, items = await document_service.list_documents(
-            db, kb_id, principal, parent_id=parent_id, page=page, pagesize=pagesize,
+            db, knowledge, principal, parent_id=parent_id, page=page, pagesize=pagesize,
             orderby=orderby, desc=desc, keywords=keywords, document_ids=document_ids,
-            include_wiki_count=include_wiki_count and is_manager_request(request),
-            project=document_v1_service.document_to_data,
+            include_wiki_count=include_wiki_count and manager,
+            file_types=file_types, parse_statuses=parse_statuses, sources=sources,
+            created_at_start=created_at_start, created_at_end=created_at_end,
+            project=partial(document_v1_service.document_to_data, locale=request_locale(request)),
         )
         return success({
             "items": items,

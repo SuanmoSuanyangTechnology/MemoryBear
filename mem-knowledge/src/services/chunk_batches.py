@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
-from ..models.owned import Chunk, Document, Knowledge
+from ..models.owned import FILE_ROLE_SOURCE, Chunk, Document, File, Knowledge
 from ..rag.models.chunk import DocumentChunk
 from ..repositories.chunks import (
     BatchSuperseded,
@@ -28,6 +28,8 @@ from ..repositories.chunks import (
     retire,
     settle_count,
 )
+from ..repositories.document import DocumentBatchScope
+from ..tasks.dispatch import BatchRechunkQAError, TaskNotPublishedError
 from ..utils.datetime_utils import utcnow_naive
 from ..utils.progress import add_progress, progress_line
 from ..utils.progress_errors import failure, model_advice, update_retry
@@ -60,35 +62,68 @@ def _retire_batch_rows(db: Session, document: Document, batch: str) -> None:
             settle_count(document, row)
 
 
+def processing_busy(run: int | None, batch: str | None, progress: float | None) -> bool:
+    return run == 1 or (batch is not None and (progress is None or progress >= 0))
+
+
 def register_batch(
     runtime: ProcessRuntime, document_id: uuid.UUID, batch: str, mode: str,
-    *, existing_document: bool = False,
-) -> None:
-    """先登记任务 ID，再允许发布。重试发布同一 ID 不清空已写数据。"""
-    before_batch(runtime, document_id, pickup=True)
+    *, existing_document: bool = False, rechunk_scope: DocumentBatchScope | None = None,
+) -> tuple[str, str] | None:
+    """先登记任务 ID 再发布。批量重新解析返回登记时的存储键和文件名。"""
+    try:
+        if rechunk_scope is None or document_id not in rechunk_scope.initialized_ids:
+            before_batch(runtime, document_id, pickup=True)
+    except KnowledgeError as exc:
+        if rechunk_scope is None or exc.code == "KB_DOCUMENT_NOT_FOUND":
+            raise
+        # Legacy index preparation failed before publication, not a busy document.
+        raise TaskNotPublishedError() from exc
     with runtime.database.sync_session() as db, db.begin():
-        document = document_for_update(db, document_id)
+        doc_type = None
+        if rechunk_scope is None:
+            document = document_for_update(db, document_id)
+        else:
+            row = rechunk_scope.lock_rechunk_document(db, document_id)
+            if row is None:
+                raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
+            document, doc_type = row
         if document is None or document.chunks_delete_requested_at is not None:
             raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
+        if doc_type == "qa":
+            raise BatchRechunkQAError()
         if batch.startswith("qa:"):
             require_chunk_type(document, "qa")
         if batch in {document.active_batch_id, document.last_completed_batch_id}:
-            return
+            return None
         # 整篇替换不等待旧 Wiki 或图谱交接。追加仍依赖上一批，不能抢占。
-        busy = document.active_batch_id is not None and document.progress >= 0
         if (
-            busy or document.run == 1
+            processing_busy(document.run, document.active_batch_id, document.progress)
             or (mode != "replace" and document.pending_handoffs)
             or (mode == "append" and (document.run == 2 or document.active_batch_id))
             or (existing_document and document.progress != 1)
         ):
             raise KnowledgeError.from_code("KB_CONFLICT", diagnostic="document busy")
         _set_batch(document, batch, mode)
+        if rechunk_scope is None:
+            return None
+        # 等待文档锁期间来源同步可能已替换原件。复核库状态时一并读取最新派发参数。
+        db.flush()
+        source = db.execute(
+            select(File.file_key, File.file_name).where(
+                File.id == document.file_id,
+                File.kb_id == rechunk_scope.library_query().scalar_subquery(),
+                File.file_role == FILE_ROLE_SOURCE, File.file_ext != "folder",
+            )
+        ).one_or_none()
+        if source is None or not source.file_key or not source.file_key.strip():
+            raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
+        return source.file_key, source.file_name
 
 
 def dispatch_failed(
     runtime: ProcessRuntime, document_id: uuid.UUID, batch: str, *, unpublished: bool,
-    restore_ready: bool = False,
+    restore_ready: bool = False, record_code: bool = False,
 ) -> None:
     """发布失败只能修改自己的排队状态，不干扰先到的 Worker 或后续任务。"""
     with runtime.database.sync_session() as db, db.begin():
@@ -97,10 +132,14 @@ def dispatch_failed(
                 or document.active_batch_sealed_at or document.chunks_delete_requested_at):
             return
         document.progress = -1.0
-        document.progress_msg = progress_line(
-            "未能开始处理，请稍后重试。如问题持续，请联系管理员" if unpublished
-            else "暂时无法确认任务是否已提交，请稍后刷新，避免重复提交"
-        )
+        if record_code:
+            reason = "KB_TASK_DISPATCH_FAILED" if unpublished else "KB_TASK_DISPATCH_UNKNOWN"
+        else:
+            reason = (
+                "未能开始处理，请稍后重试。如问题持续，请联系管理员" if unpublished
+                else "暂时无法确认任务是否已提交，请稍后刷新，避免重复提交"
+            )
+        document.progress_msg = progress_line(reason)
         if unpublished:
             document.active_batch_id = None
             document.active_batch_mode = None

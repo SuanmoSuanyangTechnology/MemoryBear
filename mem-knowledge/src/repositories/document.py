@@ -4,19 +4,61 @@ from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import dataclass
+from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import Select, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session, lazyload, load_only
 
 from ..api.query_validation import execute_list_page
 from ..api.schemas.document import DocumentCreate
-from ..models.owned import Document, Knowledge
+from ..models.owned import Document, DocumentParserConfig, Knowledge, KnowledgeType, PermissionType
 from ..parser_configuration import DocumentConfiguration
 from ..utils.datetime_utils import utcnow_naive
 from ..utils.progress import progress_line
 from .parser_configuration import AsyncParserConfigurationRepository
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class DocumentBatchScope:
+    kb_id: uuid.UUID
+    workspace_id: uuid.UUID
+    initialized_ids: frozenset[uuid.UUID] = frozenset()
+
+    def library_query(self, *, for_write: bool = False) -> Select[tuple[uuid.UUID]]:
+        query = select(Knowledge.id).where(
+            Knowledge.id == self.kb_id,
+            Knowledge.workspace_id == self.workspace_id,
+            Knowledge.status != 2,
+            Knowledge.permission_id == PermissionType.Private,
+            Knowledge.type.in_((
+                KnowledgeType.General, KnowledgeType.Web, KnowledgeType.ThirdParty,
+            )),
+        )
+        # 文档统计触发器会更新库行。批量写入先取同级行锁，再跳过被占用的文档。
+        return query.with_for_update(key_share=True) if for_write else query
+
+    def lock_rechunk_document(
+        self, db: Session, document_id: uuid.UUID,
+    ) -> tuple[Document, str | None] | None:
+        config = DocumentParserConfig.__table__.c
+        if db.scalar(self.library_query(for_write=True)) is None:
+            return None
+        columns: tuple[Any, ...] = (
+            Document.file_id, Document.chunks_delete_requested_at, Document.active_batch_id,
+            Document.last_completed_batch_id, Document.run, Document.progress,
+            Document.pending_handoffs,
+        )
+        return db.execute(
+            select(Document, config.doc_type)
+            .options(lazyload("*"), load_only(*columns))
+            .join(DocumentParserConfig, config.document_id == Document.id)
+            .where(Document.kb_id == self.kb_id, Document.id == document_id)
+            .with_for_update(of=Document, key_share=True, skip_locked=True)
+        ).tuples().one_or_none()
 
 
 def _pending_progress_msg() -> str:

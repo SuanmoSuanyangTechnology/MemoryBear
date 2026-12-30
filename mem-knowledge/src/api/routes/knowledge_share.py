@@ -9,14 +9,22 @@ from fastapi import APIRouter, Depends, Query, Request
 
 from ...application.runtime import ProcessRuntime
 from ...services import knowledge_share as share_service
-from ..dependencies import Principal, get_principal, get_runtime, is_manager_request
-from ..permission_dependencies import KNOWLEDGE_READ, require_knowledge_action
+from ..dependencies import (
+    Principal,
+    get_principal,
+    get_runtime,
+    is_manager_request,
+    manager_principal,
+)
+from ..permission_dependencies import KNOWLEDGE_READ, require_knowledge_action, require_share_status
 from ..schemas.common import SuccessEnvelope, success
 from ..schemas.knowledge_share import (
     KnowledgeShareCreate,
     KnowledgeShareRequest,
     KnowledgeShareResult,
+    KnowledgeShareStatusPatch,
 )
+from .knowledge_v1 import check_query
 
 router = APIRouter(
     prefix="/knowledgeshares",
@@ -94,6 +102,20 @@ async def create_knowledgeshare(
         data,
         "The knowledge base sharing has been successfully created",
     )
+
+
+@router.patch("/{target_kb_id}/status", response_model=SuccessEnvelope[dict[str, Any]])
+async def patch_share_status(
+    request: Request,
+    target_kb_id: uuid.UUID,
+    principal: Annotated[Principal, Depends(manager_principal)],
+    body: Annotated[KnowledgeShareStatusPatch, Depends(require_share_status)],
+    runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
+) -> dict[str, Any]:
+    check_query(request, set())
+    async with runtime.database.async_session() as db:
+        await share_service.update_share_status(db, target_kb_id, body.status, principal)
+    return success({"target_kb_id": str(target_kb_id), "status": body.status})
 
 
 @router.get(

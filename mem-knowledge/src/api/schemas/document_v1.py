@@ -14,6 +14,12 @@ class DocumentConfigurationPatch(BaseModel):
     )
 
 
+class DocumentStatusPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    status: int = Field(strict=True, ge=0, le=1)
+
+
 class ProcessingError(BaseModel):
     code: Literal["KB_TASK_DISPATCH_FAILED", "KB_TASK_DISPATCH_UNKNOWN"]
     message: str
