@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import csv
-import io
 import json
 import re
 from collections.abc import Iterable
@@ -13,7 +11,7 @@ from typing import Any
 
 from ...errors import KnowledgeError, public_text
 from ..models.chunk import ChildDocumentChunk, DocumentChunk
-from .token_utils import get_encoder
+from .token_utils import split_chunk_text
 
 _HTML_TAG = re.compile(r"<[^>]+>")
 
@@ -83,7 +81,9 @@ def _extract_text(filename: str, binary: bytes) -> str:
 
         return BeautifulSoup(_decode_text(binary), "html.parser").get_text("\n")
     if suffix == ".csv":
-        rows = csv.reader(io.StringIO(_decode_text(binary)))
+        from .spreadsheet import iter_document_csv_rows
+
+        rows = iter_document_csv_rows(_decode_text(binary))
         return "\n".join("\t".join(cell for cell in row if cell) for row in rows)
     if suffix in {
         ".txt",
@@ -130,29 +130,17 @@ def _extract_spreadsheet(binary: bytes) -> str:
 
 
 def _split_tokens(text: str, limit: int) -> list[str]:
-    encoder = get_encoder()
-    tokens = encoder.encode(text)
-    chunks = []
-    for start in range(0, len(tokens), max(limit, 1)):
-        chunks.append(encoder.decode(tokens[start : start + max(limit, 1)]).strip())
-    return [chunk for chunk in chunks if chunk]
+    return [part.strip() for part in split_chunk_text(text, limit) if part.strip()]
 
 
 def _split_normal(text: str, parser_config: dict[str, Any]) -> list[str]:
-    encoder = get_encoder()
     delimiter = parser_config.get("delimiter")
     limit = max(int(parser_config.get("chunk_token_num") or 128), 1)
     parts = text.split(delimiter) if delimiter else [text]
-    result: list[str] = []
-    for part in parts:
-        stripped = part.strip()
-        if not stripped:
-            continue
-        if len(encoder.encode(stripped)) <= limit:
-            result.append(stripped)
-        else:
-            result.extend(_split_tokens(stripped, limit))
-    return result
+    result = [
+        chunk for part in parts if part.strip() for chunk in _split_tokens(part.strip(), limit)
+    ]
+    return result or _split_tokens(text, limit)
 
 
 def _parent_child_preview(
@@ -162,6 +150,8 @@ def _parent_child_preview(
     parent_delimiter = parser_config.get("parent_chunk_delimiter") or "\n\n"
     child_limit = max(int(parser_config.get("chunk_token_num") or 128), 1)
     parents = [part.strip() for part in text.split(parent_delimiter) if part.strip()]
+    if not parents and text.strip():
+        parents = [text.strip()]
     result = []
     child_sort_id = 0
     for parent_sort_id, parent in enumerate(parents):

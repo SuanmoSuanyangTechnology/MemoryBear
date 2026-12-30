@@ -1,6 +1,5 @@
 import copy
-import csv
-import io
+import math
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -9,7 +8,9 @@ from typing import Any
 from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
 
-from ..spreadsheet import is_legacy_xls, iter_xls_sheets, load_xlsx
+from ..context import DEFAULT_PARSER_CONFIG, ChunkOutputMode
+from ..spreadsheet import is_legacy_xls, iter_document_csv_rows, iter_xls_sheets, load_xlsx
+from ..token_utils import split_chunk_text
 from ..tokenization import add_positions, find_codec, set_chunk_content
 from .base import DocumentParser
 
@@ -103,7 +104,14 @@ class StructuredExcelParser(DocumentParser):
             with open(ctx.filename, "rb") as file:
                 binary = file.read()
 
-        workbook = self._load_workbook(binary, ctx.filename)
+        if Path(ctx.filename).suffix.lower() == ".csv":
+            # CSV 不经过 Excel 单元格，避免超过 32767 字符的内容在切片前被截断。
+            rows = iter_document_csv_rows(binary.decode(find_codec(binary), errors="ignore"))
+            values = [[_stringify(self._parse_csv_value(value)) for value in row] for row in rows]
+            tables = self._detect_tables("Data", self._trim_matrix(values))
+            return [doc for table in tables for doc in self._table_chunks(ctx, table)]
+
+        workbook = self._load_workbook(binary)
         try:
             chunks = []
             for sheet in workbook.worksheets:
@@ -116,23 +124,10 @@ class StructuredExcelParser(DocumentParser):
             if callable(close):
                 close()
 
-    def _load_workbook(self, binary: bytes, filename: str):
-        suffix = Path(filename).suffix.lower()
-        if suffix == ".csv":
-            return self._csv_workbook(binary)
+    def _load_workbook(self, binary: bytes):
         if is_legacy_xls(binary):
             return self._xls_workbook(binary)
         return load_xlsx(binary, read_only=False, data_only=True)
-
-    def _csv_workbook(self, binary: bytes):
-        workbook = Workbook()
-        sheet = workbook.active
-        sheet.title = "Data"
-        encoding = find_codec(binary)
-        rows = csv.reader(io.StringIO(binary.decode(encoding, errors="ignore")))
-        for row in rows:
-            sheet.append([self._parse_csv_value(value) for value in row])
-        return workbook
 
     @staticmethod
     def _parse_csv_value(value: str):
@@ -146,7 +141,9 @@ class StructuredExcelParser(DocumentParser):
             return int(stripped)
         except ValueError:
             try:
-                return float(stripped)
+                # 超长数字无法转换为整数时，不能再把原文压成 inf。
+                number = float(stripped)
+                return number if math.isfinite(number) else stripped
             except ValueError:
                 return stripped
 
@@ -182,11 +179,13 @@ class StructuredExcelParser(DocumentParser):
                     if _is_empty(values[row - 1][col - 1]):
                         values[row - 1][col - 1] = top_left
 
-        non_empty_cols = [
-            col_idx
-            for col_idx in range(max_col)
-            if any(not _is_empty(row[col_idx]) for row in values)
-        ]
+        return self._trim_matrix(values)
+
+    @staticmethod
+    def _trim_matrix(values: list[list[str | None]]) -> _SheetMatrix | None:
+        non_empty_cols = {
+            col_idx for row in values for col_idx, value in enumerate(row) if not _is_empty(value)
+        }
         if not non_empty_cols:
             return None
 
@@ -215,11 +214,12 @@ class StructuredExcelParser(DocumentParser):
                 current_rows = []
                 return
 
-            non_empty_offsets = [
+            non_empty_offsets = {
                 col_idx
-                for col_idx in range(len(current_rows[0][1]))
-                if any(not _is_empty(row_values[col_idx]) for _, row_values in current_rows)
-            ]
+                for _, row_values in current_rows
+                for col_idx, value in enumerate(row_values)
+                if not _is_empty(value)
+            }
             if not non_empty_offsets:
                 current_rows = []
                 return
@@ -253,8 +253,19 @@ class StructuredExcelParser(DocumentParser):
         return tables
 
     def _table_chunks(self, ctx, table: _TableRegion) -> list[dict]:
-        header_row_index, header_values = table.rows[0]
-        del header_row_index
+        limit = int(
+            ctx.parser_config.get("chunk_token_num", DEFAULT_PARSER_CONFIG["chunk_token_num"])
+        )
+        if (
+            ctx.chunk_output_mode is ChunkOutputMode.PARENT_CHILD
+            and ctx.parser_config.get("parent_chunk_mode") != "full-doc"
+        ):
+            # 表格直接生成一对一父子块，两个上限都要满足。
+            limit = min(limit, int(ctx.parser_config.get("parent_chunk_token_num", 1024)))
+        _, header_values = table.rows[0]
+        # CSV 行长不一，数据行可能比表头多列，补齐缺失列名以免 zip 丢掉尾列。
+        width = table.end_col - table.start_col + 1
+        header_values = header_values + [None] * (width - len(header_values))
         headers = _dedupe_headers(
             [
                 value
@@ -275,26 +286,30 @@ class StructuredExcelParser(DocumentParser):
                 continue
 
             content = self._build_content(ctx.filename, table, row_index, fields)
-            doc = copy.deepcopy(ctx.doc)
-            add_positions(
-                doc, [[row_index - 1, table.start_col, table.end_col, row_index, row_index]]
-            )
-            set_chunk_content(doc, content)
-            doc["metadata"] = {
-                "source_type": "excel",
-                "source": {
-                    "kind": "excel_table_row",
-                    "sheet_name": table.sheet_name,
-                    "subtable_id": table.subtable_id,
-                    "row_index": row_index,
-                    "col_range": _col_range(table.start_col, table.end_col),
-                    "cell_range": _cell_range(row_index, table.start_col, table.end_col),
-                    "headers": headers,
-                    "fields": fields,
-                    "warnings": [],
-                },
+            parts = [part for part in split_chunk_text(content, limit) if part.strip()]
+            location = {
+                "kind": "excel_table_row",
+                "sheet_name": table.sheet_name,
+                "subtable_id": table.subtable_id,
+                "row_index": row_index,
+                "col_range": _col_range(table.start_col, table.end_col),
+                "cell_range": _cell_range(row_index, table.start_col, table.end_col),
             }
-            chunks.append(doc)
+            for index, part in enumerate(parts):
+                doc = copy.deepcopy(ctx.doc)
+                add_positions(
+                    doc, [[row_index - 1, table.start_col, table.end_col, row_index, row_index]]
+                )
+                set_chunk_content(doc, part)
+                source = {**location, "warnings": []}
+                # 整行原始数据仅在首片保存一次，避免每片重复存储大字段。
+                if index == 0:
+                    source.update(headers=headers, fields=fields)
+                metadata = {"source_type": "excel", "source": source}
+                if len(parts) > 1:
+                    metadata.update(table_part_index=index, table_part_total=len(parts))
+                doc["metadata"] = metadata
+                chunks.append(doc)
         return chunks
 
     def _build_content(
