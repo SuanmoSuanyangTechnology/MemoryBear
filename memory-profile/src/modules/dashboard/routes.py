@@ -70,8 +70,8 @@ async def end_users(
     label: str | None = None,
     workspace_id: UUID | None = None,
     include_privacy_mode: bool = True,
-    sort: str = "default",
-    order: str | None = None,
+    sort: Literal["default", "total", "usage", "name"] = "default",
+    order: Literal["asc", "desc"] | None = None,
 ):
     response = await _handler(request).dispatch(
         "end_users", context, page, pagesize, keyword, label, workspace_id, include_privacy_mode,

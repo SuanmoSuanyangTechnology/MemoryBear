@@ -7708,14 +7708,14 @@
           "required": false
         },
         "query:sort": {
-          "annotation": "str",
+          "annotation": "Literal[default, total, usage, name]",
           "constraints": [],
           "default": "default",
           "in": "query",
           "required": false
         },
         "query:order": {
-          "annotation": "str | None",
+          "annotation": "Literal[asc, desc] | None",
           "constraints": [],
           "default": null,
           "in": "query",

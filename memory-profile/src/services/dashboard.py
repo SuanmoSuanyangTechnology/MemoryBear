@@ -100,6 +100,11 @@ class DashboardService:
             if is_rag
             else None
         )
+        if rag_counts is not None and not any(count > 0 for count in rag_counts.values()):
+            return {
+                "items": [],
+                "page": {"page": page, "pagesize": pagesize, "total": 0, "hasnext": False},
+            }
         criteria = dict(
             workspace_id=context.workspace_id,
             keyword=keyword,
@@ -107,7 +112,7 @@ class DashboardService:
             rag_counts=rag_counts,
             include_privacy_mode=include_privacy_mode,
         )
-        descending = order == "desc" if order in ("asc", "desc") else sort in ("total", "usage")
+        descending = order == "desc" if order is not None else sort in ("total", "usage")
         active = {}
         limits = None
         if sort == "usage" or (is_rag and sort == "total"):

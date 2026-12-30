@@ -180,6 +180,8 @@ class MemorySearchRepository:
         self.elasticsearch = elasticsearch
 
     async def active_counts(self, ids: list[str]) -> dict[str, int]:
+        if not ids:
+            return {}
         client = await self.elasticsearch.client()
         response = await client.search(
             index=[_INDEX_STATEMENT, "chunk_current", "extracted_entity_current"],
