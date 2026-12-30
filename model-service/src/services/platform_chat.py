@@ -208,11 +208,14 @@ def _parse_modality_usage(
         result.receipt["reason"] = "invalid_modality_usage"
         return
     image_video_in = image_in + video_in
-    text_only_out = text_out + reasoning_out
     multimodal_out = image_out + video_out
+    # 上游可能将推理量包含在文本中，也可能单列；以扣除非文本后的总量校验两种口径。
+    text_only_out = outgoing - multimodal_out - audio_out if outgoing is not None else None
     if (
         text_in + audio_in + image_video_in != incoming
-        or text_only_out + multimodal_out + audio_out != outgoing
+        or text_only_out is None
+        or reasoning_out > text_only_out
+        or text_only_out not in (text_out, text_out + reasoning_out)
     ):
         result.receipt["reason"] = "conflicting_modality_usage"
         return
