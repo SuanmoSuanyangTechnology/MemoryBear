@@ -2,13 +2,16 @@
 import asyncio
 import logging
 from contextlib import AsyncExitStack
+from contextvars import copy_context
 from functools import lru_cache
 
 from celery import Celery
 from celery.signals import worker_process_shutdown, worker_shutdown
+from observability_core.celery_p0 import install_celery_p0
 
 from .bootstrap import get_settings
 
+install_celery_p0()
 settings = get_settings()
 queue = f'{settings.model_usage_stream_name}:billing:tasks'
 celery_app = Celery('model_billing', broker=settings.redis_url_for_db(settings.redis_db_celery_broker))
@@ -93,10 +96,10 @@ def _shutdown(**kwargs):
 @celery_app.task(name='model.billing.consume')
 def consume() -> None:
     process = _process()
-    process.runner.run(process.tick(reconcile=False))
+    process.runner.run(process.tick(reconcile=False), context=copy_context())
 
 
 @celery_app.task(name='model.billing.reconcile')
 def reconcile() -> None:
     process = _process()
-    process.runner.run(process.tick(reconcile=True))
+    process.runner.run(process.tick(reconcile=True), context=copy_context())

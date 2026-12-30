@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from observability_core.middleware import TraceIdMiddleware
+from observability_core.p0 import install_p0
 from observability_core.request_logging import RequestLoggingFastAPI
 from redbear_model.bindings import client as references
 from redbear_model.bindings import community
@@ -205,6 +206,10 @@ def create_app(settings: AppServiceSettings | None = None) -> FastAPI:
     )
     application.include_router(internal_v1_router)
 
+    async def readiness() -> bool:
+        return application.state.runtime.readiness.is_ready
+
+    install_p0(application, service_name="application-service", readiness=readiness)
     register_error_handlers(application)
 
     # The stack is normally built on the first request; build it here so a

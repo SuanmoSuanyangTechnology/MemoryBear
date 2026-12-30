@@ -16,6 +16,8 @@ from pathlib import Path
 from fastapi import FastAPI
 from observability_core.logging import setup_logging
 from observability_core.middleware import TraceIdMiddleware
+from observability_core.p0 import install_p0
+from sqlalchemy import text
 from observability_core.request_logging import RequestLoggingMiddleware
 from redbear_model.bindings import client as references
 from redbear_model.bindings import community
@@ -115,6 +117,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 setup_logging(
     service_name="identity-service",
+    otel=True,
     level=settings.LOG_LEVEL,
     log_format=settings.LOG_FORMAT,
 )
@@ -149,3 +152,20 @@ register_error_handlers(app)
 async def healthz():
     # K8s probe：不依赖 Redis/DB，外部依赖故障不影响 liveness 判定
     return {"status": "ok"}
+
+
+async def _ready() -> bool:
+    if db.engine is None or iredis.redis is None:
+        return False
+
+    async def database() -> bool:
+        async with db.engine.connect() as conn:
+            return await conn.scalar(text("SELECT 1")) == 1
+
+    async with asyncio.TaskGroup() as checks:
+        postgres = checks.create_task(database())
+        cache = checks.create_task(iredis.redis.ping())
+    return postgres.result() and bool(cache.result())
+
+
+install_p0(app, service_name="identity-service", readiness=_ready)

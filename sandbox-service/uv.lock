@@ -121,6 +121,21 @@ wheels = [
 ]
 
 [[package]]
+name = "observability-core"
+version = "0.1.0"
+source = { directory = "../packages/observability-core" }
+
+[package.metadata]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "fastapi", specifier = ">=0.110" },
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "pytest", specifier = ">=8.0" },
+    { name = "starlette", specifier = ">=0.27" },
+]
+
+[[package]]
 name = "packaging"
 version = "26.3"
 source = { registry = "https://mirrors.cloud.tencent.com/pypi/simple" }
@@ -261,6 +276,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
+    { name = "observability-core" },
     { name = "python-dotenv" },
     { name = "uvicorn" },
 ]
@@ -282,6 +298,7 @@ dev = [
 requires-dist = [
     { name = "fastapi", specifier = "==0.119.0" },
     { name = "httpx", marker = "extra == 'cube'", specifier = "==0.28.1" },
+    { name = "observability-core", directory = "../packages/observability-core" },
     { name = "python-dotenv", specifier = ">=1.0,<2" },
     { name = "uvicorn", specifier = "==0.37.0" },
 ]
