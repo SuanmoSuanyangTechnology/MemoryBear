@@ -1,6 +1,6 @@
 import uuid
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from bs4 import BeautifulSoup, NavigableString, Tag
 
@@ -30,7 +30,7 @@ from ..parser.markdown_preprocessor import (
     STEP_LIST_PATTERN,
     UNORDERED_LIST_PATTERN,
 )
-from ..token_utils import get_encoder, num_tokens_from_string, split_by_token_limit
+from ..token_utils import num_tokens_from_string, split_chunk_text
 from .base import ChunkMerger
 from .structured_stream import (
     BlockSpan,
@@ -253,7 +253,9 @@ class BlockMerger(ChunkMerger):
 
             complete = len(content) <= remaining
             if not complete and block.type in PARENT_CHILD_ATOMIC_TYPES:
-                break
+                block = self._full_doc_text_block(block)
+                content = block.content
+                complete = len(content) <= remaining
 
             selected_content = content if complete else content[:remaining]
             content_parts.extend([separator, selected_content])
@@ -448,16 +450,13 @@ class BlockMerger(ChunkMerger):
     ) -> list[LogicalChunk]:
         block = fragment.block
         language = str(block.metadata.get("language", ""))
-        content = self._complete_code_fence(fragment.content, language)
         metadata = self._metadata_for_block(block)
-        pieces = self._split_code_content(
-            content,
-            token_num,
-            language,
-            strict=True,
-        )
-        if any(num_tokens_from_string(piece) > token_num for piece in pieces):
-            raise ValueError(f"Structured wrapper cannot fit within token limit {token_num}.")
+        if fragment.complete or self._has_code_fences(fragment.content):
+            content = self._complete_code_fence(fragment.content, language)
+            pieces = self._split_code_content(content, token_num, language)
+        else:
+            # 父块已经按原文硬切，不能给每个子片段再补一次语言标记。
+            pieces = split_chunk_text(fragment.content, token_num)
         return [
             LogicalChunk(
                 type=LogicalChunkType.TEXT,
@@ -469,6 +468,15 @@ class BlockMerger(ChunkMerger):
             for piece in pieces
             if piece.strip()
         ]
+
+    @staticmethod
+    def _has_code_fences(content: str) -> bool:
+        first, newline, rest = content.partition("\n")
+        return bool(
+            newline
+            and first.strip().startswith("```")
+            and rest.rsplit("\n", 1)[-1].strip().startswith("```")
+        )
 
     @staticmethod
     def _complete_code_fence(content: str, language: str) -> str:
@@ -550,19 +558,11 @@ class BlockMerger(ChunkMerger):
                 content,
                 token_num,
                 str(block.metadata.get("language", "")),
-                strict=True,
             )
         elif block_type is ParsedBlockType.TABLE:
             pieces = self._split_table_content(content, token_num)
 
         total = len(pieces)
-        # 极小上限可能小于一个 Unicode 字符，仅表格降级文本允许保留这个完整字符。
-        if any(
-            num_tokens_from_string(piece) > token_num
-            and not (block_type is ParsedBlockType.TABLE and len(piece) == 1)
-            for piece in pieces
-        ):
-            raise ValueError(f"Structured content cannot fit within token limit {token_num}.")
         split_units: list[_StreamUnit] = []
         for index, piece in enumerate(pieces):
             piece_block = block
@@ -583,11 +583,15 @@ class BlockMerger(ChunkMerger):
                     )
                 ),
             )
-            separator = (
-                unit.separator_before
-                if index == 0
-                else ("\n" if block_type in {ParsedBlockType.CODE, ParsedBlockType.TABLE} else "")
-            )
+            separator = unit.separator_before if index == 0 else ""
+            if index and (
+                (block_type is ParsedBlockType.CODE and self._has_code_fences(piece))
+                or (
+                    block_type is ParsedBlockType.TABLE
+                    and (fragment.structure_valid or split_units[-1].fragment.structure_valid)
+                )
+            ):
+                separator = "\n"
             split_units.append(_StreamUnit(fragment=fragment, separator_before=separator))
         return split_units
 
@@ -737,6 +741,17 @@ class BlockMerger(ChunkMerger):
             blocks.append(fragment.block)
         return blocks
 
+    @staticmethod
+    def _full_doc_text_block(block: ParsedBlock) -> ParsedBlock:
+        # 全文父块仍受字符上限约束，首张表格过大时也要留下可切分的正文。
+        content = str(block.content)
+        if block.type is ParsedBlockType.TABLE:
+            table = BeautifulSoup(content, "html.parser")
+            for image in table.find_all("img", src=True):
+                image.replace_with(str(image.get("alt") or image["src"]))
+            content = table.get_text(" | ", strip=True) or content
+        return replace(block, type=ParsedBlockType.TEXT, content=content, image=None)
+
     def _full_doc_blocks(self, blocks: list[ParsedBlock]) -> list[ParsedBlock]:
         selected: list[ParsedBlock] = []
         content_length = 0
@@ -757,7 +772,12 @@ class BlockMerger(ChunkMerger):
                 continue
 
             if block.type in PARENT_CHILD_ATOMIC_TYPES:
-                break
+                block = self._full_doc_text_block(block)
+                content = block.content
+                if len(content) <= remaining:
+                    selected.append(block)
+                    content_length += separator_length + len(content)
+                    continue
 
             truncated = deepcopy(block)
             truncated.content = content[:remaining]
@@ -1122,7 +1142,7 @@ class BlockMerger(ChunkMerger):
 
         table = BeautifulSoup(content, "html.parser").find("table")
         if table is None:
-            return self._split_table_plaintext(content, token_num)
+            return split_chunk_text(content, token_num)
         return self._split_strict_table(table, token_num)
 
     def _split_table_rows(
@@ -1189,7 +1209,7 @@ class BlockMerger(ChunkMerger):
 
         def flush() -> None:
             if text:
-                chunks.extend(self._split_table_plaintext("".join(text), token_num))
+                chunks.extend(split_chunk_text("".join(text), token_num))
                 text.clear()
 
         for child in node.descendants:
@@ -1206,16 +1226,7 @@ class BlockMerger(ChunkMerger):
                 else:
                     text.append(str(child.get("alt") or child["src"]))
         flush()
-        return chunks or self._split_table_plaintext(str(node), token_num)
-
-    def _split_table_plaintext(self, text: str, token_num: int) -> list[str]:
-        # 先按 token 切长文本，只对跨 UTF-8 边界的超限片段按字符细分。
-        pieces = self._hard_split_wrapped(text, token_num, lambda piece: piece)
-        return [
-            part
-            for piece in pieces
-            for part in split_by_token_limit(piece, token_num)
-        ]
+        return chunks or split_chunk_text(str(node), token_num)
 
     @staticmethod
     def _build_section_table_html(section: str, row_html: str) -> str:
@@ -1240,8 +1251,6 @@ class BlockMerger(ChunkMerger):
         content: str,
         token_num: int,
         language: str = "",
-        *,
-        strict: bool = False,
     ) -> list[str]:
         if num_tokens_from_string(content) <= token_num:
             return [content]
@@ -1271,15 +1280,16 @@ class BlockMerger(ChunkMerger):
                 if current_lines:
                     chunks.append(self._wrap_code_lines(current_lines, fence_start, fence_end))
                     current_lines = []
-                chunks.extend(
-                    self._split_oversized_code_line(
-                        line,
-                        token_num,
-                        fence_start,
-                        fence_end,
-                        strict=strict,
-                    )
-                )
+                empty = self._wrap_code_lines([""], fence_start, fence_end)
+                overhead = num_tokens_from_string(empty)
+                if overhead >= token_num:
+                    return split_chunk_text(content, token_num)
+                for piece in split_chunk_text(line, token_num - overhead):
+                    wrapped = self._wrap_code_lines([piece], fence_start, fence_end)
+                    if num_tokens_from_string(wrapped) > token_num:
+                        # 围栏和正文组合后的分词可能变化，直接按原始内容切分。
+                        return split_chunk_text(content, token_num)
+                    chunks.append(wrapped)
                 continue
 
             candidate_lines = current_lines + [line]
@@ -1293,91 +1303,7 @@ class BlockMerger(ChunkMerger):
         if current_lines:
             chunks.append(self._wrap_code_lines(current_lines, fence_start, fence_end))
 
-        result = chunks or [content]
-        if strict and any(num_tokens_from_string(piece) > token_num for piece in result):
-            raise ValueError(f"Structured wrapper cannot fit within token limit {token_num}.")
-        return result
-
-    def _split_oversized_code_line(
-        self,
-        line: str,
-        token_num: int,
-        fence_start: str,
-        fence_end: str,
-        *,
-        strict: bool = False,
-    ) -> list[str]:
-        return self._hard_split_wrapped(
-            line,
-            token_num,
-            lambda piece: self._wrap_code_lines([piece], fence_start, fence_end),
-            strict=strict,
-        )
-
-    def _hard_split_wrapped(
-        self,
-        text: str,
-        token_num: int,
-        wrap,
-        *,
-        strict: bool = False,
-    ) -> list[str]:
-        tokens = get_encoder().encode(text)
-        limit = max(int(token_num), 1)
-        if strict and num_tokens_from_string(wrap("")) > limit:
-            raise ValueError(f"Structured wrapper cannot fit within token limit {limit}.")
-        if strict and not tokens:
-            return [wrap("")]
-        chunks: list[str] = []
-        index = 0
-        while index < len(tokens):
-            boundary = self._find_wrapped_token_boundary(
-                tokens,
-                index,
-                limit,
-                wrap,
-                strict=strict,
-            )
-            if boundary is None:
-                if strict:
-                    raise ValueError(f"Structured content cannot fit within token limit {limit}.")
-                raise RuntimeError(
-                    f"Unable to find a valid UTF-8 boundary from token index {index}."
-                )
-
-            end, piece = boundary
-            chunks.append(wrap(piece))
-            index = end
-        return chunks
-
-    def _find_wrapped_token_boundary(
-        self,
-        tokens: list[int],
-        start: int,
-        limit: int,
-        wrap,
-        *,
-        strict: bool = False,
-    ) -> tuple[int, str] | None:
-        search_end = min(len(tokens), start + limit)
-        for end in range(search_end, start, -1):
-            piece = self._decode_token_slice(tokens, start, end)
-            if piece is not None and num_tokens_from_string(wrap(piece)) <= limit:
-                return end, piece
-
-        if not strict:
-            for end in range(start + 1, len(tokens) + 1):
-                piece = self._decode_token_slice(tokens, start, end)
-                if piece is not None:
-                    return end, piece
-        return None
-
-    @staticmethod
-    def _decode_token_slice(tokens: list[int], start: int, end: int) -> str | None:
-        try:
-            return get_encoder().decode(tokens[start:end], errors="strict")
-        except UnicodeDecodeError:
-            return None
+        return chunks or split_chunk_text(content, token_num)
 
     def _wrap_code_lines(self, lines: list[str], fence_start: str, fence_end: str) -> str:
         if not fence_start:

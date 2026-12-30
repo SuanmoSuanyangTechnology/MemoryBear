@@ -93,6 +93,15 @@ class HtmlChunkPipeline(ChunkPipeline):
         ctx.callback(0.1, "Start to parse.")
         sections, tables = HtmlParser().parse(ctx)
         ctx.callback(0.8, "Finish parsing.")
+        if tables:
+            # 表格交给结构化分块器，避免全文模式只拼文本而漏掉整张表。
+            blocks = [ParsedBlock(ParsedBlockType.TEXT, text) for text, _ in sections]
+            blocks.extend(ParsedBlock(ParsedBlockType.TABLE, html) for (_, html), _ in tables)
+            for seq, block in enumerate(blocks):
+                block.seq = seq
+            return ParseResult(
+                blocks=blocks, merge_strategy="blocks", structured_markdown_stream=True
+            )
         return ParseResult(sections=sections, tables=tables)
 
 

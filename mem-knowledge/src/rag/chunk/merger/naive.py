@@ -9,6 +9,7 @@ from ..context import (
     MergeResult,
     ParseResult,
 )
+from ..token_utils import split_chunk_text
 from ..tokenization import naive_merge, naive_merge_docx, naive_merge_with_images
 from .base import ChunkMerger
 
@@ -24,6 +25,8 @@ def build_parent_child_logical_chunks(
     parser_config: dict,
     split_text: Callable[[str, int], list[str]],
 ) -> tuple[list[LogicalChunk], list[LogicalChunk], dict[int, int]]:
+    if not parent_chunks:
+        return [], [], {}
     parent_chunk_mode = parser_config.get("parent_chunk_mode", "paragraph")
 
     if parent_chunk_mode == "full-doc":
@@ -109,6 +112,8 @@ def _table_logical_chunks(tables: list | None) -> list[LogicalChunk]:
 
 
 def _split_text(text: str, token_num: int, delimiter: str) -> list[str]:
+    if not delimiter:
+        return split_chunk_text(text, token_num)
     return naive_merge([(text, "")], token_num, delimiter)
 
 

@@ -84,6 +84,8 @@ def split_structured_stream(
     if segment_start != len(stream.text):
         ranges.append((segment_start, len(stream.text)))
 
+    if not any(stream.text[start:end].strip() for start, end in ranges):
+        return [stream]
     return [_stream_for_range(stream, start, end) for start, end in ranges]
 
 

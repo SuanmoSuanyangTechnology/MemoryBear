@@ -51,4 +51,4 @@ def split_by_delimiters(text: str, delimiter: str | list[str] | None) -> list[st
         start = match.end()
     if start < len(text):
         parts.append(text[start:])
-    return parts
+    return parts if any(part.strip() for part in parts) else [text]

@@ -8,7 +8,7 @@ import webencodings
 from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 from bs4.dammit import EncodingDetector
 
-from ..token_utils import num_tokens_from_string, split_by_token_limit
+from ..token_utils import num_tokens_from_string, split_chunk_text
 from .base import DocumentParser
 
 # 探测只用于没有有效 BOM、UTF-8 正文或编码声明的旧网页。
@@ -258,7 +258,7 @@ class HtmlParser(DocumentParser):
             if block_token_count > chunk_token_num:
                 if current_block:
                     chunks.append(current_block)
-                chunks.extend(split_by_token_limit(block, chunk_token_num))
+                chunks.extend(split_chunk_text(block, chunk_token_num))
                 current_block = ""
                 current_token_count = 0
             else:
