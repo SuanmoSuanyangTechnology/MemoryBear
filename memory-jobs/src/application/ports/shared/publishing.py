@@ -29,6 +29,10 @@ class UnitPublisher(Protocol):
 
     def publish_workspace_snapshot(self, workspace_id: str, inflight_token: str) -> None: ...
 
+    def publish_ai_personality(
+        self, *, end_user_id: str, workspace_id: str, expected_source_version: str, lock_token: str
+    ) -> None: ...
+
     def publish_user_tags(
         self, *, end_user_id: str, workspace_id: str, inflight_token: str, dispatch_index: int
     ) -> None: ...

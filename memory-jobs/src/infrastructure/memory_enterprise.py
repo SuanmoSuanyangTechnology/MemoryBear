@@ -93,6 +93,12 @@ class MemoryEnterpriseManager:
     def initialized(self) -> bool:
         return self._client is not None
 
+    def service_headers(self) -> dict[str, str]:
+        """Service-wide operations have no tenant until candidates are enumerated."""
+        if not self._token:
+            raise ValueError("MEMORY_INTERNAL_TOKEN is required for memory-enterprise calls")
+        return {"X-Internal-Token": self._token}
+
     def _auth_headers(
         self, *, tenant_id: UUID | str, workspace_id: UUID | str | None = None
     ) -> dict[str, str]:
@@ -103,14 +109,8 @@ class MemoryEnterpriseManager:
         when the caller knows it).
         """
 
-        if not self._token:
-            raise ValueError(
-                "MEMORY_INTERNAL_TOKEN is required for memory-enterprise calls"
-            )
-        headers = {
-            "X-Internal-Token": self._token,
-            "X-Tenant-Id": str(tenant_id),
-        }
+        headers = self.service_headers()
+        headers["X-Tenant-Id"] = str(tenant_id)
         if workspace_id:
             headers["X-Workspace-Id"] = str(workspace_id)
         return headers
