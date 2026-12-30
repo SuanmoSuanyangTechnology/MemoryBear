@@ -6,7 +6,9 @@ import {
   notificationReadAll,
 } from '@/api/notification';
 import {
+  acquireNotificationRealtimeHost,
   configureNotificationRealtime,
+  releaseNotificationRealtimeHost,
   requestNotificationSync,
   scheduleDegradedCountResync,
   setupNotificationRealtime,
@@ -459,6 +461,8 @@ export const useNotification = create<NotificationState>((set, get) => {
       });
     },
 
+    acquireRealtimeHost: acquireNotificationRealtimeHost,
+    releaseRealtimeHost: releaseNotificationRealtimeHost,
     setupRealtime: setupNotificationRealtime,
     teardownRealtime: teardownNotificationRealtime,
   };

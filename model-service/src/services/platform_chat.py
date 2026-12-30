@@ -168,6 +168,23 @@ class UpstreamStatus(Exception):
             provider_code or self.error_code or _provider_code(body), key
         )
         self.provider_request_id = provider_request_id
+        self.sampling: tuple[str, str | None] | None = None
+        message = error.get("message") if isinstance(error, dict) else None
+        if status == 400 and self.error_code == "INVALID_REQUEST" and isinstance(message, str):
+            match = re.fullmatch(
+                r"invalid (temperature|top_p): only ([0-2](?:\.[0-9]{1,6})?) "
+                r"is allowed for this model",
+                message,
+            )
+            if match:
+                self.sampling = (match[1], match[2])
+            elif match := re.fullmatch(
+                r"Parameter '(temperature|top_p)'=[0-2](?:\.[0-9]{1,6})? "
+                r"is not supported for [a-zA-Z0-9_.-]{1,128} model\.",
+                message,
+            ):
+                # 上游回显的数值可能与出站值不同，只提示参数名。
+                self.sampling = (match[1], None)
 
 
 @dataclass
@@ -278,11 +295,14 @@ def _parse_modality_usage(
         result.receipt["reason"] = "invalid_modality_usage"
         return
     image_video_in = image_in + video_in
-    text_only_out = text_out + reasoning_out
     multimodal_out = image_out + video_out
+    # 上游可能将推理量包含在文本中，也可能单列；以扣除非文本后的总量校验两种口径。
+    text_only_out = outgoing - multimodal_out - audio_out if outgoing is not None else None
     if (
         text_in + audio_in + image_video_in != incoming
-        or text_only_out + multimodal_out + audio_out != outgoing
+        or text_only_out is None
+        or reasoning_out > text_only_out
+        or text_only_out not in (text_out, text_out + reasoning_out)
     ):
         result.receipt["reason"] = "conflicting_modality_usage"
         return
@@ -621,6 +641,8 @@ async def read_stream(
     result.keep_request_id(response.headers.get("x-request-id"), key)
     tails: dict[str, str] = {}
     pending_usage = False
+    saw_content = False
+    stopped = False
 
     def check_piece(field: str, piece: str | None) -> None:
         if not piece:
@@ -660,10 +682,15 @@ async def read_stream(
         if "request_id" not in result.receipt:
             result.keep_request_id(raw.get("request_id"), key)
         result.keep_provider_code(_provider_code(raw), key)
-        if raw.get("usage") is not None:
+        minimax = mode == "cumulative" and raw.get("model") in ("minimax-m3", "minimax-m3.1-flash")
+        usage = raw.get("usage")
+        # 中间分片的全零占位不代表实耗，仍需要后续完整累计帧才能计费。
+        if minimax and usage == {"total_tokens": 0, "total_characters": 0}:
+            usage = None
+        if usage is not None:
             _stream_usage(
                 result,
-                raw["usage"],
+                usage,
                 mode,
                 require_modality=billing_type == "omni",
             )
@@ -679,11 +706,29 @@ async def read_stream(
         # 部分网关的尾帧只有 usage，未返回实耗时也可能发送空占位。
         if "usage" in raw and raw.get("choices") in (None, []):
             continue
-        message = _chunk(raw["choices"][0])
+        # Kimi 在 stop 和最终用量之间可能还有一帧不带 usage 的空 choices。
+        if stopped and raw.get("model") == "kimi-k3" and raw.get("choices") == []:
+            continue
+        choice = raw["choices"][0]
+        # MiniMax 在 stop 分片之后重发完整回答。上面已读取用量，不能再次输出正文。
+        if (
+            minimax
+            and stopped
+            and saw_content
+            and raw.get("object") == "chat.completion"
+            and "delta" not in choice
+            and isinstance(choice.get("message"), dict)
+            and choice.get("finish_reason") == "stop"
+            and raw.get("base_resp", {}).get("status_code", 0) == 0
+        ):
+            continue
+        message = _chunk(choice)
+        stopped = choice.get("finish_reason") == "stop"
         content = message["content"]
+        saw_content = saw_content or bool(content)
         reasoning = message["additional_kwargs"].get("reasoning_content")
         tools = message["tool_call_chunks"]
-        if raw.get("usage") is None and (content or reasoning or tools):
+        if usage is None and (content or reasoning or tools):
             pending_usage = True
         if isinstance(content, str):
             check_piece("content", content)

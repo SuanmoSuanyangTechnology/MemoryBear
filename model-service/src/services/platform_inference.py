@@ -7,6 +7,7 @@ import json
 import logging
 import secrets
 import time
+import traceback
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -33,6 +34,7 @@ from sqlalchemy.orm import Session
 
 from ..config import ModelServiceSettings
 from ..errors import BizCode, BusinessException
+from ..i18n import get_current_locale, translate
 from ..models.model_supply import ModelPriceVersion
 from ..models.models_model import ModelBase
 from ..repositories import model_usage_repository as usage
@@ -392,7 +394,10 @@ class PlatformCall:
         except (SQLAlchemyError, OSError, TimeoutError, references.Unavailable) as exc:
             await self.db.rollback()
             raise _unavailable("平台渠道核验失败") from exc
-        if current is None or (self.binding is not None and current != self.binding):
+        # 复核原渠道的当前授权，冷却时间仅用于本次选路。
+        if current is None or (
+            self.binding is not None and current.channel_id != self.binding.channel_id
+        ):
             raise InvokeFailure(code=BizCode.FORBIDDEN, message="平台渠道不可用", retryable=False)
         if self.probe and self.attribution.workspace_id != self.workspace_id:
             raise InvokeFailure(code=BizCode.FORBIDDEN, message="试调空间与租户不匹配")
@@ -902,15 +907,34 @@ class PlatformInference:
                     continue
                 if switch and has_next:
                     return None
+                code = BizCode.SERVICE_UNAVAILABLE
+                http_status = 504 if result.error_type == "TimeoutError" else 502
+                message = "平台推理请求失败"
+                if quota:
+                    code, http_status, message = BizCode.QUOTA_EXCEEDED, 402, "额度不足"
+                elif isinstance(error, UpstreamStatus) and error.sampling is not None:
+                    code, http_status = BizCode.INVALID_PARAMETER, 400
+                    parameter, value = error.sampling
+                    hint_key = (
+                        "errors.invoke.sampling_unsupported"
+                        if value is None
+                        else "errors.invoke.sampling"
+                    )
+                    message = translate(
+                        hint_key, get_current_locale(), field=parameter, value=value
+                    )
+                elif isinstance(error, UpstreamStatus) and error.status_code == 403:
+                    if error.error_code == "AUTH_MODEL_NOT_AVAILABLE":
+                        message = translate("errors.invoke.unavailable", get_current_locale())
+                    elif error.error_code == "AUTH_PRICING_GROUP_DENIED":
+                        message = translate("errors.invoke.pricing_group", get_current_locale())
                 failure = InvokeFailure(
-                    code=BizCode.QUOTA_EXCEEDED if quota else BizCode.SERVICE_UNAVAILABLE,
-                    message="额度不足" if quota else "平台推理请求失败",
-                    msg=quota or "平台推理请求失败",
+                    code=code,
+                    message=message,
+                    msg=quota or message,
                     silent=disconnected,
                     retryable=False,
-                    http_status=402
-                    if quota
-                    else (504 if result.error_type == "TimeoutError" else 502),
+                    http_status=http_status,
                     attempts=call.attempts,
                     channel_id=event.channel_id,
                     usage_event=event,
@@ -1108,9 +1132,30 @@ class PlatformInference:
                 connection_error.__cause__ = exc
                 result.error = connection_error
         except Exception as exc:
-            logger.warning("platform provider response failed error=%s", type(exc).__name__)
             result.error_type = "InvalidProviderResponseError"
             result.error = exc
+            try:
+                # Exception text and locals can contain user content. Keep only frame locations.
+                missing = exc.args[0] if isinstance(exc, KeyError) and exc.args else None
+                if not (isinstance(missing, str) and len(missing) <= 64
+                        and missing.isascii() and missing.isidentifier()):
+                    missing = None
+                request_id = result.receipt.get('request_id')
+                if not request_id and response is not None:
+                    receipt = InferenceResult()
+                    receipt.keep_request_id(response.headers.get('x-request-id'), key)
+                    request_id = receipt.receipt.get('request_id')
+                log_diagnostic(logger, logging.ERROR, {
+                    'event': 'platform_provider_response_failed',
+                    'message': f'platform provider response failed error={type(exc).__name__}',
+                    'error_type': type(exc).__name__, 'missing_field': missing,
+                    'channel_id': str(event.channel_id), 'upstream_request_id': request_id,
+                    'upstream_status': response.status_code if response is not None else None,
+                    'stack': [f'{frame.f_code.co_filename}:{line} in {frame.f_code.co_name}'
+                              for frame, line in traceback.walk_tb(exc.__traceback__)],
+                }, secrets=(key,))
+            except Exception:
+                logger.warning("platform provider response failed error=%s", type(exc).__name__)
         finally:
             del request.headers["Authorization"]
             if response is not None and not response.is_closed:
