@@ -31,19 +31,6 @@ const SUCCESS_KEY: Record<BatchOperation, string> = {
   rechunk: 'rechunkSuccess',
 };
 
-const KNOWN_FAILURE_CODES = new Set([
-  'KB_DOCUMENT_SHARED_FILE',
-  'KB_DOCUMENT_MOVE_FAILED',
-  'KB_DOCUMENT_DELETE_FAILED',
-  'KB_DOCUMENT_UNAVAILABLE',
-  'KB_DOCUMENT_ALREADY_PROCESSING',
-  'KB_TASK_DISPATCH_FAILED',
-  'KB_TASK_DISPATCH_UNKNOWN',
-  'KB_DOCUMENT_QA_RECHUNK_UNSUPPORTED',
-  'KB_FILE_NOT_FOUND',
-  'KB_FILE_STORAGE_KEY_MISSING',
-]);
-
 interface UseDocumentBatchActionsOptions {
   knowledgeBaseId: string;
   onAfterChange: () => void;
@@ -65,9 +52,8 @@ const useDocumentBatchActions = ({ knowledgeBaseId, onAfterChange }: UseDocument
 
   const canOperate = useCallback((operation: BatchOperation): boolean => {
     if (hasAction(OPERATION_PERMISSION[operation])) return true;
-    messageApi.warning(t('common.permissionDenied'));
     return false;
-  }, [hasAction, messageApi, t]);
+  }, [hasAction]);
 
   const clearSelection = useCallback(() => {
     setSelectedKeys([]);
@@ -80,10 +66,11 @@ const useDocumentBatchActions = ({ knowledgeBaseId, onAfterChange }: UseDocument
   }, []);
 
   const failureReason = useCallback((failure: V1DocumentBatchFailure): string => {
-    if (failure.code && KNOWN_FAILURE_CODES.has(failure.code)) {
-      return t(`knowledgeBase.batch.failureCode.${failure.code}`);
+    if (failure.code) {
+      const translated = t(`knowledgeBase.batch.failureCode.${failure.code}`, { defaultValue: '' });
+      if (translated) return translated;
     }
-    return failure.message || failure.code || '—';
+    return failure.message || failure.code || t('knowledgeBase.batch.unknownFailure');
   }, [t]);
 
   const showFailures = useCallback((failures: V1DocumentBatchFailure[], rows: V1DocumentsItem[]) => {
@@ -149,7 +136,6 @@ const useDocumentBatchActions = ({ knowledgeBaseId, onAfterChange }: UseDocument
         clearSelection();
         onAfterChange();
       })
-      .catch(() => undefined)
       .finally(() => setBusy(false));
   }, [canOperate, clearSelection, knowledgeBaseId, messageApi, onAfterChange, showFailures, t]);
 
@@ -177,16 +163,17 @@ const useDocumentBatchActions = ({ knowledgeBaseId, onAfterChange }: UseDocument
     });
   }, [modal, submit, t, canOperate]);
 
-  const openMove = useCallback((rows: V1DocumentsItem[], single = false) => {
+  const openMove = useCallback((rows: V1DocumentsItem[]) => {
     if (!rows.length || !canOperate('move')) return;
     if (rows.length > MAX_BATCH_SIZE) {
       messageApi.warning(t('knowledgeBase.batch.maxExceeded', { max: MAX_BATCH_SIZE }));
       return;
     }
+    const single = rows.length === 1;
     moveRowsRef.current = rows;
     setMoveCount(rows.length);
     setMoveSingle(single);
-    setMoveName(single && rows.length === 1 ? rows[0].file_name : undefined);
+    setMoveName(single ? rows[0].file_name : undefined);
     setMoveOpen(true);
   }, [canOperate, messageApi, t]);
 

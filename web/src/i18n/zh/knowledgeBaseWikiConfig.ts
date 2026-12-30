@@ -8,5 +8,4 @@ export const knowledgeBaseWikiConfig = {
     extractPromptTips: '可选，用于指导 Wiki 内容提取。',
     extractPromptPlaceholder: '请输入 Wiki 内容提取提示词',
   },
-
 };

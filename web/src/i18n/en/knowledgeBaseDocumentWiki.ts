@@ -10,5 +10,4 @@ export const knowledgeBaseDocumentWiki = {
     subtitleUnknown: '{{name}} · Related Wiki',
     empty: 'No Wiki pages generated yet',
   },
-
 };

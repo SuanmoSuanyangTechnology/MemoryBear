@@ -8,5 +8,4 @@ export const knowledgeBaseWikiConfig = {
     extractPromptTips: 'Optional guidance for Wiki content extraction.',
     extractPromptPlaceholder: 'Enter the Wiki content extraction prompt',
   },
-
 };

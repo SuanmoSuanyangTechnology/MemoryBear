@@ -121,8 +121,6 @@ interface TraceTimelineProps {
   onOpenWikiPage?: (pageId: string) => void;
 }
 
-const groupTagClass = () => WIKI_TAG_CLASS;
-
 /** Latest absolute end across documented total, stages, groups and items. */
 const maxTimelineEndAt = (trace: DocumentTrace): number | undefined => {
   const ends: number[] = [];
@@ -237,7 +235,7 @@ const TraceTimeline = ({
     const style = barStyle(startAtMs, endAtMs);
     const durationText = formatTraceDuration(durationMs);
     const emptyLabel = statusText(status);
-    const tagClass = groupTagClass();
+    const tagClass = WIKI_TAG_CLASS;
     const rowKey = item?.id ?? group.id;
     const hasBar = Boolean(style);
     const titleTooltip = `${title} · ${emptyLabel} · ${durationText}`;

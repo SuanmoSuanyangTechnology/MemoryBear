@@ -11,7 +11,7 @@ export const knowledgeBaseCreateModal = {
     llmModel: '大语言模型',
     llmModelDesc: '用于知识库问答、摘要和内容理解。',
     rerankerModel: 'Rerank 重排模型',
-    rerankerModelDesc: '用于对召回结果重新排序，提升检家结果的相关性。',
+    rerankerModelDesc: '用于对召回结果重新排序，提升检索结果的相关性。',
     embeddingModel: 'Embedding 嵌入模型',
     embeddingModelDesc: '用于将文档内容向量化并建立检索索引。',
     embeddingModelDescQa: '用于将问答内容向量化并建立检索索引。',
@@ -178,5 +178,4 @@ export const knowledgeBaseCreateModal = {
     selectLlmFirst: '请先在「模型配置」中选择大语言模型',
     configCategories: '知识库配置分类',
   },
-
 };

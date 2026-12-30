@@ -11,6 +11,21 @@ export type DocumentParseStatus = (typeof PARSE_STATUS_OPTIONS)[number];
 export type DocumentSource = (typeof SOURCE_OPTIONS)[number];
 export type QuickRange = (typeof QUICK_RANGES)[number];
 
+/** Typed i18n keys for filter option labels, centralised to avoid stringly-typed template lookups. */
+export type FileTypeOptionKey = `knowledgeBase.filters.fileTypeOptions.${DocumentFileType}`;
+export type ParseStatusOptionKey = `knowledgeBase.filters.parseStatusOptions.${DocumentParseStatus}`;
+export type SourceOptionKey = `knowledgeBase.filters.sourceOptions.${DocumentSource}`;
+export type QuickRangeKey = `knowledgeBase.filters.quickRange.${QuickRange}`;
+
+export const fileTypeOptionKey = (option: DocumentFileType): FileTypeOptionKey =>
+  `knowledgeBase.filters.fileTypeOptions.${option}`;
+export const parseStatusOptionKey = (option: DocumentParseStatus): ParseStatusOptionKey =>
+  `knowledgeBase.filters.parseStatusOptions.${option}`;
+export const sourceOptionKey = (option: DocumentSource): SourceOptionKey =>
+  `knowledgeBase.filters.sourceOptions.${option}`;
+export const quickRangeKey = (range: QuickRange): QuickRangeKey =>
+  `knowledgeBase.filters.quickRange.${range}`;
+
 const QUICK_RANGE_DAYS: Record<QuickRange, number> = { d7: 7, d30: 30, d90: 90 };
 
 export interface DocumentFilters {
@@ -33,14 +48,22 @@ const toList = <T extends string>(value: unknown, options: readonly T[]): T[] =>
   return Array.from(new Set(value.split(',').map((item) => item.trim()).filter((item) => allowed.has(item)))) as T[];
 };
 
+/** Parse a query timestamp that may arrive as a number or a numeric string. */
+const toTimestamp = (value: unknown): number | undefined => {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+};
+
 /** Rebuild the filter UI state from the applied document list query. */
 export const filtersFromQuery = (query: Record<string, unknown>): DocumentFilters => {
-  const start = typeof query.created_at_start === 'number' && Number.isFinite(query.created_at_start)
-    ? dayjs(query.created_at_start)
-    : null;
-  const endExclusive = typeof query.created_at_end === 'number' && Number.isFinite(query.created_at_end)
-    ? dayjs(query.created_at_end).subtract(1, 'millisecond')
-    : null;
+  const startMs = toTimestamp(query.created_at_start);
+  const endMs = toTimestamp(query.created_at_end);
+  const start = startMs !== undefined ? dayjs(startMs) : null;
+  const endExclusive = endMs !== undefined ? dayjs(endMs).subtract(1, 'millisecond') : null;
   return {
     fileTypes: toList(query.file_types, FILE_TYPE_OPTIONS),
     parseStatuses: toList(query.parse_statuses, PARSE_STATUS_OPTIONS),
@@ -84,17 +107,20 @@ export const countDocumentFilters = (filters: DocumentFilters): number => (
 );
 
 /** Resolve the inclusive date range for a quick range preset. */
-export const quickRangeDates = (range: QuickRange): [Dayjs, Dayjs] => {
-  const end = dayjs().endOf('day');
-  const start = dayjs().subtract(QUICK_RANGE_DAYS[range], 'day').startOf('day');
+export const quickRangeDates = (range: QuickRange, base: Dayjs = dayjs()): [Dayjs, Dayjs] => {
+  const end = base.endOf('day');
+  const start = base.subtract(QUICK_RANGE_DAYS[range], 'day').startOf('day');
   return [start, end];
 };
 
-export const matchQuickRange = (dateRange: [Dayjs | null, Dayjs | null] | null): QuickRange | null => {
+export const matchQuickRange = (
+  dateRange: [Dayjs | null, Dayjs | null] | null,
+  base: Dayjs = dayjs(),
+): QuickRange | null => {
   const [start, end] = dateRange ?? [null, null];
   if (!start || !end) return null;
   return QUICK_RANGES.find((range) => {
-    const [presetStart, presetEnd] = quickRangeDates(range);
+    const [presetStart, presetEnd] = quickRangeDates(range, base);
     return presetStart.isSame(start, 'day') && presetEnd.isSame(end, 'day');
   }) ?? null;
 };
@@ -110,8 +136,8 @@ export interface DocumentFilterChip {
 export const buildFilterChips = (filters: DocumentFilters, t: TFunction): DocumentFilterChip[] => {
   const chips: DocumentFilterChip[] = [];
   filters.fileTypes.forEach((value) => {
-    const label = t(`knowledgeBase.filters.chip.fileType`, {
-      value: t(`knowledgeBase.filters.fileTypeOptions.${value}`),
+    const label = t('knowledgeBase.filters.chip.fileType', {
+      value: t(fileTypeOptionKey(value)),
     });
     chips.push({
       key: `file_type:${value}`,
@@ -120,8 +146,8 @@ export const buildFilterChips = (filters: DocumentFilters, t: TFunction): Docume
     });
   });
   filters.parseStatuses.forEach((value) => {
-    const label = t(`knowledgeBase.filters.chip.parseStatus`, {
-      value: t(`knowledgeBase.filters.parseStatusOptions.${value}`),
+    const label = t('knowledgeBase.filters.chip.parseStatus', {
+      value: t(parseStatusOptionKey(value)),
     });
     chips.push({
       key: `parse_status:${value}`,
@@ -130,8 +156,8 @@ export const buildFilterChips = (filters: DocumentFilters, t: TFunction): Docume
     });
   });
   filters.sources.forEach((value) => {
-    const label = t(`knowledgeBase.filters.chip.source`, {
-      value: t(`knowledgeBase.filters.sourceOptions.${value}`),
+    const label = t('knowledgeBase.filters.chip.source', {
+      value: t(sourceOptionKey(value)),
     });
     chips.push({
       key: `source:${value}`,
@@ -144,7 +170,7 @@ export const buildFilterChips = (filters: DocumentFilters, t: TFunction): Docume
     const rangeText = [start, end].map((date) => (date ? date.format('YYYY-MM-DD') : '')).filter(Boolean).join(' ~ ');
     chips.push({
       key: 'created_at',
-      label: t(`knowledgeBase.filters.chip.uploadTime`, { value: rangeText }),
+      label: t('knowledgeBase.filters.chip.uploadTime', { value: rangeText }),
       remove: (current) => ({ ...current, dateRange: null }),
     });
   }

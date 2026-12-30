@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button, DatePicker, Flex, Popover } from 'antd';
 import { CloseOutlined, FilterOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -13,9 +13,13 @@ import {
   buildFilterChips,
   cloneDocumentFilters,
   countDocumentFilters,
+  fileTypeOptionKey,
   isEmptyDocumentFilters,
   matchQuickRange,
+  parseStatusOptionKey,
   quickRangeDates,
+  quickRangeKey,
+  sourceOptionKey,
   type DocumentFilters,
 } from './documentFilters';
 
@@ -53,10 +57,13 @@ const DocumentFilterPopover = ({ value, onChange }: DocumentFilterPopoverProps) 
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<DocumentFilters>(() => cloneDocumentFilters(value));
+  const wasOpenRef = useRef(false);
   const activeCount = countDocumentFilters(value);
 
   useEffect(() => {
-    if (open) setDraft(cloneDocumentFilters(value));
+    // Sync the draft only when the popover opens, so parent re-renders while editing do not overwrite it.
+    if (open && !wasOpenRef.current) setDraft(cloneDocumentFilters(value));
+    wasOpenRef.current = open;
   }, [open, value]);
 
   const toggle = <K extends 'fileTypes' | 'parseStatuses' | 'sources'>(
@@ -84,7 +91,7 @@ const DocumentFilterPopover = ({ value, onChange }: DocumentFilterPopoverProps) 
           <FilterPill
             key={option}
             active={draft.fileTypes.includes(option)}
-            label={t(`knowledgeBase.filters.fileTypeOptions.${option}`)}
+            label={t(fileTypeOptionKey(option))}
             onClick={() => toggle('fileTypes', option)}
           />
         ))}
@@ -94,7 +101,7 @@ const DocumentFilterPopover = ({ value, onChange }: DocumentFilterPopoverProps) 
           <FilterPill
             key={option}
             active={draft.parseStatuses.includes(option)}
-            label={t(`knowledgeBase.filters.parseStatusOptions.${option}`)}
+            label={t(parseStatusOptionKey(option))}
             onClick={() => toggle('parseStatuses', option)}
           />
         ))}
@@ -104,21 +111,21 @@ const DocumentFilterPopover = ({ value, onChange }: DocumentFilterPopoverProps) 
           <FilterPill
             key={option}
             active={draft.sources.includes(option)}
-            label={t(`knowledgeBase.filters.sourceOptions.${option}`)}
+            label={t(sourceOptionKey(option))}
             onClick={() => toggle('sources', option)}
           />
         ))}
       </FilterGroup>
       <div>
         <div className="rb:mb-1.5! rb:text-[12px] rb:font-medium rb:text-gray-600">
-          {t('knowledgeBase.filters.uploadTime')}
+          {t('knowledgeBase.filters.filterUploadTime')}
         </div>
         <Flex wrap gap={6} className="rb:mb-1.5!">
           {QUICK_RANGES.map((range) => (
             <FilterPill
               key={range}
               active={matchQuickRange(draft.dateRange) === range}
-              label={t(`knowledgeBase.filters.quickRange.${range}`)}
+              label={t(quickRangeKey(range))}
               onClick={() => applyQuickRange(range)}
             />
           ))}

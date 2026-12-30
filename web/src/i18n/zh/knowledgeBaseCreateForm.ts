@@ -47,5 +47,4 @@ export const knowledgeBaseCreateForm = {
     feishuFolderTokenRequired: '请输入文件夹 Token',
     feishuFolderTokenPlaceholder: '请输入您的飞书文件夹 Token',
   },
-
 };

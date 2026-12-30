@@ -37,5 +37,4 @@ export const knowledgeBaseUploadModal = {
     importFailedTip: 'Some files failed to upload. Retry or refresh to check.',
     fileSizeExceeded: 'File size exceeds {{size}} limit',
   },
-
 };

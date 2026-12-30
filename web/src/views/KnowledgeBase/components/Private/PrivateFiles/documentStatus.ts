@@ -21,95 +21,103 @@ export interface DocumentStatusDisplay {
   loading: boolean;
 }
 
-const WIKI_KEYS: Partial<Record<ProcessingStageStatus, string>> = {
-  failed: 'wikiFailed',
-  partial_failed: 'wikiPartialFailed',
-  running: 'wikiRunning',
-  retry_wait: 'wikiRetry',
-  pending: 'wikiWaiting',
-  cancelled: 'wikiCancelled',
-};
-const FAQ_KEYS: Partial<Record<ProcessingStageStatus, string>> = {
-  failed: 'faqFailed',
-  partial_failed: 'faqPartialFailed',
-  running: 'faqRunning',
-  retry_wait: 'faqRetry',
-  pending: 'faqWaiting',
-  cancelled: 'faqCancelled',
-};
-const GRAPH_KEYS: Partial<Record<ProcessingStageStatus, string>> = {
-  failed: 'graphFailed',
-  partial_failed: 'graphPartialFailed',
-  running: 'graphRunning',
-  retry_wait: 'graphRetry',
-  pending: 'graphWaiting',
-  cancelled: 'graphCancelled',
-};
-
-/** Display priority for postprocess sub-items: failed > partial failed > running > retry > cancelled > waiting. */
-const STATUS_PRIORITY: Record<string, number> = {
-  failed: 100,
-  partial_failed: 90,
-  running: 80,
-  retry_wait: 70,
-  cancelled: 65,
-  pending: 60,
-};
-
-const TONE_MAP: Record<string, DisplayTone> = {
-  failed: 'error',
-  partial_failed: 'warning',
-  running: 'info',
-  retry_wait: 'info',
-  pending: 'muted',
-  cancelled: 'muted',
-};
-
 type PostprocessKey = 'wiki' | 'faq' | 'graph';
 
-const pickPostprocess = (state: ProcessingState): { key: PostprocessKey; status: ProcessingStageStatus } | undefined => {
-  const entries = (['wiki', 'faq', 'graph'] as PostprocessKey[])
-    .map((key) => ({ key, status: state.postprocess_states?.[key] as ProcessingStageStatus | undefined }))
-    .filter((entry): entry is { key: PostprocessKey; status: ProcessingStageStatus } =>
-      Boolean(entry.status) && STATUS_PRIORITY[entry.status as string] !== undefined);
-  if (!entries.length) return undefined;
-  return entries.reduce((best, item) => (
-    STATUS_PRIORITY[item.status as string] > STATUS_PRIORITY[best.status as string] ? item : best
-  ));
+const POSTPROCESS_ORDER: PostprocessKey[] = ['wiki', 'faq', 'graph'];
+
+const POSTPROCESS_LABEL_KEYS: Record<PostprocessKey, Partial<Record<ProcessingStageStatus, string>>> = {
+  wiki: { failed: 'wikiFailed', partial_failed: 'wikiPartialFailed' },
+  faq: { failed: 'faqFailed', partial_failed: 'faqPartialFailed' },
+  graph: { failed: 'graphFailed', partial_failed: 'graphPartialFailed' },
 };
 
-const postprocessText = (entry: { key: PostprocessKey; status: ProcessingStageStatus }, t: TFunction): string => {
-  const keys = entry.key === 'wiki' ? WIKI_KEYS : entry.key === 'faq' ? FAQ_KEYS : GRAPH_KEYS;
-  const key = keys[entry.status];
-  return key ? t(`knowledgeBase.documentList.${key}`) : '';
-};
+const isFailureStatus = (status?: ProcessingStageStatus): boolean =>
+  status === 'failed' || status === 'partial_failed';
 
 const isRunningStatus = (status?: ProcessingStageStatus): boolean =>
   status === 'pending' || status === 'running' || status === 'retry_wait';
 
+const normalizeDetail = (value?: string | null): string => (value ?? '').trim().toLowerCase();
+
+/**
+ * Completed documents show ready unless a postprocess sub-item failed/partially failed.
+ * Running or waiting sub-items stay "ready": list rows do not expose processing details.
+ */
 const getPostprocessDisplay = (state: ProcessingState, t: TFunction): DocumentStatusDisplay => {
-  const picked = pickPostprocess(state);
-  if (picked) {
-    const text = postprocessText(picked, t);
+  const failedEntries = POSTPROCESS_ORDER
+    .map((key) => ({ key, status: state.postprocess_states?.[key] }))
+    .filter((entry): entry is { key: PostprocessKey; status: ProcessingStageStatus } =>
+      isFailureStatus(entry.status));
+
+  if (failedEntries.length > 0) {
+    const text = failedEntries
+      .map((entry) => {
+        const labelKey = POSTPROCESS_LABEL_KEYS[entry.key][entry.status];
+        return labelKey ? t(`knowledgeBase.documentList.${labelKey}`) : '';
+      })
+      .filter(Boolean)
+      .join(' / ');
+    const tone: DisplayTone = failedEntries.some((entry) => entry.status === 'failed') ? 'error' : 'warning';
+    return { kind: 'link', tone, text, openTrace: true, loading: false };
+  }
+
+  if (state.postprocess_status === 'failed') {
     return {
       kind: 'link',
-      tone: TONE_MAP[picked.status] ?? 'muted',
-      text,
+      tone: 'error',
+      text: t('knowledgeBase.documentList.postprocessFailed'),
       openTrace: true,
-      loading: picked.status === 'running' || picked.status === 'retry_wait',
+      loading: false,
     };
   }
-  const status = state.postprocess_status;
-  if (status === 'failed') {
-    return { kind: 'link', tone: 'error', text: t('knowledgeBase.documentList.postprocessFailed'), openTrace: true, loading: false };
+  if (state.postprocess_status === 'partial_failed') {
+    return {
+      kind: 'link',
+      tone: 'warning',
+      text: t('knowledgeBase.documentList.postprocessPartialFailed'),
+      openTrace: true,
+      loading: false,
+    };
   }
-  if (status === 'partial_failed') {
-    return { kind: 'link', tone: 'warning', text: t('knowledgeBase.documentList.postprocessPartialFailed'), openTrace: true, loading: false };
-  }
-  if (status === 'running' || status === 'retry_wait' || status === 'pending') {
-    return { kind: 'link', tone: 'info', text: t('knowledgeBase.documentList.postprocessRunning'), openTrace: true, loading: status !== 'pending' };
-  }
+
   return { kind: 'tag', status: 'success', text: t('knowledgeBase.documentList.completed'), openTrace: false, loading: false };
+};
+
+/** Resolve the running/waiting label from document_status + current_stage + status_detail. */
+const getActiveDisplay = (state: ProcessingState, t: TFunction): DocumentStatusDisplay => {
+  const stage = normalizeDetail(state.current_stage);
+  const detail = normalizeDetail(state.status_detail);
+
+  if (detail === 'retry_wait') {
+    return {
+      kind: 'link',
+      tone: 'info',
+      text: t('knowledgeBase.documentList.processing'),
+      openTrace: true,
+      loading: true,
+    };
+  }
+
+  const combined = `${stage} ${detail}`;
+
+  const isEmbedding = /embed/.test(combined) || stage === 'embedding' || detail === 'embedding';
+  const isEsWrite = /es[\s_-]?writ|写入/.test(combined);
+
+  let textKey = 'processing';
+  if (isEmbedding) textKey = 'embedding';
+  else if (isEsWrite || stage === 'indexing') textKey = 'indexing';
+  else if (stage === 'parse') textKey = 'parsing';
+  else if (stage === 'chunking') textKey = 'chunking';
+  else if (stage === 'multimodal') textKey = 'multimodal';
+  else if (state.document_status === 'finalizing') textKey = 'indexing';
+
+  return {
+    kind: 'link',
+    tone: 'info',
+    text: t(`knowledgeBase.documentList.${textKey}`),
+    openTrace: true,
+    loading: true,
+  };
 };
 
 /** Resolve list status column display, preferring processing_state and postprocess_states. */
@@ -124,25 +132,33 @@ export const getDocumentStatusDisplay = (
       case 'completed':
         return getPostprocessDisplay(state, t);
       case 'failed':
-        return { kind: 'link', tone: 'error', text: t('knowledgeBase.documentList.failed'), openTrace: true, loading: false };
+        return {
+          kind: 'link',
+          tone: 'error',
+          text: t('knowledgeBase.documentList.failed'),
+          openTrace: true,
+          loading: false,
+        };
       case 'cancelled':
-        return { kind: 'link', tone: 'muted', text: t('knowledgeBase.documentList.cancelled'), openTrace: true, loading: false };
+        return {
+          kind: 'link',
+          tone: 'muted',
+          text: t('knowledgeBase.documentList.cancelled'),
+          openTrace: true,
+          loading: false,
+        };
       case 'pending':
-        if (state.status_detail === 'dispatch_unknown') {
-          return { kind: 'link', tone: 'warning', text: t('knowledgeBase.documentList.dispatchUnknown'), openTrace: true, loading: false };
-        }
-        if (state.status_detail === 'dispatch_reserved') {
-          return { kind: 'link', tone: 'warning', text: t('knowledgeBase.documentList.waitingDispatch'), openTrace: true, loading: false };
-        }
-        return { kind: 'link', tone: 'muted', text: t('knowledgeBase.documentList.waiting'), openTrace: true, loading: false };
-      case 'finalizing':
-        return { kind: 'link', tone: 'info', text: t('knowledgeBase.documentList.finalizing'), openTrace: true, loading: true };
+        return {
+          kind: 'link',
+          tone: 'muted',
+          text: t('knowledgeBase.documentList.waiting'),
+          openTrace: true,
+          loading: false,
+        };
       case 'processing':
+      case 'finalizing':
       default:
-        if (state.status_detail === 'retry_wait') {
-          return { kind: 'link', tone: 'warning', text: t('knowledgeBase.documentTrace.status.retry_wait'), openTrace: true, loading: true };
-        }
-        return { kind: 'link', tone: 'info', text: t('knowledgeBase.documentList.processing'), openTrace: true, loading: true };
+        return getActiveDisplay(state, t);
     }
   }
 
@@ -158,7 +174,7 @@ export const getDocumentStatusDisplay = (
     return { kind: 'tag', status: 'success', text: t('knowledgeBase.documentList.completed'), openTrace: false, loading: false };
   }
   if (record.progress === 0) {
-    return { kind: 'link', tone: 'warning', text: t('knowledgeBase.documentList.waiting'), openTrace: true, loading: false };
+    return { kind: 'link', tone: 'muted', text: t('knowledgeBase.documentList.waiting'), openTrace: true, loading: false };
   }
   return { kind: 'link', tone: 'info', text: t('knowledgeBase.documentList.processing'), openTrace: true, loading: true };
 };

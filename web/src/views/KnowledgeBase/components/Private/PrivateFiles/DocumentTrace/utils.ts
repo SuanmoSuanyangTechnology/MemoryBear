@@ -96,8 +96,9 @@ const buildDetailItems = (
 ): TraceOutputItem[] => details.map((detail, index) => {
   const questions = batch ? ((detail as TraceFaqBatchDetail).questions ?? []).filter(Boolean) : [];
   const span = resolveSpan(detail.started_at, detail.ended_at, detail.duration_ms);
+  const jobId = batch ? (detail as TraceFaqBatchDetail).job_id : undefined;
   return {
-    id: `${detail.page_id || 'item'}-${index}`,
+    id: detail.page_id || jobId || `item-${index}`,
     title: detail.title || '—',
     pageId: detail.page_id || undefined,
     status: toRowStatus(detail.status),
@@ -195,6 +196,18 @@ const resolveAdviceKey = (key: TraceOutputKey | undefined, code: string | undefi
   return 'advicePostprocess';
 };
 
+/** Advice shown for a failed parsing/import round, preferring import dispatch and limit/timeout guidance. */
+const resolveProcessingAdvice = (
+  isImport: boolean,
+  code: string | undefined,
+  reason: string | undefined,
+): string => {
+  if (isImport) return 'adviceDispatch';
+  if (/page.?limit/i.test(code ?? '') || /page.?limit/i.test(reason ?? '')) return 'advicePageLimit';
+  if (/timeout/i.test(code ?? '') || /timeout|超时/i.test(reason ?? '')) return 'adviceTimeout';
+  return 'adviceProcessing';
+};
+
 const buildIssue = (
   trace: V1DocumentTrace,
   postprocessStage: ApiTraceStage | undefined,
@@ -250,13 +263,7 @@ const buildIssue = (
     const reason = failedStage?.message ?? undefined;
     const neverStarted = !trace.started_at && !(trace.stages ?? []).some((stage) => Boolean(stage.started_at));
     const isImport = code === 'KB_TASK_DISPATCH_FAILED' || neverStarted;
-    const adviceKey = isImport
-      ? 'adviceDispatch'
-      : /page.?limit/i.test(code ?? '') || /page.?limit/i.test(reason ?? '')
-        ? 'advicePageLimit'
-        : /timeout/i.test(code ?? '') || /timeout|超时/i.test(reason ?? '')
-          ? 'adviceTimeout'
-          : 'adviceProcessing';
+    const adviceKey = resolveProcessingAdvice(isImport, code, reason);
     return {
       scope: 'processing',
       severity: 'failed',
@@ -489,6 +496,33 @@ export const isNewerTrace = (
   if (next.run_id && previous.run_id && next.run_id !== previous.run_id) return false;
   return (next.revision ?? 0) >= (previous.revision ?? 0);
 };
+
+interface ProcessingStateSignatureInput {
+  run_id?: string | null;
+  run_seq?: number;
+  revision?: number;
+  document_status?: DocumentStatus;
+  current_stage?: string | null;
+  status_detail?: string | null;
+  postprocess_status?: ProcessingStageStatus;
+  postprocess_states?: {
+    wiki?: ProcessingStageStatus;
+    faq?: ProcessingStageStatus;
+    graph?: ProcessingStageStatus;
+  };
+}
+
+/** Signature of the processing state shared by list items and Trace responses; a change means rows need reloading. */
+export const getProcessingStateSignature = (state: ProcessingStateSignatureInput): string => [
+  state.run_id ?? '',
+  state.run_seq ?? '',
+  state.revision ?? '',
+  state.document_status ?? '',
+  state.current_stage ?? '',
+  state.status_detail ?? '',
+  state.postprocess_status ?? '',
+  JSON.stringify(state.postprocess_states ?? {}),
+].join('|');
 
 /** Format a duration in milliseconds following the prototype's compact style. */
 export const formatTraceDuration = (value?: number): string => {

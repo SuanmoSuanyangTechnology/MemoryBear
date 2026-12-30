@@ -129,7 +129,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   }, [setQuery]);
 
   const sortField = query.orderby === 'file_name' ? 'file_name' : 'created_at';
-  const sortDesc = query.desc !== false;
+  const sortDesc = query.desc !== false && query.desc !== 'false';
 
   const handleSortFieldChange = (value: string) => {
     setQuery((previous) => ({ ...previous, orderby: value, desc: sortDesc }));
@@ -235,7 +235,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
     uploadRef.current?.nativeElement?.querySelector('input')?.click();
   };
 
-  const handleRechunking = (item: V1DocumentsItem) => {
+  const handleRechunking = useCallback((item: V1DocumentsItem) => {
     if (hasAction('business.knowledge:save_config')) {
       uploadFileModalRef.current?.handleRechunk(item, knowledgeBaseId);
       return;
@@ -254,22 +254,20 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
         }
         refreshTable();
       })
-      .catch(() => {
-        messageApi.error(t('knowledgeBase.documentTrace.retryFailed'));
-      });
-  };
+  }, [hasAction, knowledgeBaseId, messageApi, refreshTable, t]);
 
   const batch = useDocumentBatchActions({
     knowledgeBaseId,
     onAfterChange: refreshAfterFileChange,
   });
+  const { clearSelection: clearBatchSelection, selectedKeys: batchSelectedKeys, handleSelectionChange, confirmDelete, openMove } = batch;
 
-  const handleDelete = (item: V1DocumentsItem) => {
+  const handleDelete = useCallback((item: V1DocumentsItem) => {
     if (!item?.id) return;
-    batch.confirmDelete([item]);
-  };
+    confirmDelete([item]);
+  }, [confirmDelete]);
 
-  const getOptMenuItems = (row: V1DocumentsItem): MenuProps['items'] => {
+  const getOptMenuItems = useCallback((row: V1DocumentsItem): MenuProps['items'] => {
     const isQa = isQaDocument(row);
     return [
       {
@@ -285,7 +283,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       ...(hasAction('business.knowledge:save_config') ? [{
         key: 'move',
         label: t('knowledgeBase.batch.move'),
-        onClick: () => batch.openMove([row], true),
+        onClick: () => openMove([row]),
       }] : []),
       ...(isQa ? [{
         key: 'exportQaPairs',
@@ -303,7 +301,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
         onClick: () => handleDelete(row),
       }] : []),
     ];
-  };
+  }, [openMove, handleDelete, handleRechunking, hasAction, t]);
 
   const openDetail = useCallback((record: V1DocumentsItem) => {
     documentDetailDrawerRef.current?.handleOpen(record, folderPath);
@@ -313,13 +311,13 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
     documentTraceDrawerRef.current?.handleOpen(record);
   }, []);
 
-  const renderActions = (record: V1DocumentsItem) => (
+  const renderActions = useCallback((record: V1DocumentsItem) => (
     <Space size="middle">
       <Dropdown menu={{ items: getOptMenuItems(record) }} trigger={['click']}>
         <MoreOutlined className="rb:text-base rb:font-semibold" />
       </Dropdown>
     </Space>
-  );
+  ), [getOptMenuItems]);
 
   const columns = useDocumentColumns({
     showActionColumn: hasAction('business.knowledge:download') || hasAction('business.knowledge:delete') || hasAction('business.knowledge:reparse'),
@@ -332,8 +330,8 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
     const items = Array.isArray(response?.items) ? response.items : [];
     setRows(items);
     setPageVersion((version) => version + 1);
-    batch.clearSelection();
-  }, [batch]);
+    clearBatchSelection();
+  }, [clearBatchSelection]);
 
   useDocumentListPolling({
     kbId: knowledgeBaseId,
@@ -345,15 +343,15 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   });
 
   const rowSelection: TableProps<V1DocumentsItem>['rowSelection'] = useMemo(() => ({
-    selectedRowKeys: batch.selectedKeys,
-    onChange: (keys, selectedRows) => batch.handleSelectionChange(keys, selectedRows),
-  }), [batch]);
+    selectedRowKeys: batchSelectedKeys,
+    onChange: handleSelectionChange,
+  }), [batchSelectedKeys, handleSelectionChange]);
 
   const hasBatchActions = hasAction('business.knowledge:save_config')
     || hasAction('business.knowledge:delete')
     || hasAction('business.knowledge:reparse');
 
-  const allCurrentSelected = rows.length > 0 && rows.every((row) => batch.selectedKeys.includes(row.id));
+  const allCurrentSelected = rows.length > 0 && rows.every((row) => batchSelectedKeys.includes(row.id));
 
   const createItems: MenuProps['items'] = [
     ...(hasAction('business.knowledge:upload') ? [{

@@ -178,5 +178,4 @@ export const knowledgeBaseCreateModal = {
     selectLlmFirst: 'Please select the LLM in "Model Configuration" first',
     configCategories: 'Configuration Categories',
   },
-
 };

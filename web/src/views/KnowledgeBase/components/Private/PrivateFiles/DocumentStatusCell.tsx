@@ -1,3 +1,4 @@
+import { Tooltip } from 'antd';
 import { LoadingOutlined } from '@ant-design/icons';
 import type { TFunction } from 'i18next';
 
@@ -27,26 +28,34 @@ const DocumentStatusCell = ({ record, t, onOpenTrace }: DocumentStatusCellProps)
   const display = getDocumentStatusDisplay(record, t);
   const tone = display.tone ?? 'muted';
   const tag = (
-    <StatusTag
-      status={display.status ?? TONE_TO_STATUS[tone]}
-      strokeColor={!display.status && tone === 'muted' ? MUTED_DOT_CLASS : undefined}
-      text={(
-        <span className="rb:inline-flex rb:min-w-0 rb:items-center rb:gap-1 rb:whitespace-nowrap">
-          {display.loading && <LoadingOutlined className="rb:text-primary-600!" />}
-          {display.text}
-        </span>
-      )}
-    />
+    <span className="rb:inline-flex rb:max-w-full rb:min-w-0">
+      <StatusTag
+        status={display.status ?? TONE_TO_STATUS[tone]}
+        strokeColor={!display.status && tone === 'muted' ? MUTED_DOT_CLASS : undefined}
+        text={(
+          <span className="rb:inline-flex rb:min-w-0 rb:items-center rb:gap-1 rb:whitespace-nowrap">
+            {display.loading && <LoadingOutlined className="rb:text-primary-600!" />}
+            {display.text}
+          </span>
+        )}
+      />
+    </span>
   );
-  if (!display.openTrace) return tag;
+  const tooltip = display.openTrace
+    ? `${display.text} · ${t('knowledgeBase.documentTrace.viewTrace')}`
+    : display.text;
+
+  if (!display.openTrace) return <Tooltip title={tooltip}>{tag}</Tooltip>;
   return (
-    <button
-      type="button"
-      onClick={() => onOpenTrace(record)}
-      className="rb:inline-flex rb:max-w-full rb:min-w-0 rb:border-0 rb:bg-transparent rb:p-0! rb:text-left rb:cursor-pointer rb:hover:underline"
-    >
-      {tag}
-    </button>
+    <Tooltip title={tooltip}>
+      <button
+        type="button"
+        onClick={() => onOpenTrace(record)}
+        className="rb:inline-flex rb:max-w-full rb:min-w-0 rb:border-0 rb:bg-transparent rb:p-0! rb:text-left rb:cursor-pointer rb:hover:underline"
+      >
+        {tag}
+      </button>
+    </Tooltip>
   );
 };
 

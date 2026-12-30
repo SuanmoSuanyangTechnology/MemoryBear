@@ -47,5 +47,4 @@ export const knowledgeBaseCreateForm = {
     feishuFolderTokenRequired: 'Please enter Folder Token',
     feishuFolderTokenPlaceholder: 'Enter your Feishu Folder Token',
   },
-
 };

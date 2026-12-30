@@ -20,5 +20,4 @@ export const knowledgeBaseMetadata = {
     enterValue: '请输入值',
     selectTime: '请选择时间',
   },
-
 };

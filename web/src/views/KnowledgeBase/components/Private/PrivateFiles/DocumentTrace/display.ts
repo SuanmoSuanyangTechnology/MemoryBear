@@ -1,5 +1,3 @@
-import axios from 'axios';
-
 import type { TraceOverallStatus } from './utils';
 
 export const POLL_INTERVAL_MS = 3000;
@@ -49,17 +47,3 @@ export const BADGE_STATUS_CLASS: Partial<Record<TraceOverallStatus, string>> = {
 export const NOTICE_CLASS = 'rb:my-4! rb:rounded-lg rb:px-4! rb:py-3! rb:text-[13px] rb:leading-5';
 
 export const SUMMARY_STRONG_CLASS = 'rb:ml-[5px] rb:font-medium rb:text-gray-800';
-
-export const ERROR_STATE_CLASS = 'rb:py-10! rb:text-center rb:text-[13px] rb:text-gray-600';
-
-export const getErrorInfo = (error: unknown): { status?: number; code?: number } => {
-  if (axios.isAxiosError(error)) {
-    const data = error.response?.data as { code?: number } | undefined;
-    return { status: error.response?.status, code: data?.code };
-  }
-  if (error && typeof error === 'object') {
-    const data = error as { code?: number; status?: number };
-    return { status: data.status, code: data.code };
-  }
-  return {};
-};

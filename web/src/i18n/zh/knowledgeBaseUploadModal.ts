@@ -37,5 +37,4 @@ export const knowledgeBaseUploadModal = {
     importFailedTip: '部分文件上传失败，请重试或刷新后查看。',
     fileSizeExceeded: '文件大小超过 {{size}} 限制',
   },
-
 };

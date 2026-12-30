@@ -14,7 +14,6 @@ import DocumentTraceTimeline from './TraceTimeline';
 import {
   BADGE_CLASS,
   BADGE_STATUS_CLASS,
-  ERROR_STATE_CLASS,
   MAX_SYNC_FOLLOWUPS,
   NOTICE_CLASS,
   POLL_INTERVAL_MS,
@@ -23,11 +22,11 @@ import {
   SYNC_FOLLOWUP_FIRST_MS,
   SYNC_FOLLOWUP_SECOND_MS,
   getDrawerClassNames,
-  getErrorInfo,
 } from './display';
 import {
   buildDocumentTrace,
   formatTraceDuration,
+  getProcessingStateSignature,
   isNewerTrace,
   type DocumentTrace,
 } from './utils';
@@ -63,7 +62,6 @@ const DocumentTraceDrawer = forwardRef<DocumentTraceDrawerRef, DocumentTraceDraw
   const [expanded, setExpanded] = useState<boolean | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [retrying, setRetrying] = useState(false);
-  const [loadError, setLoadError] = useState<{ status?: number; code?: number } | null>(null);
   const [isSmallScreen, setIsSmallScreen] = useState(() =>
     typeof window !== 'undefined'
     && typeof window.matchMedia === 'function'
@@ -74,6 +72,9 @@ const DocumentTraceDrawer = forwardRef<DocumentTraceDrawerRef, DocumentTraceDraw
   const visibleRef = useRef(false);
   const followUpCountRef = useRef(0);
   const followUpTimerRef = useRef<number | null>(null);
+  const stateSignatureRef = useRef<string | null>(null);
+  const refreshListRef = useRef(onRefreshList);
+  refreshListRef.current = onRefreshList;
 
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') return undefined;
@@ -93,21 +94,59 @@ const DocumentTraceDrawer = forwardRef<DocumentTraceDrawerRef, DocumentTraceDraw
     }
   }, []);
 
+  /** Reload the list while the drawer stays open whenever the processing state moves to a new value. */
+  const notifyListOnStateChange = useCallback((nextTrace: V1DocumentTrace) => {
+    const nextSignature = getProcessingStateSignature(nextTrace);
+    const previousSignature = stateSignatureRef.current;
+    stateSignatureRef.current = nextSignature;
+    if (previousSignature === null || previousSignature === nextSignature) return;
+    if (!visibleRef.current) return;
+    refreshListRef.current?.();
+  }, []);
+
   useImperativeHandle(ref, () => ({
     handleOpen: (item) => {
       requestSeqRef.current += 1;
+      const seq = requestSeqRef.current;
       clearFollowUp();
       followUpCountRef.current = 0;
       documentRef.current = item;
       responseRef.current = null;
       visibleRef.current = true;
+      stateSignatureRef.current = item.processing_state
+        ? getProcessingStateSignature(item.processing_state)
+        : null;
       setDocument(item);
       setResponse(null);
-      setLoadError(null);
       setExpanded(null);
       setRefreshedAt(Date.now());
-      setVisible(true);
-      onOpenChange?.(true);
+      const kbId = item.kb_id || knowledgeBaseId;
+      if (!item.id || !kbId) return;
+      setRefreshing(true);
+      getDocumentTraceV1(kbId, item.id)
+        .then((next) => {
+          if (seq !== requestSeqRef.current) return;
+          responseRef.current = next;
+          setResponse(next);
+          setRefreshedAt(Date.now());
+          setVisible(true);
+          onOpenChange?.(true);
+          notifyListOnStateChange(next);
+        })
+        .catch(() => {
+          if (seq !== requestSeqRef.current) return;
+          visibleRef.current = false;
+          documentRef.current = null;
+          responseRef.current = null;
+          stateSignatureRef.current = null;
+          setDocument(null);
+          setResponse(null);
+          setVisible(false);
+        })
+        .finally(() => {
+          if (seq !== requestSeqRef.current) return;
+          setRefreshing(false);
+        });
     },
   }));
 
@@ -129,31 +168,17 @@ const DocumentTraceDrawer = forwardRef<DocumentTraceDrawerRef, DocumentTraceDraw
         if (!isNewerTrace(next, previous)) return;
         responseRef.current = next;
         setResponse(next);
-        setLoadError(null);
-      })
-      .catch((error: unknown) => {
-        if (seq !== requestSeqRef.current) return;
-        const info = getErrorInfo(error);
-        const accessDenied = info.status === 403 || info.status === 400
-          || info.code === 4004 || info.code === 4005;
-        // Never replace the previous successful result when access or existence is denied.
-        if (accessDenied) {
-          responseRef.current = null;
-          setResponse(null);
-          setLoadError({ status: info.status, code: info.code });
-        } else if (!silent && !responseRef.current) {
-          setLoadError({ status: info.status ?? -1, code: info.code });
-        }
+        notifyListOnStateChange(next);
       })
       .finally(() => {
         if (seq !== requestSeqRef.current) return;
         setRefreshedAt(Date.now());
         if (!silent) setRefreshing(false);
       });
-  }, [clearFollowUp, knowledgeBaseId]);
+  }, [clearFollowUp, knowledgeBaseId, notifyListOnStateChange]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || responseRef.current) return;
     fetchTrace(false, true);
   }, [visible, document?.id, fetchTrace]);
 
@@ -224,9 +249,9 @@ const DocumentTraceDrawer = forwardRef<DocumentTraceDrawerRef, DocumentTraceDraw
     setVisible(false);
     documentRef.current = null;
     responseRef.current = null;
+    stateSignatureRef.current = null;
     setDocument(null);
     setResponse(null);
-    setLoadError(null);
     onOpenChange?.(false);
   };
 
@@ -264,40 +289,7 @@ const DocumentTraceDrawer = forwardRef<DocumentTraceDrawerRef, DocumentTraceDraw
       .finally(() => setRetrying(false));
   };
 
-  const renderError = () => {
-    const status = loadError?.status;
-    const code = loadError?.code;
-    const forbidden = status === 403;
-    const notFound = status === 400 || code === 4004 || code === 4005;
-    const title = forbidden
-      ? key('errors.forbiddenTitle')
-      : notFound
-        ? key('errors.notFoundTitle')
-        : key('errors.loadFailedTitle');
-    const desc = forbidden
-      ? key('errors.forbidden')
-      : code === 4004
-        ? key('errors.kbUnavailable')
-        : notFound
-          ? key('errors.notFound')
-          : key('errors.loadFailed');
-    return (
-      <Flex vertical align="center" gap={12} role="alert">
-        <p className={`${ERROR_STATE_CLASS} rb:mb-0!`}>
-          <strong className="rb:block rb:mb-1 rb:font-medium rb:text-gray-800">{title}</strong>
-          <span>{desc}</span>
-        </p>
-        {(status === -1 || (!forbidden && !notFound)) && (
-          <Button size="small" onClick={() => fetchTrace(false, true)} loading={refreshing}>
-            {key('issue.retry')}
-          </Button>
-        )}
-      </Flex>
-    );
-  };
-
   const renderContent = () => {
-    if (!response && loadError) return renderError();
     if (!document || !trace) return null;
     const { issue, stages } = trace;
     const activeStage = stages.find((stage) => stage.status === 'running' || stage.status === 'retry_wait');
@@ -313,6 +305,9 @@ const DocumentTraceDrawer = forwardRef<DocumentTraceDrawerRef, DocumentTraceDraw
     const activeStageName = trace.currentStageKey
       ? key(`stages.${trace.currentStageKey}`)
       : activeStage ? key(`stages.${activeStage.nameKey}`) : undefined;
+    const noticeKey = trace.status === 'dispatch_unknown'
+      ? 'dispatchUnknown'
+      : trace.status === 'waiting_dispatch' ? 'waitingDispatch' : 'waiting';
 
     return (
       <>
@@ -399,11 +394,7 @@ const DocumentTraceDrawer = forwardRef<DocumentTraceDrawerRef, DocumentTraceDraw
 
         {isWaiting && (
           <p className={`${NOTICE_CLASS} rb:bg-[#F6F7F9] rb:text-gray-600`}>
-            {trace.status === 'dispatch_unknown'
-              ? key('dispatchUnknown')
-              : trace.status === 'waiting_dispatch'
-                ? key('waitingDispatch')
-                : key('waiting')}
+            {key(noticeKey)}
           </p>
         )}
 

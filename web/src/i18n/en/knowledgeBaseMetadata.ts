@@ -20,5 +20,4 @@ export const knowledgeBaseMetadata = {
     enterValue: 'Enter value',
     selectTime: 'Select time',
   },
-
 };
