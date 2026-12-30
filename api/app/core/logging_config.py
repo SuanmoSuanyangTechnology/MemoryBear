@@ -41,16 +41,24 @@ class SensitiveDataLoggingFilter(logging.Filter):
 
 
 class TraceIdFilter(logging.Filter):
-    """日志过滤器：将请求上下文中的 trace_id 注入 LogRecord。
+    """Prefer an active SDK span without requiring the SDK in standalone images."""
 
-    在 handler 格式化之前执行，把 ContextVar 中的 trace_id 写入
-    record.trace_id，使 LOG_FORMAT 中的 %(trace_id)s 能取到值。
-    无请求上下文（如后台任务）时 trace_id 为空字符串。
-    """
+    def __init__(self):
+        super().__init__()
+        try:
+            from opentelemetry.trace import get_current_span
+        except ImportError:
+            get_current_span = None
+        self.current = get_current_span
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if not hasattr(record, "trace_id"):
-            record.trace_id = get_trace_id()
+        ctx = self.current().get_span_context() if self.current else None
+        if ctx and ctx.is_valid:
+            record.trace_id = f'{ctx.trace_id:032x}'
+            record.span_id = f'{ctx.span_id:016x}'
+        else:
+            record.trace_id = getattr(record, 'trace_id', None) or get_trace_id() or '-'
+            record.span_id = '-'
         return True
 
 
@@ -156,7 +164,7 @@ class LoggingConfig:
         
         # 创建格式化器
         formatter = logging.Formatter(
-            fmt=settings.LOG_FORMAT,
+            fmt=settings.LOG_FORMAT + ('' if '%(span_id)' in settings.LOG_FORMAT else ' span_id=%(span_id)s'),
             datefmt='%Y-%m-%d %H:%M:%S'
         )
         

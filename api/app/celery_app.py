@@ -197,6 +197,10 @@ celery_app.conf.update(
     },
 )
 
+from app.core import celery_telemetry
+
+celery_telemetry.install()
+
 # 自动发现任务模块
 celery_app.autodiscover_tasks(['app'])
 

@@ -1,6 +1,8 @@
 **
 
 !sandbox-service/
+!packages/observability-core/pyproject.toml
+!packages/observability-core/src/**
 !sandbox-service/pyproject.toml
 !sandbox-service/uv.lock
 !sandbox-service/src/

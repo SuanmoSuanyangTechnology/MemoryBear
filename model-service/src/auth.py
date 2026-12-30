@@ -132,8 +132,7 @@ class DirectBillingAuth:
 
 
 def is_public_path(path: str, method: str) -> bool:
-    del method
-    return path in _PUBLIC_PATHS
+    return path in _PUBLIC_PATHS or (method == 'GET' and path in ('/healthz', '/ready'))
 
 
 def _load_gateway_auth(config: ModelAuthConfig):

@@ -90,7 +90,7 @@ def _unauthorized(msg: str) -> BusinessException:
 
 async def authenticate(request: Request) -> None:
     path = request.url.path
-    if path in _EXEMPT:
+    if path in _EXEMPT or (request.method == "GET" and path in ("/healthz", "/ready")):
         return
     if path.startswith(_STORAGE_PREFIX) and _is_public_storage(path, request.method):
         return

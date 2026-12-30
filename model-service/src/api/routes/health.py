@@ -53,15 +53,18 @@ async def live(request: Request) -> HealthResponse:
     )
 
 
-@router.get("/ready", response_model=HealthResponse)
-async def ready(request: Request) -> HealthResponse | JSONResponse:
-    runtime: ProcessRuntime = request.app.state.runtime
+async def check_components(runtime: ProcessRuntime) -> dict[str, ComponentHealth]:
     timeout_seconds = runtime.settings.model_service_health_probe_timeout_seconds
     names = ("database", "redis")
     probes = (runtime.database.ping, runtime.redis.ping)
     results = await asyncio.gather(*(_probe_component(probe, timeout_seconds) for probe in probes))
-    components = dict(zip(names, results, strict=True))
-    is_ready = all(component.status == "up" for component in results)
+    return dict(zip(names, results, strict=True))
+
+
+@router.get("/ready", response_model=HealthResponse)
+async def ready(request: Request) -> HealthResponse | JSONResponse:
+    components = await check_components(request.app.state.runtime)
+    is_ready = all(component.status == "up" for component in components.values())
     response = HealthResponse(
         status="ready" if is_ready else "not_ready",
         checked_at_ms=_timestamp_ms(),

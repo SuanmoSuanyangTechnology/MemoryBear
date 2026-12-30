@@ -1,8 +1,8 @@
 """Internal HTTP API of the sandbox service.
 
-Every response uses the project envelope ``{"code", "msg", "data", "error", "time"}``
+Except for /healthz and /ready, responses use the project envelope ``{"code", "msg", "data", "error", "time"}``
 (success is ``code: 0``). Errors come from ``SandboxError`` and keep the HTTP status
-from ``ERROR_TABLE``. Only ``/health/live`` and ``/health`` skip Bearer authentication.
+from ``ERROR_TABLE``. Only health probes skip Bearer authentication.
 """
 
 from __future__ import annotations
@@ -16,6 +16,8 @@ from typing import Any
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from observability_core.logging import setup_logging
+from observability_core.p0 import install_p0
 
 from ..backends.base import FileEntry
 from ..errors import SandboxError
@@ -124,6 +126,7 @@ def create_app(
                 if on_close is not None:
                     await on_close()
 
+    setup_logging(service_name="sandbox-service", otel=True)
     app = FastAPI(title="MemoryBear sandbox service", version="0.1.0", lifespan=lifespan)
     auth = Depends(make_auth_dependency(api_token))
 
@@ -441,4 +444,8 @@ def create_app(
             media_type=content_type_for(claims.path),
         )
 
+    async def readiness() -> bool:
+        return await manager._backend.health()  # noqa: SLF001
+
+    install_p0(app, service_name="sandbox-service", readiness=readiness)
     return app

@@ -9,6 +9,7 @@ boundary; a broker outage must degrade alerts, never the login path.
 from __future__ import annotations
 
 from celery import Celery
+from observability_core.celery_p0 import install_celery_p0
 
 from .config import settings
 
@@ -29,3 +30,4 @@ def build_celery_app() -> Celery:
 
 
 celery_app = build_celery_app()
+install_celery_p0(producer_only=True)
