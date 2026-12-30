@@ -31,7 +31,7 @@ from src.modules.emotion_analytics.schemas import (
     EmotionWordcloudRequest,
     GenerateSuggestionsRequest,
 )
-from src.permission_runtime import require_tenant_menu
+from src.permission_runtime import require_api_key_workspace_member, require_tenant_menu
 from src.schemas.emotion_analytics import (
     AdminEmotionTagsData,
     EmotionHealthData,
@@ -56,6 +56,9 @@ def build_router(prefix: str, surface: Surface) -> APIRouter:
     """Build one face of the module; ``surface`` decides codes, names and denominators."""
     router = APIRouter(prefix=prefix, tags=["Emotion Analysis"])
     mark_external = external_api if surface == "v1" else (lambda endpoint: endpoint)
+    api_key_workspace_member_dependencies = (
+        [Depends(require_api_key_workspace_member)] if surface == "v1" else []
+    )
     user_memory_dependencies = (
         [Depends(require_tenant_menu("business.user_memory", resource_guard="current_workspace"))]
         if surface == "admin" else []
@@ -107,7 +110,7 @@ def build_router(prefix: str, surface: Surface) -> APIRouter:
     @router.post(
         "/suggestions",
         response_model=ObjectResponse,
-        dependencies=user_memory_dependencies,
+        dependencies=user_memory_dependencies + api_key_workspace_member_dependencies,
     )
     @mark_external
     async def suggestions(request: Request, context: Context, body: EmotionSuggestionsRequest):
@@ -167,7 +170,11 @@ def build_router(prefix: str, surface: Surface) -> APIRouter:
             surface=surface,
         )
 
-    @router.post("/generate_suggestions", response_model=ApiResponse[EmotionSuggestionsResult])
+    @router.post(
+        "/generate_suggestions",
+        response_model=ApiResponse[EmotionSuggestionsResult],
+        dependencies=api_key_workspace_member_dependencies,
+    )
     @mark_external
     async def generate_suggestions(
         request: Request, context: Context, body: GenerateSuggestionsRequest
