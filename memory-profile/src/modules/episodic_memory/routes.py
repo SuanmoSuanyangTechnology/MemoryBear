@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
+from src.common.external_api import external_api
 from src.common.responses import ApiResponse
 from src.middleware.auth import MemoryPrincipal
 from src.middleware.identity import require_memory_context
@@ -29,6 +30,7 @@ def _handler(request: Request) -> EpisodicMemoryHandler:
     response_model=ApiResponse[OverviewData],
     dependencies=[_USER_MEMORY],
 )
+@external_api
 async def overview(
     request: Request, context: Context, body: OverviewRequest
 ) -> ApiResponse[OverviewData] | JSONResponse:
@@ -40,6 +42,7 @@ async def overview(
     response_model=ApiResponse[DetailsData],
     dependencies=[_USER_MEMORY],
 )
+@external_api
 async def details(
     request: Request, context: Context, body: DetailsRequest
 ) -> ApiResponse[DetailsData] | JSONResponse:

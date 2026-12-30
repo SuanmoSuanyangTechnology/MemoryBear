@@ -1,21 +1,37 @@
 """Queries for memory summaries and implicit-profile sources."""
 
-# 拼接 MemorySummary 查询条件子句（长期沉淀）。
-def build_episodic_where(
-    *, filter_dates: bool, filter_type: bool, match_translated_type: bool
-) -> str:
-    clauses = ["s.end_user_id = $end_user_id", "s.delete_at IS NULL"] # 固定条件
+# Neo4j datetime() raises on invalid dates. Validate the time and offset first,
+# then check the calendar day (including leap years) before parsing a string.
+_ISO_TIMESTAMP = (
+    "[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
+    "(T([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]([.][0-9]{1,9})?)?"
+    "(Z|[+-]((0[0-9]|1[0-7]):?[0-5][0-9]|18:?00))?)?"
+)
+
+_EPISODIC_CREATED_MS = f"""
+    WITH s, replace(trim(toStringOrNull(s.created_at)), ' ', 'T') AS stamp
+    WITH s, CASE
+        WHEN s.created_at IS NULL THEN null
+        WHEN s.created_at IS :: INTEGER THEN s.created_at
+        WHEN s.created_at IS :: LOCAL DATETIME | ZONED DATETIME
+            THEN datetime({{datetime: s.created_at, timezone: 'UTC'}}).epochMillis
+        WHEN stamp =~ '[+-]?[0-9]+' THEN toIntegerOrNull(stamp)
+        WHEN stamp =~ '{_ISO_TIMESTAMP}' THEN
+            CASE WHEN toInteger(substring(stamp, 8, 2)) <=
+                      (date(left(stamp, 7) + '-01') + duration('P1M') - duration('P1D')).day
+                 THEN datetime(stamp).epochMillis END
+    END AS created_ms
+"""
+
+
+def build_episodic_where(*, filter_dates: bool, filter_type: bool) -> str:
+    where = "s.end_user_id = $end_user_id AND s.delete_at IS NULL"
+    if filter_type:
+        where += " AND s.memory_type IN $types"
+    where += _EPISODIC_CREATED_MS
     if filter_dates:
-        clauses.append(
-            "datetime(s.created_at) >= datetime($start_iso) "
-            "AND datetime(s.created_at) <= datetime($end_iso)"
-        )
-    # 类型过滤二选一    
-    if match_translated_type:
-        clauses.append("(s.memory_type = $episodic_type OR s.memory_type = $chinese_type)")
-    elif filter_type:
-        clauses.append("s.memory_type = $episodic_type")
-    return " AND ".join(clauses)
+        where += " WHERE $start_ms <= created_ms < $end_ms"
+    return where
 
 
 # 统计指定用户未删除的 MemorySummary（长期沉淀）总数。
@@ -112,13 +128,14 @@ EPISODIC_TOTAL_QUERY = """
 
 
 # 按 elementId 与用户查询单条未删除 MemorySummary 的详情（标题、内容、创建时间）。
-EPISODIC_DETAIL_RECORD_QUERY = """
+EPISODIC_DETAIL_RECORD_QUERY = f"""
         MATCH (s:MemorySummary)
         WHERE elementId(s) = $memory_id AND s.end_user_id = $end_user_id
           AND s.delete_at IS NULL
+        {_EPISODIC_CREATED_MS}
         RETURN s.name AS title,
                s.content AS content,
-               s.created_at AS created_at
+               created_ms AS created_at
         """
 
 
@@ -156,8 +173,8 @@ def build_episodic_page_query(where_str: str) -> str:
             s.name AS title,
             s.memory_type AS memory_type,
             s.content AS content,
-            s.created_at AS created_at
-        ORDER BY s.created_at DESC
+            created_ms AS created_at
+        ORDER BY created_at DESC, id
         SKIP $skip LIMIT $limit
         """
 

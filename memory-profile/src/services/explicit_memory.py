@@ -17,7 +17,7 @@ from typing import Any
 
 from src.common.errors import BizCode, ProfileError
 from src.common.normalization import datetime_to_epoch_ms
-from src.repositories.explicit_memory import ExplicitMemoryRepository
+from src.repositories.explicit_memory import EPISODIC_TYPE_ALIASES, ExplicitMemoryRepository
 from src.runtime import ProfileRuntime
 from src.schemas.explicit_memory import (
     EpisodicDetails,
@@ -32,15 +32,7 @@ from src.schemas.explicit_memory import (
 
 logger = logging.getLogger(__name__)
 
-#: Same enum list and message text as the monolith controller.
-VALID_EPISODIC_TYPES = [
-    "all",
-    "conversation",
-    "project_work",
-    "learning",
-    "decision",
-    "important_event",
-]
+VALID_EPISODIC_TYPES = ["all", *EPISODIC_TYPE_ALIASES]
 
 
 def _parse_timestamp(timestamp_value: Any) -> int | None:
@@ -154,7 +146,7 @@ class ExplicitMemoryService:
                 title=record.get("title") or "未命名",
                 memory_type=record.get("memory_type") or "其他",
                 content=record.get("content") or "",
-                created_at=_parse_timestamp(record.get("created_at")),
+                created_at=record.get("created_at"),
             )
             for record in records
         ]
@@ -200,7 +192,7 @@ class ExplicitMemoryService:
                 title=episodic.get("title") or "未命名",
                 content=episodic.get("content") or "",
                 emotion=emotion,
-                created_at=_parse_timestamp(episodic.get("created_at")),
+                created_at=episodic.get("created_at"),
             )
         semantic = await self.repo.semantic_detail_record(end_user_id, memory_id)
         if semantic is not None:
