@@ -42,6 +42,11 @@ from src.models import (
 
 logger = logging.getLogger(__name__)
 
+# A single multi-row INSERT statement is limited to 65535 bind parameters by
+# the PostgreSQL protocol. Each job-user row contributes ~10 parameters, so
+# keep each batch far below that limit while staying in one transaction.
+_ENSURE_JOB_USERS_BATCH_SIZE = 1000
+
 
 def _as_uuid(value: object) -> UUID | None:
     if isinstance(value, UUID):
@@ -362,26 +367,29 @@ class PostgresReembedJobStore(ReembedJobStore):
         now = utc_now_naive()
         with self._sessions.begin() as session:
             if node_counts:
-                session.execute(
-                    pg_insert(MemoryReembedJobUser)
-                    .values(
-                        [
-                            {
-                                "id": uuid.uuid4(),
-                                "job_id": job_uuid,
-                                "end_user_id": end_user_id,
-                                "status": ReembedUserStatus.pending.value,
-                                "total_nodes": total_nodes,
-                                "created_at": now,
-                                "updated_at": now,
-                            }
-                            for end_user_id, total_nodes in node_counts.items()
-                        ]
+                items = list(node_counts.items())
+                for start in range(0, len(items), _ENSURE_JOB_USERS_BATCH_SIZE):
+                    batch = items[start : start + _ENSURE_JOB_USERS_BATCH_SIZE]
+                    session.execute(
+                        pg_insert(MemoryReembedJobUser)
+                        .values(
+                            [
+                                {
+                                    "id": uuid.uuid4(),
+                                    "job_id": job_uuid,
+                                    "end_user_id": end_user_id,
+                                    "status": ReembedUserStatus.pending.value,
+                                    "total_nodes": total_nodes,
+                                    "created_at": now,
+                                    "updated_at": now,
+                                }
+                                for end_user_id, total_nodes in batch
+                            ]
+                        )
+                        .on_conflict_do_nothing(
+                            index_elements=["job_id", "end_user_id"],
+                        )
                     )
-                    .on_conflict_do_nothing(
-                        index_elements=["job_id", "end_user_id"],
-                    )
-                )
             counters = session.execute(
                 select(
                     func.count(MemoryReembedJobUser.id),
