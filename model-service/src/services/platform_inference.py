@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import secrets
 import time
@@ -15,6 +16,8 @@ from typing import Any, Literal
 from uuid import UUID, uuid4
 
 import httpx
+from observability_core.logging import log_diagnostic
+from observability_core.redaction import redact_extra_value, redact_for_log
 from auth_sdk.billing import BillingTokens
 from langchain_core.messages import BaseMessage
 from pydantic import SecretStr
@@ -60,6 +63,69 @@ from .platform_chat import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+_ECHO_FIELDS = frozenset({'request', 'requestbody', 'headers', 'body', 'payload', 'messages',
+                          'prompt', 'input', 'documents', 'query', 'tools', 'cookies', 'cookie'})
+
+
+def _mask_echo(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {name: '***' if name.lower().replace('_', '').replace('-', '') in _ECHO_FIELDS
+                else _mask_echo(item) for name, item in value.items()}
+    if isinstance(value, list):
+        return [_mask_echo(item) for item in value]
+    return value
+
+
+def _log_speedbear_failure(response: httpx.Response, event: UsageEvent, key: str) -> None:
+    try:
+        try:
+            raw = response.json()
+        except (ValueError, httpx.ResponseNotRead):
+            raw = None
+        extra = {}
+        if response.status_code in (401, 403):
+            try:
+                text = response.text
+                if raw is not None:
+                    text = json.dumps(_mask_echo(redact_extra_value(raw)), ensure_ascii=False)
+                text = redact_for_log(text.replace(key, '***') if key else text)
+                encoded = text.encode('utf-8', errors='replace')
+                if encoded:
+                    extra['upstream_response'] = encoded[:8192].decode('utf-8', errors='ignore')
+                    extra['upstream_response_truncated'] = len(encoded) > 8192
+            except (httpx.ResponseNotRead, ValueError, RecursionError):
+                extra['upstream_response_available'] = False
+        elif raw is None and response.headers.get('content-type', '').split(';')[0].strip() == 'text/plain':
+            try:
+                raw = {'message': response.text}
+            except httpx.ResponseNotRead:
+                pass
+        data = raw if isinstance(raw, dict) else {}
+        error = data.get('error')
+        detail = error if isinstance(error, dict) else data
+
+        def field(*values: object) -> str | None:
+            for value in values:
+                if isinstance(value, (str, int)) and value != '':
+                    text = str(value)
+                    return (text.replace(key, '***') if key else text)[:512]
+            return None
+
+        log_diagnostic(logger, logging.ERROR, {
+            **extra, 'event': 'speedbear_upstream_failed', 'channel_id': str(event.channel_id),
+            'upstream_status': response.status_code,
+            'upstream_request_id': field(response.headers.get('x-request-id'), data.get('request_id'),
+                                         detail.get('request_id'), data.get('id')),
+            'upstream_error_code': field(detail.get('error_code'), detail.get('code'), data.get('code')),
+            'upstream_error_type': field(detail.get('type')),
+            'upstream_message': field(detail.get('message'), detail.get('msg'), error,
+                                      data.get('message'), data.get('msg'), data.get('detail')),
+        }, secrets=(key,))
+    except Exception:
+        # Diagnostics must never change routing or settlement.
+        return
 
 
 @dataclass(frozen=True)
@@ -767,6 +833,7 @@ class PlatformInference:
                     mode,
                     params,
                     fields,
+                    event=attempt.event,
                     billing_type=price.billing_type,
                 )
                 elapsed = int((time.monotonic() - start) * 1000)
@@ -965,6 +1032,7 @@ class PlatformInference:
         params: PlatformParams,
         fields: frozenset[str],
         *,
+        event: UsageEvent,
         billing_type: str | None = None,
     ) -> InferenceResult:
         timeout = httpx.Timeout(self._settings.llm_timeout)
@@ -1020,6 +1088,8 @@ class PlatformInference:
                     result.error_type = "CancelledError"
                 except Exception:
                     logger.warning("platform response close failed")
+        if response is not None and not response.is_success and event.provider == ModelProvider.SPEEDBEAR:
+            _log_speedbear_failure(body, event, key)
         if response is not None and "request_id" not in result.receipt:
             result.keep_request_id(response.headers.get("x-request-id"), key)
         # 传输层可能在取消后才交还已读响应。只保留回执，不能交付或继续下一批。
