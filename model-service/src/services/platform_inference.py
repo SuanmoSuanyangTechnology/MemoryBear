@@ -391,7 +391,10 @@ class PlatformCall:
         except (SQLAlchemyError, OSError, TimeoutError, references.Unavailable) as exc:
             await self.db.rollback()
             raise _unavailable("平台渠道核验失败") from exc
-        if current is None or (self.binding is not None and current != self.binding):
+        # 复核原渠道的当前授权，冷却时间仅用于本次选路。
+        if current is None or (
+            self.binding is not None and current.channel_id != self.binding.channel_id
+        ):
             raise InvokeFailure(code=BizCode.FORBIDDEN, message="平台渠道不可用", retryable=False)
         if self.probe and self.attribution.workspace_id != self.workspace_id:
             raise InvokeFailure(code=BizCode.FORBIDDEN, message="试调空间与租户不匹配")
